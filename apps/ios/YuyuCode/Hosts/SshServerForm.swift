@@ -33,7 +33,7 @@ struct SshServerForm: View {
           .padding(.horizontal, 16)
         SshKeyBody(
           model: model, probe: probe, busy: false, failure: .constant(nil),
-          refuse: addition.refuse, trust: { addition.trust() })
+          refuse: addition.refuse, trust: probe.status == .mismatch ? nil : { _ = addition.trust() })
       }
       .yuyuProtectedSurface()
     } else {
@@ -149,9 +149,19 @@ extension SshServerAddition.Phase {
 
   @MainActor func message(on host: HostModel) -> String? {
     switch self {
-    case .refused(.authFailed): String(localized: "It refused the sign-in. Check the user and the password or key.")
-    case .refused(.mismatch): String(localized: "Its host key has changed")
-    case .refused(.unreachable): String(localized: "It can't be reached from \(host.displayName).")
+    case .refused(_, .some(let reason)):
+      switch reason {
+      case .jumpChanged: yuyuText("The jump host’s key has changed. Check its fingerprint first.")
+      case .jumpUnverified: yuyuText("Check and trust the jump host’s fingerprint first.")
+      case .jumpFailed: yuyuText("Couldn’t connect through the jump host. Check its connection first.")
+      case .untrustedKey: yuyuText("The computer doesn’t trust this host key. Check the server’s fingerprint.")
+      case .unreadableHosts: yuyuText("The computer couldn’t read its known hosts file.")
+      case .unreadableKey: yuyuText("The computer couldn’t read the SSH key file.")
+      case .agentUnavailable: yuyuText("The SSH agent isn’t available on the computer.")
+      }
+    case .refused(.authFailed, nil): String(localized: "It refused the sign-in. Check the user and the password or key.")
+    case .refused(.mismatch, nil): String(localized: "Its host key has changed")
+    case .refused(.unreachable, nil): String(localized: "It can't be reached from \(host.displayName).")
     case .refused: String(localized: "Can't connect")
     case .failed: yuyuText("Couldn’t save this server. Try again.")
     case .unconfirmed: yuyuText("Check SSH servers and sign-ins on \(host.displayName). The save wasn’t confirmed.")

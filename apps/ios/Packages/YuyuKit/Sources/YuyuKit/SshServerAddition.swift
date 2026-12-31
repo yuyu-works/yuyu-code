@@ -5,20 +5,65 @@ import Observation
 @MainActor @Observable
 public final class SshServerAddition {
   public enum Phase: Equatable, Sendable {
-    case form, probing, confirm(SshProbeResult), refused(SshProbeStatus)
+    case form, probing, confirm(SshProbeResult), refused(SshProbeStatus, reason: Reason? = nil)
     case saving, saved, failed, unconfirmed, loginLeft, trustFailed
   }
 
+  /// Only a successful sign-in with a confirmed key can mark a refreshed row as ready.
+  public struct Connection: Sendable {
+    fileprivate let result: SshProbeResult
+    fileprivate let jumpServerId: String?
+    fileprivate let credentialId: String?
+
+    public func apply(to probes: inout [String: SshProbeResult], after snapshot: SshVaultFullSnapshot) {
+      guard probes[result.serverId] == nil,
+        let row = snapshot.servers.first(where: { $0.id == result.serverId }), row.deletedAt == nil,
+        row.alias == result.alias, row.host == result.host, row.port == result.port, row.username == result.username,
+        row.jumpServerId == jumpServerId, row.credentialId == credentialId,
+        row.hostKey?.algorithm == result.algorithm, row.hostKey?.fingerprint == result.fingerprint
+      else { return }
+      probes[row.id] = result
+    }
+  }
+
+  public enum Reason: Equatable, Sendable {
+    case jumpChanged, jumpUnverified, jumpFailed, untrustedKey, unreadableHosts, unreadableKey, agentUnavailable
+  }
+
   private struct Reply: Decodable {
+    struct JumpKey: Decodable { let reason: String? }
+    let jumpKey: JumpKey?
+    let errorCode: String?
+    let expectedAlgorithm: String?
+    let expectedFingerprint: String?
     let status: SshProbeStatus
+    let latencyMs: Double?
     let algorithm: String?
     let fingerprint: String?
+
+    // The host's free-form error and jump alias can include private information.
+    var reason: Reason? {
+      if jumpKey != nil || errorCode == "jump_host_failed" {
+        switch jumpKey?.reason {
+        case "changed": return .jumpChanged
+        case "unverified": return .jumpUnverified
+        default: return .jumpFailed
+        }
+      }
+      switch errorCode {
+      case "host_key_untrusted": return .untrustedKey
+      case "known_hosts_unreadable": return .unreadableHosts
+      case "key_file_missing", "key_file_unreadable": return .unreadableKey
+      case "agent_unavailable": return .agentUnavailable
+      default: return nil
+      }
+    }
   }
 
   private typealias Draft = (server: SshServerUpsertInput, credential: SshCredentialUpsertInput?)
   private let client: HostClient
   private let existing: Set<String>
-  private let finished: @MainActor (Phase, Bool) -> Void
+  private let finished: @MainActor (Phase, Bool, Connection?) -> Void
   private var dismissed = false
   private var draft: Draft?
   private var requestID: String?
@@ -29,7 +74,7 @@ public final class SshServerAddition {
 
   public init(
     client: HostClient, snapshot: SshVaultFullSnapshot = .empty,
-    finished: @escaping @MainActor (Phase, Bool) -> Void = { _, _ in }
+    finished: @escaping @MainActor (Phase, Bool, Connection?) -> Void = { _, _, _ in }
   ) {
     self.client = client
     self.finished = finished
@@ -78,7 +123,7 @@ public final class SshServerAddition {
     if awaitingKey != nil {
       awaitingKey = nil
       phase = .trustFailed
-      finished(phase, dismissed)
+      finished(phase, dismissed, nil)
       return
     }
     draft = nil
@@ -94,7 +139,8 @@ public final class SshServerAddition {
       awaitingKey = nil
       phase = .saving
       return Task {
-        defer { finished(phase, dismissed) }
+        var connection: Connection?
+        defer { finished(phase, dismissed, connection) }
         // A saved probe has no jump or credential ID. Check both before accepting its key.
         guard let snapshot = try? await client.sshVaultDetails(),
           let current = snapshot.servers.first(where: { $0.id == pending.server.id }),
@@ -102,7 +148,7 @@ public final class SshServerAddition {
           phase = .trustFailed
           return
         }
-        await record(key, on: current, input: pending.input)
+        connection = await record(key, on: current, input: pending.input, reply: pending.reply)
       }
     }
     guard let draft else { return nil }
@@ -139,10 +185,15 @@ public final class SshServerAddition {
     return Task { _ = try? await client.send("ssh.cancelDraftProbe", ["requestId": .string(id)]) }
   }
 
-  private static func key(_ algorithm: String?, _ fingerprint: String?) -> SshHostKey? {
-    guard let algorithm, let fingerprint,
-      algorithm.range(of: #"^[A-Za-z0-9._@+-]{1,128}\z"#, options: .regularExpression) != nil,
-      fingerprint.range(of: #"^SHA256:[A-Za-z0-9+/]{43}\z"#, options: .regularExpression) != nil
+  private static func fingerprint(_ value: String?) -> String? {
+    guard let value, value.range(of: #"^SHA256:[A-Za-z0-9+/]{43}\z"#, options: .regularExpression) != nil
+    else { return nil }
+    return value
+  }
+
+  private static func key(_ algorithm: String?, _ value: String?) -> SshHostKey? {
+    guard let algorithm, let fingerprint = Self.fingerprint(value),
+      algorithm.range(of: #"^[A-Za-z0-9._@+-]{1,128}\z"#, options: .regularExpression) != nil
     else { return nil }
     return SshHostKey(algorithm: algorithm, fingerprint: fingerprint)
   }
@@ -177,28 +228,37 @@ public final class SshServerAddition {
         phase = .refused(.error)
         return
       }
+      if let reason = reply.reason {
+        phase = .refused(reply.status, reason: reason)
+        return
+      }
       switch reply.status {
       case .verified, .gitOnly:
         phase = .saving
         await save(draft, reply: reply)
-      case .newFingerprint:
-        guard let key = Self.key(reply.algorithm, reply.fingerprint) else {
+      case .newFingerprint, .mismatch:
+        let key = Self.key(reply.algorithm, reply.fingerprint)
+        guard reply.status == .mismatch || key != nil else {
           phase = .refused(.error)
           return
         }
+        let expected = Self.key(reply.expectedAlgorithm, reply.expectedFingerprint)
         phase = .confirm(
           SshProbeResult(
-            serverId: "", alias: server.alias, host: server.host, port: server.port, status: .newFingerprint,
-            algorithm: key.algorithm, fingerprint: key.fingerprint))
+            serverId: "", alias: server.alias, host: server.host, port: server.port, status: reply.status,
+            algorithm: key?.algorithm, fingerprint: Self.fingerprint(reply.fingerprint),
+            expectedAlgorithm: expected?.algorithm ?? trusted?.algorithm,
+            expectedFingerprint: Self.fingerprint(reply.expectedFingerprint) ?? trusted?.fingerprint))
       default: phase = .refused(reply.status)
       }
     }
   }
 
   private func save(_ draft: Draft, reply: Reply?) async {
+    var connection: Connection?
     defer {
       self.draft = nil
-      if awaitingKey == nil { finished(phase, dismissed) }
+      if awaitingKey == nil { finished(phase, dismissed, connection) }
     }
     var input = draft.server
     var created: SshCredentialMeta?
@@ -232,7 +292,7 @@ public final class SshServerAddition {
       return
     }
     if let key = Self.key(reply.algorithm, reply.fingerprint) ?? trusted {
-      await record(key, on: server, input: input)
+      connection = await record(key, on: server, input: input, reply: reply)
       return
     }
 
@@ -257,7 +317,9 @@ public final class SshServerAddition {
     phase = .confirm(offer)
   }
 
-  private func record(_ key: SshHostKey, on server: SshVaultServer, input: SshServerUpsertInput) async {
+  private func record(
+    _ key: SshHostKey, on server: SshVaultServer, input: SshServerUpsertInput, reply: Reply
+  ) async -> Connection? {
     // A recovered server may already have a key. Never replace it to finish an add.
     var stored = server.hostKey
     if stored == nil {
@@ -267,9 +329,14 @@ public final class SshServerAddition {
     }
     guard stored?.algorithm == key.algorithm, stored?.fingerprint == key.fingerprint else {
       phase = .trustFailed
-      return
+      return nil
     }
     phase = .saved
+    let result = SshProbeResult(
+      serverId: server.id, alias: server.alias, host: server.host, port: server.port, username: server.username,
+      status: reply.status, algorithm: key.algorithm, fingerprint: key.fingerprint,
+      latencyMs: reply.latencyMs.flatMap { Int(exactly: $0.rounded()) })
+    return Connection(result: result, jumpServerId: server.jumpServerId, credentialId: server.credentialId)
   }
 
   private func matches(_ server: SshVaultServer, _ input: SshServerUpsertInput) -> Bool {

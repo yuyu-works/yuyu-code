@@ -67,10 +67,11 @@ struct SshServersPage: View {
   }
 
   private func add() {
-    addition = SshServerAddition(client: host.client, snapshot: model.snapshot) { [model, host] phase, dismissed in
+    addition = SshServerAddition(client: host.client, snapshot: model.snapshot) {
+      [model, host] phase, dismissed, connection in
       if dismissed, let message = phase.message(on: host) { host.actionError = message }
       Task {
-        await model.load()
+        await model.load(adding: connection)
         await host.admin.refreshSshVault()
       }
     }
@@ -112,13 +113,7 @@ struct SshServersPage: View {
 
   /// "5 ready, 1 needs you".
   private func tally(_ servers: [SshVaultServer]) -> Text {
-    var ready = 0
-    var waiting = 0
-    for server in servers {
-      let health = model.health(server)
-      if case .ready = health { ready += 1 }
-      if health.needsYou { waiting += 1 }
-    }
+    let (ready, waiting) = SshServerHealth.tally(servers, probes: model.probes)
     switch (ready, waiting) {
     case (0, 0): return Text(verbatim: "")
     case (_, 0): return Text("\(ready) ready")
@@ -213,7 +208,7 @@ private struct SshServerRow: View {
           switch health {
           case .ready(let ms): SshDot(ms: ms)
           case .gitOnly: SetValue(text: Text("Git only"))
-          case .unknown, .newKey, .changedKey, .failed: EmptyView()
+          case .unknown, .newKey, .changedKey, .authFailed, .failed: EmptyView()
           }
         }
       }
@@ -261,7 +256,7 @@ struct SshProblem {
   /// Whether it is about the server's key, which the owner settles.
   let key: Bool
 
-  init?(_ health: SshServersModel.Health) {
+  init?(_ health: SshServerHealth) {
     switch health {
     case .newKey:
       text = Text("You haven't trusted its key yet")
@@ -271,8 +266,12 @@ struct SshProblem {
       text = Text("Its host key has changed")
       serious = true
       key = true
+    case .authFailed:
+      text = Text("It refused the sign-in")
+      serious = true
+      key = false
     case .failed(let why):
-      text = Text(verbatim: why)
+      text = why.map { Text(verbatim: $0) } ?? Text("It can't be reached")
       serious = true
       key = false
     case .unknown, .ready, .gitOnly: return nil
@@ -373,7 +372,7 @@ struct SshKeyBody: View {
   let busy: Bool
   @Binding var failure: String?
   let refuse: () -> Void
-  let trust: () -> Void
+  let trust: (() -> Void)?
 
   private var changed: Bool { probe.status == .mismatch }
 
@@ -389,14 +388,16 @@ struct SshKeyBody: View {
           Label(changed ? "Keep blocked" : "Don't trust", image: .close).labelStyle(SetAnswerLabel())
         }
         .setAnswer(yes: false)
-        Button(action: trust) {
-          if busy {
-            ProgressView()
-          } else {
-            Label(changed ? "Trust new key" : "Trust", image: .check).labelStyle(SetAnswerLabel())
+        if let trust {
+          Button(action: trust) {
+            if busy {
+              ProgressView()
+            } else {
+              Label(changed ? "Trust new key" : "Trust", image: .check).labelStyle(SetAnswerLabel())
+            }
           }
+          .setAnswer(yes: true, quiet: changed)
         }
-        .setAnswer(yes: true, quiet: changed)
       }
       .disabled(busy)
       .padding(16)
@@ -496,9 +497,14 @@ private struct SshAddDrawer: View {
     }
   }
 
+  private var title: Text {
+    guard case .confirm(let probe) = addition.phase else { return Text("Add server") }
+    return probe.status == .mismatch ? Text("Its host key has changed") : Text("First time connecting to this server")
+  }
+
   var body: some View {
     VStack(spacing: 0) {
-      SetDrawerBar(title: addition.target == nil ? Text("Add server") : Text("First time connecting to this server"))
+      SetDrawerBar(title: title)
       if addition.target == nil {
         Segmented(selection: selection, options: [.typed, .config], large: true) { option in
           switch option {

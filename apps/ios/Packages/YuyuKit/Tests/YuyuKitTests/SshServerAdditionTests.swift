@@ -186,7 +186,10 @@ struct SshServerAdditionTests {
   @Test func keepFinishesSavingAfterClose() async {
     let vault = Vault()
     var closed = false
-    let add = SshServerAddition(client: HostClient(channel: vault)) { _, dismissed in closed = dismissed }
+    let add = SshServerAddition(client: HostClient(channel: vault)) { _, dismissed, connection in
+      closed = dismissed
+      #expect(connection == nil)
+    }
     await add.connect(server, credential: typed)?.value
     vault.interrupt = { _ = add.cancel() }
     await add.keep(server, credential: typed)?.value
@@ -227,7 +230,9 @@ struct SshServerAdditionTests {
       vault.skipTrust = failure == "skipped"
       vault.changeTarget = failure == "changed"
       vault.rejected = [failure]
-      let add = vault.start()
+      let add = SshServerAddition(client: HostClient(channel: vault)) { _, _, connection in
+        #expect(connection == nil)
+      }
       await add.connect(server, credential: typed)?.value
       #expect(add.phase == (failure == "sshVault.get" ? .unconfirmed : .trustFailed))
       #expect(!vault.methods.contains(remove))
@@ -267,7 +272,8 @@ struct SshServerAdditionTests {
   @Test(arguments: ["trust", "decline", "close", "empty", "missing", "wrong", "rebound"])
   func gitOnlyNeedsConfirmationWithoutKey(_ action: String) async {
     let vault = Vault()
-    let add = vault.start()
+    var connection: SshServerAddition.Connection?
+    let add = SshServerAddition(client: HostClient(channel: vault)) { _, _, result in connection = result }
     vault.result = ["status": "git_only", "latencyMs": 31]
     var answer = offered.objectValue ?? [:]
     if action == "wrong" { answer["host"] = "other" }
@@ -275,6 +281,7 @@ struct SshServerAdditionTests {
     vault.savedProbe = action == "empty" ? [] : [.object(answer)]
     await add.connect(server, credential: typed)?.value
     #expect(vault.methods == [probe, login, save, check])
+    #expect(connection == nil)
     #expect(vault.calls.last?.params["serverIds"] == ["s"])
     if ["empty", "missing", "wrong"].contains(action) {
       #expect(add.phase == .trustFailed)
@@ -300,6 +307,7 @@ struct SshServerAdditionTests {
       await first?.value
       #expect(vault.methods == [probe, login, save, check, "sshVault.get", trust])
       #expect(add.phase == .saved)
+      #expect(connection != nil)
     } else {
       if action == "close" { await add.cancel()?.value } else { add.refuse() }
       #expect(add.phase == .trustFailed)
@@ -311,17 +319,38 @@ struct SshServerAdditionTests {
   func refreshedListKeepsProbe(_ status: SshProbeStatus) async throws {
     let vault = Vault()
     let client = HostClient(channel: vault)
-    let add = SshServerAddition(client: client)
-    var response = reply(status).objectValue ?? [:]
-    response["latencyMs"] = 37
-    vault.result = .object(response)
-    await add.connect(server, credential: typed)?.value
+    var added: SshServerAddition.Connection?
+    let add = SshServerAddition(client: client) { _, _, result in added = result }
+    if status == .gitOnly {
+      vault.result = reply(.newFingerprint)
+      await add.connect(server, credential: typed)?.value
+      vault.result = ["status": "git_only", "latencyMs": 37]
+      await add.trust()?.value
+    } else {
+      var response = reply(status).objectValue ?? [:]
+      response["latencyMs"] = 37
+      vault.result = .object(response)
+      await add.connect(server, credential: typed)?.value
+    }
     let snapshot = try await client.sshVaultDetails()
     let row = try #require(snapshot.activeServers.first)
-    #expect(row.lastCheck?.status == (status == .verified ? "ready" : "git_only"))
-    #expect(row.lastCheck?.latencyMs == 37)
-    #expect(snapshot.activeServers.count { $0.lastCheck?.status == "ready" } == (status == .verified ? 1 : 0))
-    #expect(vault.methods == [probe, login, save, trust, "sshVault.get"])
+    #expect(row.lastCheck == nil)
+    let connection = try #require(added)
+    var probes: [String: SshProbeResult] = [:]
+    var changed = snapshot
+    changed.servers[0].host = "other"
+    connection.apply(to: &probes, after: changed)
+    #expect(probes.isEmpty)
+    connection.apply(to: &probes, after: snapshot)
+    #expect(probes["s"]?.serverId == row.id)
+    #expect(probes["s"]?.latencyMs == 37)
+    let health = SshServerHealth.status(of: row, probes: probes)
+    #expect(health == (status == .verified ? .ready(ms: 37) : .gitOnly))
+    let tally = SshServerHealth.tally(snapshot.activeServers, probes: probes)
+    #expect(tally.ready == (status == .verified ? 1 : 0))
+    #expect(tally.waiting == 0)
+    let attempts = status == .verified ? [probe] : [probe, probe]
+    #expect(vault.methods == attempts + [login, save, trust, "sshVault.get"])
   }
 
   @Test(arguments: [false, true])
@@ -366,7 +395,13 @@ struct SshServerAdditionTests {
     if reason != "unreachable" { failure["jumpKey"] = ["reason": .string(reason)] }
     vault.result = .object(failure)
     await add.connect(server, credential: typed)?.value
-    #expect(add.phase != .refused(.unreachable))
+    let expected: SshServerAddition.Reason
+    switch reason {
+    case "changed": expected = .jumpChanged
+    case "unverified": expected = .jumpUnverified
+    default: expected = .jumpFailed
+    }
+    #expect(add.phase == .refused(.unreachable, reason: expected))
     #expect(add.target == nil)
     #expect(add.trust() == nil)
     #expect(vault.methods == [probe])

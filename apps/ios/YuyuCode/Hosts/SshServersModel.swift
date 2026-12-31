@@ -46,47 +46,13 @@ final class SshServersModel {
 
   // MARK: State
 
-  /// How a server is now.
-  enum Health: Equatable {
-    case unknown, ready(ms: Int?), gitOnly
-    /// It waits for the owner: its key is new or another one.
-    case newKey, changedKey
-    case failed(String)
-
-    var needsYou: Bool {
-      switch self {
-      case .newKey, .changedKey, .failed: true
-      case .unknown, .ready, .gitOnly: false
-      }
-    }
-  }
-
-  func health(_ server: SshVaultServer) -> Health {
-    if let probe = probes[server.id] {
-      switch probe.status {
-      case .verified: return .ready(ms: probe.latencyMs)
-      case .gitOnly: return .gitOnly
-      case .newFingerprint: return .newKey
-      case .mismatch: return .changedKey
-      case .authFailed: return .failed(String(localized: "It refused the sign-in"))
-      case .unreachable: return .failed(String(localized: "It can't be reached"))
-      case .error: return .failed(probe.error ?? String(localized: "It can't be reached"))
-      }
-    }
-    guard let check = server.lastCheck else { return server.hostKey == nil ? .newKey : .unknown }
-    switch check.status {
-    case "ready": return .ready(ms: check.latencyMs.map { Int($0) })
-    case "git_only": return .gitOnly
-    case "new_host_key": return .newKey
-    case "host_key_changed": return .changedKey
-    case "signin_failed": return .failed(String(localized: "It refused the sign-in"))
-    default: return .failed(String(localized: "It can't be reached"))
-    }
+  func health(_ server: SshVaultServer) -> SshServerHealth {
+    SshServerHealth.status(of: server, probes: probes)
   }
 
   // MARK: Reading
 
-  func load() async {
+  func load(adding connection: SshServerAddition.Connection? = nil) async {
     guard host.state.isConnected else { return }
     do {
       async let snap = host.client.sshVaultDetails()
@@ -94,6 +60,7 @@ final class SshServersModel {
       async let open = host.client.listSshForwards()
       async let ran = host.client.querySshAudit(SshAuditQuery(limit: 200))
       snapshot = try await snap
+      connection?.apply(to: &probes, after: snapshot)
       leases = (try? await held) ?? []
       forwards = (try? await open) ?? []
       records = (try? await ran) ?? []
