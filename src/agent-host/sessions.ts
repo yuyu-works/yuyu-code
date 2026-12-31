@@ -10042,6 +10042,7 @@ export class SessionManager {
     // New to the list, so it is no session left without activity, however long ago the run was.
     record.unarchivedAt = this.now()
     delete record.routine
+    delete record.routineOpened
     delete record.routineRunHold
     delete record.bot
     delete record.botDelivery
@@ -20545,6 +20546,11 @@ export class SessionManager {
     digest = false,
   ): Promise<SessionSnapshot> {
     this.runRemovals.retain(sessionId)
+    const run = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (run?.origin === 'routine' && !run.routineOpened) {
+      run.routineOpened = true
+      if (this.records.has(sessionId)) this.saveIndex(sessionId)
+    }
     this.checkRemoteRetry(sessionId)
     this.importTimes.check(sessionId)
     const inFlightSync = this.outsideSyncing.get(sessionId)
@@ -48612,9 +48618,7 @@ export class SessionManager {
       await this.settled(sessionId)
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
-      if (removal) {
-        removal.commit(all.length !== 1 || this.stillInUse(record, sessionId))
-      }
+      removal?.commit(all.length !== 1 || this.stillInUse(record, sessionId))
       for (const item of all) {
         this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
@@ -48775,11 +48779,8 @@ export class SessionManager {
   /** Whether a session is pinned, open, at work, or has something left to do or to hear. */
   private stillInUse(record: SessionRecord, removing?: string): boolean {
     const live = this.live.get(record.id)
-    if (record.origin === 'subagent')
-      return live !== undefined && this.subagentActivity(live) !== null
-    const changing =
-      removing !== undefined &&
-      (this.userActions.has(record.id) || this.configQueues.has(record.id))
+    if (record.origin !== 'routine') return true
+    const changing = this.userActions.has(record.id) || this.configQueues.has(record.id)
     return (
       takenOver(record, live, changing) ||
       record.pinnedAt !== undefined ||

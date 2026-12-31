@@ -483,7 +483,7 @@ it('keeps the run of a Bot then without the Bot, whose own folder is no project'
   const changed = await run('not committed', ({ worktree }) =>
     writeFile(path.join(worktree!.path, 'notes.md'), 'Notes'),
   )
-  await run('nothing changed', async () => {})
+  const cancelled = await run('cancelled by user', async () => {})
   const inOwnFolder = await createRoutine(window, { botId })
   const pinned = await runsOf(started, inOwnFolder).run('pinned', ({ id }) =>
     window.request('sessions.pin', { sessionId: id, pinned: true }),
@@ -492,12 +492,13 @@ it('keeps the run of a Bot then without the Bot, whose own folder is no project'
 
   await deleteElsewhere(started, inProject)
   await deleteElsewhere(started, inOwnFolder)
-  expect(kept()).toEqual(['not committed'])
+  expect(kept()).toEqual(['not committed', 'cancelled by user'])
   await window.request('bots.delete', { botId, keepSessions: false })
   const listed = await window.request('sessions.list', {})
   const of = (sessionId: string) => listed.find(({ id }) => id === sessionId)
   const own = { origin: 'user', bot: null, routine: null, title: 'Triage' }
   expect(of(changed)).toMatchObject({ ...own, worktree, projectPath: host.project })
+  expect(of(cancelled)).toMatchObject({ ...own, projectPath: host.project })
   expect(await readFile(path.join(worktree!.path, 'notes.md'), 'utf8')).toBe('Notes')
   expect(of(pinned)).toMatchObject({ ...own, scratch: true, pinnedAt: expect.any(Number) })
   expect(await readdir(of(pinned)!.projectPath)).toEqual([])
@@ -989,6 +990,87 @@ it.each(['opened', 'unopened', 'retry'])(
     expect((await next.window.open(sessionId)).session.origin).toBe('user')
   },
 )
+
+it.each(['open', 'child mode', 'untouched child'] as const)(
+  'keeps a previously used run across restart (%s)',
+  async (action) => {
+    const options = { ...CODEX, userDataPath: await tempFolder('yuyu-run-used-') }
+    const first = await start(options)
+    const { window } = first
+    const routineId = await createRoutine(window, FULL_ACCESS)
+    const { run } = runsOf(first, routineId)
+    const unused = await run('untouched')
+    const root = await run('used')
+    const child = action === 'open' ? null : await startFrom(first, root)
+    if (!child)
+      await first.host
+        .connect({ id: 'phone', name: 'Phone' })
+        .request('sessions.open', { sessionId: root })
+    else if (action === 'child mode') {
+      await window.request('sessions.setConfigOption', {
+        sessionId: child,
+        optionId: 'mode',
+        value: 'read-only',
+      })
+    }
+    await window.request('sessions.show', { sessionIds: [] })
+    await first.host.stop()
+    const next = await start(options)
+    await deleteElsewhere(next, routineId)
+    expect(next.host.host.sessions.has(unused)).toBe(false)
+    expect((await next.window.open(root)).session.origin).toBe('user')
+    if (child) {
+      await next.window.open(child)
+      expect(modeOf(next.window, child)).toBe(action === 'child mode' ? 'read-only' : 'agent')
+    }
+  },
+)
+
+it('keeps a child mode chosen while another run is being checked', async () => {
+  const started = await start(CODEX)
+  const { host, window } = started
+  const { sessions } = host.host
+  const routineId = await createRoutine(window, FULL_ACCESS)
+  const { run } = runsOf(started, routineId)
+  const root = await run('has a child')
+  const child = await startFrom(started, root)
+  const first = await run('untouched')
+  const internals = sessions as unknown as {
+    live: Map<string, { connection: AgentConnection }>
+  }
+  const { connection } = internals.live.get(child)!
+  const change = connection.setConfigOption.bind(connection)
+  const resume = Promise.withResolvers<void>()
+  const changing = vi
+    .spyOn(connection, 'setConfigOption')
+    .mockImplementationOnce(async (...args) => {
+      await resume.promise
+      return change(...args)
+    })
+  const setting = window.request('sessions.setConfigOption', {
+    sessionId: child,
+    optionId: 'mode',
+    value: 'read-only',
+  })
+  try {
+    await vi.waitFor(() => expect(changing).toHaveBeenCalled(), PATIENT)
+    await window.request('sessions.show', { sessionIds: [] })
+    const check = sessions.mustStay.bind(sessions)
+    vi.spyOn(sessions, 'mustStay').mockImplementationOnce(async (id) => {
+      expect(id).toBe(first)
+      resume.resolve()
+      await setting
+      return check(id)
+    })
+    await deleteElsewhere(started, routineId)
+  } finally {
+    resume.resolve()
+    await setting
+  }
+  expect(sessions.has(first)).toBe(false)
+  expect(sessions.summary(root).origin).toBe('user')
+  expect(modeOf(window, child)).toBe('read-only')
+})
 
 async function runWithAnotherProject() {
   const started = await start(CODEX)

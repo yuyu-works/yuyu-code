@@ -188,15 +188,17 @@ function newRemoval(root: string): PendingRemoval {
   }
 }
 
-// A mode change can take over a run without adding anything to its message history.
+// Opening a run or choosing its mode need not leave anything in its message history.
 export function takenOver(
   record: SessionRecord,
   live: Live | undefined,
   changing: boolean,
 ): boolean {
   return (
-    record.origin === 'routine' &&
-    (!managedRun(record) || live?.routineUserTakenOver === true || changing)
+    record.routineOpened === true ||
+    !managedRun(record) ||
+    live?.routineUserTakenOver === true ||
+    changing
   )
 }
 
