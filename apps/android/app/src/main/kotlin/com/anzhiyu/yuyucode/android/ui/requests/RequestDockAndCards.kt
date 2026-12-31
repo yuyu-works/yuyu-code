@@ -139,6 +139,8 @@ import com.anzhiyu.yuyucode.android.ui.workflow.paceName
 import com.anzhiyu.yuyucode.android.ui.workflow.startsText
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
+import com.anzhiyu.yuyucode.android.ui.bots.BotV2Labels
+import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.ControlAskEntry
 import com.anzhiyu.yuyucode.kit.model.ControlSurface
@@ -526,7 +528,7 @@ internal fun RequestInteractiveContent(
 ) {
     val haptics = rememberYuyuHaptics()
     val pause = LocalAnswerPause.current?.pause
-    val folds = remember(request.answerKey) { RequestFolds() }
+    val folds = remember(request.answerKey, request as? ThreadRequest.BotTargetAccess) { RequestFolds() }
     val hapticOnAnswer: (String, Map<String, Any?>) -> Unit = answer@{ decision, payload ->
         // Also for what is not a tap, such as a screen reader's or a keyboard's click.
         if (pause?.active == true) return@answer
@@ -4202,7 +4204,8 @@ private fun BotTargetAccessRequestBody(
 ) {
     val colors = Palette.colors
     val entry = request.entry
-    val summary = remember(entry) { buildBotTargetAccessCardSummary(entry) }
+    var selectedLevel by remember(entry) { mutableStateOf(entry.requestedLevel) }
+    val summary = remember(entry, selectedLevel) { buildBotTargetAccessCardSummary(entry, selectedLevel) }
     if (summary.isHandoff) {
         val review = remember(entry) { HandoffReview(entry) }
         val folds = LocalRequestFolds.current
@@ -4311,7 +4314,7 @@ private fun BotTargetAccessRequestBody(
                     )
                 }
             }
-            com.anzhiyu.yuyucode.android.ui.bots.BotGrantLevelPill(entry.requestedLevel)
+            com.anzhiyu.yuyucode.android.ui.bots.BotGrantLevelPill(selectedLevel)
         }
         val rawPath = entry.requestedProjectPath?.trim()?.takeIf { it.isNotEmpty() }
         if (rawPath != null) {
@@ -4331,12 +4334,27 @@ private fun BotTargetAccessRequestBody(
             }
         }
         if (entry.reason.isNotBlank()) RequestReasonQuote(entry.reason)
+        summary.projectNote?.let {
+            if (entry.requestedLevel != BotGrantLevel.READ) {
+                YuyuSegmentedControl(
+                    options = BotGrantLevel.upTo(entry.requestedLevel).map { level -> level to BotV2Labels.grantLevelLabel(level) },
+                    selected = selectedLevel,
+                    onSelect = { selectedLevel = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Text(
+                text = it, style = YuyuType.facts,
+                color = if (summary.preview?.level == BotGrantLevel.FULL) colors.dangerStrong else colors.ink,
+            )
+        }
         val paths = entry.requestedProjectPath?.let { listOf(it) }
         val mode = if (paths != null) BotHostProjectMode.SELECTED_PROJECTS else BotHostProjectMode.ALL_PROJECTS
         val payload = buildMap<String, Any?> {
             put("projectMode", mode)
             if (paths != null) put("projectPaths", paths)
-            put("level", entry.requestedLevel)
+            put("level", selectedLevel)
+            summary.preview?.let { put("grantPreview", it) }
         }
         val promotePayload = payload + ("registerProject" to true)
         if (LocalRequestFolds.current?.any == true) {

@@ -45,8 +45,9 @@ struct BotProjectsPage: View {
             BotPlaceAsk(
               entry: item.entry, failure: asks.failure(host, item.ask.sessionId, entryId: item.ask.entryId),
               disabled: !online,
-              answer: { answer(item.ask, item.entry, decision: $0, level: $1) },
+              answer: { answer(item.ask, item.entry, decision: $0, level: $1, preview: $2) },
               openChat: { openChat(forSessionId: item.ask.sessionId) })
+            .id(item.entry)
           }
         } header: {
           Text("Asking now").foregroundStyle(Palette.att)
@@ -204,7 +205,7 @@ struct BotProjectsPage: View {
 
   private func answer(
     _ ask: BotGrantAsk, _ entry: BotTargetAccessEntry, decision: BotTargetAccessDecision,
-    level: BotGrantLevel?
+    level: BotGrantLevel?, preview: BotTargetGrantPreview?
   ) {
     let answerer = asks.answerer(host, ask.sessionId, entryId: ask.entryId)
     guard decision != .decline else {
@@ -223,7 +224,7 @@ struct BotProjectsPage: View {
       projectMode: .selectedProjects,
       projectPaths: [projectPath],
       level: BotGrantLevel.minLevel(level, entry.requestedLevel),
-      registerProject: nil)
+      registerProject: nil, preview: preview)
   }
 
   private func openChat(forSessionId sessionId: String) {
@@ -261,13 +262,13 @@ private struct BotPlaceAsk: View {
   let entry: BotTargetAccessEntry
   let failure: String?
   let disabled: Bool
-  let answer: (BotTargetAccessDecision, BotGrantLevel?) -> Void
+  let answer: (BotTargetAccessDecision, BotGrantLevel?, BotTargetGrantPreview?) -> Void
   let openChat: () -> Void
   @State private var chosen: BotGrantLevel
 
   init(
     entry: BotTargetAccessEntry, failure: String?, disabled: Bool,
-    answer: @escaping (BotTargetAccessDecision, BotGrantLevel?) -> Void,
+    answer: @escaping (BotTargetAccessDecision, BotGrantLevel?, BotTargetGrantPreview?) -> Void,
     openChat: @escaping () -> Void
   ) {
     self.entry = entry
@@ -332,15 +333,17 @@ private struct BotPlaceAsk: View {
       }
       if let failure { Text(verbatim: failure).yuyuFont(.facts).foregroundStyle(Palette.danger) }
       if canAllowInline {
+        let preview = entry.requestedFolder == true ? nil : entry.projectGrantPreview(at: chosen)
+        if let preview { BotProjectGrantNote(preview: preview) }
         HStack(spacing: 8) {
           Button {
-            answer(.decline, nil)
+            answer(.decline, nil, nil)
           } label: {
             Label("Deny", image: .close)
           }
           .buttonStyle(.secondary(.regular, fill: true))
           Button {
-            answer(.allowOnce, chosen)
+            answer(.allowOnce, chosen, nil)
           } label: {
             Label("Allow once", image: .check)
           }
@@ -348,7 +351,7 @@ private struct BotPlaceAsk: View {
         }
         .disabled(disabled)
         Button {
-          answer(.allowPermanent, chosen)
+          answer(.allowPermanent, chosen, preview)
         } label: {
           Label {
             Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: entry, level: chosen))
@@ -362,7 +365,7 @@ private struct BotPlaceAsk: View {
       } else {
         HStack(spacing: 8) {
           Button {
-            answer(.decline, nil)
+            answer(.decline, nil, nil)
           } label: {
             Label("Deny", image: .close)
           }
@@ -384,7 +387,6 @@ private struct BotPlaceAsk: View {
       }
     }
     .padding(.vertical, 3)
-    .onChange(of: entry) { _, _ in chosen = entry.requestedLevel }
     .yuyuProtectedSurface()
   }
 }

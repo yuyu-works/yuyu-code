@@ -24,6 +24,7 @@ import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotTargetGrantPreview
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
@@ -459,6 +460,7 @@ suspend fun HostClient.answerBotTargetAccess(
     registerProject: Boolean? = null,
     handoffFullTextShown: Boolean = false,
     grantRevision: Long? = null,
+    preview: BotTargetGrantPreview? = null,
 ) {
     send(
         "sessions.answerBotTargetAccess",
@@ -476,6 +478,13 @@ suspend fun HostClient.answerBotTargetAccess(
                 if (grantRevision != null) put("grantRevision", grantRevision)
                 put("shown", buildJsonArray {
                     add(JsonPrimitive("handoff"))
+                    if (preview != null && decision == BotTargetAccessDecision.ALLOW_PERMANENT &&
+                        preview.entry.id == entryId && preview.entry.grantRevision == grantRevision &&
+                        projectMode == BotHostProjectMode.SELECTED_PROJECTS &&
+                        projectPaths == listOf(preview.entry.requestedProjectPath) &&
+                        preview.selected == (level ?: preview.entry.requestedLevel) && preview.level.rank > preview.selected.rank &&
+                        (registerProject == true) == (preview.entry.registerProjectOnly || preview.entry.requestedFolder == true)
+                    ) add(JsonPrimitive("grantOutcome"))
                     if (handoffFullTextShown && decision == BotTargetAccessDecision.ALLOW_ONCE &&
                         projectMode == BotHostProjectMode.ALL_PROJECTS && projectPaths == null &&
                         level == BotGrantLevel.READ && registerProject != true

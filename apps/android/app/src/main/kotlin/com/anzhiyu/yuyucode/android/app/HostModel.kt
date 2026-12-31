@@ -234,6 +234,7 @@ import com.anzhiyu.yuyucode.kit.model.BotDispatchParams
 import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExportResult
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotTargetGrantPreview
 import com.anzhiyu.yuyucode.kit.model.BotHandoffResult
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
@@ -6885,6 +6886,7 @@ class HostModel(
         level: BotGrantLevel? = null,
         registerProject: Boolean? = null,
         grantRevision: Long? = null,
+        preview: BotTargetGrantPreview? = null,
     ): Result<Unit>? {
         val allows = decision != BotTargetAccessDecision.DECLINE
         val grantsFull = allows && level == BotGrantLevel.FULL
@@ -6899,6 +6901,7 @@ class HostModel(
                     level = level,
                     registerProject = registerProject,
                     grantRevision = grantRevision,
+                    preview = preview,
                 )
             }
         }

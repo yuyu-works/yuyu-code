@@ -58,8 +58,8 @@ struct BotTargetAccessInlineTests {
     #expect(placeAskBody.contains("BotTargetAccessCopy.placeLine("))
     #expect(placeAskBody.contains("BotTargetAccessCopy.permanentAllowTitle("))
     #expect(placeAskBody.contains("AgentWords(words: [entry.reason])"))
-    #expect(placeAskBody.contains("answer(.allowOnce, chosen)"))
-    #expect(placeAskBody.contains("answer(.allowPermanent, chosen)"))
+    #expect(placeAskBody.contains("answer(.allowOnce, chosen, nil)"))
+    #expect(placeAskBody.contains("answer(.allowPermanent, chosen, preview)"))
     #expect(placeAskBody.contains("Review in chat"))
     #expect(placeAskBody.contains("openChat()"))
   }
@@ -94,6 +94,12 @@ struct BotTargetAccessInlineTests {
     #expect(answerer.contains("reviewed: reviewedTarget"))
     #expect(answerer.contains("currentRequest?(openId) == reviewed"))
     #expect(answerer.contains("botTargetLevels[entry]"))
+    for file in ["Requests/RequestCard", "Requests/RequestDock", "Bots/BotThreadCardsV2", "Bots/BotTasksView", "Bots/BotAccessPages"] {
+      let source = try read("YuyuCode/\(file).swift")
+      #expect(source.contains("BotProjectGrantNote(preview: preview)"))
+      #expect(source.contains("preview: preview"))
+    }
+    #expect(choices.contains("preview: BotTargetGrantPreview? = nil"))
   }
 
   @Test func registerProjectAndPromoteNameGrantLevelAndGuardFullAccess() throws {

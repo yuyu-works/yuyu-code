@@ -57,6 +57,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotTargetGrantPreview
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotSshAccessDecision
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
@@ -881,6 +882,7 @@ internal fun answerCall(
                         level = level,
                         registerProject = registerProject,
                         grantRevision = request.entry.grantRevision,
+                        preview = (payload["grantPreview"] as? BotTargetGrantPreview)?.takeIf { it.entry == request.entry },
                         handoffFullTextShown = review?.fullTextShown == true,
                     )
                 })

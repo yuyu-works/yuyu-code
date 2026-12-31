@@ -243,7 +243,7 @@ struct RequestAnswerer {
   func botTargetAccess(
     _ entryId: String, decision: BotTargetAccessDecision,
     projectMode: BotHostProjectMode? = nil, projectPaths: [String]? = nil, level: BotGrantLevel? = nil,
-    registerProject: Bool? = nil
+    registerProject: Bool? = nil, preview: BotTargetGrantPreview? = nil
   ) {
     send(
       allows: decision != .decline, choosesFullAccess: decision != .decline && level == .full,
@@ -252,7 +252,7 @@ struct RequestAnswerer {
       try await $0.answerBotTargetAccess(
         $1, entryId: entryId, decision: decision,
         projectMode: projectMode, projectPaths: projectPaths, level: level,
-        registerProject: registerProject, reviewed: reviewedTarget)
+        registerProject: registerProject, reviewed: reviewedTarget, preview: preview)
     }
   }
 

@@ -83,6 +83,44 @@ struct AnswerShownDeclarationTests {
     }
   }
 
+  @Test func targetGrantPreviewBindsSourceLevelAndRevision() async throws {
+    let channel = ShownRecordingChannel()
+    let client = HostClient(channel: channel)
+    for register in [true, false] {
+      var card = BotTargetAccessEntry(
+        id: "target", botId: "b", botName: "Bot", botHandle: "bot", requestedProjectPath: "/repo",
+        requestedFolder: register, registerProjectOnly: register, level: .commands, grantsChecked: true,
+        existingFolderGrantLevel: .write, existingComputerGrantLevel: .full)
+      card.grantRevision = 1
+      let old = try #require(card.projectGrantPreview(at: .read))
+      #expect(old.level == .full && old.computer)
+      try await client.answerBotTargetAccess(
+        "s", entryId: card.id, decision: .allowPermanent, projectMode: .selectedProjects,
+        projectPaths: ["/repo"], level: .read, registerProject: register, reviewed: card, preview: old)
+      #expect(channel.last?.params["shown"] == .array([.string("handoff"), .string("grantOutcome")]))
+      card.grantRevision = 2
+      card.existingComputerGrantLevel = nil
+      let selected = try #require(card.projectGrantPreview(at: .commands))
+      #expect(selected.level == .commands && !selected.computer)
+      let preview = try #require(card.projectGrantPreview(at: .read))
+      #expect(preview.level == .write && !preview.computer)
+      for shown in [nil, old, selected, preview] {
+        try await client.answerBotTargetAccess(
+          "s", entryId: card.id, decision: .allowPermanent, projectMode: .selectedProjects,
+          projectPaths: ["/repo"], level: .read, registerProject: register, reviewed: card, preview: shown)
+        let expected: JSONValue = shown == preview ? ["handoff", "grantOutcome"] : ["handoff"]
+        #expect(channel.last?.params["shown"] == expected)
+        #expect(channel.last?.params["grantRevision"] == .int(2))
+      }
+      for decision: BotTargetAccessDecision in [.allowOnce, .decline, .allowPermanent] {
+        try await client.answerBotTargetAccess(
+          "s", entryId: card.id, decision: decision, projectMode: .selectedProjects,
+          projectPaths: ["/repo"], level: .commands, registerProject: register, reviewed: card, preview: selected)
+        #expect(channel.last?.params["shown"] == .array([.string("handoff")]))
+      }
+    }
+  }
+
   @Test func answerBotTargetAccessDeclaresShownHandoff() async throws {
     let channel = ShownRecordingChannel()
     try await HostClient(channel: channel).answerBotTargetAccess(

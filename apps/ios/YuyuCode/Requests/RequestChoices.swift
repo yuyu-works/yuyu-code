@@ -43,7 +43,9 @@ extension OpenRequest {
 
   /// The answers given in place; none for the requests answered in a form of their own (questions,
   /// plans, MCP forms, publishes and reports).
-  func answers(_ source: RequestAnswerer, drafts: RequestDrafts? = nil) -> [RequestAnswer] {
+  func answers(
+    _ source: RequestAnswerer, drafts: RequestDrafts? = nil, preview: BotTargetGrantPreview? = nil
+  ) -> [RequestAnswer] {
     let answerer = source.reviewing(self)
     func main(
       _ id: String, _ title: Text, icon: ImageResource = .check, outlined: Bool = false,
@@ -205,7 +207,8 @@ extension OpenRequest {
       func answer(_ decision: BotTargetAccessDecision, register: Bool? = nil) {
         guard decision != .decline else { return answerer.botTargetAccess(e.id, decision: .decline) }
         answerer.botTargetAccess(
-          e.id, decision: decision, projectMode: mode, projectPaths: paths, level: level, registerProject: register)
+          e.id, decision: decision, projectMode: mode, projectPaths: paths, level: level, registerProject: register,
+          preview: preview)
       }
       if e.handoff != nil {
         return [

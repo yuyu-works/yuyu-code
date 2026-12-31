@@ -30,6 +30,7 @@ import {
   botChangeGrantLineKey,
   botGrantDisplayLabel,
   botGrantLevelsUpTo,
+  botProjectGrantPreview,
   botTargetAccessRequestedLevel,
   minBotGrantLevel,
   visibleInlineText,
@@ -1297,14 +1298,22 @@ export struct RequestDock {
     return false;
   }
 
+  private dockActionKey(): string {
+    return this.shownKey() + (this.current()?.kind === 'bot_target_access' ? this.botGrantLevel : '');
+  }
+
   private dockAction(actionId: string): () => void {
-    const key = this.shownKey();
+    const key = this.dockActionKey();
+    const preview = botProjectGrantPreview(this.current()?.entry?.botTargetAccess, this.botGrantLevel, this.lang);
+    const shown = preview?.higher === true &&
+      actionId === (preview.register ? 'allow_permanent_register' : 'allow_permanent');
     return (): void => {
-      if (key === this.shownKey()) void this.runAction(this.current()!, actionId);
+      if (key === this.dockActionKey()) void this.runAction(this.current()!, actionId, shown);
     };
   }
 
-  private async runAction(req: OpenRequest, actionId: string): Promise<void> {
+  private async runAction(req: OpenRequest, actionId: string, outcomeShown: boolean = false): Promise<void> {
+    const reviewedLevel = this.botGrantLevel;
     if (this.answersWait) return;
     if (actionId === OPEN_TARGET || (!this.isRefusal(req, actionId) && this.allowStep(req) !== 'now')) {
       const step = this.allowStep(req);
@@ -1377,6 +1386,7 @@ export struct RequestDock {
           break;
         }
         case 'bot_target_access': {
+          if (reviewedLevel !== this.botGrantLevel) return undefined;
           const e = req.entry?.botTargetAccess;
           const handoff = e?.handoff !== undefined;
           const registerProject = !handoff && actionId === 'allow_permanent_register' ? true : undefined;
@@ -1400,7 +1410,7 @@ export struct RequestDock {
               ? undefined
               : minBotGrantLevel(this.botGrantLevel, botTargetAccessRequestedLevel(e)),
             registerProject,
-            decision !== 'decline' ? ['handoff'] : undefined,
+            decision === 'decline' ? undefined : (outcomeShown ? ['handoff', 'grantOutcome'] : ['handoff']),
             this.check, e?.grantRevision,
           );
           outcome = {};
@@ -2734,6 +2744,13 @@ export struct RequestDock {
                 .borderRadius(11)
                 .backgroundColor(this.approvalPalette().subtle);
 
+                if (botProjectGrantPreview(this.current()!.entry!.botTargetAccess, this.botGrantLevel, this.lang) !== undefined) {
+                  Text(botProjectGrantPreview(this.current()!.entry!.botTargetAccess, this.botGrantLevel, this.lang)!.text)
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontColor(botProjectGrantPreview(this.current()!.entry!.botTargetAccess, this.botGrantLevel, this.lang)!.level === 'full'
+                      ? this.approvalPalette().dangerStrong : this.approvalPalette().ink)
+                    .width('100%');
+                }
                 if (this.botTargetGrantLevels().length > 1) {
                   Text(requestStrings(this.lang).botGrantLevelLabel)
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
@@ -3336,7 +3353,7 @@ export struct RequestDock {
                     .opacity(this.isAllowActionCooling(this.current()!, act.id) ? 0.45 : 1)
                     .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, act.id))
                     .onClick(this.dockAction(act.id));
-                  }, (act: DockActionSpec): string => `${this.shownKey()}-${act.id}-${act.label}`);
+                  }, (act: DockActionSpec): string => `${this.dockActionKey()}-${act.id}-${act.label}`);
                 }
                 .width('100%');
               }
@@ -3381,7 +3398,7 @@ export struct RequestDock {
                 .opacity(this.isAllowActionCooling(this.current()!, act.id) ? 0.45 : 1)
                 .enabled(this.online && !this.isReqBusy(this.current()!.id) && !this.isAllowActionCooling(this.current()!, act.id))
                 .onClick(this.dockAction(act.id));
-              }, (act: DockActionSpec): string => `${this.shownKey()}-ex-${act.id}-${act.label}`);
+              }, (act: DockActionSpec): string => `${this.dockActionKey()}-ex-${act.id}-${act.label}`);
             }
             .width('100%');
           }

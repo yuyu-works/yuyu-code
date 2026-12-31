@@ -3090,6 +3090,39 @@
         }
       }
     },
+    "Project access: %@ (existing computer grant)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目生效权限：%@（沿用整机授权）"
+          }
+        }
+      }
+    },
+    "Project access: %@ (existing path grant)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目生效权限：%@（沿用已有路径授权）"
+          }
+        }
+      }
+    },
+    "Project access: %@ (selected level)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目生效权限：%@（按所选档位）"
+          }
+        }
+      }
+    },
     "Project removal approved": {
       "extractionState": "manual",
       "localizations": {

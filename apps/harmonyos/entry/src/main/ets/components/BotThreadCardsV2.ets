@@ -23,6 +23,7 @@ import {
   botTargetAccessAllowedUnknownText,
   botTargetAccessReceipt,
   botTargetAccessRegistrationReceiptText,
+  botProjectGrantPreview,
   botTargetAccessRequestedLevel,
   minBotGrantLevel,
   visibleInlineText,
@@ -818,14 +819,18 @@ export struct BotTargetAccessCard {
     const id = this.entry.id;
     const revision = this.entry.grantRevision;
     const level = this.chosenLevel;
+    const preview = botProjectGrantPreview(this.entry, level, this.lang);
+    const shown = decision === 'allow_permanent' && preview?.higher === true && register === preview.register;
     return (): void => {
       if (id === this.entry.id && revision === this.entry.grantRevision && level === this.chosenLevel) {
-        void this.submit(decision, register);
+        void this.submit(decision, register, shown);
       }
     };
   }
 
-  private async submit(decision: BotTargetAccessDecision, registerProject: boolean = false): Promise<void> {
+  private async submit(
+    decision: BotTargetAccessDecision, registerProject: boolean = false, outcomeShown: boolean = false,
+  ): Promise<void> {
     if (!this.online) return;
     if (decision !== 'decline' && (this.entry.unregisterProjectOnly === true || this.entry.unknownLevel === true)) return;
     if (this.isHandoff() && decision !== 'decline' && !this.handoffShownWhole()) return;
@@ -849,7 +854,7 @@ export struct BotTargetAccessCard {
           paths,
           decision === 'decline' || handoff ? undefined : minBotGrantLevel(this.chosenLevel, botTargetAccessRequestedLevel(this.entry)),
           decision !== 'decline' && !handoff && registerProject ? true : undefined,
-          decision !== 'decline' ? ['handoff'] : undefined,
+          decision === 'decline' ? undefined : (outcomeShown ? ['handoff', 'grantOutcome'] : ['handoff']),
           undefined, this.entry.grantRevision,
         );
       },
@@ -1098,6 +1103,13 @@ export struct BotTargetAccessCard {
             .bindMenu(this.LevelMenu);
           }
 
+          if (botProjectGrantPreview(this.entry, this.chosenLevel, this.lang) !== undefined) {
+            Text(botProjectGrantPreview(this.entry, this.chosenLevel, this.lang)!.text)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontColor(botProjectGrantPreview(this.entry, this.chosenLevel, this.lang)!.level === 'full'
+                ? this.approvalPalette().dangerStrong : this.approvalPalette().ink)
+              .width('100%');
+          }
           if (this.isRegisterProjectOnly()) {
             Row({ space: 8 }) {
               Button({ type: ButtonType.Normal }) {

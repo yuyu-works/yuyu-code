@@ -1409,6 +1409,49 @@ test('BotTargetAccessCard renders only Allowed for legacy unchecked project rece
   card.aboutToDisappear?.();
 });
 
+for (const dock of [false, true]) {
+  for (const register of [true, false]) {
+    test(`target grant shows the permanent result before answering (dock=${dock}, register=${register})`, async () => {
+      const { show, calls, label } = targetGrantPage(dock, register);
+      const page = show(1, {
+        grantsChecked: true, level: 'commands', existingFolderGrantLevel: 'write',
+        existingComputerGrantLevel: 'full',
+      });
+      assert.match(textOn(page), /项目.*完全访问.*整机授权/);
+      const old = controls(page).find(c => c.label.includes(label));
+      show(2, { grantsChecked: true, level: 'commands', existingFolderGrantLevel: 'write' });
+      assert.doesNotMatch(textOn(page), /整机授权/);
+      old.press();
+      await new Promise(setImmediate);
+      assert.equal(calls.length, 0);
+      page[dock ? 'botGrantLevel' : 'chosenLevel'] = 'read';
+      assert.match(textOn(page), /项目.*读写.*路径授权/);
+      await press(page, label);
+      assert.equal(calls[0].params.grantRevision, 2);
+      assert.equal(calls[0].params.level, 'read');
+      assert.ok(calls[0].params.shown.includes('grantOutcome'));
+      page.aboutToDisappear?.();
+    });
+  }
+
+  test(`target grant marks only the displayed higher project result (dock=${dock})`, async () => {
+    for (const action of ['allow_once', 'allow_permanent', 'decline', 'register', 'equal']) {
+      const { show, calls } = targetGrantPage(dock, true);
+      const page = show(1, {
+        grantsChecked: true, registerProjectOnly: false, existingComputerGrantLevel: action === 'equal' ? 'write' : 'full',
+      });
+      if (action === 'register' || action === 'equal') await press(page, '添加为项目并允许');
+      else if (dock) await page.runAction(page.current(), action);
+      else await page.submit(action);
+      assert.equal(calls[0].params.shown?.includes('grantOutcome') ?? false, action === 'register');
+      page.aboutToDisappear?.();
+    }
+    const { store, calls } = openApp();
+    await store.answerBotTargetAccess('h1/s', 'target', 'allow_permanent', 'selected_projects', ['/repo'], 'read', true);
+    assert.equal(calls[0].params.shown, undefined);
+  });
+}
+
 function targetGrantPage(dock, register) {
   const { store, calls } = openApp();
   const base = { store, online: true, palette, lang: 'zh-CN' };
