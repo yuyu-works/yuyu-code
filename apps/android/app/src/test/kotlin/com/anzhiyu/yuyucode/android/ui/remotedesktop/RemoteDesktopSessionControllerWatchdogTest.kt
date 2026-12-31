@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -538,6 +539,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
             "remoteDesktop.open" -> buildJsonObject {
                 put("viewerId", viewerId)
                 put("mode", "control")
+                put("displays", JsonArray(emptyList()))
                 put("activeDisplayIndex", 0)
                 put("codec", "h264")
                 put("hardwareEncoder", false)

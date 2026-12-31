@@ -33,6 +33,7 @@ internal class RemoteDesktopReturn(
     val viewport = mutableStateOf(TrackpadViewportState())
     private var pending = saved?.let { TrackpadViewportState(zoom = it.zoom, panX = it.x, panY = it.y) }
     private var rendered = false
+    private var enumerated = false
     var follow = true
     var shown: Screen? = saved?.display
         private set
@@ -59,7 +60,8 @@ internal class RemoteDesktopReturn(
     fun resolve(displays: List<RemoteDesktopDisplay>, active: Int, known: Boolean): Pair<Int, Boolean> {
         probe?.cancel()
         probe = null
-        val index = if (known) target(displays, active) else active
+        if (displays.any { it.index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX }) enumerated = true
+        val index = if (known && enumerated) target(displays, active) else active
         val correction = index.takeIf { it >= 0 && it != active && it != manual }
         val send = correction != null && correction != asked
         asked = correction

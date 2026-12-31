@@ -426,11 +426,71 @@ class RemoteDesktopPictureTest {
     }
 
     @Test
+    fun oldHostsCanStreamTwiceWithoutAListButAMissingScreenCannotGrantControl() = runTest {
+        for (binary in listOf(true, false)) for (first in listOf(true, false)) for (second in listOf(true, false)) {
+            var known = first
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> buildJsonObject {
+                legacyOpen("rpc").forEach { (key, value) -> if (known || key != "displays") put(key, value) }
+            } }
+            val h = createHarness(useBinaryTransport = binary, channel = channel)
+            val c = h.controller
+            try {
+                fun picture() {
+                    val stream = h.transport?.openedSessions?.last()
+                    if (stream != null) renderVideo(stream) else {
+                        legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, 0)
+                        legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, 0)
+                    }
+                }
+                repeat(2) { i ->
+                    if (i == 0) c.start() else {
+                        known = second
+                        c.place.viewport.value = TrackpadViewportState(zoom = 3f)
+                        c.reconnect()
+                    }
+                    runCurrent()
+                    h.transport?.openedSessions?.last()?.let { stream ->
+                        bringToLive(stream, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(stream.viewerId)
+                            .copy(displays = emptyList(), displaysKnown = known))
+                    }
+                    assertTrue(c.isFirstFrameWatchdogActive)
+                    picture()
+                    assertTrue(c.uiState.value.canControl)
+                    assertNull(c.place.shown)
+                    assertEquals(1f, c.place.viewport.value.zoom)
+                }
+                val stream = h.transport?.openedSessions?.last()
+                if (binary) notify(h, "no_active_display") else channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.notice")
+                    put("viewerId", "rpc")
+                    put("code", "no_active_display")
+                })
+                runCurrent()
+                advanceTimeBy(1)
+                picture()
+                assertFalse(c.uiState.value.canControl)
+                displayList(stream, channel, 0, 20)
+                picture()
+                assertTrue(c.uiState.value.canControl)
+                displayList(stream, channel, 0, null)
+                advanceTimeBy(1)
+                picture()
+                assertFalse(c.uiState.value.hasCurrentPicture)
+                assertFalse(c.uiState.value.canControl)
+                displayList(stream, channel, 0, 20)
+                picture()
+                assertTrue(c.uiState.value.canControl)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun legacyOmittedListUsesTheDefaultButAnEmptyListWaitsForTheScreen() = runTest {
         val channel = FakeHostChannel().handle("remoteDesktop.open") { count, _ ->
-            if (count != 2) legacyOpen("rpc") else buildJsonObject {
-                legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
-                put("displays", buildJsonArray {})
+            if (count == 2) legacyOpen("rpc") else buildJsonObject {
+                legacyOpen("rpc").forEach { (key, value) -> if (key != "displays") put(key, value) }
             }
         }
         val h = createHarness(useBinaryTransport = false, channel = channel)

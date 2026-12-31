@@ -238,7 +238,9 @@ internal data class RemoteDesktopSessionUiState(
 
     // Configuration can precede the ready message. Once selected, keep rejecting other screens
     // even after the first frame, since control and video travel independently.
-    fun acceptsFrame(index: Int): Boolean = viewerId == null || (index >= 0 && index == activeDisplayIndex)
+    fun acceptsFrame(index: Int): Boolean =
+        (displays.isNotEmpty() || hostWait.display != "no_active_display") &&
+            (viewerId == null || (index >= 0 && index == activeDisplayIndex))
 
     /** The one that is in the picture, or null when the computer has not told of it. */
     val activeDisplay: RemoteDesktopDisplay?

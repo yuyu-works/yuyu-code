@@ -312,6 +312,7 @@ internal fun TestScope.notify(h: ControllerHarness, code: String, message: Strin
 internal fun legacyOpen(id: String) = buildJsonObject {
     put("viewerId", id)
     put("mode", "control")
+    put("displays", buildJsonArray {})
     put("activeDisplayIndex", 0)
     put("codec", "h264")
     put("hardwareEncoder", true)
