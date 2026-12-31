@@ -302,32 +302,20 @@ extension AppModel {
     var previous: WidgetUsage?
     while !Task.isCancelled {
       var usage = WidgetUsage(previous: previous)
-      var changed = false
       if UIApplication.shared.applicationState == .active {
         for host in hosts where host.state == .connected && !host.wasRemoved {
-          if let last = usage.readings[host.id], ContinuousClock.now - last.at < .seconds(900) { continue }
-          guard
-            let summary = try? await host.client.usageSummary(
-              dayStarts: usage.starts, from: usage.range.from, to: usage.range.to, scope: .computer),
-            // An unreadable usage database also returns an empty summary.
-            summary.days.isEmpty ? (try? await host.client.usageStatus().unavailable) == false : true
-          else {
-            // Preserve a previous reading and keep the per-host retry interval on failure.
-            usage.readings[host.id]?.at = .now
-            continue
-          }
-          usage.readings[host.id] = (summary.days, .now)
-          changed = true
+          if let last = usage.lastAttempt(for: host.id), ContinuousClock.now - last < .seconds(900) { continue }
+          await usage.read(host.id, from: host.client)
         }
       }
+      let connected = Set(hosts.filter { $0.state == .connected && !$0.wasRemoved }.map(\.id))
       // A reply can arrive after midnight or a time zone change. Ask again with the new boundaries.
-      if changed {
+      if let complete = usage.publication(connected: connected) {
         guard usage.starts == WidgetUsage().starts else { continue }
-        pending.value = usage
+        pending.value = complete
       }
       previous = usage
-      let connected = Set(hosts.filter { $0.state == .connected && !$0.wasRemoved }.map(\.id))
-      let delay = connected.subtracting(usage.readings.keys).isEmpty ? 900.0 : 20.0
+      let delay = connected.allSatisfy { usage.lastAttempt(for: $0) != nil } ? 900.0 : 20.0
       let untilMidnight = usage.range.to / 1000 - Date.now.timeIntervalSince1970
       try? await Task.sleep(for: .seconds(min(delay, max(0, untilMidnight))))
     }
