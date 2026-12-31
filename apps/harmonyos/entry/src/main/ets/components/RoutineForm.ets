@@ -7,6 +7,7 @@
 
 import {
   isDefaultChoice,
+  isBooleanOption,
   routineRunAgent,
   providerEffortOptionId,
   modelLine,
@@ -155,6 +156,42 @@ export struct RoutineWhereRows {
     return this.store.hosts.filter((h: HostSummary): boolean => h.signal === 'connected');
   }
 
+  private canSwitchHost(): boolean {
+    return this.allowHostChange && this.onlineHosts().some((host: HostSummary): boolean => host.id !== this.hostId);
+  }
+
+  private changeComputer(host: HostSummary): void {
+    this.expandedPicker = '';
+    if (host.id === this.hostId || !this.onlineHosts().some((h: HostSummary): boolean => h.id === host.id)) return;
+    const agents = this.store.hostAgentsByHost[host.id] ?? [];
+    const bot = this.botName && this.botId ? this.store.botById(this.hostId, this.botId) : undefined;
+    const preferred = bot?.agentId ?? this.agentId;
+    const agent = agents.some((a: LiveAgent): boolean => a.id === preferred) ? preferred :
+      (agents[0]?.id ?? preferred);
+    const projects = this.store.hostProjectsByHost[host.id] ?? [];
+    const project = projects.some((p: Project): boolean => p.path === this.projectPath) ? this.projectPath : null;
+    const options = agent === preferred && !this.botName ? this.compatibleOptions(host.id, agent) : [];
+    this.emit(host.id, project, agent, options);
+  }
+
+  private compatibleOptions(host: string, agent: string): RoutineOption[] {
+    if (!this.options.length) return [];
+    const entry = findStartOptions(this.store, host, agent);
+    if (!entry) return [];
+    const model = entry.config.find((cfg: SessionConfig): boolean => cfg.category === 'model');
+    const choices = this.store.selectableModelChoices(host, agent);
+    const supported = this.options.filter((opt: RoutineOption): boolean =>
+      opt.id !== model?.id || choices.some((ch: ConfigChoice): boolean => ch.value === opt.value));
+    const shown = resolveShownConfigs(this.store, host, agent, supported);
+    return supported.filter((opt: RoutineOption): boolean => {
+      const cfg = shown.find((item: SessionConfig): boolean => item.id === opt.id);
+      if (!cfg) return false;
+      if (cfg.category === 'model') return true;
+      if (isBooleanOption(cfg)) return typeof opt.value === 'boolean' || opt.value === 'default';
+      return cfg.choices.some((ch: ConfigChoice): boolean => ch.value === opt.value);
+    });
+  }
+
   private currentHostName(): string {
     const found = this.store.hosts.find((h: HostSummary): boolean => h.id === this.hostId);
     return found !== undefined ? found.name : this.hostId;
@@ -274,7 +311,7 @@ export struct RoutineWhereRows {
 
   build() {
     Column({ space: 0 }) {
-      if (this.allowHostChange && this.onlineHosts().length > 1) {
+      if (this.canSwitchHost()) {
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'computer', iconSize: 16, tint: this.palette.ink3 });
           Text(routineCopy(this.lang).fieldComputer)
@@ -313,13 +350,7 @@ export struct RoutineWhereRows {
                 }
                 .width('100%')
                 .padding({ left: 40, right: 14, top: 9, bottom: 9 })
-                .onClick((): void => {
-                  this.expandedPicker = '';
-                  if (host.id === this.hostId) return;
-                  const nextAgents = this.store.hostAgentsByHost[host.id] ?? [];
-                  const nextAgent = nextAgents.length > 0 ? nextAgents[0].id : this.agentId;
-                  this.emit(host.id, null, nextAgent, []);
-                });
+                .onClick((): void => this.changeComputer(host));
               },
               (host: HostSummary): string => host.id,
             );

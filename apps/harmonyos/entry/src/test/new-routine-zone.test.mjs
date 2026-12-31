@@ -415,3 +415,30 @@ test('a manually reselected Bot agent previews inherited settings without writin
   await page.submit();
   assert.deepEqual(drafts[0][1].options, []);
 });
+
+test('switching computers keeps the selected runner and only compatible choices', async () => {
+  const { page, store, drafts } = copyForm({ duplicateFrom: baseBotRoutine({ botId: undefined,
+    inheritBotAgent: false, projectPath: '/build', options: [{ id: 'model', value: 'gpt-5-mini' }, { id: 'old', value: true }] }) });
+  store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+  store.hostProjectsByHost.york = [{ name: 'Build', path: '/build' }];
+  for (const name of [/^York$/, /^Tokyo$/]) {
+    button(page, /Computer /).press();
+    button(page, name).press();
+    assert.match(textOn(page), /Project Build.*Agent Codex.*Model GPT-5 mini/);
+    assert.deepEqual(page.options, [{ id: 'model', value: 'gpt-5-mini' }]);
+  }
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'codex');
+});
+
+test('an offline original computer still offers the only online destination', async () => {
+  const { page, store, drafts } = copyForm();
+  store.hosts[0].signal = 'offline';
+  store.isHostConnected = id => id === 'york';
+  assert.equal(page.canSubmit(), false);
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  await page.submit();
+  assert.equal(drafts[0][0], 'york');
+  assert.equal(drafts[0][1].botId, undefined);
+});
