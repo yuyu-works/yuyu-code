@@ -219,8 +219,11 @@ internal data class RemoteDesktopSessionUiState(
     val canControl: Boolean
         get() = controlsSession && hasCurrentPicture
 
+    // Control and the sleep notice can both precede the live video phase.
     fun canWake(localTouchLocked: Boolean): Boolean =
-        controlsSession && !localTouchLocked && waitingForPicture && hostWait.display == "display_asleep" && !wakeRequested
+        viewerId != null && mode == RemoteDesktopMode.CONTROL && !localTouchLocked &&
+            (activeController == null || activeController.viewerId == viewerId) &&
+            hostWait.display == "display_asleep" && !wakeRequested
 
     val takesClicks: Boolean
         get() = REMOTE_DESKTOP_CLICKS_CAPABILITY in capabilities

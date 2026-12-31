@@ -707,6 +707,42 @@ class RemoteDesktopPictureTest {
     }
 
     @Test
+    fun confirmedDisplaySwitchCanWakeBeforeTheLivePhaseAndFirstPicture() = runTest {
+        val h = createHarness()
+        try {
+            val controller = h.controller
+            controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            val ready = sampleSessionReady(session.viewerId)
+            val second = ready.displays.single().copy(id = 2, index = 1)
+            session.emit(RemoteDesktopBinaryInbound.Control(ready.copy(displays = ready.displays + second)))
+            runCurrent()
+            controller.selectDisplay(1)
+            session.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.DisplaysChanged(ready.displays + second, 1),
+            ))
+            runCurrent()
+            val move = RemoteDesktopInputEvent.MouseMove(0.3, 0.7)
+            controller.wakeDisplay(false, move)
+            assertTrue(session.inputs().isEmpty())
+            notify(h, "display_asleep")
+            val state = controller.uiState.value
+            assertEquals(1, state.activeDisplayIndex)
+            assertFalse(state.phase is RemoteDesktopSessionUiState.Phase.Live)
+            assertFalse(state.canControl)
+            assertTrue(state.canWake(false))
+            controller.wakeDisplay(false, move)
+            controller.sendScreenInput(RemoteDesktopInputEvent.MouseButton(
+                RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK,
+            ))
+            assertEquals(listOf(move), session.inputs())
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun onlyAControllingMouseCanWakeAnExplicitlySleepingDisplayOnce() = runTest {
         val h = createHarness()
         try {
