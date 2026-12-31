@@ -1360,6 +1360,7 @@
       "statusWaiting": "Waiting for approval",
       "statusCodeAsked": "Did the numbers match?",
       "statusSuspended": "Suspended",
+      "statusRevoked": "Computer signed out",
       "statusRemoved": "Removed",
       "statusLocked": "Paused for safety",
       "hoursLeft_one": "{{count}} hour left",
@@ -1684,6 +1685,9 @@
     },
     "devices": {
       "title": "Devices & security",
+      "selfRevokedTitle": "You signed this computer out from another device",
+      "revokedTitle": "This computer was signed out",
+      "revokedBody": "You’re still on the team. Request approval again to use this computer.",
       "removedTitle": "You were removed from {{team}}",
       "removedBody": "Local team keys and cached team files were cleared from this computer. Your own files, personal sessions, and personal skills weren’t touched.",
       "dismissRemoved": "Remove from list",

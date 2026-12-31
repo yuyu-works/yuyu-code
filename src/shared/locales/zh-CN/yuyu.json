@@ -1331,6 +1331,7 @@
       "statusWaiting": "等待核准",
       "statusCodeAsked": "还差一步：数字对上了吗？",
       "statusSuspended": "已停用",
+      "statusRevoked": "电脑已注销",
       "statusRemoved": "已移出",
       "statusLocked": "已暂停以保护安全",
       "hoursLeft_other": "还剩 {{count}} 小时",
@@ -1647,6 +1648,9 @@
     },
     "devices": {
       "title": "设备与安全",
+      "selfRevokedTitle": "你已在另一台设备上注销了这台电脑",
+      "revokedTitle": "这台电脑已注销",
+      "revokedBody": "你还在团队里。要继续在这台电脑上使用团队，请重新申请核准。",
       "removedTitle": "你已被移出「{{team}}」",
       "removedBody": "这台电脑上的团队密钥和缓存已经清理干净。你自己的本地文件、个人会话和个人技能都没有受影响。",
       "dismissRemoved": "从列表中移除",

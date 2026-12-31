@@ -189,6 +189,7 @@ export interface TeamSummary {
   /** When the server last answered, in ms; null when it never has on this computer. */
   syncedAt: number | null
   removedInfo?: {
+    deviceRevoked?: 'self' | 'other'
     byName: string | null
     at: number | null
     keysCleared: boolean

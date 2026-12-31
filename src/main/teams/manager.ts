@@ -105,7 +105,6 @@ import {
   type TeamActionResult,
   type TeamConnection,
   type TeamDetailSnapshot,
-  type TeamDeviceKind,
   type TeamDeviceRecord,
   type TeamEnrollmentRequestView,
   type TeamErrorCode,
@@ -241,7 +240,16 @@ import {
   type PublishedRecords,
   type VersionPoint,
 } from './restored-records'
-import { pendingRestoration, sameMembership, unreadProject, withoutCodes } from './sync-detail'
+import {
+  deviceKindLabel,
+  removalOf,
+  removalNotice,
+  type Removal,
+  pendingRestoration,
+  sameMembership,
+  unreadProject,
+  withoutCodes,
+} from './sync-detail'
 import {
   activeScope,
   canSignFor,
@@ -494,21 +502,6 @@ function isConfirmedServerNotFound(err: TeamHttpError): boolean {
 /** A name as the server gives it. Shown to tell people apart, never to prove who someone is. */
 function nameIn(value: unknown): string | null {
   return (typeof value === 'string' && value.trim()) || null
-}
-
-function deviceKindLabel(kind: number): TeamDeviceKind {
-  switch (kind) {
-    case 1:
-      return 'computer'
-    case 2:
-      return 'phone'
-    case 3:
-      return 'team-recovery'
-    case 4:
-      return 'project-recovery'
-    default:
-      return 'company-recovery'
-  }
 }
 
 function receiptKeysOf(ctx: TeamTransportContext): Uint8Array[] {
@@ -2085,6 +2078,7 @@ export class TeamManager {
         () => null,
       )
       if (!this.isJoining(ctx, local, known)) {
+        if (localState.removedInfo && paused) return asSaved('partial')
         if (localState.removedInfo) return this.leaveTeam(ctx, teamId)
         const me = bytesToHex(uuidToBytes(ctx.accountId))
         const mayBeRemoved = Boolean(known?.owner && known.owner !== me)
@@ -2213,8 +2207,14 @@ export class TeamManager {
     if (approval === 'refused') return asSaved('online')
     if (approval !== 'settled') return asSaved('partial', approval)
     if (local.secrets?.device) {
-      const own = replay.state.devices.get(bytesToHex(uuidToBytes(local.secrets.device.deviceId)))
-      if (own?.revoked) return this.leaveTeam(ctx, teamId)
+      const id = bytesToHex(uuidToBytes(local.secrets.device.deviceId))
+      const own = replay.state.devices.get(id)
+      if (own?.revoked)
+        return this.leaveTeam(
+          ctx,
+          teamId,
+          removalOf(replay.state, replay.verified, id, own.account),
+        )
       // The first read after recovery can still be behind the successful write.
       if (!own && local.secrets.recoveryRekeys) return asSaved('partial')
       if (!own && localState.lockState.level === 'none') {
@@ -2320,9 +2320,13 @@ export class TeamManager {
   }
 
   /** Forgets a team this account or computer is no longer in, except for the notice of it. */
-  private async leaveTeam(ctx: TeamTransportContext, teamId: string): Promise<SyncOutcome> {
+  private async leaveTeam(
+    ctx: TeamTransportContext,
+    teamId: string,
+    reason: Removal = 'member',
+  ): Promise<SyncOutcome> {
     this.passed.delete(teamId)
-    return { detail: this.removedDetail(ctx, teamId, await this.wipe(ctx, teamId, true)) }
+    return { detail: this.removedDetail(ctx, teamId, await this.wipe(ctx, teamId, reason)) }
   }
 
   /**
@@ -2910,17 +2914,16 @@ export class TeamManager {
   private async wipe(
     { storageKey, accountId }: TeamAccountContext,
     teamId: string,
-    removed: boolean,
+    removed: Removal | false,
     stopped?: StoredTeamState,
   ): Promise<StoredTeamState> {
     const { userDataPath, wiped } = this.options
-    const notice = removed ? { byName: null, at: this.now(), keysCleared: true } : null
     const state = await wipeTeamSecretsAndCache(
       userDataPath,
       storageKey,
       accountId,
       teamId,
-      notice,
+      removalNotice(removed, this.now()),
       stopped,
     )
     wiped?.(teamId, teamDirPath(userDataPath, storageKey, accountId, teamId))

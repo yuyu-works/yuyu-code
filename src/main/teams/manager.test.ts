@@ -4131,6 +4131,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         removedInfo: { keysCleared: true },
       }
       expect(summaryOf(member, teamId)).toMatchObject(removed)
+      expect(summaryOf(member, teamId)?.removedInfo?.deviceRevoked).toBeUndefined()
       expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
 
       const restarted = makeManager(memberDir, memberId)
@@ -4141,6 +4142,26 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     },
   )
 
+  it('distinguishes a computer signed out by its owner and lets it apply again', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const second = await askingComputer(teamId)
+    expect((await readCode(owner, teamId, second)).ok).toBe(true)
+    await second.syncTeam(server.instanceId, teamId)
+    const { deviceId } = (await secretsOf(secondDevDir, ownerId, teamId))!.device!
+    expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
+    await second.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(second, teamId)?.removedInfo?.deviceRevoked).toBe('self')
+    expect(keyFiles(secondDevDir, ownerId, teamId)).toEqual([])
+    const restarted = makeManager(secondDevDir, ownerId)
+    drop = { path: /./, how: 'network' }
+    await restarted.syncAllTeams()
+    expect(summaryOf(restarted, teamId)?.removedInfo?.deviceRevoked).toBe('self')
+    drop = null
+    expect((await restarted.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+    expect(summaryOf(restarted, teamId)?.myDeviceStatus).toBe('waiting-approval')
+  })
+
   it('1 clears the keys when the record shows this computer as revoked', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)
@@ -4149,7 +4170,15 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
     await member.syncTeam(server.instanceId, teamId)
     expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('removed')
+    expect(summaryOf(member, teamId)?.removedInfo?.deviceRevoked).toBe('other')
     expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+
+    expect(
+      (await owner.removeOrSuspendMember({ teamId, accountId: memberId, action: 'remove' })).ok,
+    ).toBe(true)
+    await member.syncAllTeams()
+    expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('removed')
+    expect(summaryOf(member, teamId)?.removedInfo?.deviceRevoked).toBeUndefined()
   })
 
   it('1 keeps the keys when the record ends before this computer was approved', async () => {
