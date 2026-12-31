@@ -1847,3 +1847,36 @@ for (const chrome of [true, false]) {
     canvas.aboutToDisappear();
   });
 }
+
+test('a short toolbar keeps all four taps in the safe area before and after the first frame', () => {
+  for (const side of [0, 38]) {
+    const f = desktop({ desktopLatency: false });
+    Object.assign(f.stage, { areaWidth: 640, windowWidth: 640, areaHeight: 240, windowHeight: 240,
+      top: 0, bottom: 14, side, videoSize: { width: 0, height: 0 } });
+    f.stage.arrange();
+    const initial = f.see().controls.plan.cells;
+    assert.ok(initial.every(c => Math.min(226, c.y + c.height) - c.y >= 44));
+    const x = initial[3].x + 22;
+    const y = initial[3].y + 22;
+    const press = () => {
+      const toolbar = f.see().controls;
+      assert.deepEqual(toolbar.plan.cells, initial);
+      assert.equal(toolbar.plan.cells.findIndex(c => x >= c.x && x < c.x + c.width && y >= c.y && y < c.y + c.height), 3);
+      toolbar.onPanel();
+    };
+    for (const hasPicture of [false, true]) {
+      if (hasPicture) f.stage.video.onVideoSizeChanged(16, 9);
+      f.live({ hasPicture, rtt: 45 });
+      for (const shown of [true, false]) {
+        press();
+        assert.equal(f.stage.panel, true);
+        f.see().panel.onLatency(shown);
+        assert.equal(f.stage.latencyWords(), '');
+        press();
+        assert.equal(f.stage.panel, false);
+        assert.deepEqual(f.see().controls.plan.cells, initial);
+        assert.doesNotMatch(textOn(f.stage), /45 ms/);
+      }
+    }
+  }
+});

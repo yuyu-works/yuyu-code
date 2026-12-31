@@ -90,14 +90,19 @@ test('latency fits its whole tappable label clear of the desktop and controls', 
 });
 
 test('short landscape panes only reserve columns that fit inside the usable height', () => {
-  for (const room of [226, 267, 268]) {
+  for (const [room, side] of [[226, 0], [226, 38], [267, 0], [267, 38], [268, 0], [268, 38]]) {
     for (const buttons of [true, false]) {
       for (const showsLatency of [true, false]) {
-        const space = { width: 640, height: room + 14, top: 0, side: 0, bottom: 14, aspect: 16 / 9, buttons, showsLatency };
-        const plain = desktopLayout({ ...space, showsLatency: true });
+        const space = { width: 640, height: room + 14, top: 0, side, bottom: 14, aspect: 16 / 9, buttons, showsLatency };
+        const plain = desktopLayout({ ...space, showsLatency: room !== 226 });
         const plan = desktopLayout({ ...space, shortcuts: true });
         const where = JSON.stringify(space);
-        if ((buttons && room < 268) || room === 226) {
+        for (const cell of plan.cells) {
+          const usable = Math.min(room, cell.y + cell.height) - cell.y;
+          assert.ok(cell.width >= 44 && cell.y >= 0 && usable >= 44, where + ' usable=' + usable);
+        }
+        assert.equal(plan.latency.height > 0, room !== 226, where);
+        if ((buttons && room < 268) || room === 226 || side === 38) {
           assert.deepEqual(plan, plain, where);
           continue;
         }
@@ -416,6 +421,19 @@ test('an enabled sideways toolbar keeps its latency slot and width for every pic
         assert.deepEqual(next.latency, first.latency);
         assert.deepEqual(next.bar, first.bar);
       }
+    }
+  }
+});
+
+test('the side label needs room beyond four full toolbar targets', () => {
+  for (const side of [0, 38]) {
+    const slot = Math.max(8, side / 2) + 44;
+    for (const room of [176, 176 + slot - 1, 176 + slot, 176 + slot + 1]) {
+      const space = { width: 640, height: room + 14, side, top: 0, bottom: 14, aspect: 16 / 9, shortcutToolbar: true };
+      const plan = desktopLayout({ ...space, showsLatency: true });
+      assert.equal(plan.latency.height, room < 176 + slot ? 0 : slot);
+      assert.deepEqual(plan.cells, desktopLayout({ ...space, showsLatency: false }).cells);
+      assert.ok(plan.cells.every(c => Math.min(room, c.y + c.height) - c.y >= 44));
     }
   }
 });

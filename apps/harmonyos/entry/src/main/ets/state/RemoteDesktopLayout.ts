@@ -136,16 +136,20 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
   let step = BUTTON_STEP;
   if (sideways) {
     // Reserve the same toolbar before and after the first frame, even with latency hidden.
-    const reserveLabel = fixedToolbar || space.showsLatency;
+    const room = height - space.bottom;
+    const slot = Math.max(8, space.side / 2) + 44;
+    const reserveLabel = fixedToolbar ? room >= slot + 4 * 44 : space.showsLatency;
     const barWidth = clamp(desktopPicture(width, height, fixedToolbar ? 0 : space.aspect).x - space.side,
       BAR_NARROW, BAR_WIDTH);
     bar = rect(width - barWidth - space.side, 0, barWidth + space.side, height);
     // The status bar is hidden, and the camera is at one of the sides.
     free = rect(space.side, 0, bar.x - space.side, height - space.bottom);
     picture = desktopPicture(width, height, space.aspect, free);
-    const top = reserveLabel ? Math.max(8, space.side / 2) + 44 : 0;
-    const bottom = reserveLabel ? space.bottom / 2 : space.bottom;
+    const top = reserveLabel ? slot : 0;
     latency = rect(bar.x, 0, barWidth, top);
+    let bottom = reserveLabel ? space.bottom / 2 : space.bottom;
+    // If half the inset would cover part of the last 44 vp, divide only the safe height.
+    if (fixedToolbar && reserveLabel && (height - top - bottom) / 4 - bottom < 44) bottom = space.bottom;
     const cell = (height - top - bottom) / 4;
     // Turning the phone puts what was at the right end at the top.
     for (let i = 3; i >= 0; i--) {
@@ -221,7 +225,7 @@ function reserveShortcuts(plan: DesktopLayout, space: DesktopSpace): void {
     // Measure the original gutter, before reserving space for either column.
     if (desktopPicture(width, height, space.aspect).x - side < 66) return;
     const room = height - space.bottom;
-    if (plan.cells[0].y + 44 > room || (space.buttons !== false && room < WHEEL_HEIGHT + 3 * DESKTOP_DISC)) return;
+    if (!plan.latency.height || (space.buttons !== false && room < WHEEL_HEIGHT + 3 * DESKTOP_DISC)) return;
     const count = (space.shortcutCount ?? 5) + 1;
     const stripHeight = Math.min(room - 12, count * 54 - 6);
     if (stripHeight < 48 || bar.x - side < 200) return;
