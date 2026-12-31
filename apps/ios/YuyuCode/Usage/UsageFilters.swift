@@ -8,7 +8,7 @@ struct UsageTools: View {
   let cards: [QuotaCard]
   let windows: [UsageWindow]
   @Binding var hidden: Bool
-  let accounts: () -> Void
+  let accounts: (Bool) -> Void
   let export: (UsageExport.Format) -> Void
 
   private var active: Bool {
@@ -47,7 +47,7 @@ struct UsageTools: View {
       result.append(
         .row(
           String(localized: "Account"), icon: .bot,
-          value: account?.name ?? String(localized: "All accounts", table: "Yuyu"), action: accounts))
+          value: account?.name ?? String(localized: "All accounts", table: "Yuyu"), action: { accounts(false) }))
     }
     if model.fromComputer == true || model.scope == .kettu {
       result.append(
@@ -67,6 +67,11 @@ struct UsageTools: View {
           .row(window.name, on: model.window?.id == window.id) { model.choose(window: window) }
         }
       result.append(.more(String(localized: "Plan window"), icon: .timer, value: model.window?.name ?? all, choices))
+    } else if cards.contains(where: { $0.windows.contains { $0.limit.length != nil && $0.resetsAt != nil } }) {
+      result.append(
+        .row(String(localized: "Plan window"), icon: .timer, value: String(localized: "All windows", table: "Yuyu")) {
+          accounts(true)
+        })
     }
     result.append(.line)
     result.append(
@@ -130,36 +135,123 @@ struct UsageTools: View {
 struct UsageAccountPicker: View {
   let cards: [QuotaCard]
   let model: UsagePageModel
+  let names: UsageNames
+  let pickingWindow: Bool
+  let windows: (QuotaCard) -> [UsageWindow]
   @State private var query = ""
+  @State private var harness: String?
   @Environment(\.putAway) private var dismiss
 
   var body: some View {
+    let eligible = pickingWindow ? cards.filter { !windows($0).isEmpty } : cards
+    let matches = eligible.filter {
+      (harness == nil || harness == $0.account.agent)
+        && (query.isEmpty || $0.heading.localizedCaseInsensitiveContains(query))
+    }
     VStack(spacing: 8) {
-      UsageDrawerHead(title: Text("Account")) { EmptyView() }
-      TextField(String(localized: "Search accounts", table: "Yuyu"), text: $query)
-        .textInputAutocapitalization(.never).autocorrectionDisabled().padding(12).background(
-          Palette.subtle, in: Capsule())
+      UsageDrawerHead(title: pickingWindow ? Text("Plan window") : Text("Account")) { EmptyView() }
+      HStack {
+        if harness != nil {
+          Button {
+            harness = nil
+          } label: {
+            Image(systemName: "chevron.backward")
+          }
+          .accessibilityLabel(Text("All accounts", tableName: "Yuyu"))
+        }
+        TextField(String(localized: "Search \(eligible.count) accounts", table: "Yuyu"), text: $query)
+          .textInputAutocapitalization(.never).autocorrectionDisabled().padding(12).background(
+            Palette.subtle, in: Capsule())
+      }
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
-          Button(String(localized: "All accounts", table: "Yuyu")) {
-            model.choose(focus: nil)
-            dismiss()
-          }.frame(minHeight: 44)
-          ForEach(cards.filter { query.isEmpty || $0.heading.localizedCaseInsensitiveContains(query) }) { card in
+          if !pickingWindow && harness == nil && query.isEmpty {
             Button {
-              model.choose(focus: .account(card.card))
+              model.choose(focus: nil)
               dismiss()
             } label: {
               HStack {
-                AgentMark(card.card.agentId, size: 20)
-                Text(verbatim: card.heading).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "person").frame(width: 26)
+                Text("All accounts", tableName: "Yuyu")
                 Spacer()
-                if model.focus?.card == card.id { Image(systemName: "checkmark") }
-              }.frame(minHeight: 44).contentShape(Rectangle())
+                UsageNumber.text(String(eligible.count), 16)
+                if model.focus == nil { Image(systemName: "checkmark").foregroundStyle(UsageStyle.blue) }
+              }.frame(minHeight: 48).contentShape(Rectangle())
             }
+          }
+          if matches.isEmpty {
+            Text("No matching accounts", tableName: "Yuyu").foregroundStyle(Palette.ink3).padding()
+          } else if matches.count >= 17 && harness == nil && query.isEmpty {
+            groups(matches)
+          } else {
+            ForEach(matches) { card in row(card) }
           }
         }.buttonStyle(.plain)
       }.frame(height: 330)
     }.padding(.horizontal, 16)
+  }
+
+  @ViewBuilder private func groups(_ list: [QuotaCard]) -> some View {
+    let groups = UsagePageRules.agents(list.map(\.account), max: list.count)
+    ForEach(groups, id: \.agent) { group in
+      if let key = group.agent {
+        Button {
+          harness = key
+        } label: {
+          HStack {
+            AgentMark(key, size: 26)
+            Text(verbatim: QuotaFleet.name(group, names)).lineLimit(1)
+            Spacer()
+            UsageNumber.text(String(group.count), 16)
+            Image(icon: .chevronRight)
+          }.frame(minHeight: 48).contentShape(Rectangle())
+        }
+      }
+    }
+    let recent = model.recentAccounts.compactMap { id in list.first { $0.id == id } }
+    if !recent.isEmpty {
+      Text("Recently viewed", tableName: "Yuyu").font(Typography.facts).foregroundStyle(Palette.ink3).padding(.top, 12)
+      ForEach(recent) { card in row(card) }
+    }
+  }
+
+  @ViewBuilder private func row(_ card: QuotaCard) -> some View {
+    if pickingWindow {
+      PopButton {
+        windows(card).map { window in
+          .row(window.name) {
+            model.choose(account: card, window: window)
+            dismiss()
+          }
+        }
+      } label: {
+        label(card)
+      }
+    } else {
+      Button {
+        model.choose(focus: .account(card.card))
+        dismiss()
+      } label: {
+        label(card)
+      }
+    }
+  }
+
+  private func label(_ card: QuotaCard) -> some View {
+    HStack {
+      AgentMark(card.card.agentId, size: 26)
+      VStack(alignment: .leading) {
+        Text(verbatim: card.heading).lineLimit(1).truncationMode(.middle)
+        if let tier = card.card.tier {
+          Text(verbatim: tier).font(Typography.facts).foregroundStyle(Palette.ink3).lineLimit(1)
+        }
+      }
+      Spacer()
+      if pickingWindow {
+        Image(icon: .chevronRight)
+      } else if model.focus?.card == card.id {
+        Image(systemName: "checkmark").foregroundStyle(UsageStyle.blue)
+      }
+    }.frame(minHeight: 48).contentShape(Rectangle())
   }
 }

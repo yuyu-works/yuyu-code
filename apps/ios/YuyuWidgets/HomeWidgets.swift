@@ -620,7 +620,7 @@ private struct UsageWidgetView: View {
           EmptyCard(title: "No usage yet", line: LocalizedStringKey("Open Kettu to read it from your computers."))
         }
       }
-      .widgetURL(CardLink.make("usage", ["part": "stats"]))
+      .widgetURL(CardLink.usage(hostId: nil))
     } ground: {
       CardPaper()
     }

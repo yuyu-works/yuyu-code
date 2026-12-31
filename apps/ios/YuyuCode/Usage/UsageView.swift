@@ -19,6 +19,8 @@ struct UsageView: View {
   @State private var model = UsagePageModel()
   @State private var part: UsagePart
   @State private var scrolled = false
+  @State private var tabsHeight: CGFloat = 54
+  @State private var pickingWindow = false
   @State private var pickingAccount = false
   @State private var hostId: String?
   @State private var now = Date.now
@@ -104,7 +106,13 @@ struct UsageView: View {
           if !filter.searching {
             UsageTabs(
               part: Binding(get: { part }, set: show), title: quotaTitle,
-              count: balance ? quota.balances.page.needs : quota.cards.filter { $0.risk != .other }.count)
+              count: balance ? quota.balances.page.needs : quota.cards.filter { $0.risk != .other }.count
+            )
+            .onGeometryChange(for: CGFloat.self) {
+              $0.size.height
+            } action: {
+              tabsHeight = $0
+            }
           }
           switch part {
           case .stats: stats(hosts, quota, names)
@@ -133,7 +141,7 @@ struct UsageView: View {
     .environment(\.quotaCurrencySymbols, currencySymbols(quota))
     .background(UsageStyle.ground.ignoresSafeArea())
     .onScrollGeometryChange(for: Bool.self) {
-      $0.contentOffset.y + $0.contentInsets.top > 54
+      $0.contentOffset.y + $0.contentInsets.top > tabsHeight
     } action: { _, value in
       scrolled = value
     }
@@ -162,7 +170,11 @@ struct UsageView: View {
       if let previous, id == nil, opened == previous { opened = nil }
     }
     .onChange(of: quota.fleet == nil) { if quota.fleet == nil { filter = FleetFilter() } }
-    .drawer(isPresented: $pickingAccount) { UsageAccountPicker(cards: quota.cards, model: model) }
+    .drawer(isPresented: $pickingAccount) {
+      UsageAccountPicker(
+        cards: quota.cards, model: model, names: names, pickingWindow: pickingWindow,
+        windows: { Self.windows($0, now: quota.now) })
+    }
     .onChange(of: part, initial: true) { _, value in
       #if DEBUG
         if UsageGallery.isOn { return }
@@ -276,7 +288,11 @@ struct UsageView: View {
   private func tools(_ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames) -> UsageTools {
     UsageTools(
       model: model, hosts: hosts, names: names, cards: quota.cards, windows: windows(quota),
-      hidden: $hidden, accounts: { pickingAccount = true }
+      hidden: $hidden,
+      accounts: { chooseWindow in
+        pickingWindow = chooseWindow
+        pickingAccount = true
+      }
     ) { export($0, names) }
   }
 
@@ -308,9 +324,13 @@ struct UsageView: View {
   /// The windows under way of the account the statistics keep to.
   private func windows(_ quota: QuotaBoard) -> [UsageWindow] {
     guard let card = account(quota) else { return [] }
-    return card.groups.flatMap { group in
+    return Self.windows(card, now: quota.now)
+  }
+
+  private static func windows(_ card: QuotaCard, now: Double) -> [UsageWindow] {
+    card.groups.flatMap { group in
       group.windows.compactMap { window in
-        guard let span = window.limit.span(now: quota.now) else { return nil }
+        guard let span = window.limit.span(now: now) else { return nil }
         let name = Self.windowName(window.limit)
         let full = if case .models(let models) = group.kind { "\(models) · \(name)" } else { name }
         return UsageWindow(id: window.id, name: full, span: span)

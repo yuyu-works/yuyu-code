@@ -223,10 +223,27 @@ final class UsagePageModel {
     draw()
   }
 
+  @ObservationIgnored private(set) var recentAccounts: [String] = []
+
+  private func remember(_ choice: UsageFocus?) {
+    guard let id = choice?.card else { return }
+    recentAccounts = [id] + Array(recentAccounts.filter { $0 != id }.prefix(3))
+  }
+
+  func choose(account: QuotaCard, window next: UsageWindow) {
+    let previous = ask
+    focus = .account(account.card)
+    remember(focus)
+    modelFilter = nil
+    window = next
+    if previous == ask { draw() } else { load() }
+  }
+
   /// Keeps the figures to `next`, everything with nil.
   func choose(focus next: UsageFocus?) {
     guard next != focus else { return }
     focus = next
+    remember(next)
     let reread = window != nil || modelFilter != nil
     if window != nil {
       window = nil
