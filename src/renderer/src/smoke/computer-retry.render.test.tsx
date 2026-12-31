@@ -3,6 +3,7 @@ import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type {
   RemoteDesktopControllerInfo,
+  RemoteDesktopEvent,
   RemoteDesktopViewerInbound,
 } from '@shared/remote-desktop'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -55,11 +56,12 @@ const pane = (
     <ComputerPane panel="running" />
   </TooltipProvider>
 )
-const page = (
+const desktop = (hostId: string) => (
   <TooltipProvider>
-    <RemoteDesktopViewer hostId="host" name="Remote" routeKind="lan-direct" />
+    <RemoteDesktopViewer key={hostId} hostId={hostId} name="Remote" routeKind="lan-direct" />
   </TooltipProvider>
 )
+const page = desktop('host')
 function mountPane(
   control: 'agent' | 'you' | 'asks',
   request = vi.fn().mockResolvedValue(idle),
@@ -88,6 +90,7 @@ function mountPane(
   }
   update(computer)
   let emit!: (message: RemoteDesktopViewerInbound) => void
+  let rpc: ((event: RemoteDesktopEvent) => void) | undefined
   const send = vi.fn()
   const opens: (string | undefined)[] = []
   const command = vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
@@ -103,6 +106,10 @@ function mountPane(
         },
       }
     },
+    subscribe: (_, listen) => {
+      rpc = listen
+      return () => {}
+    },
     request,
     idleSuspendMs: 60000,
     supportsWebCodecs: () => false,
@@ -114,6 +121,7 @@ function mountPane(
     .mockReturnValue({ drawImage } as never)
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,AA==')
   const view = render(initial)
+  const screen = { viewerId: 'v', displays: [], activeDisplayIndex: 0, width: 300, height: 150 }
   const ready = (
     mode: 'view' | 'control',
     activeController: RemoteDesktopControllerInfo | null = null,
@@ -125,15 +133,11 @@ function mountPane(
         message: {
           type: 'session.ready',
           mode,
-          viewerId: 'v',
+          ...screen,
           activeController,
           agentOperator,
           codec: 'jpeg',
           hardware: false,
-          width: 300,
-          height: 150,
-          displays: [],
-          activeDisplayIndex: 0,
         },
       }),
     )
@@ -168,21 +172,21 @@ function mountPane(
   const canvas = () => view.container.querySelector('canvas')!
   const live = () =>
     act(async () => {
+      const packet = {
+        kind: 'jpeg' as const,
+        displayIndex: 0,
+        cursorIncluded: false,
+        hardwareEncoded: false,
+        seq: 1,
+        timestampUs: 1,
+        width: 300,
+        height: 150,
+        payload: new Uint8Array([255, 216, 255, 217]),
+      }
+      if (rpc)
+        return rpc({ ...packet, type: 'remoteDesktop.frame', viewerId: 'v', data: packet.payload })
       emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
-      emit({
-        type: 'video',
-        packet: {
-          kind: 'jpeg',
-          displayIndex: 0,
-          cursorIncluded: false,
-          hardwareEncoded: false,
-          seq: 1,
-          timestampUs: 1,
-          width: 300,
-          height: 150,
-          payload: new Uint8Array([255, 216, 255, 217]),
-        },
-      })
+      emit({ type: 'video', packet })
     })
   return {
     view,
@@ -197,14 +201,18 @@ function mountPane(
           turnStartedAt,
         ),
       ),
-    input: () => {
+    input: (allowed = true) => {
       fireEvent.keyDown(canvas(), { code: 'ArrowLeft', key: 'ArrowLeft' })
-      expect(send.mock.calls.map(([msg]) => msg)).toContainEqual(
-        expect.objectContaining({
-          type: 'input',
-          event: expect.objectContaining({ kind: 'key', code: 'ArrowLeft' }),
-        }),
-      )
+      const inputs = rpc
+        ? request.mock.calls
+            .filter(([, method]) => method === 'remoteDesktop.input')
+            .map(([, , p]) => p)
+        : send.mock.calls.map(([msg]) => msg).filter((m) => m.type === 'input')
+      expect(inputs).toMatchObject(allowed ? [{ event: { kind: 'key', code: 'ArrowLeft' } }] : [])
+    },
+    legacy: () => {
+      request.mockResolvedValueOnce({ ...screen, mode: 'view', codec: 'jpeg' })
+      return act(async () => emit({ type: 'fallback-rpc', routeKind: 'lan-direct' }))
     },
     ready,
     change,
@@ -225,6 +233,11 @@ function mountPane(
   }
 }
 
+async function takePane(t: ReturnType<typeof mountPane>) {
+  await act(async () => fireEvent.click(t.view.getAllByRole('button', { name: 'Take over' })[0]!))
+  t.setControl('you')
+}
+
 async function controlledPane(ask: boolean) {
   const t = mountPane(ask ? 'asks' : 'agent')
   if (ask) {
@@ -233,10 +246,7 @@ async function controlledPane(ask: boolean) {
   } else {
     t.ready('view')
     await t.live()
-    await act(async () => {
-      fireEvent.click(t.view.getAllByRole('button', { name: 'Take over' })[0]!)
-    })
-    t.setControl('you')
+    await takePane(t)
     expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
     t.send.mockClear()
     t.change('control', myself)
@@ -532,6 +542,61 @@ const ownAgent = { ...scout, sourceSessionId: 'running' }
 const agentHolder = { ...other, viewerId: 'agent', callerKind: 'agent' as const }
 const myself = { ...other, viewerId: 'v' }
 
+it.each(['early', 'late', 'other holder', 'denied'])(
+  'handles pane agent release: %s',
+  async (when) => {
+    const t = mountPane('agent')
+    t.ready('view', agentHolder, ownAgent)
+    await t.live()
+    if (when === 'early') t.change('view')
+    await takePane(t)
+    if (when !== 'early') t.change('view', when === 'other holder' ? other : null)
+    if (when === 'denied') t.change('view')
+    t.input(false)
+    t.change('control', myself)
+    t.input(when === 'early' || when === 'late')
+    expect(t.modes()).toEqual([
+      when === 'early'
+        ? { type: 'session.setMode', mode: 'control' }
+        : { type: 'session.takeOver' },
+    ])
+  },
+)
+
+for (const path of ['binary', 'RPC']) {
+  it.each(['before', 'during', 'after'])(
+    `keeps the ${path} pane grant %s a remount`,
+    async (when) => {
+      const t = mountPane('agent')
+      const reply = Promise.withResolvers<unknown>()
+      const rpc = path === 'RPC'
+      if (rpc) await t.legacy()
+      else t.ready('view')
+      await t.live()
+      if (rpc) t.request.mockReturnValueOnce(reply.promise)
+      await takePane(t)
+      const grant = () =>
+        rpc
+          ? act(async () => reply.resolve({ mode: 'control', activeController: myself }))
+          : t.change('control', myself)
+      if (when === 'before') await grant()
+      t.view.rerender(<></>)
+      if (when === 'during') await grant()
+      t.view.rerender(pane)
+      t.input(false)
+      if (when === 'after') await grant()
+      t.input(false)
+      await t.live()
+      t.input()
+      if (rpc)
+        expect(t.request.mock.calls.filter(([, m]) => m === 'remoteDesktop.setMode')).toMatchObject(
+          [['host', 'remoteDesktop.setMode', { mode: 'control' }]],
+        )
+      else expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+    },
+  )
+}
+
 it.each(['you first', 'release first', 'asks', 'different agent', 'different device'] as const)(
   'aligns the live pane after the dock handoff: %s',
   async (order) => {
@@ -619,13 +684,8 @@ it.each(['task', 'holder'])('discards a late pane takeover after a change of %s'
   const t = mountPane('agent')
   t.ready('view', agentHolder, ownAgent)
   await t.live()
-  let resolve!: () => void
-  t.command.mockImplementationOnce(
-    () =>
-      new Promise<void>((done) => {
-        resolve = done
-      }),
-  )
+  const { promise, resolve } = Promise.withResolvers<void>()
+  t.command.mockReturnValueOnce(promise)
   fireEvent.click(t.view.getAllByRole('button', { name: 'Take over' })[0]!)
   if (what === 'task') t.setControl('agent', 2)
   else t.change('view', other)
@@ -1059,8 +1119,7 @@ it.each([
   const t = mountPane('agent')
   t.ready('view')
   await t.live()
-  await act(async () => fireEvent.click(t.view.getAllByRole('button', { name: 'Take over' })[0]!))
-  t.setControl('you')
+  await takePane(t)
   expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
   const canvas = t.canvas()
   if (!late) {
@@ -1102,12 +1161,17 @@ it('resumes a paused page with a clear poster but waits for a real frame before 
     const t = mountPane('agent', undefined, page)
     t.ready('control', myself)
     await t.live()
-    const open = async () => {
-      t.view.rerender(<></>)
+    const open = async (away = <></>) => {
+      t.view.rerender(away)
       await act(async () => t.view.rerender(page))
-      expect(t.view.container.querySelector('.k-rd-poster')).toBeTruthy()
+      expect(t.view.container.querySelector('.k-rd-poster')?.getAttribute('src')).toBe(
+        'data:image/jpeg;base64,AA==',
+      )
       expect(t.view.container.querySelector('.k-rd-viewport[data-waiting]')).toBeNull()
       expect(t.view.container.querySelector('.k-rd-overlay[data-soft]')).toBeNull()
+      const before = inputs().length
+      press()
+      expect(inputs()).toHaveLength(before)
     }
     const press = () =>
       fireEvent.keyDown(t.view.container.querySelector('.k-rd-stage')!, {
@@ -1116,16 +1180,21 @@ it('resumes a paused page with a clear poster but waits for a real frame before 
       })
     const inputs = () => t.send.mock.calls.filter(([m]) => m.type === 'input')
     await open()
-    press()
-    expect(inputs()).toEqual([])
+    await open()
     await t.live()
     press()
     expect(inputs()).toHaveLength(1)
     expect(t.view.container.querySelector('.k-rd-poster, .k-rd-cursor')).toBeNull()
     await open()
-    act(() => vi.advanceTimersByTime(1600))
+    act(() => vi.advanceTimersByTime(900))
+    await open(desktop('second'))
+    act(() => vi.advanceTimersByTime(601))
     expect(t.view.container.querySelector('.k-rd-overlay[data-soft]')).toBeTruthy()
-    expect(t.opens).toEqual(['control'])
+    act(() => vi.advanceTimersByTime(13500))
+    expect(useRemoteDesktopSessionsStore.getState().byKey.host?.viewerError?.code).toBe(
+      'frame_timeout',
+    )
+    expect(t.opens).toEqual(['control', 'control'])
     expect(t.modes()).toEqual([])
   } finally {
     vi.useRealTimers()

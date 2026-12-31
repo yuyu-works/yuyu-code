@@ -121,7 +121,7 @@ export class ViewerAccess {
       this.intent = options.initialMode === 'view' && !merged.watchOnly ? 'temporary' : 'desktop'
       return merged
     }
-    if (this.intent === 'demoted') return
+    if (this.intent === 'demoted' || this.action?.state === 'sent') return
     if (options?.initialMode === 'view' || (!options?.initialMode && snapshot.watchOnly)) {
       this.intent = 'pane-watch'
     } else if (
@@ -162,6 +162,14 @@ export class ViewerAccess {
     { mode, activeController, viewerId }: Pick<Snapshot, 'mode' | 'activeController' | 'viewerId'>,
   ): Partial<Snapshot> {
     if (this.probe) this.probe.modeChanged = true
+    // The agent's release can arrive after the pane has already sent its takeover.
+    if (
+      this.action?.state === 'sent' &&
+      snapshot.activeController?.callerKind === 'agent' &&
+      mode === 'view' &&
+      !activeController
+    )
+      return { activeController }
     if (this.action?.state === 'awaiting-release') {
       if (!activeController) this.action.state = 'ready'
       else if (activeController.callerKind !== 'agent') this.finishAction()
