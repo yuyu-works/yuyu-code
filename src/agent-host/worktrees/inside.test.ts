@@ -21,6 +21,7 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_WORKTREE_SETTINGS } from '@shared/git'
 import { WorktreeManager } from './manager'
@@ -608,6 +609,33 @@ async function discard({ manager, project, record }: Work) {
     expected: await manager.inspect(project, record),
   })
 }
+
+it('keeps a nested checkout with its own ignored environment file', async () => {
+  const work = await makeWork(['app'])
+  const checkout = clone(work, 'nested')
+  await appendFile(path.join(checkout, '.git/info/exclude'), '\n.env\n')
+  const file = path.join(checkout, '.env')
+  await writeFile(file, 'local')
+  await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'uncommitted' } })
+  expect(await readFile(file, 'utf8')).toBe('local')
+})
+
+it.each(['file URL', 'ordinary clone'])(
+  'keeps a reflog-only commit in a nested checkout (%s)',
+  async (kind) => {
+    const work = await makeWork(['app'])
+    const checkout = clone(work, 'checkout')
+    if (kind === 'file URL') {
+      const mirror = clone(work, 'mirror.git', '--mirror')
+      git(checkout, 'remote', 'set-url', 'origin', pathToFileURL(mirror).href)
+    }
+    await commit(checkout, 'draft')
+    const oid = git(checkout, 'rev-parse', 'HEAD')
+    git(checkout, 'reset', '-q', '--hard', 'origin/main')
+    await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
+    expect(hasCommit(path.join(checkout, '.git'), oid)).toBe(true)
+  },
+)
 
 it('cleans an ignored mirror containing just the published main branch', async () => {
   const work = await makeWork(['app'])
@@ -1707,6 +1735,23 @@ describe('local file retention', () => {
       },
     }
   }
+
+  it('keeps a unique ignored draft in a completed task without a restore target', async () => {
+    const { manager, project, record, at } = await setup()
+    const file = path.join(at, '.env')
+    await writeFile(file, 'local')
+    const removal = taskWorktreeRemoval(manager, {
+      worktreeUsers: () => [],
+      usersBesideTask: () => [],
+      closeUsers: async () => {},
+    })
+    const target = { projectPath: project, record, into: [] }
+    expect(await removal.remove(target, 'delete')).toMatchObject({ removed: false })
+    expect(await readFile(file, 'utf8')).toBe('local')
+    await writeFile(path.join(project, '.env'), 'local')
+    expect(await removal.remove(target, 'delete')).toMatchObject({ removed: true })
+    expect(await readFile(path.join(project, '.env'), 'utf8')).toBe('local')
+  })
 
   it('restores only the repository actually recreated after interrupted cleanup', async () => {
     let first = ''

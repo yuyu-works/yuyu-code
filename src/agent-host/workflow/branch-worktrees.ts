@@ -122,6 +122,7 @@ export function taskWorktreeRemoval(
           branch,
           expected: expected ?? state,
           checkHiddenWork: true,
+          task: true,
           ...(expected ? { confirmed: true as const, fromClient: true as const } : {}),
           ...(stillWanted ? { stillWanted } : {}),
         })
@@ -174,7 +175,15 @@ export function taskWorktreeRemoval(
       }
       return false
     },
-    others: (record, taskId) => sessions.usersBesideTask(record.path, taskId).length,
+    others: (record, taskId) => {
+      const users = sessions.usersBesideTask(record.path, taskId)
+      if (!record.repositories?.length) return users.length
+      const seen = new Set(users)
+      for (const part of record.repositories) {
+        for (const user of sessions.usersBesideTask(part.path, taskId)) seen.add(user)
+      }
+      return seen.size
+    },
     release: (record) => sessions.closeUsers(record.path),
   }
 }
@@ -292,7 +301,19 @@ export class BranchWorktrees {
     if (this.busy.has(key)) return null
     this.busy.add(key)
     try {
-      const result = await worktrees.remove(this.target(task, lane, record), branch)
+      const status = task.status
+      const free = () =>
+        task.status === status &&
+        !this.claimed(task, record.path) &&
+        (worktrees.others?.(record, task.id) ?? 0) === 0
+      if (!free()) {
+        return {
+          removed: false,
+          kept: [{ repo: task.projectPath, path: record.path, why: 'unknown' }],
+        }
+      }
+      const target = this.target(task, lane, record)
+      const result = await worktrees.remove(target, branch, undefined, free)
       if (!result.removed) {
         const why = result.kept.map((hold) => hold.message ?? hold.why).join(', ')
         this.host.log('info', `Kept a task's branch worktree at ${record.path}: ${why}`)
@@ -417,7 +438,8 @@ export class BranchWorktrees {
     const key = `${task.id}:${laneId}`
     if (!lane?.worktree || !worktrees || this.busy.has(key)) return null
     const { worktree } = lane
-    const free = (): boolean => (worktrees.others?.(worktree, task.id) ?? 0) === 0
+    const free = (): boolean =>
+      !this.claimed(task, worktree.path) && (worktrees.others?.(worktree, task.id) ?? 0) === 0
     if (!free()) throw new HostError('conflict', t('worktree.changedSinceInspected'))
     this.busy.add(key)
     try {

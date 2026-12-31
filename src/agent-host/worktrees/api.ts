@@ -90,6 +90,8 @@ export interface RemoveWorktreeOptions {
    * always run this check).
    */
   checkHiddenWork?: true
+  /** Task cleanup reports partial results and has no session to restore local files into. */
+  task?: true
   /** Without `confirmed`: finishes a removal that passed the check and left part of the folder. */
   finishLeftover?: true
   /** The branch `expected` was inspected with. */

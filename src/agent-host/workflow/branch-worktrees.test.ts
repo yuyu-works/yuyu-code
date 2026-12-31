@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -922,6 +922,144 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(await branches.removeKept(record, 'l1', again!)).toEqual({ removed: true })
     expect(await isThere(dirty.path)).toBe(false)
     expect(keptWorktrees(record)).toEqual([])
+  })
+
+  it.each(['already open', 'restored during removal'])(
+    'keeps another session’s checkout when it is %s',
+    async (when) => {
+      const tree = worktree('shared')
+      const record = task(lane('lane', tree, 'merged'))
+      if (when === 'already open') others.add(tree.path)
+      else {
+        const remove = trees.remove
+        trees.remove = async (...args) => {
+          others.add(tree.path)
+          return remove(...args)
+        }
+      }
+      await branches.reconcile()
+      expect(await isThere(tree.path)).toBe(true)
+      expect(record.lanes[0]!.state).toBe('merged')
+      expect(git(repo, 'branch', '--list', tree.branch)).toContain(tree.branch)
+      expect(closed).toEqual([])
+    },
+  )
+
+  it.each(['manual', 'symlink'])('leaves a replacement %s worktree alone', async (how) => {
+    if (how === 'symlink' && process.platform === 'win32') return
+    const tree = worktree('obsolete')
+    const record = task(lane('lane', tree, 'merged'))
+    git(repo, 'worktree', 'remove', tree.path)
+    const personal = how === 'manual' ? tree.path : path.join(dir, 'outside')
+    git(repo, 'worktree', 'add', '-q', '-b', 'personal', personal, 'main')
+    if (how === 'symlink') await symlink(personal, tree.path)
+    await branches.reconcile()
+    expect(await isThere(path.join(personal, 'a.txt'))).toBe(true)
+    expect(git(personal, 'branch', '--show-current')).toBe('personal')
+    expect(record.lanes[0]!.state).toBe('merged')
+  })
+
+  async function twoCheckouts() {
+    const second = await repository(path.join(dir, 'second'))
+    const folder = path.join(dir, 'drive', 'Mixed Case 中文')
+    const entries = [repo, second].map((from) => {
+      const at = path.join(folder, path.basename(from))
+      git(from, 'worktree', 'add', '-q', '-b', 'both', at, 'main')
+      return { repo: from, path: at, base: 'main', baseOid: git(from, 'rev-parse', 'main') }
+    })
+    const both = { ...entries[0]!, path: folder, branch: 'both', repositories: entries }
+    return { folder, entries, both }
+  }
+
+  it.skipIf(process.platform === 'win32')('does not follow a replaced task container', async () => {
+    const { folder, entries, both } = await twoCheckouts()
+    task(lane('lane', both, 'merged'))
+    const outside = path.join(dir, 'external')
+    await rename(folder, outside)
+    await symlink(outside, folder)
+    await branches.reconcile()
+    for (const { path: at } of entries) {
+      expect(await isThere(path.join(outside, path.basename(at), 'a.txt'))).toBe(true)
+    }
+  })
+
+  it('keeps an occupied task repository even when its container has no users', async () => {
+    const { entries, both } = await twoCheckouts()
+    const record = task(lane('lane', both, 'merged'))
+    others.add(entries[1]!.path)
+    await branches.reconcile()
+    for (const entry of entries) expect(await isThere(entry.path)).toBe(true)
+    expect(record.lanes[0]!.state).toBe('merged')
+  })
+
+  it.each([
+    'Permission denied',
+    'Device or resource busy',
+    'No space left on device',
+    'restored',
+    'after unlink',
+  ])('reports an interrupted removal and resumes it (%s)', async (reason) => {
+    const { folder, entries, both } = await twoCheckouts()
+    const record = task(lane('lane', both, 'abandoned'))
+    const run = createExec(() => ({ ...process.env, ...ENV })).exec
+    let removed: string | undefined
+    let block = true
+    trees = createWorktreeGit({
+      exec: async (file, args, options) => {
+        if (!block || !args.includes('remove')) return run(file, args, options)
+        if (removed && reason !== 'restored') {
+          return { code: 1, failure: null, stdout: '', stderr: reason, message: reason }
+        }
+        const result = await run(file, args, options)
+        removed = args.at(-1)
+        if (reason === 'restored') others.add(folder)
+        if (reason === 'after unlink') return { ...result, code: 1, stderr: 'Interrupted' }
+        return result
+      },
+      platform: process.platform as Platform,
+      homeDir: path.join(dir, 'home'),
+      removeRetryDelaysMs: [],
+    })
+    worktrees = taskWorktreeRemoval(trees, {
+      worktreeUsers: () => [],
+      usersBesideTask: (at) => (others.has(at) ? ['restored'] : []),
+      closeUsers: async () => {},
+    })
+    const attempt = async () => {
+      const shown = await branches.inspect(record, 'lane')
+      return branches.removeKept(record, 'lane', shown!)
+    }
+    const result = await attempt()
+    const left = entries.find((part) => part.path !== removed)!
+    expect(result).toMatchObject({
+      removed: false,
+      removedPaths: [removed],
+      kept: [{ path: left.path, why: 'failed' }],
+    })
+    expect(await isThere(removed!)).toBe(false)
+    expect(await isThere(left.path)).toBe(true)
+    others.clear()
+    block = false
+    expect(await attempt()).toEqual({ removed: true })
+    expect(await isThere(folder)).toBe(false)
+  })
+
+  it('resumes after a restart between repositories without claiming a prior removal', async () => {
+    const { folder, entries, both } = await twoCheckouts()
+    git(repo, 'worktree', 'remove', entries[0]!.path)
+    const draft = path.join(entries[1]!.path, 'draft.txt')
+    await writeFile(draft, 'local')
+    const record = task(lane('lane', both, 'merged'))
+    await branches.reconcile()
+    expect(keptWorktrees(record)[0]?.holds).toMatchObject([{ path: entries[1]!.path }])
+    const shown = await branches.inspect(record, 'lane')
+    const result = await branches.removeKept(record, 'lane', shown!)
+    expect(result).not.toHaveProperty('removedPaths')
+    expect(await isThere(draft)).toBe(true)
+    await rm(draft)
+    await branches.reconcile()
+    expect(await isThere(folder)).toBe(false)
+    expect(record.lanes[0]!.state).toBe('removed')
   })
 
   it('does not call a worktree removed while one of its repositories stays', async () => {

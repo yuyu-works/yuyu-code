@@ -192,21 +192,28 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       throw new HostError('git_error', 'Its own configuration names a program to run.')
     }
     // The files of a submodule are looked at in its folder, after its configuration.
-    const shown = review ? ['--no-renames', '--untracked-files=all'] : ['--untracked-files=normal']
-    const status = await ask(
+    // Nested checkouts have no independent restore target for ignored local files.
+    const raw = await ask(
       folder,
       'status',
-      '--porcelain',
+      '--porcelain=v1',
       '-z',
+      '--ignored=matching',
+      '--no-renames',
       '--ignore-submodules=dirty',
-      ...shown,
+      review ? '--untracked-files=all' : '--untracked-files=normal',
     )
-    if (status !== '') {
+    const lines = raw.split('\0').filter(Boolean)
+    const status = lines.filter((line) => !line.startsWith('!! '))
+    const ignored = lines.filter((line) => line.startsWith('!! ')).map((line) => line.slice(3))
+    if (status.length) {
       if (!review) return 'uncommitted'
-      review.record([status, await ask(folder, 'ls-files', '--stage', '-z')])
-      for (const entry of status.split('\0')) {
-        if (entry) await review.file(folder, entry.slice(3))
-      }
+      review.record([status.join('\0'), await ask(folder, 'ls-files', '--stage', '-z')])
+      for (const entry of status) await review.file(folder, entry.slice(3))
+    }
+    for (const file of await ignoredFiles(folder, ignored)) {
+      if (!review) return 'uncommitted'
+      await review.file(folder, file)
     }
     const { gitDir, commonDir } = await gitDirsOf(folder)
     inspected.add(pathKey(gitDir, platform))
@@ -216,26 +223,6 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     if (entries.includes('locked')) return 'unknown'
     // The repository of a submodule goes along with the worktree.
     if ([...doomedGitDirs].some((doomed) => isInside(commonDir, doomed, platform))) {
-      // The parent status cannot see ignored files in initialized submodules. There is
-      // no independent restore target for them, so refuse an unattended forced removal.
-      const local = await ask(
-        folder,
-        'status',
-        '--porcelain=v1',
-        '-z',
-        '--ignored=matching',
-        '--no-renames',
-        '--untracked-files=normal',
-        '--ignore-submodules=dirty',
-      )
-      const ignored = local
-        .split('\0')
-        .filter((line) => line.startsWith('!! '))
-        .map((line) => line.slice(3))
-      for (const file of await ignoredFiles(folder, ignored)) {
-        if (!review) return 'uncommitted'
-        await review.file(folder, file)
-      }
       if (!(await readableCheckout(gitDir, entries))) return 'unknown'
       const common = samePath(gitDir, commonDir, platform) ? entries : await readdir(commonDir)
       return (await hasOwnCommits(commonDir, common)) ? 'unpushed' : null
@@ -363,14 +350,13 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       isInside(gitDir, p.join(dir, 'modules'), platform),
     )
     if (!module && (await isTracked(gitDir))) return false
-    let checkReflog = module
+    const checkout = isDotGit(p.basename(gitDir))
     if (!module && root && isInside(gitDir, root, platform) && !entries.includes('commondir')) {
       const { mirror, origin } = await cacheConfig(gitDir, entries)
       if (mirror) return false
-      if (origin && isDotGit(p.basename(gitDir))) {
+      if (origin && checkout) {
         const source = await localMirror(p.dirname(gitDir), origin)
-        if (source === untrusted) checkReflog = true
-        else if (source) return missingFromMirror(gitDir, source)
+        if (source && source !== untrusted) return missingFromMirror(gitDir, source)
       }
     }
     const known = await remoteBranches((...args) => askGitDir(gitDir, ...args))
@@ -384,7 +370,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         ...(review ? [] : ['--count']),
         '--all',
         // A reset may leave the last copy in any linked checkout's HEAD reflog.
-        ...(checkReflog ? ['--reflog'] : []),
+        ...(module || checkout ? ['--reflog'] : []),
         '--stdin',
         '--', // The loose refs are also files in this working directory.
       ],
