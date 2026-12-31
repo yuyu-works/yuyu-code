@@ -117,6 +117,7 @@ final class RemoteDesktopCanvasUIView: UIView {
   private lazy var surfaceGesture: RemoteDesktopSurfaceGesture = {
     RemoteDesktopSurfaceGesture(
       context: { [weak self] in self?.touchContext() ?? RemoteDesktopCanvasTouch.Context() },
+      delayedClick: { [weak self] in self?.stream.delayedClick() },
       perform: { [weak self] in self?.perform($0) }
     )
   }()
@@ -615,6 +616,7 @@ final class RemoteDesktopCanvasUIView: UIView {
 /// have been delivered in each frame.
 private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
   private let contextProvider: () -> RemoteDesktopCanvasTouch.Context
+  private let delayedClick: () -> Void
   private let perform: ([RemoteDesktopCanvasTouch.Action]) -> Void
   private var engine = RemoteDesktopCanvasTouch()
   private var activeTouches: [UITouch] = []
@@ -626,9 +628,11 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
 
   init(
     context: @escaping () -> RemoteDesktopCanvasTouch.Context,
+    delayedClick: @escaping () -> Void,
     perform: @escaping ([RemoteDesktopCanvasTouch.Action]) -> Void
   ) {
     self.contextProvider = context
+    self.delayedClick = delayedClick
     self.perform = perform
     super.init(target: nil, action: nil)
   }
@@ -674,6 +678,9 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     displayChanged: Bool,
     countsClicks: Bool
   ) -> [RemoteDesktopCanvasTouch.Action] {
+    if engine.hasPendingClick, !displayChanged, contextProvider().canControl, modeChanged || countsChanged {
+      settleTap()
+    }
     let hadTouches = !activeTouches.isEmpty
     let actions = engine.handleEnvironmentChange(
       modeChanged: modeChanged,
@@ -743,6 +750,7 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
     removeTouches(ended)
     let remaining = activeTouches.map { makeFinger(for: $0) }
     tell(engine.touchesEnded(endedFingers, remaining: remaining, at: time, in: contextProvider()))
+    if engine.hasPendingClick { delayedClick() }
     if activeTouches.isEmpty {
       state = state == .possible ? .failed : .ended
     }

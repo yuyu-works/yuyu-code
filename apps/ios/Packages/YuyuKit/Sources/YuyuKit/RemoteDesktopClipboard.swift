@@ -202,6 +202,7 @@ extension RemoteDesktopClipboardShare {
     let focus: Int
     let primary: RemoteDesktopModifier?
     var shortcut = false
+    var delayedClick = false
     var text: String?
     var hasImage = false
     var isImage: Bool { hasImage && lookup == nil && text?.isEmpty != false }
@@ -235,6 +236,8 @@ extension RemoteDesktopClipboardShare {
     var announced = false
     var started = false
     nonisolated let sentLast = Mutex(false)
+    nonisolated let waitForClick = Mutex(false)
+    var storeOnly = false
     var focus = 0
 
     init(_ id: Int, change: Int? = nil, expectedChange: Int? = nil) {
@@ -288,9 +291,21 @@ extension RemoteDesktopClipboardShare {
     images = false
   }
 
+  /// A tap waiting for a possible double click changes the image target, not the window.
+  public func delayedClick() {
+    guard let session, enabled else { return }
+    let focus = session.clipboardFocus
+    for paste in pastes where paste.focus == focus { paste.delayedClick = true }
+    guard let item = transfer, item.change != nil, item.focus == focus, !item.storeOnly else { return }
+    // After an offer the paste bit is on the wire. Keep the tail behind the actual click.
+    if item.announced { item.waitForClick.withLock { $0 = true } }
+    item.storeOnly = true
+  }
+
   /// A call or Control Center releases input but lets the computer finish storing the image.
   public func lostFocus() {
     guard images, enabled else { return }
+    for paste in pastes { paste.delayedClick = false }
     session?.send(.inputReleaseAll)
   }
 
@@ -420,10 +435,11 @@ extension RemoteDesktopClipboardShare {
       guard let read = paste.readImage, transfer?.change != change, !share.alreadyShared(change),
         board.changeCount == change, !board.isPrivate, !pastes.contains(where: { $0.change != change && $0.isImage })
       else { return true }
-      pasteImage(change: change, focus: paste.focus, read: read)
+      pasteImage(paste, read: read)
       return true
     }
-    guard paste.focus == session.clipboardFocus else { return true }
+    let queuedText = paste.delayedClick && paste.text?.isEmpty == false
+    guard queuedText || paste.focus == session.clipboardFocus else { return true }
     if paste.shortcut { return false }
     cancelTransfer()
     switch share.pasteCaptured(change: paste.change, text: paste.text) {
@@ -435,14 +451,15 @@ extension RemoteDesktopClipboardShare {
     return true
   }
 
-  private func pasteImage(change: Int, focus: Int, read: @escaping @MainActor () async -> Data?) {
+  private func pasteImage(_ paste: PendingPaste, read: @escaping @MainActor () async -> Data?) {
     // A failed image lane cannot paste a new local image. A shortcut would paste unrelated remote data.
     guard opening || canTransfer else { return }
     cancelTransfer()
-    let item = Transfer(next, change: change)
+    let item = Transfer(next, change: paste.change)
     item.readImage = read
     next = (next + 1) & 0xffff_ffff
-    item.focus = focus
+    item.focus = paste.focus
+    item.storeOnly = paste.delayedClick
     start(item)
     if stream != nil { prepare(item) }
   }
@@ -473,8 +490,8 @@ extension RemoteDesktopClipboardShare {
             guard let self, self.transfer === item else { return }
             guard sent, self.canTransfer, let body = try? JSONEncoder().encode(image) else { return self.clear() }
             item.announced = true
-            self.send(
-              .init(.offer, item.id, value: item.total, paste: item.focus == session.clipboardFocus, data: body))
+            let paste = !item.storeOnly && item.focus == session.clipboardFocus
+            self.send(.init(.offer, item.id, value: item.total, paste: paste, data: body))
           }
         }
       } catch {
@@ -596,8 +613,15 @@ extension RemoteDesktopClipboardShare {
         let last = end == item.total
         let frame = RDClipFrame(.content, item.id, value: item.offset, data: item.bytes.subdata(in: item.offset..<end))
         do {
+          let focus = item.focus
           let sent = try await stream.write(
-            frame.encoded, ifReady: { session.canShareImage(on: stream) && (!last || session.clipboardInputSent) }
+            frame.encoded,
+            ifReady: {
+              guard session.canShareImage(on: stream) else { return false }
+              guard last else { return true }
+              let waiting = item.waitForClick.withLock { $0 }
+              return session.clipboardInputSent(after: waiting ? focus : nil)
+            }
           ) {
             if last { item.sentLast.withLock { $0 = true } }
           }

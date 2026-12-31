@@ -1069,8 +1069,11 @@ public final class RemoteDesktopBinarySession: Sendable {
   }
 
   /// A click or release of all input must reach the host before a blocked image can trigger a paste.
-  var clipboardInputSent: Bool {
-    state.withLock { $0.viewer?.sentFocus == $0.viewer?.focus }
+  func clipboardInputSent(after pending: Int?) -> Bool {
+    state.withLock {
+      guard let viewer = $0.viewer else { return false }
+      return viewer.sentFocus == viewer.focus && pending != viewer.focus
+    }
   }
 
   /// The marker must actually leave on the ordered control stream before the binary offer.

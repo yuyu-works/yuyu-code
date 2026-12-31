@@ -319,6 +319,7 @@ private let png = Data(
       dispatch(surface.touchesBegan([finger], at: time, in: context))
       dispatch(surface.touchesEnded([finger], at: time + 0.04, in: context))
     }
+    if left.hasPendingClick || surface.hasPendingClick { phone.delayedClick() }
   }
 
   func settleClicks() {
@@ -1260,6 +1261,94 @@ private let png = Data(
     try await host.flushInput()
     let counts = host.messages.compactMap { $0["event"]?["clicks"]?.intValue }
     #expect(counts == [1, 1])
+  }
+
+  @Test(arguments: ["button", "direct", "trackpad"], [true, false])
+  func delayedTapProtectsAnImageBeforeOrAfterOffer(_ source: String, offered: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.device.resume(); host.close() }
+    try await host.open()
+    host.board.holdRead = !offered
+    host.pasteFromPanel()
+    if offered {
+      try await eventually { host.offers.count == 1 }
+      host.device.pause()
+      try await host.send(.init(.want, host.offers[0].id))
+      try await eventually { host.device.waitingForDrain }
+    } else {
+      try await eventually { host.board.imageReads == 1 }
+    }
+    host.tap(source)
+    host.board.holdRead = false
+    host.device.resume()
+    try await eventually { host.offers.count == 1 }
+    let id = host.offers[0].id
+    #expect(host.offers[0].paste == offered)
+    if offered {
+      // A pointer move fences the resumed writer without changing focus.
+      host.session.send(.input(.mouseMove(x: 0.1, y: 0.2)))
+      try await eventually { host.messages.contains { $0["event"]?["kind"] == "mouseMove" } }
+      #expect(!host.frames.contains { $0.kind == .content })
+    } else {
+      try await host.send(.init(.want, id))
+    }
+    host.wire.removeAll()
+    host.expireClicks()
+    try await eventually { host.frames.last?.kind == .content }
+    try await eventually { host.messages.contains { $0["event"]?["action"] == "click" } }
+    if offered {
+      let control = try #require(host.control)
+      let clip = try #require(host.clip)
+      #expect(host.wire == [control.id, clip.id])
+    }
+    try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(id)])
+    #expect(host.notices.contains(.stored) && host.offers.count == 1 && host.cancels.isEmpty)
+    #expect(!host.messages.contains { $0["type"] == "input.releaseAll" })
+  }
+
+  @Test(arguments: ["button", "direct", "trackpad"], [true, false])
+  func aLaterTapPreservesQueuedTextAndKeys(_ source: String, clickFirst: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.device.resume(); host.close() }
+    try await host.open()
+    host.device.pause()
+    host.board.text = "queued"
+    host.pasteFromPanel()
+    try await eventually { host.device.waitingForDrain }
+    host.key(.down, [.meta], code: "KeyC")
+    host.key(.up, [], code: "KeyC")
+    host.tap(source)
+    if clickFirst { host.expireClicks() }
+    host.device.resume()
+    try await eventually { host.keyEvents.count == 2 }
+    if !clickFirst { host.expireClicks() }
+    try await host.flushInput()
+    let sent = host.messages.compactMap { $0["text"]?.stringValue ?? $0["event"]?["action"]?.stringValue }
+    #expect(sent == ["queued", "down", "up", "click"])
+    #expect(!host.messages.contains { $0["type"] == "input.releaseAll" })
+  }
+
+  @Test(arguments: [true, false])
+  func delayedClickIsNotWindowLossDuringTextLookup(blur: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.board.releaseText(); host.close() }
+    try await host.open()
+    host.board.text = ""
+    host.board.alternate = "queued"
+    host.board.holdAlternate = true
+    host.pasteFromPanel()
+    try await eventually { host.board.waitingTexts.count == 1 }
+    host.tap("button")
+    host.expireClicks()
+    if blur { host.phone.lostFocus() }
+    host.board.changeCount += 1
+    host.board.text = "last"
+    host.pasteFromPanel()
+    host.board.releaseText()
+    try await eventually { host.messages.contains { $0["text"] == "last" } }
+    let texts = host.messages.compactMap { $0["text"]?.stringValue }
+    #expect(texts == (blur ? ["last"] : ["queued", "last"]))
+    #expect(host.offers.isEmpty)
   }
 
   @Test func recognizesImageReceipts() throws {

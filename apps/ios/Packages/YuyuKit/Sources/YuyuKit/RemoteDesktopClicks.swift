@@ -124,6 +124,11 @@ public struct RemoteDesktopLeftKey: Sendable {
 
   public init() {}
 
+  public var hasPendingClick: Bool {
+    if case .tapped = phase { return true }
+    return false
+  }
+
   /// When to call `settle()`, if there is anything to wait for.
   public var deadline: TimeInterval? {
     switch phase {

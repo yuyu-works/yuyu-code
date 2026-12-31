@@ -809,6 +809,7 @@ final class RemoteDesktopStream {
   }
 
   func cancelImageTransfer() { clipboard.cancel() }
+  func delayedClick() { clipboard.delayedClick() }
 
   private func pasteFromHere(_ primary: RemoteDesktopModifier) {
     clipboard.paste(
@@ -1102,6 +1103,7 @@ final class RemoteDesktopStream {
       return
     }
     perform(leftKey.up(at: Self.monotonicSeconds()))
+    if leftKey.hasPendingClick { delayedClick() }
   }
 
   /// Does what the on-screen left button comes down to.
