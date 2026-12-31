@@ -6073,7 +6073,7 @@ describe('full viewer sound', () => {
     const { line, player, viewer, make } = setup()
     expect(line.listen).not.toHaveBeenCalled()
     viewer.toggle()
-    expect(line.listen).toHaveBeenLastCalledWith(true)
+    expect(line.listen).toHaveBeenLastCalledWith(true, expect.any(Number))
     viewer.attach(null)
     expect(line.listen).toHaveBeenLastCalledWith(false)
     expect(player.close).toHaveBeenCalled()
@@ -6085,7 +6085,7 @@ describe('full viewer sound', () => {
     const same = make('one')
     same.attach(next.handle)
     same.available(true)
-    expect(next.listen).toHaveBeenCalledWith(true)
+    expect(next.listen).toHaveBeenCalledWith(true, expect.any(Number))
     same.toggle()
     expect(next.listen).toHaveBeenLastCalledWith(false)
   })
@@ -6099,7 +6099,7 @@ describe('full viewer sound', () => {
       expect(line.listen.mock.calls.filter(([on]) => on)).toHaveLength(1)
       vi.advanceTimersByTime(1)
       if (code === 'audio_failed') {
-        expect(line.listen).toHaveBeenLastCalledWith(true)
+        expect(line.listen).toHaveBeenLastCalledWith(true, expect.any(Number))
         viewer.receive({ type: 'audio-error', code })
       }
       vi.advanceTimersByTime(2000)
@@ -6110,6 +6110,28 @@ describe('full viewer sound', () => {
       expect(line.handle.close).not.toHaveBeenCalled()
     },
   )
+  it('ignores queued packets, errors and completion from before a rapid toggle', () => {
+    const { viewer, line, player } = setup()
+    viewer.toggle()
+    const old = line.listen.mock.calls[0]![1]
+    viewer.toggle()
+    viewer.toggle()
+    const current = line.listen.mock.calls[2]![1]
+    expect(current).toEqual(expect.any(Number))
+    expect(current).not.toBe(old)
+    const packet = { seq: 0, timestampUs: 1, flags: 1, payload: new Uint8Array([42]) }
+    viewer.receive({ type: 'audio', requestId: old, packet })
+    viewer.receive({ type: 'audio-error', requestId: old, code: 'audio_failed' })
+    viewer.receive({ type: 'audio-ended', requestId: old })
+    vi.advanceTimersByTime(1500)
+    expect(player.push).not.toHaveBeenCalled()
+    expect(player.close).toHaveBeenCalledTimes(1)
+    expect(line.listen).toHaveBeenCalledTimes(3)
+    viewer.receive({ type: 'audio', requestId: current, packet })
+    expect(player.push).toHaveBeenCalledWith(packet)
+    expect(viewer.snapshot()).toEqual({ on: true })
+  })
+
   it('turns off after a clean end, keeping the preference for the next visit only', () => {
     const { viewer, player, line, make } = setup()
     viewer.toggle()
@@ -6119,7 +6141,7 @@ describe('full viewer sound', () => {
     vi.advanceTimersByTime(2500)
     expect(viewer.snapshot()).toEqual({ on: false })
     expect(player.close).toHaveBeenCalledTimes(1)
-    expect(line.listen.mock.calls).toEqual([[true], [false]])
+    expect(line.listen.mock.calls).toEqual([[true, expect.any(Number)], [false]])
     const next = make('one')
     next.attach(line.handle)
     next.available(true)
@@ -6138,6 +6160,6 @@ describe('full viewer sound', () => {
     viewer.attach(newer.handle)
     vi.advanceTimersByTime(2000)
     expect(line.listen.mock.calls.filter(([on]) => on)).toHaveLength(1)
-    expect(newer.listen.mock.calls).toEqual([[true]])
+    expect(newer.listen.mock.calls).toEqual([[true, expect.any(Number)]])
   })
 })

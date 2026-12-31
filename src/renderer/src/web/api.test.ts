@@ -1202,10 +1202,12 @@ describe('webApi avatars and resync recovery', () => {
         await vi.waitFor(() => expect(pair.streams.has('rd/video')).toBe(true))
         await pair.ready()
         for (const [i, action] of (['end', 'cancel'] as const).entries()) {
-          viewer.listen!(true)
+          viewer.listen!(true, i + 1)
           await vi.waitFor(() => expect(pair.taps).toHaveLength(i + 1))
           await pair.taps[i]![action]()
-          await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'audio-ended' }))
+          await vi.waitFor(() =>
+            expect(events.at(-1)).toMatchObject({ type: 'audio-ended', requestId: i + 1 }),
+          )
           await pair.ready()
           expect(pair.host.activeCount).toBe(2)
           expect(pair.taps).toHaveLength(i + 1)

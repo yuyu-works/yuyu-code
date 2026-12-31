@@ -61,7 +61,11 @@ interface Status {
   error?: AudioFailure
 }
 
+// Shared across replacement canvases using the same viewer port. Local to this renderer.
+let nextRequest = 0
+
 export class ViewerSound {
+  private requestId = 0
   private status: Status = { on: false }
   private listeners = new Set<() => void>()
   private handle: RemoteDesktopBinaryViewerHandle | null = null
@@ -138,7 +142,8 @@ export class ViewerSound {
         if (this.player === player) this.failed(code)
       })
       this.player = player
-      handle.listen(true)
+      this.requestId = ++nextRequest
+      handle.listen(true, this.requestId)
     } catch {
       this.failed('audio_unsupported')
     }
@@ -147,7 +152,8 @@ export class ViewerSound {
   receive(
     message: Extract<RemoteDesktopViewerInbound, { type: 'audio' | 'audio-error' | 'audio-ended' }>,
   ) {
-    if (!this.player) return
+    if (!this.player || (message.requestId !== undefined && message.requestId !== this.requestId))
+      return
     if (message.type === 'audio') this.player.push(message.packet)
     else if (message.type === 'audio-ended') {
       this.wanted = false

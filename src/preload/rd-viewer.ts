@@ -127,9 +127,9 @@ export function openRemoteDesktopBinaryViewer(
   }
 
   return {
-    listen(on) {
+    listen(on, requestId) {
       if (!closed && port)
-        port.postMessage({ type: 'listen', on } satisfies RemoteDesktopViewerOutbound)
+        port.postMessage({ type: 'listen', on, requestId } satisfies RemoteDesktopViewerOutbound)
     },
     answerConsent(allow) {
       if (!closed && port)

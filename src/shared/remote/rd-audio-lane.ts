@@ -19,6 +19,7 @@ export class ViewerAudioLane {
   private current?: AbortController | undefined
   private open?: ((signal: AbortSignal) => Promise<MuxStream>) | undefined
   private wanted = false
+  private requestId: number | undefined
 
   constructor(private readonly send: (message: RemoteDesktopViewerInbound) => void) {}
 
@@ -26,10 +27,11 @@ export class ViewerAudioLane {
     this.current?.abort()
     this.current = undefined
     this.open = open
-    this.listen(this.wanted)
+    this.listen(this.wanted, this.requestId)
   }
 
-  listen(on: boolean): void {
+  listen(on: boolean, requestId?: number): void {
+    this.requestId = requestId
     this.wanted = on
     if (!on) {
       this.current?.abort()
@@ -45,18 +47,19 @@ export class ViewerAudioLane {
     attempt: AbortController,
   ) {
     const signal = attempt.signal
+    const requestId = this.requestId
     const finish = (reason?: unknown, clean = false) => {
       if (signal.aborted) return
       attempt.abort()
       this.current = undefined
       this.wanted = false
-      if (clean) return this.send({ type: 'audio-ended' })
+      if (clean) return this.send({ type: 'audio-ended', requestId })
       const code =
         isPortError(reason) &&
         (reason.code === 'audio_denied' || reason.code === 'audio_unsupported')
           ? reason.code
           : 'audio_failed'
-      this.send({ type: 'audio-error', code })
+      this.send({ type: 'audio-error', code, requestId })
     }
     try {
       const stream = await open(signal)
@@ -76,6 +79,7 @@ export class ViewerAudioLane {
           if (signal.aborted) return
           this.send({
             type: 'audio',
+            requestId,
             packet: {
               ...packet,
               timestampUs: Number(packet.timestampUs),

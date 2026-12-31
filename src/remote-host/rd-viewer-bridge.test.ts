@@ -441,10 +441,12 @@ describe('attachRemoteDesktopViewerPort', () => {
     await vi.waitFor(() => expect(streams.has('rd/video')).toBe(true))
     await ready()
     for (const [i, action] of (['end', 'cancel'] as const).entries()) {
-      emitInbound({ type: 'listen', on: true })
+      emitInbound({ type: 'listen', on: true, requestId: i + 42 })
       await vi.waitFor(() => expect(taps).toHaveLength(i + 1))
       await taps[i]![action]()
-      await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ type: 'audio-ended' }))
+      await vi.waitFor(() =>
+        expect(sent.at(-1)).toMatchObject({ type: 'audio-ended', requestId: i + 42 }),
+      )
       await ready()
       expect(host.activeCount).toBe(2)
       expect(taps).toHaveLength(i + 1)

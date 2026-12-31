@@ -804,9 +804,13 @@ export type ViewerAudioPacket = Omit<
   'timestampUs'
 > & { timestampUs: number }
 export type RemoteDesktopViewerInbound =
-  | { type: 'audio'; packet: ViewerAudioPacket }
-  | { type: 'audio-ended' }
-  | { type: 'audio-error'; code: import('./remote-desktop-audio').AudioFailure }
+  | { type: 'audio'; requestId?: number | undefined; packet: ViewerAudioPacket }
+  | { type: 'audio-ended'; requestId?: number | undefined }
+  | {
+      type: 'audio-error'
+      requestId?: number | undefined
+      code: import('./remote-desktop-audio').AudioFailure
+    }
   | { type: 'rd-consent'; nodeName: string }
   | {
       type: 'phase'
@@ -830,14 +834,14 @@ export type RemoteDesktopViewerInbound =
 
 /** Messages flowing from the viewer UI to the binary viewer bridge. */
 export type RemoteDesktopViewerOutbound =
-  | { type: 'listen'; on: boolean }
+  | { type: 'listen'; requestId?: number | undefined; on: boolean }
   | { type: 'rd-consent'; allow: boolean }
   | { type: 'control'; message: RemoteDesktopViewerToHostControl }
   | { type: 'close' }
 
 /** Live binary viewer session handle (raw `Uint8Array` frames, zero base64, fire-and-forget input). */
 export interface RemoteDesktopBinaryViewerHandle {
-  listen?(on: boolean): void
+  listen?(on: boolean, requestId?: number): void
   answerConsent?(allow: boolean): void
   send(message: RemoteDesktopViewerToHostControl): void
   onMessage(listener: (message: RemoteDesktopViewerInbound) => void): () => void

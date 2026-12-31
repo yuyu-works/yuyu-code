@@ -370,11 +370,11 @@ it('offers the speaker only on a capable lane and lets a read-only viewer stop f
     expect(listen).not.toHaveBeenCalled()
     fireEvent.click(speaker)
     expect(resume).toHaveBeenCalledTimes(1)
-    expect(listen).toHaveBeenCalledExactlyOnceWith(true)
+    expect(listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number))
     expect(button('Stop listening').getAttribute('aria-pressed')).toBe('true')
     const menu = within(await narrow())
     fireEvent.click(menu.getByRole('menuitemcheckbox', { name: 'Stop listening' }))
-    expect(listen.mock.calls).toEqual([[true], [false]])
+    expect(listen.mock.calls).toEqual([[true, expect.any(Number)], [false]])
     expect(close).toHaveBeenCalledTimes(1)
     await settle()
   } finally {

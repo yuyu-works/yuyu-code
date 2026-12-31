@@ -241,8 +241,8 @@ export class ViewerSession {
     return this.live && !this.over && !this.paused
   }
 
-  listen(on: boolean): void {
-    if (!this.over) this.audio.listen(on)
+  listen(on: boolean, requestId?: number): void {
+    if (!this.over) this.audio.listen(on, requestId)
   }
 
   online(): void {

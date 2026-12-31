@@ -82,7 +82,7 @@ export function attachRemoteDesktopViewerPort(
     if (closed || !raw || typeof raw !== 'object') return
     const msg = raw as RemoteDesktopViewerOutbound
     if (msg.type === 'close') cleanup()
-    else if (msg.type === 'listen') session?.listen(msg.on === true)
+    else if (msg.type === 'listen') session?.listen(msg.on === true, msg.requestId)
     else if (msg.type === 'rd-consent') answerConsent?.(msg.allow === true)
     else if (msg.type === 'control' && msg.message && typeof msg.message === 'object') {
       session?.control(msg.message)

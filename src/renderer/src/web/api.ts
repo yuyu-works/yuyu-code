@@ -1912,8 +1912,8 @@ function openWebRemoteDesktopBinaryViewer(
   })()
 
   return {
-    listen(on) {
-      if (!closed) audio.listen(on)
+    listen(on, requestId) {
+      if (!closed) audio.listen(on, requestId)
     },
     send(message) {
       writeControl(message)
