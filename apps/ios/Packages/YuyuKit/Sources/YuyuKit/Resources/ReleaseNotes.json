@@ -1,6 +1,13 @@
 [
   {
     "version": "1.0.1",
+    "build": "2554",
+    "date": "2026-12-31",
+    "en": ["Looking at sub-sessions no longer freezes the screen"],
+    "zh": ["查看子会话时，画面不会再突然卡死"]
+  },
+  {
+    "version": "1.0.1",
     "build": "2553",
     "date": "2026-12-31",
     "en": [
