@@ -1,5 +1,4 @@
 package com.anzhiyu.yuyucode.android.ui.bots
-import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.session.shownWaitingTitle
 import com.anzhiyu.yuyucode.android.ui.common.AnnounceItemByItself
@@ -225,6 +224,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
+import com.anzhiyu.yuyucode.android.ui.common.rememberChatMediaOpener
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ProjectFolderMark
@@ -263,8 +263,6 @@ import com.anzhiyu.yuyucode.android.ui.composer.reconcileComposerViewerState
 import com.anzhiyu.yuyucode.android.ui.composer.rememberMultiAttachmentPickers
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiTimelineCard
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
-import com.anzhiyu.yuyucode.android.system.ApkInstaller
-import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
 import com.anzhiyu.yuyucode.android.ui.requests.InlineQuestionsThreadCard
@@ -292,7 +290,6 @@ import com.anzhiyu.yuyucode.android.ui.session.NoticeCardActions
 import com.anzhiyu.yuyucode.android.ui.session.PluginDenialCard
 import com.anzhiyu.yuyucode.android.ui.session.ReaderScroll
 import com.anzhiyu.yuyucode.android.ui.session.RemoteDelegationRow
-import com.anzhiyu.yuyucode.android.ui.session.RemoteMediaPlayerDialog
 import com.anzhiyu.yuyucode.android.ui.session.SessionJumpButton
 import com.anzhiyu.yuyucode.android.ui.session.ThreadJumpControl
 import com.anzhiyu.yuyucode.android.ui.session.TranscriptFollowScrollMode
@@ -348,7 +345,6 @@ import com.anzhiyu.yuyucode.android.ui.session.relativeToProject
 import com.anzhiyu.yuyucode.android.ui.workflow.OutputOpener
 import com.anzhiyu.yuyucode.android.ui.workflow.rememberWorkflowThread
 import com.anzhiyu.yuyucode.kit.client.dismissFileAccessFallback
-import com.anzhiyu.yuyucode.kit.client.downloadMediaToDir
 import com.anzhiyu.yuyucode.kit.client.undoMemory
 import com.anzhiyu.yuyucode.kit.client.undoSettingsChange
 import com.anzhiyu.yuyucode.kit.model.ActiveSpeed
@@ -368,9 +364,7 @@ import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.LocalFileLink
-import com.anzhiyu.yuyucode.kit.model.MediaKind
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
-import java.io.File
 import com.anzhiyu.yuyucode.kit.model.PromptSuggestion
 import com.anzhiyu.yuyucode.kit.model.QueueMoveOutcome
 import com.anzhiyu.yuyucode.kit.model.QueueMovePlan
@@ -739,7 +733,13 @@ fun BotChatScreen(
     val chatWrites = currentChat?.archived != true
     var viewingImages by remember(bot.id, activeChatId) { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
     var viewingComposerImages by remember(bot.id, activeChatId) { mutableStateOf<ComposerViewerState?>(null) }
-    var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
+    val mediaSelection = selectedChatId
+    val openMedia = rememberChatMediaOpener(app, host, mainSessionId, bot.id to activeChatId) {
+        val live = host.state.value.bot(bot.id)
+        val chat = live?.shownChat(selectedChatId)
+        selectedChatId == mediaSelection && live != null && (chat?.id ?: selectedChatId) == activeChatId &&
+            resolveBotChatFindSessionId(live, chat) == mainSessionId
+    }
     var appliedQuote by rememberSaveable(host.id, bot.id, chatId, draftQuote) { mutableStateOf(false) }
 
     fun handleBotLink(url: String) {
@@ -763,35 +763,7 @@ fun BotChatScreen(
                 viewingImages = listOf(viewerImage) to 0
             }
             is LinkTapDecision.OpenMediaFile -> {
-                scope.launch {
-                    app.showToast(YuyuStrings.t("Downloading…"))
-                    runCatching {
-                        host.client.downloadMediaToDir(
-                            cacheRoot = File(context.serverCacheDir, "remote-media"),
-                            projectPath = botProjectPath,
-                            path = decision.path,
-                            sessionId = mainSessionId,
-                        )
-                    }.onSuccess { (file, media) ->
-                        val mime = media.mimeType.ifBlank {
-                            when (decision.kind) {
-                                MediaKind.VIDEO -> "video/mp4"
-                                MediaKind.AUDIO -> "audio/mpeg"
-                                MediaKind.DOCUMENT -> "application/pdf"
-                                else -> "application/octet-stream"
-                            }
-                        }
-                        if (decision.kind == MediaKind.VIDEO || decision.kind == MediaKind.AUDIO) {
-                            playingMediaFile = Triple(file, decision.kind, decision.title to mime)
-                        } else if (ApkInstaller.isApkFile(file.name, mime)) {
-                            app.apkInstaller.presentDownloadedApk(file, displayName = decision.title, mimeType = mime)
-                        } else {
-                            shareOrOpenExportedFile(context, file, mime, preferOpen = true)
-                        }
-                    }.onFailure { err ->
-                        app.showToast(err.message ?: YuyuStrings.t("Media file is not accessible"))
-                    }
-                }
+                openMedia(decision, botProjectPath)
             }
             is LinkTapDecision.OpenYuyuUri -> app.handleIncomingUri(Uri.parse(decision.uri), preferredHostId = host.id)
             is LinkTapDecision.ConfirmExternalUrl -> pendingExternalUrl = decision.url
@@ -3853,16 +3825,6 @@ fun BotChatScreen(
                 }
             },
             onDismiss = { viewingComposerImages = null },
-        )
-    }
-
-    playingMediaFile?.let { (file, kind, meta) ->
-        RemoteMediaPlayerDialog(
-            file = file,
-            kind = kind,
-            title = meta.first,
-            mimeType = meta.second,
-            onDismiss = { playingMediaFile = null },
         )
     }
 }
