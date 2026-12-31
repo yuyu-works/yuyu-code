@@ -169,6 +169,7 @@ internal class RemoteDesktopSessionController(
         val runner: (() -> Unit) -> Unit = { block -> handler.post(block) }
         runner
     }
+    val place = RemoteDesktopReturn()
     private val _uiState = MutableStateFlow(RemoteDesktopSessionUiState())
     val uiState: StateFlow<RemoteDesktopSessionUiState> = _uiState.asStateFlow()
 
@@ -319,6 +320,7 @@ internal class RemoteDesktopSessionController(
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
         pictureGeneration++
         if (!_uiState.value.hasCurrentPicture) {
+            place.displayed(_uiState.value)
             nodeChange?.let { change ->
                 nodeChange = null
                 if (change.target.sameRoute(lastNode) && allowsNodes()) change.save()
@@ -617,14 +619,17 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun updateDisplays(displays: List<RemoteDesktopDisplay>, activeIndex: Int) {
+    private fun updateDisplays(displays: List<RemoteDesktopDisplay>, reported: Int, known: Boolean = true) {
         val before = _uiState.value
-        if (before.activeDisplay != null && displays.isEmpty()) captures.interrupted()
-        if (before.viewerId != null && before.changesDisplay(displays, activeIndex)) {
+        val activeIndex = place.resolve(displays, reported, known)
+        val correct = place.correct(activeIndex, reported)
+        if (known && before.activeDisplay != null && displays.isEmpty()) captures.interrupted()
+        if (correct || before.viewerId != null && before.changesDisplay(displays, activeIndex)) {
             beginDisplaySwitch(activeIndex, displays, immediate = true)
         } else {
             _uiState.update { it.copy(displays = displays, activeDisplayIndex = activeIndex) }
         }
+        if (correct) requestDisplay(activeIndex, reported)
         // Some hosts only send the restored list, with no display_ready notice.
         if (displays.isNotEmpty() && before.hostWait.display == "no_active_display") {
             takeNotice("display_ready", "")
@@ -660,16 +665,20 @@ internal class RemoteDesktopSessionController(
         if (stopped) return
         val previousDisplayIndex = _uiState.value.activeDisplayIndex
         if (displayIndex == previousDisplayIndex) return
+        place.select(displayIndex)
+        beginDisplaySwitch(displayIndex)
+        requestDisplay(displayIndex, previousDisplayIndex)
+    }
+
+    private fun requestDisplay(displayIndex: Int, previousDisplayIndex: Int) {
         val bin = binarySession
         if (bin != null && !bin.isClosed) {
-            beginDisplaySwitch(displayIndex)
             bin.send(RemoteDesktopViewerToHostControl.SessionSelectDisplay(displayIndex))
             return
         }
         val vid = _uiState.value.viewerId ?: return
         if (usingLegacyRpc) {
             val gen = generation
-            beginDisplaySwitch(displayIndex)
             val switchGen = displayGeneration
             scope.launch {
                 runCatching { host.remoteDesktop.selectDisplay(vid, displayIndex) }
@@ -842,6 +851,7 @@ internal class RemoteDesktopSessionController(
         if (!tearDownSession(closeRemoteViewer = true, resetPhase = false)) return
         if (!automatic) claim.openedByUser()
         captures.reset()
+        place.open(scope, host.remoteDesktop)
         trace = newTrace(automatic)
         displayGeneration++
         wasActiveOrConnectingBeforePause = pausedByLifecycle
@@ -904,7 +914,8 @@ internal class RemoteDesktopSessionController(
             takeOver = false,
             quality = current.quality,
             codec = preferredCodec,
-            displayIndex = current.activeDisplayIndex.takeIf { current.displays.isNotEmpty() },
+            displayIndex = place.hint.value,
+            displayHint = place.hint::value,
             mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
             localCursor = current.localCursorPreferred,
             clipboard = clipboard != null,
@@ -1097,13 +1108,14 @@ internal class RemoteDesktopSessionController(
         if (stopped || generation != gen) return
         when (message) {
             is RemoteDesktopHostToViewerControl.SessionReady -> {
+                if (message.viewerId != binarySession?.viewerId) return
                 sound?.attach(binarySession?.audioPath)
                 privacyJob?.cancel()
                 trace?.step(RdDesktopTrace.Stage.READY)
                 if (claim.granted(message.mode ?: claim.mode, message.activeController?.viewerId, binarySession?.replacing == true)) {
                     binarySession?.send(RemoteDesktopViewerToHostControl.SessionTakeOver)
                 }
-                updateDisplays(message.displays, message.activeDisplayIndex)
+                updateDisplays(message.displays, message.activeDisplayIndex, message.displaysKnown)
                 if (message.width > 0 && message.height > 0) {
                     decoder.updateDimensionsHint(message.width, message.height)
                 }
@@ -1223,7 +1235,7 @@ internal class RemoteDesktopSessionController(
             )
         }
 
-        if (!_uiState.value.acceptsFrame(packet.displayIndex) ||
+        if ((place.waiting && packet.kind != RemoteDesktopFrameKind.CONFIG) || !_uiState.value.acceptsFrame(packet.displayIndex) ||
             !captures.accepts(packet.kind, packet.timestampUs.toLong())
         ) return
 
@@ -1407,7 +1419,7 @@ internal class RemoteDesktopSessionController(
                         takeOver = false,
                         quality = cur.quality,
                         codec = preferredCodec,
-                        displayIndex = cur.activeDisplayIndex.takeIf { cur.displays.isNotEmpty() },
+                        displayIndex = place.hint.value,
                         mapPrimaryModifier = MAP_PRIMARY_MODIFIER,
                         localCursor = cur.localCursorPreferred,
                     )
@@ -1448,6 +1460,7 @@ internal class RemoteDesktopSessionController(
                         capabilities = opened.capabilities,
                     )
                 }
+                updateDisplays(opened.displays, opened.activeDisplayIndex, opened.displaysKnown)
                 if (pausedByLifecycle) {
                     scope.launch { runCatching { host.remoteDesktop.pause(opened.viewerId, true) } }
                 } else {
@@ -1851,6 +1864,7 @@ internal class RemoteDesktopSessionController(
         trace = null
         sessionJob?.cancel()
         sessionJob = null
+        place.probe?.cancel()
         statusJob?.cancel()
         statusJob = null
         reachGuardJob?.cancel()

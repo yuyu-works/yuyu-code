@@ -706,6 +706,7 @@ sealed class RemoteDesktopHostToViewerControl {
         val capabilities: List<String> = emptyList(),
         /** The computer shares its clipboard with the device that controls it. */
         val clipboard: Boolean = false,
+        val displaysKnown: Boolean = true,
     ) : RemoteDesktopHostToViewerControl()
 
     data class DisplaysChanged(
@@ -776,6 +777,7 @@ sealed class RemoteDesktopHostToViewerControl {
                     SessionReady(
                         viewerId = viewerId,
                         mode = mode,
+                        displaysKnown = obj.arr("displays") != null,
                         displays = displays,
                         activeDisplayIndex = activeDisplayIndex,
                         codec = codec,
@@ -939,6 +941,7 @@ data class RemoteDesktopBinaryOpenParams(
     val lastNode: RdNodeRef? = null,
     val switchTo: RdNodeRef? = null,
     val trace: RdDesktopTrace? = null,
+    val displayHint: (() -> Int?)? = null,
     /** Null skips the node altogether, including previously approved nodes. */
     val confirmRdRelay: (suspend (String) -> Boolean)? = { false },
 )
@@ -1549,7 +1552,7 @@ class RemoteDesktopBinarySession internal constructor(
             else if (params.takeOver) map["takeOver"] = JsonPrimitive(true)
             params.quality?.let { map["quality"] = JsonPrimitive(it.rawValue) }
             params.codec?.let { map["codec"] = JsonPrimitive(it.rawValue) }
-            params.displayIndex?.let { map["displayIndex"] = JsonPrimitive(it) }
+            (params.displayHint?.invoke() ?: params.displayIndex)?.let { map["displayIndex"] = JsonPrimitive(it) }
             params.mapPrimaryModifier?.let { map["mapPrimaryModifier"] = JsonPrimitive(it) }
             params.localCursor?.let { map["localCursor"] = JsonPrimitive(it) }
             if (params.clipboard) map["clipboard"] = JsonPrimitive(true)

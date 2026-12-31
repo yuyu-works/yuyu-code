@@ -191,8 +191,8 @@ data class RemoteDesktopDisplay(
 ) {
     companion object {
         fun fromJson(obj: JsonObject): RemoteDesktopDisplay = RemoteDesktopDisplay(
-            id = obj.int("id") ?: 0,
-            index = obj.int("index") ?: 0,
+            id = obj.int("id") ?: -1,
+            index = obj.int("index") ?: -1,
             name = obj.str("name") ?: "",
             width = obj.int("width") ?: 0,
             height = obj.int("height") ?: 0,
@@ -301,6 +301,7 @@ data class RemoteDesktopOpenResult(
     val activeController: RemoteDesktopControllerInfo?,
     /** What the computer takes beyond what every version does. An older one names nothing. */
     val capabilities: List<String> = emptyList(),
+    val displaysKnown: Boolean = true,
 ) {
     companion object {
         fun fromJson(obj: JsonObject): RemoteDesktopOpenResult? {
@@ -309,6 +310,7 @@ data class RemoteDesktopOpenResult(
                 viewerId = viewerId,
                 mode = RemoteDesktopMode.fromRaw(obj.str("mode")),
                 displays = RemoteDesktopDisplay.listFromJson(obj.arr("displays")),
+                displaysKnown = obj.arr("displays") != null,
                 activeDisplayIndex = obj.int("activeDisplayIndex") ?: 0,
                 codec = RemoteDesktopCodec.fromRaw(obj.str("codec")),
                 hardwareEncoder = obj.bool("hardwareEncoder") ?: false,

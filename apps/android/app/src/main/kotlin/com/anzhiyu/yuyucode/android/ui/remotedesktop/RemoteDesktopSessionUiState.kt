@@ -210,7 +210,7 @@ internal data class RemoteDesktopSessionUiState(
         get() = phase is Phase.Live && viewerId != null
 
     val needsFirstFrame: Boolean
-        get() = waitingForPicture && !hostWait.active
+        get() = waitingForPicture && activeDisplayIndex >= 0 && !hostWait.active
 
     private val controlsSession: Boolean
         get() = viewerId != null && phase is Phase.Live && mode == RemoteDesktopMode.CONTROL
@@ -232,12 +232,13 @@ internal data class RemoteDesktopSessionUiState(
         if (index != activeDisplayIndex) return true
         val previous = activeDisplay ?: return hasCurrentPicture && next.isNotEmpty()
         val replacement = next.firstOrNull { it.index == index } ?: return true
-        return previous.id >= 0 && replacement.id >= 0 && previous.id != replacement.id
+        return previous.id != replacement.id ||
+            (displays.count { it.id == previous.id } == 1 && next.count { it.id == previous.id } > 1)
     }
 
     // Configuration can precede the ready message. Once selected, keep rejecting other screens
     // even after the first frame, since control and video travel independently.
-    fun acceptsFrame(index: Int): Boolean = viewerId == null || index == activeDisplayIndex
+    fun acceptsFrame(index: Int): Boolean = viewerId == null || (index >= 0 && index == activeDisplayIndex)
 
     /** The one that is in the picture, or null when the computer has not told of it. */
     val activeDisplay: RemoteDesktopDisplay?
