@@ -1,0 +1,259 @@
+import Foundation
+import Testing
+
+@testable import YuyuKit
+
+/// settings.get, settings.update and the host's fan-out to all of its viewers.
+@MainActor private final class ShortcutComputer: HostChannel {
+  var shortcuts: JSONObject?
+  var refuse: String?
+  var hold: String?
+  private var held: CheckedContinuation<Void, Never>?
+  private var subscribers: [AsyncStream<JSONValue>.Continuation] = []
+  private(set) var reads = 0
+  private(set) var writes: [JSONValue] = []
+  var waiting: Bool { held != nil }
+
+  init(_ shortcuts: JSONObject? = [:]) {
+    self.shortcuts = shortcuts
+  }
+
+  private var settings: JSONValue {
+    var desktop: JSONObject = ["enabled": true, "defaultQuality": "smooth"]
+    if let shortcuts { desktop["shortcuts"] = .object(shortcuts) }
+    return ["general": ["sessionTitles": true], "remoteDesktop": .object(desktop)]
+  }
+
+  nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+
+  func events() -> AsyncStream<JSONValue> {
+    let pair = AsyncStream.makeStream(of: JSONValue.self)
+    subscribers.append(pair.continuation)
+    return pair.stream
+  }
+
+  func broadcast() {
+    for subscriber in subscribers {
+      subscriber.yield(["type": "settings.changed", "settings": settings])
+    }
+  }
+
+  func resume() {
+    held?.resume()
+    held = nil
+  }
+
+  func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+    let refused = HostRequestError(code: "forbidden", message: "Unavailable")
+    switch method {
+    case "settings.get":
+      #expect(params == .null)
+      reads += 1
+      if refuse == method { throw refused }
+    case "settings.update":
+      writes.append(params)
+      guard let edit = params["patch"]?["remoteDesktop"]?["shortcuts"]?.objectValue, edit.count == 1,
+        let (os, value) = edit.first, ["mac", "windows"].contains(os), case .array = value,
+        params == ["patch": ["remoteDesktop": ["shortcuts": .object(edit)]]], shortcuts != nil
+      else {
+        Issue.record("Only a single platform's list may be sent")
+        throw refused
+      }
+      if refuse == method { throw refused }
+      shortcuts?[os] = value
+      broadcast()
+    default:
+      Issue.record("Unexpected request")
+      throw refused
+    }
+    let answer = settings
+    if hold == method {
+      hold = nil
+      await withCheckedContinuation { held = $0 }
+    }
+    return answer
+  }
+}
+
+@MainActor @Suite(ShownLanguageScope("en")) final class RemoteDesktopShortcutStoreTests {
+  private let domain = "DesktopShortcuts." + UUID().uuidString
+  private let copy = RemoteDesktopShortcut(id: "copy")!
+  private let save = RemoteDesktopShortcut(id: "save")!
+
+  deinit { UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain) }
+
+  private func viewer(_ host: ShortcutComputer, id: String = "one", mac: Bool = true) -> RemoteDesktopShortcutStore {
+    let store = RemoteDesktopShortcutStore(
+      client: HostClient(channel: host), hostID: id, hostIsMacOS: mac, defaults: UserDefaults(suiteName: domain)!)
+    store.start(events: host.events(), connected: true)
+    return store
+  }
+
+  private func wait(_ location: SourceLocation = #_sourceLocation, _ ready: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + patience
+    while !ready(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(ready(), sourceLocation: location)
+  }
+
+  @Test func defaultsEmptyAndExplicitEditsAreDistinct() async throws {
+    let host = ShortcutComputer(["windows": []])
+    let mac = viewer(host)
+    let windows = viewer(host, mac: false)
+    defer {
+      mac.stop()
+      windows.stop()
+    }
+    try await wait { mac.isReady && windows.isReady }
+    #expect(mac.items == RemoteDesktopShortcut.defaults && windows.items.isEmpty)
+    let custom = try #require(RemoteDesktopShortcut(id: "u-1234abcd", name: "Build", key: .init(code: "KeyB")))
+    mac.replace([save, custom, save])
+    #expect(mac.items == [save, custom])
+    try await wait { !mac.isSaving }
+    windows.replace([copy])
+    try await wait { !windows.isSaving }
+    let expected: [JSONValue] = [
+      ["patch": ["remoteDesktop": ["shortcuts": ["mac": [save.json, custom.json]]]]],
+      ["patch": ["remoteDesktop": ["shortcuts": ["windows": [copy.json]]]]],
+    ]
+    #expect(host.writes == expected)
+    let otherPhone = viewer(host)
+    defer { otherPhone.stop() }
+    try await wait { otherPhone.isReady }
+    #expect(otherPhone.items == [save, custom])
+    host.shortcuts = ["mac": [nil, save.json, ["id": "unknown"], save.json, copy.json], "windows": [copy.json]]
+    host.broadcast()
+    try await wait { mac.items == [save, copy] && otherPhone.items == [save, copy] }
+    mac.replace([])
+    try await wait { !mac.isSaving && otherPhone.items.isEmpty }
+    #expect(host.shortcuts == ["mac": [], "windows": [copy.json]])
+  }
+
+  @Test func oldComputersKeepSeparateLocalEditsUntilTheyOfferSharedSettings() async throws {
+    let host = ShortcutComputer(nil)
+    let secondHost = ShortcutComputer(nil)
+    let first = viewer(host)
+    let second = viewer(secondHost, id: "two")
+    try await wait { first.isReady && second.isReady }
+    first.replace([])
+    second.replace([save, copy])
+    first.stop()
+    second.stop()
+    let reopened = viewer(host)
+    let other = viewer(secondHost, id: "two")
+    defer {
+      reopened.stop()
+      other.stop()
+    }
+    try await wait { reopened.isReady && other.isReady }
+    #expect(reopened.items.isEmpty && other.items == [save, copy])
+    #expect(host.writes.isEmpty && secondHost.writes.isEmpty)
+    host.shortcuts = [:]
+    host.broadcast()
+    try await wait { reopened.items == RemoteDesktopShortcut.defaults }
+    reopened.replace([copy])
+    try await wait { !reopened.isSaving && host.writes.count == 1 }
+    #expect(other.items == [save, copy])
+  }
+
+  @Test func laterDeviceWinsDespiteAnOlderReplyComingLast() async throws {
+    let host = ShortcutComputer()
+    let phone = viewer(host)
+    let tablet = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+      tablet.stop()
+    }
+    try await wait { phone.isReady && tablet.isReady }
+    host.hold = "settings.update"
+    phone.replace([copy])
+    try await wait { host.waiting && tablet.items == [copy] }
+    tablet.replace([save])
+    try await wait { !tablet.isSaving && host.writes.count == 2 }
+    host.resume()
+    try await wait { !phone.isSaving && phone.items == [save] }
+    #expect(tablet.items == [save] && host.shortcuts == ["mac": [save.json]])
+  }
+
+  @Test func rapidEditsApplyImmediatelyAndFinishInOrderEvenWhenLeaving() async throws {
+    let host = ShortcutComputer()
+    let phone = viewer(host)
+    defer { host.resume() }
+    try await wait { phone.isReady }
+    host.hold = "settings.update"
+    phone.replace([save])
+    try await wait { host.waiting }
+    phone.replace([save, copy])
+    phone.replace([copy, save])
+    #expect(phone.items == [copy, save] && host.writes.count == 1)
+    phone.stop()
+    host.resume()
+    try await wait { !phone.isSaving }
+    #expect(host.writes.count == 2)
+    #expect(host.shortcuts == ["mac": [copy.json, save.json]])
+  }
+
+  @Test func reconnectReadsAgainAndAnOldReadCannotUndoANotification() async throws {
+    let host = ShortcutComputer()
+    host.hold = "settings.get"
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    try await wait { host.waiting }
+    host.shortcuts = ["mac": [save.json]]
+    host.broadcast()
+    try await wait { phone.isReady && phone.items == [save] }
+    host.resume()
+    phone.setConnected(false)
+    phone.replace([])
+    #expect(!phone.isReady && phone.items == [save])
+    host.shortcuts = ["mac": [copy.json]]
+    phone.setConnected(true)
+    try await wait { phone.isReady && host.reads == 2 }
+    #expect(phone.items == [copy] && host.writes.isEmpty)
+  }
+
+  @Test func disconnectDoesNotReplayAnUnsentEditOverANewerOrder() async throws {
+    let host = ShortcutComputer()
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    try await wait { phone.isReady }
+    host.hold = "settings.update"
+    phone.replace([save])
+    try await wait { host.waiting }
+    phone.replace([])
+    phone.setConnected(false)
+    host.shortcuts = ["mac": [copy.json]]
+    host.resume()
+    phone.setConnected(true)
+    try await wait { phone.isReady && !phone.isSaving }
+    #expect(phone.items == [copy] && host.writes.count == 1)
+  }
+
+  @Test func failedRequestsNeverCreateALocalCopyOrOverwriteAnotherEdit() async throws {
+    let host = ShortcutComputer(["mac": [save.json]])
+    host.refuse = "settings.get"
+    let phone = viewer(host)
+    defer { phone.stop() }
+    var failures = 0
+    phone.onFailure = { _ in failures += 1 }
+    try await wait { failures == 1 }
+    phone.replace([])
+    #expect(!phone.isReady && host.writes.isEmpty)
+    host.refuse = "settings.update"
+    phone.reload()
+    try await wait { phone.isReady }
+    phone.replace([copy])
+    try await wait { failures == 2 && !phone.isSaving }
+    #expect(phone.items == [save] && host.writes.count == 1)
+    let old = viewer(ShortcutComputer(nil))
+    defer { old.stop() }
+    try await wait { old.isReady }
+    #expect(old.items == RemoteDesktopShortcut.defaults)
+  }
+}

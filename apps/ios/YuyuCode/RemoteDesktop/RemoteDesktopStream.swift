@@ -75,6 +75,12 @@ final class RemoteDesktopStream {
   private static let monotonicOrigin = ContinuousClock.now
 
   let host: HostModel
+  private(set) var shortcuts: RemoteDesktopShortcutStore
+
+  var shortcutInput: RemoteDesktopShortcutInput {
+    RemoteDesktopShortcutInput(
+      canControl: canControl, connection: connectionState, foreground: foreground, session: binarySession)
+  }
   @ObservationIgnored let decoder = DeviceDecoder()
   /// Stops any in-flight two-finger scroll glide on the canvas.
   @ObservationIgnored var onStopScrollGlide: (() -> Void)?
@@ -228,6 +234,7 @@ final class RemoteDesktopStream {
     self.host = host
     self.connectionState = host.state
     self.client = RemoteDesktopClient(channel: host.client.channel)
+    shortcuts = RemoteDesktopShortcutStore(client: host.client, hostID: host.id, hostIsMacOS: Self.isMac(host))
   }
 
   isolated deinit {
@@ -325,7 +332,9 @@ final class RemoteDesktopStream {
   }
 
   /// True when the connected host runs macOS (drives shortcut modifier defaults and keycaps).
-  var hostIsMacOS: Bool {
+  var hostIsMacOS: Bool { Self.isMac(host) }
+
+  private static func isMac(_ host: HostModel) -> Bool {
     #if DEBUG
       if RemoteDesktopGallery.isOn { return !RemoteDesktopGallery.has("windows") }
     #endif
@@ -409,6 +418,7 @@ final class RemoteDesktopStream {
       }
     #endif
     connectionState = host.state
+    followShortcuts()
     let messages = host.remoteDesktopMessages()
     messagesTask = Task { [weak self] in
       for await message in messages {
@@ -419,6 +429,24 @@ final class RemoteDesktopStream {
     if host.state.isConnected {
       openStream(bypassBackoff: false)
     }
+  }
+
+  private func followShortcuts() {
+    shortcuts.onFailure = { [weak self] _ in
+      self?.showBriefly(
+        Notice(
+          code: .unknown, rawCode: "shortcuts",
+          message: RemoteDesktopText.string("Couldn’t update shortcuts. Try again."), isOwn: true))
+    }
+    shortcuts.start(events: host.events(), connected: host.state.isConnected)
+  }
+
+  /// A late report of the computer's system changes which platform list the viewer can edit.
+  func shortcutPlatformChanged() {
+    guard started else { return }
+    shortcuts.stop()
+    shortcuts = RemoteDesktopShortcutStore(client: host.client, hostID: host.id, hostIsMacOS: hostIsMacOS)
+    followShortcuts()
   }
 
   #if DEBUG
@@ -468,6 +496,7 @@ final class RemoteDesktopStream {
     stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
     started = false
+    shortcuts.stop()
     stopSound()
     privacy.end()
     nodeChange = nil
@@ -1029,6 +1058,24 @@ final class RemoteDesktopStream {
         enqueueInput(.text(piece))
       }
     }
+  }
+
+  /// The paste preset first offers the phone's clipboard. A custom chord always sends literal keys.
+  @discardableResult
+  func sendShortcut(_ item: RemoteDesktopShortcut) -> Bool {
+    guard shortcutInput.enabled else { return false }
+    if item.id == "paste", pasteFromHere() { return true }
+    return tryShortcut(item.key(isMac: hostIsMacOS))
+  }
+
+  @discardableResult
+  func tryShortcut(_ key: RemoteDesktopShortcut.Key) -> Bool {
+    guard shortcutInput.enabled else { return false }
+    stopScrollGlide()
+    settleTap()
+    settleLeftKey()
+    flushPendingBinaryInputs()
+    return shortcutInput.send(key, legacy: enqueueInput)
   }
 
   /// Sends a shortcut as the computer's own system has it.
@@ -1700,6 +1747,7 @@ final class RemoteDesktopStream {
     switch message {
     case .state(let state):
       connectionState = state
+      shortcuts.setConnected(state.isConnected)
       guard state == .connected else {
         cancelNodeSwitch()
         if usingLegacyRpc { releaseInput() }

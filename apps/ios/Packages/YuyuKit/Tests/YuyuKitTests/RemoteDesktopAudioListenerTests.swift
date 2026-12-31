@@ -504,3 +504,29 @@ import Testing
     #expect(scope.take(sound, meta: metadata))
   }
 }
+
+/// Exercise the same encrypted viewer used for desktop sound, with just control and video open.
+@MainActor @Suite struct RemoteDesktopShortcutSessionTests {
+  @Test(arguments: ["live", "view", "waiting", "inactive", "disconnected", "closed"])
+  func onlyTheInteractiveViewerSendsShortcutEdges(_ state: String) async throws {
+    let desktop = try AudioDesktop(mode: state == "view" ? .view : .control)
+    defer { desktop.close() }
+    let phone = RemoteDesktopAudioListener(hostID: "viewer", decoder: nil, player: SilentOutput())
+    try await desktop.open(phone, offersAudio: false)
+    if state == "closed" { desktop.session.close() }
+    let input = RemoteDesktopShortcutInput(
+      canControl: state != "view" && state != "waiting", connection: state == "disconnected" ? .reconnecting : .connected,
+      foreground: state != "inactive", session: desktop.session)
+    let key = RemoteDesktopShortcut.Key(code: "KeyK", modifiers: [.shift, .meta])
+    let sent = input.send(key) { _ in Issue.record("A binary shortcut must not use RPC") }
+    #expect(sent == (state == "live"))
+    #expect(input.visible(typing: false, dictating: false, panelOpen: false) == sent)
+    #expect(!input.visible(typing: true, dictating: false, panelOpen: false))
+    #expect(!input.visible(typing: false, dictating: true, panelOpen: false))
+    #expect(!input.visible(typing: false, dictating: false, panelOpen: true))
+    if state != "closed" { try await desktop.exchange() }
+    let messages = desktop.messages.filter { $0["type"] == "input" && $0["event"]?["code"] != "Tab" }
+    let expected = key.events.map { RemoteDesktopViewerToHostControl.input($0).json }
+    #expect(messages == (sent ? expected : []))
+  }
+}

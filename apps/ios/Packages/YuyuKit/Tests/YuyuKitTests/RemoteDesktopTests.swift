@@ -1219,3 +1219,37 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(!shown.isDrawn(steering: false, inPicture: true))
   }
 }
+
+@Suite struct RemoteDesktopShortcutRPCTests {
+  @Test func legacyShortcutUsesOrderedEdgesWithoutStickyModifiers() async throws {
+    let channel = RemoteDesktopStubChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    let input = RemoteDesktopShortcutInput(canControl: true, connection: .connected, foreground: true, session: nil)
+    let item = try #require(RemoteDesktopShortcut(id: "switchApp"))
+    let key = item.key(isMac: false)
+    var queue = RemoteDesktopInputQueue()
+    let sent = input.send(key) { queue.add($0) }
+    #expect(sent)
+    while let event = queue.next() { try await client.input(viewerId: "viewer", event: event) }
+    #expect(channel.requests.compactMap { $0.params["event"] } == key.events.map(\.json))
+    #expect(channel.requests.count == 4)
+  }
+
+  @Test func composingAKeyUsesOneLetterOrDigitAndCanonicalModifiers() {
+    var draft = RemoteDesktopShortcutDraft()
+    draft.toggle(.meta)
+    draft.toggle(.shift)
+    #expect(draft.key == nil)
+    draft.type("提交")
+    #expect(draft.key == nil)
+    draft.type("k")
+    #expect(draft.key == .init(code: "KeyK", modifiers: [.shift, .meta]))
+    draft.toggle(.shift)
+    draft.type("9")
+    #expect(draft.key == .init(code: "Digit9", modifiers: [.meta]))
+    draft.select("ArrowUp")
+    #expect(draft.key?.code == "ArrowUp")
+    draft.select("ArrowUp")
+    #expect(draft.key == nil)
+  }
+}
