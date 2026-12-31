@@ -1375,7 +1375,7 @@ public final class RemoteDesktopBinarySession: Sendable {
           emit(.control(msg))
         }
       case .end:
-        continue
+        media?.stop()
       case .closed(let error):
         await closed(path, with: Closing(error: error, wasOpen: true, hasLine: !path.lane.isClosed))
         return

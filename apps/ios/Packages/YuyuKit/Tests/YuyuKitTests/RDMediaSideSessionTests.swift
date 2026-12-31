@@ -41,6 +41,23 @@ import Testing
     #expect(peer.copies.count == 8)
   }
 
+  @Test func closingDropsQueuedCopiesBeforeThePeerIsReleased() async throws {
+    let host = try RDMediaDesktop()
+    defer { host.close() }
+    let peer = try await host.start()
+    host.session.send(.input(.text("first")))
+    try await waitForMedia { host.messages.last?["n"] == 1 }
+    peer.holdNextSend()
+    defer { peer.resumeSend() }
+    host.session.send(.input(.text("already sent")))
+    try await waitForMedia { peer.copies.count == 1 }
+    host.session.send(.input(.text("queued")))
+    host.session.close()
+    peer.resumeSend()
+    try await waitForMedia { peer.closed }
+    #expect(peer.copies.count == 1)
+  }
+
   @Test func cursorCopiesRaceReliableStateButNeverKeepVideoAlive() async throws {
     let host = try RDMediaDesktop()
     defer { host.close() }

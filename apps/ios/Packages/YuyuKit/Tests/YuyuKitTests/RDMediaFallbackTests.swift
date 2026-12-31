@@ -61,7 +61,7 @@ import Testing
         }
       default: Issue.record("Unexpected scenario")
       }
-      try await waitForMedia { peer.closed && stream.isClosed }
+      try await waitForMedia { peer.closed && stream.isClosed && host.finished.contains(stream.id) }
       let back = host.signals.last { $0["type"] == "media.back" }
       if failure == "ended" || failure == "remoteBack" {
         #expect(back == nil)
@@ -117,6 +117,7 @@ import Testing
     try await waitForMedia { peer.closed && host.media.first?.isClosed == true && host.time.isSlept }
     try await exchange(host, seq: 3)
     host.time.skip(.milliseconds(2999))
+    try await host.barrier()
     #expect(host.media.count == 1)
     host.time.skip(.milliseconds(1))
     let next = try await host.openTrack(attempt: 2)
@@ -129,7 +130,10 @@ import Testing
     try await waitForMedia { next.closed && !host.time.isSlept && host.lane.activeStreams == 0 }
   }
 
-  @Test(arguments: ["pause", "quality", "display", "takeOver", "controller", "endVideo", "lostRate"])
+  @Test(arguments: [
+    "pause", "quality", "display", "takeOver", "controller", "endVideo", "endControl", "replaced", "removed",
+    "lostRate",
+  ])
   func changingViewerStateRevokesOldTrack(_ change: String) async throws {
     let host = try RDMediaDesktop()
     defer { host.close() }
@@ -143,15 +147,26 @@ import Testing
     case "takeOver": host.session.send(.sessionTakeOver)
     case "controller": try await host.say(["type": "mode.changed", "viewerId": host.viewer, "mode": "view"])
     case "endVideo": try await host.video?.end()
+    case "endControl": try await host.control?.end()
+    case "replaced", "removed":
+      try await host.say([
+        "type": "displays.changed", "activeDisplayIndex": 0,
+        "displays": change == "removed" ? [] : [["id": 2, "index": 0]],
+      ])
     case "lostRate": try await host.ready(rate: false)
     default: break
     }
     try await waitForMedia { peer.closed && host.media.last?.isClosed == true && !host.time.isSlept }
+    if change == "endControl" { return }
     try peer.picture(100, frame: 2)
     host.time.skip(.seconds(60))
     try await host.barrier()
     #expect(host.channels.count == 3)
     if change == "endVideo" { return }
+    if change == "removed" {
+      try await host.say(["type": "displays.changed", "activeDisplayIndex": 0, "displays": [["id": 2, "index": 0]]])
+      try await host.barrier()
+    }
     if change == "pause" {
       host.session.send(.videoPause(paused: false))
       try await host.barrier()

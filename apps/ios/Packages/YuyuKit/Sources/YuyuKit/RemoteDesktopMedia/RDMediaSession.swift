@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Shared by both paths of a single viewer. State, feedback, and all native calls are confined to
 /// this queue. The two ordered writers can wait for stream credit independently of it.
@@ -17,13 +18,14 @@ final class RDMediaSession: @unchecked Sendable {
   private var connection: RDMediaConnection?
   private var canSetRate = false
   private var hasPicture = false
-  private var stopped = false
+  private let stopping = Mutex(false)
+  private var stopped: Bool { stopping.withLock { $0 } }
   private var paused = false
   private var visible = true
   private var openingUntil: Double?
   private var switched: Double?
   private var lastAck = -Double.infinity
-  private var activeDisplay: Int?
+  private var displays = RemoteDesktopDisplaySwitch()
   private var mode: RemoteDesktopMode?
   private var controller: String?
   private var viaNode = false
@@ -55,9 +57,9 @@ final class RDMediaSession: @unchecked Sendable {
       if json["type"] == "cursor.image", let id = json["id"]?.stringValue { cursors.image(id) }
       if case .cursorState = message, !cursors.reliable(json) { return }
       switch message {
-      case .sessionReady(let id, let mode, _, let display, _, _, _, _, let holder, _, _, let capabilities):
+      case .sessionReady(let id, let mode, _, _, _, _, _, _, let holder, _, _, let capabilities):
         if id == path.viewerId {
-          update(display: display)
+          updateDisplays(message)
           update(mode: mode, holder: holder)
         }
         // Older versions default a missing codec to H.264 for display, never for negotiation.
@@ -66,8 +68,8 @@ final class RDMediaSession: @unchecked Sendable {
         tryMedia()
       case .modeChanged(let id, let mode, let holder) where id == path.viewerId:
         update(mode: mode, holder: holder)
-      case .displaysChanged(_, let display):
-        update(display: display)
+      case .displaysChanged, .notice:
+        updateDisplays(message)
       case .sessionPong(let id, _, _) where id < 0:
         perform(policy.pong(id, now: now))
         return
@@ -79,7 +81,7 @@ final class RDMediaSession: @unchecked Sendable {
 
   func video(_ packet: RemoteDesktopVideoPacket) {
     queue.async { [self] in
-      guard !stopped, !paused else { return }
+      guard !paused, displays.accepts(packet.asFrame(viewerId: path.viewerId)) else { return }
       let accepted = viewer.video(packet)
       for frame in accepted { emit(.video(frame)) }
       if visible && !hasPicture && !accepted.isEmpty {
@@ -101,20 +103,24 @@ final class RDMediaSession: @unchecked Sendable {
       case .videoPause(let value):
         paused = value
         if value { changed() }
-      case .sessionSetQuality, .sessionSelectDisplay, .sessionSetMode, .sessionTakeOver:
+      case .sessionSelectDisplay(let index):
+        displays.begin(index: index)
+        viewer.forgetDisplay()
+        changed()
+      case .sessionSetQuality, .sessionSetMode, .sessionTakeOver:
         changed()
       default: break
       }
       let at = now
       let input = inputs.take(message.json, now: at)
-      writer.yield(input.reliable)
+      if case .terminated = writer.yield(input.reliable) { return }
       if let bytes = input.copy { sendSide(bytes, now: at) }
       schedule()
     }
   }
 
   private func sendSide(_ data: Data, now: Double) {
-    if let bytes = RDMediaSide.encode(data) { connection?.send(bytes, now: now) }
+    if !stopped, let bytes = RDMediaSide.encode(data) { connection?.send(bytes, now: now) }
   }
 
   func setVisible(_ value: Bool) {
@@ -126,15 +132,17 @@ final class RDMediaSession: @unchecked Sendable {
   }
 
   func stop() {
-    queue.async { [self] in
-      stopped = true
-      reset()
-    }
+    // Cancellation must win even while the queue is busy recovering a picture.
+    stopping.withLock { $0 = true }
+    queue.async { [self] in reset() }
   }
 
-  private func update(display: Int) {
-    if let activeDisplay, activeDisplay != display { changed() }
-    activeDisplay = display
+  private func updateDisplays(_ message: RemoteDesktopHostToViewerControl) {
+    let change = displays.receive(message, foreground: visible)
+    if change.clearPicture || change.lostPicture {
+      viewer.forgetDisplay()
+      changed()
+    }
   }
 
   private func update(mode: RemoteDesktopMode?, holder: RemoteDesktopControllerInfo?) {
@@ -160,6 +168,7 @@ final class RDMediaSession: @unchecked Sendable {
   }
 
   private func perform(_ action: RDMediaPolicy.Action?) {
+    guard !stopped else { return }
     switch action {
     case .ping(let id):
       writer.yield(RemoteDesktopViewerToHostControl.sessionPing(id: id, sentAtMs: 0).json)
@@ -241,6 +250,7 @@ final class RDMediaSession: @unchecked Sendable {
   }
 
   private func tick() {
+    guard !stopped else { return }
     let at = now
     while let copy = inputs.poll(now: at) { sendSide(copy, now: at) }
     if let openingUntil, at >= openingUntil {

@@ -13,6 +13,10 @@ final class TestMediaPeer: RDMediaPeer {
     var usedMain = false
   }
   private let state = Mutex(State())
+  private let blocked = Mutex(false)
+  private let resume = DispatchSemaphore(value: 0)
+  func holdNextSend() { blocked.withLock { $0 = true } }
+  func resumeSend() { resume.signal() }
   let event: @Sendable (RDMediaEvent) -> Void
   let viaNode: Bool
   var answered: Bool { state.withLock { $0.answered } }
@@ -33,12 +37,18 @@ final class TestMediaPeer: RDMediaPeer {
   }
   func add(_ candidate: PeerIceCandidate) { state.withLock { $0.candidates.append(candidate) } }
   func send(_ packet: Data) -> Bool {
-    state.withLock {
+    let sent = state.withLock {
       guard !$0.closed else { return false }
       if Thread.isMainThread { $0.usedMain = true }
       $0.sent.append(packet)
       return true
     }
+    if blocked.withLock({ value in
+      defer { value = false }; return value
+    }) {
+      _ = resume.wait(timeout: .now() + 5)
+    }
+    return sent
   }
   func close() { state.withLock { $0.closed = true } }
 
@@ -98,6 +108,7 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
   private(set) var video: MuxStream?
   private(set) var media = [MuxStream]()
   private(set) var messages = [JSONValue]()
+  private(set) var finished = Set<UInt32>()
   private(set) var signals = [JSONValue]()
   private(set) var pictures = [RemoteDesktopVideoPacket]()
   private(set) var routes = [RemoteDesktopRouteKind?]()
@@ -189,6 +200,7 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
       return request.reject()
     }
     Task { [weak self] in
+      defer { self?.finished.insert(stream.id) }
       var decoder = RemoteDesktopControlDecoder()
       for await event in stream.events {
         guard case .data(let bytes) = event else { continue }
@@ -209,6 +221,7 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
     let count = controls.count
     var value: JSONObject = [
       "type": "session.ready", "viewerId": id ?? viewer, "mode": "control",
+      "displays": [["id": 1, "index": 0]],
       "capabilities": rate ? ["video.rate"] : [],
     ]
     value["codec"] = codec
@@ -256,6 +269,7 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
     try await waitForMedia { peer.answered && peer.candidates.count == 1 }
     if open {
       peer.event(.open)
+      try await barrier()
       try await waitForMedia { !peer.sent.isEmpty && self.time.isSlept }
     }
     return peer

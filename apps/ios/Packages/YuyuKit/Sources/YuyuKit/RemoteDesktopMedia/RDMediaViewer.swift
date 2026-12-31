@@ -30,6 +30,11 @@ final class RDMediaViewer {
     if source == .media { source = nil }
   }
 
+  func forgetDisplay() {
+    config = nil
+    source = nil
+  }
+
   func video(_ packet: RemoteDesktopVideoPacket) -> [RemoteDesktopVideoPacket] {
     if packet.kind == .config {
       config = packet
