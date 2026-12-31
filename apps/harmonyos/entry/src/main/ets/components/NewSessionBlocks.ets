@@ -46,6 +46,7 @@ import { workflowCopy } from '../theme/WorkflowStrings';
 import { AgentBubble, agentMarkMedia } from './AgentMark';
 import { ComputerDot, hostNeedsKettuUpdate, pickerConnectionText } from './ComputerPicker';
 import { YuyuSegmented } from './ComposerParts';
+import { YuyuFish } from './FoxMark';
 import { HostIcon } from './HostIcon';
 import { YuyuIcon } from './YuyuIcon';
 import { ProjectIconMark, ProjectTile } from './ProjectIconMark';
@@ -204,10 +205,7 @@ export struct NewSessionCompactHero {
 
   build() {
     Row({ space: 10 }) {
-      Image($r('app.media.onboarding_fox'))
-        .width(30)
-        .height(30)
-        .objectFit(ImageFit.Contain);
+      YuyuFish({ fishSize: 30 });
       Text(this.greeting)
         .fontSize(22)
         .fontFamily(SERIF_FONT_FAMILY)

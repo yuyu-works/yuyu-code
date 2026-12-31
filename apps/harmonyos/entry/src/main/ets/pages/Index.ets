@@ -201,6 +201,7 @@ import { WorktreeRemovalHost } from '../components/WorktreeRemovalSheet';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import { AppLockOverlay, PrivacyBlurVeil } from '../components/AppLockOverlay';
 import { YuyuPartsGallery } from '../yuyu/parity/YuyuPartsGallery';
+import { YuyuFish } from '../components/FoxMark';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { PairingRequestSheet } from '../components/PairingRequestSheet';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../state/SecurityLockStore';
@@ -5599,7 +5600,7 @@ struct Index {
           wordmark: yuyuShownName(this.strings().language === 'zh-CN'),
           tagline: this.strings().welcomeTagline,
           dark: this.isDark(),
-          landsInSnow: this.store.showsOnboarding,
+          landsInSnow: false,
           reduceMotion: this.store.reduceMotion,
           onDone: () => {
             this.splashActive = false;
@@ -5875,10 +5876,7 @@ struct Index {
   @Builder
   private SplitEmptyDetailState() {
     Column({ space: 14 }) {
-      Image($r('app.media.onboarding_fox'))
-        .width(52)
-        .height(52)
-        .objectFit(ImageFit.Contain)
+      YuyuFish({ fishSize: 52 })
         .margin({ bottom: 2 });
 
       Column({ space: 6 }) {

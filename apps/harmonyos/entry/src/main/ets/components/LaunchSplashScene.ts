@@ -5,9 +5,7 @@
 export const SPLASH_DURATION_MS: number = 2120;
 export const SPLASH_REDUCE_MOTION_MS: number = 680;
 
-// Exact onboarding snow-stage fox target in WelcomeView (196 vp square centered at y = 228 vp).
-export const SNOW_FOX_SIZE: number = 196;
-export const SNOW_HEAD_CENTER_Y: number = 228;
+// LaunchSplash always finishes with the gentle upward dissolve now that WelcomeView uses the sea scene.
 
 // Measured HarmonyOS start window handoff geometry from emulator (1280x2832):
 // start_window_icon renders dead-centered (y = 50%, dy = 0) at ~79% of phone width.
@@ -565,12 +563,10 @@ export function evaluateSplashFrame(
     const textOut = easeInOutCubic(windowUnit(sec, 0.40, 0.52));
     const textAlpha = clamp(textIn * (1 - textOut), 0, 1);
     const backdropOut = easeInOutCubic(windowUnit(sec, 0.50, 0.66));
-    const snowTargetY = SNOW_HEAD_CENTER_Y - safeH / 2;
-    const snowTargetScale = SNOW_FOX_SIZE / foxSize;
-    const snowBlend = landsInSnow ? easeInOutCubic(windowUnit(sec, 0.34, 0.52)) : 0;
-    const foxY = lerp(perchY, snowTargetY, snowBlend);
-    const foxScale = lerp(1.0, snowTargetScale, snowBlend);
-    const foxOpacity = landsInSnow ? 1 : 1 - textOut;
+    void landsInSnow;
+    const foxY = perchY;
+    const foxScale = 1.0;
+    const foxOpacity = 1 - textOut;
     return {
       progress: p,
       timeSec: sec,
@@ -639,47 +635,19 @@ export function evaluateSplashFrame(
   foxScaleX *= breathScale;
   foxScaleY *= breathScale;
 
-  // --- Act III: Seamless curved flight into snow stage OR synchronized luminous dissolve ---
-  const snowTargetY = SNOW_HEAD_CENTER_Y - safeH / 2;
-  const snowTargetScale = SNOW_FOX_SIZE / foxSize;
-
-  // Backdrop dissolves cleanly starting at 1.58s (right after typography clears at 1.56s)
-  // AND synchronized with the fox/ribbon exit so there is never a dead empty dark frame.
-  let backdropOpacity = 1;
-  if (landsInSnow) {
-    const flightU = easeInOutQuart(windowUnit(sec, 1.40, 1.88));
-    if (flightU > 0) {
-      const inv = 1 - flightU;
-      const ctrlX = Math.min(20, safeW * 0.045);
-      const ctrlY = lerp(foxY, snowTargetY, 0.54);
-      foxX = inv * inv * foxX + 2 * inv * flightU * ctrlX;
-      foxY = inv * inv * foxY + 2 * inv * flightU * ctrlY + flightU * flightU * snowTargetY;
-      const scaleBlend = lerp(1.0, snowTargetScale, flightU);
-      foxScaleX = lerp(foxScaleX, snowTargetScale, flightU);
-      foxScaleY = lerp(foxScaleY, snowTargetScale, flightU);
-      foxAngle = lerp(foxAngle, 0, clamp(flightU * 2.5, 0, 1)) - Math.sin(flightU * Math.PI) * 4.2;
-      if (flightU >= 0.999) {
-        foxX = 0;
-        foxY = snowTargetY;
-        foxScaleX = scaleBlend;
-        foxScaleY = scaleBlend;
-        foxAngle = 0;
-      }
-    }
-    backdropOpacity = 1 - easeInOutCubic(windowUnit(sec, 1.62, 2.06));
-  } else {
-    const departU = easeInOutCubic(windowUnit(sec, 1.44, 1.94));
-    if (departU > 0) {
-      foxY -= departU * 44;
-      foxX += Math.sin(departU * Math.PI) * 3.5;
-      const airScale = 1 + departU * 0.05;
-      foxScaleX *= airScale;
-      foxScaleY *= airScale;
-      foxAngle += departU * 2.4;
-      foxOpacity = 1 - easeInOutCubic(windowUnit(sec, 1.50, 1.92));
-    }
-    backdropOpacity = 1 - easeInOutCubic(windowUnit(sec, 1.58, 2.04));
+  // --- Act III: Synchronized luminous dissolve (landsInSnow disabled for sea welcome) ---
+  void landsInSnow;
+  const departU = easeInOutCubic(windowUnit(sec, 1.44, 1.94));
+  if (departU > 0) {
+    foxY -= departU * 44;
+    foxX += Math.sin(departU * Math.PI) * 3.5;
+    const airScale = 1 + departU * 0.05;
+    foxScaleX *= airScale;
+    foxScaleY *= airScale;
+    foxAngle += departU * 2.4;
+    foxOpacity = 1 - easeInOutCubic(windowUnit(sec, 1.50, 1.92));
   }
+  const backdropOpacity = 1 - easeInOutCubic(windowUnit(sec, 1.58, 2.04));
 
   // --- Atmospheric luminescence & artistic layer envelope ---
   const artFadeOut = 1 - easeInOutCubic(windowUnit(sec, 1.50, 1.94));

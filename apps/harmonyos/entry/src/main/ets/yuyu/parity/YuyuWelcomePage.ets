@@ -1,7 +1,8 @@
 import { AccountViewState, COMPACT_HEIGHT_MAX_VP, TEAM_INSTANCES } from '@yuyu/kit';
 import { BackStep } from '../../components/BackStep';
 import { GlassButton } from '../../components/GlassParts';
-import { OnboardingSnowStage } from '../../components/OnboardingSnowStage';
+import { seaSceneForStep } from '../../components/OnboardingSeaLayout';
+import { OnboardingChooseTiles, OnboardingHarborTile, OnboardingSeaStage } from '../../components/OnboardingSeaStage';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
 import { BarSize, TypeSize } from '../../theme/Metrics';
@@ -178,9 +179,21 @@ export struct YuyuWelcomePage {
     Column() {
       if (this.step() === 'welcome') {
         this.welcomeArt();
+      } else if (this.step() === 'choose') {
+        OnboardingSeaStage({ scene: seaSceneForStep('choose'), dark: this.isDark,
+          stageHeight: this.pictureHeight(), alignContent: Alignment.TopStart,
+        }) {
+          OnboardingChooseTiles({ stageHeight: this.pictureHeight(), dark: this.isDark, palette: this.palette });
+        }
+      } else if (this.step() === 'computers') {
+        OnboardingSeaStage({ scene: seaSceneForStep('computers'), dark: this.isDark,
+          stageHeight: this.pictureHeight(), alignContent: Alignment.TopEnd,
+        }) {
+          OnboardingHarborTile({ stageHeight: this.pictureHeight(), dark: this.isDark, palette: this.palette });
+        }
       } else {
-        OnboardingSnowStage({ dark: this.isDark, pageColor: this.palette.app,
-          showNearHill: this.step() !== 'notifications', stageHeight: this.pictureHeight(),
+        OnboardingSeaStage({ scene: seaSceneForStep(this.step()), dark: this.isDark,
+          stageHeight: this.pictureHeight(),
         }) {
           Stack() {
             YuyuIcon({ icon: this.pictureIcon(), iconSize: 31, tint: this.palette.ink });

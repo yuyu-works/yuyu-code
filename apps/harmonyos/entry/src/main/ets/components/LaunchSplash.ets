@@ -17,6 +17,7 @@
 
 import { AnimatorOptions, AnimatorResult, display } from '@kit.ArkUI';
 import { SERIF_FONT_FAMILY } from '../theme/Typography';
+import { YuyuFish } from './FoxMark';
 import {
   MoteFrame,
   Point2D,
@@ -632,12 +633,8 @@ export struct LaunchSplash {
           }
         });
 
-      // Layer 2: Living Hero Fox — syncLoad(true) guarantees zero blank-frame decode flicker.
-      Image($r('app.media.onboarding_fox'))
-        .width(this.frame.foxSize)
-        .height(this.frame.foxSize)
-        .objectFit(ImageFit.Contain)
-        .syncLoad(true)
+      // Layer 2: Flat fish mark — syncLoadImage guarantees zero blank-frame decode flicker.
+      YuyuFish({ fishSize: this.frame.foxSize, syncLoadImage: true })
         .opacity(this.frame.foxOpacity)
         .translate({ x: this.frame.foxX, y: this.frame.foxY })
         .scale({ x: this.frame.foxScaleX, y: this.frame.foxScaleY })
