@@ -20,6 +20,8 @@ internal class InMemoryDataLaneHarness(
 internal suspend fun createInMemoryDataLaneHarness(
     scope: CoroutineScope,
     routeKind: DataLaneRouteKind = DataLaneRouteKind.P2P,
+    drain: suspend () -> Unit = {},
+    afterSend: () -> Unit = {},
     onIncoming: (MuxIncomingRequest) -> Unit,
 ): InMemoryDataLaneHarness {
     val hostKey = NoiseKeyPair.generate()
@@ -77,7 +79,13 @@ internal suspend fun createInMemoryDataLaneHarness(
     }
 
     val lane = ClientDataLane.handshake(
-        transport = pipe.left,
+        transport = object : Transport by pipe.left {
+            override suspend fun drained(below: Int) = drain()
+            override fun send(message: ByteArray) {
+                pipe.left.send(message)
+                afterSend()
+            }
+        },
         hostKey = hostKey.publicKey,
         deviceKey = deviceKey,
         client = ClientInfo(version = "0.0.36"),

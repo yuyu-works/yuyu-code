@@ -11,6 +11,7 @@ import com.anzhiyu.yuyucode.kit.model.ClipImageTooLarge
 import com.anzhiyu.yuyucode.kit.model.ClipJpeg
 import com.anzhiyu.yuyucode.kit.model.ClipPhotoCodec
 import com.anzhiyu.yuyucode.kit.model.ClipSource
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioOutput
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopImageFiles
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
@@ -32,6 +33,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -50,7 +52,10 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class RemoteDesktopClipTransferTest {
     private val png = Base64.getDecoder().decode(
@@ -64,7 +69,10 @@ class RemoteDesktopClipTransferTest {
     private lateinit var share: RemoteDesktopClipboardShare
     private lateinit var host: CoroutineScope
     private val lanes = mutableListOf<InMemoryDataLaneHarness>()
-    private val decoder = ClipDecoder()
+    private var decoder = ClipDecoder()
+    private lateinit var video: MuxStream
+    @Volatile private var afterSend: () -> Unit = {}
+    @Volatile private var drain: suspend () -> Unit = {}
     private val frames = ArrayDeque<ClipFrame>()
     private val notices = mutableListOf<RemoteDesktopClipboardShare.Notice>()
     private var progress: Int? = null
@@ -114,15 +122,17 @@ class RemoteDesktopClipTransferTest {
     }
 
     private suspend fun connect(window: Int = CLIP_WINDOW, controlWindow: Int = 262144) {
-        val connection = createInMemoryDataLaneHarness(host) { incoming.trySend(it) }
+        val connection = createInMemoryDataLaneHarness(
+            host, drain = { drain() }, afterSend = { afterSend() },
+        ) { incoming.trySend(it) }
         lanes += connection
         session = RemoteDesktopBinarySession.attach(connection.lane, RemoteDesktopBinaryOpenParams(clipboard = true))
         control = incoming.receive().accept(controlWindow)
-        incoming.receive().accept()
+        video = incoming.receive().accept()
         assertTrue(session.events.receive() is RemoteDesktopBinaryInbound.PhaseChanged)
         control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
             "type" to "session.ready", "viewerId" to session.viewerId, "mode" to "control", "clipboard" to true,
-            "capabilities" to JsonArray(listOf(JsonPrimitive("clipboard.image"))),
+            "capabilities" to JsonArray(listOf(JsonPrimitive("clipboard.image"), JsonPrimitive("audio.listen"))),
         )))
         assertTrue(session.events.receive() is RemoteDesktopBinaryInbound.Control)
         val request = incoming.receive()
@@ -408,24 +418,145 @@ class RemoteDesktopClipTransferTest {
     }
 
     @Test
-    fun halfSecondProgressCancellationMidFrameAndRetry() = exercise(window = 256) {
-        load = { png.copyOf(CLIP_PART * 2) }
+    fun imageBodiesStayWithinTheFrameLimit() = exercise {
+        load = { png.copyOf(CLIP_PART * 2 + 1) }
         assertTrue(share.paste())
         next(ClipFrame.OFFER, 1)
-        assertNull(progress)
         clip.write(ClipFrame(ClipFrame.WANT, 1).encode())
-        while (progress == null) delay(5)
-        assertEquals(0, progress)
-        share.cancelImage()
-        assertNull(progress)
-        assertEquals(CLIP_PART, next(ClipFrame.CONTENT, 1).data.size)
-        next(ClipFrame.CANCEL, 1)
+        for (size in listOf(CLIP_PART, CLIP_PART, 1)) assertEquals(size, next(ClipFrame.CONTENT, 1).data.size)
+        receipt(1, "pasted")
+        assertFalse(share.paste())
+    }
+
+    private suspend fun startSingleFrame(consumeOffer: Boolean = true) {
         assertTrue(share.paste())
-        next(ClipFrame.OFFER, 2)
+        assertEquals(JsonPrimitive("clipboard.target"), controlMessage()["type"])
+        if (consumeOffer) {
+            next(ClipFrame.OFFER, 1)
+        } else {
+            val bytes = (clip.events.receive() as MuxStreamEvent.Data).data
+            assertEquals(ClipFrame.OFFER, decoder.push(bytes).single().kind)
+        }
+        assertNull(progress)
+    }
+
+    private suspend fun retrySingleFrame() {
+        assertTrue(share.paste())
+        assertEquals(JsonPrimitive("clipboard.target"), controlMessage()["type"])
+        assertTrue(next(ClipFrame.OFFER, 2).paste)
         clip.write(ClipFrame(ClipFrame.WANT, 2).encode())
-        repeat(2) { assertEquals(CLIP_PART, next(ClipFrame.CONTENT, 2).data.size) }
+        assertArrayEquals(png, next(ClipFrame.CONTENT, 2).data)
         receipt(2, "pasted")
         assertFalse(share.paste())
+        assertTrue(clip.events.tryReceive().isFailure)
+        assertFalse(video.isClosed)
+        assertFalse(control.isClosed)
+        assertFalse(session.isClosed)
+    }
+
+    @Test
+    fun receiptDuringFinalSendWaitsForItsReturn() = exercise {
+        startSingleFrame()
+        val release = CountDownLatch(1)
+        afterSend = { check(release.await(5, TimeUnit.SECONDS)) }
+        try {
+            clip.write(ClipFrame(ClipFrame.WANT, 1).encode())
+            assertArrayEquals(png, next(ClipFrame.CONTENT, 1).data)
+            receipt(1, "stored")
+            assertTrue(notices.isEmpty())
+        } finally {
+            release.countDown()
+        }
+        while (notices.isEmpty()) delay(1)
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.IMAGE_STORED), notices)
+        assertFalse(share.paste())
+    }
+
+    @Test
+    fun cancelledFinalFrameLeavesTheDrainWait() = exercise {
+        startSingleFrame()
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val exited = CompletableDeferred<Unit>()
+        drain = {
+            if (entered.complete(Unit)) {
+                try { resume.await() } finally { exited.complete(Unit) }
+            }
+        }
+        clip.write(ClipFrame(ClipFrame.WANT, 1).encode())
+        entered.await()
+        while (progress == null) delay(5)
+        receipt(1, "stored")
+        assertTrue(notices.isEmpty())
+        assertEquals(0, progress)
+        share.cancelImage()
+        exited.await()
+        resume.complete(Unit)
+        next(ClipFrame.CANCEL, 1)
+        assertNull(progress)
+        retrySingleFrame()
+    }
+
+    @Test
+    fun interruptedFinalFrameCannotSpendRestoredCredit() =
+        exercise(window = ClipFrame.offer(1, image, png.size, true).encode().size) {
+            startSingleFrame(consumeOffer = false)
+            clip.write(ClipFrame(ClipFrame.WANT, 1).encode())
+            while (progress == null) delay(5)
+            active = false
+            share.interrupt()
+            active = true
+            clip.grantCredit(CLIP_WINDOW)
+            next(ClipFrame.CANCEL, 1)
+            retrySingleFrame()
+        }
+
+    @Test
+    fun shortCreditWaitsForAWholeFinalFrame() = exercise(window = 120) {
+        startSingleFrame(consumeOffer = false)
+        clip.write(ClipFrame(ClipFrame.WANT, 1).encode())
+        while (progress == null) delay(5)
+        share.cancelImage()
+        clip.grantCredit(CLIP_WINDOW)
+        next(ClipFrame.CANCEL, 1)
+        assertFalse(clip.isClosed)
+        retrySingleFrame()
+    }
+
+    @Test
+    fun cancellingAPartialFinalFrameReopensOnlyImages() = exercise(window = 48) {
+        val played = CompletableDeferred<Short>()
+        val listener = host.launch {
+            checkNotNull(session.audioPath).listen {
+                object : RemoteDesktopAudioOutput {
+                    override fun decode(payload: ByteArray) = ShortArray(1920) { 800 }
+                    override fun play(samples: ShortArray) { played.complete(samples[960]) }
+                    override fun reset() = Unit
+                    override fun close() = Unit
+                }
+            }
+        }
+        val sound = incoming.receive().accept()
+        startSingleFrame()
+        clip.write(ClipFrame(ClipFrame.WANT, 1).encode())
+        val prefix = (clip.events.receive() as MuxStreamEvent.Data).data
+        assertTrue(decoder.push(prefix).isEmpty())
+        assertEquals(ClipFrame.CONTENT, prefix[1].toInt())
+        while (progress == null) delay(5)
+        share.cancelImage()
+        assertTrue(clip.events.receive() is MuxStreamEvent.Closed)
+        val replacement = incoming.receive()
+        assertEquals(jsonObj("viewerId" to session.viewerId, "v" to 1), replacement.meta)
+        assertEquals("rd/clip", (replacement.target as LaneTarget.Plugin).channel)
+        decoder = ClipDecoder()
+        clip = replacement.accept(CLIP_WINDOW)
+        retrySingleFrame()
+        val samples = ByteBuffer.allocate(51)
+        repeat(3) { samples.put(1).put(0).putShort(1).putInt(it).putLong(0).put(1) }
+        sound.write(samples.array())
+        assertEquals(800, played.await().toInt())
+        sound.end()
+        listener.join()
     }
 
     @Test

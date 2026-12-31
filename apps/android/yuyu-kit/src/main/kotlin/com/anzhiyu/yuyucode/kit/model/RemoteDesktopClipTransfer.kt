@@ -1,8 +1,8 @@
 package com.anzhiyu.yuyucode.kit.model
 
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardShare.Notice
+import com.anzhiyu.yuyucode.kit.remote.MuxStream
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,7 +31,9 @@ internal class RemoteDesktopClipTransfer(
         var offset = 0
         var offered = stamp == null
         var requested = false
-        var sent = false
+        var delivery: MuxStream.Frame? = null
+        var tail: MuxStream.Frame? = null
+        var receipt: RemoteDesktopHostToViewerControl.ClipboardImage? = null
         var work: Job? = null
         var timer: Job? = null
         var percent = 0
@@ -54,9 +56,9 @@ internal class RemoteDesktopClipTransfer(
         if (link == null) return
         reader = scope.launch {
             try {
-                for (frame in link.frames) {
+                for (incoming in link.frames) {
                     if (path !== link) break
-                    receive(link, frame)
+                    if (!incoming.source.isClosed) receive(link, incoming.frame)
                 }
             } finally {
                 if (path === link) {
@@ -110,7 +112,7 @@ internal class RemoteDesktopClipTransfer(
         val turn = start(next, stamp)
         turn.work = scope.launch {
             try {
-                if (!link.ready.await() || !current(link, turn)) return@launch
+                if (!link.awaitReady() || !current(link, turn)) return@launch
                 val bytes = try {
                     storage.withLock { load() }
                 } catch (cancel: CancellationException) {
@@ -130,7 +132,7 @@ internal class RemoteDesktopClipTransfer(
                 if (!current(link, turn) || phone.stamp != stamp) return@launch
                 if (!link.target(turn.id) || !current(link, turn)) return@launch
                 turn.bytes = bytes
-                turn.offered = link.send(ClipFrame.offer(turn.id, info, bytes.size, before == focus))
+                turn.offered = send(link, turn, ClipFrame.offer(turn.id, info, bytes.size, before == focus))
             } catch (_: ClipImageTooLarge) {
                 if (current(link, turn)) say(Notice.IMAGE_LARGE)
             } finally {
@@ -179,7 +181,7 @@ internal class RemoteDesktopClipTransfer(
             }
             if (!current(link, turn)) return
             turn.bytes = data
-            link.send(ClipFrame(ClipFrame.WANT, frame.id))
+            send(link, turn, ClipFrame(ClipFrame.WANT, frame.id))
             return
         }
         val turn = item?.takeIf { it.id == frame.id && it.offered } ?: return
@@ -224,6 +226,18 @@ internal class RemoteDesktopClipTransfer(
         if (written) clear() else cancel()
     }
 
+    private fun send(link: RemoteDesktopClipPath, turn: Item, frame: ClipFrame, last: Boolean = false): Boolean {
+        val delivery = MuxStream.Frame {
+            // Recheck the live UI state after both transport and credit waits, on its owning thread.
+            withContext(scope.coroutineContext.minusKey(Job)) {
+                current(link, turn).also { if (!it && item === turn) cancel() }
+            }
+        }
+        turn.delivery = delivery
+        if (last) turn.tail = delivery
+        return link.send(frame, delivery)
+    }
+
     private suspend fun transmit(link: RemoteDesktopClipPath, turn: Item) {
         val bytes = turn.bytes ?: return
         while (turn.offset < bytes.size) {
@@ -233,16 +247,15 @@ internal class RemoteDesktopClipTransfer(
                 delay(2)
                 if (!current(link, turn)) return
             } while (!link.pace.allow(16 + end - start))
-            val done = CompletableDeferred<Unit>()
             val frame = ClipFrame(ClipFrame.CONTENT, turn.id, start.toLong(), bytes.copyOfRange(start, end))
-            if (!link.send(frame, done)) return
-            turn.sent = end == bytes.size
-            done.await()
+            if (!send(link, turn, frame, last = end == bytes.size)) return
+            checkNotNull(turn.delivery).written.await()
             if (!current(link, turn)) return
             turn.update(end, bytes.size)
         }
         // Only the stamp and transfer ID are needed while waiting for the host's receipt.
         turn.bytes = null
+        turn.receipt?.let(::status)
     }
 
     fun status(message: RemoteDesktopHostToViewerControl.ClipboardImage) {
@@ -256,7 +269,13 @@ internal class RemoteDesktopClipTransfer(
         if (message.status == "large") {
             say(Notice.IMAGE_LARGE)
         } else {
-            if (!turn.sent) return
+            val tail = turn.tail ?: return
+            if (tail.written.isCancelled) return
+            if (!tail.written.isCompleted) {
+                // An immediate reply may race the return from sendBytes, but never a blocked frame.
+                if (tail.submittingTail) turn.receipt = message
+                return
+            }
             shared(turn.stamp)
             if (message.status == "stored") say(Notice.IMAGE_STORED)
         }
@@ -272,6 +291,7 @@ internal class RemoteDesktopClipTransfer(
     private fun clear() {
         val old = item ?: return
         item = null
+        old.delivery?.written?.cancel()
         old.bytes = null
         old.timer?.cancel()
         old.work?.cancel()
