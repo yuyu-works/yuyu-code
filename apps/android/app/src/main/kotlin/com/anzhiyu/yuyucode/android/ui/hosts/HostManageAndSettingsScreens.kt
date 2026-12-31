@@ -496,6 +496,10 @@ private fun HostAgentsManagePage(
                     }
                 }
 
+                settings?.takeIf { it.general.continueAfterLimit != null }?.let { cfg ->
+                    item { AgentLimitSettings(app, host, cfg, agents) { settings = it } }
+                }
+
                 // 引导进入 Harnesses 安装或更新
                 item {
                     YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
@@ -8551,6 +8555,9 @@ fun AgentDetailScreen(
 
                 // New sessions: default start mode & Kettu tools (1:1 parity with iOS AgentPage)
                 val currentSettings = settings
+                if (currentSettings?.atLimit != null) {
+                    item { AgentLimitSettings(app, host, currentSettings, listOf(a), detail = true) { settings = it } }
+                }
                 val modeHostVersion = hostUi.effectiveVersion?.takeIf { it.isNotBlank() } ?: fallbackHostVersion
                 val modeEntry = hostUi.agentOptions.firstOrNull { it.agentId == a.id }
                 val modeChoices: List<ConfigOption.Choice> =
