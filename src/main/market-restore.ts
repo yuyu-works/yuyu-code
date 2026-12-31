@@ -49,12 +49,17 @@ export function serverEdit(
   current: readonly MarketServer[],
   edit: ListEdit<MarketServer> | MarketServer[],
 ): ListEdit<MarketServer> {
-  const next = structuredClone(
-    Array.isArray(edit) ? { remove: current.map((server) => server.id), put: edit } : edit,
-  )
+  const install = (server: MarketServer): boolean =>
+    server.source === 'registry' && isLocalBundleId(server.id)
+  if (Array.isArray(edit)) {
+    // Older clients copied the other rows from their last read to install a single bundle.
+    const installs = edit.filter(install)
+    edit = installs.length ? { put: installs } : { remove: current.map((s) => s.id), put: edit }
+  }
+  const next = structuredClone(edit)
   if (!next.put) return next
   next.put = next.put.map((entry) => {
-    if (entry.source !== 'registry' || !isLocalBundleId(entry.id)) return entry
+    if (!install(entry)) return entry
     const previous = current.find((item) => item.id === entry.id)
     if (!previous) return { ...entry, source: 'manual' }
     const { title, version, spec } = entry

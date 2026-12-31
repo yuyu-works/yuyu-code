@@ -297,6 +297,39 @@ describe('what replaces its folders this way', () => {
     await service.flush()
   })
 
+  it('applies only the local install from a stale whole list and keeps newer servers', async () => {
+    const { install, servers, service } = localBundle()
+    const bundle = async (name: string): Promise<MarketServer> => {
+      const { id, spec, title, version } = await install(name, name)
+      return { id, spec, name, title, version, source: 'manual', agents: 'all', on: true }
+    }
+    const a = await bundle('alpha')
+    const b = await bundle('beta')
+    servers.push(a, b)
+    const c = await bundle('gamma')
+    if (c.spec.type !== 'stdio') throw new Error('Missing local program')
+    const program = c.spec.args[0]!
+    const whole = (mcp: MarketServer[]) => validateSettingsPatch({ marketplace: { mcp } })
+    const first = mergeSettings(DEFAULT_SETTINGS, whole([a, b]))
+    const restricted = { ...b, on: false, projects: { mode: 'only' as const, paths: [root] } }
+    for (const current of [[a, restricted, c], [a, c]]) {
+      const latest = mergeSettings(first, whole(current))
+      for (const version of [a.version, '2.0.0']) {
+        const item: MarketServer = { ...a, version, source: 'registry' }
+        const delta = validateSettingsPatch({ marketplace: { mcpEdit: { put: [item] } } })
+        for (const patch of [whole([b, item]), delta]) {
+          const result = mergeSettings(latest, patch)
+          expect(result.marketplace.mcp).toEqual([{ ...a, version }, ...current.slice(1)])
+          servers.splice(0, servers.length, ...result.marketplace.mcp)
+          await service.sweep()
+          expect(await readFile(program, 'utf8')).toBe('gamma')
+          expect(mergeSettings(result, whole([a])).marketplace.mcp).toEqual([a])
+        }
+      }
+    }
+    await service.flush()
+  })
+
   it('saves a manual command edit and run options in the same settings update', async () => {
     const { install, service } = localBundle()
     const { id, spec, title, version } = await install('one')
