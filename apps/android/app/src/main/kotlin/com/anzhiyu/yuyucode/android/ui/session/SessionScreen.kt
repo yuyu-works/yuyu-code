@@ -281,6 +281,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.botPrompt
 import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
+import com.anzhiyu.yuyucode.kit.model.WorkflowInterruptionKind
 import com.anzhiyu.yuyucode.kit.model.workflowForStepSession
 import com.anzhiyu.yuyucode.kit.model.resolveSessionInterruptedBanner
 import com.anzhiyu.yuyucode.kit.model.resolveWorkflowTaskInterruption
@@ -487,10 +488,14 @@ fun SessionScreen(
     var owningTaskView by remember(owningTaskTracker) { mutableStateOf<TaskView?>(null) }
     var workflowContinueBusy by remember(owningTaskTracker) { mutableStateOf(false) }
     var workflowContinueError by remember(owningTaskTracker) { mutableStateOf<String?>(null) }
+    val dismissedStoppedWorkflows by app.stoppedWorkflowBanners.dismissedKeys.collectAsState()
+    val stoppedDismissed = owningWorkflowTask != null &&
+        com.anzhiyu.yuyucode.android.app.StoppedWorkflowBannerStore.key(host.id, owningWorkflowTask.id) in dismissedStoppedWorkflows
     val shouldLoadOwningTaskView = shouldFetchOwningWorkflowTaskView(
         task = owningWorkflowTask,
         isOnline = isOnline,
         isArchived = isArchived,
+        stoppedDismissed = stoppedDismissed,
     )
     LaunchedEffect(
         owningTaskTracker,
@@ -511,6 +516,7 @@ fun SessionScreen(
             task = owningWorkflowTask,
             isOnline = isOnline,
             isArchived = isArchived,
+            stoppedDismissed = stoppedDismissed,
         )
         owningTaskView = synced
         if (synced != null) workflowContinueError = null
@@ -535,6 +541,7 @@ fun SessionScreen(
                 hostVersion = hostState.effectiveVersion,
                 localeKey = localeKey,
                 unsupportedMethods = hostState.unsupportedTaskMethods,
+                allowStopped = taskSummary.status == TaskStatus.CANCELLED,
             )
         }
     }
@@ -2718,6 +2725,9 @@ fun SessionScreen(
                             onOpenTask = {
                                 onNavigate(AppRoute.Task(TaskRef(host.id, wfInterruption.taskId)))
                             },
+                            onDismiss = if (wfInterruption.kind == WorkflowInterruptionKind.CANCELLED) {
+                                { app.stoppedWorkflowBanners.dismiss(host.id, wfInterruption.taskId) }
+                            } else null,
                         )
                     }
 

@@ -157,8 +157,7 @@ private fun workflowContinueButtonLabel(interruption: WorkflowTaskInterruption, 
 }
 
 /**
- * Recovery card shown inside an origin or step session when a running workflow task stopped
- * mid-way (stuck, blocked, merge conflict, circuit breaker, or stopped round). Names the step
+ * Recovery card for an interrupted or manually stopped workflow. Names the step
  * where it stopped and offers host-gated "Continue", "Open this step’s session", and
  * "Stop workflow" actions.
  */
@@ -181,19 +180,22 @@ internal fun WorkflowInterruptedCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
+    val isCancelled = interruption.kind == WorkflowInterruptionKind.CANCELLED
     val isErrorKind = interruption.kind == WorkflowInterruptionKind.STUCK ||
         interruption.kind == WorkflowInterruptionKind.END_MERGE
     val accentColor = when {
         isErrorKind -> colors.dangerStrong
-        interruption.kind == WorkflowInterruptionKind.STOPPED_ROUND ||
+        isCancelled || interruption.kind == WorkflowInterruptionKind.STOPPED_ROUND ||
             interruption.kind == WorkflowInterruptionKind.CIRCUIT_BREAKER -> colors.warning
         else -> colors.att
     }
     val borderColor = when {
         isErrorKind -> colors.dangerBorder
+        isCancelled -> colors.lineStrong
         else -> colors.attRing
     }
     val title = when (interruption.kind) {
+        WorkflowInterruptionKind.CANCELLED -> YuyuStrings.t("Workflow stopped")
         WorkflowInterruptionKind.CIRCUIT_BREAKER -> YuyuStrings.t("Task paused by circuit breaker")
         else -> YuyuStrings.t("Workflow interrupted")
     }

@@ -733,20 +733,18 @@ fun resolveWorkflowTaskInterruption(
     return null
 }
 
-/**
- * Whether a session screen should fetch `tasks.get` for its owning workflow task.
- * Returns false while a workflow runs normally or has already stopped (`CANCELLED`), avoiding
- * unnecessary reads on every update, and when the host is offline or the session is archived.
- */
+/** A step session reads a stopped task only while its recovery card has not been dismissed. */
 fun shouldFetchOwningWorkflowTaskView(
     task: TaskSummary?,
     isOnline: Boolean,
     isArchived: Boolean,
-): Boolean = task != null &&
-    isOnline &&
-    !isArchived &&
-    task.status == TaskStatus.RUNNING &&
-    (task.error || task.needsYou)
+    stoppedDismissed: Boolean = false,
+): Boolean = task != null && isOnline && !isArchived && task.archivedAt == null &&
+    when (task.status) {
+        TaskStatus.RUNNING -> task.error || task.needsYou
+        TaskStatus.CANCELLED -> !stoppedDismissed
+        else -> false
+    }
 
 /**
  * Tracks the cached [TaskView] for an owning workflow task opened inside a session:
@@ -761,15 +759,22 @@ class OwningWorkflowTaskViewTracker(
     var view: TaskView? = null
         private set
 
-    suspend fun sync(task: TaskSummary?, isOnline: Boolean, isArchived: Boolean): TaskView? {
-        if (!shouldFetchOwningWorkflowTaskView(task, isOnline, isArchived)) {
+    suspend fun sync(
+        task: TaskSummary?,
+        isOnline: Boolean,
+        isArchived: Boolean,
+        stoppedDismissed: Boolean = false,
+    ): TaskView? {
+        if (!shouldFetchOwningWorkflowTaskView(task, isOnline, isArchived, stoppedDismissed)) {
             view = null
             return null
         }
         val targetId = task!!.id
-        if (view?.id != targetId) {
-            view = null
-        }
+        val cached = view?.summary
+        if (task.status == TaskStatus.CANCELLED && cached?.id == targetId && cached.status == task.status &&
+            cached.createdAt == task.createdAt && cached.endedAt == task.endedAt && cached.steps == task.steps
+        ) return view
+        if (cached?.id != targetId || cached.status != task.status || task.status == TaskStatus.CANCELLED) view = null
         val fetched = try {
             fetchTask(targetId)
         } catch (e: CancellationException) {

@@ -237,7 +237,7 @@ class WorkflowTaskRecoveryTest {
     }
 
     @Test
-    fun `cancelled workflow never raises an interruption card or primary continue recovery`() {
+    fun `cancelled workflow has no active needs or automatic recovery`() {
         val summary = sampleSummary(status = TaskStatus.CANCELLED)
         val view = sampleView(
             summary = summary,
@@ -247,8 +247,7 @@ class WorkflowTaskRecoveryTest {
             ),
         )
 
-        // No automatic interruption card or polling for a stopped workflow,
-        // even when the task detail page can offer manual continuation.
+        // Only explicit recovery surfaces opt in to stopped tasks.
         assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.0.99"))
         assertFalse(WorkflowHostCapabilities.supportsRetriggerRequestId("0.2.13"))
         assertTrue(WorkflowHostCapabilities.supportsRetriggerRequestId("0.2.14"))
@@ -263,7 +262,7 @@ class WorkflowTaskRecoveryTest {
         assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = null))
         assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.1.104"))
         assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.0.0"))
-        assertFalse(shouldFetchOwningWorkflowTaskView(summary, isOnline = true, isArchived = false))
+        assertFalse(shouldFetchOwningWorkflowTaskView(summary, isOnline = true, isArchived = false, stoppedDismissed = true))
         assertTrue(activeWorkflowNeeds(view).isEmpty())
         val stale = sampleView(summary = summary.copy(status = TaskStatus.RUNNING), rounds = view.rounds)
         assertNull(resolveWorkflowTaskInterruption(summary, stale, hostVersion = "0.2.18"))
@@ -801,6 +800,28 @@ class WorkflowTaskRecoveryTest {
             card, hostVersion = "0.2.18", canSend = { reconnect.recorded.isEmpty() },
         )
         assertEquals(listOf("tasks.get"), reconnect.recorded.map { it.method })
+    }
+
+    @Test
+    fun `step session reads a stopped workflow for manual recovery until dismissed`() = runTest {
+        val summary = sampleSummary(status = TaskStatus.CANCELLED)
+        val view = sampleView(summary, rounds = listOf(
+            RoundView(id = "r2", stepId = "backend", n = 2, state = RoundState.STOPPED, sessionId = "sess-backend-r2"),
+        ))
+        var reads = 0
+        val tracker = OwningWorkflowTaskViewTracker { reads++; view }
+        val loaded = tracker.sync(summary, isOnline = true, isArchived = false)
+        assertNotNull(loaded)
+        val card = resolveWorkflowTaskInterruption(summary, loaded, hostVersion = "0.2.18", allowStopped = true)!!
+        assertEquals(WorkflowContinueAction.RETRIGGER_STEP, card.continueAction)
+        assertEquals("sess-backend-r2", card.stepSessionId)
+        assertTrue(activeWorkflowNeeds(view).isEmpty())
+        assertEquals(view, tracker.sync(summary, isOnline = true, isArchived = false))
+        assertNull(tracker.sync(summary, isOnline = true, isArchived = false, stoppedDismissed = true))
+        assertNull(tracker.view)
+        assertNull(tracker.sync(summary, isOnline = false, isArchived = false))
+        assertNull(tracker.sync(summary, isOnline = true, isArchived = true))
+        assertEquals(1, reads)
     }
 
     private fun taskViewJson(
