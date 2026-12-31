@@ -86,6 +86,8 @@ export class DesktopListening {
     }
     if (this.receiving) return;
     this.silencing = undefined;
+    // Constructing a player can fail before the stream even opens.
+    this.receiving = true;
     try {
       if (!this.player) {
         const id = ++this.generation;
@@ -100,7 +102,6 @@ export class DesktopListening {
         });
       }
       const player = this.player;
-      this.receiving = true;
       this.session.listen({
         opened: () => {
           try { player.start(); } catch { this.playbackFailed(); }

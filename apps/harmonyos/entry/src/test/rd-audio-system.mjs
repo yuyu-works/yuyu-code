@@ -23,7 +23,11 @@ export function soundSystem() {
     async deactivateAudioSession() { f.calls.push('deactivate'); },
     isStreamActive: usage => usage === f.busy || (usage === 1 && f.music),
     getCurrentAudioCapturerInfoArraySync: () => f.recording ? [{ capturerInfo: { source: 0 } }] : [],
-    on, off,
+    on(type, ...args) {
+      if (type === 'deviceChange' && f.routeFailed) throw new Error('route');
+      on(type, ...args);
+    },
+    off,
   };
   const audio = {
     getAudioManager: () => manager,
@@ -42,7 +46,11 @@ export function soundSystem() {
       const renderer = {
         options, state: 1,
         on(name, fn) { this[name] = fn; },
-        async start() { this.state = 2; f.calls.push('start'); },
+        async start() {
+          if (f.startFailed) throw new Error('start');
+          this.state = 2;
+          f.calls.push('start');
+        },
         async pause() {
           if (f.rejectPause) throw new Error('pause');
           this.state = 3;
