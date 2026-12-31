@@ -208,6 +208,7 @@ function commitSnapshot(
   options?: { setLastActive?: boolean; confirmingSelection?: boolean },
 ): void {
   if (patch.locked !== undefined) patch.unlocking = false
+  else if (patch.unlocking && entry.snapshot.locked === 'pictured') patch.locked = 'dark'
   const index = patch.activeDisplayIndex ?? entry.snapshot.activeDisplayIndex
   const switched = index !== entry.snapshot.activeDisplayIndex
   const replaced = patch.displays && entry.target.replaced(index, patch.displays)

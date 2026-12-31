@@ -16,7 +16,7 @@ export function LockOverlay({
     <div className="k-rd-overlay" data-locked role="status">
       <div className="k-rd-empty">
         {unlocking ? (
-          <p>{t('viewer.waitingFrame')}</p>
+          <p>{t('viewer.locked.afterUnlock')}</p>
         ) : (
           <>
             {!compact && (

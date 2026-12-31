@@ -196,6 +196,7 @@
     "locked": {
       "title": "The other computer is locked",
       "waiting": "Waiting for the lock screen",
+      "afterUnlock": "Waiting for a new picture",
       "summary": "Unlock it at the computer itself. The picture comes back here by itself.",
       "banner": "The other computer is locked. Unlock it at the computer itself."
     },

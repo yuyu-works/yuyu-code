@@ -2736,6 +2736,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.fake.isClosed()).toBe(false)
 
       t.unlock()
+      expect(t.snapshot()).toMatchObject({ locked: 'dark', unlocking: true, hasFirstFrame: false })
+      sendRemoteDesktopInput('pointer', click)
+      expect(t.inputs()).toEqual([])
       expect(t.requests()).toHaveLength(initial + 3)
       t.advance(1_499)
       expect(t.requests()).toHaveLength(initial + 3)

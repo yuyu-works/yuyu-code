@@ -166,6 +166,27 @@ function fileSession(inspect: PageFileCall) {
   } as never)
 
   let seq = 0
+  const ready = (surface: FileSurface) => {
+    if (!fresh) return
+    fresh = false
+    emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    emit({
+      type: 'control',
+      message: {
+        type: 'session.ready',
+        viewerId: 'v',
+        mode: surface === 'pane' ? 'view' : 'control',
+        codec: 'jpeg',
+        hardware: false,
+        width: 800,
+        height: 600,
+        displays: [],
+        activeDisplayIndex: 0,
+        clipboard: true,
+        capabilities: ['clipboard.image', 'clipboard.files'],
+      },
+    })
+  }
   const mount = async (surface: FileSurface) => {
     const { container } = render(
       <TooltipProvider>
@@ -187,26 +208,7 @@ function fileSession(inspect: PageFileCall) {
       </TooltipProvider>,
     )
     await act(async () => {
-      if (fresh) {
-        fresh = false
-        emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
-        emit({
-          type: 'control',
-          message: {
-            type: 'session.ready',
-            viewerId: 'v',
-            mode: surface === 'pane' ? 'view' : 'control',
-            codec: 'jpeg',
-            hardware: false,
-            width: 800,
-            height: 600,
-            displays: [],
-            activeDisplayIndex: 0,
-            clipboard: true,
-            capabilities: ['clipboard.image', 'clipboard.files'],
-          },
-        })
-      }
+      ready(surface)
       emit({
         type: 'video',
         packet: {
@@ -237,6 +239,7 @@ function fileSession(inspect: PageFileCall) {
     writeClip,
     send,
     mount,
+    ready,
     close,
     clearRect,
     offer: (id: number) => {
@@ -612,29 +615,49 @@ it('keeps Space on the pane retry and cancel buttons local', async () => {
   }
 })
 
-it.each(['page', 'standalone', 'pane'] as const)(
-  'waits for a fresh picture without claiming the computer is still locked in the %s',
-  async (surface) => {
+it.each([
+  ['page', 'en'],
+  ['page', 'zh-CN'],
+  ['pane', 'en'],
+  ['pane', 'zh-CN'],
+  ['standalone', 'en'],
+] as const)(
+  'distinguishes numbered locks, unlock and legacy locks in the %s (%s)',
+  async (surface, language) => {
+    await applyLanguage(language)
+    const zh = language === 'zh-CN'
+    const waiting = zh ? '正在等锁屏画面' : 'Waiting for the lock screen'
+    const legacy = zh ? /请到电脑前解锁/ : /Unlock it at the computer itself/
     const replicas = useThreadsStore.getState().replicas
     if (surface === 'pane') setPaneOwner('agent')
-    const { mount, lock, emit, close } = fileSession(async () => null)
+    const { mount, ready, emit, close } = fileSession(async () => null)
+    const notice = (code: 'screen_locked' | 'screen_unlocked', afterSeq?: number) =>
+      act(() => emit({ type: 'control', message: { type: 'notice', code, message: '', afterSeq } }))
     try {
       const container = await mount(surface)
-      act(lock)
-      expect(screen.getByText('Waiting for the lock screen')).toBeTruthy()
-      act(() =>
-        emit({
-          type: 'control',
-          message: { type: 'notice', code: 'screen_unlocked', message: '' },
-        }),
-      )
-      expect(container.querySelector('[data-locked]')).toBeTruthy()
-      expect(
-        screen.queryByText(/the other computer is locked|waiting for the lock screen/i),
-      ).toBeNull()
-      expect(screen.getByText('Waiting for first video frame…')).toBeTruthy()
-      act(lock)
-      expect(screen.getByText('Waiting for the lock screen')).toBeTruthy()
+      const cover = () => container.querySelector('[data-locked]')
+      notice('screen_locked', 0)
+      expect(store.getState().byKey[key]?.locked).toBe('pictured')
+      if (surface !== 'pane')
+        expect(screen.getByText(zh ? '对方电脑已锁屏' : 'The other computer is locked')).toBeTruthy()
+      expect(screen.queryByText(legacy)).toBeNull()
+
+      act(() => sessions.reconnectRemoteDesktopSession('studio', 'Studio'))
+      expect(store.getState().byKey[key]?.lockAfterSeq).toBeUndefined()
+      act(() => ready(surface))
+      notice('screen_locked', 0)
+      expect(store.getState().byKey[key]?.lockAfterSeq).toBe(0)
+      expect(cover()?.textContent).toContain(waiting)
+      expect(screen.queryByText(legacy)).toBeNull()
+      notice('screen_unlocked')
+      expect(cover()?.textContent).toBe(zh ? '正在等新画面' : 'Waiting for a new picture')
+
+      notice('screen_locked', 0)
+      expect(cover()?.textContent).toContain(waiting)
+      notice('screen_locked')
+      expect(store.getState().byKey[key]?.lockAfterSeq).toBeUndefined()
+      expect(cover()?.textContent).toMatch(legacy)
+      expect(screen.queryByText(waiting)).toBeNull()
     } finally {
       close()
       useThreadsStore.setState({ replicas })
