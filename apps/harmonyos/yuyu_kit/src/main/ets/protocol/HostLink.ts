@@ -1426,7 +1426,7 @@ export class HostLink {
       const read = link.resumedRequest;
       if (read === undefined) {
         this.resume = undefined;
-        if (this.desktop) this.retireDesktop();
+        if (this.desktop) this.retireDesktop(true, 'cut');
         this.rdEnded = undefined;
         this.legacyOpens.clear();
         this.failRequests('host_restarted', true);
@@ -2435,10 +2435,9 @@ export class HostLink {
     if (this.connection !== link) return;
     this.trial?.abort();
     this.cancelNonReplayableRequests();
-    if (!this.desktop?.route) {
-      const refused = error instanceof HostClosedError && error.reason !== 'offline';
-      this.retireDesktop(true, refused ? 'over' : 'cut');
-    }
+    const reason = error instanceof HostClosedError ? error.reason : undefined;
+    const desktopEnd = reason === undefined || reason === 'offline' || reason === 'stopping' ? 'cut' : 'over';
+    if (!this.desktop?.route) this.retireDesktop(true, desktopEnd);
     this.retireComputerLive();
     const wasLocalDisconnect = this.localDisconnect === link;
     if (wasLocalDisconnect) {
@@ -2460,10 +2459,9 @@ export class HostLink {
     this.releaseDial();
     this.welcomed = false;
     this.controlGeneration++;
-    if (!wasOnline && this.resumeExpiresAt > 0 && Date.now() >= this.resumeExpiresAt) this.endSession();
-    const reason = error instanceof HostClosedError ? error.reason : undefined;
+    if (!wasOnline && this.resumeExpiresAt > 0 && Date.now() >= this.resumeExpiresAt) this.endSession(desktopEnd);
     if (reason !== undefined && reason !== 'offline') {
-      this.endSession();
+      this.endSession(desktopEnd);
       if (reason === 'other_account' && this.sentAccount !== undefined) {
         this.refusedAccount = this.sentAccount;
         this.setSignal('unreachable', reason);
@@ -2479,13 +2477,13 @@ export class HostLink {
     } else if (wasOnline) {
       this.resume = link.resumeCursor;
       this.nextUploadStream = link.nextUploadStream;
-      if (this.resume === undefined) this.endSession();
+      if (this.resume === undefined) this.endSession('cut');
       else {
         const retention = this.foreground ? 60000 : 300000;
         this.resumeExpiresAt = Date.now() + retention;
         this.resumeTimer = setTimeout((): void => {
           if (!this.welcomed) {
-            this.retireDesktop();
+            this.retireDesktop(true, 'cut');
             if (this.connection === null) this.endSession();
           }
         }, retention);
@@ -2552,8 +2550,8 @@ export class HostLink {
     link?.disconnect();
   }
 
-  private endSession(): void {
-    this.retireDesktop();
+  private endSession(desktopEnd: DesktopEnd = 'over'): void {
+    this.retireDesktop(true, desktopEnd);
     this.rdEnded = undefined;
     this.controlGeneration++;
     this.legacyOpens.clear();

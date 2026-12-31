@@ -2077,6 +2077,7 @@ test('a new session or a resumed computer that no longer permits a node ends its
     await until(() => f.connections.length === 2);
     assert.ok(f.binding.options.signal.aborted, change);
     assert.equal(f.ends.length, 1);
+    assert.deepEqual(f.ends, [change === 'forgotten' ? 'cut' : 'over'], change);
     if (change === 'forgotten') assert.ok(!f.rounds[1].messages.some(m => m.type === 'rd.cancel'));
     else await until(() => f.rounds[1].messages.some(m => m.type === 'rd.cancel'));
   }
@@ -2098,7 +2099,127 @@ test('resume expiry ends even a direct picture while a new welcome is outstandin
   t.mock.timers.tick(60000);
   assert.ok(f.binding.options.signal.aborted);
   assert.equal(f.ends.length, 1);
+  assert.deepEqual(f.ends, ['cut']);
   f.resume();
+});
+
+function watchDesktop(t, f, selected = true) {
+  const ends = [], welcomes = [];
+  const binding = f.link.desktopConnection(f.host.id, () => {}, why => ends.push(why));
+  if (selected) binding.options.selected('direct');
+  t.after(binding.observe(network => { if (!network) welcomes.push(f.connections.length); }));
+  return { binding, ends, welcomes };
+}
+
+for (const selected of [false, true]) {
+  test('stopping cuts the desktop and starts a fresh control session during ' +
+    (selected ? 'viewing' : 'setup'), async t => {
+    const f = await fixture(t, peerWelcome);
+    const { binding, ends, welcomes } = watchDesktop(t, f, selected);
+    const pending = f.link.send(JSON.stringify({ type: 'request', id: 41, method: 'sessions.prompt', params: {} }));
+    const failed = assert.rejects(pending, /host_restarted/);
+    await until(() => f.rounds[0].requests.length === 1);
+    await f.rounds[0].send({ type: 'closing', reason: 'stopping' });
+    await until(() => f.connections.length === 2);
+    await failed;
+    assert.deepEqual(ends, ['cut']);
+    assert.ok(binding.options.signal.aborted && binding.allowed());
+    assert.equal(f.rounds[1].hello.resume, undefined);
+    assert.equal(f.connections[1].resumed, false);
+    assert.deepEqual(f.rounds[1].requests, []);
+    assert.deepEqual(welcomes, [2]);
+  });
+}
+
+for (const seconds of [59, 61, 120, 301]) {
+  test('desktop recovery keeps the original control resume deadline when online after ' + seconds + ' s', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+    const f = await fixture(t, (_, hello) => hello.resume ?
+      { ...peerWelcome(), resumed: { request: 1 } } : peerWelcome());
+    const { binding, ends, welcomes } = watchDesktop(t, f);
+    const failures = [];
+    const pending = f.link.send(JSON.stringify({ type: 'request', id: 41, method: 'sessions.prompt', params: {} }))
+      .catch(error => { failures.push(error.message); });
+    await until(() => f.rounds[0].requests.length === 1);
+    const dial = f.dialer.dialDirect;
+    f.dialer.dialDirect = async () => { throw new Error('No route'); };
+    f.rounds[0].drop();
+    await until(() => f.link.timeToDial > 0);
+    t.mock.timers.tick(59000);
+    await until(() => f.link.timeToDial > 0);
+    assert.deepEqual(ends, []);
+    assert.deepEqual(failures, []);
+    assert.equal(binding.options.signal.aborted, false);
+    const expired = seconds > 60;
+    if (expired) {
+      // Expire between dials so no in-progress resume can keep a control request alive.
+      t.mock.timers.tick(1000);
+      await relayTurn();
+      assert.deepEqual(failures, ['host_restarted']);
+      assert.deepEqual(ends, ['cut']);
+      assert.ok(binding.options.signal.aborted && binding.allowed());
+      t.mock.timers.tick((seconds - 60) * 1000);
+      await until(() => f.link.timeToDial > 0);
+    }
+    f.dialer.dialDirect = dial;
+    f.link.networkChanged(false);
+    await until(() => f.connections.length === 2);
+    assert.deepEqual(welcomes, [2]);
+    assert.equal(f.connections[1].resumed, !expired);
+    assert.equal(f.rounds[1].hello.resume?.token, expired ? undefined : 'test-token');
+    assert.deepEqual(f.rounds[1].requests, []);
+    assert.deepEqual(ends, expired ? ['cut'] : []);
+    assert.equal(binding.options.signal.aborted, expired);
+    if (!expired) await f.rounds[1].send({ type: 'response', id: 1, result: null });
+    await pending;
+    assert.deepEqual(failures, expired ? ['host_restarted'] : []);
+  });
+}
+
+test('a fresh welcome cuts a surviving direct picture exactly once and allows a new viewer', async t => {
+  const f = await resumableDesktop(t, 'forgotten', 'direct');
+  const notices = [];
+  t.after(f.binding.observe(network => notices.push(network)));
+  assert.equal(f.rounds[1].hello.resume.token, 'test-token');
+  f.resume();
+  await until(() => f.connections.length === 2);
+  assert.equal(f.connections[1].resumed, false);
+  assert.deepEqual(f.ends, ['cut']);
+  assert.deepEqual(notices, [false]);
+  assert.ok(f.binding.options.signal.aborted && f.binding.allowed());
+  const next = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  f.binding.dispose();
+  assert.equal(next.options.signal.aborted, false);
+  next.dispose();
+  assert.deepEqual(f.ends, ['cut']);
+});
+
+test('turning off remote access or expiring a pairing ends the desktop even if control reconnects', async t => {
+  for (const reason of ['remote_off', 'expired']) {
+    const f = await fixture(t, peerWelcome);
+    const { ends, binding } = watchDesktop(t, f);
+    await f.rounds[0].send({ type: 'closing', reason });
+    await until(() => f.connections.length === 2);
+    assert.deepEqual(ends, ['over'], reason);
+    assert.ok(binding.options.signal.aborted);
+    assert.equal(f.rounds[1].hello.resume, undefined);
+  }
+});
+
+test('removing a device ends the desktop and prevents redial even after a network change', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t, peerWelcome);
+  const { ends, binding, welcomes } = watchDesktop(t, f);
+  await f.rounds[0].send({ type: 'closing', reason: 'removed' });
+  await until(() => f.link.signal === 'unreachable');
+  f.link.networkChanged(false);
+  t.mock.timers.tick(301000);
+  await relayTurn();
+  assert.deepEqual(ends, ['over']);
+  assert.ok(binding.options.signal.aborted && !binding.allowed());
+  assert.deepEqual(welcomes, []);
+  assert.equal(f.link.timeToDial, null);
+  assert.equal(f.rounds.length, 1);
 });
 
 test('failed punches belong to one network and a late attempt cannot blame a new one', async t => {

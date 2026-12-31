@@ -36,6 +36,9 @@ export interface DesktopStrings {
   checking: string;
   opening: string;
   reconnecting: string;
+  waitRestart: string;
+  waitUpdate: string;
+  waitOnline: string;
   disconnected: string;
   timeout: string;
   paused: string;
@@ -128,6 +131,9 @@ const EN_DESKTOP: DesktopStrings = {
   checking: 'Checking this computer…',
   opening: 'Connecting…',
   reconnecting: 'Reconnecting…',
+  waitRestart: 'Yuyu Code is quitting or restarting on %s. Remote Desktop will reconnect automatically when it’s back.',
+  waitUpdate: '%s is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes.',
+  waitOnline: '%s is offline. Remote Desktop will reconnect automatically when it’s back online.',
   disconnected: 'The desktop session ended. Check the connection and try again.',
   timeout: 'The computer did not send a picture in time. Check the display and try again.',
   paused: 'The session closed to protect your desktop. Reconnect when you’re ready.',
@@ -219,7 +225,10 @@ const ZH_DESKTOP: DesktopStrings = {
   permission: '请在电脑的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），然后重试。',
   checking: '正在检查电脑设置…',
   opening: '正在连接…',
-  reconnecting: '正在重连…',
+  reconnecting: '正在重新连接',
+  waitRestart: '%s 上的鱼鱼 Code 正在退出或重启，回来后会自动接上',
+  waitUpdate: '%s 正在更新鱼鱼 Code，装好后会自动接上',
+  waitOnline: '%s 离线了，上线后会自动接上',
   disconnected: '远程桌面已断开，请检查连接后重试。',
   timeout: '未及时收到画面，请检查电脑显示器后重试。',
   paused: '为保护桌面隐私，会话已关闭。需要时可重新连接。',

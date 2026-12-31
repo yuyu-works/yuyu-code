@@ -591,8 +591,9 @@ function offerLane(t, connect) {
 }
 
 // Keep the real binary session, packet decoders and input gate. Replace only the dialed lane.
-async function binary(t, choices, modern = false, hostAnswers, route = 'p2p', node) {
+async function binary(t, choices, modern = false, hostAnswers, route = 'p2p', node, statusDisplays) {
   const f = fixture(t, 'cloud', '1.1.1', choices);
+  if (statusDisplays !== undefined) f.answers.status = () => ({ ...ready, displays: statusDisplays });
   f.binding.link.features = [DATA_LANE_FEATURE, ...(modern ? ['remote-desktop-replaces'] : [])];
   f.binding.link.hostAnswers = hostAnswers;
   f.messages = [];
@@ -2253,8 +2254,292 @@ test('only a failed connection counts as a lost desktop', async t => {
   assert.deepEqual([ended.state.issue, ended.state.lost], ['disconnected', false]);
 });
 
+const beforeMove = [{ index: 0, id: 10 }, { index: 1, id: 11, primary: true }, { index: 2, id: 12 }];
+const [zero, primary, side] = beforeMove;
+const movedSide = { index: 3, id: 12 };
+const reused = { index: 2, id: 99 };
+const afterMove = [zero, primary, reused, movedSide];
+
+// Carry only the choices from a real presentation into the new viewer.
+async function watchedSide(t, original = beforeMove) {
+  const f = fixture(t);
+  f.answers.open = () => ({ ...opened, activeDisplayIndex: 2, displays: original });
+  await f.start();
+  f.frame(1, 2);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  f.viewer.lose();
+  return f.choices;
+}
+
+async function reopenScreen(t, lane, choices, probe, rows, activeDisplayIndex, pending) {
+  const f = lane ? await binary(t, choices, false, undefined, 'p2p', undefined, probe) :
+    fixture(t, 'direct', '1.1.0', choices);
+  const report = { mode: 'control', activeDisplayIndex };
+  if (rows !== undefined) report.displays = rows;
+  if (lane) f.control('session.ready', report);
+  else {
+    if (probe !== undefined) f.answers.status = () => ({ ...ready, displays: probe });
+    f.answers.open = () => ({ viewerId, ...report });
+    if (pending) f.answers.selectDisplay = () => pending.promise;
+    await f.start(true);
+  }
+  f.openIndex = (lane ? f.meta : f.sent('open')[0]).displayIndex;
+  f.picture = lane ? f.video : f.frame;
+  f.selections = () => (lane ? f.messages.filter(m => m.type === 'session.selectDisplay') :
+    f.sent('selectDisplay')).map(m => m.displayIndex);
+  f.inputs = () => (lane ? f.messages.filter(m => m.type === 'input') : f.sent('input')).map(m => m.event);
+  f.report = (index, list) => {
+    const data = { activeDisplayIndex: index, displays: list };
+    if (lane) f.control('displays.changed', data);
+    else f.emit('displays', data);
+  };
+  return f;
+}
+
+for (const lane of [false, true]) {
+  const path = lane ? 'binary' : 'legacy';
+  test('display return preselects the unique monitor or the primary on ' + path, async t => {
+    for (const [rows, expected, original] of [
+      [beforeMove, 2], [[zero, primary, movedSide], 3], [afterMove, 3],
+      [[zero, primary], 1], [[zero, primary, reused], 1], [[zero, primary, { index: 2 }], 1],
+      [[zero, primary, side, movedSide], 1], [beforeMove, 1, [zero, primary, { index: 2 }]],
+      [[{ index: -1, primary: true }, { index: 4, id: 14 }, zero], 4],
+    ]) {
+      const f = await reopenScreen(t, lane, await watchedSide(t, original), rows, rows, expected);
+      assert.equal(f.openIndex, expected, JSON.stringify(rows));
+      f.picture(1, expected);
+      f.presented();
+      await setImmediate();
+      assert.deepEqual(f.selections(), []);
+      assert.deepEqual([f.state.hasPicture, f.state.screen], [true, expected]);
+      f.viewer.lose();
+    }
+  });
+
+  for (const [probe, status, rows, initial, target] of [
+    ['missing', undefined, afterMove, 0, 3], ['stale', beforeMove, afterMove, 2, 3],
+    ['empty', [], [], 0, 3], ['replaced', beforeMove, [zero, primary, reused], 2, 1],
+  ]) {
+    test('display return corrects a provisional ' + path + ' screen once after ' + probe + ' status', async t => {
+      const pending = Promise.withResolvers();
+      const f = await reopenScreen(t, lane, await watchedSide(t), status, rows, initial, pending);
+      const stale = f.presented;
+      f.picture(1, initial);
+      stale?.();
+      f.viewer.input(move);
+      if (!rows.length) f.report(initial, afterMove);
+      await setImmediate();
+      assert.deepEqual(f.selections(), [target]);
+      assert.deepEqual(f.inputs(), []);
+      if (lane) f.report(target, rows.length ? rows : afterMove);
+      else pending.resolve({ activeDisplayIndex: target, display: target === 3 ? movedSide : primary });
+      await setImmediate();
+      f.picture(2, initial);
+      f.picture(3, target);
+      stale?.();
+      f.viewer.input(move);
+      assert.equal(f.state.hasPicture, false);
+      f.presented();
+      f.viewer.input(move);
+      await setImmediate();
+      assert.equal(f.state.screen, target);
+      assert.deepEqual(f.inputs(), [move]);
+      assert.deepEqual(f.selections(), [target]);
+    });
+  }
+
+  test('display return keeps the current status when a ' + path + ' receipt has only an index', async t => {
+    const choices = await watchedSide(t);
+    const corner = choices.view = { zoom: 2, x: 0.7, y: 0.6 };
+    const f = await reopenScreen(t, lane, choices, afterMove, undefined, 0, Promise.withResolvers());
+    await setImmediate();
+    assert.deepEqual(f.selections(), [3]);
+    f.report(3, undefined);
+    f.picture(1, 3);
+    f.presented();
+    assert.equal(choices.view, corner);
+    f.viewer.close('paused');
+  });
+
+  test('display return ignores a late draw from a lost ' + path + ' selection', async t => {
+    const choices = await watchedSide(t);
+    const f = await reopenScreen(t, lane, choices, beforeMove, beforeMove, 2);
+    f.picture(1, 2);
+    f.presented();
+    f.viewer.selectDisplay(0);
+    await setImmediate();
+    assert.deepEqual(f.selections(), [0]);
+    if (lane) f.report(0, beforeMove);
+    f.picture(2, 0);
+    assert.equal(f.packets.at(-1).displayIndex, 0);
+    const late = f.presented;
+    f.viewer.lose();
+    late();
+    const next = await reopenScreen(t, lane, choices, afterMove, afterMove, 3);
+    assert.equal(next.openIndex, 3);
+    next.picture(1, 3);
+    late();
+    assert.equal(next.state.hasPicture, false);
+    next.presented();
+    assert.equal(next.state.hasPicture, true);
+  });
+}
+
+for (const lane of [false, true]) {
+  const path = lane ? 'binary' : 'legacy';
+  test('unnumbered ' + path + ' desktop returns with omitted or empty lists', async t => {
+    for (const status of [undefined, []]) for (const rows of [undefined, []]) {
+      const first = await reopenScreen(t, lane, new DesktopChoices(), [], [], 1);
+      first.picture(1);
+      first.presented();
+      assert.equal(first.state.hasPicture, true);
+      const choices = first.choices;
+      choices.view = { zoom: 2, x: 0.6, y: 0.5 };
+      first.viewer.lose();
+      const again = await reopenScreen(t, lane, choices, status, rows, 1);
+      assert.equal(again.openIndex, undefined);
+      again.picture(2, 2);
+      again.picture(3);
+      again.presented();
+      assert.deepEqual(again.packets.map(p => p.seq), [3]);
+      assert.equal(again.state.hasPicture, true);
+      assert.equal(choices.view, undefined);
+      if (lane) again.control('notice', { code: 'no_active_display' });
+      else again.emit('notice', { code: 'no_active_display' });
+      again.report(1, []);
+      again.picture(4);
+      again.presented();
+      assert.equal(again.state.hasPicture, false);
+      again.viewer.close('paused');
+    }
+  });
+
+  test('an empty list on ' + path + ' return gates a previously listed screen even without IDs', async t => {
+    const choices = await watchedSide(t, [{ index: 2 }]);
+    const f = await reopenScreen(t, lane, choices, [], [], 0);
+    f.picture(1);
+    f.presented();
+    assert.equal(f.state.hasPicture, false);
+    f.report(0, [zero]);
+    f.picture(2);
+    f.presented();
+    assert.equal(f.state.hasPicture, true);
+    f.viewer.close('paused');
+  });
+
+  test('duplicate IDs confirm the requested primary by index on ' + path, async t => {
+    const main = { ...movedSide, primary: true };
+    for (const rows of [[zero, side, main], [zero, main, side]]) {
+      const choices = await watchedSide(t);
+      choices.view = { zoom: 2, x: 0.6, y: 0.5 };
+      const f = await reopenScreen(t, lane, choices, undefined, rows, 0, Promise.withResolvers());
+      await setImmediate();
+      assert.deepEqual(f.selections(), [3]);
+      f.report(3, rows);
+      f.picture(1, 3);
+      f.presented();
+      await setImmediate();
+      assert.deepEqual([f.state.hasPicture, f.state.screen, choices.view], [true, 3, undefined]);
+      assert.deepEqual(f.selections(), [3]);
+      f.viewer.close('paused');
+    }
+  });
+}
+
+for (const source of ['status', 'displays.changed', 'session.ready']) for (const empty of [false, true]) {
+  test('same-index replacement gates old draws and capture times via ' + source + (empty ? ' after empty' : ' directly'), async t => {
+    const f = await binary(t);
+    const report = displays => {
+      if (source === 'status') f.emit('status', { status: { ...ready, displays } });
+      else f.control(source, { mode: 'control', activeDisplayIndex: 0, displays });
+    };
+    f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [zero] });
+    f.video(5000);
+    const late = f.presented;
+    late();
+    const view = f.choices.view = { zoom: 2, x: 0.6, y: 0.5 };
+    f.now += 500;
+    if (empty) { report([]); f.now += 100; }
+    report([{ index: 0, id: 88 }]);
+    const pending = f.presented;
+    const unchanged = () => assert.deepEqual([f.state.hasPicture, f.choices.displayId, f.choices.view], [false, 10, view]);
+    late();
+    unchanged();
+    f.video(5499);
+    pending();
+    f.presented();
+    f.viewer.input(move);
+    unchanged();
+    await setImmediate();
+    assert.deepEqual(f.messages.filter(m => m.type === 'input'), []);
+    f.video(5501);
+    pending();
+    unchanged();
+    f.presented();
+    f.viewer.input(move);
+    await setImmediate();
+    assert.deepEqual([f.state.hasPicture, f.choices.displayId, f.choices.view], [true, 88, undefined]);
+    assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [move]);
+    f.viewer.close('paused');
+  });
+}
+
+test('display return honors a manual choice ahead of the automatic correction receipt', async t => {
+  const f = await reopenScreen(t, true, await watchedSide(t), undefined, afterMove, 0);
+  await setImmediate();
+  f.viewer.selectDisplay(2);
+  await setImmediate();
+  assert.deepEqual(f.selections(), [3, 2]);
+  f.report(3, afterMove);
+  f.picture(1, 3);
+  f.presented?.();
+  assert.equal(f.state.hasPicture, false);
+  f.report(2, afterMove);
+  f.picture(2, 2);
+  f.presented();
+  assert.deepEqual([f.state.hasPicture, f.state.screen], [true, 2]);
+  f.viewer.lose();
+  const next = await reopenScreen(t, false, f.choices, afterMove, afterMove, 2);
+  assert.equal(next.openIndex, 2);
+});
+
+test('a presented matching ID alone inherits the old view across display renumbering', async t => {
+  for (const [rows, active, same] of [[afterMove, 3, true], [[zero, primary, reused], 1, false],
+    [[{ ...side, primary: true }, movedSide], 2, false], [undefined, 0, false]]) {
+    const choices = await watchedSide(t);
+    const corner = choices.view = { zoom: 2, x: 0.7, y: 0.6 };
+    const f = await reopenScreen(t, true, choices, rows, rows, active);
+    f.picture(1, active);
+    assert.deepEqual([choices.screen, choices.displayId, choices.view], [2, 12, corner]);
+    f.presented();
+    assert.equal(choices.screen, active);
+    assert.equal(choices.view, same ? corner : undefined);
+    if (same) {
+      f.viewer.selectDisplay(2);
+      f.report(2, afterMove);
+      f.picture(2, 2);
+      assert.equal(choices.view, corner);
+      f.presented();
+      assert.equal(choices.view, undefined);
+    }
+    f.viewer.close('paused');
+  }
+});
+
+test('display return accepts the default of an old host with no screen fields', async t => {
+  const f = await reopenScreen(t, false, await watchedSide(t), undefined, undefined, 0);
+  assert.equal(f.openIndex, undefined);
+  f.picture(1, 0);
+  f.presented();
+  f.viewer.input(move);
+  assert.deepEqual(f.inputs(), [move]);
+  assert.deepEqual(f.selections(), []);
+});
+
 test('a reopened desktop keeps the chosen quality, display and view lock', async t => {
   const first = fixture(t);
+  first.answers.open = () => ({ ...opened, displays: beforeMove });
   await first.start();
   first.frame(1);
   first.presented();
@@ -2267,6 +2552,8 @@ test('a reopened desktop keeps the chosen quality, display and view lock', async
   await setImmediate();
   first.viewer.lose();
   const next = fixture(t, 'direct', '1.1.1', first.choices);
+  next.answers.status = () => ({ ...ready, displays: beforeMove });
+  next.answers.open = () => ({ ...opened, displays: beforeMove, activeDisplayIndex: 1 });
   await next.start(true);
   const { mode, quality, displayIndex } = next.sent('open')[0];
   assert.deepEqual([mode, quality, displayIndex], ['view', 'smooth', 1]);
@@ -2488,6 +2775,7 @@ test('a prior decline is still explained when the remaining routes fail on recon
 
 test('a switch preserves the display, quality and control claim and commits only on presentation', async t => {
   for (const mode of ['view', 'control']) {
+    const displays = beforeMove;
     const first = await binary(t, undefined, true, undefined, 'rdRelay', { id: 'old' });
     first.control('session.ready', { mode, activeDisplayIndex: 1, displays });
     first.presented();
@@ -2496,7 +2784,7 @@ test('a switch preserves the display, quality and control claim and commits only
     let saves = 0;
     first.viewer.switchNode(target, () => saves++, () => true);
     first.viewer.close('paused');
-    const next = await binary(t, first.choices, true, undefined, 'rdRelay', target.node);
+    const next = await binary(t, first.choices, true, undefined, 'rdRelay', target.node, displays);
     assert.equal(next.request.switchTo, target);
     assert.equal(next.meta.replaces, first.id);
     assert.equal('takeOver' in next.meta, false);

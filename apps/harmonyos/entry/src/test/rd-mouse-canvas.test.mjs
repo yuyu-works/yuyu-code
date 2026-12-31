@@ -61,6 +61,42 @@ function screen(t, props = {}) {
   return f;
 }
 
+for (const trackpad of [false, true]) {
+  test('first draw cancels old touches and deferred clicks on ' + (trackpad ? 'trackpad' : 'direct touch'), t => {
+    const f = screen(t, { trackpad, countsClicks: false });
+    const g = f.view.gestures;
+    f.touch('Down', a);
+    g.restore({ zoom: 2, x: 0.7, y: 0.6 });
+    f.wait(500);
+    f.touch('Up', a);
+    f.wait(500);
+    assert.deepEqual(f.buttons(), []);
+    f.touch('Down', b);
+    f.touch('Up', b);
+    g.restore({ zoom: 2, x: 0.4, y: 0.5 });
+    f.wait(500);
+    assert.deepEqual(f.buttons(), []);
+    f.touch('Down', b);
+    g.restore(g.view());
+    f.touch('Up', b);
+    f.wait(500);
+    assert.deepEqual(f.buttons().map(e => e.action), ['click'], 'an unchanged view keeps the touch');
+  });
+}
+
+test('first draw releases a held button at the old position only once', t => {
+  const f = screen(t);
+  const g = f.view.gestures;
+  g.press('left', true);
+  g.restore({ zoom: 2, x: 0.7, y: 0.6 });
+  assert.deepEqual(f.buttons().map(e => e.action), ['down', 'up']);
+  g.press('left', false);
+  f.wait(500);
+  assert.deepEqual(f.buttons().map(e => e.action), ['down', 'up']);
+  const [down, up] = f.buttons();
+  assert.deepEqual([up.x, up.y], [down.x, down.y]);
+});
+
 for (const mac of [true, false]) {
   test('entering the keyboard releases physical modifiers once in reverse order on ' + (mac ? 'Mac' : 'Windows'), t => {
     const f = screen(t, { mac });
