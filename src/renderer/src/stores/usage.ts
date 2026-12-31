@@ -1017,14 +1017,7 @@ async function fetchRange(
   for (let pass = 0; ; pass++) {
     const range = rangeOf(filters.range, today, first)
     const heat = heatmapRange(today, firstDay)
-    // Compare all computers at the same cutoff, even after the next quarter starts.
-    const compare =
-      offline.find(
-        ({ last }) =>
-          last.compare.kind === 'sameTime' &&
-          last.range.from === range.from &&
-          last.range.to === range.to,
-      )?.last.compare ?? comparison(filters.range, range, today, Date.now())
+    const compare = comparison(filters.range, range, today, Date.now())
     const window = filters.range.kind === 'window'
     // The heatmap always shows the last 53 weeks, whatever the range, and the days before the
     // range are what it is set against. A plan window's own days are read apart, being cut.
@@ -1069,15 +1062,18 @@ async function fetchRange(
         last.range.from !== range.from ||
         last.range.to !== range.to ||
         last.starts.length !== starts.length ||
-        !last.starts.every((at, i) => starts[i] === at) ||
-        (sameTime && (last.compare.kind !== 'sameTime' || last.compare.range.to !== sameTime.to))
+        !last.starts.every((at, i) => starts[i] === at)
       )
         continue
       answers.push({
         hostId,
         summary: last.byHost.summaries.get(hostId)!,
         hours: last.byHost.hours.get(hostId) ?? null,
-        before: last.byHost.sameTime.get(hostId) ?? null,
+        // The cutoff belongs to yesterday alone. Today's reading is still useful.
+        before:
+          sameTime && last.compare.kind === 'sameTime' && last.compare.range.to === sameTime.to
+            ? (last.byHost.sameTime.get(hostId) ?? null)
+            : null,
       })
     }
     // Only All time can change its start once the hosts report their first record.
@@ -1125,7 +1121,7 @@ async function fetchRange(
           : null,
       clock,
       compare,
-      sameTime: sameTime ? mergeSummaries([...byHost.sameTime.values()]) : null,
+      sameTime: sameTimeTotal(byHost),
       byHost,
       missing: missingFrom(hosts, byHost),
       unread: false,
@@ -1326,8 +1322,14 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   }
 }
 
+function sameTimeTotal({ summaries, sameTime }: HostSummaries): UsageSummary | null {
+  return sameTime.size && sameTime.size === summaries.size
+    ? mergeSummaries([...sameTime.values()])
+    : null
+}
+
 function withAnswers(shown: UsagePage, answers: HostSummaries): UsagePage {
-  const { summaries, hours: byHour, sameTime: sameTimes } = answers
+  const { summaries, hours: byHour } = answers
   return {
     ...shown,
     summary: mergeSummaries([...summaries.values()]),
@@ -1336,7 +1338,7 @@ function withAnswers(shown: UsagePage, answers: HostSummaries): UsagePage {
       ...shown.hours,
       summary: mergeSummaries([...byHour.values()]),
     },
-    sameTime: shown.sameTime && mergeSummaries([...sameTimes.values()]),
+    sameTime: sameTimeTotal(answers),
     byHost: answers,
     missing: missingFrom(usageHosts(), answers),
   }

@@ -14,10 +14,10 @@ interface Used {
   tokens: number
 }
 
-type Connection = { status: boolean }
+type Connection = { status: boolean; second?: boolean }
 const { used, away, hostAt, listeners } = vi.hoisted(() => ({
   used: new Map<string | null, Used[]>(),
-  away: { remote: false },
+  away: { remote: false, second: undefined as boolean | undefined },
   listeners: new Set<(state: Connection, previous: Connection) => void>(),
   hostAt: vi.fn(),
 }))
@@ -43,13 +43,16 @@ vi.mock('./view', () => ({
 }))
 vi.mock('./hosts', () => ({
   isAway: () => false,
-  otherHosts: ({ status }: Connection) => [
+  otherHosts: ({ status, second }: Connection) => [
     { id: 'remote', connection: { state: status ? 'offline' : 'online' } },
+    ...(second === undefined
+      ? []
+      : [{ id: 'second', connection: { state: second ? 'offline' : 'online' } }]),
   ],
-  shownHosts: (_: unknown, filter: string | null) =>
-    filter === 'remote' ? ['remote'] : [null, 'remote'],
+  shownHosts: (hosts: { id: string }[], filter: string | null) =>
+    filter === 'this' ? [null] : filter ? [filter] : [null, ...hosts.map((h) => h.id)],
   useHostsStore: {
-    getState: () => ({ status: away.remote }),
+    getState: () => ({ status: away.remote, second: away.second }),
     subscribe: (listener: (state: Connection, previous: Connection) => void) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -192,6 +195,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   used.clear()
   away.remote = false
+  away.second = undefined
   useUsageStore.setState(useUsageStore.getInitialState(), true)
   hostAt.mockImplementation(
     (hostId: string | null, _method: string, params: HostParams<'usage.summary'>) =>
@@ -617,11 +621,68 @@ describe('usage changes across computers', () => {
     },
   )
 
-  function setOffline(status: boolean): void {
-    const previous = { status: away.remote }
+  function setOffline(status: boolean, second = away.second): void {
+    const previous = { status: away.remote, second: away.second }
     away.remote = status
-    for (const listener of listeners) listener({ status }, previous)
+    away.second = second
+    for (const listener of listeners) listener({ status, second }, previous)
   }
+
+  it('advances online comparisons without polling every host twice', async () => {
+    const today = dayOf(Date.now())
+    clockAt('UTC', '2026-12-21T09:05:00Z')
+    setOffline(false, false)
+    used.set(null, [
+      { at: today - 15 * HOUR, agentId: 'codex', tokens: 10 },
+      { at: today - 13 * HOUR, agentId: 'codex', tokens: 90 },
+    ])
+    setUsageFilters({ range: { kind: '1' } })
+    await vi.advanceTimersByTimeAsync(0)
+    setOffline(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().page?.sameTime?.days[0]?.input).toBe(10)
+    clockAt('UTC', '2026-12-21T12:05:00Z')
+    used.get(null)!.push({ at: Date.now(), agentId: 'codex', tokens: 100 })
+    hostAt.mockClear()
+    usageChanged(null)
+    await vi.advanceTimersByTimeAsync(0)
+    const page = useUsageStore.getState().page!
+    expect(page.compare).toMatchObject({ kind: 'sameTime', range: { to: today - 11.75 * HOUR } })
+    expect(page.byHost.sameTime.get(null)?.days[0]?.input).toBe(100)
+    expect(page.sameTime).toBeNull()
+    expect(pageOfPlaces(page, [{ hostId: null, agentId: 'codex' }]).sameTime?.days[0]?.input).toBe(
+      100,
+    )
+    expect(reads('usage.summary')).toEqual([null, 'second'])
+    hostAt.mockClear()
+    await vi.advanceTimersByTimeAsync(10_000)
+    usageChanged(null)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual([null])
+    expect(useUsageStore.getState().page?.sameTime).toBeNull()
+  })
+
+  it('counts today across different offline comparison cutoffs', async () => {
+    setOffline(false, false)
+    used.set(null, [{ at: Date.now(), agentId: 'codex', tokens: 10 }])
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    used.set('second', [{ at: Date.now(), agentId: 'codex', tokens: 11 }])
+    useUsageStore.setState({ hostFilter: 'remote' })
+    setUsageFilters({ range: { kind: '1' } })
+    await vi.advanceTimersByTimeAsync(0)
+    setOffline(true)
+    await vi.advanceTimersByTimeAsync(HOUR)
+    useUsageStore.setState({ hostFilter: 'second' })
+    await vi.advanceTimersByTimeAsync(0)
+    setOffline(true, true)
+    useUsageStore.setState({ hostFilter: null })
+    await vi.advanceTimersByTimeAsync(0)
+    const { page, tile } = useUsageStore.getState()
+    expect(tile?.todayTokens).toBe(92)
+    expect(page?.summary.models[0]?.input).toBe(92)
+    expect(page?.hours?.summary.days[0]?.input).toBe(92)
+    expect(page?.sameTime).toBeNull()
+  })
 
   it('keeps the last remote reading until reconnect', async () => {
     used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
