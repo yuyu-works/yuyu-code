@@ -1128,7 +1128,9 @@ export struct MarketplaceAddFolderSheet {
         let vals: Record<string, string> = {};
         for (let i = 0; i < plan.inputs.length; i++) {
           const inp = plan.inputs[i];
-          if (inp.defaultValue.length > 0) vals = setMapString(vals, inp.key, inp.defaultValue);
+          const previous = inp.args && !inp.secret ? plan.previous[inp.key] : undefined;
+          const initial = typeof previous === 'string' ? previous : inp.defaultValue;
+          if (initial.length > 0) vals = setMapString(vals, inp.key, initial);
         }
         this.bundleValues = vals;
         this.bundlePlan = plan;

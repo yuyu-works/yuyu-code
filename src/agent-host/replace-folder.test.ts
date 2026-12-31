@@ -192,7 +192,10 @@ describe('what replaces its folders this way', () => {
       const server = {
         type: 'node',
         entry_point: 'index.js',
-        mcp_config: { command: 'node', args: fixedVersion ? ['-e', '0'] : ['${__dirname}/index.js'] },
+        mcp_config: {
+          command: 'node',
+          args: fixedVersion ? ['-e', '0'] : ['${__dirname}/index.js'],
+        },
       }
       const author = { name: 'Bea' }
       const about = { name, version: fixedVersion ?? '1.0.0', description: 'Echo.', author }
@@ -312,7 +315,10 @@ describe('what replaces its folders this way', () => {
     const whole = (mcp: MarketServer[]) => validateSettingsPatch({ marketplace: { mcp } })
     const first = mergeSettings(DEFAULT_SETTINGS, whole([a, b]))
     const restricted = { ...b, on: false, projects: { mode: 'only' as const, paths: [root] } }
-    for (const current of [[a, restricted, c], [a, c]]) {
+    for (const current of [
+      [a, restricted, c],
+      [a, c],
+    ]) {
       const latest = mergeSettings(first, whole(current))
       for (const version of [a.version, '2.0.0']) {
         const item: MarketServer = { ...a, version, source: 'registry' }
@@ -423,7 +429,13 @@ describe('what replaces its folders this way', () => {
     expect(await read()).toEqual(before)
     const settings = mergeSettings(DEFAULT_SETTINGS, { marketplace: { mcp: [original] } })
     const put = [
-      { ...original, title: made.title, spec: made.spec, version: made.version, source: 'registry' },
+      {
+        ...original,
+        title: made.title,
+        spec: made.spec,
+        version: made.version,
+        source: 'registry',
+      },
     ]
     const patch = validateSettingsPatch({ marketplace: { mcpEdit: { put } } })
     servers[0] = mergeSettings(settings, patch).marketplace.mcp[0]!

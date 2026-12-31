@@ -265,7 +265,10 @@ export class MarketBundlesService {
   /** Folders committed this run, by when, until the settings name their server. */
   private readonly fresh = new Map<string, number>()
   // A reviewed install uses a separate folder until settings point at the new program.
-  private readonly pending = new Map<string, { record: BundleRecord; expected: Registration | null }>()
+  private readonly pending = new Map<
+    string,
+    { record: BundleRecord; expected: Registration | null }
+  >()
   private records: BundleRecords | null = null
   private sweeping: Promise<void> = Promise.resolve()
   private readonly now: () => number

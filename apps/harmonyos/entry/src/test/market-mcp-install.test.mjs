@@ -1105,7 +1105,7 @@ test('an expired browser login cannot finish while its replacement is starting',
   assert.equal(s.page.earlyResults.size, 0);
 });
 
-async function localBundle(version = '0.2.20', previous, replacement = false) {
+async function localBundle(version = '0.2.20', previous, replacement = false, form) {
   const s = install([]);
   const { store } = s.page;
   store.hosts[1].version = version;
@@ -1138,12 +1138,19 @@ async function localBundle(version = '0.2.20', previous, replacement = false) {
       s.prepared = true;
       s.preview = params.review;
       return { serverId: server.id, replaces: s.B[0]?.title ?? null,
-        token: 'once', name: 'Echo', version: server.version, type: 'node', inputs: [
-        { key: 'channel', args: true }, { key: 'key', env: 'ECHO_KEY', secret: true, required: true },
-      ] };
+        token: 'once', name: 'Echo', version: server.version, type: 'node',
+        previous: form?.previous, inputs: form?.inputs ?? [
+          { key: 'channel', args: true }, { key: 'key', env: 'ECHO_KEY', secret: true, required: true },
+        ] };
     }
     if (method !== 'settings.get') calls.push([method, params]);
-    if (method === 'market.bundleCommit') return server;
+    if (method === 'market.bundleCommit') {
+      if (form) {
+        form.previous = structuredClone(params.values);
+        server.spec.args = ['echo.js', params.values.room, params.values.added];
+      }
+      return server;
+    }
     if (method === 'settings.update' && s.reject) throw new HostCallError('invalid_params', s.reject);
     if (method === 'marketplace.setKeys' && s.keyError) throw new Error('sample-secret');
     const result = await request(host, method, params);
@@ -1159,9 +1166,38 @@ async function localBundle(version = '0.2.20', previous, replacement = false) {
   await sheet.handleContinue();
   if (version !== '0.2.20') return { s, sheet, calls };
   assert.equal(sheet.bundlePlan?.token, 'once', sheet.errorText);
-  sheet.bundleValues = { channel: ' room ', key: 'sample-secret' };
+  if (!form) sheet.bundleValues = { channel: ' room ', key: 'sample-secret' };
   return { s, sheet, server, calls };
 }
+
+test('local bundle preflight reuses only ordinary arguments and keeps an explicit edit on the next open', async () => {
+  const form = {
+    previous: { room: 'work', key: 'old-public', removed: 'unused' },
+    inputs: [
+      { key: 'room', args: true, default: 'public' },
+      { key: 'added', args: true, default: 'new' },
+      { key: 'key', env: 'ECHO_KEY', secret: true, required: true },
+    ],
+  };
+  for (const edit of [undefined, 'other']) {
+    const { s, sheet, calls } = await localBundle('0.2.20', undefined, true, form);
+    assert.deepEqual(sheet.bundleValues, { room: 'work', added: 'new' });
+    if (edit) sheet.bundleValues.room = edit;
+    sheet.bundleValues.key = 'sample-secret';
+    const pending = sheet.confirmInstall();
+    await settle();
+    s.dialog.secondaryButton.action();
+    await pending;
+    assert.deepEqual(s.done, ['added'], sheet.errorText);
+    const room = edit ?? 'work';
+    assert.deepEqual(calls[0], ['market.bundleCommit', { token: 'once', values: { room, added: 'new' } }]);
+    assert.deepEqual(s.B[0].spec.args, ['echo.js', room, 'new']);
+    delete form.inputs[0].default;
+  }
+  const next = await localBundle('0.2.20', undefined, true, form);
+  assert.deepEqual(next.sheet.bundleValues, { room: 'other', added: 'new' });
+  next.sheet.aboutToDisappear();
+});
 
 test('local bundle retries registration without recommitting or putting secrets in arguments', async () => {
   const { s, sheet, server, calls } = await localBundle();
