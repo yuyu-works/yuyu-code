@@ -327,6 +327,8 @@ struct DesktopStage {
   private streamed: boolean = false;
   private paused: boolean = false;
   private resumeTimer: number = -1;
+  @State private wakeTimer: number = -1;
+  @State private retryWake: boolean = false;
   private unwatch?: () => void;
   // Always over the black stage, whatever the theme.
   private dark: ThemePalette = resolveProtectedPalette(true);
@@ -443,6 +445,8 @@ struct DesktopStage {
         }
         // Edge pan and tap timers can fire before the canvas receives its new props.
         if (this.info.hasPicture && !state.hasPicture) this.gestures?.displayLost();
+        if (state.hasPicture || state.phase === 'stopped' ||
+          (state.notice !== 'display_asleep' && state.notice !== 'screen_locked')) this.resetWake();
         if (!this.info.hasPicture && state.hasPicture) this.viewId++;
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
@@ -512,6 +516,7 @@ struct DesktopStage {
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.resetWake();
     this.mouseDevices.stop();
     this.imageProgress();
     this.closeVoice();
@@ -1028,7 +1033,7 @@ struct DesktopStage {
     if (issue === 'install') return copy.install;
     if (issue === 'enable') return copy.enable;
     if (issue === 'unsupported') return copy.unsupported.replace('%s', brand);
-    if (issue === 'permission') return copy.permission.replace('%s', brand);
+    if (issue === 'permission') return copy.permission;
     if (issue === 'timeout') return copy.timeout;
     if (issue === 'resolution') return copy.resolution;
     if (issue === 'paused') return copy.paused;
@@ -1107,17 +1112,46 @@ struct DesktopStage {
     return this.store.hostById(this.hostId)?.name || this.copy().title;
   }
 
+  private resetWake(): void {
+    if (this.wakeTimer === -1 && !this.retryWake) return;
+    clearTimeout(this.wakeTimer);
+    this.wakeTimer = -1;
+    this.retryWake = false;
+  }
+
+  private showsWake(): boolean {
+    return this.info.notice === 'display_asleep' && this.info.control && this.info.awaitingWake;
+  }
+
+  private wakeDisplay(): void {
+    if (this.wakeTimer !== -1 || !this.showsWake() || !this.mouseAvailable(true)) return;
+    this.wakeTimer = setTimeout((): void => {
+      this.wakeTimer = -1;
+      this.retryWake = true;
+    }, 5000);
+    this.viewer?.input({ kind: 'key', action: 'press', code: 'ShiftLeft' });
+  }
+
+  private retryPicture(): boolean {
+    return this.info.notice === 'capture_failed' || this.info.notice === 'no_active_display' ||
+      (this.info.lockCover && !this.info.screenLocked && this.info.notice !== 'display_asleep') ||
+      (this.info.notice === 'display_asleep' && this.info.control && this.retryWake);
+  }
+
   private notice(): string {
-    if (this.info.lockCover) return desktopControlsStrings(this.language).locked;
     const copy = this.copy();
+    if (this.info.notice === 'display_asleep') return this.info.control ? copy.asleep : copy.asleepViewOnly;
+    if (this.info.notice === 'capture_failed') return copy.captureFailed;
+    if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;
+    if (this.info.notice === 'screen_locked') {
+      return (this.info.numberedLock ? copy.numberedLock : copy.screenLocked).replace('%s', () => this.computerName());
+    }
+    if (this.info.lockCover) return this.info.screenLocked ? desktopControlsStrings(this.language).locked : copy.displayWaiting;
     if (this.info.notice === 'display_waiting') {
       return this.reconnecting || this.info.askingHost ? '' : copy.displayWaiting;
     }
     if (this.info.notice === 'encoder_fallback') return copy.compatibility;
     if (this.info.notice === 'uipi_blocked') return copy.limited;
-    if (this.info.notice === 'display_asleep') return copy.asleep;
-    if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;
-    if (this.info.notice === 'screen_locked') return copy.screenLocked.replace('%s', () => this.computerName());
     const brand = yuyuShownName(this.language.toLowerCase().startsWith('zh'));
     if (this.info.notice === 'screen_saver_view_only') {
       return copy.screenSaverViewOnly.replace('%1$s', () => this.computerName()).replace('%2$s', () => brand);
@@ -1267,9 +1301,26 @@ struct DesktopStage {
             }
           }.backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
         }
+      } else if (this.info.notice === 'permission_lost') {
+        Row({ space: 8 }) {
+          Text(this.copy().permission).fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
+          Button(this.copy().leave).height(44).onClick((): void => this.viewer?.dismissPermission());
+        }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint);
       } else if (this.notice()) {
-        Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
-          .backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
+        Column({ space: 8 }) {
+          Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3).textAlign(TextAlign.Center);
+          if (this.showsWake() || this.retryPicture()) {
+            Row({ space: 8 }) {
+              if (this.showsWake()) {
+                Button(this.copy().wake).height(44).enabled(this.wakeTimer === -1)
+                  .onClick((): void => this.wakeDisplay());
+              }
+              if (this.retryPicture()) {
+                Button(this.copy().retry).height(44).onClick((): void => { if (this.retryPicture()) this.onRetry(); });
+              }
+            }
+          }
+        }.backgroundColor('#B3000000').padding(11).borderRadius(15);
       }
     }
     .width(desktopNoticeBounds(this.plan, this.panel).width).height('100%')
@@ -1278,7 +1329,7 @@ struct DesktopStage {
       top: this.top + (this.latencyWords() && !this.plan.sideways && this.plan.latency.y === this.top ? 48 : 10),
     })
     .hitTestBehavior(HitTestMode.None);
-    if (this.info.phase !== 'live' && !this.reconnecting && !this.info.askingHost) {
+    if (this.info.phase !== 'live' && !this.reconnecting && !this.info.askingHost && !this.retryPicture()) {
       Column() {
         Column({ space: 14 }) {
           TurnDots({ phase: 'chase', color: '#FFFFFF', dotGridSize: 22, reduceMotion: this.store.reduceMotion });

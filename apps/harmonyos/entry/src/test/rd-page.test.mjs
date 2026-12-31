@@ -232,7 +232,10 @@ test('a screen lock covers the canvas until the next draw, including across a qu
     t.width?.[0] === '100%' && t.height?.[0] === '100%'));
   assert.equal(stage.canSendInput(), false);
   live({ screenLocked: false, lockCover: true });
-  assert.match(textOn(stage), /Locked/);
+  assert.doesNotMatch(textOn(stage), /Locked/);
+  assert.ok(controls(stage).some(c => c.label === 'Retry'));
+  assert.equal(stage.canSendInput(), false);
+  assert.ok(all(stage, 'Column').some(t => t.backgroundColor?.[0] === 'Color.Black'));
   live({ hasPicture: true });
   assert.doesNotMatch(textOn(stage), /Locked/);
   assert.equal(stage.canSendInput(), true);
@@ -1791,14 +1794,177 @@ test('pointer canvas draws all six shapes in black and white with aligned hotspo
   canvas.aboutToDisappear();
 });
 
+test('only the controller can tap Wake, once per five seconds, including over a locked display', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = desktop();
+  const wake = () => controls(f.stage).find(c => c.label === 'Wake');
+  const asleep = { notice: 'display_asleep', awaitingWake: true, screenLocked: true, lockCover: true };
+  f.live(asleep);
+  assert.equal(f.stage.canSendInput(), false);
+  assert.equal(f.see().canvas.acceptsMouse(true), true);
+  assert.ok(textOn(f.stage).includes('The display is asleep. Tap Wake to continue.'));
+  const tap = wake().press;
+  const covered = () => all(f.stage, 'Column').some(node => node.backgroundColor?.[0] === 'Color.Black');
+  assert.ok(covered());
+  tap();
+  tap();
+  assert.deepEqual(f.sent, [{ kind: 'key', action: 'press', code: 'ShiftLeft' }]);
+  t.mock.timers.tick(4999);
+  assert.equal(wake(), undefined);
+  t.mock.timers.tick(1);
+  wake().press();
+  assert.equal(f.sent.length, 2);
+  f.live({ ...asleep, control: false });
+  assert.equal(f.see().canvas.acceptsMouse(true), false);
+  t.mock.timers.tick(5000);
+  assert.equal(wake(), undefined);
+  tap();
+  assert.equal(f.sent.length, 2);
+  assert.match(textOn(f.stage), /The display is asleep. The picture returns when it wakes./);
+  f.stage.language = 'zh-CN';
+  assert.match(textOn(f.stage), /显示器睡着了，要等那台电脑亮屏。/);
+  f.live(asleep);
+  assert.ok(controls(f.stage).some(c => c.label === '唤醒'));
+  f.live({ notice: 'screen_locked', screenLocked: true, lockCover: true, hasPicture: false, awaitingWake: true });
+  assert.equal(f.see().canvas.acceptsMouse(true), true);
+  assert.ok(!controls(f.stage).some(c => c.label === '唤醒'));
+  tap();
+  assert.equal(f.sent.length, 2, 'a stale Wake tap cannot send a key through a lock notice');
+  assert.ok(covered());
+  f.live({ screenLocked: false, hasPicture: false });
+  assert.ok(covered(), 'unlock can precede the first new picture');
+  f.live({ hasPicture: true });
+  assert.ok(!covered());
+  f.stage.aboutToDisappear();
+});
+
+test('a lock and sleep pair two seconds after Wake keeps the original cooldown', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = desktop();
+  const asleep = { notice: 'display_asleep', awaitingWake: true, lockCover: true, screenLocked: true };
+  const button = label => controls(f.stage).find(c => c.label === label);
+  f.live(asleep);
+  button('Wake').press();
+  t.mock.timers.tick(2000);
+  f.live({ notice: 'screen_locked', screenLocked: true, lockCover: true, numberedLock: true });
+  assert.equal(button('Wake'), undefined);
+  f.live(asleep);
+  t.mock.timers.tick(2999);
+  assert.equal(button('Wake'), undefined);
+  assert.equal(button('Retry'), undefined);
+  t.mock.timers.tick(1);
+  assert.ok(button('Retry'));
+  button('Wake').press();
+  assert.equal(f.sent.length, 2);
+  f.stage.aboutToDisappear();
+});
+
+test('numbered and legacy locks name the host, then offer Retry behind the cover after unlock', () => {
+  const f = desktop();
+  f.stage.store = { ...f.stage.store, hostById: () => ({ name: 'Studio', platform: 'darwin' }) };
+  let retries = 0;
+  f.stage.onRetry = () => { retries++; };
+  for (const [language, short, legacy, retry] of [
+    ['en', 'Studio is locked', 'Studio is locked. Unlock it at the computer itself.', 'Retry'],
+    ['zh-CN', 'Studio 已锁屏', 'Studio 已锁屏，请到那台电脑前解锁。', '重试'],
+  ]) {
+    f.stage.language = language;
+    const lock = { screenLocked: true, notice: 'screen_locked', lockCover: true };
+    f.live({ ...lock, numberedLock: true });
+    assert.ok(textNodes(f.stage).some(node => node.text === short));
+    f.live(lock);
+    assert.ok(textNodes(f.stage).some(node => node.text === legacy));
+    f.live({ lockCover: true, screenLocked: false, control: false });
+    assert.ok(!textOn(f.stage).includes(short));
+    const press = controls(f.stage).find(c => c.label === retry).press;
+    f.live({ lockCover: true, screenLocked: false, control: false, phase: 'opening', notice: 'display_waiting' });
+    assert.ok(controls(f.stage).some(c => c.label === retry), 'a late display wait must not hide Retry');
+    press();
+    f.live({ hasPicture: true });
+    press();
+    assert.ok(!controls(f.stage).some(c => c.label === retry));
+  }
+  assert.equal(retries, 2);
+  f.stage.aboutToDisappear();
+});
+
+test('a live permission banner closes without leaving the desktop or offering a retry card', () => {
+  const f = desktop();
+  let dismissed = 0;
+  f.stage.viewer.dismissPermission = () => { dismissed++; f.live({ hasPicture: true }); };
+  for (const [language, close, message] of [['en', 'Close', 'That computer hasn’t allowed'],
+    ['zh-CN', '关闭', '那台电脑没有给录屏或辅助功能权限']]) {
+    f.stage.language = language;
+    f.live({ notice: 'permission_lost', hasPicture: true });
+    assert.ok(textOn(f.stage).includes(message));
+    assert.equal(controls(f.stage).some(c => ['Retry', '重试'].includes(c.label)), false);
+    controls(f.stage).find(c => c.label === close).press();
+    assert.ok(!textOn(f.stage).includes(message));
+    assert.equal(f.stage.info.phase, 'live');
+  }
+  assert.equal(dismissed, 2);
+  f.stage.aboutToDisappear();
+});
+
+test('an unanswered wake offers Retry after five seconds only for the current sleep', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = desktop();
+  const asleep = { notice: 'display_asleep', awaitingWake: true };
+  let retries = 0;
+  f.stage.onRetry = () => { retries++; };
+  const button = label => controls(f.stage).find(c => c.label === label);
+  f.live(asleep);
+  t.mock.timers.tick(6000);
+  assert.equal(button('Retry'), undefined);
+  button('Wake').press();
+  t.mock.timers.tick(4999);
+  assert.equal(button('Retry'), undefined);
+  t.mock.timers.tick(1);
+  assert.ok(button('Wake'));
+  const retry = button('Retry').press;
+  retry();
+  assert.equal(retries, 1);
+  f.live({ hasPicture: true });
+  retry();
+  assert.equal(retries, 1);
+  f.live(asleep);
+  assert.equal(button('Retry'), undefined);
+  button('Wake').press();
+  t.mock.timers.tick(3000);
+  f.live({ hasPicture: true });
+  f.live(asleep);
+  t.mock.timers.tick(2000);
+  assert.equal(button('Retry'), undefined, 'the previous timer must not enable Retry');
+  f.stage.aboutToDisappear();
+});
+
+test('retry is available for capture failure, missing displays and permissions, without Wake', () => {
+  const f = desktop();
+  let retries = 0;
+  f.stage.onRetry = () => { retries++; };
+  for (const notice of ['capture_failed', 'no_active_display']) {
+    f.live({ notice, hasPicture: true });
+    const actions = controls(f.stage);
+    assert.ok(!actions.some(c => c.label === 'Wake'));
+    actions.find(c => c.label === 'Retry').press();
+  }
+  f.ended('permission');
+  assert.ok(textOn(f.stage).includes('That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.'));
+  controls(f.stage).find(c => c.label === 'Retry').press();
+  assert.equal(retries, 3);
+  f.stage.language = 'zh-CN';
+  assert.ok(textOn(f.stage).includes('那台电脑没有给录屏或辅助功能权限。请在它的系统设置里打开，再重试。'));
+});
+
 test('desktop notices distinguish display sleep, no active display, screen lock and screen savers in both languages', () => {
   const f = desktop();
   f.stage.store = { ...f.stage.store, hostById: () => ({ name: 'Studio Mac', platform: 'darwin' }) };
 
   for (const [language, expected] of [
     ['en', {
-      display_asleep: 'Wake the display on the computer.',
-      no_active_display: 'No active display is available on the host computer.',
+      display_asleep: 'The display is asleep. Tap Wake to continue.',
+      no_active_display: 'No display is on at that computer. Connect one or open the lid, and the picture will appear.',
+      capture_failed: 'That computer can’t capture its screen right now. Retrying automatically.',
       screen_locked: 'Studio Mac is locked. Unlock it at the computer itself.',
       screen_saver_view_only:
         'The screen saver on Studio Mac is on. This phone only watches, so Yuyu Code leaves it on. The picture appears by itself when it ends.',
@@ -1809,8 +1975,9 @@ test('desktop notices distinguish display sleep, no active display, screen lock 
       display_waiting: 'Waiting for a picture from this display…',
     }],
     ['zh-CN', {
-      display_asleep: '请唤醒电脑显示器。',
-      no_active_display: '电脑上没有可用的活动显示器。',
+      display_asleep: '显示器睡着了，点「唤醒」就能接着看。',
+      no_active_display: '那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。',
+      capture_failed: '那台电脑暂时抓不到画面，正在自动重试。',
       screen_locked: 'Studio Mac 已锁屏，请到那台电脑前解锁。',
       screen_saver_view_only:
         'Studio Mac 正在运行屏幕保护程序。这部手机只是观看，所以鱼鱼 Code 不会关掉它。它结束后，画面会自动出现。',
@@ -1823,7 +1990,7 @@ test('desktop notices distinguish display sleep, no active display, screen lock 
   ]) {
     f.stage.language = language;
     for (const [code, text] of Object.entries(expected)) {
-      f.live({ notice: code });
+      f.live({ notice: code, awaitingWake: code === 'display_asleep' });
       const shown = textOn(f.stage);
       assert.ok(shown.includes(text), `${language} ${code}: ${shown}`);
       assert.doesNotMatch(shown, /Kettu/i);
