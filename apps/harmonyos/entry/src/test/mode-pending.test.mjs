@@ -2082,7 +2082,7 @@ function followFixture(startMode = 'default') {
   const store = {
     ...queuedSettings(), online: true, connection: 1, textSizeIndex: 2,
     isHostConnected: () => store.online, hostById: () => ({ name: 'Home' }), botById: () => bot,
-    login: 1, listed: entry,
+    login: 1, listed: entry, hasCurrentBotDefaults: () => true,
     listedAgentOptions: (host, agent) => host === 'h1' && agent === entry.agentId ? store.listed : undefined,
     hostAccountGuard: (_, __, current) => {
       const login = store.login;
@@ -2190,7 +2190,7 @@ test('Follow agent default verifies an explicit Full access start even with inco
   assert.equal(f.lock.prompts, 1);
   assert.deepEqual(f.sent[0][2], { chatLevel: null });
   for (const [agent, mode] of [['codex~work', 'full_access'], ['kimi~work', 'auto'], ['codex', 'danger-full-access-ask']]) {
-    assert.equal(kit.botAgentDefaultAccess(agent, [wireModeOption()], mode).full, true, mode);
+    assert.equal(kit.botChatDefault(agent, mode, [wireModeOption()]).full, true, mode);
   }
 });
 
@@ -2253,7 +2253,7 @@ test('#2391: BotSettingsPage leaves all four chat-level buttons unselected and s
     store: {
       isHostConnected: () => true, botById: () => bot, agentNameForHost: () => 'Claude Code',
       hostById: () => ({ name: 'Mac' }), hostConnectionGeneration: () => 1, textSizeIndex: 2,
-      agentOptionsByHost: {},
+      agentOptionsByHost: {}, hasCurrentBotDefaults: () => false,
       ...queuedSettings(),
       updateBot: async (...args) => sent.push(args),
     },
@@ -2285,11 +2285,11 @@ test('#2391: BotSettingsPage leaves all four chat-level buttons unselected and s
   assert.equal(lock.prompts, 1);
   assert.equal(sent.length, 0);
 
-  // A pinned level leaves the follow option visible but unselected.
+  // Pinned chatLevel highlights that level and keeps Follow agent default available when options arrive.
   bot = { ...bot, chatLevel: 'write' };
   const pinnedText = textOn(page);
   assert.equal(pickerProps.selected, 'write');
-  assert.match(pinnedText, /跟随智能体默认/);
+  assert.ok(pinnedText.includes('跟随智能体默认'));
 });
 
 test('BotChatPage clears picked options on target switch when the new Bot list has not arrived', async () => {
@@ -3309,6 +3309,213 @@ test('BotChatPage prefers hostById version over stale hostDetailsByHost for Droi
     },
   });
   assert.equal(fallbackOnly.page.effectiveModeValue(), 'normal');
+});
+
+function followSettings(startMode) {
+  const lock = gate();
+  const dialogs = [];
+  const sent = [];
+  const bot = { id: 'bot', hostId: 'h1', name: 'Helper', agentId: 'claude-code', chatLevel: 'read', grants: [] };
+  const option = { agentId: bot.agentId, config: [wireModeOption()], startMode };
+  let picker;
+  const page = modePage('BotSettingsPage', lock, {
+    store: {
+      ...queuedSettings(), isHostConnected: () => true, botById: () => bot,
+      hostById: () => ({ name: 'Mac' }), hostConnectionGeneration: () => 1, textSizeIndex: 2,
+      agentNameForHost: () => 'Claude Code', agentOptionsByHost: { h1: [option] }, hasCurrentBotDefaults: () => true,
+      updateBot: async (_host, _id, changes, canSend) => {
+        if (!canSend()) return;
+        sent.push(changes);
+        bot.chatLevel = changes.chatLevel ?? undefined;
+      },
+    },
+    SectionHeading() {}, AgentMenu() {}, ModelMenu() {}, EffortMenu() {},
+    modelChoices: () => [], effortChoices: () => [],
+    currentModelWords: () => ({ name: 'Agent default', origin: '' }),
+    getUIContext: () => ({ showAlertDialog: dialog => dialogs.push(dialog) }),
+  }, {
+    BotGrantLevelPicker: props => { picker = props; }, ModelNameLine() {}, YuyuIcon() {},
+  });
+  page.build = page.ModelSection;
+  const follow = () => controls(page).find(item => item.label.includes('Follow agent default'));
+  return { lock, page, option, sent, dialogs, bot, follow, picker: () => picker };
+}
+
+test('Follow waits for both lists on this connection and verifies the latest agent event', async () => {
+  const { page, option, bot, follow, picker, dialogs, sent, lock } = followSettings('default');
+  const { store, answers } = openApp();
+  const client = store.clients.get('h1');
+  const connection = store.connections.get('h1');
+  connection.connectionGeneration = 1;
+  bot.avatar = { kind: 'preset', preset: 'fox', palette: 'fox' };
+  bot.chats = [];
+  answers['bots.list'] = { botList: { bots: [bot], requests: [], channels: [] } };
+  const read = client.call.bind(client);
+  let options = async () => ({ agentStartOptions: [option] });
+  client.call = request => request.method === client.wire.listAgentOptions().method ? options() : read(request);
+  const { updateBot, agentNameForHost, textSizeIndex } = page.store;
+  Object.assign(store, queuedSettings(), { updateBot, agentNameForHost, textSizeIndex });
+  page.store = store;
+  await store.refreshBots('h1');
+  const press = follow().press;
+  connection.connectionGeneration++;
+  const pending = Promise.withResolvers();
+  options = () => pending.promise;
+  const listing = store.refreshBots('h1');
+  await setImmediate();
+  assert.equal(store.hasCurrentBotList('h1'), true);
+  assert.equal(follow(), undefined);
+  press();
+  pending.reject(new Error('offline'));
+  await listing;
+  assert.equal(follow(), undefined);
+  press();
+  await setImmediate();
+  assert.deepEqual(sent, []);
+  picker().onSelect('write');
+  await setImmediate();
+  assert.deepEqual(sent.pop(), { chatLevel: 'write' });
+  options = async () => ({ agentStartOptions: [] });
+  await store.refreshAgentOptions('h1');
+  assert.equal(follow(), undefined);
+  options = async () => ({ agentStartOptions: [option] });
+  await store.refreshAgentOptions('h1');
+  assert.ok(follow());
+  options = async () => ({});
+  await store.refreshAgentOptions('h1');
+  assert.equal(follow(), undefined);
+  connection.connectionGeneration++;
+  options = async () => ({ agentStartOptions: [option] });
+  await store.refreshAgentOptions('h1');
+  assert.equal(follow(), undefined);
+  await store.refreshBots('h1');
+  answers['bots.list'] = {};
+  await store.refreshBots('h1');
+  assert.equal(follow(), undefined);
+  answers['bots.list'] = { botList: { bots: [], requests: [], channels: [] } };
+  await store.refreshBots('h1');
+  assert.equal(page.chatDefault(), undefined);
+  answers['bots.list'].botList.bots = [bot];
+  const refresh = store.refreshBots('h1');
+  store.receiveUpdate('h1', { agentOptionChanged: { ...option, startMode: full } });
+  await refresh;
+  follow().press();
+  dialogs.pop().primaryButton.action();
+  follow().press();
+  dialogs.pop().secondaryButton.action();
+  await setImmediate();
+  assert.equal(lock.prompts, 1);
+  assert.deepEqual(sent, []);
+  lock.verified = true;
+  follow().press();
+  dialogs.pop().secondaryButton.action();
+  await setImmediate();
+  assert.deepEqual(sent, [{ chatLevel: null }]);
+});
+
+test('Bot settings clear just the pinned chat level and keep following after switching agents', async () => {
+  const { lock, page, bot, option, follow, picker, sent, dialogs } = followSettings('default');
+  const press = follow().press;
+  page.store.isHostConnected = () => false;
+  assert.equal(follow(), undefined);
+  press();
+  page.store.isHostConnected = () => true;
+  page.store.agentOptionsByHost.h1 = [];
+  assert.equal(follow(), undefined);
+  press();
+  assert.deepEqual(sent, []);
+  picker().onSelect('write');
+  await setImmediate();
+  assert.deepEqual(sent.pop(), { chatLevel: 'write' });
+  bot.chatLevel = 'read';
+  page.store.agentOptionsByHost.h1 = [option];
+  follow().press();
+  await setImmediate();
+  assert.equal(follow(), undefined);
+  assert.equal(picker().selected, '');
+  press();
+  bot.agentId = 'codex';
+  assert.equal(follow(), undefined);
+  assert.equal(picker().selected, '');
+  assert.equal(dialogs.length, 0);
+  assert.equal(lock.prompts, 0);
+  assert.deepEqual(sent, [{ chatLevel: null }]);
+});
+
+test('Following a Full access agent default requires confirmation and verification for the same target', async () => {
+  const { lock, page, follow, picker, option, sent, dialogs } = followSettings(full);
+  follow().press();
+  assert.equal(lock.prompts, 0);
+  dialogs.pop().primaryButton.action();
+  assert.deepEqual(sent, []);
+  follow().press();
+  dialogs.pop().secondaryButton.action();
+  await setImmediate();
+  assert.equal(lock.prompts, 1);
+  assert.deepEqual(sent, []);
+  lock.verified = true;
+  follow().press();
+  option.startMode = 'default';
+  dialogs.pop().secondaryButton.action();
+  assert.equal(lock.prompts, 1);
+  option.startMode = full;
+  for (const change of [
+    () => { page.botId = 'other'; },
+    () => { option.startMode = 'default'; },
+    () => { page.store.hostConnectionGeneration = () => 2; },
+    () => { lock.lockCount = 1; },
+  ]) {
+    follow().press();
+    dialogs.pop().secondaryButton.action();
+    change();
+    await setImmediate();
+    assert.deepEqual(sent, []);
+    page.botId = 'bot';
+    option.startMode = full;
+  }
+  follow().press();
+  dialogs.pop().secondaryButton.action();
+  await setImmediate();
+  assert.deepEqual(sent, [{ chatLevel: null }]);
+  assert.equal(follow(), undefined);
+  assert.equal(picker().selected, '');
+});
+
+test('Following a Codex Full access default verifies with partial, empty or complete choices', async () => {
+  for (const values of [['read-only', 'workspace-write'], [], ['read-only', 'agent-full-access']]) {
+    const { lock, bot, option, follow, sent, dialogs } = followSettings('agent-full-access');
+    bot.agentId = option.agentId = 'codex';
+    option.config = [{ ...wireModeOption('read-only'), choices: values.map(value => ({ value, name: value })) }];
+    follow().press();
+    assert.equal(dialogs.length, 1);
+    dialogs.pop().primaryButton.action();
+    assert.equal(lock.prompts, 0);
+    follow().press();
+    dialogs.pop().secondaryButton.action();
+    await setImmediate();
+    assert.equal(lock.prompts, 1);
+    assert.deepEqual(sent, []);
+    lock.verified = true;
+    follow().press();
+    dialogs.pop().secondaryButton.action();
+    await setImmediate();
+    assert.equal(lock.prompts, 2);
+    assert.deepEqual(sent, [{ chatLevel: null }]);
+  }
+});
+
+test('Following settings use the selected agent mode and its available choices', () => {
+  const { page, bot, option, follow, dialogs } = followSettings(undefined);
+  option.config = [];
+  assert.equal(follow(), undefined);
+  for (const [agentId, value] of [['kimi~work', 'auto'], ['codex', 'danger-full-access-ask']]) {
+    bot.agentId = option.agentId = agentId;
+    option.config = [{ ...wireModeOption(value), choices: [{ value, name: value }] }];
+    follow().press();
+    assert.equal(dialogs.length, 1);
+    dialogs.pop().primaryButton.action();
+  }
+  assert.equal(page.currentChatLevel(), 'read');
 });
 
 test('An open Bot chat refreshes its first mode, menu and footer without writing channel settings', () => {

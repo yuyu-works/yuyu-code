@@ -154,6 +154,24 @@ internal fun resolveConfiguredDefaultAgentId(
     return usableAgents.firstOrNull { it.id == configured && it.eligibleForDefault(disabledAgentIds) }?.id
 }
 
+/**
+ * The host's automatic starting agent candidate for New Session before checking availability:
+ * the fixed `general.defaultAgent` first, else `general.lastUsedAgent` when
+ * `general.defaultAgentUnset == "last"`, else null.
+ */
+internal fun startingAgentCandidate(
+    configuredDefaultAgentId: String?,
+    defaultAgentUnset: String?,
+    lastUsedAgentId: String?,
+): String? {
+    val configured = configuredDefaultAgentId?.trim()?.takeIf { it.isNotEmpty() }
+    if (configured != null) return configured
+    return if (defaultAgentUnset?.trim() == "last") lastUsedAgentId?.trim()?.takeIf { it.isNotEmpty() } else null
+}
+
+internal fun HostUiState.newSessionStartingAgentId(): String? =
+    startingAgentCandidate(defaultAgentId, defaultAgentUnset, lastUsedAgentId)
+
 /** Older hosts report a name or email instead of a workspace ID. Keep only its local digest. */
 internal fun AgentStatus.sessionLoginId(): String? {
     account?.id?.takeIf { it.isNotBlank() }?.let { return it }
@@ -199,7 +217,7 @@ internal fun sessionStartAgent(state: HostUiState, explicit: String?, choice: Se
         }?.id
     }
     if (explicit != null && agents.none { it.id == explicit && choice?.matches(it) == true }) return null
-    return resolveNewSessionAgentId(agents, state.defaultAgentId, explicit, state.disabledAgentIds)
+    return resolveNewSessionAgentId(agents, state.newSessionStartingAgentId(), explicit, state.disabledAgentIds)
 }
 
 /**

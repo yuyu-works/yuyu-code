@@ -38,18 +38,32 @@ public enum OverviewLink: Equatable, Sendable {
 public enum InboxDetailRoute: Hashable, Sendable {
   case sender(hostId: String, sender: AgentInboxSender)
   case message(hostId: String, itemId: String, sessionId: String? = nil, fromSender: AgentInboxSender? = nil)
+
+  /// Tapping the row again reopens the displayed message without changing the split view's route.
+  public func unreadOnReselection(of selected: Self, in thread: InboxSenderThread) -> AgentInboxItem? {
+    guard self == selected, case .message(let host, let id, let session, _) = self, host == thread.hostId else {
+      return nil
+    }
+    return thread.allItems.first { $0.unread && $0.id == id && $0.sessionId == session }
+  }
 }
 
 extension InboxSenderThread {
-  /// A nil route opens the Bot chat. A waiting card takes priority over a more recent report.
+  /// A nil route opens the Bot chat. Waiting hand-offs take precedence over open choices.
   public func inboxRoute(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> InboxDetailRoute? {
     if latest.autoArchiveSummary == true {
       return .message(hostId: hostId, itemId: latest.id, sessionId: latest.sessionId)
     }
     if let waiting = waitingMessage(nowMs: nowMs) { return messageRoute(for: waiting) }
-    if opensBotPage { return nil }
-    if sender.kind == .bot { return messageRoute(for: latest) }
-    return .sender(hostId: hostId, sender: sender)
+    let items = allItems
+    if let choice = items.first(where: {
+      $0.status == .open && $0.options?.isEmpty == false && [.defaultChosen, .failed, .report].contains($0.kind)
+    }) {
+      return messageRoute(for: choice)
+    }
+    if sender.kind == .bot, !items.contains(where: { $0.kind == .handOff && $0.status == .open }) { return nil }
+    // Keep history and sender actions available without marking the other messages read.
+    return messageRoute(for: latest)
   }
 
   public func messageRoute(for item: AgentInboxItem) -> InboxDetailRoute {

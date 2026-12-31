@@ -13,6 +13,13 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.WorkflowRemoval
+import com.anzhiyu.yuyucode.kit.model.WorkflowApproval
+import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
+import com.anzhiyu.yuyucode.kit.model.WorkflowProblem
+import com.anzhiyu.yuyucode.kit.model.WorkflowSource
 import com.anzhiyu.yuyucode.kit.model.CommunityDirectory
 import com.anzhiyu.yuyucode.kit.model.CommunityItem
 import com.anzhiyu.yuyucode.kit.model.MarketCatalog
@@ -58,6 +65,29 @@ class MarketplaceStateHolderTest {
                 lastFetchedSearchQuery = searchQuery.trim().ifEmpty { null },
             )
         }
+    }
+
+    @Test
+    fun lostBrokenRemovalReplyRefreshesInstalledOnSameConnection() = runTest {
+        val holder = MarketplaceStateHolder()
+        seedLoadedState(holder, connectionEpoch = 7L)
+        assertEquals(MarketplaceEntryLoadAction.NONE, holder.resolveEntryLoadAction(7L))
+        val entry = WorkflowEntry(
+            id = "draft", name = "Draft", source = WorkflowSource.USER, approval = WorkflowApproval.PENDING,
+            file = "/workflows/draft.yaml", hash = "a".repeat(64), problems = listOf(WorkflowProblem("", "Bad YAML")),
+        )
+        var removed = false
+        val channel = FixtureChannel().handle("workflows.removeBroken") {
+            removed = true
+            error("Reply lost")
+        }
+        val result = runCatching {
+            holder.confirmWorkflowRemoval(HostClient(channel), "desk", WorkflowRemoval("desk", entry), entry)
+        }
+        assertTrue(removed)
+        assertTrue(result.isFailure)
+        assertEquals(listOf("workflows.removeBroken"), channel.recorded.map { it.method })
+        assertEquals(MarketplaceEntryLoadAction.REFRESH_INSTALLED_ONLY, holder.resolveEntryLoadAction(7L))
     }
 
     @Test

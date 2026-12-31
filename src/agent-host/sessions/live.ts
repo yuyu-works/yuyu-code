@@ -867,6 +867,8 @@ export interface Live {
   routineTurnEnded: boolean
   /** True once a human user takes over a routine session after turn 1 (prompt or mode switch). */
   routineUserTakenOver: boolean
+  /** Invalidates sends still preparing when the routine cleanup failed. */
+  failedRunCleanup?: number
   /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
   botTurn: boolean
   /** The ceiling for each attempt, independent of the mode the owner picks for later. */

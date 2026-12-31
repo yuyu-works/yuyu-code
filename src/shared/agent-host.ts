@@ -2964,7 +2964,7 @@ export interface HostContract
   // arguments take and gives the server to keep; cancel removes what was staged.
   'market.bundlePrepare': { params: { id: string }; result: BundlePlan }
   // 校验并暂存本机磁盘上的 .mcpb 包，不启动进程；用户确认后走 market.bundleCommit 安装。
-  'market.bundlePrepareLocal': { params: { path: string }; result: BundlePlan }
+  'market.bundlePrepareLocal': { params: { path: string; review?: boolean }; result: BundlePlan }
   'market.bundleCommit': {
     params: { token: string; values: Record<string, string> }
     result: CatalogServer
@@ -3757,6 +3757,10 @@ export interface HostContract
     result: WireWorkflowEntry
   }
   'workflows.remove': { params: { workflowId: string }; result: void }
+  'workflows.removeBroken': {
+    params: { workflowId: string; file: string; hash: string }
+    result: { remaining: boolean }
+  }
   // Who does a step for every task of the workflow; null goes back to Auto.
   'workflows.pin': {
     params: { workflowId: string; stepId: string; pick: StepPick | null }
@@ -6103,6 +6107,7 @@ export const HOST_METHODS = [
   'workflows.keepMine',
   'workflows.undoApprove',
   'workflows.remove',
+  'workflows.removeBroken',
   'workflows.pin',
   'workflows.setEnabled',
   'workflows.settings',

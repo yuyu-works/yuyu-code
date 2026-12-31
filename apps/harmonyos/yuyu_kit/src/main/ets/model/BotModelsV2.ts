@@ -854,42 +854,6 @@ export function normalizeBotPermissionModeAlias(harnessId: string, value: string
   return widestAllowedRankedPermissionMode(harnessId, tier, false) ?? trimmed;
 }
 
-// Clearing a pinned level inherits the agent's start mode, not the Bot's current level.
-// Keep the inputs with the decision so an old confirmation cannot authorize a different default.
-export interface BotAgentDefaultAccess {
-  full: boolean;
-  key: string;
-}
-
-export function botAgentDefaultAccess(agentId: string, config: SessionConfig[], startMode?: string,
-  hostVersion?: string): BotAgentDefaultAccess | undefined {
-  const option = config.find((c: SessionConfig): boolean => c.category === 'mode' && !isBooleanOption(c));
-  const choices = option?.choices ?? [];
-  const fallback = typeof option?.value === 'string' ? option.value.trim() : '';
-  const start = (startMode ?? '').trim();
-  if (!agentId || (!start && !fallback)) return undefined;
-  const harness = botPermissionHarness(agentId);
-  const ranked = hasRankedPermissionHarness(harness, hostVersion);
-  const offered = (value: string): boolean => choices.some((c: ConfigChoice): boolean => c.value === value);
-  const dangerous = (value: string): boolean => isExactBotFullAccessMode(value, agentId) ||
-    isUnrestrictedSandboxMode(value) || (!ranked && isUnrankedFullAccessMode(value, agentId));
-  const key = JSON.stringify([agentId, hostVersion, start, fallback, choices.map((c: ConfigChoice) => c.value)]);
-  if (start) {
-    const mode = ranked ? normalizeBotPermissionModeAlias(harness, start) : start;
-    // Cached choices cannot prove that the host will downgrade an explicit Full access mode.
-    if (dangerous(mode)) return { key, full: true };
-    if (offered(mode)) return { key, full: false };
-    const rank = ranked ? rankedPermissionModeLevel(harness, mode) : undefined;
-    if (rank === undefined || rank === 4) return { key, full: true };
-    if (!choices.length) return { key, full: false };
-  }
-  const resolved = defaultBotPermissionMode(choices, 'commands', agentId, hostVersion) ?? fallback;
-  if (!resolved) return undefined;
-  if (offered(resolved)) return { key, full: dangerous(resolved) };
-  const rank = ranked ? rankedPermissionModeLevel(harness, resolved) : undefined;
-  return { key, full: rank === undefined ? !isSafeUnrankedMode(resolved) : rank === 4 || dangerous(resolved) };
-}
-
 /** Only an explicit change to a Full access mode needs the mode picker check. */
 export function picksFullAccess(option: SessionConfig | undefined, value: string | boolean,
   current: string | boolean | undefined = option?.value, agentId: string = ''): boolean {
@@ -1046,6 +1010,41 @@ export function defaultBotPermissionMode(
     }
   }
   return undefined;
+}
+
+export interface BotChatDefault {
+  key: string;
+  full: boolean;
+}
+
+/** Capture the same start mode and fallback choices that the user is confirming. */
+export function botChatDefault(agentId: string, startMode: string | undefined, config: SessionConfig[]): BotChatDefault | undefined {
+  const option = config.find((item: SessionConfig): boolean => item.category === 'mode' && !isBooleanOption(item));
+  const start = startMode?.trim() ?? '';
+  const fallback = typeof option?.value === 'string' ? option.value.trim() : '';
+  if (!start && !fallback) return undefined;
+  const choices = option?.choices ?? [];
+  const values = choices.map((item: ConfigChoice): string => item.value);
+  const key = JSON.stringify([agentId, start, fallback, JSON.stringify(values)]);
+  const harness = botPermissionHarness(agentId);
+  const ranked = hasRankedPermissionHarness(harness);
+  const dangerous = (mode: string): boolean => isExactBotFullAccessMode(mode, agentId) ||
+    isUnrestrictedSandboxMode(mode) || (!ranked && isUnrankedFullAccessMode(mode, agentId));
+  if (start) {
+    const normalized = normalizeBotPermissionModeAlias(harness, start);
+    if (values.includes(normalized)) return { key, full: dangerous(normalized) };
+    const rank = rankedPermissionModeLevel(harness, normalized);
+    if (!ranked || rank === undefined) return { key, full: true };
+    if (values.length === 0) return { key, full: dangerous(normalized) };
+    if (dangerous(normalized) || rank === 4) return { key, full: true };
+    const resolved = defaultBotPermissionMode(choices, 'commands', agentId) ?? fallback;
+    return resolved ? { key, full: dangerous(resolved) } : undefined;
+  }
+  const resolved = defaultBotPermissionMode(choices, 'commands', agentId) ?? fallback;
+  if (values.includes(resolved)) return { key, full: dangerous(resolved) };
+  const rank = rankedPermissionModeLevel(harness, resolved);
+  return { key, full: ranked && rank !== undefined ? rank === 4 || isUnrestrictedSandboxMode(resolved) :
+    !isSafeUnrankedMode(resolved) };
 }
 
 export interface BotPermissionModeHelper {
@@ -1651,6 +1650,7 @@ export interface BotHandoffAsk {
 }
 
 export interface BotTargetAccessEntry {
+  grantRevision?: number;
   id: string;
   botId: string;
   botName: string;

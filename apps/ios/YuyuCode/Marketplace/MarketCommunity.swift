@@ -781,6 +781,9 @@ struct BundleSheet: View {
   @State private var values: [String: String] = [:]
   @State private var busy = false
   @State private var done = false
+  @State private var submission = BundleSubmission()
+  @State private var failure: String?
+  @State private var updateRequired = false
   @Environment(\.dismiss) private var dismiss
 
   private var host: HostModel { model.host }
@@ -817,10 +820,12 @@ struct BundleSheet: View {
           }
           .marketRowInsets(tight: true)
           .listRowSeparator(.hidden, edges: .bottom)
-          Label {
-            Self.twoLines(Text("Downloaded and checked"), checked.font(Typography.facts))
-          } icon: {
-            Image(icon: .shieldCheck).foregroundStyle(Palette.success)
+          if plan.localFile != true {
+            Label {
+              Self.twoLines(Text("Downloaded and checked"), checked.font(Typography.facts))
+            } icon: {
+              Image(icon: .shieldCheck).foregroundStyle(Palette.success)
+            }
           }
         }
         Section {
@@ -838,12 +843,15 @@ struct BundleSheet: View {
             Text("On \(host.displayName), for the agents you give it to, from the next session.")
           }
         }
+        if let failure {
+          Section { Text(verbatim: failure).foregroundStyle(Palette.danger) }
+        }
         ForEach(Array(Self.groups(plan.inputs).enumerated()), id: \.offset) { _, group in
           if group.count == 1, !Self.inline(group[0]) {
-            field(group[0])
+            field(group[0]).disabled(locked(group[0]))
           } else {
             Section {
-              ForEach(group, id: \.key) { control($0) }
+              ForEach(group, id: \.key) { control($0).disabled(locked($0)) }
             }
           }
         }
@@ -861,20 +869,21 @@ struct BundleSheet: View {
               Group { if kept == nil { Text("Install") } else { Text("Update") } }
                 .foregroundStyle(missing ? Palette.faint : Palette.primaryInk)
             }
-            .disabled(missing)
+            .disabled(missing || updateRequired)
           }
         }
       }
     }
     .onAppear(perform: fill)
     .onDisappear {
-      if !done { model.cancelBundle(plan) }
+      if !done && submission.committed == nil { model.cancelBundle(plan) }
     }
   }
 
   /// The listing the plan came from, read when it was opened, with its bundle.
   private var source: (listing: MarketListing, bundle: BundleRef)? {
-    model.listings.values.lazy.compactMap { read -> (MarketListing, BundleRef)? in
+    guard plan.localFile != true else { return nil }
+    return model.listings.values.lazy.compactMap { read -> (MarketListing, BundleRef)? in
       if case .read(.listed(let listing, _, let bundle?)) = read, listing.name == plan.name { return (listing, bundle) }
       return nil
     }.first
@@ -1034,11 +1043,23 @@ struct BundleSheet: View {
     }
   }
 
+  private func locked(_ input: BundleInput) -> Bool {
+    busy || (submission.committed != nil && input.args)
+  }
+
   private func commit() {
+    guard !busy && !updateRequired else { return }
     busy = true
+    failure = nil
     Task {
       defer { busy = false }
-      if await model.commitBundle(plan, values: values, updating: kept) {
+      if await model.commitBundle(
+        plan, values: values, updating: kept, submission: submission,
+        onFailure: { message, unsupported in
+          failure = message
+          updateRequired = unsupported
+        })
+      {
         done = true
         dismiss()
       }

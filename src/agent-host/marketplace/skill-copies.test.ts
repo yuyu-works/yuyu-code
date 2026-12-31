@@ -76,6 +76,42 @@ const stored = (skill: MarketSkill, file = 'SKILL.md') =>
   readFile(path.join(service.managedSkillDir(skill), file), 'utf8')
 
 describe('skills in a .zip', () => {
+  it.each(['single', 'nested'])(
+    'keeps reload available after removing a real archive (%s)',
+    async (kind) => {
+      const archive = await zip(
+        'demo.zip',
+        kind === 'nested'
+          ? { 'skills/one/SKILL.md': md('one'), 'skills/two/SKILL.md': md('two') }
+          : { 'demo/SKILL.md': md('demo') },
+      )
+      const [item] = (await service.inspectLocal(archive)).items
+      const skill = await service.add({ kind: 'local', path: item!.localPath! })
+      kept.push(skill)
+      await rm(archive)
+      const file = path.join(service.managedSkillDir(skill), 'SKILL.md')
+      await writeFile(file, md('edited'))
+      await service.reloadSkill(skill.id)
+      expect.soft(await stored(skill)).toContain(`name: ${skill.name}\n`)
+      await service.syncUpsertCustomSkill({
+        kind: 'custom',
+        id: skill.id,
+        name: skill.name,
+        description: 'New',
+        agents: 'all',
+        on: true,
+        files: [{ relativePath: 'SKILL.md', content: md(skill.name, 'From peer') }],
+      })
+      expect((await service.localSources()).sources).toEqual({})
+      expect(await stored(skill)).toContain('From peer')
+      await writeFile(file, md('edited', 'From peer'))
+      await service.reloadSkill(skill.id)
+      expect(await stored(skill)).toContain(`name: ${skill.name}\n`)
+      expect(await stored(skill)).toContain('From peer')
+      expect((await service.localSources()).sources).toEqual({})
+    },
+  )
+
   it('previews and installs what the check read, though the archive changed since', async () => {
     const archive = await zip('demo.zip', {
       'demo/SKILL.md': md('demo', 'Checked'),
@@ -92,6 +128,8 @@ describe('skills in a .zip', () => {
 
     const skill = await service.add({ kind: 'local', path: preview.path })
     expect(skill).toMatchObject({ name: 'demo', source: 'local', origin: archive })
+    kept.push(skill)
+    expect((await service.localSources()).sources).toEqual({})
     expect(await stored(skill)).toContain('Checked')
     expect(await stored(skill, 'scripts/run.sh')).toContain('checked')
     expect(await left()).toEqual([])
@@ -161,6 +199,8 @@ describe('skills in a .zip', () => {
     const [one, two] = items.filter((item) => item.valid).map((item) => item.localPath!)
     const first = await service.add({ kind: 'local', path: one! })
     expect(first.origin).toBe(path.join(archive, 'skills', 'one'))
+    kept.push(first)
+    expect((await service.localSources()).sources).toEqual({})
     expect(await left()).toHaveLength(1)
     expect((await service.add({ kind: 'local', path: two! })).name).toBe('two')
     expect(await left()).toEqual([])

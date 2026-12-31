@@ -1353,6 +1353,10 @@
     "remove": {
       "menu": "Delete",
       "title": "Delete “{{name}}”?",
+      "brokenFile": "Only the damaged file {{file}} will be deleted. Other copies will stay in the library.",
+      "remaining": "Deleted the damaged file. Another copy is still in the workflow library.",
+      "unsupported": "This computer can’t delete a single damaged workflow file yet. Update Yuyu Code on that computer and try again.",
+      "unidentified": "The computer couldn’t verify the contents of this file. Check the file on that computer and refresh the list.",
       "confirm": "Delete"
     },
     "approval": {
@@ -4253,6 +4257,7 @@
       "done": "Uninstalled {{name}}",
       "doneNote": "{{what}} can be restored for 10 minutes",
       "doneSettings": "settings",
+      "reinstallFromFile": "To reinstall, open the original .mcpb file.",
       "doneNoteHeld": "Undo within 10 minutes brings it back as it was",
       "restored": "Restored {{name}}",
       "restoreFailed": "Could not restore {{name}}: {{error}}",

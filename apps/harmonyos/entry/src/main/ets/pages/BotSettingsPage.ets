@@ -30,13 +30,13 @@ import {
   BOT_ROUTING_MAX_SPECIALTIES,
   BOT_ROUTING_SPECIALTY_CHARS,
   BOT_SSH_GRANT_LEVELS,
-  botAgentDefaultAccess,
   botChannelConnectionFor,
   botChannelEffectiveMode,
   botChannelTakesPrivateChats,
   botChannelTitle,
   botGrantDisplayLabel,
   botGrantId,
+  botChatDefault,
   botGrantIsFullAccess,
   botGrantKey,
   botGrantWithLevel,
@@ -68,11 +68,11 @@ import {
   standardBotNotify,
 } from '@yuyu/kit';
 import type {
-  BotAgentDefaultAccess,
   BotAvatar,
   BotChanges,
   BotChannelView,
   BotChat,
+  BotChatDefault,
   BotCollab,
   BotGrant,
   BotGrantAsk,
@@ -282,8 +282,6 @@ export struct BotSettingsPage {
 
   // A native alert can disappear with its page without delivering a button event.
   private cancelSshConfirmation?: () => void;
-  private followRevision: number = 0;
-  @State private checkingFollow: boolean = false;
 
   private clearIdentityBase(): void {
     this.identityBaseName = undefined;
@@ -291,13 +289,7 @@ export struct BotSettingsPage {
     this.identityBaseDesc = undefined;
   }
 
-  private cancelFollow(): void {
-    this.followRevision++;
-    this.checkingFollow = false;
-  }
-
   private cancelPendingConfirmation(): void {
-    this.cancelFollow();
     this.cancelSshConfirmation?.();
     this.cancelSshConfirmation = undefined;
     this.identitySaveGen++;
@@ -629,7 +621,6 @@ export struct BotSettingsPage {
   private queueBotPatch(
     keySuffix: string,
     buildChanges: (bot: BotView) => BotChanges | undefined,
-    followCurrent?: () => boolean,
   ): Promise<boolean> {
     const store = this.store;
     const hostId = this.hostId;
@@ -658,14 +649,16 @@ export struct BotSettingsPage {
           const name = latest.name;
           const home = this.hostName();
           const level = latest.chatLevel;
+          const follow = changes.chatLevel === null ? this.chatDefault() : undefined;
+          if (changes.chatLevel === null && follow === undefined) return;
           const locks = securityLock.lockCount;
           const current = (): boolean => {
             const live = store.botById(hostId, botId);
             return !this.closed && this.hostId === hostId && this.botId === botId && owned() &&
               !securityLock.isLocked && securityLock.lockCount === locks && store.isHostConnected(hostId) &&
               generation === store.hostConnectionGeneration(hostId) && this.hostName() === home &&
-              (changes.chatLevel !== null || followCurrent?.() === true) &&
               live !== undefined && live.id === botId && live.name === name && live.chatLevel === level &&
+              (follow === undefined || this.chatDefault()?.key === follow.key) &&
               JSON.stringify(effectiveBotGrants(live)) === before;
           };
           if (!current()) return;
@@ -708,8 +701,8 @@ export struct BotSettingsPage {
             });
             if (!accepted || !current() || !sameTargets()) return;
           }
-          const full = changes.chatLevel === 'full' || (changes.chatLevel === null && this.followAccess()?.full === true);
-          const needsAuth = elevated.length > 0 || (full && level !== 'full');
+          const needsAuth = elevated.length > 0 ||
+            ((changes.chatLevel === 'full' || follow?.full === true) && level !== 'full');
           if (needsAuth && !await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(lang))) return;
           if (!current() || !sameTargets()) return;
           if (ssh.length > 0) {
@@ -1015,71 +1008,43 @@ export struct BotSettingsPage {
     return bot !== undefined ? this.placeAndSshGrants(bot) : [];
   }
 
-  private followAccess(listed: boolean = false): BotAgentDefaultAccess | undefined {
-    const id = this.currentAgentId();
-    const options = listed ? this.store.listedAgentOptions(this.hostId, id) : this.agentOptionsFor(id);
-    if (!options) return undefined;
-    const version = this.store.hostById(this.hostId)?.version?.trim() ||
-      this.store.hostDetailsByHost?.[this.hostId]?.version?.trim();
-    return botAgentDefaultAccess(id, options.config, options.startMode, version);
+  private chatDefault(): BotChatDefault | undefined {
+    const agentId = this.currentAgentId();
+    if (!agentId || !this.store.hasCurrentBotDefaults(this.hostId)) return undefined;
+    const matches = (this.store.agentOptionsByHost[this.hostId] ?? [])
+      .filter((row: AgentStartOptions): boolean => row.agentId === agentId);
+    if (matches.length !== 1) return undefined;
+    return botChatDefault(agentId, matches[0].startMode, matches[0].config);
   }
 
-  private canFollow(): boolean {
-    return this.online() && this.currentChatLevel() !== '' && !this.checkingFollow && this.followAccess() !== undefined;
-  }
-
-  private async followAgent(): Promise<void> {
+  private confirmFullChatLevel(follow: boolean = false): void {
     const bot = this.bot();
-    const access = this.followAccess();
-    if (!bot || !access || this.closed || securityLock.isLocked || !this.canFollow()) return;
-    const store = this.store;
-    const host = this.hostId;
-    const id = this.botId;
-    const agent = bot.agentId;
+    if (bot === undefined || !this.online() || this.closed || securityLock.isLocked) return;
     const level = bot.chatLevel;
-    const created = bot.createdAt;
-    const name = bot.name;
-    const home = this.hostName();
-    const locks = securityLock.lockCount;
-    const connection = store.hostConnectionGeneration(host);
-    const revision = ++this.followRevision;
-    const owned = store.botWriteGuard(host);
-    const current = store.hostAccountGuard(host, agent, (): boolean => {
-      const live = store.botById(host, id);
-      return this.followRevision === revision && !this.closed && this.store === store &&
-        host === this.hostId && id === this.botId && this.online() && owned() &&
-        !securityLock.isLocked && locks === securityLock.lockCount && store.hostConnectionGeneration(host) === connection &&
-        live !== undefined && live.id === id && live.hostId === host && live.createdAt === created &&
-        live.agentId === agent && live.name === name && live.chatLevel === level && this.hostName() === home &&
-        this.followAccess()?.key === access.key;
-    });
-    if (!current()) return;
-    this.checkingFollow = true;
-    try {
-      // Events identify the agent only. Require the unmerged reply for this login as well.
-      const verified = (): boolean => current() && this.followAccess(true)?.key === access.key;
-      if (!await store.refreshAgentOptions(host) || !verified()) return;
-      if (access.full && level !== 'full') {
-        this.confirmFullChatLevel(verified);
-      } else {
-        await this.queueBotPatch('chatLevel:follow', (): BotChanges => ({ chatLevel: null }), verified);
-      }
-    } finally {
-      if (this.followRevision === revision) this.checkingFollow = false;
-    }
-  }
-
-  private confirmFullChatLevel(followCurrent?: () => boolean): void {
-    const bot = this.bot();
-    if (bot === undefined || bot.chatLevel === 'full' || !this.online()) return;
+    const target = follow ? this.chatDefault() : undefined;
+    if (follow ? level === undefined || target === undefined : level === 'full') return;
     const generation = this.store.hostConnectionGeneration(this.hostId);
     const owned = this.store.botWriteGuard(this.hostId);
-    const s = botV2Strings(this.lang());
     const hostId = this.hostId;
     const botId = this.botId;
     const name = bot.name;
     const home = this.hostName();
-    const level = bot.chatLevel;
+    const current = (): boolean => !this.closed && this.online() && this.hostId === hostId && this.botId === botId &&
+      this.bot()?.id === botId && owned() && this.store.hostConnectionGeneration(hostId) === generation &&
+      this.bot()?.name === name && this.hostName() === home && this.bot()?.chatLevel === level &&
+      (target === undefined || this.chatDefault()?.key === target.key);
+    const save = (): void => {
+      const locks = securityLock.lockCount;
+      void this.queueBotPatch(follow ? 'chatLevel:follow' : 'chatLevel:full', (): BotChanges | undefined => {
+        if (!current() || securityLock.lockCount !== locks) return undefined;
+        return { chatLevel: follow ? null : 'full' };
+      });
+    };
+    if (follow && (!target?.full || level === 'full')) {
+      save();
+      return;
+    }
+    const s = botV2Strings(this.lang());
     showAppAlert(this.getUIContext(), {
       title: s.fullAccessConfirmTitle,
       message: reconfirmFullChatLevelMessage(this.lang(), name, home),
@@ -1087,19 +1052,9 @@ export struct BotSettingsPage {
       secondaryButton: {
         value: s.grantFullAccessAction,
         fontColor: this.palette.dangerStrong,
-        action: (): void => {
-          if (followCurrent && !followCurrent()) return;
-          void this.queueBotPatch(followCurrent ? 'chatLevel:follow' : 'chatLevel:full', (current: BotView): BotChanges | undefined => {
-            if (!owned() || current.name !== name || this.hostName() !== home || current.chatLevel !== level) return undefined;
-            return { chatLevel: followCurrent ? null : 'full' };
-          }, followCurrent);
-        },
+        action: save,
       },
-    }, (): boolean => !this.closed && this.online() && this.hostId === hostId && this.botId === botId &&
-      this.bot()?.id === botId && owned() && this.store.hostConnectionGeneration(hostId) === generation &&
-      this.bot()?.name === name && this.hostName() === home && this.bot()?.chatLevel === level &&
-      (!followCurrent || followCurrent()),
-      (): void => { if (!followCurrent) this.confirmFullChatLevel(); });
+    }, current, (): void => this.confirmFullChatLevel(follow));
   }
 
   private currentMcpToolGrants(): BotGrantMcpTool[] {
@@ -2561,18 +2516,23 @@ export struct BotSettingsPage {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink)
               .layoutWeight(1);
-            Button(chatLevelFollowAgentText(this.lang()))
-              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontColor(this.currentChatLevel() === '' ? this.palette.control :
-                this.currentChatLevel() !== 'full' && this.followAccess()?.full ? this.palette.dangerStrong : this.palette.ink)
-              .backgroundColor(this.currentChatLevel() === '' ? this.palette.controlTint : this.palette.subtle)
-              .constraintSize({ minHeight: 48, maxWidth: '60%' })
-              .accessibilitySelected(this.currentChatLevel() === '')
-              .enabled(this.canFollow())
-              .onClick((): void => { void this.followAgent(); });
           }
           .width('100%')
           .alignItems(VerticalAlign.Center);
+          Row({ space: 6 }) {
+            Text(chatLevelFollowAgentText(this.lang()))
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontColor(this.currentChatLevel() === '' ? this.palette.control : this.palette.ink2)
+              .layoutWeight(1);
+            if (this.currentChatLevel() === '') {
+              YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
+            }
+          }
+          .width('100%')
+          .constraintSize({ minHeight: 40 })
+          .enabled(this.online() && this.currentChatLevel() !== '' && this.chatDefault() !== undefined)
+          .opacity(this.currentChatLevel() !== '' && this.chatDefault() === undefined ? 0.45 : 1)
+          .onClick((): void => this.confirmFullChatLevel(true));
           BotGrantLevelPicker({
             selected: this.currentChatLevel(),
             palette: this.palette,
@@ -2583,7 +2543,6 @@ export struct BotSettingsPage {
             disabled: !this.online(),
             onSelect: (lvl: BotGrantLevel): void => {
               if (!this.online()) return;
-              this.cancelFollow();
               if (lvl === 'full') {
                 this.confirmFullChatLevel();
               } else {

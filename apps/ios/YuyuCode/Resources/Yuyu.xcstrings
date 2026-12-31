@@ -1,6 +1,78 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%lld failed (overview)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 件提交失败"
+          }
+        }
+      }
+    },
+    "%lld skipped": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过 %lld 件"
+          }
+        }
+      }
+    },
+    "%lld already handled": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 件已经处理过"
+          }
+        }
+      }
+    },
+    "Denied %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拒绝了 %lld 件"
+          }
+        }
+      }
+    },
+    "Allowed %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许了 %lld 件"
+          }
+        }
+      }
+    },
+    "Answer together…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一起回答…"
+          }
+        }
+      }
+    },
     "Show time until reset": {
       "extractionState": "manual",
       "localizations": {
@@ -4485,6 +4557,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台手机还没连上那台电脑。"
+          }
+        }
+      }
+    },
+    "Project access: %@ (existing computer grant)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目生效权限：%@（沿用整机授权）"
+          }
+        }
+      }
+    },
+    "Project access: %@ (existing path grant)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目生效权限：%@（沿用已有路径授权）"
+          }
+        }
+      }
+    },
+    "Project access: %@ (selected level)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目生效权限：%@（按所选档位）"
           }
         }
       }
@@ -16826,6 +16931,17 @@
         }
       }
     },
+    "This permission mode is unavailable in this chat. Choose another mode before sending.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前对话不能使用这个权限模式，请重新选择后再发送。"
+          }
+        }
+      }
+    },
     "This phone": {
       "extractionState": "manual",
       "localizations": {
@@ -24950,6 +25066,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "请更新 %@ 上的鱼鱼 Code 以直接发布单个工作流文件，或将它重命名为 workflow.yaml 放进文件夹再发布。"
+          }
+        }
+      }
+    },
+    "Only this damaged workflow file will be removed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only this damaged workflow file will be removed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只移除这份损坏的工作流文件。"
+          }
+        }
+      }
+    },
+    "Remove this workflow file on that computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove this workflow file on that computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请到那台电脑上清理这份工作流文件。"
+          }
+        }
+      }
+    },
+    "This workflow file has changed. Check it again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This workflow file has changed. Check it again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这份工作流文件已变化，请重新查看。"
           }
         }
       }

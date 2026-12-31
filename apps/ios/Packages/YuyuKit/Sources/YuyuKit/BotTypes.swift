@@ -1313,6 +1313,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
   public var limits: BotLimits
   /// Per-Bot plugin channel bindings keyed by `plugin:<pluginId>:<channelId>`.
   public var channels: BotChannelsConfig?
+  private var grantHolds: [JSONValue]?
   /// Bot 挂载的 Webhook 入口列表。
   public var webhooks: [BotWebhook]?
   public var paused: Bool
@@ -1455,6 +1456,7 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     scope = try c.decodeIfPresent(PermissionScope.self, forKey: .scope) ?? .standard
     ownerPermissionMode = try c.decodeIfPresent(String.self, forKey: .ownerPermissionMode)
     limits = try c.decodeIfPresent(BotLimits.self, forKey: .limits) ?? .standard
+    grantHolds = try? c.decodeIfPresent([JSONValue].self, forKey: .grantHolds)
     // Tolerate legacy host channel maps by decoding per-entry bindings leniently.
     if let rawChannels = try? c.decodeIfPresent([String: JSONValue].self, forKey: .channels) {
       var parsed: BotChannelsConfig = [:]
@@ -1660,10 +1662,16 @@ public struct BotView: Codable, Hashable, Sendable, Identifiable {
     return allChats.first { $0.sessionId == sessionId }
   }
 
-  /// 计算某条对话允许的最高级别（外部渠道按入口 `maxLevel` 上限配置，缺省 `read`，可放开到 `full`；其余为 `full`）。
+  /// The owner's current group limit, including temporary channel holds.
   public func chatCeiling(for chat: BotChat?) -> BotGrantLevel {
     guard let chat, chat.isOutsideGroup, let key = chat.channel?.channelKey else { return .full }
-    return channels?[key]?.maxLevel ?? .read
+    if grantHolds?.contains(where: { $0["kind"] == .string("channel") && $0["channelKey"] == .string(key) }) == true {
+      return .read
+    }
+    let binding = channels?[key]
+    let owner = binding?.access?["owner"]
+    if owner == "ask" || owner == "ignore" { return .read }
+    return binding?.maxLevel ?? .read
   }
 
   /// 计算某条对话实际生效的权限级别（永不超过其 ceiling）。

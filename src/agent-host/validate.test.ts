@@ -31,6 +31,24 @@ function rejects(run: () => unknown): void {
 }
 
 describe('createValidators', () => {
+  it('requires a workflow id, host file and content hash for workflows.removeBroken', () => {
+    const method = 'workflows.removeBroken'
+    expect(HOST_METHODS).toContain(method)
+    const params = { workflowId: 'notes', file: '/flows/notes.yaml', hash: 'a'.repeat(64) }
+    expect(posix[method](params)).toEqual(params)
+    const win = { ...params, file: 'C:\\flows\\notes.yml' }
+    expect(windows[method](win)).toEqual(win)
+    for (const invalid of [
+      { workflowId: '../notes' },
+      { file: 'notes.yaml' },
+      { file: '' },
+      { hash: '' },
+      { hash: 'z'.repeat(64) },
+    ]) {
+      rejects(() => posix[method]({ ...params, ...invalid }))
+    }
+  })
+
   it('has a validator for every method', () => {
     for (const validators of [posix, windows, posixV1, posixOff]) {
       expect(Object.keys(validators).sort()).toEqual([...HOST_METHODS].sort())
@@ -1395,6 +1413,9 @@ describe('createValidators', () => {
 
   it('checks the requests that install an MCP bundle', () => {
     const token = '0b6e3f8a-2c1d-4e5f-9a8b-7c6d5e4f3a2b'
+    const local = { path: '/tmp/echo.mcpb', review: true }
+    expect(posix['market.bundlePrepareLocal'](local)).toEqual(local)
+    rejects(() => posix['market.bundlePrepareLocal']({ ...local, review: 'yes' }))
     expect(posix['market.bundlePrepare']({ id: 'abcdefgh23' })).toEqual({ id: 'abcdefgh23' })
     rejects(() => posix['market.bundlePrepare']({ id: '../x' }))
     expect(posix['market.bundleCommit']({ token, values: { dir: '/a', n_2: '3' } })).toEqual({
@@ -6991,6 +7012,7 @@ describe('worktree requests', () => {
       projectMode: 'selected_projects',
       projectPaths: ['/srv/api'],
       grantRevision: 2,
+      shown: ['grantOutcome'],
     }
     expect(posix['sessions.answerBotTargetAccess'](refreshed)).toEqual(refreshed)
     for (const grantRevision of [0, -1, 1.5, '1', null]) {

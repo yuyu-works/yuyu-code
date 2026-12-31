@@ -593,6 +593,8 @@ import {
   encodeKeptSkillForPut,
   buildListingIdParams,
   buildNewMcpServerEntry,
+  localBundleRegistration,
+  localBundleReview,
   buildPathParams,
   buildPluginIdOnlyParams,
   buildPluginInspectCommunityParams,
@@ -1211,6 +1213,11 @@ interface CommandLoad {
   error?: Error;
 }
 
+interface AgentOptionsSource {
+  client: HostSessions;
+  generation: number;
+}
+
 interface CommandRead {
   client: HostSessions;
   generation: number;
@@ -1529,6 +1536,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private botListsRead: Set<string> = new Set();
   // Sequence overlapping list reads per connection, independently of the launcher account.
   private listReadSequence: number = 0;
+  private latestBotRead: Record<string, number> = {};
+  private optionSources: Record<string, AgentOptionsSource> = {};
   private botListGeneration: WeakMap<HostSessions, number> = new WeakMap();
   private lastBotList: WeakMap<HostSessions, number> = new WeakMap();
   private lastProjectList: WeakMap<HostSessions, number> = new WeakMap();
@@ -8806,6 +8815,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.clients.get(id) === client && this.hostOnline(id) && generation === this.hostWelcomeGeneration(id);
   }
 
+  hasCurrentBotDefaults(hostId: string): boolean {
+    const source = this.optionSources[hostId];
+    return source !== undefined && source.client === this.clients.get(hostId) &&
+      source.generation === this.hostConnectionGeneration(hostId) && this.hasCurrentBotList(hostId) &&
+      this.lastBotList.get(source.client) === this.latestBotRead[hostId];
+  }
+
   async refreshBots(hostId?: string, listOnly: boolean = false): Promise<void> {
     const targetIds: string[] = hostId !== undefined
       ? [hostId]
@@ -8821,6 +8837,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             const owner = this.cardOwner?.();
             const askedAt = this.botChatsOrder.taken;
             const request = ++this.listReadSequence;
+            this.latestBotRead = recordSet(this.latestBotRead, id, request);
             const update = await client.call(client.wire.listBots());
             if (!this.currentBotConnection(id, client, generation)) return;
             report(update.botList === undefined ? 'failed' : 'ready');
@@ -8913,6 +8930,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private forgetComposerLists(hostId: string): void {
+    this.latestBotRead = recordDropKey(this.latestBotRead, hostId);
+    this.optionSources = recordDropKey(this.optionSources, hostId);
     this.commandReads.delete(hostId);
     this.draftImageUnsupported = recordDropKey(this.draftImageUnsupported, hostId);
     this.commandsByHost = recordDropKey(this.commandsByHost, hostId);
@@ -8992,6 +9011,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const generation = this.hostConnectionGeneration(hostId);
     const requestedLogins = this.agentLogins.get(hostId);
     const changes = new Map<string, AgentStartOptions>();
+    this.optionSources = recordDropKey(this.optionSources, hostId);
     this.optionUpdates.set(hostId, changes);
     try {
       const res = await client.call(client.wire.listAgentOptions());
@@ -9011,6 +9031,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         if (!listed.has(option.agentId)) rows.push(option);
       });
       this.agentOptionsByHost = recordSet(this.agentOptionsByHost, hostId, rows);
+      const source: AgentOptionsSource = { client, generation };
+      this.optionSources = recordSet(this.optionSources, hostId, source);
       return true;
     } catch { return false; }
     finally {
@@ -9506,6 +9528,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     registerProject?: boolean,
     shown?: string[],
     check?: AnswerCheck,
+    grantRevision?: number,
   ): Promise<void> {
     const target = this.target(fullSessionId);
     if (target === undefined) throw new Error('Host is offline');
@@ -9526,20 +9549,29 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const card = this.cardCurrent(check, entryId);
     const guard: HostSendCheck | undefined = card ?
       (retry?: boolean): boolean => card() && (!canSend || canSend(retry)) : canSend;
-    await target.client.call(
-      target.client.wire.answerBotTargetAccess(
-        target.id,
-        entryId,
-        decision,
-        projectMode,
-        projectPaths,
-        level,
-        registerProject,
-        shown,
-      ),
-      undefined, guard, guard ? 'noReplay' : undefined, undefined,
-      canSend ? VERIFIED_BOT_TARGET : undefined,
-    );
+    try {
+      await target.client.call(
+        target.client.wire.answerBotTargetAccess(
+          target.id,
+          entryId,
+          decision,
+          projectMode,
+          projectPaths,
+          level,
+          registerProject,
+          shown,
+          grantRevision,
+        ),
+        undefined, guard, guard ? 'noReplay' : undefined, undefined,
+        canSend ? VERIFIED_BOT_TARGET : undefined,
+      );
+    } catch (error) {
+      if ((error as HostCallError)?.code === 'conflict' && entry?.handoff === undefined &&
+        !entry?.unregisterProjectOnly && this.sameSessionConnection(fullSessionId, target)) {
+        this.requestsMayDiffer(fullSessionId);
+      }
+      throw error as Error;
+    }
   }
 
   async answerBotSshAccess(
@@ -10457,8 +10489,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       existing.headline === ask.headline && existing.command === ask.command &&
       permissionFingerprint(existing.permission ?? existing.botWorkRequest?.permission) ===
         permissionFingerprint(ask.permission ?? ask.botWorkRequest?.permission) &&
-      (ask.botTargetAccess?.unregisterProjectOnly !== true ||
-        JSON.stringify(existing.botTargetAccess) === JSON.stringify(ask.botTargetAccess))) return;
+      JSON.stringify(existing.botTargetAccess) === JSON.stringify(ask.botTargetAccess)) return;
     const next: Record<string, PendingBotAsk> = {};
     for (const k of Object.keys(this.botPendingAsks)) next[k] = this.botPendingAsks[k];
     next[fullId] = ask;
@@ -10523,7 +10554,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         paths,
         approve ? (ta.level ?? 'read') : undefined,
         approve && registerOnly ? true : undefined,
-        undefined, check,
+        undefined, check, ta.grantRevision,
       );
     } else {
       throw new Error(this.fallbackError('request_failed'));
@@ -14518,6 +14549,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.sshLeasesLoadedHosts.clear();
     this.sshLeasesInFlight.clear();
     this.agentOptionsByHost = {};
+    this.latestBotRead = {};
+    this.optionSources = {};
     this.optionUpdates.clear();
     this.agentLogins.clear();
     this.commandsByHost = {};
@@ -18354,6 +18387,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         const nextGen = link.connectionGeneration;
         if (this.hostConnectionGenByHost.get(id) !== nextGen) {
           this.hostConnectionGenByHost.set(id, nextGen);
+          this.hostDetailsByHost = recordDropKey(this.hostDetailsByHost, id);
           this.notifyHostConnectionChanged(id);
         } else {
           this.notifyHostAvailabilityChanged(id);
@@ -18476,6 +18510,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const newConnection = this.hostConnectionGenByHost.get(host.id) !== nextConnGen;
     if (newConnection) {
       this.hostConnectionGenByHost.set(host.id, nextConnGen);
+      this.hostDetailsByHost = recordDropKey(this.hostDetailsByHost, host.id);
       this.hostSettingsByHost = recordDropKey(this.hostSettingsByHost, host.id);
       this.forgetComposerLists(host.id);
       void this.refreshCommands(host.id);
@@ -19801,7 +19836,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (client === undefined || !this.hostOnline(hostId)) return;
     const current = this.hostUpdateReader(hostId, client);
     await Promise.all([
-      client.call(client.wire.hostInfo()).catch((): void => {}),
+      client.call(client.wire.hostInfo(), undefined, current).catch((): void => {}),
       this.readHostSwitch(hostId, 'settings', client, client.wire.getHostSettings()).catch((): void => {}),
       client.call(client.wire.diagnosticsStatus()).catch((): void => {}),
       client.call(client.wire.updatesStatus(), undefined, current).then((): void => {
@@ -22523,7 +22558,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async rollbackDiscoverMcpServer(change: McpInstallChange): Promise<void> {
     if (!this.hasMcpInstall(change)) return;
-    if (change.previous === null) {
+    // Registration of a confirmed local replacement retires the previous program directory.
+    // A later key failure must not restore the command pointing at that directory.
+    if (change.previous === null || change.id.startsWith('local-mcpb:')) {
       this.finishMcpInstall(change);
       return;
     }
@@ -22586,6 +22623,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     confirm: (server: McpLibraryServer) => Promise<boolean>,
     inSheet: () => boolean,
     onWriting: (change: McpInstallChange) => void,
+    reviewed?: string,
   ): Promise<McpInstallChange | null> {
     const error = marketControls(this.effectiveAppLanguage()).serverChanged;
     const installs = this.mcpInstalls.get(hostId) ?? new Map<string, McpInstallChange>();
@@ -22601,7 +22639,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!existing) throw new Error(error);
     if (!current()) return null;
     const same = existing.find((s: McpLibraryServer): boolean => s.id === id);
-    if (same) {
+    if (reviewed !== undefined) {
+      if (orderedContents(same?.raw ?? null) !== reviewed) throw new Error(error);
+    } else if (same) {
       if (!await confirm(same) || !current()) return null;
       const latest = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
       const found = latest?.find((s: McpLibraryServer): boolean => s.id === id);
@@ -22610,13 +22650,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!current()) return null;
     const previous = same?.raw ?? null;
     const name = same?.name ?? computeUniqueMcpServerName(id, existing.map((s: McpLibraryServer): string => s.name));
-    const entry = buildNewMcpServerEntry(id, name, title, source, version, specRaw, agents);
+    const entry = buildNewMcpServerEntry(id, name, title, source, version, specRaw, agents, undefined, previous);
     // Retain the original before sending, including when the computer applies a write but never replies.
     const change: McpInstallChange = { hostId, id, previous, written: entry, verified: false, restorePending: false };
     installs.set(id, change);
     onWriting(change);
     const canWrite = (): boolean => inSheet() && this.hasMcpInstall(change) && !change.restorePending;
-    const updated = await this.editDiscoverServer(hostId, id, previous, entry, canWrite, change);
+    const unchanged = id.startsWith('local-mcpb:') && previous && matchesMcpInstall(previous, entry);
+    const wire = id.startsWith('local-mcpb:') ? localBundleRegistration(entry) : entry;
+    const updated = unchanged ? null : await this.editDiscoverServer(hostId, id, previous, wire, canWrite, change);
     if (!this.hasMcpInstall(change)) throw new Error(error);
     // A settings.changed event can leave only the acknowledgement in the update reply.
     const settings = updated ?? await this.requestHost(hostId, 'settings.get');
@@ -22703,7 +22745,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async prepareLocalBundle(hostId: string, path: string): Promise<ParsedBundlePlan | null> {
-    const raw = await this.requestHost(hostId, 'market.bundlePrepareLocal', buildPathParams(path));
+    const raw = await this.requestHost(hostId, 'market.bundlePrepareLocal', localBundleReview(path));
     return parseBundlePlan(raw);
   }
 
