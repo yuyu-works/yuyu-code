@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UserNotifications
+import YuyuKit
 
 /// The page after a host adds this device: which host it is, from its welcome, this device's name
 /// there, editable in place, and what it notifies about. Then, the first time, why notifications
@@ -74,9 +74,12 @@ private struct AddedHostPage: View {
         OnboardingStage(sea: OnboardingSeaPage.addedHost.sea) {
           AddedPicture(info: host.info, topInset: proxy.safeAreaInsets.top)
         }
-          .frame(height: stage)
-          .frame(maxWidth: .infinity)
-          .clipped()
+        .frame(height: stage)
+        .frame(maxWidth: .infinity)
+        .clipped()
+        .mask {
+          LinearGradient(colors: [.black, .clear], startPoint: UnitPoint(x: 0.5, y: 0.75), endPoint: .bottom)
+        }
         OnboardingContent(title: Text("\(host.info.name) is added"), lead: Text(verbatim: detail)) {
           VStack(alignment: .leading, spacing: 6) {
             Text("This \(UIDevice.current.model)'s name on \(host.info.name)")
