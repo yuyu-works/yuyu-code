@@ -58,6 +58,7 @@ function createPlayer(fail: (code: AudioFailure) => void): Player {
 
 interface Status {
   on: boolean
+  pending?: true
   error?: AudioFailure
 }
 
@@ -77,11 +78,16 @@ export class ViewerSound {
   private readonly key: string
 
   constructor(
-    id: string,
+    private readonly id: string,
     private readonly play = createPlayer,
     private readonly web = false,
+    private readonly preference?: (id: string, value: boolean | null) => Promise<boolean | null>,
   ) {
     this.key = 'rd.sound.' + id
+    if (preference) {
+      this.status = { on: false, pending: true }
+      return
+    }
     try {
       this.wanted = !!id && localStorage.getItem(this.key) === '1'
     } catch {
@@ -105,6 +111,17 @@ export class ViewerSound {
     this.stop()
     this.handle = handle
     this.retried = false
+    if (handle && this.preference && this.status.pending) {
+      void this.preference(this.id, null)
+        .then((wanted) => {
+          if (wanted === null || this.handle !== handle || !this.status.pending) return
+          this.wanted = wanted
+          this.update({ on: false })
+          this.start()
+        })
+        .catch(() => {})
+      return
+    }
     this.start()
   }
   available(supported: boolean) {
@@ -114,10 +131,12 @@ export class ViewerSound {
     else this.start()
   }
   toggle = () => {
+    if (this.status.pending) return
     this.wanted = !this.status.on
     this.retried = false
     try {
-      localStorage.setItem(this.key, this.wanted ? '1' : '0')
+      if (this.preference) void this.preference(this.id, this.wanted).catch(() => {})
+      else localStorage.setItem(this.key, this.wanted ? '1' : '0')
     } catch {
       /* storage is optional */
     }
@@ -181,6 +200,6 @@ export class ViewerSound {
   }
   private stop() {
     this.release()
-    this.update({ on: false })
+    if (!this.status.pending) this.update({ on: false })
   }
 }

@@ -5224,6 +5224,7 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       failed?: (failure: ScreenWindowFailure) => void
       frame?: (frame: ScreenWindowLastFrame) => void
     } = {}
+    const soundReleased = vi.fn()
     const open = vi.fn<(target: ScreenHandover) => void>()
     const close = vi.fn<(hostId: string, requestId?: string) => void>()
     const api = {
@@ -5241,6 +5242,7 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
         return () => {}
       },
       focus: vi.fn(),
+      soundReleased,
       open,
       close,
     }
@@ -5263,6 +5265,7 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     return {
       screens,
       hooks,
+      soundReleased,
       open,
       close,
       lanes,
@@ -5274,6 +5277,28 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       },
     }
   }
+
+  it('acknowledges a taken window only after the outgoing audio handle is detached', async () => {
+    const w = await windowHandover()
+    const hostId = 'host-sound'
+    const audio = { attach: vi.fn(), receive: vi.fn() }
+    try {
+      attachRemoteDesktopViewer(hostId, 'Studio', { ...noopCanvasSink, audio })
+      w.live()
+      w.screens.moveScreenOut(hostId)
+      const handoff = w.open.mock.calls[0]![0]
+      w.hooks.changed!([{ ...handoff, taken: false }])
+      expect(w.soundReleased).not.toHaveBeenCalled()
+      w.soundReleased.mockImplementation(() => {
+        expect(audio.attach).toHaveBeenLastCalledWith(null)
+        expect(w.lanes[0]!.isClosed()).toBe(true)
+      })
+      w.hooks.changed!([{ ...handoff, taken: true }])
+      expect(w.soundReleased).toHaveBeenCalledExactlyOnceWith(hostId, handoff.requestId)
+    } finally {
+      w.restore()
+    }
+  })
 
   it('keeps a new move when the failed window closes late', async () => {
     const w = await windowHandover()
@@ -6182,6 +6207,56 @@ describe('full viewer sound', () => {
       expect(line.handle.close).not.toHaveBeenCalled()
     },
   )
+  it('uses one desktop choice across isolated window origins, including a late stop', async () => {
+    const choices = new Map<string, boolean>()
+    const preference = async (id: string, value: boolean | null) => {
+      if (value !== null) choices.set(id, value)
+      return choices.get(id) === true
+    }
+    function open(stale: string, gate?: Promise<void>) {
+      const setItem = vi.fn()
+      vi.stubGlobal('localStorage', { getItem: () => stale, setItem })
+      const line = session()
+      const player = { close: vi.fn(), push: vi.fn() }
+      const sound = new ViewerSound(
+        'studio',
+        () => player,
+        false,
+        async (id, value) => {
+          if (value === null && gate) await gate
+          return preference(id, value)
+        },
+      )
+      sound.attach(line.handle)
+      sound.available(true)
+      return { sound, line, player, setItem }
+    }
+    const main = open('1')
+    await vi.waitFor(() => expect(main.sound.snapshot().pending).toBeFalsy())
+    expect(main.line.listen).not.toHaveBeenCalled()
+    main.sound.toggle()
+    const gate = Promise.withResolvers<void>()
+    const own = open('0', gate.promise)
+    expect(own.line.listen).not.toHaveBeenCalled()
+    main.sound.toggle()
+    main.sound.attach(null)
+    gate.resolve()
+    await vi.waitFor(() => expect(own.sound.snapshot().pending).toBeFalsy())
+    expect(own.line.listen).not.toHaveBeenCalled()
+    own.sound.toggle()
+    own.sound.attach(null)
+    const back = open('0')
+    await vi.waitFor(() =>
+      expect(back.line.listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number)),
+    )
+    back.sound.toggle()
+    back.sound.attach(null)
+    const reopened = open('1')
+    await vi.waitFor(() => expect(reopened.sound.snapshot().pending).toBeFalsy())
+    expect(reopened.line.listen).not.toHaveBeenCalled()
+    for (const w of [main, own, back, reopened]) expect(w.setItem).not.toHaveBeenCalled()
+  })
+
   it('ignores queued packets, errors and completion from before a rapid toggle', () => {
     const { viewer, line, player } = setup()
     viewer.toggle()

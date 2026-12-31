@@ -293,7 +293,13 @@ export function RemoteDesktopViewer({
   const phase = session?.phase ?? 'connecting'
   const computer = hostId ?? useWebHostStore.getState().host?.id ?? ''
   const sound = useMemo(
-    () => new ViewerSound(computer, undefined, hostId === null),
+    () =>
+      new ViewerSound(
+        computer,
+        undefined,
+        hostId === null,
+        hostId === null ? undefined : window.kettu?.remoteDesktop?.soundPreference,
+      ),
     [computer, hostId],
   )
   const speaker = useSyncExternalStore(sound.subscribe, sound.snapshot)
@@ -320,7 +326,7 @@ export function RemoteDesktopViewer({
       disposed = true
     }
   }, [offersAudio])
-  const canListen = offersAudio && opus
+  const canListen = offersAudio && opus && !speaker.pending
   const listenTitle = speaker.on ? t('viewer.stopListening') : t('viewer.listen')
   useEffect(() => {
     sound.available(canListen && phase === 'live')

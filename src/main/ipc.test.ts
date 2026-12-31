@@ -1191,6 +1191,7 @@ describe('mayUse', () => {
       'remote-desktop:system-keys',
       'remote-desktop:open-accessibility',
       'screen-window:target',
+      'screen-window:sound',
       'screen-window:needs-consent',
       'screen-window:taken',
       'screen-window:failed',
@@ -1210,6 +1211,7 @@ describe('mayUse', () => {
       'remote-desktop:connect',
       'tray:open',
       'screen-windows:list',
+      'screen-window:sound-released',
       'screen-window:open',
       'screen-window:close',
     ]) {

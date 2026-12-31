@@ -35,6 +35,7 @@ const api: ScreenWindowApi = {
   },
   window: { onFullScreen: subscribe('window:fullscreen') },
   remoteDesktop: {
+    soundPreference: (hostId, value) => invoke('screen-window:sound', hostId, value),
     clipboard: ownClipboard,
     systemKeys,
     openBinaryViewer: (hostId, params) => {

@@ -865,6 +865,8 @@ export interface SystemKeys {
 
 /** Renderer bridge exposed as `window.kettu.remoteDesktop`. */
 export interface RemoteDesktopApi {
+  /** Null reads the local choice once this window owns the screen. A retired window gets null. */
+  soundPreference?(hostId: string, value: boolean | null): Promise<boolean | null>
   request<M extends RemoteDesktopMethod>(
     method: M,
     params?: RemoteDesktopParams<M>,
