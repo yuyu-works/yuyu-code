@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { OFFICIAL_INSTANCE_ID, type InstancesSnapshot } from '@shared/instances'
-import type { TeamsSnapshot } from '@shared/teams'
+import type { TeamFormRequest, TeamsSnapshot } from '@shared/teams'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import TeamCreatePage from '@renderer/features/team/team-create-page'
 import TeamDevicesPage from '@renderer/features/team/team-devices-page'
@@ -107,16 +107,24 @@ it.each([false, true])(
   },
 )
 
-it.each([false, true])(
-  'keeps newer project edits and only an unused recovery code (%s)',
-  async (unusedCode) => {
+it.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  'keeps newer project edits and only an unused recovery code (%s, create another: %s)',
+  async (unusedCode, createAnother) => {
     await applyLanguage('en')
     seedStores()
     const open = vi.spyOn(view, 'openTeamProject').mockImplementation(() => {})
-    const createProject = vi.fn(async () => ({
+    const attemptId = '5e5d3a09-ded3-489d-906e-7f12f80d8054'
+    const formDraft = vi.fn(
+      async ({ values }: TeamFormRequest) => values ?? { name: 'Studio', attemptId },
+    )
+    const createProject = vi.fn().mockResolvedValue({
       ok: true,
       data: { projectId: 'first', previous: true, unusedCode },
-    }))
+    })
     const prepareRecoveryCode = async () => ({
       ok: true,
       data: { code: 'sample-project', verifyGroups, draftToken: 'current' },
@@ -124,7 +132,7 @@ it.each([false, true])(
     const syncTeam = vi.fn(async () => ({ ok: false, code: 'network' }))
     Object.defineProperty(window, 'kettu', {
       configurable: true,
-      value: { ...kettu, teams: { createProject, prepareRecoveryCode, syncTeam } },
+      value: { ...kettu, teams: { createProject, prepareRecoveryCode, syncTeam, formDraft } },
     })
     const summary = {
       teamId: 'team',
@@ -144,7 +152,8 @@ it.each([false, true])(
         <TeamProjectPage teamId="team" projectId={null} />
       </TooltipProvider>,
     )
-    fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Studio' } })
+    await settle()
+    expect(screen.getByDisplayValue('Studio')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Description (optional)'), {
       target: { value: 'Edited' },
     })
@@ -160,6 +169,21 @@ it.each([false, true])(
     expect(screen.getByDisplayValue('Edited')).toBeTruthy()
     expect(!!screen.queryByText('sample-project')).toBe(unusedCode)
     if (unusedCode) expect(screen.getByLabelText('Group 1')).toHaveProperty('value', 'EX01')
+    if (createAnother) {
+      expect(createProject.mock.calls[0][0].attemptId).toBe(attemptId)
+      fireEvent.click(screen.getByRole('button', { name: 'Create another project' }))
+      fireEvent.click(screen.getByText('Create project'))
+      await settle()
+      const next = createProject.mock.calls[1][0].attemptId
+      expect(next).toEqual(expect.any(String))
+      expect(next).not.toBe(attemptId)
+      expect(formDraft).toHaveBeenCalledWith(
+        expect.objectContaining({
+          values: { name: 'Studio', description: 'Edited', attemptId: next },
+        }),
+      )
+      return
+    }
     fireEvent.click(screen.getByRole('button', { name: 'Open existing project' }))
     expect(open).toHaveBeenCalledExactlyOnceWith('team', 'first')
     expect(createProject).toHaveBeenCalledOnce()

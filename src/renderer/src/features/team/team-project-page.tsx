@@ -18,6 +18,7 @@ import type {
   PreparedRecoveryCode,
   TeamDetailSnapshot,
 } from '@shared/teams'
+import { randomId } from '@shared/random-id'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Switch } from '@renderer/components/ui/switch'
@@ -98,6 +99,7 @@ function Project({
   const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
+  const [initialAttempt] = useState(randomId)
   const draft = useTeamDraft(
     projectId === null && !isWebShrinkOnly && detail?.summary.myDeviceStatus === 'approved'
       ? {
@@ -107,6 +109,7 @@ function Project({
           teamId,
         }
       : null,
+    { name: '', attemptId: initialAttempt },
   )
   const { name: projName, description: projDesc = '' } = draft.values
   const [editingInfo, setEditingInfo] = useState(false)
@@ -274,6 +277,7 @@ function Project({
     const canSubmitCreate =
       !existing &&
       !draft.loading &&
+      !draft.issue &&
       !detail.summary.deviceNotAllowed &&
       !away &&
       !teamPaused &&
@@ -308,8 +312,10 @@ function Project({
       setBusy('create-project')
       setError(null)
       try {
+        if (!(await draft.flush())) return
         const res = await api.createProject({
           teamId,
+          attemptId: draft.values.attemptId,
           name: projName.trim(),
           ...(projDesc.trim() ? { description: projDesc.trim() } : {}),
           enableProjectRecovery: enableRecovery,
@@ -367,7 +373,10 @@ function Project({
                   size="sm"
                   variant="secondary"
                   disabled={busy !== null}
-                  onClick={() => setExisting(null)}
+                  onClick={() => {
+                    draft.change({ attemptId: randomId() })
+                    setExisting(null)
+                  }}
                 >
                   {t('teamWorkspace.project.createAnother')}
                 </Button>

@@ -524,6 +524,8 @@ export interface CreateInviteInput {
 
 export interface CreateProjectInput {
   teamId: string
+  /** Local identity of this project creation draft. Never part of the server request. */
+  attemptId?: string
   name: string
   description?: string
   enableProjectRecovery: boolean
@@ -533,7 +535,7 @@ export interface CreateProjectInput {
 
 export interface CreateProjectResult {
   projectId: string
-  /** A retry found a project created with earlier text or a different recovery choice. */
+  /** This draft already created a project, possibly with different text or recovery. */
   previous?: true
   /** This recovery code was not used for the project that was found. */
   unusedCode?: true
@@ -636,6 +638,8 @@ export type LeaveMembershipResult = TeamActionResult<EmptyProjects> & { cleanupP
 
 /** Unsubmitted desktop text only. Recovery, invitation and sign-in fields have no place here. */
 export interface TeamFormFields {
+  /** Shared across windows opening the same project creation draft. */
+  attemptId?: string
   /** Original publication, retained in encrypted resource drafts across restarts. */
   base?: ResourceDraftBase
   name: string

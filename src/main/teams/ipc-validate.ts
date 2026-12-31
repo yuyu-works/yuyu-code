@@ -147,7 +147,13 @@ export function parseTeamFormFields(form: TeamFormRequest['form'], raw: unknown)
   const name = parseStringField(fields.name, 'name', 1024, 0)
   if (form === 'team') return { name }
   if (form === 'project') {
-    return { name, description: parseOptionalStringField(fields.description, 'description', 4096) }
+    return {
+      name,
+      description: parseOptionalStringField(fields.description, 'description', 4096),
+      ...(fields.attemptId !== undefined && {
+        attemptId: parseUuidField(fields.attemptId, 'attemptId'),
+      }),
+    }
   }
   const { kind } = fields
   if (kind !== 'skill' && kind !== 'prompt') throw new TypeError('Invalid resource kind')
@@ -436,6 +442,9 @@ export function parseCreateProjectInput(raw: unknown): CreateProjectInput {
       : undefined
   return {
     teamId: parseUuidField(obj.teamId, 'CreateProjectInput.teamId'),
+    ...(obj.attemptId !== undefined && {
+      attemptId: parseUuidField(obj.attemptId, 'CreateProjectInput.attemptId'),
+    }),
     name: parseStringField(obj.name, 'CreateProjectInput.name', 128),
     ...(description !== undefined ? { description } : {}),
     enableProjectRecovery,

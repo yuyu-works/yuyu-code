@@ -6481,9 +6481,14 @@ export class TeamManager {
     let team = await this.openToSign(input.teamId)
     if (!team.ok) return team
     const { ctx } = team
-    const token = input.enableProjectRecovery ? input.recoveryDraftToken : undefined
     const attempt = projectAttempt(input, team.secrets)
-    const { projectId, publications } = attempt
+    const { projectId, publications, token, completed } = attempt
+    if (completed) {
+      const state = this.replayTeamChain(ctx, input.teamId, team.localState.teamChain).state
+      if (!isTeamManager(state, bytesToHex(uuidToBytes(ctx.accountId))))
+        return { ok: false, code: 'unauthorized' }
+      return { ok: true, data: completed }
+    }
     const form = JSON.stringify(['project', ctx.storageKey, ctx.accountId, input.teamId, projectId])
     const finishCodes = (used?: string) => {
       for (const { token } of publications) {
@@ -6508,7 +6513,7 @@ export class TeamManager {
         if (!publish) return { ok: false, code: 'network' }
         const match = publications.find(({ hash }) => sameBase64(publish.hashB64, hash))
         if (!match) return { ok: false, code: 'service' }
-        delete fresh.secrets.pendingProject
+        attempt.confirm(fresh.secrets, match)
         await this.saveSecrets(ctx, input.teamId, fresh.secrets)
         finishCodes(match.token)
         return { ok: true, data: attempt.result(match) }
@@ -6525,15 +6530,10 @@ export class TeamManager {
     let projectDraft: RecoveryDraft | undefined
     let projectRecoverySeed: Uint8Array | undefined
     if (input.enableProjectRecovery) {
-      if (!input.recoveryDraftToken || !input.confirmedGroups) {
+      if (!token || !input.confirmedGroups) {
         return { ok: false, code: 'invalid_code' }
       }
-      const consumed = this.checkedRecoveryDraft(
-        input.recoveryDraftToken,
-        4,
-        input.confirmedGroups,
-        form,
-      )
+      const consumed = this.checkedRecoveryDraft(token, 4, input.confirmedGroups, form)
       if (!consumed.ok) return consumed
       projectRecoverySeed = consumed.seed
       projectDraft = consumed.draft
@@ -6577,7 +6577,7 @@ export class TeamManager {
         return mapQuotaError(res, 'project_limit')
       }
       secrets.projectKeys[projectId] = { '1': toBase64(built.epochKey) }
-      delete secrets.pendingProject
+      attempt.confirm(secrets)
       await this.saveSecrets(ctx, input.teamId, secrets)
       finishCodes(token)
       await this.syncTeam(ctx.instanceId, input.teamId)

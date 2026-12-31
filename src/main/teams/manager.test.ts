@@ -45,7 +45,11 @@ import {
 import * as jsonFile from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
 import { publicationVersion } from './form-drafts'
-import { parsePublishResourceInput, parseTeamFormRequest } from './ipc-validate'
+import {
+  parseCreateProjectInput,
+  parsePublishResourceInput,
+  parseTeamFormRequest,
+} from './ipc-validate'
 import { TaskStore, type StoredSubmission } from '../team-tasks/storage'
 import {
   TeamManager,
@@ -2106,6 +2110,56 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   }
 
   describe('saving a recovery code', () => {
+    it.each([false, true])(
+      'recognizes the same creation draft in both queued windows (recovery: %s)',
+      async (enableProjectRecovery) => {
+        let owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const draft = { teamId, name: 'Studio', attemptId: generateUuidV4(), enableProjectRecovery }
+        const input = parseCreateProjectInput({
+          ...draft,
+          ...(enableProjectRecovery ? await newCode(owner, 4) : {}),
+        })
+        drop = { path: /.*/, how: 'lost' }
+        expect((await owner.createProject(input)).ok).toBe(false)
+        drop = null
+        const projects = server.teams.get(teamId)!.projects
+        const [projectId] = projects.keys()
+        const other = parseCreateProjectInput({
+          ...draft,
+          ...(enableProjectRecovery ? await newCode(owner, 4) : {}),
+        })
+        const [first, second] = await Promise.all([
+          owner.act(teamId, () => owner.createProject(input)),
+          owner.act(teamId, () => owner.createProject(other)),
+        ])
+        expect(first).toEqual({ ok: true, data: { projectId } })
+        expect(projects.size).toBe(1)
+        expect(second).toEqual({
+          ok: true,
+          data: { projectId, previous: true, ...(enableProjectRecovery && { unusedCode: true }) },
+        })
+        expect(sent.filter((x) => x === `POST /api/v1/teams/${teamId}/projects`)).toHaveLength(1)
+        const another = { ...other, attemptId: generateUuidV4() }
+        const made = await owner.act(teamId, () => owner.createProject(another))
+        if (!made.ok) throw new Error(made.code)
+        expect(made.data.projectId).not.toBe(projectId)
+        owner.stop()
+        owner = makeManager(ownerDir, ownerId)
+        await owner.syncAllTeams()
+        for (const [retry, id] of [
+          [input, projectId],
+          [another, made.data.projectId],
+        ] as const) {
+          expect(await owner.act(teamId, () => owner.createProject(retry))).toEqual({
+            ok: true,
+            data: { projectId: id, previous: true },
+          })
+        }
+        expect(projects.size).toBe(2)
+      },
+    )
+
     it.each(['replay', 'lost', 'rejected', 'offline'] as const)(
       'checks the project creation before asking for a retry (%s)',
       async (outcome) => {
@@ -2844,6 +2898,37 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
     expect(ycrsReject.ok).toBe(false)
     if (!ycrsReject.ok) expect(ycrsReject.code).toBe('offline_only')
+  })
+
+  it('publishes new edits to a legacy draft opened with the current body', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const input = {
+      teamId,
+      scope: 'team' as const,
+      kind: 'prompt' as const,
+      name: 'Guide',
+      body: 'First',
+    }
+    const first = await owner.publishResourceVersion(input)
+    if (!first.ok) throw new Error(first.code)
+    const { resourceId } = first.data
+    const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+    const scope = { teamId, instanceId, myAccountId, resourceId, form: 'resource' as const }
+    const page = {}
+    const old = { kind: input.kind, name: 'Renamed', body: input.body }
+    await owner.formDraft({ ...scope, values: old })
+    const opened = await owner.formDraft(scope, page)
+    const values = { ...opened!, body: 'New user input' }
+    await owner.formDraft({ ...scope, values, changed: { body: old.body } }, page)
+    const checkId = generateUuidV4()
+    const saved = await owner.formDraft({ ...scope, preflight: { id: checkId, values } }, page)
+    expect(saved).toEqual(values)
+    const publish = { ...input, resourceId, name: values.name, body: values.body, checkId }
+    expect(await owner.publishResourceVersion(publish, page)).toMatchObject({
+      ok: true,
+      data: { version: 2 },
+    })
   })
 
   it.each([true, false])(

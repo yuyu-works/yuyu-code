@@ -121,7 +121,10 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
           notify('skipped')
           return false
         }
-        if (fields.some((k) => (stored[k] ?? '') !== (values[k] ?? ''))) {
+        if (
+          stored.attemptId !== values.attemptId ||
+          fields.some((k) => (stored[k] ?? '') !== (values[k] ?? ''))
+        ) {
           notify(stored)
           return false
         }
@@ -278,6 +281,7 @@ export function useTeamDraft(scope: TeamFormScope | null, initial: TeamFormField
       editor?.change(saved ?? initial, next)
     },
     retry: () => editor?.retry(),
+    flush: () => editor?.flush() ?? Promise.resolve(true),
     resolve: (fields: TeamFormFields, keep: boolean) => editor?.resolve(fields, keep),
     check: (id: string) => editor?.check(values, id) ?? Promise.resolve(false),
     discard: () => editor?.discard(values),

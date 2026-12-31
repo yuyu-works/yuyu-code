@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { needsResourceDraftReview } from '@shared/teams'
+import { generateUuidV4, needsResourceDraftReview } from '@shared/teams'
 import type {
   PublishResourceInput,
   TeamDetailSnapshot,
@@ -132,6 +132,12 @@ export async function publicationVersion(
 const PRIVATE_INPUT =
   /(?:Y[TP]RK|YCRS)[-_\s]|\/(?:team\/invite|join)[/#]|yuyu-team-enroll:|(?:^|[^\w-])[\w-]{43}(?![\w-])/i
 
+function containsPrivateInput(values: TeamFormFields) {
+  return Object.values(values).some(
+    (text) => typeof text === 'string' && (PRIVATE_INPUT.test(text) || withoutKeys(text) !== text),
+  )
+}
+
 export async function teamFormDraft(
   { userDataPath, cipher }: TeamManagerOptions,
   account: TeamAccount | undefined,
@@ -163,6 +169,8 @@ export async function teamFormDraft(
     const saved = await file()
     if (saved !== null) {
       const latest = parseTeamFormFields(input.form, JSON.parse(saved))
+      if (latest.attemptId && latest.attemptId !== values.attemptId && !input.changed.attemptId)
+        return latest
       const fields = Object.keys(input.changed) as (keyof TeamFormFields)[]
       for (const key of fields) {
         const current = latest[key] ?? ''
@@ -174,17 +182,20 @@ export async function teamFormDraft(
   }
   // Dedicated secret fields never enter this call. Also keep recognizable pasted codes and
   // credentials out of the vault, without changing what the user is currently editing.
-  if (
-    values &&
-    Object.values(values).some(
-      (text) =>
-        typeof text === 'string' && (PRIVATE_INPUT.test(text) || withoutKeys(text) !== text),
-    )
-  )
-    return null
+  if (values && containsPrivateInput(values)) return null
   const saved = await file(values)
   if (values && !input.discard) return values
   const fields = saved === null ? null : parseTeamFormFields(input.form, JSON.parse(saved))
+  // Initialize missing local draft metadata once, while holding the team queue.
+  if (fields && !input.preflight) {
+    const source = input.resourceId && !fields.base && latestResource(detail, input)
+    if (input.form === 'project' && !fields.attemptId) fields.attemptId = generateUuidV4()
+    else if (source && source.body === fields.body)
+      fields.base = { version: source.version, digestHex: source.digestHex }
+    else return fields
+    if (containsPrivateInput(fields)) return null
+    await file(fields)
+  }
   if (input.preflight && !values && page && detail && input.form === 'resource') {
     checks.set(page, {
       id: input.preflight.id,

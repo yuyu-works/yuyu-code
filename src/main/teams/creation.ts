@@ -43,18 +43,44 @@ export function projectAttempt(input: CreateProjectInput, secrets: StoredTeamSec
   const projectId = secrets.pendingProject?.projectId ?? generateUuidV4()
   const publications = secrets.pendingProject?.publications ?? []
   const token = input.enableProjectRecovery ? input.recoveryDraftToken : undefined
+  const { attemptId } = input
+  const known = attemptId && secrets.completedProjectAttempts?.[attemptId]
+  const tokenHash = (value: string) => createHash('sha256').update(value).digest('hex')
   const metadata = createHash('sha256')
     .update(JSON.stringify([input.name.trim(), input.description?.trim() || '']))
     .digest('hex')
   return {
     projectId,
     publications,
+    token,
+    completed: known && {
+      projectId: known.projectId,
+      previous: true as const,
+      ...(token && known.tokenHash !== tokenHash(token) && { unusedCode: true as const }),
+    },
     record(target: StoredTeamSecrets, hash: string) {
-      publications.push({ hash, metadata, token })
+      publications.push({ hash, metadata, token, attemptId })
       target.pendingProject = { projectId, publications }
     },
-    result(published: { metadata: string; token?: string }): CreateProjectResult {
-      const previous = published.metadata !== metadata || published.token !== token
+    confirm(
+      target: StoredTeamSecrets,
+      published: { attemptId?: string; token?: string } = { attemptId, token },
+    ) {
+      const id = published.attemptId ?? attemptId
+      if (id) {
+        const receipts = (target.completedProjectAttempts ??= {})
+        receipts[id] = {
+          projectId,
+          ...(published.token && { tokenHash: tokenHash(published.token) }),
+        }
+      }
+      delete target.pendingProject
+    },
+    result(published: (typeof publications)[number]): CreateProjectResult {
+      const previous =
+        (published.attemptId && published.attemptId !== attemptId) ||
+        published.metadata !== metadata ||
+        published.token !== token
       return {
         projectId,
         ...(previous && { previous: true }),

@@ -15,7 +15,7 @@ it('keeps creation and publishing drafts private to the account and clears only 
   const project = { ...account, teamId, form: 'project' as const }
   const resource = { ...account, teamId, form: 'resource' as const }
   const name = 'A private name'
-  const values = { name, description: 'Map editor' }
+  const values = { name, description: 'Map editor', attemptId: generateUuidV4() }
   const share = { name, summary: 'Overview', kind: 'skill' as const, body: 'Unpublished text' }
   const input = { ...team, values: { ...values, recoveryDraftToken: 'unused' } }
   await draft(input)
@@ -45,6 +45,29 @@ it('keeps creation and publishing drafts private to the account and clears only 
   await wipeTeamSecretsAndCache(...path, null)
   expect(await draft(resource)).toBeNull()
   expect(requests).toHaveLength(before)
+})
+
+it('shares a creation attempt across windows and protects another attempt with identical text', async () => {
+  const { owner, teams, teamId } = await approvedDesktop()
+  const scope = {
+    form: 'project',
+    instanceId: owner.instanceId,
+    myAccountId: owner.accountId,
+    teamId,
+  }
+  const draft = (patch: object = {}) =>
+    teams.formDraft(parseTeamFormRequest({ ...scope, ...patch }), {})
+  // Legacy project drafts have no identifier.
+  await draft({ values: { name: 'Studio' } })
+  const [a, b] = await Promise.all([draft(), draft()])
+  expect(a?.attemptId).toEqual(expect.any(String))
+  expect(b).toEqual(a)
+  const next = { name: 'Studio', attemptId: generateUuidV4() }
+  await draft({ values: next, changed: { attemptId: a!.attemptId } })
+  await draft({ values: b, discard: true })
+  expect(await draft()).toEqual(next)
+  expect(await draft({ values: { ...b, name: 'Old' }, changed: { name: 'Studio' } })).toEqual(next)
+  expect(await draft()).toEqual(next)
 })
 
 it('keeps independent edits from windows that opened the same draft', async () => {
