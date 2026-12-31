@@ -1,5 +1,7 @@
 // What the pages of a team are made of: headings, rows, cards and notes.
 
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import { yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
 import type { ThemePalette } from '../theme/Palette';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AccountAvatar } from './AccountParts';
@@ -312,6 +314,25 @@ export struct TeamNote {
     .borderRadius(20)
     .backgroundColor(this.tone === 'danger' ? this.palette.dangerTint : this.palette.card)
     .border({ width: 0.5, color: this.tone === 'danger' ? this.palette.dangerBorder : this.palette.line });
+  }
+}
+
+@Component
+export struct TeamUpdateNote {
+  @Prop language: string;
+  @Prop palette: ThemePalette;
+  @Prop textSizeIndex: number = 2;
+  onOpenUpdates: () => void = () => {};
+
+  build() {
+    TeamNote({
+      icon: 'refresh',
+      title: yuyuTeamCopy(this.language).updateRequired,
+      action: yuyuInstanceCopy(this.language).actionCheckUpdates,
+      palette: this.palette,
+      textSizeIndex: this.textSizeIndex,
+      onAction: (): void => this.onOpenUpdates(),
+    });
   }
 }
 

@@ -96,7 +96,9 @@ it.each([false, true])(
       expect(screen.getByLabelText('Group 1')).toHaveProperty('value', 'EX01')
       expect(screen.getByText('Create team').closest('button')).toHaveProperty('disabled', false)
     }
-    fireEvent.click(screen.getByRole('button', { name: 'Open “Studio”' }))
+    const openPrevious = screen.getByRole('button', { name: 'Open “Studio”' })
+    fireEvent.click(openPrevious)
+    fireEvent.click(openPrevious)
     await settle()
     expect(syncAll).toHaveBeenCalledTimes(1)
     expect(setActiveTeam).toHaveBeenCalledExactlyOnceWith('old')

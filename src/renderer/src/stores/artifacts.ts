@@ -31,7 +31,7 @@ interface ArtifactsStore {
    * of its sessions is gone.
    */
   hostsRead: readonly string[]
-  /** A remote window can open before the local lists arrive. */
+  /** Each connected remote can be read before this computer has supplied its lists. */
   remoteLists: ReadonlyMap<string, HostLists>
   /**
    * The hosts whose artifacts changed since their lists were last read, this computer as null. One
@@ -217,25 +217,30 @@ export function onHiddenArtifacts(listener: (hidden: ReadonlySet<string>) => voi
 function publish(): void {
   const own = lists.get(null)
   const remoteLists = new Map<string, HostLists>()
-  for (const [id, value] of lists) if (id !== null) remoteLists.set(id, value)
-  const others = [...remoteLists.values()]
-  const hidden = new Set([...lists.values()].flatMap((entry) => entry.hidden))
+  for (const [id, entry] of lists) {
+    if (id !== null) remoteLists.set(id, entry)
+  }
+  // Keep the combined lists unknown until local absence means deletion.
+  const all = own ? [own, ...remoteLists.values()] : null
+  const hidden = new Set(
+    own?.hidden ??
+      [...useArtifactsStore.getState().hidden].filter((id) => artifactHost(id) === null),
+  )
+  for (const entry of remoteLists.values()) {
+    for (const id of entry.hidden) hidden.add(id)
+  }
   useArtifactsStore.setState((s) => ({
-    list: !own
-      ? null
-      : others.length === 0
-        ? own.list
-        : [own, ...others].flatMap((l) => l.list).sort((a, b) => b.updatedAt - a.updatedAt),
-    deleted: !own
-      ? null
-      : others.length === 0
-        ? own.deleted
-        : [own, ...others]
-            .flatMap((l) => l.deleted)
-            .sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0)),
+    list:
+      all && all.length > 1
+        ? all.flatMap((l) => l.list).sort((a, b) => b.updatedAt - a.updatedAt)
+        : (own?.list ?? null),
+    deleted:
+      all && all.length > 1
+        ? all.flatMap((l) => l.deleted).sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0))
+        : (own?.deleted ?? null),
     hidden,
-    remoteLists,
     hostsRead: [...remoteLists.keys()],
+    remoteLists,
     ...(s.dialog && dialogHasArtifact(s.dialog, (id) => hidden.has(id)) ? { dialog: null } : {}),
     ...(s.paneSelection && hidden.has(s.paneSelection.artifactId) ? { paneSelection: null } : {}),
   }))

@@ -5,6 +5,19 @@ import Testing
 @testable import YuyuKit
 
 struct TeamLeavingTests {
+  @Test func anUpdateRefusingLeaveKeepsTheTeamReadable() async throws {
+    let setting = try Setting()
+    let sync = try await setting.open()
+    let world = setting.world
+    let before = try #require(await sync.load().first)
+    let review = try await sync.reviewLeave(world.id)
+    world.change { $0.once["leave/confirm"] = .refusal(426, "client_upgrade_required") }
+    await #expect(throws: TeamLeaveError.updateRequired) { try await sync.leave(review) }
+    let after = try #require(await sync.load().first)
+    #expect(after.requiresUpdate && after.resources == before.resources && after.pause == nil)
+    #expect(try setting.phone.keys != nil)
+  }
+
   struct Setting {
     let world = TeamWorld()
     let phone: TestPhone
@@ -862,6 +875,47 @@ struct TeamLeavingTests {
     #expect(await sync.load().isEmpty)
     #expect(await s.phone.start().load().isEmpty)
     #expect(s.phone.box.items.isEmpty)
+  }
+
+  @MainActor @Test func aHostedProbeCanFinishAfterAnInviteOpenedTheSync() async throws {
+    let s = try Setting()
+    let setup = AccountSetup()
+    setup.service.state.withLock { $0.id = s.me.id }
+    let login = await setup.signedIn()
+    let following = s.following()
+    let sync = try await s.follow(following, login)
+    _ = try await s.phone.look(sync)
+    s.resetRequests()
+    following.apply(HostedTeamListing(nil, requiresUpdate: true), for: login.pairingAccount)
+    await #expect(throws: TeamLeaveError.updateRequired) { try await sync.reviewLeave(s.world.id) }
+    #expect(await sync.load().first?.requiresUpdate == true)
+    #expect(s.world.now.asked.isEmpty)
+  }
+
+  @MainActor @Test(arguments: ["teams", "members"])
+  func aNewSignInChecksForUpdatesAgainButKeepsRateLimits(_ path: String) async throws {
+    let s = try Setting()
+    let setup = AccountSetup()
+    setup.service.state.withLock { $0.id = s.me.id }
+    let login = await setup.signedIn()
+    let owner = login.pairingAccount
+    let following = s.following()
+    let old = try await s.follow(following, login)
+    _ = try await s.phone.look(old)
+    s.world.change { $0.once["/leave/preview"] = .limited(120) }
+    await #expect(throws: TeamLeaveError.rateLimited) { try await old.reviewLeave(s.world.id) }
+    s.world.change { $0.once[path] = .refusal(426, "client_upgrade_required") }
+    #expect(try await s.phone.look(old).requiresUpdate)
+    await login.signOut()
+    await old.end()
+    _ = await login.signIn { [service = setup.service] url in service.approve(url) }
+    let next = try await s.follow(following, login)
+    following.apply(HostedTeamListing(nil, requiresUpdate: true), for: owner)
+    s.resetRequests()
+    let team = try await s.phone.look(next)
+    #expect(!team.requiresUpdate && !s.world.now.asked.isEmpty)
+    await #expect(throws: TeamLeaveError.rateLimited) { try await next.reviewLeave(s.world.id) }
+    #expect(!s.world.now.asked.contains { $0.hasSuffix("/leave/preview") })
   }
 
   @MainActor @Test(arguments: [false, true])

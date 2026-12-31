@@ -5701,7 +5701,8 @@ export class AgentHost {
       listBots: async () => (await this.bots.list({ includeRequests: false })).bots,
       createBot: (draft) => this.bots.create(draft),
       writeBotWorkspaceFiles: (botId, files) => this.bots.importWorkspaceFiles(botId, files),
-      saveBotMemory: (scope, id, draft, by) => this.memory.save(scope, id, draft, by),
+      saveBotMemory: (scope, id, draft, by, at) =>
+        this.memory.save(scope, id, draft, by, undefined, at),
       createRoutine: (draft) => this.routines.create(draft),
       onProgress: (progress) => this.hub.broadcast({ type: 'migration.progress', progress }),
       log: (level, message) => writeLog(level, 'migration', message),
@@ -6727,6 +6728,7 @@ export class AgentHost {
       steps.find((s) => s.question) ??
       steps.find((s) => s.state === 'needs_you' || s.state === 'error')
     const sessionId = step?.sessionId ?? steps.find((s) => s.sessionId !== null)?.sessionId
+    if (sessionId && kind === 'needs-you') this.activityReport.taskNeedsYou()
     const titleKey =
       kind === 'needs-you'
         ? 'tasks.needsYou'
@@ -8719,7 +8721,7 @@ export class AgentHost {
     const last = this.mcpCheckTracker.last(serverId)
     const wasHeld = last?.state === 'error' && last.held === true
     const server = this.settings.marketplace.mcp.find((item) => item.id === serverId)
-    if (!server?.on || wasHeld === this.hasHeldKeys(serverId)) return
+    if (!server?.on || (last && wasHeld === this.hasHeldKeys(serverId))) return
     await this.checkMcpServer(server, this.marketKeys.get(serverId) ?? new Map())
   }
 
@@ -9221,8 +9223,8 @@ export class AgentHost {
     )
     const values = (held: MarketKeys) => JSON.stringify([...held].map(([id, of]) => [id, ...of]))
     if (servers === now && values(before) === values(next)) return
-    this.marketKeys = next
     const checked = new Set(now.filter((s) => this.mcpCheckTracker.has(s.id)).map((s) => s.id))
+    this.marketKeys = next
     this.marketChanged(servers, before)
     for (const server of now) {
       if (!server.on || serverSecretKeys(server).length === 0) continue

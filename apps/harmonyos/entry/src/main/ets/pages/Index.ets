@@ -142,6 +142,7 @@ import type { PublishedNotice, WaitingPlace } from '../state/PublishedNotices';
 import { THEME_PINNED_MODE_KEY, THEME_REVISION_KEY, themeStore } from '../state/ThemeStore';
 import { pairingText } from '../yuyu/YuyuPairingText';
 import { MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';
+import { registerUsageNumbers } from '../theme/UsageNumbers';
 import { resolvePalette, resolveProtectedPalette, ThemePalette } from '../theme/Palette';
 import { YuyuStrings, stringsFor } from '../theme/Strings';
 import type { BotPanelTab, BotSettingsTab, NewBotPrefill } from '../theme/BotV2Strings';
@@ -397,6 +398,7 @@ interface SettingsPosition {
 }
 
 interface NavRoute extends ReportRoute {
+  childVisit?: number;
   settingsPosition?: SettingsPosition;
   computerPanel?: ComputerPanel;
   computerSection?: 'network';
@@ -924,6 +926,11 @@ struct Index {
     return this.navStack[this.navStack.length - 1];
   }
 
+  private isTaskInFront(hostId: string, taskId: string): boolean {
+    const top = this.topRoute();
+    return top?.kind === 'task_detail' && top.hostId === hostId && top.taskId === taskId;
+  }
+
   private nextRouteId(): number {
     return backSteps.tick();
   }
@@ -1038,6 +1045,8 @@ struct Index {
       existing.fromParitySearch = next.fromParitySearch;
       existing.revealRequestId = next.revealRequestId;
     }
+    const quota = next.parity?.kind === 'usage' && next.parity.openQuota === true;
+    if (quota) existing.parity = { kind: 'usage', hostId: next.hostId, openQuota: true, visit: next.id };
     const overview = next.parity?.kind === 'overview' || next.parity?.kind === 'need';
     if (overview && next.parity) {
       existing.parity = { kind: next.parity.kind, hostId: next.parity.hostId, targetId: next.parity.targetId,
@@ -1052,7 +1061,7 @@ struct Index {
       existing.taskActions = next.taskActions;
       existing.initialConsumed = false;
     }
-    if (overview || locate || next.draftQuote || next.botAction || next.taskActions || existing.id !== this.topRoute()?.id) {
+    if (quota || overview || locate || next.draftQuote || next.botAction || next.taskActions || existing.id !== this.topRoute()?.id) {
       this.bringForward(existing);
     }
     return true;
@@ -1341,6 +1350,7 @@ struct Index {
   /** Takes a page whose work is done off the stack. Says whether it was in front, so what it made may open. */
   private finishPage(route: NavRoute): boolean {
     const front = this.topRoute()?.id === route.id;
+    if (!front && !this.navStack.some((r: NavRoute): boolean => r.id === route.id)) return false;
     this.navStack = this.navStack.filter((r: NavRoute): boolean => r.id !== route.id);
     return front;
   }
@@ -1909,6 +1919,8 @@ struct Index {
         share: (text: string): Promise<boolean> => this.shareTeamText(text),
         copy: (text: string): void => copyPlainText(text),
         openTeam: (id: string, page: '' | 'devices'): void => this.openFlowTeam(id, page),
+        openUpdates: (): void => this.openUpdates(),
+        listNeedsUpdate: (): boolean => this.teamState?.updateRequired === true,
         hasComputers: (): boolean => this.store.hosts.length > 0,
         showComputers: (): void => {
           this.clearRoutes();
@@ -2366,6 +2378,39 @@ struct Index {
     this.openBot(hostId, botId);
   }
 
+  private childCreated(route: NavRoute): (id: string, visit?: number) => void {
+    const owner = this.shellKey();
+    return (id: string, visit?: number): void => {
+      // Returning to a covered route may mount a new form with its own draft.
+      if (visit !== route.childVisit) return;
+      if (owner !== this.shellKey() || this.security.locked || securityLock.isLocked) return;
+      this.sessionCreated(route, id);
+    };
+  }
+
+  private botRemoved(route: NavRoute): () => void {
+    const owner = this.shellKey();
+    return (): void => {
+      if (owner !== this.shellKey()) return;
+      const kept = this.navStack.filter((r: NavRoute): boolean =>
+        r.hostId !== route.hostId || r.botId !== route.botId);
+      if (kept.length !== this.navStack.length) this.navStack = kept;
+      if (this.activeBotHostId !== route.hostId || this.activeBotId !== route.botId) return;
+      this.activeBotId = '';
+      this.activeBotHostId = '';
+      const top = this.topRoute();
+      if ((top?.kind === 'session' || top?.kind === 'subSessions') && top.sessionId) {
+        void this.store.openSession(top.sessionId);
+      } else {
+        this.store.closeSession();
+        if (top && (top.kind === 'bot_chat' || top.kind === 'bot_hub' || top.kind === 'bot')) {
+          this.activeBotHostId = top.hostId ?? '';
+          this.activeBotId = top.botId ?? '';
+        }
+      }
+    };
+  }
+
   private openSubSessionPage(sessionId: string, kind: 'subSessions' | 'newSubSession'): void {
     this.pushRoute({ id: this.nextRouteId(), kind, sessionId });
   }
@@ -2563,9 +2608,11 @@ struct Index {
     });
   }
 
-  private switchToUsageForHost(hostId: string, usageAgentId?: string): void {
+  private switchToUsageForHost(hostId: string, usageAgentId?: string, openQuota: boolean = true): void {
     if (IOS_PARITY_UI) {
-      this.pushShell(usageAgentId ? { kind: 'usage', hostId, usageAgentId } : { kind: 'usage', hostId });
+      if (usageAgentId) this.pushShell({ kind: 'usage', hostId, usageAgentId });
+      else if (openQuota) this.pushShell({ kind: 'usage', hostId, openQuota: true });
+      else this.pushShell({ kind: 'usage', hostId });
       return;
     }
     this.clearRoutes();
@@ -2645,6 +2692,7 @@ struct Index {
     const font = this.getUIContext().getFont();
     font.registerFont({ familyName: SERIF_FONT_FAMILY, familySrc: $rawfile('fonts/frost_ui_serif.ttf') });
     font.registerFont({ familyName: MONO_FONT_FAMILY, familySrc: $rawfile('fonts/jetbrains_mono.ttf') });
+    registerUsageNumbers(this.getUIContext());
     themeStore.attachUIContext(this.getUIContext());
     themeStore.initialize();
     this.store.deviceCache = deviceCache() ?? null;
@@ -2657,8 +2705,8 @@ struct Index {
     this.themeEventUnsub = this.store.onHostEvent((hostId: string, ev: HostWireEvent): void => {
       themeStore.handleHostWireEvent(this.store, hostId, ev.type, ev.raw);
       if (this.store.allowsHostSound(hostId, ev)) {
-        notificationController.handleHostSoundEvent(ev.type, ev.raw, SUBSCRIPTION_DATES && ev.type === 'host:attention' ? {
-          hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: this.store.hostRichAgents(hostId),
+        notificationController.handleHostSoundEvent(ev.type, ev.raw, ev.type === 'host:attention' ? {
+          hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: SUBSCRIPTION_DATES ? this.store.hostRichAgents(hostId) : [],
           choices: this.store.hostNotificationsByHost[hostId]?.choices,
           language: this.strings().language,
         } : undefined);
@@ -2689,12 +2737,14 @@ struct Index {
       if (!quiet && foreground && activeSessionId !== null && ev.sessionId === activeSessionId) {
         return;
       }
+      if (foreground && ev.taskId !== undefined && this.isTaskInFront(ev.hostId, ev.taskId)) return;
       const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
       void notificationController.publishTurnEvent({
         hostId: ev.hostId,
         botHomeHostId: ev.botHomeHostId,
         hostName: ev.hostName,
         sessionId: ev.sessionId,
+        taskId: ev.taskId,
         sessionTitle: ev.sessionTitle,
         agentName: ev.agentName,
         summaryText: ev.summaryText,
@@ -3062,7 +3112,9 @@ struct Index {
   }
 
   onTeamsChanged(): void {
-    if (!TEAM_INSTANCES && this.teamFlowServerId && !this.teamState?.hosted) this.teamFlows?.close();
+    if (!TEAM_INSTANCES && this.teamFlowServerId && !this.teamState?.hosted && !this.teamState?.updateRequired) {
+      this.teamFlows?.close();
+    }
     this.teamFlows?.update();
     if (this.teamInFrontId().length > 0 && this.store.showsOnboarding) {
       // Whoever is in a team is not new here, also without a computer.
@@ -3501,7 +3553,8 @@ struct Index {
       this.store.dropArtifactLink();
       const retryHost = target.retryHostId;
       if (IOS_PARITY_UI && !retryHost && (target.usage || target.overview)) {
-        if (target.usage) this.switchToUsageForHost(target.hostId ?? this.store.selectedHostId ?? '');
+        if (target.usage) this.switchToUsageForHost(target.hostId ?? this.store.selectedHostId ?? '', undefined,
+          target.openQuota === true || !!target.hostId);
         else this.pushShell({ kind: 'overview' });
         return;
       }
@@ -3709,7 +3762,7 @@ struct Index {
         (this.store.hosts.length === 0 && this.store.pairing.active))) return;
       if (IOS_PARITY_UI && link.kind === 'usage' && top?.parity?.kind === 'usage' &&
         top.parity.hostId === (link.hostId ?? this.store.selectedHostId ?? '') &&
-        !top.parity.usageAgentId && top.parity.agentId === link.agentId) return;
+        !top.parity.usageAgentId && !!top.parity.agentId && top.parity.agentId === link.agentId) return;
       // Show the empty page without persisting a server choice on behalf of an external caller.
       if ((link.kind === 'overview' || link.kind === 'usage') && this.store.showsOnboarding) {
         this.store.onboardingFinished = true;
@@ -3777,6 +3830,16 @@ struct Index {
     }
     if (link.kind === 'routine') {
       const fullId = this.qualifyDeepLinkSessionId(link.hostId, link.sessionId);
+      if (link.hostId && !link.routineId && !fullId) {
+        if (IOS_PARITY_UI) {
+          this.pushShell({ kind: 'routines', hostId: link.hostId });
+        } else {
+          this.clearRoutes();
+          this.store.pickComputer(link.hostId);
+          this.switchToTab(2);
+        }
+        return;
+      }
       if (link.hostId && link.routineId) {
         if (IOS_PARITY_UI && !this.topRoute()) {
           this.selectShellTab(2);
@@ -3791,7 +3854,7 @@ struct Index {
       const page = externalPage(link, this.store.selectedHostId ?? '');
       if (!page) return;
       if (page.agentId && (!SUBSCRIPTION_DATES || !page.hostId || !this.store.hostById(page.hostId))) {
-        this.pushShell({ kind: 'usage', hostId: page.hostId ?? '' });
+        this.pushShell({ kind: 'usage', hostId: page.hostId ?? '', openQuota: true });
       } else {
         this.pushShell(page);
       }
@@ -4328,10 +4391,12 @@ struct Index {
         store: this.store, parentId: route.sessionId!, palette: this.palette(),
         strings: this.strings(), isDark: this.isDark(), topInset: 0,
         onBack: (): void => { this.closePage(route); },
-        onCreated: (id: string): void => {
-          this.closePage(route);
-          this.openSessionInStack(id);
+        onVisit: (): number => {
+          const visit = (route.childVisit ?? 0) + 1;
+          route.childVisit = visit;
+          return visit;
         },
+        onCreated: this.childCreated(route),
       });
     } else if (route.kind === 'create') {
       NewSessionPage({
@@ -4899,6 +4964,7 @@ struct Index {
         },
         onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(
           route.teamId ?? '', page, id, route.teamPage === 'project' ? route.teamItemId ?? '' : ''),
+        onOpenUpdates: (): void => this.openUpdates(),
         onOpenWaiting: (id: string): void => this.openWaitingDevice(route.teamId ?? '', id),
         onRevoke: (id: string): void => this.openDeviceRevoke(route.teamId ?? '', id),
       });
@@ -4980,6 +5046,7 @@ struct Index {
         topInset: 0,
         onBack: (): void => { this.closePage(route); },
         onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
+        onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
         onOpenTaskDocument: (hId: string, artId: string, ver: number, title: string): void =>
@@ -5040,18 +5107,7 @@ struct Index {
         isDark: this.isDark(),
         topInset: 0,
         onBack: (): void => { this.closePage(route); },
-        onDeleted: (): void => {
-          // Pop back past the deleted Bot's routes
-          const bid = route.botId;
-          this.navStack = this.navStack.filter((r: NavRoute): boolean => r.botId !== bid);
-          // Only its own chat closes. A conversation under it, or one opened since, stays.
-          if (this.activeBotId !== bid) return;
-          this.activeBotId = '';
-          this.activeBotHostId = '';
-          const top = this.topRoute();
-          if (top?.kind === 'session' && top.sessionId) void this.store.openSession(top.sessionId);
-          else this.store.closeSession();
-        },
+        onDeleted: this.botRemoved(route),
         onOpenChannel: (hId: string, bId: string, cKey: string): void => this.openBotChannelEntry(hId, bId, cKey),
         onOpenWebhook: (hId: string, bId: string, wId: string): void => this.openBotWebhook(hId, bId, wId),
         onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
@@ -5766,6 +5822,10 @@ struct Index {
             },
             onAddComputer: (): void => {
               this.store.openPairingSheet();
+              this.dismissDrawerIfCompactSplit();
+            },
+            onOpenUpdates: (): void => {
+              this.openUpdates();
               this.dismissDrawerIfCompactSplit();
             },
             onOpenBots: (): void => {
@@ -6606,7 +6666,7 @@ struct Index {
       }).layoutWeight(1);
       GlassButton({
         icon: 'usage', label: this.strings().tabUsage, palette: this.palette(), isDark: this.isDark(),
-        onTap: (): void => this.switchToUsageForHost(this.store.selectedHostId ?? ''),
+        onTap: (): void => this.switchToUsageForHost(this.store.selectedHostId ?? '', undefined, false),
       });
     }.width('100%').padding({ right: 12 }).height(TAB_TOP_BAR_HEIGHT);
   }

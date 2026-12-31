@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -22,26 +23,32 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.ui.board.createSubSessionOnce
+import com.anzhiyu.yuyucode.android.ui.newsession.ComposeKind
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionAttachmentStorage
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionAttachmentsController
-import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionPendingAttachment
+import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionFormState
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionGitTarget
+import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionPendingAttachment
+import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionPreparedSessionController
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionUploadedAttachments
 import com.anzhiyu.yuyucode.android.ui.newsession.WorktreeChoice
 import com.anzhiyu.yuyucode.android.ui.newsession.createNewSessionOnce
 import com.anzhiyu.yuyucode.android.ui.newsession.newSessionWorktree
+import com.anzhiyu.yuyucode.android.ui.newsession.submitNewSession
 import com.anzhiyu.yuyucode.android.ui.newsession.syncNewSessionGitMetadata
 import com.anzhiyu.yuyucode.android.ui.session.delegateViaCreateSession
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.BranchInfo
 import com.anzhiyu.yuyucode.kit.model.BranchList
 import com.anzhiyu.yuyucode.kit.model.BranchName
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.GitStatus
+import com.anzhiyu.yuyucode.kit.model.HostSettings
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionWorkspace
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
@@ -52,6 +59,9 @@ import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
 import com.anzhiyu.yuyucode.kit.model.SessionProviderView
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
 /** Verifies `sessions.create` sends once across reconnects in New Session, Sub-Session, and Delegate. */
@@ -136,6 +146,7 @@ class SessionCreateOnceTest {
     private class CreateHost(name: String, keyByte: Byte) {
         val createIds = mutableListOf<String?>()
         val createParams = mutableListOf<JsonObject>()
+        var afterUpload: () -> Unit = {}
         val uploadedNames = mutableListOf<String>()
         val removedAttachments = mutableListOf<String>()
         val delegationCalls = mutableListOf<JsonObject>()
@@ -182,6 +193,7 @@ class SessionCreateOnceTest {
                 val name = source?.str("name") ?: "file-$attachmentSeq"
                 val mimeType = source?.str("mimeType") ?: "image/png"
                 uploadedNames += name
+                afterUpload()
                 YuyuJson.encodeToJsonElement(
                     Attachment(
                         id = "att-$attachmentSeq",
@@ -237,6 +249,72 @@ class SessionCreateOnceTest {
 
         fun stop() {
             host.stop()
+        }
+    }
+
+    @Test
+    fun offlineDuringWorktreeLookupKeepsDraft() = checkSubmission("lookup", "This computer is offline.")
+
+    @Test
+    fun offlineBetweenUploadsStopsBeforeTheSecondFile() = checkSubmission("upload", "This computer is offline.")
+
+    @Test
+    fun reconnectedWorkflowRequiresRetry() =
+        checkSubmission("workflow", "The connection to the computer dropped. Try again once it's back.")
+
+    @Test
+    fun changedSelectionRequiresAnAgent() = checkSubmission("agent", "Choose an agent first.")
+
+    @Test
+    fun unchangedSelectionSendsOnce() = checkSubmission("send", null)
+
+    private fun checkSubmission(step: String, expected: String?) = runTest {
+        val computer = CreateHost("Studio", 1)
+        val host = computer.host
+        fun disconnect() = host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+        try {
+            val agent = AgentStatus(id = "codex", name = "Codex", state = "ready", isDefault = true)
+            computer.channel.respond("agents.list", YuyuJson.encodeToJsonElement(listOf(agent)))
+            host.refreshAll()
+            host.applyHostSettings(HostSettings())
+            val form = NewSessionFormState(
+                host.id, "/work/app", false, agent.id, null, "my draft", emptyList(), emptyList(), host.id,
+            )
+            val storage = MemoryAttachmentStorage()
+            val items = if (step == "upload") {
+                computer.afterUpload = ::disconnect
+                listOf(storage.stage("1", "one.png"), storage.stage("2", "two.png"))
+            } else emptyList()
+            if (step == "lookup") computer.channel.handle("git.status") {
+                disconnect()
+                JsonNull
+            }
+            if (step == "workflow") form.composeKind = ComposeKind.Workflow
+            var sent = 0
+            submitNewSession(
+                scope = this, host = host, selectedAgent = agent, isOnline = true, form = form,
+                inWorktree = step == "lookup", selectedWorkflow = WorkflowEntry(id = "flow", name = "Flow"),
+                customFullBranch = null, branchError = null,
+                preparedController = NewSessionPreparedSessionController(this),
+                attachmentsController = NewSessionAttachmentsController(this, storage, Dispatchers.Unconfined, initial = items),
+                onSent = { sent++ }, onNavigate = {},
+            )
+            assertTrue(form.submitting)
+            if (step == "workflow") {
+                disconnect()
+                host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            }
+            if (step == "agent") form.selectedAgentId = "other"
+            testScheduler.advanceUntilIdle()
+            assertFalse(form.submitting)
+            assertEquals(expected, form.errorText)
+            assertEquals("my draft", form.draftFieldValue.text)
+            if (step == "upload") assertEquals(listOf("one.png"), computer.uploadedNames)
+            assertEquals(if (expected == null) 1 else 0, sent)
+            assertEquals(sent, computer.createIds.size)
+            assertFalse(computer.channel.recorded.any { it.method == "tasks.start" })
+        } finally {
+            computer.stop()
         }
     }
 

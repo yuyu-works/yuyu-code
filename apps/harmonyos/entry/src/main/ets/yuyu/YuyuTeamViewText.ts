@@ -90,6 +90,7 @@ export interface YuyuTeamCopy {
   keyFromOthers: string;
   keyBrokenTitle: string;
   keyBrokenBody: string;
+  updateRequired: string;
   updateTitle: string;
   updateBody: string;
   updateLateTitle: string;
@@ -248,6 +249,7 @@ const ZH: YuyuTeamCopy = {
   keyFromOthers: '项目里任何一位同事的设备在线，就会自动交过来。',
   keyBrokenTitle: '收到的密钥打不开',
   keyBrokenBody: '更新一次团队密钥就能恢复，不影响同事手上的事。',
+  updateRequired: '这个团队用到了新版功能，更新鱼鱼 Code 后再打开',
   updateTitle: '等待安全更新',
   updateBody: '现在能看，暂时不能改。通常几分钟就好。',
   updateLateTitle: '安全更新等了 1 小时还没做完',
@@ -406,6 +408,7 @@ const EN: YuyuTeamCopy = {
   keyFromOthers: 'It arrives once any teammate on this project is online.',
   keyBrokenTitle: 'The key we received doesn’t work',
   keyBrokenBody: 'Updating the team’s keys fixes it, and nobody’s work is interrupted.',
+  updateRequired: 'This team uses a newer feature. Update Yuyu Code to open it again.',
   updateTitle: 'Waiting for a security update',
   updateBody: 'You can read, but not change anything yet. It usually takes a few minutes.',
   updateLateTitle: 'The security update has been waiting for an hour',
@@ -602,6 +605,7 @@ export function teamStanding(team: TeamSnapshot, server: TeamServerLook): TeamSt
 /** The second line of a team in the switcher. */
 export function teamRowLine(team: TeamSnapshot, server: TeamServerLook, language: string): string {
   const words = yuyuTeamCopy(language);
+  if (team.updateRequired && team.farewell === null && !team.pauses.has('')) return words.updateRequired;
   const { serverStatusOffline, serverStatusSignInExpired } = yuyuInstanceCopy(language);
   const { content } = team;
   const state = ((): string => {
@@ -760,7 +764,7 @@ export function teamAskedText(
 
 /** The devices that wait for whoever holds this phone. One that is not approved itself can approve none. */
 export function teamWaitingRows(team: TeamSnapshot, me: string, now: number, language: string): TeamWaitingRow[] {
-  if (team.approval !== 'approved' || team.content === null) {
+  if (team.updateRequired || team.approval !== 'approved' || team.content === null) {
     return [];
   }
   return team.content.waiting.map((device: TeamWaitingDevice): TeamWaitingRow => {
@@ -784,6 +788,7 @@ export interface TeamProjectRow {
 
 /** Whether what is missing of a project, or of what the whole team shares with null, is on its way. */
 export function isTeamStillComing(team: TeamSnapshot, project: TeamProject | null): boolean {
+  if (team.updateRequired) return false;
   const { connection, pauses } = team;
   const part = project ?? team.content;
   if (part === null || pauses.has('') || (project !== null && pauses.has(project.id))) {
@@ -1208,8 +1213,8 @@ export interface TeamOverviewRow {
 export function teamOverviewRows(state: TeamDeskState | null, language: string): TeamOverviewRow[] {
   const words = yuyuTeamCopy(language);
   const rows: TeamOverviewRow[] = [];
-  const isUsable = ({ farewell, approval, pauses }: TeamSnapshot): boolean =>
-    farewell === null && approval === 'approved' && !pauses.has('');
+  const isUsable = ({ farewell, approval, pauses, updateRequired }: TeamSnapshot): boolean =>
+    !updateRequired && farewell === null && approval === 'approved' && !pauses.has('');
   for (const { isInUse, accountId, teams } of state?.servers ?? []) {
     for (const team of isInUse ? teams.filter(isUsable) : []) {
       for (const device of team.content?.waiting ?? []) {

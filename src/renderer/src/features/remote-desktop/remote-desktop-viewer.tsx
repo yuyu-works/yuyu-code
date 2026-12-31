@@ -1555,7 +1555,15 @@ export function RemoteDesktopViewer({
                 syncCompositionBox(e.target.value.length > 0)
               }}
             />
-            {showWatchedCursor && <ViewerCursor cursor={cursor} />}
+            {showWatchedCursor && (
+              <ViewerCursor
+                cursor={cursor}
+                platform={hostPlatform}
+                width={viewportSize?.width}
+                display={displays.find((display) => display.index === activeDisplayIndex)}
+                frameWidth={effectiveResolution?.width}
+              />
+            )}
           </div>
 
           {consent && (

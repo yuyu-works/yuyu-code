@@ -48,7 +48,7 @@ internal fun UsagePill(
 private fun CountHeading(title: String, count: Int, modifier: Modifier = Modifier) {
     Text(buildAnnotatedString {
         append(title)
-        withStyle(SpanStyle(color = Palette.colors.ink3, fontWeight = FontWeight.Normal)) { append("  $count") }
+        withStyle(SpanStyle(color = Palette.colors.ink3)) { append(usageFigures("  $count")) }
     }, modifier, color = Palette.colors.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
 }
 
@@ -86,8 +86,8 @@ private fun DirectoryEntry(
     VisiblePlan(row, state.visible)
     val card = row.card
     val a = row.account
-    val sheet = RoundedCornerShape(if (first) 21.dp else 0.dp, if (first) 21.dp else 0.dp,
-        if (last) 21.dp else 0.dp, if (last) 21.dp else 0.dp)
+    val sheet = RoundedCornerShape(if (first) 20.dp else 0.dp, if (first) 20.dp else 0.dp,
+        if (last) 20.dp else 0.dp, if (last) 20.dp else 0.dp)
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(sheet).background(usageColors.card)
         .clickable { state.searching = false; state.open(row) }.padding(horizontal = 16.dp)) {
         val attention = a.kind == "need" || row.failed
@@ -122,11 +122,16 @@ private fun DirectoryEntry(
                     Text(row.message, fontSize = 15.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
                         textAlign = androidx.compose.ui.text.style.TextAlign.End, color = color)
                 } else if (window != null) {
-                    Text(window.quotaText(left), style = usageNumber(16).copy(fontSize = 15.5.sp), color = color)
+                    val value = window.quotaText(left)
+                    Text(value, style = usageNumber(16, value).copy(fontSize = 15.5.sp), color = color)
                 }
                 if (window != null) {
-                    val note = if (statusFirst) "${window.name} ${window.quotaText(left)}"
-                        else listOf(window.name, row.message).filter { it.isNotEmpty() }.joinToString(" · ")
+                    val note = buildAnnotatedString {
+                        if (statusFirst) {
+                            append("${window.name} ")
+                            append(usageFigures(window.quotaText(left)))
+                        } else append(listOf(window.name, row.message).filter { it.isNotEmpty() }.joinToString(" · "))
+                    }
                     Text(note, fontSize = 12.5.sp, lineHeight = 16.sp, color = Palette.colors.ink3,
                         textAlign = androidx.compose.ui.text.style.TextAlign.End)
                 }
@@ -197,18 +202,39 @@ private fun recoveryHeading(slot: Int) = when (slot) {
     else -> words("Later", "再往后恢复")
 }
 
+private val QuotaListState.byRecovery: Boolean
+    get() = kind == "used" && (sort == QuotaSort.RISK || sort == QuotaSort.RESET)
+
+// The summary and the directory share both ordering and recovery periods.
+internal class QuotaDirectory(val rows: List<AccountRow>, now: Double) {
+    val groups = if (rows.size > 16) rows.groupBy { it.account.kind } else emptyMap()
+    val recovery = if (rows.size > 16) resetGroups(rows, now) { it.account } else emptyMap()
+    val agents = pageAgents(groups["ok"].orEmpty().map { it.account }, Int.MAX_VALUE)
+
+    fun preview(state: QuotaListState): List<AccountRow> {
+        if (rows.size <= 16) return rows
+        if (state.byRecovery) return recovery.values.flatten()
+        if (state.kind == "all") return pageKinds.flatMap { kind ->
+            val group = groups[kind].orEmpty()
+            if (kind == "ok" || kind == "blank") group else group.take(3)
+        }
+        val group = groups[state.kind].orEmpty()
+        val agent = state.group ?: return group
+        return group.filter { it.account.agent == agent }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 internal fun LazyListScope.quotaDirectory(
-    app: AppModel, rows: List<AccountRow>, original: List<AccountRow>, state: QuotaListState, left: Boolean,
-    now: Double, list: LazyListState, navigate: (AppRoute) -> Unit,
+    app: AppModel, directory: QuotaDirectory, counts: Map<String, Int>, state: QuotaListState, left: Boolean,
+    list: LazyListState, navigate: (AppRoute) -> Unit,
 ) {
-    val accounts = rows.map { it.account }
-    val counts = pageCounts(accounts)
+    val rows = directory.rows
     val kinds = listOf("all") + pageKinds.take(4)
     val current = state.kind
     fun choose(kind: String) { state.kind = kind; state.group = null }
     item("account-search") {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
             .clip(RoundedCornerShape(13.dp)).background(usageColors.tabTrack)
             .clickable { state.searching = true }.heightIn(min = 38.dp).padding(horizontal = 13.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -216,7 +242,7 @@ internal fun LazyListScope.quotaDirectory(
             UsageCaption(accountSearchHint(rows.size), size = 15)
         }
     }
-    item("quota-map") { QuotaMap(original, current, left, state::open) }
+    item("quota-map") { QuotaMap(rows, current, left, state::open) }
     stickyHeader("quota-kinds") {
         val scope = rememberCoroutineScope()
         val labels = kinds.map { kind -> listOfNotNull(kindLabel(kind), counts[kind]).joinToString(" ") }
@@ -239,24 +265,24 @@ internal fun LazyListScope.quotaDirectory(
             }
         }
     }
-    if (current == "used" && (state.sort == QuotaSort.RISK || state.sort == QuotaSort.RESET)) {
-        for ((slot, group) in resetGroups(rows, now) { it.account }) {
+    if (state.byRecovery) {
+        for ((slot, group) in directory.recovery) {
             heading("reset-$slot", group.size) { recoveryHeading(slot) }
             entries(app, group, state, left, navigate)
         }
     } else for (kind in pageKinds) {
         if (current != "all" && current != kind) continue
-        val group = rows.filter { it.account.kind == kind }
+        val group = directory.groups[kind].orEmpty()
         if (group.isEmpty()) continue
         heading(kind, group.size) { kindLabel(kind) }
         if (kind == "used") item("when-ready") {
-            SixPeriods(remember(accounts, now) { resetRows(accounts, now).map { it.total } }, false)
+            SixPeriods(remember(directory) { List(6) { directory.recovery[it].orEmpty().size } }, false)
         }
         if (kind == "ok" && current == "all") {
-            val agents = pageAgents(group.map { it.account }, Int.MAX_VALUE)
+            val agents = directory.agents
             itemsIndexed(agents, key = { _, agent -> "agent-${agent.agent}" }) { i, agent ->
-                val top = if (i == 0) 21.dp else 0.dp
-                val bottom = if (i == agents.lastIndex) 21.dp else 0.dp
+                val top = if (i == 0) 20.dp else 0.dp
+                val bottom = if (i == agents.lastIndex) 20.dp else 0.dp
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                     .clip(RoundedCornerShape(top, top, bottom, bottom)).background(usageColors.card)
                     .clickable { choose("ok"); state.group = agent.agent }.padding(16.dp),
@@ -265,9 +291,9 @@ internal fun LazyListScope.quotaDirectory(
                     AgentMark(name, size = 22.dp)
                     Column(Modifier.weight(1f)) {
                         UsageHeading(usageHarness(name))
-                        UsageCaption(agent.count.toString() + agent.average?.let {
+                        UsageCaption(usageFigures(agent.count.toString() + agent.average?.let {
                             words(" · Avg $it% used", " 个 · 平均用了 $it%")
-                        }.orEmpty())
+                        }.orEmpty()))
                     }
                     YuyuIconView(YuyuIcon.ChevronRight, size = 16.dp, tint = Palette.colors.ink3)
                 }
@@ -282,7 +308,7 @@ internal fun LazyListScope.quotaDirectory(
             entries(app, visible, state, left, navigate, list, hasHeader = kind == "used", hasFooter = visible.size < group.size)
             if (visible.size < group.size) item("more-$kind") {
                 Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                    .clip(RoundedCornerShape(bottomStart = 21.dp, bottomEnd = 21.dp)).background(usageColors.card)
+                    .clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)).background(usageColors.card)
                     .clickable { choose(kind) }.padding(12.dp), contentAlignment = Alignment.Center) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         UsageCaption(words("See all ${group.size}", "看全部 ${group.size} 个"))
@@ -294,6 +320,6 @@ internal fun LazyListScope.quotaDirectory(
     }
     if (first) item("empty-kind") { UsageCaption(words("No accounts", "没有账号"), Modifier.padding(20.dp)) }
     if (current == "all") item("due") {
-        SixPeriods(remember(accounts) { dueRows(accounts) }, true)
+        SixPeriods(remember(rows) { dueRows(rows.map { it.account }) }, true)
     }
 }

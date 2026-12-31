@@ -14,6 +14,8 @@ import type {
   TrustServerResult,
 } from './instances'
 import type {
+  TeamFormFields,
+  TeamFormRequest,
   TeamRestoredList,
   TeamsApi,
   TeamsSnapshot,
@@ -828,6 +830,7 @@ export interface IpcInvokeContract
     result: Awaited<ReturnType<TeamsApi['syncTeam']>>
   }
   'teams:set-active': { args: [teamId: string | null]; result: TeamsSnapshot }
+  'teams:form-draft': { args: [input: TeamFormRequest]; result: TeamFormFields | null }
   'teams:prepare-recovery-code': {
     args: [kind: 3 | 4]
     result: Awaited<ReturnType<TeamsApi['prepareRecoveryCode']>>

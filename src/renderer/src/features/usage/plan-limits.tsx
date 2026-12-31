@@ -42,11 +42,7 @@ import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { MergedQuotaProvenance } from '@shared/external-quotas'
 import { SUBSCRIPTION_ACCOUNTS } from '@shared/yuyu/features'
 import { associatedProfilesSummary } from '@shared/plan-accounts'
-import {
-  classifyQuotaReadError,
-  type QuotaReadErrorKind,
-  type QuotaSortMode,
-} from '@shared/plan-quota'
+import type { QuotaSortMode } from '@shared/plan-quota'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { lazyPart, Placeholder } from '@renderer/components/lazy-part'
 import { GlideList } from '@renderer/components/glide-list'
@@ -85,7 +81,14 @@ import type { LimitFacts } from './limits-data'
 import { LimitsPart } from './limits-part'
 import type { WindowChoice } from './model'
 import type { UsageCard } from './plan-cards'
-import { formatRowStatus, formatUnit, groupHeadingText, momentText } from './plan-window-format'
+import {
+  formatCardFailure,
+  formatRowStatus,
+  formatUnit,
+  groupHeadingText,
+  momentText,
+  type CardFailureSummary,
+} from './plan-window-format'
 import { AccountMark, PlanWindows, QuotaBarRow, RemainingOnlyRow } from './plan-window-rows'
 import { quotaRange } from './quota-windows'
 import { SpendResetDialog } from './spend-reset'
@@ -112,70 +115,6 @@ const CARD_DRAG_SENSORS = [
 /** Whether a saved reset can be spent now. */
 const canSpendReset = (resets: UsageCard['resets']): boolean =>
   Boolean(resets?.each?.length) && (resets!.error === null || resets!.error === 'failed')
-
-const GOOGLE_VERIFY_FALLBACK_URL = 'https://myaccount.google.com/security'
-
-interface CardFailureSummary {
-  kind: QuotaReadErrorKind | null
-  summary: string
-  title: string | null
-  verifyUrl: string | null
-  verifyFallback: boolean
-  learnMoreUrl: string | null
-}
-
-function formatCardFailure(card: UsageCard, t: TFunction<'usage'>): CardFailureSummary {
-  const classified = classifyQuotaReadError(card.limitsError ?? card.externalSource?.error, {
-    action: card.limitsErrorAction,
-    harnessId: card.harnessId,
-  })
-  if (!classified) {
-    return {
-      kind: null,
-      summary: t('limits.failedNote'),
-      title: null,
-      verifyUrl: null,
-      verifyFallback: false,
-      learnMoreUrl: null,
-    }
-  }
-  let summary: string
-  switch (classified.kind) {
-    case 'network':
-      summary = classified.host
-        ? t('quota.failure.networkHost', { host: classified.host })
-        : t('quota.failure.network')
-      break
-    case 'verify-account':
-      summary = t('quota.failure.verifyAccount')
-      break
-    case 'auth':
-      summary = t('quota.failure.auth')
-      break
-    default:
-      summary = classified.excerpt
-        ? t('quota.failure.detail', { detail: classified.excerpt })
-        : t('limits.failedNote')
-      break
-  }
-  const isAntigravity = card.harnessId === 'antigravity'
-  const verifyUrl =
-    classified.kind === 'verify-account'
-      ? (classified.verifyUrl ?? (isAntigravity ? GOOGLE_VERIFY_FALLBACK_URL : null))
-      : null
-  const verifyFallback =
-    classified.kind === 'verify-account' &&
-    isAntigravity &&
-    verifyUrl === GOOGLE_VERIFY_FALLBACK_URL
-  return {
-    kind: classified.kind,
-    summary,
-    title: classified.detail,
-    verifyUrl,
-    verifyFallback,
-    learnMoreUrl: classified.learnMoreUrl,
-  }
-}
 
 /** Sticky toolbar for the Quota view: Used/Left switch, sort picker, and what the bars' tick means. */
 export function QuotaToolbar({

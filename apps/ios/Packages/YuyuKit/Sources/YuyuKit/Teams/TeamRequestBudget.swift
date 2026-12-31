@@ -7,9 +7,32 @@ final class TeamRequestWindow: Sendable {
     var sent: [ContinuousClock.Instant] = []
     var reserved: [UUID: Int] = [:]
     var retryAt: [String: ContinuousClock.Instant] = [:]
+    // Nil covers the account's list. Never persist a requirement across an app update.
+    var needsUpdate: Set<String?> = []
+    weak var updateOwner: PairingAccount?
   }
 
   private let state = Mutex(State())
+
+  /// A new sign-in may reach a newer server. Keep request counts and Retry-After for the account.
+  func follow(_ owner: PairingAccount) {
+    state.withLock { state in
+      guard state.updateOwner !== owner else { return }
+      state.updateOwner = owner
+      state.needsUpdate.removeAll()
+    }
+  }
+
+  func requiresUpdate(_ scope: String? = nil) -> Bool {
+    state.withLock { $0.needsUpdate.contains(nil) || $0.needsUpdate.contains(scope) }
+  }
+
+  func requireUpdate(for scope: String?, invitation: String? = nil) {
+    state.withLock { state in
+      state.needsUpdate.insert(scope)
+      if let invitation { state.needsUpdate.insert(invitation) }
+    }
+  }
 
   func allows(_ operation: String, at now: ContinuousClock.Instant) -> Bool {
     state.withLock { $0.retryAt[operation].map { now >= $0 } ?? true }

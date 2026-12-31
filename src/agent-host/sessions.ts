@@ -8053,7 +8053,10 @@ export class SessionManager {
     sessionId: string,
     entryId: string,
     changes: Partial<
-      Pick<BotChannelReplyEntry, 'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error'>
+      Pick<
+        BotChannelReplyEntry,
+        'state' | 'body' | 'files' | 'by' | 'at' | 'edited' | 'error' | 'replyId'
+      >
     >,
   ): Promise<void> {
     const record = this.records.get(sessionId)

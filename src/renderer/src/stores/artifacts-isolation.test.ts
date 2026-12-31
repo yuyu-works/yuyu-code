@@ -244,31 +244,42 @@ describe('remote host artifact list errors and targeted retry', () => {
     })
   })
 
-  it('publishes a remote list and trash independently of a failed first local read', async () => {
-    const doc = summary(ART_REMOTE, 'Remote')
-    const trash = summary(ART_A, 'Trash')
-    hostAtMock.mockImplementation(async (id, method, params) => {
-      if (id === null) throw new Error('Local unavailable')
-      if (method === 'artifacts.hidden') return [ART_ERASED]
-      return params.deleted ? [trash] : [doc]
-    })
-    artifactsAccountChanged()
-    artifactsHostOpened(REMOTE_HOST)
+  it('publishes remote reads without declaring unread local artifacts erased', async () => {
+    const live = summary(ART_REMOTE, 'Remote')
+    const deleted = { ...summary(ART_ERASED, 'Bin'), deletedAt: 2 }
+    hostAtMock.mockImplementation(
+      async (hostId: string | null, method: string, params?: { deleted?: boolean }) => {
+        if (hostId === null) throw new Error('Local read failed')
+        if (method === 'artifacts.hidden') return [ART_A]
+        return params?.deleted ? [deleted] : [live]
+      },
+    )
     try {
+      useArtifactsStore.setState({ hidden: new Set([ART_ERASED]) })
+      artifactsAccountChanged()
+      artifactsHostOpened(REMOTE_HOST)
       retryArtifacts(REMOTE_HOST)
       await flushMicrotasks()
       const state = useArtifactsStore.getState()
       expect(state.hostsRead).toContain(REMOTE_HOST)
-      expect(state.remoteLists.get(REMOTE_HOST)).toMatchObject({ list: [doc], deleted: [trash] })
-      expect(state.hidden.has(ART_ERASED)).toBe(true)
+      expect(state.hidden.has(ART_A)).toBe(true)
+      expect(artifactStanding(state, ART_ERASED)).toBe('hidden')
+      expect(state.remoteLists.get(REMOTE_HOST)).toEqual({
+        list: [live],
+        deleted: [deleted],
+        hidden: [ART_A],
+      })
       expect(state.list).toBeNull()
+      expect(state.deleted).toBeNull()
       expect(artifactStanding(state, ART_LOCAL)).toBe('live')
       expect(artifactsErrorForWindow(state, { kind: 'one', hostId: REMOTE_HOST })).toBeNull()
+      expect(artifactsErrorForWindow(state, { kind: 'all' })).toBe('Local read failed')
+      artifactsHostClosed(REMOTE_HOST)
+      expect(useArtifactsStore.getState().awayLists[REMOTE_HOST]).toEqual([live])
+      expect(useArtifactsStore.getState().hostsRead).not.toContain(REMOTE_HOST)
     } finally {
       artifactsHostClosed(REMOTE_HOST)
     }
-    expect(useArtifactsStore.getState().awayLists[REMOTE_HOST]).toEqual([doc])
-    expect(useArtifactsStore.getState().hostsRead).not.toContain(REMOTE_HOST)
   })
 
   it('records remote host error and retries that remote host instead of only local', async () => {

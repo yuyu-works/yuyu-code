@@ -42,6 +42,7 @@ import { pluginSettingEntries } from './settings-catalog-plugins'
 import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
 import { replyCardEntries } from './settings-catalog-reply-cards'
 import {
+  globalProxyFromText,
   hasCredentials,
   normalizeBrowserProxyCatalogValue,
   redactProxyCredentials,
@@ -3951,7 +3952,7 @@ const ENTRIES = {
     row: 'proxy',
     group: 'advanced.groups.network',
     name: 'advanced.proxy.name',
-    description: 'advanced.proxy.description',
+    description: 'advanced.proxy.catalogDescription',
     keywords: 'advanced.proxy.keywords',
     part: 'host',
     access: 'change',
@@ -3963,25 +3964,17 @@ const ENTRIES = {
       value === '' ||
       value === 'off' ||
       (!hasCredentials(value) && checkCustomProxyUrl(value) === null),
-    get: ({ proxy }) => {
-      if (proxy.mode === 'custom') return redactProxyCredentials(proxy.url)
-      return proxy.mode === 'off' ? 'off' : ''
+    valueLabel: (value) => {
+      if (value === 'off') return 'advanced.proxy.off'
+      return value === '' ? 'advanced.proxy.useEnvironment' : null
     },
-    patch: (value, file) => {
-      const url = typeof value === 'string' ? value.trim() : ''
-      if (url === 'off') return { proxy: { mode: 'off' } }
-      if (url === '') return { proxy: { mode: 'environment' } }
-      const noProxy = file.proxy.mode === 'custom' ? file.proxy.noProxy : ''
-      const applyToBrowser = file.proxy.mode === 'custom' && file.proxy.applyToBrowser === true
-      return {
-        proxy: {
-          mode: 'custom',
-          url: normalizeCustomProxyUrl(url),
-          noProxy,
-          ...(applyToBrowser ? { applyToBrowser: true } : {}),
-        },
-      }
+    get: (file) => {
+      if (file.proxy.mode === 'custom') return redactProxyCredentials(file.proxy.url)
+      return file.proxy.mode === 'off' ? 'off' : ''
     },
+    patch: (value, file) => ({
+      proxy: globalProxyFromText(typeof value === 'string' ? value : '', file.proxy),
+    }),
   },
   'advanced.report': {
     section: 'advanced',

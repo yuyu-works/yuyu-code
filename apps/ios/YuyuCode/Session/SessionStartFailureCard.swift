@@ -29,6 +29,7 @@ struct SessionStartFailureCard: View {
       error: session.error,
       isOnline: model.host.state.isConnected,
       isArchived: model.host.isArchived(model.id) || summary?.archivedAt != nil,
+      isProjectArchived: model.host.archivedProject(for: summary) != nil,
       worktreeUnreadable: summary?.worktree?.isUnreadable == true,
       agentRemoved: agentRemoved,
       hideAccountNames: hideAccountNames
