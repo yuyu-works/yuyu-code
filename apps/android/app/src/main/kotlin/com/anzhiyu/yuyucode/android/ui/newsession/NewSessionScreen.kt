@@ -430,6 +430,9 @@ internal class NewSessionFormState(
         return true
     }
 
+    fun errorSheet(pills: NewSessionComposerPillsState): NewSessionSheetKind? =
+        if (errorText == YuyuStrings.t(RESELECT_MODE)) pills.permissionSheet else null
+
     fun showUnavailableMode(pills: NewSessionComposerPillsState) {
         // A switch cannot reselect its current value. After the warning, another send accepts it.
         if (pills.usesPermissionSwitch(manualMode?.second)) manualMode = null
@@ -2040,9 +2043,9 @@ private fun NewSessionComposerBar(
             )
         }
         form.errorText?.takeIf { it.isNotBlank() }?.let { err ->
-            val action = if (err == YuyuStrings.t(RESELECT_MODE)) {
-                Modifier.clickable { form.activeSheet = pillsState.permissionSheet }
-            } else Modifier
+            val action = form.errorSheet(pillsState)?.let { sheet ->
+                Modifier.clickable { form.activeSheet = sheet }
+            } ?: Modifier
             Row(
                 modifier = action
                     .fillMaxWidth()

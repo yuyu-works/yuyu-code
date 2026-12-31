@@ -949,6 +949,46 @@ class NewSessionLogicTest {
     )
 
     @Test
+    fun permissionWarningStillOpensTheRightSheetAfterChangingLanguage() {
+        val codex = agent("codex", "Codex")
+        val form = newForm("h", codex)
+        val state = HostUiState("h", "Home", agents = listOf(codex), settingsReadFinished = true)
+        val modes = resolveNewSessionComposerPills(emptyList(), codex.id, codex.name)
+        form.showUnavailableMode(modes)
+        val english = requireNotNull(form.errorText)
+
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals(NewSessionSheetKind.Mode, form.errorSheet(modes))
+        assertEquals(YuyuStrings.t(english), form.errorText)
+        assertTrue(form.selectMode(state, codex, "__mode", ConfigValue.Text("read-only")))
+        assertNull(form.errorText)
+        assertNull(form.errorSheet(modes))
+
+        val toggle = ConfigOption(
+            id = "__mode", name = "Read only", type = "boolean", category = ConfigOption.Category.MODE,
+            value = ConfigValue.Bool(false),
+        )
+        val switches = resolveNewSessionComposerPills(listOf(toggle), codex.id, codex.name)
+        form.showUnavailableMode(switches)
+        YuyuStrings.currentLocale = "en"
+        assertEquals(NewSessionSheetKind.Model, form.errorSheet(switches))
+        form.selectAgent(agent("other", "Other"))
+        assertNull(form.errorText)
+    }
+
+    @Test
+    fun aPlainErrorWithTheSameWordsCannotOpenPermissions() {
+        val form = newForm("h", agent("codex", "Codex"))
+        val pills = resolveNewSessionComposerPills(emptyList(), "codex", "Codex")
+        form.showUnavailableMode(pills)
+        val message = requireNotNull(form.errorText)
+        form.errorText = message
+        assertNull(form.errorSheet(pills))
+        form.selectAgent(agent("other", "Other"))
+        assertEquals(message, form.errorText)
+    }
+
+    @Test
     fun permissionChoicePinsTheAccountButAnUnboundRoleCanFollowTheLastAgent() {
         val codex = agent("codex", "Codex")
         val other = agent("other", "Other")
