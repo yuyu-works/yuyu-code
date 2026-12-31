@@ -21248,8 +21248,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return JSON.stringify([currentHostStorageScope(), this.attachmentOwner(hostId)]);
   }
 
-  async gitFullStatus(hostId: string, projectPath: string): Promise<GitRepoStatus> {
-    const raw = await this.requestHost(hostId, 'git.status', buildGitProjectPathParams(projectPath));
+  async gitFullStatus(hostId: string, projectPath: string, current?: () => boolean): Promise<GitRepoStatus> {
+    const raw = await this.requestHost(hostId, 'git.status', buildGitProjectPathParams(projectPath), undefined, current);
     const parsed = parseGitRepoStatus(raw);
     if (parsed === null) throw new Error('Invalid git status');
     return parsed;

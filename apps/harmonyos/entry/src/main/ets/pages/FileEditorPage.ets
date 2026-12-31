@@ -1158,7 +1158,10 @@ export struct FilePreviewPage {
         this.editing = true;
       }
       const result = await diff;
-      if (current() && this.content === baseline) this.setDiffResult(result);
+      if (!current()) return;
+      if (this.content === baseline) this.setDiffResult(result);
+      // A save can replace the body without starting a new read. Only keep the Git side.
+      else if (result && result.oldText !== undefined) this.setSavedDiff(result, this.fileText());
     } catch (err) {
       if (!current()) return;
       if (changed && protectedText()) this.changedOnHost = true;
@@ -1273,7 +1276,7 @@ export struct FilePreviewPage {
       this.gitStatus === 'added' || this.gitStatus === 'untracked') return initial;
 
     // Search results and restored drafts can open before the tree knows about a rename.
-    const status = await this.store.gitFullStatus(host, project).catch((): GitRepoStatus | null => null);
+    const status = await this.store.gitFullStatus(host, project, current).catch((): GitRepoStatus | null => null);
     if (!current() || (status && !status.repo)) return initial;
     const folder = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '');
     const root = status?.repo ? folder(status.repo.root) + '/' : '';
@@ -1290,6 +1293,16 @@ export struct FilePreviewPage {
     } catch {
       return initial;
     }
+  }
+
+  private setSavedDiff(diff: GitFileDiffResult, text: string): void {
+    this.setDiffResult({
+      path: diff.path,
+      oldText: diff.oldText,
+      newText: text,
+      binary: diff.binary,
+      tooLarge: diff.tooLarge,
+    });
   }
 
   private setDiffResult(diff: GitFileDiffResult | null): void {
@@ -1412,15 +1425,7 @@ export struct FilePreviewPage {
             };
             this.content = updated;
           }
-          if (this.diffResult !== null) {
-            this.setDiffResult({
-              path: this.diffResult.path,
-              oldText: this.diffResult.oldText,
-              newText: nextText,
-              binary: this.diffResult.binary,
-              tooLarge: this.diffResult.tooLarge,
-            });
-          }
+          if (this.diffResult !== null) this.setSavedDiff(this.diffResult, nextText);
           this.onSaved?.();
         },
       });

@@ -784,7 +784,8 @@ test('a delayed diff cannot replace an edit saved while the file preview is open
   pending.resolve({ path: note, oldText: 'old', newText: 'A' });
   await settle();
   assert.equal(f.preview.content.text, 'saved');
-  assert.notEqual(f.preview.diffResult?.newText, 'A');
+  assert.equal(f.preview.diffResult?.oldText, 'old');
+  assert.equal(f.preview.diffResult?.newText, 'saved');
   f.preview.aboutToDisappear();
   f.page.aboutToDisappear();
 });
@@ -809,7 +810,12 @@ test('a missing Git baseline resolves a nested Windows project, but never retrie
   const calls = [];
   let reason = 'file-too-large';
   const projectPath = 'C:\\repo\\docs\\';
-  f.store.gitFullStatus = async () => ({ projectPath, repo: { root: 'C:\\repo' } });
+  let statusAllowed;
+  f.store.gitFullStatus = async (_, __, guard) => {
+    statusAllowed = guard;
+    assert.ok(guard());
+    return { projectPath, repo: { root: 'C:\\repo' } };
+  };
   f.store.gitChangesDetailed = async () => [{ path: 'docs/' + note, oldPath: 'docs/before.txt' }];
   f.store.gitFileDiff = async (_, __, path, oldPath) => {
     calls.push([path, oldPath]);
@@ -826,6 +832,7 @@ test('a missing Git baseline resolves a nested Windows project, but never retrie
   await preview.reload();
   assert.deepEqual(calls, [[note, null]]);
   preview.aboutToDisappear();
+  assert.equal(statusAllowed(), false);
   f.page.aboutToDisappear();
 });
 
