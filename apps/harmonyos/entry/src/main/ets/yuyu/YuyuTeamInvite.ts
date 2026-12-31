@@ -116,6 +116,21 @@ export class TeamInviteFlow extends TeamFlow {
     const preview = this.previewServer === active && this.previewAccount === this.navigation.accountId() ?
       this.preview : null;
     if (preview === null) {
+      // Keep the same step: TeamFlow clears the previous step's obstacle on a transition.
+      if (this.obstacle?.reason === 'gone') {
+        const code = invite.origin.length === 0 && invite.instanceId.length === 0;
+        return teamStep({
+          id: 'invite-loading', mark: 'cut', peer: 'users',
+          title: code ? this.wordsFor('找不到这条邀请', 'Can’t find this invite') :
+            this.wordsFor('这条邀请用不了了', 'This invite doesn’t work anymore'),
+          text: code ? this.wordsFor('看看服务器选对没有。选对了，就请邀请你的人再发一条。',
+            'Check that you chose the right server. If you did, ask whoever invited you for a new one.') :
+            this.wordsFor('可能过期、被撤回或者用过了，也可能是发给别的账号的。请邀请你的人再发一条。',
+              'It may have expired, been withdrawn or used, or be for another account. ' +
+              'Ask whoever invited you for a new one.'),
+          buttons: code ? [teamStepButton('paste-again', this.wordsFor('重新粘贴', 'Paste again'), 'primary'), close] : [close],
+        });
+      }
       return teamStep({
         id: 'invite-loading', title: this.wordsFor('查看团队邀请', 'View team invite'),
         wait: this.isBusy ? this.wordsFor('正在读取邀请…', 'Reading the invite…') : '',
@@ -203,6 +218,11 @@ export class TeamInviteFlow extends TeamFlow {
         this.otherServer = false;
         this.obstacle = null;
         this.navigation.checkServer(this.invite?.origin ?? '');
+        break;
+      case 'paste-again':
+        this.invite = null;
+        this.chosenId = '';
+        this.obstacle = null;
         break;
       case 'retry-invite':
         void this.read();
