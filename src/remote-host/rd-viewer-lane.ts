@@ -57,8 +57,7 @@ export class HostViewer {
   private lastAck?: number
   /** What was said before the control stream was there. */
   private readonly unsent: RemoteDesktopViewerToHostControl[] = []
-  private holder?: string | null
-  private grant?: { changed(holder: string | null): boolean; cancel(): void }
+  private grant?: (granted: boolean) => void
   private barrier = FIRST_BARRIER
   private readonly barriers = new Map<number, (answered: boolean) => void>()
 
@@ -203,7 +202,7 @@ export class HostViewer {
   }
 
   write(message: RemoteDesktopViewerToHostControl): void {
-    if (message.type === 'session.setMode' && message.mode === 'view') this.grant?.cancel()
+    if (message.type === 'session.setMode' && message.mode === 'view') this.grant?.(false)
     if (message.type === 'video.pause') this.media?.setHidden(message.paused)
     if (message.type === 'video.ack' && this.lastAck !== undefined) {
       const now = performance.now()
@@ -218,50 +217,17 @@ export class HostViewer {
     this.moves.control(this.control, this.inputs?.take(message) ?? message)
   }
 
-  /** Recovering from a lost route never displaces another controller. */
-  requestControl(within: number, returningFrom?: string): Promise<boolean> {
+  /** Move control once, while both routes are live. */
+  requestControl(within: number): Promise<boolean> {
     if (this.closed) return Promise.resolve(false)
     return new Promise((resolve) => {
-      let retry: ReturnType<typeof setInterval> | undefined
-      const done = (ok: boolean) => {
+      const timer = setTimeout(() => this.grant?.(false), within)
+      this.grant = (granted) => {
         clearTimeout(timer)
-        clearInterval(retry)
         this.grant = undefined
-        resolve(ok)
+        resolve(granted)
       }
-      const timer = setTimeout(() => done(false), within)
-      const request = () => this.write({ type: 'session.setMode', mode: 'control' })
-      let requestRead = false
-      const grant = {
-        cancel: () => done(false),
-        changed: (holder: string | null) => {
-          if (holder === this.id) done(true)
-          else if (returningFrom && !holder && this.holder === returningFrom) {
-            clearInterval(retry)
-            if (requestRead) request()
-            return true
-          } else if (returningFrom && holder !== returningFrom) done(false)
-          return false
-        },
-      }
-      this.grant = grant
-      if (!returningFrom) return this.write({ type: 'session.takeOver' })
-      request()
-      // An unchanged controller gets no mode notification. The ordered reply confirms that
-      // prior changes have arrived. Once demoted, only a new grant can authorize input.
-      void this.readUp(within).then((answered) => {
-        if (!answered || this.grant !== grant) return
-        requestRead = true
-        if (this.holder === this.id) done(true)
-        else if (this.holder === null) request()
-        // Older hosts silently release the lost viewer. Keep the original deadline.
-        else if (this.holder === returningFrom) {
-          retry = setInterval(() => {
-            if (this.holder === returningFrom) request()
-            else clearInterval(retry)
-          }, 400)
-        }
-      })
+      this.write({ type: 'session.takeOver' })
     })
   }
 
@@ -285,7 +251,7 @@ export class HostViewer {
     if (this.over) return
     this.over = true
     this.ending.abort()
-    this.grant?.cancel()
+    this.grant?.(false)
     for (const done of this.barriers.values()) done(false)
     this.inputs?.setOpen(false)
     this.media?.close()
@@ -301,13 +267,7 @@ export class HostViewer {
     if (message.type === 'session.pong' && message.id <= FIRST_BARRIER) {
       return this.barriers.get(message.id)?.(true)
     }
-    if (message.type === 'session.ready' || message.type === 'mode.changed') {
-      const holder =
-        message.mode === 'control' ? this.id : (message.activeController?.viewerId ?? null)
-      const released = message.type === 'mode.changed' && this.grant?.changed(holder)
-      this.holder = holder
-      if (released) return
-    }
+    if (message.type === 'mode.changed' && message.mode === 'control') this.grant?.(true)
     if (message.type === 'cursor.image') this.cursors?.image(message.id)
     if (message.type === 'cursor.state' && this.cursors) {
       if (this.cursors.reliable(message)) this.showCursor(message)

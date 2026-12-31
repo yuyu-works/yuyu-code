@@ -1,3 +1,4 @@
+import { expect, onTestFinished, vi } from 'vitest'
 import { PortRequestError, type PortError } from '@shared/port-rpc'
 import {
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
@@ -14,7 +15,9 @@ import {
   type RemoteDesktopMode,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
+import { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
 import { RemoteDesktopPictureTarget } from '@shared/remote-desktop-picture'
+import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { REMOTE_DESKTOP_PRIVACY_CAPABILITY } from '@shared/remote-desktop-privacy'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
@@ -103,30 +106,6 @@ class Stream {
     const close = this.gone
     this.gone = () => {}
     return close
-  }
-
-  /** Delay a grant and everything behind it on this ordered stream. */
-  holdGrant(omitVacancy = false): () => void {
-    const send = this.send.bind(this)
-    const held: Uint8Array[] = []
-    const decoder = new RemoteDesktopControlDecoder()
-    this.send = (bytes) => {
-      const result = decoder.push(bytes)
-      const replies = result.ok ? (result.messages as RemoteDesktopHostToViewerControl[]) : []
-      // Before 0.2.18 the host did not announce a vacancy when a controller disconnected.
-      if (
-        omitVacancy &&
-        replies.some((m) => m.type === 'mode.changed' && m.activeController === null)
-      )
-        return
-      if (held.length || replies.some((m) => m.type === 'mode.changed' && m.mode === 'control'))
-        held.push(bytes)
-      else send(bytes)
-    }
-    return () => {
-      this.send = send
-      for (const bytes of held.splice(0)) send(bytes)
-    }
   }
 
   onData(listener: (chunk: Uint8Array) => void): void {
@@ -493,7 +472,7 @@ export function open(
 }
 
 /** Let the real host decide who controls the plugin and observe what actually reaches it. */
-export function connectHost(host: Host, shareClipboard: boolean) {
+function connectHost(host: Host, shareClipboard: boolean) {
   const keys: string[] = []
   const buttons: string[] = []
   const wheels: number[] = []
@@ -595,9 +574,111 @@ export function tryScreenInput(t: ReturnType<typeof open>): boolean {
 }
 
 export async function takeFromAnotherDevice(service: RemoteDesktopHostService) {
-  await service.handleRequest(
-    { kind: 'remote', deviceId: '9'.repeat(32), deviceName: 'Other', via: 'direct' },
-    'remoteDesktop.open',
-    { mode: 'control', takeOver: true },
-  )
+  const caller = {
+    kind: 'remote',
+    deviceId: '9'.repeat(32),
+    deviceName: 'Other',
+    via: 'direct',
+  } as const
+  await service.handleRequest(caller, 'remoteDesktop.open', { mode: 'control', takeOver: true })
+  const viewerId = service.getStatus().activeController!.viewerId
+  return () => service.handleRequest(caller, 'remoteDesktop.close', { viewerId })
+}
+
+/** Reopen on the same host with the route, viewer and mode the window last heard about. */
+export function reconnect(t: ReturnType<typeof open>) {
+  const comeback = new RemoteDesktopComeback()
+  let mode: RemoteDesktopMode = 'control'
+  for (const { at, message } of t.sent) {
+    if (message.type === 'phase' && message.phase === 'live')
+      comeback.live(message.routeKind, message.viewerId, at)
+    if (message.type === 'control') {
+      const m = message.message
+      if (m.type === 'session.ready' || m.type === 'mode.changed') mode = m.mode ?? mode
+    }
+    if (message.type === 'closed' && message.transportDropped) comeback.dropped(at)
+  }
+  const back = open({ relay: { at: 0 } }, { ...comeback.params(), mode, clipboard: true }, true, {
+    readsReplaces: () => true,
+  })
+  back.host.controlHost = t.host.controlHost
+  return back
+}
+
+export const passed = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
+
+export async function until(met: () => boolean): Promise<void> {
+  for (let i = 0; i < 2_000 && !met(); i++) await passed(10)
+  expect(met()).toBe(true)
+}
+
+export async function sharing(shareClipboard = true, clipboard = true) {
+  const plan: Plan = { relay: { at: 0 } }
+  let local = 'already here'
+  const t = open(plan, { clipboard }, true, {
+    onControl: (message) => {
+      if (message.type === 'clipboard') void viewer.receive(message)
+    },
+  })
+  const viewer = new ViewerClipboard({
+    own: {
+      read: async () => ({ kind: 'text', text: local }),
+      write: async (text) => {
+        local = text
+      },
+    },
+    send: (part) => t.session.control(part),
+    type: () => {},
+    say: () => {},
+  })
+  const plugin = connectHost(t.host, shareClipboard)
+  onTestFinished(async () => {
+    t.session.close()
+    await plugin.service.dispose()
+  })
+  await until(() => t.lives().length === 1)
+  expect(t.lives()[0]).toMatch(/^own-relay /)
+  const messages = () => t.of('control').map(({ message }) => message.message)
+  return {
+    ...t,
+    ...plugin,
+    ready: () => messages().flatMap((m) => (m.type === 'session.ready' ? [m.clipboard] : [])),
+    received: () => messages().flatMap((m) => (m.type === 'clipboard' ? [m.text] : [])),
+    click: (action: 'down' | 'up') =>
+      t.session.control({
+        type: 'input',
+        event: { kind: 'mouseButton', button: 'left', action },
+      }),
+    local: () => local,
+    offer: (text: string, paste = false) => {
+      local = text
+      return paste ? viewer.paste(text, true) : viewer.offer()
+    },
+    copyOnHost: async (text: string, wait = 500) => {
+      plugin.copied(text)
+      t.type('KeyC')
+      await passed(wait)
+    },
+    move: async (dark = false) => {
+      plan.direct = dark ? { at: 0, but: 'dark' } : { at: 0 }
+      await passed(30_000)
+      if (dark) return until(() => !!t.viewers()[1]?.video)
+      await until(() => t.of('video').length === 4)
+      expect(t.lives()).toHaveLength(1)
+    },
+    finish: async () => {
+      await until(() => t.lives().length === 2)
+      expect(t.lives()[1]).toMatch(/^lan-direct /)
+      await passed(500)
+    },
+  }
+}
+
+export async function moving(relay = RTT / 2, direct = relay) {
+  const t = await sharing()
+  t.type('ControlLeft', 'down')
+  await t.move()
+  t.line('relay')!.delay = relay
+  t.line('direct')!.delay = direct
+  return t
 }
