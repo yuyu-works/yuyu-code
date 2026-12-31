@@ -1,4 +1,12 @@
-import type { TeamDetailSnapshot, TeamProjectSummary, TeamSummary } from '@shared/teams'
+import { bytesToHex } from '@noble/hashes/utils.js'
+import type { State } from '@shared/team-crypto/chain'
+import type { Verified } from '@shared/team-crypto/local'
+import type {
+  TeamDeviceKind,
+  TeamDetailSnapshot,
+  TeamProjectSummary,
+  TeamSummary,
+} from '@shared/teams'
 import type { TeamAccountContext } from './manager'
 
 export function sameMembership(summary: TeamSummary, account: TeamAccountContext): boolean {
@@ -72,5 +80,48 @@ export function unreadProject(teamId: string, projectId: string): TeamProjectSum
     localBinding: null,
     activeResourcesCount: 0,
     lockState: { level: 'none' },
+  }
+}
+
+export function deviceKindLabel(kind: number): TeamDeviceKind {
+  switch (kind) {
+    case 1:
+      return 'computer'
+    case 2:
+      return 'phone'
+    case 3:
+      return 'team-recovery'
+    case 4:
+      return 'project-recovery'
+    default:
+      return 'company-recovery'
+  }
+}
+
+export type Removal = 'member' | 'self' | 'other'
+
+export function removalOf(
+  state: State,
+  verified: Verified[],
+  device: string,
+  account: string,
+): Removal {
+  if (!state.members.has(account)) return 'member'
+  const signer = verified.find(({ commit }) =>
+    commit.ops.some((op) => op.code === 7 && bytesToHex(op.target) === device),
+  )?.account
+  return signer && bytesToHex(signer) === account ? 'self' : 'other'
+}
+
+export function removalNotice(
+  reason: Removal | false,
+  at: number,
+): NonNullable<TeamSummary['removedInfo']> | null {
+  if (!reason) return null
+  return {
+    byName: null,
+    at,
+    keysCleared: true,
+    deviceRevoked: reason === 'member' ? undefined : reason,
   }
 }

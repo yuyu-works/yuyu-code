@@ -24,6 +24,8 @@ import {
   entryToInboxItem,
   hasOwnTaskNeed,
   isEntryWaiting,
+  isDismissed,
+  permissionKey,
   isHostRequestsBucketFresh,
   isReplicaFresh,
   pickFresherRequestEntry,
@@ -34,6 +36,8 @@ import {
   type InboxEntryItem,
   type InboxRequestItem,
 } from './requests-model'
+
+export { isDismissed } from './requests-model'
 
 interface SessionRequestsBucket {
   dismissed?: ReadonlySet<string>
@@ -76,7 +80,7 @@ interface InboxRequestsStore {
 }
 
 let requestQueue = createConcurrencyQueue(6)
-const inFlight = new Map<string, { revision: string }>()
+const inFlight = new Map<string, { revision: string; departed: Set<string> }>()
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const retryAttempts = new Map<string, number>()
 const optimisticTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -131,6 +135,7 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   answeredOptimistic: {},
   setBucket: (sessionId, bucket) =>
     set((s) => {
+      if (bucket.version !== undefined && bucket.version !== (s.versions[sessionId] ?? 0)) return s
       const nextBySession = {
         ...s.bySession,
         [sessionId]: { dismissed: s.bySession[sessionId]?.dismissed, ...bucket },
@@ -230,6 +235,7 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
       const bucket = s.bySession[sessionId]
       const waiting = suggestion.answer.kind === 'waiting'
       if (waiting) {
+        inFlight.get(sessionId)?.departed.delete(suggestion.id)
         const idx = bucket?.suggestions.findIndex((item) => item.id === suggestion.id) ?? -1
         if (bucket && idx >= 0 && bucket.suggestions[idx]!.answer.kind === 'waiting') {
           const suggestions = [...bucket.suggestions]
@@ -250,10 +256,10 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
           versions: nextVersions,
         }
       }
-      inFlight.delete(sessionId)
-      if (!bucket || !bucket.suggestions.some((item) => item.id === suggestion.id)) {
-        return s
-      }
+      // Only this read may still report the old waiting state. A later read
+      // can legitimately return the same suggestion after reconsideration.
+      inFlight.get(sessionId)?.departed.add(suggestion.id)
+      if (!bucket?.suggestions.some((item) => item.id === suggestion.id)) return s
       return {
         bySession: {
           ...s.bySession,
@@ -279,7 +285,11 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   },
 }))
 
-function fetchSessionRequests(
+function inboxReadCurrent(sessionId: string, version: number): boolean {
+  return (useInboxRequestsStore.getState().versions[sessionId] ?? 0) === version
+}
+
+export function fetchSessionRequests(
   sessionId: string,
   signature: string,
   revision: string,
@@ -287,18 +297,25 @@ function fetchSessionRequests(
 ): void {
   // Different mounts can share a read, but a late reply to an invalidated read never wins.
   if (inFlight.get(sessionId)?.revision === revision) return
-  const read = { revision }
+  const read = { revision, departed: new Set<string>() }
+  const current = () => inFlight.get(sessionId) === read && inboxReadCurrent(sessionId, version)
   inFlight.set(sessionId, read)
   void requestQueue.enqueue(
     async () => {
       try {
-        if (inFlight.get(sessionId) !== read) return
+        if (!current()) return
         const result = await host('sessions.requests', { sessionId })
-        if (inFlight.get(sessionId) !== read) return
+        if (!current()) return
         clearSessionRetry(sessionId)
-        const suggestions = result.suggestions ?? []
+        const suggestions = (result.suggestions ?? []).filter(
+          (item) => item.answer.kind !== 'waiting' || !read.departed.has(item.id),
+        )
         const receive = useSuggestionsStore.getState().receive
-        for (const suggestion of suggestions) receive(suggestion)
+        for (const suggestion of suggestions) {
+          if (!current()) return
+          receive(suggestion)
+        }
+        if (!current()) return
         useInboxRequestsStore.getState().setBucket(sessionId, {
           signature,
           version,
@@ -309,7 +326,7 @@ function fetchSessionRequests(
           error: null,
         })
       } catch (caught: unknown) {
-        if (inFlight.get(sessionId) !== read) return
+        if (!current()) return
         useInboxRequestsStore.getState().setBucket(sessionId, {
           signature,
           version,
@@ -319,7 +336,7 @@ function fetchSessionRequests(
           loaded: false,
           error: errorMessage(caught) || i18n.t('overview:inbox.requests.loadFailed'),
         })
-        scheduleSessionRetry(sessionId, signature)
+        if (current()) scheduleSessionRetry(sessionId, signature)
       } finally {
         if (inFlight.get(sessionId) === read) inFlight.delete(sessionId)
       }
@@ -333,14 +350,23 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
   const archived = summary.archivedAt !== null
   const turnStartedAt = summary.turnStartedAt ?? null
   const permissionCount = userWaitingCount(summary)
-  const prev = lastObserved.get(summary.id)
+  // The initial session list may precede the first live summary, including a swarm-only read.
+  const initial = useSessionsStore.getState().byId[summary.id]
+  const prev =
+    lastObserved.get(summary.id) ??
+    (initial && {
+      permissionCount: userWaitingCount(initial),
+      turnStartedAt: initial.turnStartedAt ?? null,
+      archived: initial.archivedAt !== null,
+    })
   lastObserved.set(summary.id, { permissionCount, turnStartedAt, archived })
 
   const store = useInboxRequestsStore.getState()
   if (archived || permissionCount <= 0) {
     clearOptimisticRequestsForSession(summary.id)
-    if (summary.id in store.bySession || inFlight.has(summary.id)) {
-      store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: false })
+    const wasWaiting = prev && !prev.archived && prev.permissionCount > 0
+    if (wasWaiting || summary.id in store.bySession || inFlight.has(summary.id)) {
+      store.invalidateSession(summary.id, { clearBucket: true })
     }
     return
   }
@@ -592,7 +618,7 @@ function requestSnapshot({ sessionId, entryId, entry }: InboxEntryItem) {
   const bucketEntry = bucket?.entries.find((candidate) => candidate.id === entryId)
   const version = inbox.versions[sessionId] ?? 0
   const live = bucketEntry
-    ? pickFresherRequestEntry(bucketEntry, replicaEntry)
+    ? pickFresherRequestEntry(bucketEntry, replicaEntry, bucket, version)
     : shouldIncludeReplicaOnlyEntry(
           bucket,
           isReplicaFresh(current),
@@ -675,12 +701,13 @@ export function dismissStaleRequest(
 ): void {
   const store = useInboxRequestsStore.getState()
   const summary = useSessionsStore.getState().byId[sessionId]
-  const bucket = store.bySession[sessionId]
   if (!summary || summary.archivedAt !== null || userWaitingCount(summary) <= 0 || !entryId) {
     store.invalidateSession(sessionId, { clearBucket: true, bumpVersion: true })
     return
   }
-  if (bucket || requestId) {
+  useInboxRequestsStore.setState((state) => {
+    const bucket = state.bySession[sessionId]
+    if (!bucket && !requestId) return state
     const current = bucket ?? {
       signature: '',
       entries: [],
@@ -694,21 +721,9 @@ export function dismissStaleRequest(
     const entries = current.entries.filter(
       (entry) => entry.id !== entryId || (requestId && !isDismissed(entry, dismissed)),
     )
-    store.setBucket(sessionId, { ...current, entries, dismissed })
-  }
+    return { bySession: { ...state.bySession, [sessionId]: { ...current, entries, dismissed } } }
+  })
   store.invalidateSession(sessionId, { clearBucket: false, bumpVersion: true })
-}
-
-// A tool can replace its permission in place, and a Bot can post the same request on a new card.
-function permissionKey(entryId: string, requestId: string, version?: number): string {
-  return JSON.stringify([entryId, requestId, version])
-}
-
-export function isDismissed(entry: ThreadEntry, dismissed?: ReadonlySet<string>): boolean {
-  if (!dismissed?.size || (entry.kind !== 'tool' && entry.kind !== 'bot_work_request')) return false
-  if (!entry.permission) return false
-  const { requestId, version } = entry.permission
-  return dismissed.has(permissionKey(entry.id, requestId, version))
 }
 
 function hostKeyFor(
