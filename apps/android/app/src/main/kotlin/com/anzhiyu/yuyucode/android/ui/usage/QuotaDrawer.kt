@@ -99,14 +99,19 @@ internal fun QuotaDrawer(
                             }
                             PlanWindowNote(left)
                         }
-                        PlanBalancesAndCredits(card, now) { reset(card) }
+                        PlanBalancesAndCredits(card, now, heading = { DrawerHeading(it) }) { reset(card) }
                         DrawerActions(card, host, actions, rememberUsageReadClock(now), go)
-                        PlanComputers(app, card, go)
+                        PlanComputers(app, card, go) { DrawerHeading(it) }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun DrawerHeading(title: String) {
+    UsageHeading(title, Modifier.padding(horizontal = 20.dp))
 }
 
 @Composable
@@ -133,18 +138,14 @@ private fun DrawerReading(
 ) {
     val card = row.card
     val colors = usageColors
-    // When multiple windows are exhausted, the last one to reset determines recovery.
-    val line = row.account.line
-    val window = if (line.kind == "back") row.account.lead.firstOrNull {
-        it.reached && !it.covered && it.name == line.window && it.resetsAt == line.at
-    } else row.account.fullest
+    val window = row.account.statusWindow
     val faded = if (row.failed && !row.unavailable) .42f else 1f
-    val ink = when {
-        row.unavailable || row.failed -> colors.status(row, Palette.colors.ink)
-        window?.reached == true -> colors.red
+    val valueInk = when {
+        window?.reached == true || window?.analysis?.tone == QuotaTone.BAD -> colors.red
         window?.analysis?.tone == QuotaTone.WARN -> colors.warn
-        else -> colors.status(row, Palette.colors.ink)
+        else -> Palette.colors.ink
     }
+    val statusInk = colors.status(row, valueInk)
     UsageRow(Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = 22.dp),
         horizontalArrangement = Arrangement.spacedBy(26.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.alpha(faded)) { QuotaRings(row, left, 128, strokeWidth = 10f, gap = 3.5f) }
@@ -159,13 +160,13 @@ private fun DrawerReading(
                         Text(buildAnnotatedString {
                             append(percent.toString())
                             withStyle(SpanStyle(fontSize = 24.sp)) { append("%") }
-                        }, style = usageNumber(46), color = ink)
+                        }, style = usageNumber(46), color = if (row.failed) valueInk else statusInk)
                     }
                     UsageCaption(window.name, Modifier.padding(bottom = 6.dp), 15)
                 }
             }
             if (row.message.isNotBlank()) {
-                Text(row.message, fontSize = 15.sp, lineHeight = 20.sp, color = ink, fontWeight = FontWeight.Medium)
+                Text(row.message, fontSize = 15.sp, lineHeight = 20.sp, color = statusInk, fontWeight = FontWeight.Medium)
             }
             when {
                 row.account.attention == "stopped" -> card.subscriptionText(LocalDate.now())?.let { UsageCaption(it.title) }
@@ -208,7 +209,7 @@ private fun DrawerWindows(groups: List<PageGroup>, now: Double, left: Boolean, s
                         Text(it, Modifier.weight(1f, fill = false), fontSize = 14.sp, color = Palette.colors.ink3,
                             textAlign = TextAlign.End)
                     }
-                    val width = if (largeUsageText) Modifier else Modifier.width(54.dp)
+                    val width = Modifier.widthIn(min = 54.dp)
                     if (window.displayPercent(left) == null) {
                         Text(value, width, fontSize = 15.sp, textAlign = TextAlign.End,
                             fontWeight = FontWeight.SemiBold, color = usageColors.red)

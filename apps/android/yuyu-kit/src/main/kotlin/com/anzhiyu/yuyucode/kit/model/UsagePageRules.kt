@@ -50,6 +50,8 @@ data class PageAccount(
         .maxByOrNull { it.resetsAt ?: Double.POSITIVE_INFINITY }
     @Transient private val extra = lead.firstOrNull { it.reached && it.covered }
     @Transient private val early = lead.filter { it.runsOutAt != null }.minByOrNull { it.runsOutAt!! }
+    // Keep the number and reset date beside the status tied to the window that produced it.
+    val statusWindow get() = used ?: extra ?: early ?: fullest
     val backAt get() = used?.resetsAt
     val outAt get() = early?.runsOutAt
     val covered get() = extra != null

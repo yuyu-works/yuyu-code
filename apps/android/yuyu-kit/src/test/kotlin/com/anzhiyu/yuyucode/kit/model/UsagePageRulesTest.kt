@@ -34,6 +34,30 @@ class UsagePageRulesTest {
         }
     }
 
+    private fun accountWith(vararg windows: PageWindow) = PageAccount(
+        "work", "codex", null, "ready", null, listOf(PageGroup("main", null, windows.toList())),
+    )
+
+    @Test
+    fun statusUsesLastRecoveryWhenBothWindowsAreExhausted() {
+        val short = PageWindow("5h", 300, 100, true, false, false, now + 3_600_000, null)
+        val week = PageWindow("7d", 10080, 100, true, false, false, now + 72_000_000, null)
+        val account = accountWith(short, week)
+        assertEquals(short, account.fullest)
+        assertEquals(week, account.statusWindow)
+        assertEquals(PageLine("back", week.name, week.resetsAt), account.line)
+    }
+
+    @Test
+    fun statusUsesEarlyExhaustionEvenWhenAnotherWindowIsFuller() {
+        val short = PageWindow("5h", 300, 80, false, false, false, now + 3_600_000, null)
+        val week = PageWindow("7d", 10080, 74, false, false, false, now + 72_000_000, now + 36_000_000)
+        val account = accountWith(short, week)
+        assertEquals(short, account.fullest)
+        assertEquals(week, account.statusWindow)
+        assertEquals(PageLine("early", week.name, week.runsOutAt), account.line)
+    }
+
     @Test
     fun exhaustedWindowsUseStatusInsteadOfPercentInEitherMode() {
         val window = PageWindow("week", 10080, 73, false, false, false, null, null)

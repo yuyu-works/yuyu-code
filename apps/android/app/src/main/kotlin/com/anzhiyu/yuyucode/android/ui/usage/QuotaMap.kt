@@ -47,7 +47,7 @@ private fun MapHeading(
         val scale = LocalDensity.current.fontScale
         val lines = when {
             maxWidth.value / scale < 230 -> 3
-            maxWidth.value / scale < 340 || !YuyuStrings.isChinese() -> 2
+            maxWidth.value / scale < 320 || !YuyuStrings.isChinese() -> 2
             else -> 1
         }
         Box(Modifier.fillMaxWidth().height(((34 + 20 * lines) * scale).dp)) {
@@ -55,7 +55,7 @@ private fun MapHeading(
             if (held == null) UsageHeadline(words("$available ready", "$available 个能用"), summary)
             else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 AccountName(held, Modifier.fillMaxWidth(), 23, 24.dp)
-                val reading = held.account.fullest?.takeUnless { held.unavailable }?.let {
+                val reading = held.account.statusWindow?.takeUnless { held.unavailable }?.let {
                     if (it.displayPercent(left) == null) "${it.name} ${it.quotaText(left)}"
                     else YuyuStrings.tf(if (left) "Plan: %@ left %@" else "Plan: %@ used %@", it.name, it.quotaText(left))
                 }

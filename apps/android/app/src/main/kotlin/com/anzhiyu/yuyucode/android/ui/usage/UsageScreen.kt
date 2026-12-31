@@ -1334,12 +1334,16 @@ internal fun PlanWindowNote(left: Boolean) {
 }
 
 @Composable
-internal fun PlanBalancesAndCredits(card: PlanCardItem, nowMs: Double, onReset: () -> Unit) {
+internal fun PlanBalancesAndCredits(
+    card: PlanCardItem, nowMs: Double,
+    heading: @Composable (String) -> Unit = { YuyuSectionHeader(title = it) },
+    onReset: () -> Unit,
+) {
     val colors = Palette.colors
     val isZh = YuyuStrings.isChinese()
     // 3. 余额明细（若有）
     if (card.balances.isNotEmpty()) {
-        YuyuSectionHeader(title = trU(isZh, "Balances", "可用余额"))
+        heading(trU(isZh, "Balances", "可用余额"))
         YuyuCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1402,7 +1406,7 @@ internal fun PlanBalancesAndCredits(card: PlanCardItem, nowMs: Double, onReset: 
     // 4. Reset Credits 详情区
     val resets = card.resets
     if (resets != null) {
-        YuyuSectionHeader(title = trU(isZh, "Reset credits", "速率重置额度"))
+        heading(trU(isZh, "Reset credits", "速率重置额度"))
         YuyuCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1472,12 +1476,15 @@ internal fun PlanBalancesAndCredits(card: PlanCardItem, nowMs: Double, onReset: 
 }
 
 @Composable
-internal fun PlanComputers(app: AppModel, card: PlanCardItem, onNavigate: (AppRoute) -> Unit) {
+internal fun PlanComputers(
+    app: AppModel, card: PlanCardItem, onNavigate: (AppRoute) -> Unit,
+    heading: @Composable (String) -> Unit = { YuyuSectionHeader(title = it) },
+) {
     val colors = Palette.colors
     val isZh = YuyuStrings.isChinese()
     // 5. 多主机分布（Used on）：非 OpenCode 供应商卡支持点击直达对应主机的智能体详情页
     if (card.hosts.isNotEmpty()) {
-        YuyuSectionHeader(title = trU(isZh, "Used on", "用在"))
+        heading(trU(isZh, "Used on", "用在"))
         YuyuCard(
             modifier = Modifier
                 .fillMaxWidth()

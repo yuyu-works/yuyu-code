@@ -115,7 +115,7 @@ private fun DirectoryEntry(
             }
             if (attention) AttentionAction(app, row, state, navigate)
             else Column(Modifier.weight(.84f), horizontalAlignment = Alignment.End) {
-                val window = a.fullest
+                val window = a.statusWindow
                 val color = usageColors.status(row, Palette.colors.ink)
                 val statusFirst = window == null || (a.kind in listOf("used", "early") && row.message.isNotBlank())
                 if (statusFirst) {
