@@ -13,6 +13,7 @@ import TeamProjectPage from '@renderer/features/team/team-project-page'
 import TeamResourcesPage from '@renderer/features/team/team-resources-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useTeamsStore } from '@renderer/stores/teams'
+import { useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 vi.mock('@renderer/lib/platform', async (original) => ({
@@ -165,12 +166,15 @@ it.each([
   },
 )
 
-function resourceDraftApi() {
-  let saved: TeamFormFields | null = null
+function resourceDraftApi(initialDraft: TeamFormFields | null = null) {
+  let saved = initialDraft
   const formDraft = async ({ values, changed, discard }: TeamFormRequest) => {
     if (!values) return saved
-    if (discard) saved = null
-    else if (saved && changed) {
+    if (discard) {
+      if (JSON.stringify(saved) === JSON.stringify(values)) saved = null
+      return values
+    }
+    if (saved && changed) {
       for (const key of Object.keys(changed) as (keyof TeamFormFields)[])
         saved = { ...saved, [key]: values[key] }
     } else saved = { ...values }
@@ -280,6 +284,62 @@ it.each(['resource', 'project'] as const)(
     await settle()
     expect(reopened.queryByDisplayValue(before.name)).toBeNull()
     expect(reopened.queryByDisplayValue('Unsent')).toBeNull()
+  },
+)
+
+it.each(['resource', 'project'] as const)(
+  'keeps the unseen merged %s draft when cancelling after autosave',
+  async (form) => {
+    const project = form === 'project'
+    const field = project ? 'description' : 'body'
+    const api = resourceDraftApi(
+      project
+        ? { name: 'Guide', description: 'Original', attemptId: 'attempt' }
+        : { name: 'Guide', kind: 'skill', body: 'Original' },
+    )
+    const page = (
+      <TooltipProvider>
+        {project ? (
+          <TeamProjectPage teamId="team" projectId={null} />
+        ) : (
+          <TeamResourcesPage teamId="team" initialProjectId={null} />
+        )}
+      </TooltipProvider>
+    )
+    const first = await openPage(api, null)
+    if (project) first.rerender(page)
+    const second = render(page)
+    const editor = within(first.container)
+    const writer = within(second.container)
+    if (!project) {
+      fireEvent.click(editor.getByText('Publish…'))
+      fireEvent.click(writer.getByText('Publish…'))
+    }
+    await settle()
+    fireEvent.change(writer.getByDisplayValue('Original'), {
+      target: { value: 'Other saved this' },
+    })
+    await vi.waitFor(() => expect(api.saved?.[field]).toBe('Other saved this'), { timeout: 5000 })
+    fireEvent.change(editor.getByDisplayValue('Guide'), { target: { value: 'Renamed' } })
+    const merged = { name: 'Renamed', [field]: 'Other saved this' }
+    await vi.waitFor(() => expect(api.saved).toMatchObject(merged), { timeout: 5000 })
+    expect(editor.getByDisplayValue('Original')).toBeTruthy()
+
+    const previous = useViewStore.getState()
+    fireEvent.click(editor.getByRole('button', { name: 'Cancel' }))
+    await settle()
+    expect(api.saved).toMatchObject(merged)
+    if (project) {
+      expect(useViewStore.getState().main).not.toBe(previous.main)
+      useViewStore.setState(previous)
+    } else expect(editor.queryByDisplayValue('Renamed')).toBeNull()
+    first.unmount()
+    second.unmount()
+    const reopened = render(page)
+    if (!project) fireEvent.click(reopened.getByText('Publish…'))
+    await settle()
+    expect(reopened.getByDisplayValue('Renamed')).toBeTruthy()
+    expect(reopened.getByDisplayValue('Other saved this')).toBeTruthy()
   },
 )
 

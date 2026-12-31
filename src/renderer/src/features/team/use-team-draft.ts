@@ -51,6 +51,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
   let reading: Promise<TeamFormFields | null> | undefined
   let loaded: TeamFormFields | null | undefined
   let confirmed: TeamFormFields | null = null
+  let deletable: TeamFormFields | null = null
   // A remount can happen between the initial empty read and the first write.
   // Keep the original project attempt even if that read finishes after remount.
   const initialFields = () =>
@@ -71,6 +72,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
         if (reading !== result) return
         loaded = value
         confirmed = value
+        deletable = value
         listener?.loaded(initialFields())
       },
       () => {
@@ -143,8 +145,9 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
           notify(stored)
           return false
         }
-        // The other window's fields have not been displayed in this editor.
         confirmed = stored
+        // A successful field save may return other edits this window has never shown.
+        if (!differs(values, stored)) deletable = stored
         for (const key of fields) Object.assign(written, { [key]: stored[key] })
       }
       notify(null)
@@ -172,6 +175,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
     written = {}
     loaded = fields
     confirmed = fields
+    deletable = fields
     reading = Promise.resolve(fields)
     revision++
     listener?.replace(fields)
@@ -262,13 +266,13 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
       lastEdit = undefined
       pending = undefined
       const ok = await enqueue(async () => {
-        // An in-flight write can advance confirmed while this deletion is queued.
-        const values = submitted ?? confirmed
+        // Wait for any in-flight save before choosing the last complete draft we saw.
+        const values = submitted ?? deletable
         return !values || !!(await request({ ...scope, values, discard: true }))
       })
       if (current !== listener) return false
-      if (!ok && !submitted && confirmed) {
-        replace(confirmed)
+      if (!ok && !submitted && deletable) {
+        replace(deletable)
         notify('deleteFailed')
       }
       return ok
