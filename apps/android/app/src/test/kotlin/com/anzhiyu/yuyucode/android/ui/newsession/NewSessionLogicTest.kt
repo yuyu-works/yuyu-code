@@ -954,11 +954,19 @@ class NewSessionLogicTest {
         fun automatic() = NewSessionFormState("h", null, true, codex.id, null, "", emptyList(), emptyList())
         val state = HostUiState("h", "Home", agents = agents, settingsReadFinished = true)
         val fixed = automatic()
-        assertFalse(fixed.pinModeAgent(state.copy(id = "away"), codex))
-        assertFalse(fixed.pinModeAgent(state.copy(agents = listOf(codex.copy(name = "Changed"))), codex))
-        assertTrue(fixed.pinModeAgent(state, codex))
+        fun pick(on: HostUiState) = fixed.selectMode(on, codex, "autonomy_level", ConfigValue.Text("read-only"))
+        assertFalse(pick(state.copy(id = "away")))
+        assertFalse(pick(state.copy(agents = listOf(codex.copy(name = "Changed")))))
+        assertTrue(pick(state))
         fixed.applyReconciledAgent(reconcileNewSessionAgent(codex.id, false, fixed.agentUserSelected, agents, other.id))
         assertEquals(codex.id, fixed.effectiveAgentId)
+        fixed.selectAgent(codex)
+        assertNotNull(fixed.manualMode)
+        val write = ConfigValue.Text("workspace-write")
+        assertTrue(fixed.selectMode(state, codex, "__mode", write))
+        assertEquals("__mode" to write, fixed.manualMode)
+        fixed.selectAgent(other)
+        assertNull(fixed.manualMode)
         val following = automatic()
         val role = com.anzhiyu.yuyucode.kit.model.YuyuRole(
             "review", "Review", origin = com.anzhiyu.yuyucode.kit.model.CommandOrigin.User,
@@ -1068,6 +1076,7 @@ class NewSessionLogicTest {
                 JsonNull
             }
             sync()
+            assertTrue(form.selectMode(host.state.value, agent, mode, readOnly))
             controller.pickOption(host, agent.id, mode, readOnly)
             controller.awaitSettled()
             assertTrue(controller.state.value.optionPicks.isEmpty())
@@ -1092,7 +1101,9 @@ class NewSessionLogicTest {
             if (changeLogin) {
                 assertTrue(controller.state.value.manualPicks.isEmpty())
                 assertTrue(controller.state.value.optionPicks.isEmpty())
+                assertNotNull(form.manualMode)
                 form.selectAgent(next)
+                assertNull(form.manualMode)
                 sync()
             }
             val requests = rig.channel.recorded.filter { it.method == "sessions.prepare" }
@@ -1112,6 +1123,97 @@ class NewSessionLogicTest {
             assertTrue(sent["prompt"].toString().contains("Check this"))
         } finally {
             settings.complete(Unit)
+            controller.dispose()
+            scope.cancel()
+            rig.stop()
+        }
+    }
+
+    @Test
+    fun readOnlyRemovedBlocksUploadsUntilTheUserPicksAgain() = checkPermissionAtCreate()
+
+    @Test
+    fun missingPermissionOptionKeepsTheDraft() = checkPermissionAtCreate(missing = true)
+
+    @Test
+    fun restoredLoginCannotSilentlyUseWriteAccess() = checkPermissionAtCreate(unavailable = true)
+
+    @Test
+    fun noManualPermissionDoesNotRequireAMode() = checkPermissionAtCreate(manual = false, missing = true)
+
+    private fun checkPermissionAtCreate(
+        manual: Boolean = true,
+        missing: Boolean = false,
+        unavailable: Boolean = false,
+    ) = runBlocking {
+        val codex = agent("codex", "Work")
+        val rig = submitHostRig(listOf(codex))
+        val host = rig.host
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = NewSessionPreparedSessionController(scope)
+        val storage = SubmitTestAttachmentStorage()
+        val items = listOf(storage.stage("a", "draft.png"))
+        val files = NewSessionAttachmentsController(scope, storage, Dispatchers.Unconfined, initial = items)
+        val form = newForm(host.id, codex, "Review this")
+        val key = requireNotNull(newSessionStartKey(host.id, codex.id, form.effectiveProjectPath, codex.sessionLoginId()))
+        val optionId = "autonomy_level"
+        val write = ConfigValue.Text("workspace-write")
+        val read = ConfigValue.Text("read-only")
+        fun sync(state: HostUiState) {
+            val id = form.startAgent(state)
+            controller.syncTarget(
+                host, id, form.effectiveProjectPath, true, state.connectionEpoch,
+                id?.let { codex.sessionLoginId() }, form.accountChoice, state.settingsReadFinished,
+            )
+        }
+        suspend fun send() {
+            submitNewSession(
+                scope = this, host = host, selectedAgent = codex, isOnline = true, form = form,
+                inWorktree = false, selectedWorkflow = null, customFullBranch = null, branchError = null,
+                preparedController = controller, attachmentsController = files, onSent = {}, onNavigate = {},
+            )
+            coroutineContext.job.children.toList().joinAll()
+            assertFalse(form.submitting)
+        }
+        try {
+            rig.loadInitial()
+            sync(host.state.value)
+            val writable = ConfigOption(
+                id = optionId, name = "Permissions", type = "select", category = ConfigOption.Category.MODE,
+                value = write, choices = listOf(ConfigOption.Choice(write.value, "Write")),
+            )
+            fun show(option: ConfigOption) {
+                val held = requireNotNull(host.state.value.prepared)
+                host.holdPrepared(held.copy(prepared = PreparedInfo(config = listOf(option), openedAt = 2_000.0)), key)
+            }
+            if (manual) {
+                show(writable.copy(value = read, choices = writable.choices.orEmpty() + ConfigOption.Choice(read.value, "Read only")))
+                assertTrue(form.selectMode(host.state.value, codex, optionId, read))
+                controller.pickOption(host, codex.id, optionId, read)
+                controller.awaitSettled()
+            }
+            if (unavailable) {
+                sync(host.state.value.copy(agents = emptyList()))
+                assertTrue(controller.state.value.manualPicks.isEmpty())
+                sync(host.state.value)
+            }
+            show(if (missing) submitModelOption("sonnet") else writable)
+            send()
+            if (manual) {
+                assertTrue(rig.createCalls.isEmpty())
+                assertTrue(rig.uploadedNames.isEmpty())
+                assertEquals("Review this", form.draftFieldValue.text)
+                assertEquals(items, files.state.value.items)
+                assertEquals("The permission mode you chose is unavailable. Choose again.", form.errorText)
+                if (missing) return@runBlocking
+                assertTrue(form.selectMode(host.state.value, codex, optionId, write))
+                controller.pickOption(host, codex.id, optionId, write)
+                send()
+            }
+            assertEquals(listOf("draft.png"), rig.uploadedNames)
+            val options = rig.createCalls.single().getValue("options").jsonObject
+            assertEquals(if (manual) write.value else null, options.str(optionId))
+        } finally {
             controller.dispose()
             scope.cancel()
             rig.stop()

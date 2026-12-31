@@ -296,6 +296,11 @@ function brandTable(source) {
     ],
     ['Account limits', '账号额度'],
     ['This account is unavailable. Choose another account.', '此账号不可用，请重新选择账号。'],
+    [
+      'The permission mode you chose is unavailable. Choose again.',
+      '你选的权限现在用不了，请重新选择',
+    ],
+    ['No permission modes are available right now.', '暂时没有可选的权限档位'],
     ['Viewing %@', '正在查看 %@'],
     ['New session default', '新会话默认'],
     ['Set as default for new sessions', '设为新会话默认'],

@@ -260,6 +260,8 @@ internal enum class NewSessionSheetKind {
     Model,
 }
 
+private const val RESELECT_MODE = "The permission mode you chose is unavailable. Choose again."
+
 internal fun newSessionHostId(
     requested: String?,
     paired: Set<String>,
@@ -307,6 +309,9 @@ internal class NewSessionFormState(
     var accountChoice by mutableStateOf(initialAccountChoice)
         private set
     val agentUserSelected: Boolean get() = accountChoice != null
+    // Acknowledging or dropping a prepared option must not change what the user chose.
+    var manualMode: Pair<String, ConfigValue>? = null
+        private set
     var draftProvider by mutableStateOf<SessionProviderArg?>(null)
 
     var hostRoles by mutableStateOf<List<YuyuRole>>(emptyList())
@@ -385,6 +390,8 @@ internal class NewSessionFormState(
     fun selectAgent(status: AgentStatus) {
         if (submitting) return
         if (status.id != selectedAgentId || agentNeedsChoice || accountChoice?.matches(status) == false) {
+            manualMode = null
+            if (errorText == YuyuStrings.t(RESELECT_MODE)) errorText = null
             selectedAgentId = status.id
             draftProvider = null
             activeRole = null
@@ -400,12 +407,15 @@ internal class NewSessionFormState(
         agents.firstOrNull { it.id == selectedAgentId }?.let { accountChoice = SessionAccountChoice(it) }
     }
 
-    fun pinModeAgent(state: HostUiState, shown: AgentStatus): Boolean {
+    fun selectMode(state: HostUiState, shown: AgentStatus, key: String, value: ConfigValue): Boolean {
         if (submitting || selectedHostId != state.id || startAgent(state) != shown.id ||
             state.agents.none { shown.sameRegistration(it) }
         ) return false
         markAgentUserSelected(state.agents)
-        return agentUserSelected
+        if (!agentUserSelected) return false
+        manualMode = key to value
+        if (errorText == YuyuStrings.t(RESELECT_MODE)) errorText = null
+        return true
     }
 
     fun applyReconciledAgent(reconciled: NewSessionAgentReconciliation) {
@@ -484,6 +494,7 @@ internal class NewSessionFormState(
             requireAccountChoice = agentNeedsChoice || (agentUserSelected &&
                 (prevHostState == null || sessionStartAgent(prevHostState, prevAid, accountChoice) == null)),
         )
+        manualMode = null
         selectedHostId = nextHost.id
         selectedProjectPath = resolved.projectPath
         noProject = resolved.noProject
@@ -1379,6 +1390,12 @@ internal fun submitNewSession(
         val (startOpts, candidateId, pickedOpts, usedConfig) = preparedController.optionsForStart(
             h, latestKey, agentId, draftProvider, roleRef, hints,
         )
+        val mode = form.manualMode
+        if (composeKind == ComposeKind.Session && mode != null && startOpts[mode.first] != mode.second) {
+            form.errorText = YuyuStrings.t(RESELECT_MODE)
+            form.submitting = false
+            return@launch
+        }
         val sessionWorktree = if (composeKind == ComposeKind.Session && effectiveProjectPath != null) {
             newSessionWorktree(
                 inWorktree = inWorktreeSnapshot,
@@ -1979,8 +1996,11 @@ private fun NewSessionComposerBar(
             )
         }
         form.errorText?.takeIf { it.isNotBlank() }?.let { err ->
+            val action = if (err == YuyuStrings.t(RESELECT_MODE)) {
+                Modifier.clickable { form.activeSheet = NewSessionSheetKind.Mode }
+            } else Modifier
             Row(
-                modifier = Modifier
+                modifier = action
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(10.dp))
@@ -2608,26 +2628,29 @@ private fun NewSessionModalSheets(
         }
         NewSessionSheetKind.Mode -> {
             val modeOption = pillsState.mode
-            if (modeOption != null) {
-                PermissionModeSheet(
-                    agentId = form.effectiveAgentId,
-                    option = modeOption,
-                    running = false,
-                    onSelect = select@{ chosen ->
-                        val host = selectedHost ?: return@select
-                        val shown = usableAgents.firstOrNull { it.id == form.effectiveAgentId } ?: return@select
-                        val choice = modeOption.choices.orEmpty().firstOrNull { it.value == chosen } ?: return@select
-                        scope.pickMode(app.lock, shown.id, choice, modeOption.stringValue) {
-                            if (app.hostById(host.id) === host && currentPills.mode == modeOption &&
-                                form.pinModeAgent(host.state.value, shown)
-                            ) {
-                                preparedController.pickOption(host, shown.id, modeOption.id, ConfigValue.Text(chosen))
-                            }
+            PermissionModeSheet(
+                agentId = form.effectiveAgentId,
+                option = modeOption,
+                running = false,
+                footerNote = if (modeOption?.choices.isNullOrEmpty()) {
+                    YuyuStrings.t("No permission modes are available right now.")
+                } else null,
+                onSelect = select@{ chosen ->
+                    val host = selectedHost ?: return@select
+                    val shown = usableAgents.firstOrNull { it.id == form.effectiveAgentId } ?: return@select
+                    val option = modeOption ?: return@select
+                    val choice = option.choices.orEmpty().firstOrNull { it.value == chosen } ?: return@select
+                    scope.pickMode(app.lock, shown.id, choice, option.stringValue) {
+                        val value = ConfigValue.Text(chosen)
+                        if (app.hostById(host.id) === host && currentPills.mode == option &&
+                            form.selectMode(host.state.value, shown, option.id, value)
+                        ) {
+                            preparedController.pickOption(host, shown.id, option.id, value)
                         }
-                    },
-                    onDismiss = dismissSheet,
-                )
-            }
+                    }
+                },
+                onDismiss = dismissSheet,
+            )
         }
         NewSessionSheetKind.Model -> {
             val aid = form.startAgent(selectedHostState)
@@ -2709,11 +2732,12 @@ private fun NewSessionModalSheets(
                         }
                         val choice = opt?.choices?.firstOrNull { it.value == (value as? ConfigValue.Text)?.value }
                         if (opt?.category == ConfigOption.Category.MODE && choice != null) {
+                            val shown = usableAgents.firstOrNull { it.id == aid } ?: return@setOption
                             scope.pickMode(app.lock, aid, choice, opt.stringValue) {
-                                if (app.hostById(selectedHost.id) === selectedHost &&
-                                    opt in currentPills.modelSheetOptions && form.startAgent(selectedHost.state.value) == aid
+                                if (app.hostById(selectedHost.id) === selectedHost && opt in currentPills.modelSheetOptions &&
+                                    form.selectMode(selectedHost.state.value, shown, optId, value)
                                 ) {
-                                    if (!form.submitting) preparedController.pickOption(selectedHost, aid, optId, value)
+                                    preparedController.pickOption(selectedHost, aid, optId, value)
                                 }
                             }
                         } else {
