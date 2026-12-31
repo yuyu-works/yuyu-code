@@ -308,6 +308,8 @@ export interface UnsavedFile {
  * with unsaved files.
  */
 export interface QuitRequest {
+  /** Save just this page's listed files after the user chose Save in the quit dialog. */
+  saveOnly?: true
   id: number
   /** `restart`: the user asked for one, as to turn debug mode on or off. */
   reason: 'quit' | 'update' | 'restart' | 'close'
@@ -522,7 +524,7 @@ export interface IpcInvokeContract
   'app:capture-rect': { args: [rect: PageRect]; result: Uint8Array | null }
   // true stops the work and goes on, false stays, 'background' closes the windows and keeps it running.
   'app:respond-quit': {
-    args: [id: number, answer: boolean | 'background' | 'when-idle']
+    args: [id: number, answer: boolean | 'save' | 'background' | 'when-idle']
     result: void
   }
   'app:restart': { args: []; result: void }
@@ -1719,7 +1721,7 @@ export interface YuyuApi
     bundleIconStatus(): Promise<AppIconBundleStatus>
     /** That part of this window as it is on screen, as PNG bytes; null where it cannot be read. */
     captureRect(rect: PageRect): Promise<Uint8Array | null>
-    respondQuit(id: number, answer: boolean | 'background' | 'when-idle'): Promise<void>
+    respondQuit(id: number, answer: boolean | 'save' | 'background' | 'when-idle'): Promise<void>
     /** Restarts this desktop copy of Kettu through the main quit/restart flow. */
     restart(): Promise<void>
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void

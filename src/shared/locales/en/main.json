@@ -133,6 +133,7 @@
     "untitledSession": "Untitled session",
     "listSeparator": ", ",
     "titleClose": "Close the window?",
+    "saveFailed": "Could not confirm these files were saved.",
     "flush": {
       "failed": "A reply couldn’t be sent or a draft couldn’t be saved.",
       "changed": "There are new unsaved changes.",

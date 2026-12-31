@@ -108,7 +108,7 @@ export type QuitReason = Exclude<QuitRequest['reason'], 'close'> | 'move'
  * Stop and go on, stay, close the windows and keep the work running in the background, or restart
  * to update once the working sessions finish.
  */
-export type QuitAnswer = boolean | 'background' | 'when-idle'
+export type QuitAnswer = boolean | 'save' | 'background' | 'when-idle'
 
 interface AskResolution {
   answer: QuitAnswer
@@ -186,6 +186,10 @@ export class QuitFlow {
   private readonly unsavedGuards = new Map<number, string[]>()
   /** Pages that currently hold pending work to flush before main stops background hosts. */
   private readonly pendingFlush = new Map<number, PendingFlush>()
+  private readonly fileSaves = new Map<
+    number,
+    { owner: WebContents; finish: (saved: boolean) => void }
+  >()
   private nextFlushVersion = 1
   private readonly flushWarnings = new Map<number, AbortController>()
   /** Active `app:flush-before-quit` waiters keyed by `<flushId>:<webContentsId>`. */
@@ -355,8 +359,16 @@ export class QuitFlow {
   }
 
   /** The renderer's answer to `app:confirm-quit`. */
-  respond(id: number, answer: QuitAnswer): void {
-    if (this.pending?.request.id !== id) return
+  respond(id: number, answer: QuitAnswer, sender?: WebContents): void {
+    const save = this.fileSaves.get(id)
+    if (save && save.owner === sender && typeof answer === 'boolean') return save.finish(answer)
+    if (this.pending?.request.id !== id || (sender && this.pending.contents !== sender)) return
+    if (
+      answer === 'save' &&
+      (!this.pending.request.unsaved.length ||
+        !['quit', 'restart'].includes(this.pending.request.reason))
+    )
+      return
     if (answer === 'background' && !this.pending.request.keepRunning) return
     if (answer === 'when-idle' && !this.pending.request.whenIdle) return
     this.pending.resolve({ answer, by: 'local' })
@@ -411,6 +423,8 @@ export class QuitFlow {
 
   /** The page had no listener for `app:confirm-quit`; ask natively instead for local prompts. */
   unhandled(id: number, webContents: WebContents): void {
+    const save = this.fileSaves.get(id)
+    if (save?.owner === webContents) return save.finish(false)
     if (this.pending?.request.id !== id || this.pending.contents !== webContents) return
     this.pending.fallBack()
   }
@@ -580,6 +594,7 @@ export class QuitFlow {
   /** The system is going down: no question would get an answer in time. */
   systemShutdown(): void {
     this.systemShuttingDown = true
+    for (const save of this.fileSaves.values()) save.finish(false)
     for (const warning of this.flushWarnings.values()) warning.abort()
     this.settlePendingForShutdown()
   }
@@ -697,6 +712,57 @@ export class QuitFlow {
     if (queued) {
       this.request(queued.reason, queued.confirmed, queued.resumeAfterUpdate, queued.options)
     }
+  }
+
+  private async saveShownFiles(shown: Map<number, UnsavedFile[]>): Promise<boolean> {
+    const results = await Promise.all(
+      [...shown].map(async ([page, files]) => {
+        if (!files.length) return []
+        const owner = liveContents(this.windowFor(page))
+        if (!owner) return files
+        const id = this.nextId++
+        const saved = await new Promise<boolean>((resolve) => {
+          const finish = (ok: boolean) => {
+            if (!this.fileSaves.delete(id)) return
+            clearTimeout(timer)
+            leave()
+            resolve(ok)
+          }
+          const timer = setTimeout(() => finish(false), 15_000)
+          const leave = onPageGone(owner, () => finish(false))
+          this.fileSaves.set(id, { owner, finish })
+          try {
+            sendEvent(owner, 'app:confirm-quit', {
+              id,
+              reason: 'quit',
+              saveOnly: true,
+              unsaved: files,
+              sessions: [],
+              terminals: [],
+              keepRunning: false,
+              whenIdle: false,
+            })
+          } catch {
+            finish(false)
+          }
+        })
+        const requested = new Set(files.map(fileKey))
+        const dirty = this.unsaved.get(page)?.filter((file) => requested.has(fileKey(file))) ?? []
+        return dirty.length || saved ? dirty : files
+      }),
+    )
+    if (this.systemShuttingDown) return true
+    const failures = results.flat()
+    if (!failures.length) return true
+    const options: Electron.MessageBoxOptions = {
+      type: 'warning',
+      message: t('quit.saveFailed'),
+      detail: failures.map((file) => [file.projectPath, file.path].join(' / ')).join('\n'),
+    }
+    const window = shownWindow()
+    const warning = window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options)
+    void warning.catch((error: unknown) => log.error('Could not show file save failure', error))
+    return false
   }
 
   private nextUnsavedChanges(
@@ -838,6 +904,10 @@ export class QuitFlow {
           if (isUpdate && !resolution.silent && runId === this.runSeq) {
             this.deps.onUpdateConfirmation?.(null)
           }
+        }
+        if (resolution.answer === 'save' && !this.systemShuttingDown) {
+          resolution.answer = await this.saveShownFiles(shownFiles)
+          shownFiles.clear()
         }
         const { answer } = resolution
         if (!this.systemShuttingDown) {

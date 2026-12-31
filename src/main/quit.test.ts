@@ -601,6 +601,63 @@ describe('QuitFlow unresponsive page fallback and shutdown handling', () => {
 })
 
 describe('QuitFlow pre-shutdown window flush', () => {
+  it.each(['saved', 'failed', 'silent', 'dirty', 'shutdown', 'discard'])(
+    'requires each file owner to acknowledge save before quit (%s)',
+    async (outcome) => {
+      vi.useFakeTimers()
+      const a = new FakeWindow()
+      const b = new FakeWindow(2)
+      mockState.windows = [a, b]
+      mockState.currentWindow = a
+      const { quit, shutDown } = makeQuitFlow({ busySessions: async () => [] })
+      const local = { projectPath: '/a', path: 'one.ts' }
+      const other = { projectPath: '/b', path: 'other.ts' }
+      quit.setUnsaved(a.webContents as never, [local])
+      quit.setUnsaved(b.webContents as never, [other])
+      quit.request('quit')
+      await flushMicrotasks()
+      const prompt = mockState.sendEvent.mock.lastCall![2] as { id: number; unsaved: unknown[] }
+      expect(prompt.unsaved).toEqual([local, other])
+      quit.respond(prompt.id, outcome === 'discard' ? true : 'save', a.webContents as never)
+      await flushMicrotasks()
+      if (outcome === 'discard') {
+        expect(shutDown).toHaveBeenCalledOnce()
+        expect(mockState.sendEvent).toHaveBeenCalledOnce()
+        return
+      }
+      expect(shutDown).not.toHaveBeenCalled()
+      const saves = mockState.sendEvent.mock.calls.slice(1)
+      expect(saves).toHaveLength(2)
+      for (const [page, , request] of saves) {
+        expect(request).toMatchObject({
+          saveOnly: true,
+          unsaved: [page === a.webContents ? local : other],
+        })
+      }
+      const first = saves[0]![2] as { id: number }
+      const second = saves[1]![2] as { id: number }
+      quit.setUnsaved(a.webContents as never, [])
+      quit.respond(first.id, true, a.webContents as never)
+      if (outcome === 'saved') quit.setUnsaved(b.webContents as never, [])
+      quit.respond(second.id, true, a.webContents as never)
+      await flushMicrotasks()
+      expect(shutDown).not.toHaveBeenCalled()
+      if (outcome === 'silent') await vi.runAllTimersAsync()
+      else if (outcome === 'shutdown') quit.systemShutdown()
+      else quit.respond(second.id, outcome !== 'failed', b.webContents as never)
+      await flushMicrotasks()
+      if (outcome === 'saved' || outcome === 'shutdown') {
+        expect(shutDown).toHaveBeenCalledOnce()
+        expect(mockState.showMessageBox).not.toHaveBeenCalled()
+      } else {
+        expect(shutDown).not.toHaveBeenCalled()
+        const detail = (mockState.showMessageBox.mock.lastCall![1] as { detail: string }).detail
+        expect(detail).toContain('other.ts')
+        expect(detail).not.toContain('one.ts')
+      }
+    },
+  )
+
   it.each(['quit', 'close'])('flushes a slow snooze without warning on %s', async (action) => {
     vi.useFakeTimers()
     const win = new FakeWindow()
