@@ -167,7 +167,9 @@ describe('web notifyAttention', () => {
     expect(instances).toHaveLength(1)
     instances[0]!.onclick!.call({} as Notification, {} as Event)
     expect(open).toHaveBeenCalledWith({ kind: 'open-usage' })
-    const showNotification = vi.fn(async (_title: string, _options?: NotificationOptions) => {})
+    const showNotification = vi.fn<(title: string, options?: NotificationOptions) => Promise<void>>(
+      async () => undefined,
+    )
     vi.stubGlobal('navigator', {
       serviceWorker: { getRegistration: async () => ({ showNotification }) },
     })
