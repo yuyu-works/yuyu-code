@@ -546,6 +546,7 @@ struct HomeView: View {
           HomePreviewTail(
             preview: preview, title: Text("All \(item.sessionCount) sessions", tableName: "Yuyu"),
             shortened: shortened, dim: item.host.isOffline,
+            leading: { WorkflowMovedNotice.rowCount(for: item) },
             agent: { $0.nodes.first?.cardAgent(in: app) },
             name: { $0.nodes.first?.title ?? "" },
             toggle: { fold(item.foldKey, open: true, shortened: !shortened) },
