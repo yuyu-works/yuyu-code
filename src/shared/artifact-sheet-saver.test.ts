@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parseWorkbook, SHEET_LIMITS } from './artifact-sheet'
 import {
   applyBookKept,
   bookKeptOf,
@@ -832,6 +833,7 @@ describe('an edit that did not save (#10516)', () => {
             canEdit: true,
             isHead: true,
             applyWorkbook: (text) => {
+              if ('problems' in parseWorkbook(text)) return false
               grid = text
               return true
             },
@@ -843,6 +845,48 @@ describe('an edit that did not save (#10516)', () => {
     }
     return { versions, link, kept, frame }
   }
+
+  async function withRejectedDraft() {
+    const { frame, kept, link, versions } = host()
+    const first = frame()
+    const rejected = sheetJson({ A1: 'first', U1: 'x'.repeat(SHEET_LIMITS.text + 1) })
+    const draft = bookKeptOf(versions[0]!, rejected, 1, false, true)!
+    kept.now = draft
+    expect(await first.restore()).toBe('conflict')
+    first.saver.markEdited(true)
+    expect(kept.now).toEqual(draft)
+    return { first, frame, kept, link, versions }
+  }
+
+  it('restores the newer edit after a rejected draft, a failed write and a reload', async () => {
+    const { first, link, frame, versions, kept } = await withRejectedDraft()
+    const edited = sheetJson({ A1: 7 })
+    link.down = true
+    await first.edit(edited)
+    expect(first.states.at(-1)).toBe('failed')
+    first.saver.dispose()
+
+    const second = frame()
+    expect(await second.restore()).toBe('applied')
+    expect(second.grid()).toBe(edited)
+    link.down = false
+    await second.saver.retry()
+    expect(versions).toEqual([sheetJson({ A1: 'first' }), edited])
+    expect(kept.now).toBeNull()
+    second.saver.dispose()
+  })
+
+  it('clears a rejected draft when a newer edit saves and never retries the old text', async () => {
+    const { first, versions, kept } = await withRejectedDraft()
+    const edited = sheetJson({ A1: 7 })
+    await first.edit(edited)
+    expect(versions.at(-1)).toBe(edited)
+    expect(first.states.at(-1)).toBe('saved')
+    expect(kept.now).toBeNull()
+    await first.saver.retry()
+    expect(versions).toEqual([sheetJson({ A1: 'first' }), edited])
+    first.saver.dispose()
+  })
 
   it('is there whole in the next frame after a small and then a large one, and goes once saved', async () => {
     const { versions, link, kept, frame } = host()

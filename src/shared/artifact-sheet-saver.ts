@@ -4,6 +4,7 @@
 // generation so late writes never clobber a newly loaded version or another artifact.
 
 import { KEPT_WHOLE_CHARS } from './artifact-kept'
+import { parseWorkbook } from './artifact-sheet'
 import { hashWorkbookText } from './artifact-sheet-hash'
 import {
   BOOK_KEPT_CHARS,
@@ -202,6 +203,9 @@ export function createSheetSaveController(
   // An edit that did not save and that the grid does not show, since it was made on a version
   // before the one shown. It is told as unsaved until Retry writes it.
   let stranded: BookKept | null = null
+  // A patch on the displayed version that the grid could not load. Only a real
+  // replacement edit on that version can supersede it without saving it first.
+  let rejected: BookKept | null = null
   // Drafts waiting for the write in flight, oldest first: at most one per generation, each with the
   // version it was made on.
   let queued: Array<{ base: SheetLoaded; text: string; generation: number }> = []
@@ -224,8 +228,9 @@ export function createSheetSaveController(
     undo: boolean,
     kept?: BookKept | null,
   ): void {
-    if (stranded) {
-      kept = stranded
+    const offGrid = stranded ?? rejected
+    if (offGrid) {
+      kept = offGrid
       if (next === 'saved') {
         next = 'conflict'
         version = null
@@ -247,9 +252,31 @@ export function createSheetSaveController(
     }
   }
 
-  function readDirtySnapshot(baseline: SheetLoaded): { text: string; unchanged: boolean } | null {
+  function keepEdit(base: SheetLoaded, snap: SheetSnapshot | null): void {
+    if (snap) {
+      pendingText = snap.text
+      pendingKept = bookKeptOf(base.text, snap.text, base.version, true, true)
+      if (
+        rejected?.version === base.version &&
+        !snap.unchanged &&
+        pendingKept &&
+        'book' in parseWorkbook(snap.text)
+      ) {
+        rejected = null
+      }
+    }
+    if (saveState !== 'editing' || pendingKept) {
+      reportSave('editing', null, false, pendingKept ?? undefined)
+    }
+  }
+
+  function readDirtySnapshot(baseline: SheetLoaded): SheetSnapshot | null {
     const live = handlers.readSnapshot(baseline.text)
-    if (live) return live
+    if (live) {
+      // The grid can be unavailable at markEdited and ready by the time we flush.
+      if (rejected && !live.unchanged) keepEdit(baseline, live)
+      return live
+    }
     if (pendingText !== null) {
       return { text: pendingText, unchanged: sameText(baseline.text, pendingText) }
     }
@@ -319,6 +346,7 @@ export function createSheetSaveController(
             pendingKept = null
           }
           if (stranded && hashWorkbookText(text) === stranded.hash) stranded = null
+          if (rejected && hashWorkbookText(text) === rejected.hash) rejected = null
           reportSave('saved', result.version, true, null)
           if (pendingText !== null && (scheduled || again || queued.length > 0)) {
             // Typed on while it saved: what is newer than the version is kept as well.
@@ -469,13 +497,7 @@ export function createSheetSaveController(
       return
     }
     scheduled = true
-    if (snap) {
-      pendingText = snap.text
-      pendingKept = bookKeptOf(shownState.text, snap.text, shownState.version, true, true)
-    }
-    if (saveState !== 'editing' || pendingKept) {
-      reportSave('editing', null, false, pendingKept ?? undefined)
-    }
+    keepEdit(shownState, snap)
     timer = setTimeout(() => {
       timer = undefined
       void flushInternal({ force: false })
@@ -505,18 +527,19 @@ export function createSheetSaveController(
     return resolved?.kind === 'patched' ? resolved.text : null
   }
 
-  function unstrand(): void {
-    stranded = null
+  function unstrand(kept: BookKept): void {
+    if (stranded === kept) stranded = null
+    if (rejected === kept) rejected = null
     if (isUnsaved(saveState) && shownState) reportSave('saved', shownState.version, !!before, null)
   }
 
   async function retry(): Promise<void> {
-    const kept = stranded
+    const kept = stranded ?? rejected
     // An edit made since goes first.
     if (!kept || pendingText !== null || scheduled || busy) return flushInternal({ force: true })
     const text = await readStranded(kept).catch(() => null)
-    if (stranded !== kept || !shownState || scheduled || busy) return
-    if (text === 'landed') return unstrand()
+    if ((stranded ?? rejected) !== kept || !shownState || scheduled || busy) return
+    if (text === 'landed') return unstrand(kept)
     if (text === null) return reportSave('conflict', null, false)
     // The user asked for their own text over the newer version, which stays in the history.
     handlers.onRestored?.({ version: shownState.version, text })
@@ -585,16 +608,14 @@ export function createSheetSaveController(
       // The last save of a window that closed may have landed unseen, with others after it.
       void readStranded(mine).then(
         (text) => {
-          if (text === 'landed' && stranded === mine) unstrand()
+          if (text === 'landed' && stranded === mine) unstrand(mine)
         },
         () => {},
       )
       return 'conflict'
     }
     if (!restoreOptions.applyWorkbook(resolved.text)) {
-      // The unchanged grid is not proof that this edit landed. Keep it off-grid
-      // just like a draft from another version, including through repeated Retry.
-      stranded = { ...kept, autoSave: false }
+      rejected = { ...kept, autoSave: false }
       reportSave('conflict', null, false)
       return 'conflict'
     }
