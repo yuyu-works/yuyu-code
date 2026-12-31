@@ -9,7 +9,7 @@
 
 import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
-import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { isAgentId } from '@shared/agents'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
@@ -673,6 +673,9 @@ export class WorkflowLibrary {
     return this.queued(async () => {
       this.checkRemovable(workflowId)
       try {
+        if (!(await lstat(this.deps.dir)).isDirectory()) {
+          throw new HostError('conflict', t('workflow.changedSinceDelete'))
+        }
         const files = await this.matchingFilesStrict(workflowId)
         const shown = await this.readOne(workflowId, files)
         if (
@@ -686,7 +689,20 @@ export class WorkflowLibrary {
         }
         await rm(shown.file)
         const remaining = (await this.matchingFilesStrict(workflowId)).length > 0
-        if (!remaining) await this.clearRemovedWorkflow(workflowId)
+        if (!remaining) {
+          this.approvedSynced.delete(workflowId)
+          const record = this.data.entries[workflowId]
+          if (record) {
+            record.approved = null
+            delete record.approvedAt
+            delete record.changedHash
+            delete record.changedAt
+          }
+          for (const pick of Object.values(this.data.pins[workflowId] ?? {})) {
+            delete pick.permissionMode
+          }
+          this.save()
+        }
         return { remaining }
       } finally {
         this.deps.changed?.()

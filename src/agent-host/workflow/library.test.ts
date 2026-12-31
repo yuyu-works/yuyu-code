@@ -853,7 +853,7 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
     return { dir, library }
   }
 
-  it('removes a single broken file together with its approval, pending copy, pins and record', async () => {
+  it('revokes the last broken file approval without removing recoverable copies', async () => {
     const root = tempDir()
     let upstream = VALID_WORKFLOW('Solo')
     const { dir, library } = await makeLibrary(root, () => upstream)
@@ -862,12 +862,20 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
       url: 'https://github.com/o/r/blob/main/solo.yaml',
     })
     await library.approve(entry.id, entry.hash)
-    await library.setPin(entry.id, 'work', { agentId: 'codex', model: null, effort: null })
+    await library.setPin(entry.id, 'work', {
+      agentId: 'codex',
+      model: null,
+      effort: null,
+      permissionMode: 'full-access',
+    })
     upstream = VALID_WORKFLOW('Solo').replace('Do the work.', 'Solo next.')
     await library.update(entry.id)
     const filePath = path.join(dir, `${entry.id}.yaml`)
     writeFileSync(filePath, BROKEN_YAML, 'utf8')
 
+    const backup = path.join(dir, '.replaced', entry.id, 'earlier.yaml')
+    mkdirSync(path.dirname(backup), { recursive: true })
+    writeFileSync(backup, 'earlier version')
     const before = await library.list()
     expect(before).toHaveLength(1)
     expect(before[0]).toMatchObject({ id: entry.id, workflow: null, file: filePath })
@@ -880,16 +888,52 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
     await library.flush()
 
     expect(existsSync(filePath)).toBe(false)
-    expect(existsSync(path.join(dir, '.approved', `${entry.id}.yaml`))).toBe(false)
-    expect(existsSync(path.join(dir, '.pending', `${entry.id}.yaml`))).toBe(false)
-    expect(library.pins(entry.id)).toEqual({})
-    const saved = JSON.parse(readFileSync(path.join(root, 'state', 'workflows.json'), 'utf8')) as {
-      entries: Record<string, unknown>
-      pins: Record<string, unknown>
-    }
-    expect(saved.entries[entry.id]).toBeUndefined()
-    expect(saved.pins[entry.id]).toBeUndefined()
+    expect(readFileSync(path.join(dir, '.pending', `${entry.id}.yaml`), 'utf8')).toBe(upstream)
+    expect(readFileSync(backup, 'utf8')).toBe('earlier version')
+    expect(existsSync(path.join(dir, '.approved', `${entry.id}.yaml`))).toBe(true)
+    expect(library.pins(entry.id).work).toEqual({ agentId: 'codex', model: null, effort: null })
+    await library.load()
     expect(await library.list()).toEqual([])
+    writeFileSync(filePath, VALID_WORKFLOW('Solo'))
+    await expect(library.resolve(entry.id)).rejects.toMatchObject({ code: 'restricted' })
+    expect((await library.read(entry.id)).pending).not.toBeNull()
+  })
+
+  it.each(['.pending', '.approved', '.replaced'])(
+    'leaves a redirected %s folder untouched',
+    async (folder) => {
+      const root = tempDir()
+      const { dir, library } = await makeLibrary(root)
+      mkdirSync(dir, { recursive: true })
+      const file = path.join(dir, 'pair.yaml')
+      writeFileSync(file, BROKEN_YAML)
+      const outside = path.join(root, 'outside')
+      const other =
+        folder === '.replaced'
+          ? path.join(outside, 'pair', 'backup.yaml')
+          : path.join(outside, 'pair.yaml')
+      mkdirSync(path.dirname(other), { recursive: true })
+      writeFileSync(other, 'unrelated')
+      symlinkSync(outside, path.join(dir, folder), 'junction')
+      const [broken] = await library.list()
+      await library.removeBroken('pair', file, broken!.hash)
+      expect(readFileSync(other, 'utf8')).toBe('unrelated')
+    },
+  )
+
+  it('refuses a redirected workflow library root', async () => {
+    const root = tempDir()
+    const { dir, library } = await makeLibrary(root)
+    const outside = path.join(root, 'outside')
+    mkdirSync(outside)
+    symlinkSync(outside, dir, 'junction')
+    const file = path.join(dir, 'pair.yaml')
+    writeFileSync(file, BROKEN_YAML)
+    const [broken] = await library.list()
+    await expect(library.removeBroken('pair', file, broken!.hash)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(readFileSync(file, 'utf8')).toBe(BROKEN_YAML)
   })
 
   it.each([
