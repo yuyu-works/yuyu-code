@@ -61,15 +61,45 @@ it('keeps independent edits from windows that opened the same draft', async () =
   const second = { ...initial, name: 'Handbook' }
   // Both editors started with the published version, before there was a draft.
   await Promise.all([
-    draft({ ...scope, values: first, changed: ['body'] }),
-    draft({ ...scope, values: second, changed: ['name'] }),
+    draft({ ...scope, values: first, changed: { body: initial.body } }),
+    draft({ ...scope, values: second, changed: { name: initial.name } }),
   ])
   expect(await draft(scope)).toEqual({ ...first, name: second.name })
-  await draft({ ...scope, values: { ...first, summary: '' }, changed: ['summary'] })
+  await draft({
+    ...scope,
+    values: { ...first, summary: '' },
+    changed: { summary: initial.summary },
+  })
   await draft({ ...scope, values: second, discard: true })
   expect(await draft(scope)).toEqual({ ...first, name: second.name, summary: '' })
-  await draft({ ...scope, values: { ...first, body: 'YPRK-TEST' }, changed: ['body'] })
+  await draft({ ...scope, values: { ...first, body: 'YPRK-TEST' }, changed: { body: first.body } })
   expect(await draft(scope)).toEqual({ ...first, name: second.name, summary: '' })
+})
+
+it('distinguishes stored and filtered drafts and preserves a conflicting edit', async () => {
+  const { owner, teams, teamId } = await approvedDesktop()
+  const scope = {
+    form: 'resource',
+    instanceId: owner.instanceId,
+    myAccountId: owner.accountId,
+    teamId,
+  }
+  const draft = (patch: object = {}) =>
+    teams.formDraft(parseTeamFormRequest({ ...scope, ...patch }))
+  const before = { name: 'Guide', kind: 'prompt', body: 'Text' }
+  const first = { ...before, body: 'Intro. Text' }
+  const second = { ...before, body: 'Text. Outro' }
+  expect(await draft({ values: before })).toEqual(before)
+  expect(await draft({ values: { ...before, body: 'x'.repeat(43) } })).toBeNull()
+  expect(await draft()).toEqual(before)
+  expect(await draft({ values: first, changed: { body: 'Text' } })).toEqual(first)
+  expect(await draft({ values: second, changed: { body: 'Text' } })).toEqual(first)
+  expect(await draft()).toEqual(first)
+  const merged = { ...first, name: 'Handbook' }
+  expect(
+    await draft({ values: { ...before, name: 'Handbook' }, changed: { name: 'Guide' } }),
+  ).toEqual(merged)
+  expect(await draft()).toEqual(merged)
 })
 
 it('rejects malformed scope IDs and never stores credentials pasted into a normal field', async () => {
@@ -83,7 +113,15 @@ it('rejects malformed scope IDs and never stores credentials pasted into a norma
   }
   expect(() => parseTeamFormRequest({ ...scope, resourceId: '../x' })).toThrow()
   const values = { kind: 'skill', name: 'Text', body: 'Example' }
-  for (const changed of ['body', [], ['description'], ['recoveryDraftToken'], ['__proto__']]) {
+  for (const changed of [
+    'body',
+    [],
+    {},
+    { description: '' },
+    { body: 1 },
+    { recoveryDraftToken: '' },
+    { ['__proto__']: '' },
+  ]) {
     expect(() => parseTeamFormRequest({ ...scope, values, changed })).toThrow()
   }
   for (const body of [

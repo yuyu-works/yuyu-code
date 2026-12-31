@@ -29,6 +29,7 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { useTeamDraft } from './use-team-draft'
+import { TeamDraftNotice } from './team-draft-notice'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { buildConfirmedGroups, recoveryAnswersMatch } from './team-ui-model'
 import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
@@ -640,6 +641,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         />
       )}
 
+      <TeamDraftNotice draft={draft} />
       {error && (
         <div className="yy-team-banner mt-4" data-tone="bad" role="alert">
           <TeamIcon icon={Alert02Icon} size={16} />

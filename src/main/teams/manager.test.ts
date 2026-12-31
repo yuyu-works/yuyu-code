@@ -2844,6 +2844,33 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     if (!ycrsReject.ok) expect(ycrsReject.code).toBe('offline_only')
   })
 
+  it('rejects an editor that queued publication before another window published', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const input = {
+      teamId,
+      scope: 'team' as const,
+      kind: 'prompt' as const,
+      name: 'Guide',
+      body: 'First',
+    }
+    const first = await owner.publishResourceVersion(input)
+    if (!first.ok) throw new Error(first.code)
+    const { resourceId } = first.data
+    const page = {}
+    const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+    await owner.formDraft({ teamId, instanceId, myAccountId, resourceId, form: 'resource' }, page)
+    const next = await owner.publishResourceVersion({ ...input, resourceId, body: 'Other window' })
+    expect(next.ok).toBe(true)
+    const writes = sent.length
+    const stale = await owner.publishResourceVersion(
+      { ...input, resourceId, name: 'New name' },
+      page,
+    )
+    expect(stale).toMatchObject({ ok: false, message: 'version_conflict' })
+    expect(sent.slice(writes).some((entry) => entry.startsWith('PUT '))).toBe(false)
+  })
+
   it('manages projects, repositories, team/project resources, activations/deactivations, and withdrawals via cloud routes', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner, 'Mobile Core')

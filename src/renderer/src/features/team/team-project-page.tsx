@@ -39,6 +39,7 @@ import {
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { OwnDeviceGate } from './own-device-card'
 import { useTeamDraft } from './use-team-draft'
+import { TeamDraftNotice } from './team-draft-notice'
 import { TeamConnectionNotice } from './team-connection'
 import { TeamPausedNotice, TeamWebNotice } from './team-notices'
 import { RolledBackNotice } from './team-restore'
@@ -463,6 +464,7 @@ function Project({
           />
         )}
 
+        <TeamDraftNotice draft={draft} />
         {error && (
           <div className="yy-team-banner mt-4" data-tone="bad" role="alert">
             <TeamIcon icon={Alert02Icon} size={16} />

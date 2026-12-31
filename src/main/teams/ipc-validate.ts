@@ -153,17 +153,15 @@ export function parseTeamFormRequest(raw: unknown): TeamFormRequest {
   }
   const values = input.values === undefined ? undefined : parseTeamFormFields(form, input.values)
   const discard = parseOptionalBooleanField(input.discard, 'discard')
-  const { changed } = input
-  if (
-    changed !== undefined &&
-    (!values ||
-      discard ||
-      !Array.isArray(changed) ||
-      !changed.length ||
-      changed.length > Object.keys(values).length ||
-      changed.some((key) => typeof key !== 'string' || !Object.hasOwn(values, key)))
-  ) {
-    throw new TypeError('Invalid team draft fields')
+  let changed: Partial<TeamFormFields> | undefined
+  if (input.changed !== undefined) {
+    const patch = asPlainObject(input.changed, 'changed')
+    const fields = Object.keys(patch) as (keyof TeamFormFields)[]
+    if (!values || discard || !fields.length || fields.some((key) => !Object.hasOwn(values, key))) {
+      throw new TypeError('Invalid team draft fields')
+    }
+    const before = parseTeamFormFields(form, { ...values, ...patch })
+    changed = Object.fromEntries(fields.map((key) => [key, before[key]]))
   }
   return {
     form,

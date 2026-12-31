@@ -644,8 +644,8 @@ export interface TeamFormScope {
 export interface TeamFormRequest extends TeamFormScope {
   /** Omitted to read. A discard compares against the submitted values before removing them. */
   values?: TeamFormFields
-  /** Merge only these fields when another window has saved a draft. Omit for a full write. */
-  changed?: Array<keyof TeamFormFields>
+  /** Per edited field, the value seen before editing. Only used by the desktop draft store. */
+  changed?: Partial<TeamFormFields>
   discard?: boolean
 }
 
@@ -657,6 +657,7 @@ export interface TeamsApi {
   setActiveTeam(teamId: string | null): Promise<TeamsSnapshot>
   prepareRecoveryCode(kind: 3 | 4): Promise<TeamActionResult<PreparedRecoveryCode>>
   cancelRecoveryDraft(draftToken: string): Promise<void>
+  /** Writes return the stored fields, or null if skipped. Storage failures reject. */
   formDraft?(input: TeamFormRequest): Promise<TeamFormFields | null>
   createTeam(input: CreateTeamInput): Promise<TeamActionResult<CreateTeamResult>>
   createInvite(input: CreateInviteInput): Promise<TeamActionResult<TeamInviteRecord>>

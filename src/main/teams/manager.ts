@@ -204,7 +204,7 @@ import {
   type StoredTeamSecrets,
   type StoredTeamState,
 } from './storage'
-import { teamFormDraft, type TeamFormRequest } from './form-drafts'
+import { publicationVersion, teamFormDraft, type TeamFormRequest } from './form-drafts'
 import { prepareList, type ListAction } from './list-publication'
 import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
 import {
@@ -1046,10 +1046,10 @@ export class TeamManager {
     }
   }
 
-  formDraft(input: TeamFormRequest) {
+  formDraft(input: TeamFormRequest, page?: object) {
     const key = input.teamId ?? 'create'
     const account = this.syncs.find(input.instanceId)
-    const run = () => teamFormDraft(this.options, account, this.details.get(key), input)
+    const run = () => teamFormDraft(this.options, account, this.details.get(key), input, page)
     return this.exclusive(key, this.syncs.project(account, run))
   }
 
@@ -6900,6 +6900,7 @@ export class TeamManager {
   /** Publishes an encrypted plain-text skill or prompt version (type 3; does NOT auto-activate). */
   async publishResourceVersion(
     input: PublishResourceInput,
+    page?: object,
   ): Promise<TeamActionResult<{ resourceId: string; version: number; digestHex: string }>> {
     const checkPlain = validatePlainTextResource({
       kind: input.kind,
@@ -6921,12 +6922,9 @@ export class TeamManager {
     const teamReplay = this.replayTeamChain(ctx, input.teamId, localState.teamChain)
     const detail = this.details.get(input.teamId)
     const resourceId = input.resourceId ?? generateUuidV4()
-    const existingVersions = (detail?.resources ?? []).filter(
-      (r) => r.scope === input.scope && r.resourceId === resourceId,
-    )
-    const nextVersion =
-      existingVersions.length > 0 ? Math.max(...existingVersions.map((v) => v.version)) + 1 : 1
-    const isNew = existingVersions.length === 0
+    const nextVersion = await publicationVersion(this.options, ctx, detail, input, page)
+    if (!nextVersion) return { ok: false, code: 'validation', message: 'version_conflict' }
+    const isNew = nextVersion === 1
 
     const signing = toSigningDevice(secrets.device)
     const rawPayload = encodeResourceVersion({

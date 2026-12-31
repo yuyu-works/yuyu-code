@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type {
   TeamFormFields,
@@ -138,7 +138,7 @@ it.each([
 ] as const)(
   'keeps a shared resource in team scope for a team %s and project %s',
   async (teamRole, role) => {
-    const formDraft = vi.fn<NonNullable<TeamsApi['formDraft']>>().mockResolvedValue(null)
+    const formDraft = vi.fn(resourceDraftApi().formDraft)
     const publishResourceVersion = vi.fn().mockResolvedValue({ ok: false, code: 'network' })
     const view = await openPage({ formDraft, publishResourceVersion }, 'project', role)
     showSharedResource(teamRole)
@@ -157,10 +157,159 @@ it.each([
   },
 )
 
+function resourceDraftApi() {
+  let saved: TeamFormFields | null = null
+  const formDraft = async ({ values, changed, discard }: TeamFormRequest) => {
+    if (!values) return saved
+    if (discard) saved = null
+    else if (saved && changed) {
+      for (const key of Object.keys(changed) as (keyof TeamFormFields)[])
+        saved = { ...saved, [key]: values[key] }
+    } else saved = { ...values }
+    return saved
+  }
+  return {
+    formDraft,
+    publishResourceVersion: vi.fn().mockResolvedValue({ ok: false, code: 'network' }),
+    get saved() {
+      return saved
+    },
+  }
+}
+
+it('requires review when a newer resource version arrives while editing', async () => {
+  const api = resourceDraftApi()
+  const view = await openPage(api, null)
+  showSharedResource('admin')
+  fireEvent.click(view.getByRole('button', { name: 'Edit' }))
+  await settle()
+  expect(view.getByDisplayValue('Original')).toBeTruthy()
+  fireEvent.change(view.getByLabelText('Resource name'), { target: { value: 'Revised' } })
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  const snapshot = useTeamsStore.getState().snapshot!
+  const team = snapshot.byTeamId.team!
+  const updated = { ...team.resources[0]!, version: 2, body: 'Newly published content' }
+  act(() => {
+    useTeamsStore.setState({
+      snapshot: { ...snapshot, byTeamId: { team: { ...team, resources: [updated] } } },
+    })
+  })
+  fireEvent.click(view.getByRole('button', { name: 'Publish' }))
+  await settle()
+  expect(api.publishResourceVersion).not.toHaveBeenCalled()
+  expect(api.saved).toMatchObject({ name: 'Revised' })
+  expect(view.getByDisplayValue('Newly published content')).toBeTruthy()
+  expect(view.getByRole('alert').textContent).toMatch(/review|refresh|reopen|check|compare/i)
+})
+
+it('requires review before publishing a draft with content saved in another window', async () => {
+  const api = resourceDraftApi()
+  const first = await openPage(api, null)
+  showSharedResource('admin')
+  const second = render(
+    <TooltipProvider>
+      <TeamResourcesPage teamId="team" initialProjectId={null} />
+    </TooltipProvider>,
+  )
+  const writer = within(first.container)
+  const editor = within(second.container)
+  fireEvent.click(writer.getByRole('button', { name: 'Edit' }))
+  fireEvent.click(editor.getByRole('button', { name: 'Edit' }))
+  await settle()
+  fireEvent.change(editor.getByLabelText('Resource name'), { target: { value: 'Revised' } })
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  fireEvent.change(writer.getByRole('textbox', { name: 'Content' }), {
+    target: { value: 'New content' },
+  })
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  const merged = { name: 'Revised', body: 'New content' }
+  expect(api.saved).toMatchObject(merged)
+  fireEvent.click(editor.getByRole('button', { name: 'Publish' }))
+  await settle()
+  expect(api.publishResourceVersion).not.toHaveBeenCalled()
+  expect(api.saved).toMatchObject(merged)
+  expect(editor.getByDisplayValue('New content')).toBeTruthy()
+  expect(editor.getByRole('alert').textContent).toMatch(/review|refresh|reopen|check|compare/i)
+})
+
+it.each(['skip', 'error'])(
+  'keeps unwritten fields and warns on exit after an automatic save (%s)',
+  async (failure) => {
+    const initial: TeamFormFields = { name: 'Guide', kind: 'skill', body: 'Before' }
+    let saved = initial
+    let failing = true
+    const formDraft = vi.fn(async ({ values, changed }: TeamFormRequest) => {
+      if (!values) return saved
+      if (failing) {
+        if (failure === 'skip') return null
+        throw new Error('disk full')
+      }
+      for (const key of Object.keys(changed ?? {}) as (keyof TeamFormFields)[]) {
+        saved = { ...saved, [key]: values[key] }
+      }
+      return saved
+    })
+    const setPendingFlush = vi.fn()
+    const onBeforeQuitFlush = vi.fn<NonNullable<typeof kettu.app.onBeforeQuitFlush>>(() => () => {})
+    const view = await openPage({ formDraft }, null, 'lead', false, {
+      ...kettu.app,
+      setPendingFlush,
+      onBeforeQuitFlush,
+    })
+    fireEvent.click(view.getByText('Publish…'))
+    await settle()
+    fireEvent.change(view.getByLabelText('Resource name'), { target: { value: 'Handbook' } })
+    const body = view.getByRole('textbox', { name: 'Content' })
+    fireEvent.change(body, { target: { value: 'x'.repeat(43) } })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 360))
+    })
+    expect(setPendingFlush).toHaveBeenLastCalledWith(true)
+    expect(view.getByRole('alert').textContent).toMatch(/save|draft/i)
+    const flush = onBeforeQuitFlush.mock.calls[0]![0]
+    await act(async () => {
+      expect(await flush()).toBe(false)
+    })
+    expect(saved).toEqual(initial)
+    failing = false
+    fireEvent.change(body, { target: { value: 'Safe text' } })
+    await act(async () => {
+      expect(await flush()).toBe(true)
+    })
+    expect(saved).toMatchObject({ name: 'Handbook', body: 'Safe text' })
+    expect(setPendingFlush).toHaveBeenLastCalledWith(false)
+    expect(view.queryByRole('alert')).toBeNull()
+  },
+)
+
+it('retries a failed read before writing and omits edits undone before saving', async () => {
+  const saved = { name: 'Guide', kind: 'skill' as const, body: 'Old text' }
+  const formDraft = vi
+    .fn<NonNullable<TeamsApi['formDraft']>>()
+    .mockRejectedValueOnce(new Error('unavailable'))
+    .mockImplementation(async ({ values }) => values ?? saved)
+  const view = await openPage({ formDraft }, null)
+  fireEvent.click(view.getByText('Publish…'))
+  await settle()
+  fireEvent.change(view.getByLabelText('Resource name'), { target: { value: 'Guide' } })
+  fireEvent.change(view.getByRole('textbox', { name: 'Content' }), {
+    target: { value: 'New text' },
+  })
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  expect(formDraft).toHaveBeenCalledTimes(3)
+  expect(formDraft).toHaveBeenLastCalledWith(
+    expect.objectContaining({ changed: { body: 'Old text' } }),
+  )
+})
+
 it('keeps saved fields when typing before the draft arrives and leaving', async () => {
   const read = Promise.withResolvers<TeamFormFields>()
   const formDraft = vi.fn((input: TeamFormRequest) =>
-    input.values ? Promise.resolve(null) : read.promise,
+    input.values ? Promise.resolve(input.values) : read.promise,
   )
   const view = await openPage({ formDraft }, null)
   fireEvent.click(view.getByText('Publish…'))
@@ -170,12 +319,12 @@ it('keeps saved fields when typing before the draft arrives and leaving', async 
   read.resolve(saved)
   await settle()
   expect(formDraft).toHaveBeenLastCalledWith(
-    expect.objectContaining({ values: { ...saved, name: 'New name' }, changed: ['name'] }),
+    expect.objectContaining({ values: { ...saved, name: 'New name' }, changed: { name: 'Old' } }),
   )
 })
 
 it('only sends the fields edited since the previous draft save as changes', async () => {
-  const formDraft = vi.fn<NonNullable<TeamsApi['formDraft']>>().mockResolvedValue(null)
+  const formDraft = vi.fn(resourceDraftApi().formDraft)
   const view = await openPage({ formDraft }, null)
   fireEvent.click(view.getByText('Publish…'))
   await settle()
@@ -184,14 +333,14 @@ it('only sends the fields edited since the previous draft save as changes', asyn
   })
   window.dispatchEvent(new Event('pagehide'))
   await settle()
-  expect(formDraft).toHaveBeenLastCalledWith(expect.objectContaining({ changed: ['body'] }))
+  expect(formDraft).toHaveBeenLastCalledWith(expect.objectContaining({ changed: { body: '' } }))
   fireEvent.change(view.getByLabelText('Resource name'), { target: { value: 'Revised' } })
   view.unmount()
   await settle()
   expect(formDraft).toHaveBeenLastCalledWith(
     expect.objectContaining({
       values: expect.objectContaining({ body: 'My draft', name: 'Revised' }),
-      changed: ['name'],
+      changed: { name: '' },
     }),
   )
 })
@@ -203,7 +352,7 @@ it('reads a reopened form only after its previous save has settled', async () =>
     if (!values) return saved
     await write.promise
     saved = values
-    return null
+    return saved
   })
   const first = await openPage({ formDraft }, null)
   fireEvent.click(first.getByText('Publish…'))
@@ -222,7 +371,7 @@ it('reads a reopened form only after its previous save has settled', async () =>
 it('flushes team edits before shutdown and waits until the write settles', async () => {
   const write = Promise.withResolvers<null>()
   const formDraft = vi.fn((input: TeamFormRequest) =>
-    input.values ? write.promise : Promise.resolve(null),
+    input.values ? write.promise.then(() => input.values!) : Promise.resolve(null),
   )
   const setPendingFlush = vi.fn()
   const onBeforeQuitFlush = vi.fn<NonNullable<typeof kettu.app.onBeforeQuitFlush>>(() => () => {})
@@ -249,7 +398,7 @@ it('flushes team edits before shutdown and waits until the write settles', async
   const closing = Promise.all(onBeforeQuitFlush.mock.calls.map(([flush]) => flush())).then(finished)
   await settle()
   expect(inboxUndoQueue.hasPendingWork).toBe(false)
-  expect(setPendingFlush).toHaveBeenCalledTimes(1)
+  expect(setPendingFlush.mock.calls).toEqual([[true], [true]])
   expect(formDraft).toHaveBeenLastCalledWith(
     expect.objectContaining({ values: expect.objectContaining({ body: 'Last edit' }) }),
   )

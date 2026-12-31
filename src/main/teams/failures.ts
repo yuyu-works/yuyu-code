@@ -29,6 +29,8 @@ export type TeamFailure = Extract<TeamActionResult, { ok: false }>
 
 export function mapHttpError(err: TeamHttpError): TeamFailure {
   if (!err.fromServer) return { ok: false, code: 'network', message: err.message }
+  if (err.status === 409 && err.errorCode === 'version_conflict')
+    return { ok: false, code: 'service', message: 'version_conflict' }
   if (err.status === 429 && err.errorCode === 'rate_limited' && err.retryAfterMs) {
     return { ok: false, code: 'rate_limited', retryAfterMs: err.retryAfterMs }
   }

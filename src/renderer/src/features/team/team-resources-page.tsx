@@ -22,6 +22,7 @@ import { useIsWebShrinkOnly, useTeamDetail, useTeamsStore } from '@renderer/stor
 import { ResourceActions } from './use-resource'
 import { OwnDeviceGate } from './own-device-card'
 import { useTeamDraft } from './use-team-draft'
+import { TeamDraftNotice } from './team-draft-notice'
 import { TeamConnectionNotice } from './team-connection'
 import { TeamPausedNotice } from './team-notices'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
@@ -137,10 +138,12 @@ function Resources({
 
   const previousVersion = useMemo(() => {
     const match = editingResourceId
-      ? scopedResources.find((r) => r.resourceId === editingResourceId)
+      ? scopedResources
+          .filter((r) => r.resourceId === editingResourceId && r.scope === source?.scope)
+          .sort((a, b) => b.version - a.version)[0]
       : scopedResources.find((r) => r.name.trim().toLowerCase() === name.trim().toLowerCase())
     return match ?? null
-  }, [editingResourceId, name, scopedResources])
+  }, [editingResourceId, name, scopedResources, source])
 
   const diffLines = useMemo(() => {
     if (!previousVersion) return []
@@ -239,6 +242,45 @@ function Resources({
     setBusy('publish')
     setError(null)
     try {
+      // A write may have merged changes from another window. Show those fields
+      // before sending the full form, then check the publication it was based on.
+      if (!(await draft.check())) {
+        setEditorTab('edit')
+        return
+      }
+      if (source) {
+        const snapshot = api.snapshot ? await api.snapshot() : useTeamsStore.getState().snapshot
+        const current = snapshot?.byTeamId[teamId]
+        const latest = current?.resources
+          .filter(
+            (r) =>
+              r.resourceId === source.resourceId &&
+              r.scope === source.scope &&
+              r.projectId === source.projectId,
+          )
+          .sort((a, b) => b.version - a.version)[0]
+        if (
+          !latest ||
+          latest.withdrawn ||
+          current?.summary.myAccountId !== detail.summary.myAccountId ||
+          current.summary.instanceId !== detail.summary.instanceId
+        ) {
+          setError(t('teamWorkspace.draft.refresh'))
+          return
+        }
+        if (latest.version !== source.version || latest.digestHex !== source.digestHex) {
+          // Keep local edits. Adopt only changes to fields the user left alone.
+          const changedBody = body !== source.body && body !== latest.body
+          draft.change({
+            name: name === source.name ? latest.name : name,
+            body: body === source.body ? latest.body : body,
+          })
+          setSource(latest)
+          setEditorTab(changedBody ? 'diff' : 'edit')
+          setError(t('teamWorkspace.draft.newVersion'))
+          return
+        }
+      }
       const res = await api.publishResourceVersion({
         teamId,
         scope: selectedProjectId ? 'project' : 'team',
@@ -250,7 +292,11 @@ function Resources({
         body,
       })
       if (!res.ok) {
-        setError(formatTeamError(t, res))
+        setError(
+          res.message === 'version_conflict'
+            ? t('teamWorkspace.draft.refresh')
+            : formatTeamError(t, res),
+        )
         return
       }
       draft.discard()
@@ -368,6 +414,7 @@ function Resources({
 
   /** Opens the form, for a new version of `resource` or for a new resource. */
   const compose = (resource: DecryptedResourceVersion | null) => {
+    setError(null)
     // A team resource shown inside a project still belongs to the team.
     if (resource?.scope === 'team' && selectedProjectId) {
       setSelectedProjectId(null)
@@ -532,6 +579,7 @@ function Resources({
 
       {composing && canPublishInScope && (
         <>
+          <TeamDraftNotice draft={draft} />
           <Head
             title={
               editingResourceId

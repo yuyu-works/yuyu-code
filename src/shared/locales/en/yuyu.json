@@ -1230,6 +1230,18 @@
     }
   },
   "teamWorkspace": {
+    "draft": {
+      "failed": "Couldn’t read or save this draft. Your edits are still in this window.",
+      "skipped": "Draft not saved. Check your access and remove any credentials or private codes.",
+      "retry": "Retry",
+      "conflict": "Another window edited the same field. Review the saved draft before choosing which changes to keep.",
+      "compare": "Show saved draft",
+      "load": "Use saved draft",
+      "keep": "Keep my edits",
+      "review": "Another window changed this draft. Review the combined text before publishing again.",
+      "refresh": "The resource or draft has changed. Refresh and review the latest version before publishing.",
+      "newVersion": "A newer version was published. Review the combined text and compare your edits before publishing again."
+    },
     "models": {
       "title": "Model services",
       "intro": "Team tasks can only use services on this list. Members also need to set them up on their own computers. The server can see the addresses and network ranges on this list.",

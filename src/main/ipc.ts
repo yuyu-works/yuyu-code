@@ -1962,9 +1962,9 @@ export function registerIpcHandlers({
   handle('teams:set-active', 1, (_, teamId) =>
     requireTeams().setActiveTeam(teamId === null ? null : parseUuidField(teamId, 'teamId')),
   )
-  handle('teams:form-draft', 1, (_, raw) => {
+  handle('teams:form-draft', 1, ({ sender }, raw) => {
     const input = parseTeamFormRequest(raw)
-    return requireTeams(input.form === 'team' ? 'create' : undefined).formDraft(input)
+    return requireTeams(input.form === 'team' ? 'create' : undefined).formDraft(input, sender)
   })
   handle('teams:prepare-recovery-code', 1, (_, kind) => {
     if (kind !== 3 && kind !== 4) throw new TypeError('Recovery code kind must be 3 or 4')
@@ -2133,9 +2133,9 @@ export function registerIpcHandlers({
     const projectId = parseUuidField(rawProjectId, 'projectId')
     return onTeam(rawTeamId, (teams, teamId) => teams.unbindLocalRepoFolder(teamId, projectId))
   })
-  handle('teams:resource-publish', 1, (_, rawInput) => {
+  handle('teams:resource-publish', 1, ({ sender }, rawInput) => {
     const input = parsePublishResourceInput(rawInput)
-    return onTeam(input.teamId, (teams) => teams.publishResourceVersion(input))
+    return onTeam(input.teamId, (teams) => teams.publishResourceVersion(input, sender))
   })
   handle('teams:resource-activate', 1, (_, rawParams) => {
     const params = parseActivateProjectResourcesInput(rawParams)
