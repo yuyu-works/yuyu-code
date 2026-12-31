@@ -98,8 +98,13 @@ public struct RemoteDesktopClipboardShare: Sendable {
   /// The user pasted. `change` counts what is copied here, and is nil without a text.
   public mutating func paste(change: Int?, read: () -> String?) -> Paste {
     guard let change, change != both else { return .shortcut }
+    return pasteCaptured(change: change, text: read())
+  }
+
+  // The user may have pasted the same text again before the previous read finished.
+  fileprivate mutating func pasteCaptured(change: Int, text: String?) -> Paste {
     // Only remember a declined read while sharing is active.
-    guard let text = read(), !text.isEmpty else {
+    guard let text, !text.isEmpty else {
       if !screenLocked { both = change }
       return .shortcut
     }
@@ -150,7 +155,8 @@ extension RemoteDesktopClipboardShare {
   var text: String? { get set }
   /// Capture the providers for this paste before another copy can replace them.
   func alternateText(change: Int) -> Task<String?, Never>?
-  func readImage(change: Int) async -> Data?
+  /// Obtain access during the gesture. Load the full image only when its turn arrives.
+  func imageReader(change: Int) -> @MainActor () async -> Data?
   func writeImage(
     _ bytes: Data, type: String, expectedChange: Int, ifCurrent: @escaping @Sendable () -> Bool
   ) async -> Int?
@@ -183,7 +189,7 @@ extension RemoteDesktopClipboardShare {
   private var pastes: [PendingPaste] = []
   private var work: Task<Void, Never>?
   // Synchronous ImageIO work may outlive cancellation or even the viewer that started it.
-  // Queue before reading the pasteboard so waiters hold only a revision, never a second photo.
+  // Queue before loading bytes so waiters hold only providers, never a second photo.
   private static var lastPreparation: Task<Void, Never>?
   private var timer: Task<Void, Never>?
   private var shown: Int?
@@ -194,6 +200,9 @@ extension RemoteDesktopClipboardShare {
     let change: Int
     let focus: Int
     var text: String?
+    var hasImage = false
+    var isImage: Bool { hasImage && lookup == nil && text?.isEmpty != false }
+    var readImage: (@MainActor () async -> Data?)?
     var lookup: Task<String?, Never>?
     var timeout: Task<Void, Never>?
 
@@ -216,6 +225,7 @@ extension RemoteDesktopClipboardShare {
     let id: Int
     let change: Int?
     let expectedChange: Int?
+    var readImage: (@MainActor () async -> Data?)?
     var image: RDClipImage?
     var bytes = Data()
     var total = 0
@@ -336,7 +346,6 @@ extension RemoteDesktopClipboardShare {
   @discardableResult public func paste() -> Bool {
     guard enabled, let session else { return false }
     let change = board.changeCount
-    if transfer?.change == change || pastes.last?.change == change { return true }
     if share.alreadyShared(change) { return false }
     let hasText = board.hasStrings
     let canReadImage = images && !share.screenLocked && board.hasImages
@@ -347,17 +356,20 @@ extension RemoteDesktopClipboardShare {
     let empty = !hasText || text == ""
     let deadline = ContinuousClock.now + .milliseconds(300)
     let lookup = images && !share.screenLocked && empty ? board.alternateText(change: change) : nil
-    cancelTransfer()
-    if hasText && text == nil { return pasteText(nil, change: change, session: session) }
-    if lookup != nil || !pastes.isEmpty {
-      queue(PendingPaste(change: change, focus: focus, text: text, lookup: lookup), until: deadline)
-      return true
-    }
+    let paste = PendingPaste(change: change, focus: focus, text: text, lookup: lookup)
     if empty && canReadImage {
-      pasteImage(change: change, focus: focus)
+      paste.hasImage = true
+      if opening || canTransfer {
+        paste.readImage = board.imageReader(change: change)
+      } else if lookup == nil {
+        return true
+      }
+    }
+    if lookup != nil || !pastes.isEmpty {
+      queue(paste, until: deadline)
       return true
     }
-    return pasteText(text, change: change, session: session)
+    return perform(paste, session: session)
   }
 
   /// Resolve alternate representations in parallel. Only clipboard actions wait for earlier pastes.
@@ -381,16 +393,22 @@ extension RemoteDesktopClipboardShare {
     while let first = pastes.first, first.lookup == nil {
       pastes.removeFirst()
       guard enabled, !share.screenLocked, let session else { continue }
-      if let text = first.text, !text.isEmpty {
-        _ = pasteText(text, change: first.change, session: session)
-      } else if board.changeCount == first.change, board.hasImages, !board.isPrivate {
-        pasteImage(change: first.change, focus: first.focus)
-      }
+      _ = perform(first, session: session)
     }
   }
 
-  private func pasteText(_ text: String?, change: Int, session: RemoteDesktopBinarySession) -> Bool {
-    switch share.paste(change: change, read: { text }) {
+  private func perform(_ paste: PendingPaste, session: RemoteDesktopBinarySession) -> Bool {
+    if paste.isImage {
+      // Only images coalesce. A later copy invalidates the old provider even while text is pending.
+      let change = paste.change
+      guard let read = paste.readImage, transfer?.change != change, !share.alreadyShared(change),
+        board.changeCount == change, !board.isPrivate, !pastes.contains(where: { $0.change != change && $0.isImage })
+      else { return true }
+      pasteImage(change: change, focus: paste.focus, read: read)
+      return true
+    }
+    cancelTransfer()
+    switch share.pasteCaptured(change: paste.change, text: paste.text) {
     case .shortcut: return false
     case .tooLong: onNotice?(.long)
     case .type(let pieces): for piece in pieces { typeWhileLocked?(piece) }
@@ -399,10 +417,12 @@ extension RemoteDesktopClipboardShare {
     return true
   }
 
-  private func pasteImage(change: Int, focus: Int) {
+  private func pasteImage(change: Int, focus: Int, read: @escaping @MainActor () async -> Data?) {
     // A failed image lane cannot paste a new local image. A shortcut would paste unrelated remote data.
     guard opening || canTransfer else { return }
+    cancelTransfer()
     let item = Transfer(next, change: change)
+    item.readImage = read
     next = (next + 1) & 0xffff_ffff
     item.focus = focus
     start(item)
@@ -411,7 +431,9 @@ extension RemoteDesktopClipboardShare {
 
   /// A paste while the optional stream opens must not paste the computer's old contents.
   private func prepare(_ item: Transfer) {
-    guard canTransfer, let session, let change = item.change, board.changeCount == change else { return clear() }
+    guard canTransfer, let session, let change = item.change, board.changeCount == change, let read = item.readImage
+    else { return clear() }
+    item.readImage = nil
     let previous = Self.lastPreparation
     let preparation = Task { [weak self, board, prepareImage] in
       await previous?.value
@@ -421,7 +443,7 @@ extension RemoteDesktopClipboardShare {
         return
       }
       do {
-        guard let bytes = await board.readImage(change: change), !Task.isCancelled else { throw CancellationError() }
+        guard let bytes = await read(), !Task.isCancelled else { throw CancellationError() }
         let (image, data) = try await prepareImage(bytes)
         guard !Task.isCancelled, let self, self.transfer === item else { return }
         guard self.canTransfer, board.changeCount == change, let stream = self.stream else { return self.cancel() }

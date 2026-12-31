@@ -30,20 +30,27 @@ private let png = Data(
   var alternate: String?
   var holdAlternate = false
   var alternateReads = 0
-  var lateText: CheckedContinuation<Void, Never>?
+  var waitingTexts: [CheckedContinuation<Void, Never>] = []
+  var imageRequests: [Int] = []
+
+  func imageReader(change: Int) -> @MainActor () async -> Data? {
+    imageRequests.append(change)
+    return { await self.readImage(change: change) }
+  }
 
   func alternateText(change: Int) -> Task<String?, Never>? {
     guard let alternate else { return nil }
     alternateReads += 1
+    let wait = holdAlternate
     return Task {
-      if holdAlternate { await withCheckedContinuation { lateText = $0 } }
+      if wait { await withCheckedContinuation { waitingTexts.append($0) } }
       return alternate
     }
   }
 
   func releaseText() {
-    lateText?.resume()
-    lateText = nil
+    for reply in waitingTexts { reply.resume() }
+    waitingTexts.removeAll()
   }
 
   var imageReads = 0
@@ -760,7 +767,7 @@ private let png = Data(
     host.board.alternate = "first"
     host.board.holdAlternate = true
     host.pasteFromPanel()
-    try await eventually { host.board.lateText != nil }
+    try await eventually { !host.board.waitingTexts.isEmpty }
     host.board.text = "second"
     host.board.changeCount += 1
     host.pasteFromPanel()
@@ -781,7 +788,7 @@ private let png = Data(
     let start = ContinuousClock.now
     host.pasteFromPanel()
     host.pasteFromPanel()
-    try await eventually { host.board.lateText != nil }
+    try await eventually { !host.board.waitingTexts.isEmpty }
     let click = RemoteDesktopInputEvent.mouseButton(button: .left, action: .click)
     let key = RemoteDesktopInputEvent.key(code: "Tab", action: .down)
     host.session.send(.input(click))
@@ -792,7 +799,7 @@ private let png = Data(
     try await eventually { host.offers.count == 1 }
     #expect(ContinuousClock.now - start >= .milliseconds(290))
     #expect(ContinuousClock.now - start < .seconds(1))
-    #expect(!host.offers[0].paste && host.board.alternateReads == 1 && host.board.imageReads == 1)
+    #expect(!host.offers[0].paste && host.board.alternateReads == 2 && host.board.imageReads == 1)
     host.board.releaseText()
     try await host.flushInput()
     #expect(!host.messages.contains { $0["type"] == "clipboard" })
@@ -807,7 +814,7 @@ private let png = Data(
     host.board.alternate = "revoked"
     host.board.holdAlternate = true
     host.pasteFromPanel()
-    try await eventually { host.board.lateText != nil }
+    try await eventually { !host.board.waitingTexts.isEmpty }
     host.phone.setActive(false)
     host.phone.setActive(true)
     host.board.releaseText()
@@ -872,6 +879,58 @@ private let png = Data(
     try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(offer.id)])
     #expect(host.notices.contains(.stored) && host.offers.count == 1)
     #expect(host.keyEvents.isEmpty && host.cancels.isEmpty)
+  }
+
+  @Test func sameRevisionTextIsReadAndSentForEveryGesture() async throws {
+    let host = try ClipDesktop()
+    defer { host.board.releaseText(); host.close() }
+    try await host.open()
+    host.board.text = ""
+    host.board.holdAlternate = true
+    host.board.alternate = "repeat"
+    host.pasteFromPanel()
+    host.key(.down, [.meta])
+    host.key(.up, [])
+    #expect(host.board.textReads == 2 && host.board.alternateReads == 2)
+    try await eventually { host.board.waitingTexts.count == 2 }
+    host.board.waitingTexts.removeLast().resume()
+    host.board.releaseText()
+    try await eventually { host.messages.filter { $0["type"] == "clipboard" }.count == 2 }
+    let texts = host.messages.filter { $0["type"] == "clipboard" }.compactMap { $0["text"]?.stringValue }
+    #expect(texts == ["repeat", "repeat"])
+    #expect(host.offers.isEmpty && host.keyEvents.isEmpty && host.board.imageReads == 0)
+  }
+
+  @Test func onlyNewestQueuedImageLoadsAfterPendingText() async throws {
+    let host = try ClipDesktop()
+    defer { host.board.releaseText(); host.close() }
+    try await host.open()
+    host.board.text = ""
+    host.board.image = nil
+    host.board.alternate = "first"
+    host.board.holdAlternate = true
+    host.pasteFromPanel()
+    try await eventually { host.board.waitingTexts.count == 1 }
+    host.board.text = nil
+    host.board.alternate = nil
+    host.board.changeCount = 2
+    host.board.image = Data([1, 2])
+    host.pasteFromPanel()
+    host.board.changeCount = 3
+    host.board.image = png
+    host.pasteFromPanel()
+    host.pasteFromPanel()
+    #expect(host.board.imageRequests == [2, 3, 3] && host.board.imageReads == 0)
+    host.board.releaseText()
+    try await eventually { host.offers.count == 1 }
+    let offer = host.offers[0]
+    #expect(offer.paste && host.board.imageReads == 1)
+    try await host.send(.init(.want, offer.id))
+    try await eventually { host.frames.last?.kind == .content }
+    #expect(host.frames.last?.data == png && host.cancels.isEmpty)
+    let sent = host.messages.filter { $0["type"] == "clipboard" || $0["type"] == "clipboard.target" }
+    #expect(sent.count == 2 && sent.first?["text"] == "first" && sent.last?["id"] == .int(offer.id))
+    #expect(host.keyEvents.isEmpty)
   }
 
   @Test func recognizesImageReceipts() throws {
