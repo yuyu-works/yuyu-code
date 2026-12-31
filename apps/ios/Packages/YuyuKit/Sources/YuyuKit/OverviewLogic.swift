@@ -48,7 +48,9 @@ extension InboxSenderThread {
     }
     if let waiting = waitingMessage(nowMs: nowMs) { return messageRoute(for: waiting) }
     let items = allItems
-    if let choice = items.first(where: { $0.status == .open && $0.options?.isEmpty == false }) {
+    if let choice = items.first(where: {
+      $0.status == .open && $0.options?.isEmpty == false && [.defaultChosen, .failed, .report].contains($0.kind)
+    }) {
       return messageRoute(for: choice)
     }
     if sender.kind == .bot {

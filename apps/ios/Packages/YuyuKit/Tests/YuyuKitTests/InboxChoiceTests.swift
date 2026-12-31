@@ -72,13 +72,43 @@ struct InboxChoiceTests {
     #expect(updated.inboxRoute() == updated.messageRoute(for: last))
   }
 
-  @Test func aMutedHandOffWithOptionsIsStillAChoice() throws {
-    let handOff = post("ask", 10, kind: .handOff, options: options)
+  @Test(arguments: [false, true])
+  func deferredOrMutedHandOffWithOptionsRespectsTheWaitingRule(muted: Bool) throws {
+    var handOff = post("ask", 10, kind: .handOff, options: options)
+    if !muted { handOff.laterAt = 100 }
+    let report = post("report", 20)
     var state = AgentInboxReducerState()
-    state.applyList(hostId: "mac", items: [handOff, post("report", 20)], muted: [bot])
+    state.applyList(hostId: "mac", items: [handOff, report], muted: muted ? [bot] : [])
     let row = try #require(state.senderThread(hostId: "mac", sender: bot))
-    #expect(!row.hasWaitingHandOff)
-    #expect(row.inboxRoute() == row.messageRoute(for: handOff))
+    var tracker = InboxDetailReadTracker()
+    for (now, expected) in [(90.0, report), (100.0, muted ? report : handOff)] {
+      let route = try #require(row.inboxRoute(nowMs: now))
+      #expect(route == row.messageRoute(for: expected))
+      let detail = try #require(state.detail(for: route))
+      let reads = tracker.automaticReads(thread: detail.thread, isPageVisible: true, isAppForeground: true)
+      #expect(reads.map(\.item.id) == (muted && now == 100 ? [] : [expected.id]))
+      for read in reads { state.markRead(read) }
+    }
+  }
+
+  @Test(arguments: ["a", "b"], ["", "  Add details  "])
+  func approvalSubmitsTheSelectedChoiceOnce(option: String, note: String) async throws {
+    var choice = post("pick", 20, kind: .defaultChosen, options: options)
+    choice.renderKind = .approval
+    var draft = InboxReplyDraft()
+    draft.selectedOptionId = "b"
+    if option == "a" { draft.selectedOptionId = "a" }
+    draft.text = note
+    let submission = AgentInboxApprovalSubmission.resolve(
+      action: .primary, note: draft.reply, selectedOption: draft.activeOption(for: choice))
+    let recorder = CallRecorder(["agentInbox.answer": ["item": try JSONValue(encoding: choice)]])
+    _ = try await HostClient(channel: recorder).agentInboxAnswer(
+      id: choice.id, answer: submission.answer, label: submission.label?.rawValue)
+    #expect(recorder.requests.map(\.method) == ["agentInbox.answer"])
+    let expected: JSONValue =
+      note.isEmpty ? ["option": .string(option)] : ["option": .string(option), "text": "Add details"]
+    #expect(recorder.requests.first?.params["answer"] == expected)
+    #expect(recorder.requests.first?.params["label"] == nil)
   }
 
   @Test(arguments: ["a", "b"])

@@ -1120,7 +1120,7 @@ public enum AgentInboxApprovalAction: Equatable, Hashable, Sendable {
   /// Explicit Decline button. Always preserves `.decline` semantics even when a note is present,
   /// matching desktop and Android (`agentInbox.answer` has no note-bearing decline payload).
   case decline
-  /// Primary Approve / Send button: sends `.approve` when the note is empty, or `.reply(text:)` when non-empty.
+  /// Approve when there is no choice or note to send.
   case primary
 }
 
@@ -1153,21 +1153,22 @@ public struct AgentInboxApprovalSubmission: Equatable, Hashable, Sendable {
   ///
   /// - `decline`: always resolves to `.decline` with `.declined` label regardless of draft note text,
   ///   preventing Decline from degrading into a generic `.reply`.
-  /// - `primary`: resolves to `.approve` with `.approved` label when the trimmed note is empty,
-  ///   or `.reply(option: nil, text: trimmed)` with `nil` label when a non-empty note is entered.
+  /// - `primary`: submits the selected option and any note. Only a plain approval uses `.approve`.
   public static func resolve(
     action: AgentInboxApprovalAction,
-    note: String
+    note: String,
+    selectedOption: AgentInboxOption? = nil
   ) -> AgentInboxApprovalSubmission {
     switch action {
     case .decline:
       return AgentInboxApprovalSubmission(answer: .decline, label: .declined)
     case .primary:
       let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-      if trimmed.isEmpty {
+      if selectedOption == nil && trimmed.isEmpty {
         return AgentInboxApprovalSubmission(answer: .approve, label: .approved)
       }
-      return AgentInboxApprovalSubmission(answer: .reply(option: nil, text: trimmed), label: nil)
+      return AgentInboxApprovalSubmission(
+        answer: .reply(option: selectedOption?.id, text: trimmed.isEmpty ? nil : trimmed), label: nil)
     }
   }
 }
