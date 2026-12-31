@@ -1119,7 +1119,10 @@ public struct RemoteDesktopInputQueue: Sendable {
         return
       }
     case .wheel(let dx, let dy, let x, let y):
-      if case .wheel(let prevDx, let prevDy, let prevX, let prevY)? = waiting.last, prevX == x, prevY == y {
+      // Preserve both steps when their sum would be rejected as a single oversized wheel.
+      if case .wheel(let prevDx, let prevDy, let prevX, let prevY)? = waiting.last, prevX == x, prevY == y,
+        abs(prevDx + dx) <= RemoteDesktopScroll.longestStep, abs(prevDy + dy) <= RemoteDesktopScroll.longestStep
+      {
         waiting[waiting.count - 1] = .wheel(deltaX: prevDx + dx, deltaY: prevDy + dy, x: x, y: y)
         return
       }

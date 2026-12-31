@@ -1,0 +1,252 @@
+import Foundation
+
+/// A physical pointer has its own button edges and a position in the view, independent of finger mode.
+public struct RemoteDesktopHardwarePointer: Sendable {
+  public typealias Event = RemoteDesktopInputEvent
+  public typealias Button = Event.MouseButton
+  public typealias Point = RemoteDesktopViewport.Point
+  public typealias Size = RemoteDesktopViewport.Size
+
+  public enum Action: Sendable {
+    case hover
+    /// Only the first contact has a tap count. Further buttons change the same contact's mask.
+    case buttons(Set<Button>, taps: Int? = nil)
+    case scroll(dx: Double, dy: Double, discrete: Bool, began: Bool)
+  }
+
+  public struct Context: Sendable {
+    public var viewport: RemoteDesktopViewport
+    public var video: Size
+    public var container: Size
+    public var lift: Double
+    public var keyboardTop: Double?
+    public var canControl: Bool
+    public var hasPicture: Bool
+    public var live: Bool
+    public var isMac: Bool
+    public var screenWidth: Double
+
+    public init(
+      viewport: RemoteDesktopViewport, video: Size, container: Size, lift: Double, keyboardTop: Double?,
+      canControl: Bool, hasPicture: Bool, live: Bool, isMac: Bool, screenWidth: Double
+    ) {
+      self.viewport = viewport
+      self.video = video
+      self.container = container
+      self.lift = lift
+      self.keyboardTop = keyboardTop
+      self.canControl = canControl
+      self.hasPicture = hasPicture
+      self.live = live
+      self.isMac = isMac
+      self.screenWidth = screenWidth
+    }
+
+    fileprivate var picture: RemoteDesktopViewport.Rect {
+      viewport.videoRect(videoSize: video, containerSize: container)
+    }
+
+    /// The same bounds determine where the system cursor disappears and which clicks go through.
+    public var region: RemoteDesktopViewport.Rect? {
+      guard canControl, hasPicture, live, video.width > 0, video.height > 0 else { return nil }
+      let rect = picture
+      let covers = viewport.covers
+      let x = max(rect.x, covers.left)
+      let y = max(rect.y - lift, covers.top)
+      let endX = min(rect.x + rect.width, container.width - covers.right)
+      let endY = min(rect.y + rect.height - lift, container.height - covers.bottom, keyboardTop ?? container.height)
+      guard endX > x, endY > y else { return nil }
+      return .init(x: x, y: y, width: endX - x, height: endY - y)
+    }
+
+    public func target(at point: Point) -> Point? {
+      guard let region, point.x >= region.x, point.x <= region.x + region.width,
+        point.y >= region.y, point.y <= region.y + region.height
+      else { return nil }
+      return viewport.normalizedPoint(
+        for: .init(x: point.x, y: point.y + lift), videoSize: video, containerSize: container, clampToBounds: false)
+    }
+  }
+
+  public static func showsKeys(_ preference: Bool, connected: Bool, native: Bool) -> Bool {
+    preference && !(connected && native)
+  }
+
+  public private(set) var location: Point?
+  public var countsClicks = false {
+    didSet {
+      fingers.countsClicks = countsClicks
+      mouse.countsClicks = countsClicks
+    }
+  }
+  public var fingers = RemoteDesktopMouseButtons()
+  private var mouse = RemoteDesktopMouseButtons()
+  /// A trailing up from the other device must not pull the pointer back to its old position.
+  private var lastMoveWasMouse = false
+  private var mask: Set<Button> = []
+  private var scrolling = false
+  private var scroll = RemoteDesktopScroll()
+
+  public init() {}
+
+  /// Host echoes can update the shape without moving the local hotspot away from the mouse.
+  public func overlay(for cursor: RemoteDesktopCursorState, included: Bool, in context: Context)
+    -> RemoteDesktopCursorState?
+  {
+    guard !included, let location, let target = context.target(at: location) else { return nil }
+    return .init(x: target.x, y: target.y, shape: cursor.shape)
+  }
+
+  private mutating func moved(to point: Point) {
+    fingers.endRow()
+    lastMoveWasMouse = true
+    location = point
+  }
+
+  public mutating func fingerMoved() {
+    lastMoveWasMouse = false
+    leave()
+  }
+
+  /// A finger may take over motion while another device still holds a button.
+  public mutating func leave() {
+    location = nil
+    scrolling = false
+    scroll.stop()
+    mouse.endRow()
+  }
+
+  public mutating func release() -> [Event] {
+    leave()
+    mask.removeAll()
+    return mouse.releaseAll(at: nil)
+  }
+
+  public mutating func fingerButton(
+    _ button: Button, _ action: Event.MouseAction, at point: Point?, order: RemoteDesktopMouseButtons.Order,
+    onKey: Bool, modifiers: inout RemoteDesktopStickyModifiers, canControl: Bool
+  ) -> Event? {
+    guard !mouse.isDown(button), action != .up || fingers.isDown(button) else { return nil }
+    if action != .up { fingerMoved() }
+    return fingers.event(
+      button, action, at: lastMoveWasMouse ? nil : point, order: order, onKey: onKey, modifiers: &modifiers,
+      canControl: canControl)
+  }
+
+  public mutating func handle(
+    _ action: Action, at point: Point, modifiers: [RemoteDesktopModifier], in context: Context,
+    sticky: inout RemoteDesktopStickyModifiers
+  ) -> [Event] {
+    guard context.region != nil else { return release() }
+    var target = context.target(at: point)
+    let keys = RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: context.isMac)
+    switch action {
+    case .hover:
+      guard let target else {
+        leave()
+        return []
+      }
+      moved(to: point)
+      return [.mouseMove(x: target.x, y: target.y)]
+
+    case .buttons(let next, let taps):
+      // Ignore the rest of a press that started outside, or before a reconnect.
+      if taps != nil, target == nil {
+        leave()
+        return []
+      }
+      guard taps != nil || !mask.isEmpty else { return [] }
+      scrolling = false
+      scroll.stop()
+      let previous = mask
+      mask = next
+      let onlyReleasing = next.isStrictSubset(of: previous)
+      if onlyReleasing && !lastMoveWasMouse { target = nil }
+      if target != nil { moved(to: point) } else { location = nil }
+      if previous == next, let target { return [.mouseMove(x: target.x, y: target.y)] }
+      let buttons: [Button] = [.left, .right, .middle]
+      var events: [Event] = []
+      for button in buttons where previous.contains(button) && !next.contains(button) && mouse.isDown(button) {
+        if let up = mouse.event(button, .up, at: target, modifiers: &sticky, canControl: true, keys: keys) {
+          events.append(up)
+        }
+      }
+      guard let target else { return events }
+      for button in buttons where next.contains(button) && !previous.contains(button) && !fingers.isDown(button) {
+        let order: RemoteDesktopMouseButtons.Order = (taps ?? 1) > 1 ? .next : .first
+        if let down = mouse.event(
+          button, .down, at: target, order: order, modifiers: &sticky, canControl: true, keys: keys)
+        {
+          events.append(down)
+        }
+      }
+      return events
+
+    case .scroll(let dx, let dy, let discrete, let began):
+      guard let target else {
+        leave()
+        return []
+      }
+      if began {
+        scrolling = true
+        scroll.stop()
+        mouse.endRow()
+      }
+      guard scrolling else { return [] }
+      moved(to: point)
+      // UIKit delivers the system's content translation, including its own momentum.
+      let scale = desktopScrollScale(
+        screenWidth: context.screenWidth, shownWidth: context.picture.width, isMac: context.isMac)
+      func units(_ translation: Double) -> Double {
+        if discrete && !context.isMac { return translation == 0 ? 0 : translation > 0 ? -40 : 40 }
+        return -translation * scale
+      }
+      let delta = scroll.by(x: units(dx), y: units(dy))
+      guard delta.x != 0 || delta.y != 0 else { return [] }
+      let wheel = Event.wheel(deltaX: delta.x, deltaY: delta.y, x: target.x, y: target.y)
+      return Self.modifiedWheel(wheel, keys: keys)
+    }
+  }
+
+  /// The wheel has no modifiers field. Queue both key edges with it, even on a legacy connection.
+  private static func modifiedWheel(_ wheel: Event, keys: [RemoteDesktopModifier]) -> [Event] {
+    guard !keys.isEmpty else { return [wheel] }
+    var events: [Event] = []
+    var held: [RemoteDesktopModifier] = []
+    func code(_ key: RemoteDesktopModifier) -> String {
+      switch key {
+      case .meta: "MetaLeft"
+      case .ctrl: "ControlLeft"
+      case .alt: "AltLeft"
+      case .shift: "ShiftLeft"
+      }
+    }
+    for key in keys {
+      events.append(.key(code: code(key), action: .down, modifiers: held))
+      held.append(key)
+    }
+    events.append(wheel)
+    while let key = held.popLast() {
+      events.append(.key(code: code(key), action: .up, modifiers: held))
+    }
+    return events
+  }
+
+  /// Returns nil once the pointer or the picture can go no farther. The mouse can stay still.
+  public func pan(in context: Context, seconds: Double) -> RemoteDesktopViewport? {
+    guard let point = location, context.viewport.scale > 1, let region = context.region,
+      context.target(at: point) != nil
+    else { return nil }
+    func step(_ offset: Double, _ length: Double) -> Double {
+      let distance = min(offset, length - offset)
+      guard distance < 24 else { return 0 }
+      let speed = 600 * (1 - distance / 24)
+      return (offset < length / 2 ? speed : -speed) * min(seconds, 0.05)
+    }
+    var next = context.viewport
+    next.pan(
+      dx: step(point.x - region.x, region.width), dy: step(point.y - region.y, region.height),
+      videoSize: context.video, containerSize: context.container)
+    return next == context.viewport ? nil : next
+  }
+}

@@ -37,11 +37,14 @@ public struct RemoteDesktopMouseButtons: Sendable {
 
   public init() {}
 
+  func isDown(_ button: Button) -> Bool { held.keys.contains(button) }
+
   /// What to send, if anything. `onKey` tells the on-screen buttons from a finger on the picture, whose
   /// clicks make no row together.
   public mutating func event(
     _ button: Button, _ action: RemoteDesktopInputEvent.MouseAction, at point: Point?, order: Order = .first,
-    onKey: Bool = false, modifiers sticky: inout RemoteDesktopStickyModifiers, canControl: Bool
+    onKey: Bool = false, modifiers sticky: inout RemoteDesktopStickyModifiers, canControl: Bool,
+    keys: [RemoteDesktopModifier] = []
   ) -> RemoteDesktopInputEvent? {
     guard canControl || (action == .up && held.keys.contains(button)) else {
       row = nil
@@ -49,7 +52,8 @@ public struct RemoteDesktopMouseButtons: Sendable {
     }
     if action == .up {
       return .mouseButton(
-        button: button, action: .up, x: point?.x, y: point?.y, clicks: held.removeValue(forKey: button) ?? nil)
+        button: button, action: .up, x: point?.x, y: point?.y, modifiers: keys,
+        clicks: held.removeValue(forKey: button) ?? nil)
     }
     let counts = countsClicks && button == .left && action != .doubleClick
     let before = counts && order != .first && row?.onKey == onKey ? row : nil
@@ -63,13 +67,14 @@ public struct RemoteDesktopMouseButtons: Sendable {
       held.removeValue(forKey: button)
     }
     return .mouseButton(
-      button: button, action: action, x: place?.x, y: place?.y, modifiers: modifiers, clicks: counts ? clicks : nil)
+      button: button, action: action, x: place?.x, y: place?.y,
+      modifiers: modifiers + keys.filter { !modifiers.contains($0) }, clicks: counts ? clicks : nil)
   }
 
   /// Lets go of all that is down.
-  public mutating func releaseAll(at point: Point) -> [RemoteDesktopInputEvent] {
+  public mutating func releaseAll(at point: Point?) -> [RemoteDesktopInputEvent] {
     defer { forget() }
-    return held.map { .mouseButton(button: $0.key, action: .up, x: point.x, y: point.y, clicks: $0.value) }
+    return held.map { .mouseButton(button: $0.key, action: .up, x: point?.x, y: point?.y, clicks: $0.value) }
   }
 
   /// No click follows the last one any more.
