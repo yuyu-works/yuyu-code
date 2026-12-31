@@ -17164,6 +17164,92 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    async function botWithTool(item: import('@shared/bot-tools').BotToolItem, writes: string[]) {
+      const { editBotTools } = await import('@shared/bot-tools')
+      const { BotLibrary } = await import('../../../agent-host/host/bot-library')
+      const { LOCAL_SCOPE } = await import('./host-scope')
+      const { useBotsStore } = await import('./bots')
+      const { useSettingsStore } = LOCAL_SCOPE
+      const library = new BotLibrary({
+        library: () => useSettingsStore.getState().settings.marketplace,
+        change: (marketplace) => useSettingsStore.getState().update({ marketplace }),
+      })
+      const bot = { id: 'writer', ownTools: [item] } as BotView
+      useBotsStore.setState({
+        byId: { [bot.id]: bot },
+        async update(id, { toolsEdit }) {
+          if (!toolsEdit) throw new Error('Expected a Bot tool edit')
+          const current = useBotsStore.getState().byId[id]!
+          const updated = { ...current, ownTools: editBotTools(current.ownTools ?? [], toolsEdit) }
+          useBotsStore.setState({ byId: { [id]: updated } })
+          if (toolsEdit.put) {
+            writes.push('bot')
+            await library.given(toolsEdit.put)
+          }
+          return updated
+        },
+      })
+      return () => useBotsStore.getState().byId[bot.id]!
+    }
+
+    it.each([false, true])(
+      'restores a disabled Bot skill without changing its agents (restore fails: %s)',
+      async (fail) => {
+        const { applyListEdit } = await import('@shared/settings')
+        const { botToolOf } = await import('@shared/bot-tools')
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const { removeSkill, keptSkills } = await import('@renderer/features/marketplace/actions')
+        const { useSettingsStore } = LOCAL_SCOPE
+        const settings = useSettingsStore.getState().settings
+        const writes: string[] = []
+        const item = botToolOf('skill', notesSkill)
+        const bot = await botWithTool(item, writes)
+        useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...settings.marketplace, skills: [notesSkill] } },
+          async update({ marketplace }) {
+            const edit = marketplace?.skillsEdit
+            if (!edit) throw new Error('Expected a skill edit')
+            const skills = applyListEdit(keptSkills(LOCAL_SCOPE), edit)
+            useSettingsStore.setState({
+              settings: { ...settings, marketplace: { ...settings.marketplace, skills } },
+            })
+          },
+        })
+        hostMock.mockImplementation(async (method, params) => {
+          if (method !== 'market.restoreSkill' || params.id !== notesSkill.id)
+            throw new Error('Expected a skill restore')
+          writes.push('skill')
+          if (fail) throw new Error('Could not restore the files')
+          await useSettingsStore
+            .getState()
+            .update({ marketplace: { skillsEdit: { put: [notesSkill] } } })
+        })
+
+        await removeSkill(LOCAL_SCOPE, notesSkill.id)
+        expect(keptSkills(LOCAL_SCOPE)).toEqual([])
+        expect(bot().ownTools).toEqual([])
+        toastMock.mock.calls[0]![1].onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        expect.soft(writes).toEqual(['bot', 'skill'])
+        expect.soft(bot().ownTools).toEqual([item])
+        expect(keptSkills(LOCAL_SCOPE)).toEqual(fail ? [] : [notesSkill])
+        expect(toastMock.mock.calls[1]![2].tone).toBe(fail ? 'warning' : 'success')
+        if (fail) {
+          // Load the session code at runtime to keep its host types out of the renderer project.
+          const module = '../../../agent-host/sessions/session-tool-sets'
+          const { SessionToolSets } = await import(module)
+          const tools = new SessionToolSets({
+            library: () => useSettingsStore.getState().settings.marketplace,
+            bot,
+            botAbove: (session: unknown) => session,
+            ready: () => '',
+          })
+          const carry = tools.carryOf({ bot: { botId: bot().id } })
+          expect(carry).toMatchObject({ installed: true, skills: new Set(), missing: [item] })
+        }
+      },
+    )
+
     async function restoreReservedServer(
       editProjects: boolean,
       failure?:
@@ -17171,11 +17257,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expireOffline = false,
     ) {
       const { applyListEdit } = await import('@shared/settings')
-      const { botToolOf, editBotTools } = await import('@shared/bot-tools')
+      const { botToolOf } = await import('@shared/bot-tools')
       const { mcpProjectRevision } = await import('@shared/mcp-server-edit')
       const { withParts } = await import('@shared/mcp-switch')
       const { LOCAL_SCOPE } = await import('./host-scope')
-      const { useBotsStore } = await import('./bots')
       const actions = await import('@renderer/features/marketplace/actions')
       const server: import('@shared/marketplace').MarketServer = {
         id: 'example/notes',
@@ -17189,8 +17274,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           url: 'https://notes.example/mcp',
           headers: [],
         },
-        agents: 'all',
-        on: true,
+        agents: failure === 'undo' ? ['codex'] : 'all',
+        on: failure !== 'undo',
       }
       const other = { ...server, id: 'example/tasks', name: 'tasks', title: 'Tasks' }
       const projects = { mode: 'only' as const, paths: ['/work/tasks'] }
@@ -17235,6 +17320,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           if (!edit) return
           if (edit.remove && failure === 'remove') throw new Error(saveError)
           if (edit.put?.[0]?.id === server.id) {
+            if (!olderHost) writes.push('server')
             if (failure === 'list' && !patch.marketplace?.mcpUndo) return
             if (++attempts === 1) await inputSave?.promise
             if (failure === 'offline' && attempts <= 3) {
@@ -17245,21 +17331,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       })
       const item = botToolOf('mcp', server)
-      const bot = { id: 'writer', ownTools: [item] } as BotView
-      useBotsStore.setState({
-        byId: { [bot.id]: bot },
-        async update(id, { toolsEdit }) {
-          if (!toolsEdit) throw new Error('Expected a Bot tool edit')
-          const current = useBotsStore.getState().byId[id]!
-          const updated = { ...current, ownTools: editBotTools(current.ownTools ?? [], toolsEdit) }
-          useBotsStore.setState({ byId: { [id]: updated } })
-          return updated
-        },
-      })
+      const bot = await botWithTool(item, writes)
 
       await actions.uninstallServer(LOCAL_SCOPE, server.id)
       expect(servers()).toEqual(remaining)
-      expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+      expect(bot().ownTools).toEqual([])
       if (failure === 'remove') {
         expect(toastMock).toHaveBeenCalledTimes(1)
         expect(toastMock.mock.calls[0]![2]).toEqual({
@@ -17279,7 +17355,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await vi.advanceTimersByTimeAsync(0)
       expect(servers()).toEqual(editProjects ? [scoped, server] : [...remaining, server])
       if (olderHost) {
-        expect(writes).toEqual(failure === 'old' ? ['undo', 'edit'] : ['undo', 'edit', 'list'])
+        expect(writes).toEqual(
+          failure === 'old' ? ['bot', 'undo', 'edit'] : ['bot', 'undo', 'edit', 'list'],
+        )
         expect(toastMock).toHaveBeenCalledTimes(1)
         expect(toastMock.mock.calls[0]![0]).not.toContain(i18n.t('common:errors.hostTooOldGeneric'))
         expect(toastMock).toHaveBeenCalledWith(
@@ -17297,7 +17375,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           inputSave.resolve()
           await vi.advanceTimersByTimeAsync(0)
           expect(toastMock.mock.calls[0]![2]).toMatchObject({ tone: 'warning' })
-          expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+          expect(bot().ownTools).toEqual([item])
           return
         }
         inputSave.reject(new Error(`Error invoking remote method 'settings:update': ${saveError}`))
@@ -17313,7 +17391,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           expect.objectContaining({ label: i18n.t('common:actions.retry') }),
           { tone: 'warning' },
         )
-        expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+        expect.soft(bot().ownTools).toEqual([item])
         const retry = toastMock.mock.calls[0]![1] as { onClick: () => void }
         const replacement = { ...server, spec: makeOAuthCatalogServer().spec }
         if (failure === 'changed') {
@@ -17329,14 +17407,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         if (failure === 'changed' || failure === 'expired') {
           expect(attempts).toBe(1)
           expect(servers()).toEqual([failure === 'changed' ? replacement : server])
-          expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+          expect(bot().ownTools).toEqual([item])
           expect(toastMock.mock.calls[0]![2]).toMatchObject({ tone: 'warning' })
           return
         }
         if (failure === 'offline') {
           for (const code of ['host_offline', 'timeout']) {
             expect(toastMock.mock.calls[0]![0]).toContain(code)
-            expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+            expect(bot().ownTools).toEqual([item])
             const again = toastMock.mock.calls[0]![1] as { onClick: () => void }
             if (expireOffline && code === 'timeout') vi.setSystemTime(Date.now() + 60_000)
             toastMock.mockClear()
@@ -17347,14 +17425,18 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             expect(attempts).toBe(3)
             expect(toastMock.mock.calls[0]![0]).toContain(t('get.uninstall.undoExpired'))
             expect(toastMock.mock.calls[0]![1]).toBeUndefined()
-            expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
+            expect(bot().ownTools).toEqual([item])
             return
           }
+        }
+        if (failure === 'undo') {
+          expect.soft(writes).toEqual(['bot', 'server', 'server'])
+          expect.soft(servers()).toEqual([server])
         }
         expect(attempts).toBe(failure === 'offline' ? 4 : 2)
       }
       expect(toastMock.mock.calls[0]![2]).toMatchObject({ tone: 'success' })
-      expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([item])
+      expect(bot().ownTools).toEqual([item])
     }
 
     it('restores a reserved server and its Bot tool from the uninstall notice', async () => {
@@ -17369,11 +17451,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await restoreReservedServer(false, 'remove')
     })
 
-    it('retries MCP inputs before restoring the Bot tool and reporting success', async () => {
+    it('restores a disabled server and its Bot link once when retrying MCP inputs', async () => {
       await restoreReservedServer(false, 'undo')
     })
 
-    it('retries the server list before restoring the Bot tool', async () => {
+    it('keeps the restored Bot link while retrying the server list', async () => {
       await restoreReservedServer(false, 'list')
     })
 

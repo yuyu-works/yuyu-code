@@ -419,6 +419,7 @@ async function restoreServer(
   }
   if (changed(retry)) return warn(failed(t('get.uninstall.serverChanged')))
   try {
+    await giveBack()
     const mcpEdit = { put: [server] }
     const { update } = scope.useSettingsStore.getState()
     await update({ marketplace: { mcpEdit, mcpUndo: true } }).catch((e: unknown) => {
@@ -426,7 +427,6 @@ async function restoreServer(
       return editServers(scope, mcpEdit)
     })
     if (changed(true)) return warn(failed(t('get.uninstall.serverChanged')))
-    await giveBack()
     toast(t('market.get.back', { name }), undefined, { tone: 'success' })
   } catch (e) {
     const message = errorMessage(e)
@@ -726,8 +726,8 @@ async function restoreSkill(
   giveBack: () => Promise<void>,
 ): Promise<void> {
   try {
-    await bringBackSkill(scope, skill)
     await giveBack()
+    await bringBackSkill(scope, skill)
     const name = skillName(scope, skill)
     toast(t('market.get.back', { name }), undefined, { tone: 'success' })
   } catch (e) {
