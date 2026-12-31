@@ -98,6 +98,7 @@ internal class HostClientUsageApi(
     private val client: HostClient,
     private val model: String? = null,
     private val project: String? = null,
+    private val window: DayRange? = null,
 ) : UsageHostApi {
     override suspend fun usageSummary(
         dayStarts: List<Double>,
@@ -105,15 +106,18 @@ internal class HostClientUsageApi(
         to: Double,
         scope: UsageScope,
         clock: ClockRequest?,
-    ): UsageSummary = client.usageSummary(
-        dayStarts = dayStarts,
-        from = from,
-        to = to,
-        scope = scope,
-        clock = clock,
-        model = model,
-        project = project,
-    )
+    ): UsageSummary {
+        if (window == null) return client.usageSummary(dayStarts, from, to, scope, clock, model, project)
+        // Keep the original day/hour indices when the quota begins partway through a period.
+        val start = max(from, window.from)
+        val end = min(to, window.to)
+        if (start >= end) return UsageSummary()
+        val first = (dayStarts.indexOfLast { it <= start }).coerceAtLeast(0)
+        val clipped = listOf(start) + dayStarts.filter { it > start && it < end } + end
+        val result = client.usageSummary(clipped, start, end, scope,
+            clock?.copy(from = start, to = end), model, project)
+        return result.copy(days = result.days.map { it.copy(day = it.day + first) })
+    }
 
     override suspend fun usageTotal(from: Double, to: Double): UsageTotal =
         client.usageTotal(from = from, to = to)
@@ -127,10 +131,10 @@ internal data class UsageHostTarget(
     val api: UsageHostApi,
 )
 
-internal fun HostModel.toUsageHostTarget(model: String? = null, project: String? = null): UsageHostTarget = UsageHostTarget(
+internal fun HostModel.toUsageHostTarget(model: String? = null, project: String? = null, window: DayRange? = null): UsageHostTarget = UsageHostTarget(
     id = id,
     isOnline = isOnline,
-    api = HostClientUsageApi(client, model, project),
+    api = HostClientUsageApi(client, model, project, window),
 )
 
 /** Logical query identity for a committed [UsagePageSnapshot]. */

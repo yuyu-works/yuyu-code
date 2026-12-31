@@ -121,6 +121,7 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberLazyListScrolledState
 import com.anzhiyu.yuyucode.kit.client.refreshLimits
 import com.anzhiyu.yuyucode.kit.client.spendReset
 import com.anzhiyu.yuyucode.kit.client.syncUsage
+import com.anzhiyu.yuyucode.kit.model.*
 import com.anzhiyu.yuyucode.kit.model.AccountResets
 import com.anzhiyu.yuyucode.kit.model.AgentProvider
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
@@ -347,18 +348,30 @@ fun UsageTabScreen(
         usageCache.keptMetric = metric
     }
 
+    var model by remember(usageCache) { mutableStateOf<String?>(null) }
+    var project by remember(usageCache) { mutableStateOf<String?>(null) }
+    var window by remember(usageCache) { mutableStateOf<UsageWindowFilter?>(null) }
+    var focus by remember(usageCache) { mutableStateOf<String?>(null) }
+    var cacheMetric by rememberSaveable { mutableStateOf(false) }
+    val measure = if (cacheMetric) UsageMeasure.CACHE else UsageMeasure.valueOf(metric.name)
+    var filterMenu by remember { mutableStateOf(false) }
+    var chooser by remember { mutableStateOf<String?>(null) }
+    var recent by remember { mutableStateOf(emptyList<String>()) }
+    val drillCache = remember(usageCache, model, project, window) {
+        if (model == null && project == null && window == null) usageCache else UsageSessionCacheStore()
+    }
+
     // Generation-tracked usage loader (atomic snapshot, cancellation-safe, timeout-bounded)
-    val coordinator = remember(scope, cal, usageCache, pinnedAgent, accountPlanKey) {
+    val coordinator = remember(scope, cal, drillCache, pinnedAgent, accountPlanKey) {
         UsagePageCoordinator(
             scope = scope,
             calendar = cal,
-            cache = usageCache,
+            cache = drillCache,
         )
     }
     val pageState by key(coordinator) { coordinator.state.collectAsState() }
     SideEffect { coordinator.selectAgent(selectedAgentFilter) }
     val statuses = pageState.statuses
-    val todayByHost = pageState.todayByHost
     val loading = pageState.loading
     val loadError = pageState.loadError
     var syncing by remember { mutableStateOf(false) }
@@ -372,11 +385,7 @@ fun UsageTabScreen(
     }
 
     // Interactive chart state
-    var hiddenAgents by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTrendIndex by remember { mutableStateOf<Int?>(null) }
-    var selectedHour by remember { mutableStateOf<Int?>(null) }
-    var expandModels by remember { mutableStateOf(false) }
-    var expandProjects by remember { mutableStateOf(false) }
 
     // Sheet state
     var showCustomRangeSheet by remember { mutableStateOf(false) }
@@ -395,10 +404,6 @@ fun UsageTabScreen(
 
     val todayMs = remember(cal, nowMs) { cal.day(nowMs) }
     val readClock = rememberUsageReadClock(nowMs)
-    var selectedHeatDay by remember(coordinator, targetHosts, usageRange, selectedScope, selectedAgentFilter, todayMs) {
-        mutableStateOf<DayTotal?>(null)
-    }
-
     // Observe each target host's state stream for live plan limits and connectivity changes
     val hostStatesKey = targetHosts.map { host ->
         key(host.id) { host.state.collectAsState().value }
@@ -434,14 +439,13 @@ fun UsageTabScreen(
     val onlineKey = targetHosts.joinToString(",") { "${it.id}:${it.isOnline}" }
     LifecycleResumeEffect(coordinator, targetHosts, onlineKey, usageRange, selectedScope, todayMs, reloadNonce) {
         selectedTrendIndex = null
-        selectedHour = null
         val currentZone = ZoneId.systemDefault()
         val now = System.currentTimeMillis().toDouble()
         if (currentZone != zone || cal.day(now) != todayMs) {
             zone = currentZone
             nowMs = now
         } else coordinator.load(
-            hosts = targetHosts.map { it.toUsageHostTarget() },
+            hosts = targetHosts.map { it.toUsageHostTarget(model, project, window?.span) },
             range = usageRange,
             usageScope = selectedScope,
             todayMs = todayMs,
@@ -461,110 +465,56 @@ fun UsageTabScreen(
     val activeSnapshot = if (behind) pageState.pageSnapshot else currentSnapshot
     val usageScope = pageState.snapshotKey?.scope ?: selectedScope
     val figuresModifier = if (behind) Modifier.alpha(0.5f) else Modifier
-    val cardModifier = figuresModifier.padding(horizontal = 16.dp)
-    val allSummary = activeSnapshot?.summary ?: UsageSummary()
-    var chosenCurrency by remember { mutableStateOf<String?>(null) }
-    val currencies = remember(allSummary, selectedAgentFilter) {
-        allSummary.currencyTotals(selectedAgentFilter).pricedCurrencies.map { it.currency }
-    }
-    val currency = chosenCurrency?.takeIf { it in currencies } ?: currencies.firstOrNull() ?: "USD"
-    val chartCurrency = currency.takeIf { metric == UsageMetric.COST }
-    val summary = remember(allSummary, chartCurrency) {
-        chartCurrency?.let(allSummary::selectingCost) ?: allSummary
-    }
-    val activeDayRange = remember(activeSnapshot, usageRange, todayMs) {
-        activeSnapshot?.range ?: cal.range(usageRange, todayMs, null)
-    }
-    val allDayTotals = remember(activeSnapshot, summary, selectedAgentFilter) {
-        activeSnapshot?.let { cal.dayTotals(summary, it.starts, selectedAgentFilter) }.orEmpty()
-    }
-    val overviewFigures = remember(activeSnapshot, selectedAgentFilter, activeDayRange) {
-        cal.figures(activeSnapshot?.dayTotals(selectedAgentFilter).orEmpty(), activeDayRange)
-    }
-    val figures = remember(allDayTotals, activeDayRange, metric, usageScope) {
-        cal.figures(allDayTotals, activeDayRange, metric, usageScope)
-    }
-    val isOneDay = remember(activeDayRange) { cal.isOneDay(activeDayRange) }
-    val hourlyTotals = remember(activeSnapshot, selectedAgentFilter, chartCurrency) {
-        activeSnapshot?.hourly?.let { hourly ->
-            val hourlySummary = chartCurrency?.let(hourly.summary::selectingCost) ?: hourly.summary
-            cal.dayTotals(hourlySummary, hourly.starts, selectedAgentFilter)
-        }
-    }
-    val trendSeries = remember(allDayTotals, activeSnapshot, hourlyTotals, activeDayRange, metric, usageScope, isOneDay) {
-        val hourlySnap = activeSnapshot?.hourly
-        if (isOneDay && hourlySnap != null && hourlyTotals != null) {
-            TrendSeries(
-                unit = TrendUnit.HOUR,
-                bars = cal.hourBars(hourlyTotals, hourlySnap.starts, metric, usageScope),
-            )
-        } else {
-            cal.trend(allDayTotals, activeDayRange, metric, usageScope)
-        }
-    }
-    val agentOrder = remember(summary, hostStatesKey) {
-        val fromHosts = targetHosts.flatMap { it.state.value.agents }.map { it.id }.distinct()
-        (fromHosts + summary.agents).distinct()
-    }
-    val seriesAgents = remember(trendSeries, agentOrder) {
-        UsageCalendar.series(trendSeries.bars, agentOrder)
+    val activeDayRange = activeSnapshot?.range ?: cal.range(usageRange, todayMs, null)
+    val summary = activeSnapshot?.summary ?: UsageSummary()
+    val agentOrder = remember(hostStatesKey, summary.agents) {
+        (hostStatesKey.flatMap { h -> h.agents.listedAgents().map { it.id } } + summary.agents +
+            summary.days.map { it.agentId }).distinct()
     }
     val agentNameMap = remember(hostStatesKey, langVersion, hidden, aliases, agentOrder) {
-        if (hidden) return@remember agentOrder.associateWith { aliases.byId[it] ?: usageHarness(it) }
-        buildMap {
-            put("", YuyuStrings.t("All agents"))
-            for (h in targetHosts) {
-                for (a in h.state.value.agents) put(a.id, a.name)
-            }
+        val names = hostStatesKey.flatMap { it.agents }.associate { it.id to it.name }
+        agentOrder.associateWith { id ->
+            if (hidden) aliases.byId[id] ?: usageHarness(id) else names[id] ?: id
         }
     }
-    val agentRows = remember(summary, selectedAgentFilter, metric, usageScope) {
-        UsageCalendar.agentRows(summary, selectedAgentFilter, metric, usageScope)
+    val harnesses = remember(hostStatesKey, agentOrder) {
+        val hostsByAgent = hostStatesKey.flatMap { it.agents }.associateBy { it.id }
+        agentOrder.associateWith { id -> hostsByAgent[id]?.harnessId ?: id.substringBefore('~') }
     }
-    val modelRows = remember(summary, selectedAgentFilter, metric, usageScope) {
-        UsageCalendar.modelRows(summary, selectedAgentFilter, metric, usageScope)
+    val seen = remember(appState.hosts, harnesses) {
+        (prefs.getString("seenHarnesses", null)?.lines().orEmpty() + appState.hosts.flatMap { it.state.value.agents }.map { it.harnessId ?: it.id.substringBefore('~') } +
+            harnesses.values).distinct()
     }
-    val projectRows = remember(summary, selectedAgentFilter, metric, usageScope) {
-        UsageCalendar.projectRows(summary, selectedAgentFilter, metric, usageScope)
+    LaunchedEffect(seen) { prefs.edit().putString("seenHarnesses", seen.joinToString("\n")).apply() }
+    val data = remember(activeSnapshot, usageScope, selectedAgentFilter, harnesses, focus, seen) {
+        activeSnapshot?.let { usageStatistics(it, usageScope, selectedAgentFilter, harnesses, seen, focus, zone) }
     }
-    // The summary clock spans 30 days on a one-day query. Only use the actual hourly response there.
-    val hourValues = remember(summary.clock, isOneDay, hourlyTotals, zone, selectedAgentFilter, metric, usageScope) {
-        if (isOneDay) {
-            val values = DoubleArray(24)
-            for (row in hourlyTotals.orEmpty()) {
-                val hour = Instant.ofEpochMilli(row.day.toLong()).atZone(zone).hour
-                values[hour] += metric.value(row.parts, usageScope) ?: 0.0
-            }
-            values.toList()
-        } else UsageCalendar.hourValues(summary.clock, selectedAgentFilter, metric, usageScope)
+    var chosenCurrency by remember { mutableStateOf<String?>(null) }
+    val currencies = data?.currencies.orEmpty()
+    val currency = chosenCurrency?.takeIf { it in currencies } ?: currencies.firstOrNull() ?: "USD"
+    val windows = remember(planCards, nowMs, langVersion) { windowChoices(planCards, nowMs) }
+    val export = usageExport(app, data.takeUnless { behind })
+    val wideStats = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720 && !largeUsageText
+    fun selectAccount(id: String?) {
+        if (pinnedAgent != null) return
+        selectedAgentFilter = id
+        if (id != null) recent = (listOf(id) + recent).distinct().take(3)
+        focus = null
+        window = null
     }
-    val busiestHours = remember(hourValues) { UsageCalendar.busiestHours(hourValues, 9) }
-
-    // 53-week heatmap sliced directly from the unified snapshot's daily array
-    val heatRange = remember(activeSnapshot, todayMs) {
-        cal.heatmapRange(activeSnapshot?.todayMs ?: todayMs)
-    }
-    val heatDayTotals = remember(allDayTotals, heatRange) {
-        allDayTotals.filter { it.day >= heatRange.from && it.day < heatRange.to }
-    }
-    val heatLevels = remember(heatDayTotals, metric, usageScope) {
-        computeHeatLevels(heatDayTotals, metric, usageScope)
-    }
-    val streaks = remember(heatDayTotals, heatRange, activeSnapshot, todayMs) {
-        cal.streaks(heatDayTotals, heatRange, activeSnapshot?.todayMs ?: todayMs)
-    }
-    val busiestWeekday = remember(heatDayTotals, heatRange, metric, usageScope) {
-        cal.busiestWeekday(heatDayTotals, heatRange, metric, usageScope)
+    val filters = buildList<Pair<String, () -> Unit>> {
+        if (pinnedAgent == null) selectedAgentFilter?.let { id ->
+            add((agentNameMap[id] ?: usageHarness(id)) to { selectAccount(null) })
+        }
+        focus?.let { id -> add((data?.series?.find { it.key == id }?.let(::seriesName) ?: id) to { focus = null }) }
+        model?.let { add(rankName(UsageDetail.MODEL, it, agentNameMap) to { model = null }) }
+        project?.let { add(rankName(UsageDetail.PROJECT, it, agentNameMap) to { project = null }) }
+        window?.let { add(it.label to { window = null }) }
+        if (selectedScope == UsageScope.KETTU) add(words("Yuyu Code only", "仅鱼鱼 Code") to { selectedScope = UsageScope.COMPUTER })
     }
     val usedDaysSet = remember(currentSnapshot, pinnedAgent) {
         currentSnapshot?.dayTotals(pinnedAgent)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
     }
-
-    val fromComputer = statuses.any { it.fromComputer }
-    val activeFilterCount = (if (selectedAgentFilter != null) 1 else 0) +
-        (if (selectedScope == UsageScope.KETTU && fromComputer) 1 else 0) +
-        (if (metric != UsageMetric.TOKENS) 1 else 0) +
-        (if (hostIdFilter == null && effectiveHostId != null) 1 else 0)
 
     fun triggerManualSync() {
         val online = targetHosts.filter { it.isOnline }
@@ -633,8 +583,19 @@ fun UsageTabScreen(
         }
     }
     val actions: @Composable () -> Unit = {
-        UsageButtons(quota, balanceOnly, hidden, activeFilterCount > 0, toggle,
-            { showFilterSheet = true }, anyOnline && !syncing, syncing, ::triggerManualSync)
+        Box {
+            UsageButtons(quota, balanceOnly, hidden, filters.isNotEmpty(), toggle,
+                { filterMenu = true }, anyOnline && !syncing, syncing, ::triggerManualSync)
+            UsageFilterMenu(filterMenu, { filterMenu = false }, data?.series?.find { it.key == focus }?.let(::seriesName),
+                selectedAgentFilter?.let { agentNameMap[it] ?: usageHarness(it) }, selectedScope,
+                window?.label, windows.isNotEmpty(), hidden, pinnedAgent != null, { choice ->
+                    when (choice) {
+                        "hide" -> toggle()
+                        "source" -> showFilterSheet = true
+                        else -> chooser = choice
+                    }
+                }, export)
+        }
     }
     if (topBarRefresh != null) {
         val currentTitle by rememberUpdatedState(title)
@@ -734,7 +695,7 @@ fun UsageTabScreen(
                     }
                 }
                 if (!quota) stickyHeader(key = "usage_range") {
-                    UsageRangeBar(usageRange, { usageRange = it }, { showCustomRangeSheet = true })
+                    UsageRangeBar(usageRange, { window = null; usageRange = it }, { showCustomRangeSheet = true })
                 }
                 item(key = "usage_host_status") {
                     UsageHostStatus(targetHosts, pageState, readClock, hidden)
@@ -783,6 +744,7 @@ fun UsageTabScreen(
                 }
 
                 } else {
+                if (filters.isNotEmpty()) item("filters") { UsageFilterChips(filters) }
                 val scanning = statuses.firstOrNull { it.scanning != null }?.scanning
                 if (scanning != null || behind || loading) item(key = "usage_loading") {
                     Text(if (scanning != null) YuyuStrings.tf("Scanning %lld/%lld…", scanning.doneFiles, scanning.files)
@@ -823,158 +785,102 @@ fun UsageTabScreen(
                     }
                 }
 
-                if (activeSnapshot != null) {
-                    // 3. Overview metrics card and token composition bar
-                    item(key = "overview_figures") {
-                        OverviewMetricsCard(
-                            figures = overviewFigures,
-                            scope = usageScope,
-                            isZh = isZh,
-                            modifier = cardModifier,
-                        )
+                if (data != null && data.totals.total == 0L && !loading) {
+                    item("usage_empty") {
+                        UsageCaption(YuyuStrings.t(if (summary.first == null) "No usage yet" else "No usage in this range"),
+                            Modifier.padding(horizontal = 20.dp))
                     }
-
-                    // 4. Interactive stacked trend chart
-                    item(key = "trend_chart") {
-                        if (!behind && pageState.loadingHours) {
-                            Text(YuyuStrings.t("Loading…"), figuresModifier.padding(horizontal = 20.dp),
-                                style = YuyuType.facts, color = colors.ink3)
-                            return@item
-                        }
-                        InteractiveTrendChartCard(
-                            bars = trendSeries.bars,
-                            unit = trendSeries.unit,
-                            seriesAgents = seriesAgents,
-                            agentNameMap = agentNameMap,
-                            hiddenAgents = hiddenAgents,
-                            onToggleAgent = { id ->
-                                hiddenAgents = if (id in hiddenAgents) hiddenAgents - id else hiddenAgents + id
-                            },
-                            metric = metric,
-                            currency = currency,
-                            onSelectMetric = { metric = it },
-                            currencies = currencies,
-                            onSelectCurrency = { chosenCurrency = it },
-                            scope = usageScope,
-                            selectedIndex = selectedTrendIndex,
-                            onSelectIndex = { if (!behind) selectedTrendIndex = it },
-                            figures = figures,
-                            isZh = isZh,
-                            modifier = cardModifier,
-                        )
-                    }
-
-                    // 5. Breakdown by agent with donut chart
-                    if (agentRows.isNotEmpty()) {
-                        item(key = "breakdown_agents") {
-                            AgentBreakdownCard(
-                                rows = agentRows,
-                                agentNameMap = agentNameMap,
-                                metric = metric,
-                                currency = currency,
-                                scope = usageScope,
-                                hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
-                                isZh = isZh,
-                                modifier = cardModifier,
-                            )
-                        }
-                    }
-
-                    // 6. Breakdown by model
-                    if (modelRows.isNotEmpty()) {
-                        item(key = "breakdown_models") {
-                            RankedBreakdownCard(
-                                title = trU(isZh, "Models", "模型分布"),
-                                rows = modelRows,
-                                expanded = expandModels,
-                                onToggleExpand = { expandModels = !expandModels },
-                                metric = metric,
-                                currency = currency,
-                                scope = usageScope,
-                                hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
-                                isZh = isZh,
-                                emptyName = YuyuStrings.t("Unknown model"),
-                                modifier = cardModifier,
-                            )
-                        }
-                    }
-
-                    // 7. Breakdown by project
-                    if (projectRows.isNotEmpty()) {
-                        item(key = "breakdown_projects") {
-                            RankedBreakdownCard(
-                                title = trU(isZh, "Projects", "项目分布"),
-                                rows = projectRows,
-                                expanded = expandProjects,
-                                onToggleExpand = { expandProjects = !expandProjects },
-                                metric = metric,
-                                currency = currency,
-                                scope = usageScope,
-                                hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
-                                isZh = isZh,
-                                emptyName = YuyuStrings.t("No project"),
-                                modifier = cardModifier,
-                            )
-                        }
-                    }
-
-                    // 8. Time-of-day distribution chart
-                    if (if (isOneDay) hourlyTotals != null else summary.clock.isNotEmpty()) item(key = "time_of_day") {
-                        TimeOfDayChartCard(
-                            values = hourValues,
-                            busiest = busiestHours,
-                            selectedHour = selectedHour,
-                            onSelectHour = { if (!behind) selectedHour = it },
-                            metric = metric,
-                            currency = currency,
-                            scope = usageScope,
-                            hasUsageTokens = figures.tokens > 0L,
-                            isZh = isZh,
-                            modifier = cardModifier,
-                        )
-                    }
-
-                    // 9. Year activity heatmap
-                    if (!pageState.includesDisk) item(key = "heatmap") {
-                        YearActivityHeatmapCard(
-                            days = heatDayTotals,
-                            levels = heatLevels,
-                            streaks = streaks,
-                            busiestWeekday = busiestWeekday,
-                            selectedDay = selectedHeatDay,
-                            onSelectDay = { if (!behind) selectedHeatDay = it },
-                            agentNameMap = agentNameMap,
-                            metric = metric,
-                            currency = currency,
-                            scope = usageScope,
-                            isZh = isZh,
-                            modifier = cardModifier,
-                        )
-                    }
-
-                    // 10. Estimated API pricing footnote in cost mode
-                    if (metric == UsageMetric.COST && (figures.tokens > 0L || agentRows.isNotEmpty())) {
-                        item(key = "cost_estimate_footnote") {
-                            val note = if (summary.pricesAsOf.isNotBlank()) {
-                                YuyuStrings.tf(
-                                    "Costs are estimates at API prices of %@; on a subscription they are not what you pay.",
-                                    summary.pricesAsOf,
-                                )
-                            } else {
-                                YuyuStrings.t("Cost is estimated at API prices.")
+                }
+                if (data != null && data.totals.total > 0) {
+                    val frame = figuresModifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                    item("usage_metrics") {
+                        Box(frame) {
+                            UsageTiles(data, measure, currency, selectedTrendIndex, focus) { selected ->
+                                cacheMetric = selected == UsageMeasure.CACHE
+                                if (!cacheMetric) metric = UsageMetric.valueOf(selected.name)
                             }
-                            Text(
-                                text = note,
-                                style = YuyuType.tag,
-                                color = colors.ink3,
-                                modifier = figuresModifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp),
-                            )
                         }
+                    }
+                    val trend: @Composable () -> Unit = {
+                        if (pageState.loadingHours) UsageCaption(YuyuStrings.t("Loading…"))
+                        else UsageTrend(data, measure, currency, focus, selectedTrendIndex,
+                            { chosenCurrency = it }, { selectedTrendIndex = it }) { row ->
+                            if (row.key == "other") chooser = "other"
+                            else focus = row.key.takeUnless { it == focus }
+                        }
+                    }
+                    val details: @Composable () -> Unit = {
+                        UsageDetails(data, measure, currency, agentNameMap) { kind, id ->
+                            when (kind) {
+                                UsageDetail.MODEL -> model = id.takeUnless { it == model }
+                                UsageDetail.PROJECT -> project = id.takeUnless { it == project }
+                                UsageDetail.AGENT -> selectAccount(id.takeUnless { it == selectedAgentFilter })
+                            }
+                        }
+                    }
+                    if (wideStats) item("usage_wide") {
+                        Row(frame.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                trend()
+                                TokenComposition(data.totals)
+                                UsageHours(data, measure, currency)
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                details()
+                                if (!pageState.includesDisk) UsageActivity(data, measure, currency)
+                            }
+                        }
+                    } else {
+                        item("usage_trend") { Box(frame) { trend() } }
+                        item("usage_mix") { Box(frame) { TokenComposition(data.totals) } }
+                        item("usage_detail") { Box(frame) { details() } }
+                        if (!pageState.includesDisk) item("usage_heat") { Box(frame) { UsageActivity(data, measure, currency) } }
+                        item("usage_hours") { Box(frame) { UsageHours(data, measure, currency) } }
+                    }
+                    item("usage_note") {
+                        val note = if (summary.pricesAsOf.isNotBlank())
+                            YuyuStrings.tf("Costs are estimates at API prices of %@; on a subscription they are not what you pay.", summary.pricesAsOf)
+                        else YuyuStrings.t("Cost is estimated at API prices.")
+                        val missing = if (data.totals.unpricedTokens > 0)
+                            words(" Unpriced models are excluded from costs.", "没有单价的模型不算进费用。") else ""
+                        UsageCaption(note + missing + words(" Times are local to this phone.", "时间是这部手机的时区。"),
+                            Modifier.padding(20.dp), 12)
                     }
                 }
                 }
+            }
+        }
+    }
+
+    chooser?.let { mode ->
+        val account = mode == "account" || mode == "other"
+        val choices = when (mode) {
+            "window" -> windows.mapIndexed { i, w -> Triple(i.toString(), harnesses[w.agent] ?: w.agent,
+                (agentNameMap[w.agent] ?: usageHarness(w.agent)) + " · " + w.label) }
+            "agent" -> usageSeries(seen).map { Triple(it.key, it.agents.first(), seriesName(it)) }
+            else -> agentOrder.filter { mode != "other" || harnesses[it] in
+                data?.series?.find { it.key == "other" }?.agents.orEmpty() }.map {
+                Triple(it, harnesses[it] ?: it, agentNameMap[it] ?: usageHarness(it))
+            }
+        }
+        UsageChooser(when (mode) {
+            "window" -> words("Quota window", "额度窗口")
+            "agent" -> YuyuStrings.t("Agent")
+            else -> words("Account", "账号")
+        }, choices, recent, account, if (account) words("All accounts", "所有账号") else YuyuStrings.t("All"),
+            { chooser = null }) { id ->
+            chooser = null
+            when (mode) {
+                "window" -> {
+                    val selected = id?.toIntOrNull()?.let(windows::getOrNull)
+                    if (selected != null) {
+                        selectAccount(selected.agent)
+                        usageRange = UsageRange.Custom(selected.span.from, minOf(nowMs, selected.span.to - 1))
+                    }
+                    window = selected
+                }
+                "agent" -> { selectAccount(null); focus = id }
+                else -> selectAccount(id)
             }
         }
     }
@@ -990,6 +896,7 @@ fun UsageTabScreen(
             usedDays = usedDaysSet,
             isZh = isZh,
             onApply = { chosen ->
+                window = null
                 usageRange = chosen
                 showCustomRangeSheet = false
             },
@@ -1006,14 +913,14 @@ fun UsageTabScreen(
             onSelectHost = { id ->
                 if (hostIdFilter == null) app.setHostFilter(id)
             },
-            agents = if (pinnedAgent == null) agentOrder else emptyList(),
+            agents = if (pinnedAgent == null && agentOrder.size <= 16) agentOrder else emptyList(),
             agentNameMap = agentNameMap,
             selectedAgentId = selectedAgentFilter,
-            onSelectAgent = { selectedAgentFilter = it },
+            onSelectAgent = ::selectAccount,
             scope = selectedScope,
             onSelectScope = { selectedScope = it },
             metric = metric,
-            onSelectMetric = { metric = it },
+            onSelectMetric = { metric = it; cacheMetric = false },
             isZh = isZh,
             onDismiss = { showFilterSheet = false },
         )
@@ -1766,1459 +1673,6 @@ private fun CompactWindowLine(
         }
     }
 }
-
-// ============================================================================
-// 概览四指标卡片 + 五类 Token 构成条
-// ============================================================================
-
-@Composable
-private fun OverviewMetricsCard(
-    figures: com.anzhiyu.yuyucode.kit.model.UsageFigures,
-    scope: UsageScope,
-    isZh: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val parts = figures.parts
-    val costs = parts.pricedCurrencies.mapNotNull { (currency, figures) ->
-        figures.cost?.let { formatUsageCost(it, currency) }
-    }
-    val savings = parts.currencyParts.mapNotNull { (currency, figures) ->
-        figures.cacheSaved.takeIf { it >= 0.01 }?.let { formatUsageCost(it, currency) }
-    }.joinToString(" · ")
-    val totalTokens = figures.tokens
-    val turnsCount = parts.turns
-    val reqsCount = parts.requests
-    val cachePct = figures.cacheShare
-        ?.takeIf { it.isFinite() }
-        ?.let { "${(it.coerceIn(0.0, 1.0) * 100.0).roundToInt()}%" }
-        ?: "—"
-
-    YuyuCard(modifier = modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            // 2 x 2 metrics grid
-            UsageRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                MetricTile(
-                    label = YuyuStrings.t("Cost estimate"),
-                    value = when {
-                        totalTokens > 0L -> YuyuStrings.t("Unpriced")
-                        else -> "—"
-                    },
-                    amounts = costs,
-                    sub = when {
-                        costs.isEmpty() -> null
-                        savings.isNotEmpty() -> trU(isZh, "Saved $savings", "缓存省 $savings")
-                        parts.currencyParts.any { it.parts.unpricedTokens > 0 } ->
-                            trU(isZh, "Partly unpriced", "含未定价模型")
-                        else -> null
-                    },
-                    subColor = if (costs.isNotEmpty() && savings.isNotEmpty()) colors.success else colors.ink3,
-                    modifier = Modifier.weight(1f),
-                )
-                MetricTile(
-                    label = trU(isZh, "Total tokens", "Token 总量"),
-                    value = formatCompactNumber(totalTokens.toDouble()),
-                    sub = trU(
-                        isZh,
-                        CountForms.english("%lld/%lld active {day|days}", figures.activeDays, max(1, figures.days)),
-                        "活跃 ${figures.activeDays}/${max(1, figures.days)} 天",
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            UsageRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                val activityVal = if (scope == UsageScope.KETTU) turnsCount else max(reqsCount, turnsCount)
-                val activityLabel = if (scope == UsageScope.KETTU) {
-                    trU(isZh, "Turns", "对话轮次")
-                } else {
-                    trU(isZh, "Sessions / Turns", "请求 / 轮次")
-                }
-                val activitySub = if (scope == UsageScope.COMPUTER && turnsCount > 0L && reqsCount > 0L) {
-                    trU(
-                        isZh,
-                        CountForms.english("%lld {turn|turns} · %lld {req|reqs}", turnsCount, reqsCount),
-                        "$turnsCount 轮 · $reqsCount 次请求",
-                    )
-                } else {
-                    null
-                }
-                MetricTile(
-                    label = activityLabel,
-                    value = formatLongInteger(activityVal),
-                    sub = activitySub,
-                    modifier = Modifier.weight(1f),
-                )
-                MetricTile(
-                    label = trU(isZh, "Cache hit rate", "缓存命中率"),
-                    value = cachePct,
-                    sub = if (parts.cacheRead > 0L) {
-                        trU(isZh, "${formatCompactNumber(parts.cacheRead.toDouble())} read", "命中 ${formatCompactNumber(parts.cacheRead.toDouble())}")
-                    } else {
-                        null
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            // Five-color token composition bar and legend
-            val segments = listOf(
-                TokenSegment(YuyuStrings.t("Cache read"), parts.cacheRead, colors.tokenParts[0]),
-                TokenSegment(YuyuStrings.t("Cache write"), parts.cacheWrite, colors.tokenParts[1]),
-                TokenSegment(YuyuStrings.t("Input"), parts.input, colors.tokenParts[2]),
-                TokenSegment(YuyuStrings.t("Output"), parts.output, colors.tokenParts[3]),
-                TokenSegment(YuyuStrings.t("Reasoning"), parts.reasoning, colors.tokenParts[4]),
-            ).filter { it.tokens > 0L }
-            val totalForBar = segments.sumOf { it.tokens }
-            if (totalForBar > 0L) {
-                HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = YuyuStrings.t("Token composition"),
-                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                        color = colors.ink2,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(colors.subtle),
-                        horizontalArrangement = Arrangement.spacedBy(1.5.dp),
-                    ) {
-                        segments.forEach { seg ->
-                            val weight = (seg.tokens.toDouble() / totalForBar.toDouble())
-                                .coerceIn(0.0, 1.0)
-                                .toFloat()
-                                .coerceAtLeast(0.015f)
-                            Box(
-                                modifier = Modifier
-                                    .weight(weight)
-                                    .fillMaxHeight()
-                                    .background(seg.color),
-                            )
-                        }
-                    }
-                    segments.chunked(2).forEach { pair ->
-                        UsageRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            pair.forEach { seg ->
-                                val pct = ((seg.tokens.toDouble() / totalForBar.toDouble()).coerceIn(0.0, 1.0) * 100.0).roundToInt()
-                                UsageRow(
-                                    largeItemsPerRow = 2,
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(seg.color),
-                                    )
-                                    Text(
-                                        text = seg.label,
-                                        style = YuyuType.tag,
-                                        color = colors.ink2,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = usageLineLimit,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${formatCompactNumber(seg.tokens.toDouble())} ($pct%)",
-                                        style = YuyuType.tag.copy(fontWeight = FontWeight.Medium).tabular,
-                                        color = colors.ink3,
-                                    )
-                                }
-                            }
-                            if (pair.size == 1 && !largeUsageText) Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private data class TokenSegment(
-    val label: String,
-    val tokens: Long,
-    val color: Color,
-)
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun MetricTile(
-    label: String,
-    value: String,
-    amounts: List<String> = emptyList(),
-    sub: String? = null,
-    subColor: Color = Palette.colors.ink3,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.subtle)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        Text(
-            text = label,
-            style = YuyuType.tag,
-            color = colors.ink3,
-            maxLines = usageLineLimit,
-            overflow = TextOverflow.Ellipsis,
-        )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (amount in amounts.ifEmpty { listOf(value) }) {
-                Text(
-                    text = amount,
-                    style = YuyuType.navTitle.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold).tabular,
-                    color = colors.ink,
-                    maxLines = usageLineLimit,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (!sub.isNullOrBlank()) {
-            Text(
-                text = sub,
-                style = YuyuType.tag.tabular,
-                color = subColor,
-                maxLines = usageLineLimit,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-// ============================================================================
-// 可触摸交互的自定义 Canvas 堆叠柱状趋势图
-// ============================================================================
-
-@Composable
-private fun InteractiveTrendChartCard(
-    bars: List<TrendBar>,
-    unit: TrendUnit,
-    seriesAgents: List<String>,
-    agentNameMap: Map<String, String>,
-    hiddenAgents: Set<String>,
-    onToggleAgent: (String) -> Unit,
-    metric: UsageMetric,
-    currency: String,
-    onSelectMetric: (UsageMetric) -> Unit,
-    currencies: List<String>,
-    onSelectCurrency: (String) -> Unit,
-    scope: UsageScope,
-    selectedIndex: Int?,
-    onSelectIndex: (Int?) -> Unit,
-    figures: com.anzhiyu.yuyucode.kit.model.UsageFigures,
-    isZh: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val haptics = rememberYuyuHaptics()
-    val visibleAgents = remember(seriesAgents, hiddenAgents) {
-        seriesAgents.filterNot { it in hiddenAgents }
-    }
-    val agentColorMap = remember(seriesAgents, colors) {
-        seriesAgents.mapIndexed { idx, id ->
-            id to colors.chartSeries[idx % colors.chartSeries.size]
-        }.toMap()
-    }
-
-    // 计算每根柱在当前可见 Agent 下的净值
-    val barTotals = remember(bars, visibleAgents) {
-        bars.map { bar ->
-            if (visibleAgents.isEmpty() && seriesAgents.isEmpty()) {
-                bar.total
-            } else {
-                visibleAgents.sumOf { bar.byAgent[it] ?: 0.0 }
-            }
-        }
-    }
-    val maxVal = remember(barTotals) { (barTotals.maxOrNull() ?: 0.0).coerceAtLeast(1e-6) }
-    var chartWidthPx by remember { mutableIntStateOf(1) }
-
-    fun indexFromX(x: Float): Int? {
-        if (bars.isEmpty() || chartWidthPx <= 0) return null
-        val frac = (x / chartWidthPx.toFloat()).coerceIn(0f, 0.9999f)
-        return (frac * bars.size).toInt().coerceIn(0, bars.lastIndex)
-    }
-
-    YuyuCard(modifier = modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // 顶部标题与 Cost / Tokens 快捷切换
-            UsageRow(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = trU(isZh, "Daily trend", "用量趋势"),
-                    style = YuyuType.rowTitle,
-                    color = colors.ink,
-                )
-                YuyuSegmentedControl(
-                    options = listOf(
-                        UsageMetric.COST to trU(isZh, "Cost", "费用"),
-                        UsageMetric.TOKENS to "Tokens",
-                    ),
-                    selected = metric,
-                    onSelect = onSelectMetric,
-                    modifier = if (largeUsageText) Modifier.fillMaxWidth() else Modifier.width(136.dp),
-                )
-            }
-
-            if (metric == UsageMetric.COST && currencies.size > 1) {
-                var choosingCurrency by remember { mutableStateOf(false) }
-                Box {
-                    TextButton(onClick = { choosingCurrency = true }) {
-                        Text("${YuyuStrings.t("Cost")} · $currency")
-                    }
-                    DropdownMenu(expanded = choosingCurrency, onDismissRequest = { choosingCurrency = false }) {
-                        for (code in currencies) {
-                            DropdownMenuItem(
-                                text = { Text(code) },
-                                onClick = {
-                                    onSelectCurrency(code)
-                                    choosingCurrency = false
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 顶部实时焦点读数栏（选中任意柱子时实时显示日期与各 Agent 细分数值）
-            val activeBar = selectedIndex?.let { bars.getOrNull(it) }
-            val activeSum = selectedIndex?.let { barTotals.getOrNull(it) }
-            if (activeBar != null && activeSum != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.primaryBg)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    UsageRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = formatTrendBarDate(activeBar, unit, isZh),
-                            style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
-                            color = colors.primaryInk,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = formatMetricValue(activeSum, metric, scope, currency),
-                                style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
-                                color = colors.ink,
-                            )
-                            Text(
-                                text = "×",
-                                style = YuyuType.buttonSmall,
-                                color = colors.ink3,
-                                modifier = Modifier.clickable { onSelectIndex(null) },
-                            )
-                        }
-                    }
-                    val breakdown = visibleAgents
-                        .mapNotNull { id ->
-                            val v = activeBar.byAgent[id] ?: 0.0
-                            if (v > 0.0) id to v else null
-                        }
-                        .sortedByDescending { it.second }
-                    if (breakdown.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            breakdown.forEach { (id, v) ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(agentColorMap[id] ?: colors.chart),
-                                    )
-                                    Text(
-                                        text = "${agentNameMap[id] ?: id}: ${formatMetricValue(v, metric, scope, currency)}",
-                                        style = YuyuType.tag.tabular,
-                                        color = colors.ink2,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                val showCostMetrics = metric != UsageMetric.COST || figures.priced
-                UsageRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    val avgText = if (showCostMetrics && figures.average != null) {
-                        trU(
-                            isZh,
-                            "Avg ${formatMetricValue(figures.average!!, metric, scope, currency)}/day",
-                            "日均 ${formatMetricValue(figures.average!!, metric, scope, currency)}",
-                        )
-                    } else if (metric == UsageMetric.COST && figures.tokens > 0 && !figures.priced) {
-                        YuyuStrings.t("No cost in this range.")
-                    } else {
-                        trU(isZh, "Touch or drag bars to inspect", "点击或滑动柱条查看每日明细")
-                    }
-                    Text(text = avgText, style = YuyuType.facts.tabular, color = colors.ink3)
-                    if (showCostMetrics) {
-                        figures.peak?.let { pk ->
-                            Text(
-                                text = trU(
-                                    isZh,
-                                    "Peak ${formatMetricValue(pk.total, metric, scope, currency)}",
-                                    "峰值 ${formatMetricValue(pk.total, metric, scope, currency)}",
-                                ),
-                                style = YuyuType.facts.tabular,
-                                color = colors.ink2,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (bars.isEmpty() || barTotals.all { it <= 0.0 }) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (metric == UsageMetric.COST && figures.tokens > 0) {
-                            YuyuStrings.t("No cost in this range.")
-                        } else {
-                            trU(isZh, "No activity in this range", "所选时间范围内暂无用量记录")
-                        },
-                        style = YuyuType.facts,
-                        color = colors.ink3,
-                    )
-                }
-            } else {
-                // Y 轴刻度标签 + 自定义堆叠柱 Canvas
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(168.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                        horizontalAlignment = Alignment.End,
-                    ) {
-                        Text(
-                            text = formatMetricValue(maxVal, metric, scope, currency),
-                            style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
-                            color = colors.faint,
-                        )
-                        Text(
-                            text = formatMetricValue(maxVal / 2.0, metric, scope, currency),
-                            style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
-                            color = colors.faint,
-                        )
-                        Text(
-                            text = "0",
-                            style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
-                            color = colors.faint,
-                        )
-                    }
-
-                    Canvas(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .onSizeChanged { chartWidthPx = max(1, it.width) }
-                            .pointerInput(bars.size) {
-                                detectTapGestures { offset ->
-                                    val idx = indexFromX(offset.x)
-                                    haptics.segmentTick()
-                                    onSelectIndex(if (idx == selectedIndex) null else idx)
-                                }
-                            }
-                            .pointerInput(bars.size) {
-                                var lastDragIdx: Int? = null
-                                detectHorizontalDragGestures(
-                                    onDragStart = { offset ->
-                                        val idx = indexFromX(offset.x)
-                                        lastDragIdx = idx
-                                        if (idx != null) haptics.segmentFrequentTick()
-                                        onSelectIndex(idx)
-                                    },
-                                    onHorizontalDrag = { change, _ ->
-                                        change.consume()
-                                        val idx = indexFromX(change.position.x)
-                                        if (idx != lastDragIdx) {
-                                            lastDragIdx = idx
-                                            if (idx != null) haptics.segmentFrequentTick()
-                                            onSelectIndex(idx)
-                                        }
-                                    },
-                                )
-                            },
-                    ) {
-                        val w = size.width
-                        val h = size.height
-                        val topPad = 8.dp.toPx()
-                        val bottomPad = 4.dp.toPx()
-                        val plotH = (h - topPad - bottomPad).coerceAtLeast(10f)
-
-                        // 三条极细水平参考虚线
-                        val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
-                        for (i in 0..2) {
-                            val y = topPad + plotH * (i / 2f)
-                            drawLine(
-                                color = colors.lineSubtle,
-                                start = Offset(0f, y),
-                                end = Offset(w, y),
-                                strokeWidth = 1.dp.toPx(),
-                                pathEffect = if (i < 2) dash else null,
-                            )
-                        }
-
-                        val slotW = w / bars.size.toFloat()
-                        val barW = min(slotW * 0.72f, 26.dp.toPx()).coerceAtLeast(1.dp.toPx())
-                        val radius = CornerRadius(min(4.dp.toPx(), barW / 2f))
-
-                        // 选中柱的垂直辅助线
-                        if (selectedIndex != null && selectedIndex in bars.indices) {
-                            val cx = slotW * selectedIndex + slotW / 2f
-                            drawLine(
-                                color = colors.control.copy(alpha = 0.35f),
-                                start = Offset(cx, topPad),
-                                end = Offset(cx, topPad + plotH),
-                                strokeWidth = 1.5.dp.toPx(),
-                            )
-                        }
-
-                        // 绘制堆叠柱
-                        bars.forEachIndexed { idx, bar ->
-                            val x = slotW * idx + (slotW - barW) / 2f
-                            val dimmed = selectedIndex != null && selectedIndex != idx
-                            val alpha = if (dimmed) 0.35f else 1f
-                            var accY = topPad + plotH
-
-                            if (visibleAgents.isEmpty()) {
-                                val v = bar.total
-                                if (v > 0.0) {
-                                    val bh = ((v / maxVal) * plotH).toFloat().coerceAtLeast(2.dp.toPx())
-                                    drawRoundRect(
-                                        color = colors.chart.copy(alpha = alpha),
-                                        topLeft = Offset(x, accY - bh),
-                                        size = Size(barW, bh),
-                                        cornerRadius = radius,
-                                    )
-                                }
-                            } else {
-                                val nonZero = visibleAgents.mapNotNull { aid ->
-                                    val v = bar.byAgent[aid] ?: 0.0
-                                    if (v > 0.0) aid to v else null
-                                }
-                                nonZero.forEachIndexed { sIdx, (aid, v) ->
-                                    val bh = ((v / maxVal) * plotH).toFloat().coerceAtLeast(1.5.dp.toPx())
-                                    val top = (accY - bh).coerceAtLeast(topPad)
-                                    val segColor = (agentColorMap[aid] ?: colors.chart).copy(alpha = alpha)
-                                    if (sIdx == nonZero.lastIndex) {
-                                        drawRoundRect(
-                                            color = segColor,
-                                            topLeft = Offset(x, top),
-                                            size = Size(barW, (accY - top).coerceAtLeast(1f)),
-                                            cornerRadius = radius,
-                                        )
-                                    } else {
-                                        drawRect(
-                                            color = segColor,
-                                            topLeft = Offset(x, top),
-                                            size = Size(barW, (accY - top).coerceAtLeast(1f)),
-                                        )
-                                    }
-                                    accY = top
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // X 轴稀疏刻度（首 / 中 / 尾）
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 34.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = formatAxisTick(bars.first().from, unit, isZh),
-                        style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
-                        color = colors.faint,
-                    )
-                    if (bars.size >= 3) {
-                        Text(
-                            text = formatAxisTick(bars[bars.size / 2].from, unit, isZh),
-                            style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
-                            color = colors.faint,
-                        )
-                    }
-                    if (bars.size >= 2) {
-                        Text(
-                            text = formatAxisTick(bars.last().from, unit, isZh),
-                            style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
-                            color = colors.faint,
-                        )
-                    }
-                }
-
-                // 底部可点击切换的 Agent 系列图例
-                if (seriesAgents.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        seriesAgents.forEach { aid ->
-                            val isHidden = aid in hiddenAgents
-                            val dotColor = agentColorMap[aid] ?: colors.chart
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isHidden) Color.Transparent else colors.subtle)
-                                    .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
-                                    .clickable { onToggleAgent(aid) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isHidden) colors.disabled else dotColor),
-                                )
-                                Text(
-                                    text = agentNameMap[aid] ?: aid,
-                                    style = YuyuType.tag,
-                                    color = if (isHidden) colors.disabled else colors.ink2,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ============================================================================
-// 按 Agent / 按模型 / 按项目明细排行
-// ============================================================================
-
-@Composable
-private fun AgentBreakdownCard(
-    rows: List<BreakdownRow>,
-    agentNameMap: Map<String, String>,
-    metric: UsageMetric,
-    currency: String,
-    scope: UsageScope,
-    hasUnpricedTokens: Boolean,
-    isZh: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val metrics = remember(rows, metric, scope, hasUnpricedTokens) {
-        computeBreakdownMetrics(
-            rows = rows,
-            metric = metric,
-            scope = scope,
-            hasUnpricedTokensInScope = hasUnpricedTokens,
-        )
-    }
-    val donutSlices = remember(metrics) { computeDonutSlices(metrics) }
-
-    YuyuCard(modifier = modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            UsageRow(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = trU(isZh, "By agent", "按智能体分布"),
-                    style = YuyuType.rowTitle,
-                    color = colors.ink,
-                )
-                YuyuTag(
-                    text = formatMetricBadgeLabel(metric, scope),
-                    color = colors.ink2,
-                    background = colors.subtle,
-                    borderColor = colors.line,
-                )
-            }
-
-            UsageRow(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                // Donut chart drawn strictly from priced, positive-value slices.
-                Canvas(modifier = Modifier.size(88.dp)) {
-                    val strokeW = 13.dp.toPx()
-                    val inset = strokeW / 2f
-                    val arcSize = Size(size.width - strokeW, size.height - strokeW)
-                    drawArc(
-                        color = colors.subtle,
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = Offset(inset, inset),
-                        size = arcSize,
-                        style = Stroke(width = strokeW, cap = StrokeCap.Butt),
-                    )
-                    var startAngle = -90f
-                    val singleSlice = donutSlices.size == 1
-                    donutSlices.forEach { slice ->
-                        val sweep = slice.sweepDegrees
-                        if (sweep > 0.5f) {
-                            drawArc(
-                                color = colors.chartSeries[slice.rowIndex % colors.chartSeries.size],
-                                startAngle = startAngle,
-                                sweepAngle = if (singleSlice) 360f else (sweep - 2f).coerceAtLeast(1f),
-                                useCenter = false,
-                                topLeft = Offset(inset, inset),
-                                size = arcSize,
-                                style = Stroke(width = strokeW, cap = StrokeCap.Butt),
-                            )
-                        }
-                        startAngle += sweep
-                    }
-                }
-
-                // Breakdown rows ranked by the active metric.
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    metrics.entries.forEachIndexed { idx, entry ->
-                        val row = entry.row
-                        val barColor = colors.chartSeries[idx % colors.chartSeries.size]
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            UsageRow(
-                                largeItemsPerRow = 2,
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                AgentMark(agentId = row.key, size = 16.dp)
-                                Text(
-                                    text = agentNameMap[row.key] ?: row.key,
-                                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink,
-                                    maxLines = usageLineLimit,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = formatBreakdownPrimaryValue(entry, metric, scope, currency),
-                                    style = YuyuType.facts.copy(
-                                        fontWeight = if (entry.isUnpriced) FontWeight.Medium else FontWeight.SemiBold,
-                                    ).tabular,
-                                    color = if (entry.isUnpriced) colors.ink3 else colors.ink,
-                                )
-                            }
-                            UsageRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(colors.subtle),
-                                ) {
-                                    if (!entry.isUnpriced && entry.barRelativeToTotal > 0f) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(entry.barRelativeToTotal.coerceAtLeast(0.02f))
-                                                .fillMaxHeight()
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(barColor),
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = formatBreakdownAgentMeta(entry, metrics.kind),
-                                    style = YuyuType.tag.tabular,
-                                    color = colors.ink3,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            BreakdownCoverageNotice(metrics = metrics)
-        }
-    }
-}
-
-@Composable
-private fun RankedBreakdownCard(
-    title: String,
-    rows: List<BreakdownRow>,
-    expanded: Boolean,
-    onToggleExpand: () -> Unit,
-    metric: UsageMetric,
-    currency: String,
-    scope: UsageScope,
-    hasUnpricedTokens: Boolean,
-    isZh: Boolean,
-    emptyName: String,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val folded = remember(rows) { UsageCalendar.fold(rows) }
-    val metrics = remember(rows, metric, scope, hasUnpricedTokens) {
-        computeBreakdownMetrics(
-            rows = rows,
-            metric = metric,
-            scope = scope,
-            hasUnpricedTokensInScope = hasUnpricedTokens,
-        )
-    }
-    val displayEntries = if (expanded) metrics.entries else metrics.entries.take(folded.rows.size)
-
-    YuyuCard(modifier = modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            UsageRow(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(text = title, style = YuyuType.rowTitle, color = colors.ink)
-                Text(
-                    text = "${formatMetricBadgeLabel(metric, scope)} · ${rows.size}",
-                    style = YuyuType.facts.tabular,
-                    color = colors.ink3,
-                )
-            }
-
-            displayEntries.forEachIndexed { idx, entry ->
-                val row = entry.row
-                val barColor = colors.share[idx % colors.share.size]
-                val displayLabel = row.name?.takeIf { it.isNotBlank() } ?: emptyName
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    UsageRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = displayLabel,
-                            style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                            color = colors.ink,
-                            maxLines = usageLineLimit,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = formatBreakdownPrimaryValue(entry, metric, scope, currency),
-                            style = YuyuType.facts.copy(
-                                fontWeight = if (entry.isUnpriced) FontWeight.Medium else FontWeight.SemiBold,
-                            ).tabular,
-                            color = if (entry.isUnpriced) colors.ink3 else colors.ink,
-                        )
-                        if (metrics.kind != UsageMetric.Kind.TOKENS) {
-                            Text(
-                                text = YuyuStrings.tf("%@ tokens", formatCompactNumber(row.total.toDouble())),
-                                style = YuyuType.tag.tabular,
-                                color = colors.ink3,
-                            )
-                        }
-                    }
-
-                    UsageRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(colors.subtle),
-                        ) {
-                            if (!entry.isUnpriced && entry.barRelativeToMax > 0f) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(entry.barRelativeToMax.coerceAtLeast(0.02f))
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(barColor),
-                                )
-                            }
-                        }
-                        Text(
-                            text = formatBreakdownShare(entry.share),
-                            style = YuyuType.tag.tabular,
-                            color = colors.ink3,
-                            modifier = Modifier.widthIn(min = 40.dp),
-                            textAlign = TextAlign.End,
-                        )
-                    }
-                }
-            }
-
-            // Folded remainder row and expand/collapse toggle.
-            val rest = folded.rest
-            if (rest != null) {
-                UsageRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onToggleExpand)
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = if (expanded) {
-                            trU(isZh, "Show less", "收起")
-                        } else {
-                            trU(isZh, "Show ${rest.count} more", "展开其余 ${rest.count} 项")
-                        },
-                        style = YuyuType.buttonSmall.tabular,
-                        color = colors.control,
-                    )
-                    if (!expanded) {
-                        Text(
-                            text = formatBreakdownRestValue(rest, metric, scope, currency),
-                            style = YuyuType.facts.tabular,
-                            color = colors.ink3,
-                        )
-                    }
-                }
-            }
-
-            BreakdownCoverageNotice(metrics = metrics)
-        }
-    }
-}
-
-@Composable
-private fun BreakdownCoverageNotice(metrics: BreakdownCardMetrics) {
-    val note = when {
-        metrics.hasNoCostData ->
-            YuyuStrings.t("No pricing data for these items. Switch to Tokens to compare shares.")
-        metrics.hasPartialCostCoverage ->
-            YuyuStrings.t("Shares reflect known estimated cost only; unpriced usage is excluded.")
-        else -> null
-    }
-    if (note != null) {
-        Text(
-            text = note,
-            style = YuyuType.tag,
-            color = Palette.colors.ink3,
-        )
-    }
-}
-
-// ============================================================================
-// 24 小时活跃时段分布柱图（自定义 Canvas 24 柱 + 0h/6h/12h/18h/24h 刻度）
-// ============================================================================
-
-@Composable
-private fun TimeOfDayChartCard(
-    values: List<Double>,
-    busiest: Pair<Int, Double>?,
-    selectedHour: Int?,
-    onSelectHour: (Int?) -> Unit,
-    metric: UsageMetric,
-    currency: String,
-    scope: UsageScope,
-    hasUsageTokens: Boolean,
-    isZh: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val maxVal = remember(values) { (values.maxOrNull() ?: 0.0).coerceAtLeast(1e-6) }
-    val peakSet = remember(busiest) {
-        if (busiest == null) emptySet()
-        else (0 until 9).map { (busiest.first + it) % 24 }.toSet()
-    }
-    var canvasW by remember { mutableIntStateOf(1) }
-
-    YuyuCard(modifier = modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            UsageRow(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = trU(isZh, "Time of day", "24 小时活跃时段"),
-                        style = YuyuType.rowTitle,
-                        color = colors.ink,
-                    )
-                    if (selectedHour != null && selectedHour in values.indices) {
-                        val hStr = "%02d:00–%02d:00".format(Locale.US, selectedHour, (selectedHour + 1) % 24)
-                        Text(
-                            text = "$hStr · ${formatMetricValue(values[selectedHour], metric, scope, currency)}",
-                            style = YuyuType.facts.copy(fontWeight = FontWeight.Medium).tabular,
-                            color = colors.primaryInk,
-                        )
-                    } else if (busiest != null) {
-                        val startH = busiest.first
-                        val endH = (startH + 9) % 24
-                        val pct = (busiest.second * 100.0).roundToInt()
-                        Text(
-                            text = trU(
-                                isZh,
-                                "Peak %02d:00–%02d:00 · $pct%%".format(Locale.US, startH, endH),
-                                "主力时段 %02d:00–%02d:00 · 占 $pct%%".format(Locale.US, startH, endH),
-                            ),
-                            style = YuyuType.facts.tabular,
-                            color = colors.ink3,
-                        )
-                    }
-                }
-                if (selectedHour != null) {
-                    Text(
-                        text = trU(isZh, "Clear", "清除"),
-                        style = YuyuType.tag,
-                        color = colors.control,
-                        modifier = Modifier.clickable { onSelectHour(null) },
-                    )
-                } else {
-                    YuyuTag(
-                        text = formatMetricBadgeLabel(metric, scope),
-                        color = colors.ink2,
-                        background = colors.subtle,
-                        borderColor = colors.line,
-                    )
-                }
-            }
-
-            if (values.all { it <= 0.0 }) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(104.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (metric == UsageMetric.COST && hasUsageTokens) {
-                            YuyuStrings.t("No cost in this range.")
-                        } else {
-                            trU(isZh, "No hourly distribution yet", "暂无时段分布数据")
-                        },
-                        style = YuyuType.facts,
-                        color = colors.ink3,
-                    )
-                }
-            } else {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(112.dp)
-                        .onSizeChanged { canvasW = max(1, it.width) }
-                        .pointerInput(values.size) {
-                            detectTapGestures { offset ->
-                                val idx = ((offset.x / canvasW.toFloat()) * 24f).toInt().coerceIn(0, 23)
-                                onSelectHour(if (idx == selectedHour) null else idx)
-                            }
-                        },
-                ) {
-                    val w = size.width
-                    val h = size.height
-                    val topPad = 8.dp.toPx()
-                    val bottomPad = 4.dp.toPx()
-                    val plotH = (h - topPad - bottomPad).coerceAtLeast(10f)
-                    val slotW = w / 24f
-                    val barW = (slotW * 0.68f).coerceAtLeast(3.dp.toPx())
-                    val radius = CornerRadius(3.dp.toPx())
-
-                    // 基线
-                    drawLine(
-                        color = colors.lineSubtle,
-                        start = Offset(0f, topPad + plotH),
-                        end = Offset(w, topPad + plotH),
-                        strokeWidth = 1.dp.toPx(),
-                    )
-
-                    // 24 根小时柱
-                    for (hour in 0 until 24) {
-                        val v = values.getOrElse(hour) { 0.0 }
-                        val x = slotW * hour + (slotW - barW) / 2f
-                        val isPeak = hour in peakSet
-                        val isSelected = selectedHour == hour
-
-                        // 最忙时段淡色底带
-                        if (isPeak) {
-                            drawRect(
-                                color = colors.todPeak.copy(alpha = 0.07f),
-                                topLeft = Offset(slotW * hour, topPad),
-                                size = Size(slotW, plotH),
-                            )
-                        }
-
-                        if (v > 0.0) {
-                            val bh = ((v / maxVal) * plotH).toFloat().coerceAtLeast(2.dp.toPx())
-                            val baseColor = if (isPeak) colors.todPeak else colors.todBar
-                            val barAlpha = if (selectedHour != null && !isSelected) 0.35f else 1f
-                            drawRoundRect(
-                                color = baseColor.copy(alpha = barAlpha),
-                                topLeft = Offset(x, topPad + plotH - bh),
-                                size = Size(barW, bh),
-                                cornerRadius = radius,
-                            )
-                        }
-                    }
-                }
-
-                // 0h / 6h / 12h / 18h / 24h 刻度栏
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    val isZh = YuyuStrings.isChinese()
-                    listOf(0, 6, 12, 18, 24).forEach { hour ->
-                        Text(
-                            text = if (isZh) "${hour}时" else "${hour}h",
-                            style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
-                            color = colors.faint,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ============================================================================
-// 全年 53 周 × 7 天四档活跃度热力图（横向滚动 + 点击弹窗/气泡 + 连胜统计）
-// ============================================================================
-
-@Composable
-private fun YearActivityHeatmapCard(
-    days: List<DayTotal>,
-    levels: List<Int>,
-    streaks: com.anzhiyu.yuyucode.kit.model.Streaks,
-    busiestWeekday: Pair<Int, Double>?,
-    selectedDay: DayTotal?,
-    onSelectDay: (DayTotal?) -> Unit,
-    agentNameMap: Map<String, String>,
-    metric: UsageMetric,
-    currency: String,
-    scope: UsageScope,
-    isZh: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val scrollState = rememberScrollState()
-    val zone = remember { ZoneId.systemDefault() }
-
-    // 首次加载完热力图自动滚动至最右侧（最新日期）
-    LaunchedEffect(days.size) {
-        if (days.isNotEmpty()) {
-            delay(50)
-            scrollState.scrollTo(scrollState.maxValue)
-        }
-    }
-
-    // 组织为按周分列的二维结构（每列最多 7 天）
-    val columns = remember(days, levels) {
-        val totalWeeks = ceil(days.size / 7.0).toInt()
-        List(totalWeeks) { col ->
-            List(7) { row ->
-                val idx = col * 7 + row
-                if (idx in days.indices) {
-                    HeatCell(day = days[idx], level = levels.getOrElse(idx) { 0 })
-                } else {
-                    null
-                }
-            }
-        }
-    }
-
-    // 识别每列是否开启了新月份，用于顶部月份标注
-    val monthLabels = remember(columns, isZh) {
-        var prevMonth = -1
-        val fmt = DateTimeFormatter.ofPattern(if (isZh) "M月" else "MMM", if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH)
-        columns.map { col ->
-            val firstDay = col.firstOrNull { it != null }?.day?.day
-            if (firstDay != null) {
-                val ld = Instant.ofEpochMilli(firstDay.toLong()).atZone(zone).toLocalDate()
-                if (ld.monthValue != prevMonth) {
-                    prevMonth = ld.monthValue
-                    ld.format(fmt)
-                } else {
-                    ""
-                }
-            } else {
-                ""
-            }
-        }
-    }
-
-    val cellSize = if (largeUsageText) 20.dp else 12.dp
-    val monthHeight = if (largeUsageText) 20.dp else 15.dp
-    val cellGap = 3.dp
-
-    YuyuCard(modifier = modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            UsageRow(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = trU(isZh, "Activity · Past year", "全年活跃热力图"),
-                    style = YuyuType.rowTitle,
-                    color = colors.ink,
-                )
-                // 4 档色阶图例（Less -> More）
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = trU(isZh, "Less", "少"),
-                        style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
-                        color = colors.faint,
-                    )
-                    colors.activity.forEach { swatch ->
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(swatch),
-                        )
-                    }
-                    Text(
-                        text = trU(isZh, "More", "多"),
-                        style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
-                        color = colors.faint,
-                    )
-                }
-            }
-
-            // 点击某天方格弹出的该日汇总气泡
-            if (selectedDay != null) {
-                val dateLabel = formatDateFull(selectedDay.day, isZh)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.primaryBg)
-                        .border(0.5.dp, colors.control.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = dateLabel,
-                            style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
-                            color = colors.primaryInk,
-                        )
-                        Text(
-                            text = "×",
-                            style = YuyuType.buttonSmall,
-                            color = colors.ink3,
-                            modifier = Modifier.clickable { onSelectDay(null) },
-                        )
-                    }
-                    val costMode = metric.kind(scope) == UsageMetric.Kind.COST
-                    val amounts = if (costMode) {
-                        selectedDay.parts.cost?.let { listOf(formatUsageCost(it, currency)) }
-                            ?: listOf(YuyuStrings.t("Unpriced"))
-                    } else {
-                        selectedDay.parts.pricedCurrencies.mapNotNull { (code, parts) ->
-                            parts.cost?.let { formatUsageCost(it, code) }
-                        }
-                    }
-                    val costPart = if (amounts.isEmpty()) "" else amounts.joinToString(" · ", prefix = " · ")
-                    Text(
-                        text = if (selectedDay.total > 0) {
-                            "${formatCompactNumber(selectedDay.total.toDouble())} tokens$costPart" // not a count: shortened, such as 1.2M
-                        } else {
-                            trU(isZh, "No recorded usage on this day", "当日无用量记录")
-                        },
-                        style = YuyuType.facts.tabular,
-                        color = colors.ink,
-                    )
-                    if (selectedDay.byAgent.isNotEmpty()) {
-                        val agentsLine = selectedDay.byAgent.entries
-                            .sortedByDescending { it.value }
-                            .joinToString(" · ") { (aid, t) ->
-                                "${agentNameMap[aid] ?: aid} ${formatCompactNumber(t.toDouble())}"
-                            }
-                        Text(
-                            text = agentsLine,
-                            style = YuyuType.tag.tabular,
-                            color = colors.ink2,
-                            maxLines = if (largeUsageText) Int.MAX_VALUE else 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            // 热力图主体：左侧星期刻度 + 右侧可横向滚动的 53 周方格矩阵
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                // 左侧周几标签（留出顶部月份高度）
-                Column(
-                    modifier = Modifier.padding(top = monthHeight + cellGap),
-                    verticalArrangement = Arrangement.spacedBy(cellGap),
-                ) {
-                    val weekdayShort = if (isZh) {
-                        listOf("日", "一", "二", "三", "四", "五", "六")
-                    } else {
-                        listOf("S", "M", "T", "W", "T", "F", "S")
-                    }
-                    val firstDow = remember { UsageCalendar().firstWeekday }
-                    for (r in 0 until 7) {
-                        val label = if (r % 2 == 1) weekdayShort[(firstDow + r) % 7] else ""
-                        Box(modifier = Modifier.height(cellSize), contentAlignment = Alignment.CenterEnd) {
-                            Text(
-                                text = label,
-                                style = YuyuType.tag.copy(fontSize = 9.sp),
-                                color = colors.faint,
-                            )
-                        }
-                    }
-                }
-
-                // 53 列横向滚动矩阵
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(scrollState),
-                    horizontalArrangement = Arrangement.spacedBy(cellGap),
-                ) {
-                    columns.forEachIndexed { colIdx, col ->
-                        Column(verticalArrangement = Arrangement.spacedBy(cellGap)) {
-                            Box(modifier = Modifier.height(monthHeight), contentAlignment = Alignment.CenterStart) {
-                                val m = monthLabels.getOrElse(colIdx) { "" }
-                                if (m.isNotEmpty()) {
-                                    Text(
-                                        text = m,
-                                        style = YuyuType.tag.copy(fontSize = 9.sp).tabular,
-                                        color = colors.ink3,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            col.forEach { cell ->
-                                if (cell == null) {
-                                    Spacer(Modifier.size(cellSize))
-                                } else {
-                                    val isSelected = selectedDay?.day == cell.day.day
-                                    val swatch = colors.activity[cell.level.coerceIn(0, colors.activity.lastIndex)]
-                                    Box(
-                                        modifier = Modifier
-                                            .size(cellSize)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(swatch)
-                                            .then(
-                                                if (isSelected) {
-                                                    Modifier.border(1.5.dp, colors.ink, RoundedCornerShape(3.dp))
-                                                } else {
-                                                    Modifier
-                                                },
-                                            )
-                                            .clickable {
-                                                onSelectDay(if (isSelected) null else cell.day)
-                                            },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 底部连胜天数与最忙星期统计
-            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-            UsageRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = trU(isZh, "Current streak: ${streaks.current}d", "当前连续 ${streaks.current} 天"),
-                    style = YuyuType.tag.tabular,
-                    color = colors.ink2,
-                )
-                streaks.longest?.let { longest ->
-                    Text(
-                        text = trU(isZh, "Longest: ${longest.days}d", "最长 ${longest.days} 天"),
-                        style = YuyuType.tag.tabular,
-                        color = colors.ink3,
-                    )
-                }
-                busiestWeekday?.let { (dow, share) ->
-                    val wdName = weekdayLabel(dow, isZh)
-                    Text(
-                        text = trU(
-                            isZh,
-                            "Peak $wdName (${(share * 100.0).roundToInt()}%)",
-                            "最忙$wdName (${(share * 100.0).roundToInt()}%)",
-                        ),
-                        style = YuyuType.tag.tabular,
-                        color = colors.ink3,
-                    )
-                }
-            }
-        }
-    }
-}
-
-private data class HeatCell(
-    val day: DayTotal,
-    val level: Int,
-)
 
 // ============================================================================
 // 2. PlanLimits 套餐限额详情页（窗口明细 + 进度条 + 精确重置时间 + 余额 + Reset Credits + 刷新）
@@ -4684,7 +3138,7 @@ private fun formatDayRangeLabel(range: DayRange, isZh: Boolean): String {
     return if (start == end) start.format(fmt) else "${start.format(fmt)} – ${end.format(fmt)}"
 }
 
-private fun formatTrendBarDate(bar: TrendBar, unit: TrendUnit, isZh: Boolean): String {
+internal fun formatTrendBarDate(bar: TrendBar, unit: TrendUnit, isZh: Boolean): String {
     val zone = ZoneId.systemDefault()
     val locale = if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
     val start = Instant.ofEpochMilli(bar.from.toLong()).atZone(zone)
@@ -4700,7 +3154,7 @@ private fun formatTrendBarDate(bar: TrendBar, unit: TrendUnit, isZh: Boolean): S
     }
 }
 
-private fun formatAxisTick(ms: Double, unit: TrendUnit, isZh: Boolean): String {
+internal fun formatAxisTick(ms: Double, unit: TrendUnit, isZh: Boolean): String {
     val zone = ZoneId.systemDefault()
     val locale = if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
     val zdt = Instant.ofEpochMilli(ms.toLong()).atZone(zone)
@@ -4711,7 +3165,7 @@ private fun formatAxisTick(ms: Double, unit: TrendUnit, isZh: Boolean): String {
     }
 }
 
-private fun weekdayLabel(dow: Int, isZh: Boolean): String {
+internal fun weekdayLabel(dow: Int, isZh: Boolean): String {
     val names = if (isZh) {
         listOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
     } else {
