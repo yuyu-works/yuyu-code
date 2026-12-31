@@ -77,6 +77,7 @@ struct RemoteDesktopView: View {
       if next == .inactive { stream.releaseInput() }
       stream.setSceneActive(next != .background, foreground: next == .active)
     }
+    .onChange(of: host.app?.lock.locked) { stream.updateMediaVisibility() }
     .onChange(of: host.app?.networkChanges) { _, _ in
       stream.networkChanged()
     }

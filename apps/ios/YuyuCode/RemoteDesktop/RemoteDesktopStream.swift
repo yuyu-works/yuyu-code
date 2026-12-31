@@ -523,10 +523,15 @@ final class RemoteDesktopStream {
     Task { try? await client.releaseAll(viewerId: currentViewerId) }
   }
 
+  func updateMediaVisibility() {
+    binarySession?.setMediaVisible(foreground && host.app?.lock.locked != true)
+  }
+
   /// Pauses video and releases P2P / Data Lane sockets when the app goes to the background, then
   /// reconnects automatically with a fresh keyframe upon returning from it.
   func setSceneActive(_ active: Bool, foreground: Bool) {
     self.foreground = foreground
+    updateMediaVisibility()
     sound?.setWindowActive(foreground)
     guard sceneActive != active else { return }
     sceneActive = active
@@ -693,8 +698,7 @@ final class RemoteDesktopStream {
       guard let self else { return }
       do {
         let result = try await self.client.selectDisplay(viewerId: currentViewerId, displayIndex: index)
-        guard self.generation == gen, self.displaySwitch.acceptsReply(switchGen), self.viewerId == currentViewerId
-        else {
+        guard self.generation == gen, self.displaySwitch.acceptsReply(switchGen), self.viewerId == currentViewerId else {
           return
         }
         let update = self.displaySwitch.selected(result, foreground: self.sceneActive && !self.pausedByScene)
@@ -752,8 +756,7 @@ final class RemoteDesktopStream {
       listener.setWindowActive(foreground)
       listener.onFailure = { [weak self] error in
         self?.showBriefly(
-          Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true)
-        )
+          Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true))
       }
       MediaAudioSessionCoordinator.shared.registerDesktop(listener, owner: soundOwner)
       sound = listener
@@ -1348,6 +1351,7 @@ final class RemoteDesktopStream {
         via: remote, params: params, after: route, approveNode: isNodeDeclined ? nil : approveNode,
         isNodeApproved: { [weak self] in await self?.isNodeApproved($0) ?? false })
       binarySession = session
+      updateMediaVisibility()
       clipboard = RemoteDesktopClipboardShare()
       sharesClipboard = false
 
@@ -1498,8 +1502,7 @@ final class RemoteDesktopStream {
       privacy.changed(state, removable: removable)
 
     case .notice(let code, let rawCode, let message):
-      let update = displaySwitch.receive(
-        control, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
+      let update = displaySwitch.receive(control, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplayNotice(update)
       clipboard.notice(code)
       switch code.effect(on: notice?.code, message: message) {

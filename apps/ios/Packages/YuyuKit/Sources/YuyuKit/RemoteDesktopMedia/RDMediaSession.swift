@@ -19,6 +19,7 @@ final class RDMediaSession: @unchecked Sendable {
   private var hasPicture = false
   private var stopped = false
   private var paused = false
+  private var visible = true
   private var openingUntil: Double?
   private var switched: Double?
   private var lastAck = -Double.infinity
@@ -81,7 +82,7 @@ final class RDMediaSession: @unchecked Sendable {
       guard !stopped, !paused else { return }
       let accepted = viewer.video(packet)
       for frame in accepted { emit(.video(frame)) }
-      if !hasPicture && !accepted.isEmpty {
+      if visible && !hasPicture && !accepted.isEmpty {
         hasPicture = true
         tryMedia()
       }
@@ -116,6 +117,14 @@ final class RDMediaSession: @unchecked Sendable {
     if let bytes = RDMediaSide.encode(data) { connection?.send(bytes, now: now) }
   }
 
+  func setVisible(_ value: Bool) {
+    queue.async { [self] in
+      guard visible != value else { return }
+      visible = value
+      if !value { changed() }
+    }
+  }
+
   func stop() {
     queue.async { [self] in
       stopped = true
@@ -146,7 +155,7 @@ final class RDMediaSession: @unchecked Sendable {
   }
 
   private func tryMedia() {
-    guard !stopped, !paused, canSetRate, hasPicture else { return }
+    guard !stopped, visible, !paused, canSetRate, hasPicture else { return }
     perform(policy.start(now: now))
   }
 

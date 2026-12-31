@@ -164,4 +164,28 @@ import Testing
     try await host.probe(start: 4)
     _ = try await host.openTrack(attempt: 2)
   }
+
+  @Test func lockCancelsNegotiationAndUnlockWaitsForReliablePicture() async throws {
+    let host = try RDMediaDesktop()
+    defer { host.close() }
+    let old = try await host.start(open: false)
+    host.session.setMediaVisible(false)
+    try await waitForMedia { old.closed && host.lane.activeStreams == 2 && !host.time.isSlept }
+    old.event(.open)
+    try old.picture(100)
+    try await host.picture(2)
+    try await waitForMedia { host.pictures.last?.seq == 2 }
+    host.time.skip(.seconds(120))
+    host.session.setMediaVisible(true)
+    try await host.barrier()
+    #expect(host.pings.count == 3 && host.peers.count == 1)
+    try await host.picture(3)
+    try await host.probe(start: 4)
+    let current = try await host.openTrack(attempt: 2)
+    try current.picture(4)
+    try await waitForMedia { host.pictures.last?.seq == 4 }
+    host.session.setMediaVisible(false)
+    try await waitForMedia { current.closed && host.session.videoRoute == .direct }
+    #expect(host.pictures.map(\.seq) == [1, 2, 3, 4])
+  }
 }

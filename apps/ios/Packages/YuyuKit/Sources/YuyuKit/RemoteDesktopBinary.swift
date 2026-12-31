@@ -844,6 +844,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     var stages: ClientDataLane.Stages?
     var begun: Set<ClientDataLane.DialStage> = []
     var viewer: Viewer?
+    var mediaVisible = true
     var viewerIds: [String] = []
     /// Those of them the computer was told such a viewer for.
     var replacing: Set<String> = []
@@ -990,6 +991,14 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
     session.registerTask(task)
     return session
+  }
+
+  /// Inactive and locked windows give up the optional track even before entering the background.
+  public func setMediaVisible(_ visible: Bool) {
+    state.withLock { state in
+      state.mediaVisible = visible
+      state.viewer?.media?.setVisible(visible)
+    }
   }
 
   /// Queues a fire-and-forget `rd/control` message to be written in strict FIFO order. Input is
@@ -1217,6 +1226,7 @@ public final class RemoteDesktopBinarySession: Sendable {
         state.replacing.insert(path.viewerId)
       }
       state.viewer = Viewer(path: path, ownsLane: ownsLane, mode: params.mode, media: media)
+      if !state.mediaVisible { media?.setVisible(false) }
       state.viewerIds.append(path.viewerId)
       state.route = Route(way: path.way, node: path.node)
       state.routeKind = viewerRoute
