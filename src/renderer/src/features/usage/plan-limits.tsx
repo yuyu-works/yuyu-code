@@ -330,11 +330,11 @@ function Standalone(props: ViewProps) {
 function QuotaContent({ board, quota, away, scrollRoot, wallets }: ViewProps & { board: Board }) {
   const { t } = useTranslation('usage')
   const locale = currentLocale()
-  const [draggedCards, setDraggedCards] = useState<Account[] | null>(null)
+  const [drag, setDrag] = useState<{ items: Account[]; index: number } | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const sortHintId = useId()
   const cardsContainerRef = useRef<HTMLDivElement>(null)
-  const items = draggedCards ?? board.rows
+  const items = drag?.items ?? board.rows
   const shown = useMemo(() => items.map((a) => a.model), [items])
   const repeated = useMemo(() => {
     const seen = new Set<string>(),
@@ -412,11 +412,17 @@ function QuotaContent({ board, quota, away, scrollRoot, wallets }: ViewProps & {
     [shown, t],
   )
 
+  // Optimistic sorting renumbers only mounted nodes. In a virtual viewport
+  // preserve the full account order and resolve the target by its stable key.
+  const virtualSort = board.mode === 'list' || items.length > 24
   const handleDragEnd = (event: DragEndEvent) => {
-    setDraggedCards(null)
+    setDrag(null)
     const source = event.operation.source
     if ((!SUBSCRIPTION_ACCOUNTS || sortable) && !event.canceled && isSortable(source)) {
-      handleMove(source.initialIndex, source.index)
+      const to = virtualSort
+        ? shown.findIndex((card) => card.key === event.operation.target?.id)
+        : source.index
+      if (to >= 0) handleMove(source.initialIndex, to)
     }
   }
 
@@ -472,14 +478,19 @@ function QuotaContent({ board, quota, away, scrollRoot, wallets }: ViewProps & {
   const nativeGrid = (
     <DragDropProvider
       sensors={CARD_DRAG_SENSORS}
-      onDragStart={() => {
-        if (sortable) setDraggedCards(items)
+      onDragStart={({ operation }) => {
+        if (sortable && isSortable(operation.source))
+          setDrag({ items, index: operation.source.initialIndex })
+      }}
+      onDragOver={(event) => {
+        if (virtualSort) event.preventDefault()
       }}
       onDragEnd={handleDragEnd}
     >
       <AccountList
         board={board}
         root={scrollRoot}
+        pinned={drag?.index}
         items={items}
         flat={quota.sort !== 'risk' || !!board.query.trim()}
         now={quota.now}
@@ -496,7 +507,7 @@ function QuotaContent({ board, quota, away, scrollRoot, wallets }: ViewProps & {
             away={away}
             sortable={sortable}
             sortHintId={sortable ? sortHintId : undefined}
-            dragging={draggedCards !== null}
+            dragging={drag !== null}
             onMove={sortable ? handleMove : ignoreMove}
             retry={quota.retryCard}
           />
@@ -829,7 +840,11 @@ function QuotaAccountCard({
   })
   const [spending, setSpending] = useState(false)
   const [showNames, setShowNames] = useState(false)
-  const { ref: sortableRef, isDragging } = useSortable({
+  const {
+    ref: sortableRef,
+    isDragging,
+    isDropTarget,
+  } = useSortable({
     id: card.key,
     index,
     disabled: !sortable,
@@ -1086,6 +1101,7 @@ function QuotaAccountCard({
             aria-keyshortcuts={shortcuts}
             data-sortable={sortable || undefined}
             data-dragging={isDragging || undefined}
+            data-drop-target={(isDropTarget && !isDragging) || undefined}
             onKeyDown={handleCardKeyDown}
             onClick={(event) => {
               if (

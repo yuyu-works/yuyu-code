@@ -5,6 +5,7 @@ import { summarizeQuotaCards } from '@shared/plan-quota'
 import { QuotaView } from '@renderer/features/usage/plan-limits'
 import { analyzeCardModel, type PlanQuotaState } from '@renderer/features/usage/use-plan-quota'
 import { cardRings, type UsageCard } from '@renderer/features/usage/plan-cards'
+import { AccountList } from '@renderer/features/usage/yuyu-list'
 import { useBoard } from '@renderer/features/usage/yuyu-board'
 import { useWallets } from '@renderer/features/usage/yuyu-money'
 import { useSettingsStore } from '@renderer/stores/settings-store'
@@ -152,3 +153,43 @@ it('numbers balance accounts by harness and computer before splitting currencies
   const { result } = renderHook(() => useWallets(quota))
   expect(result.current.all.map((w) => w.name)).toEqual(['Amp 1', 'Amp 1', 'Amp 2', 'Amp', 'Codex'])
 })
+
+it.each(['list', 'cards'] as const)(
+  'retains the dragged %s node beyond the virtual window',
+  (mode) => {
+    seedStores()
+    const quota = quotaFor(Array.from({ length: 1000 }, (_, i) => account(i)))
+    function Sortable({ pinned }: { pinned?: number }) {
+      const root = useRef<HTMLDivElement>(null)
+      const board = useBoard(quota)
+      return (
+        <div ref={root} className="k-u">
+          <AccountList
+            board={{ ...board, mode }}
+            root={root}
+            flat
+            items={board.rows}
+            now={quota.now}
+            pinned={pinned}
+            render={(a, index) => <article key={a.id} data-index={index} />}
+          />
+        </div>
+      )
+    }
+    const { container, rerender } = render(<Sortable />)
+    const port = container.firstElementChild!
+    const panel = port.querySelector<HTMLElement>(mode === 'list' ? '.y-table > div' : '.y-cards')!
+    const source = panel.querySelector('[data-index="0"]')!
+    expect(source).toBeTruthy()
+    rerender(<Sortable pinned={0} />)
+    const stride = mode === 'list' ? 32 : 190
+    Object.defineProperty(port, 'clientHeight', { value: 600 })
+    panel.getBoundingClientRect = () => new DOMRect(0, -500 * stride, 420, 1000 * stride)
+    fireEvent.scroll(port)
+    expect(panel.querySelector('[data-index="500"]')).toBeTruthy()
+    expect(panel.querySelector('[data-index="0"]')).toBe(source)
+    expect(panel.childElementCount).toBeLessThan(50)
+    rerender(<Sortable />)
+    expect(source.isConnected).toBe(false)
+  },
+)

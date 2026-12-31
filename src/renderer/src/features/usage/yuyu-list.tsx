@@ -74,6 +74,7 @@ type Props = {
   now: number
   flat: boolean
   root?: Root
+  pinned?: number
   items: Account[]
   render: (a: Account, index: number) => ReactNode
 }
@@ -122,11 +123,39 @@ function useViewport(root: Root | undefined, large: boolean, total: number) {
   return { ref, stride, ...range }
 }
 
-function Cards({ items, root, render }: Props) {
+// Keep the sortable source mounted when scrolling beyond the overscan. Include
+// its complete grid row so the cards in view stay in their original columns.
+function visibleRows(
+  total: number,
+  first: number,
+  last: number,
+  cols: number,
+  stride: number,
+  pinned?: number,
+) {
+  const indices = Array.from({ length: last - first }, (_, i) => first + i)
+  let paddingTop = Math.ceil(first / cols) * stride
+  let paddingBottom = Math.ceil((total - last) / cols) * stride
+  if (pinned !== undefined && (pinned < first || pinned >= last)) {
+    const start = Math.floor(pinned / cols) * cols
+    const row = Array.from({ length: Math.min(cols, total - start) }, (_, i) => start + i)
+    if (pinned < first) {
+      indices.unshift(...row)
+      paddingTop -= stride
+    } else {
+      indices.push(...row)
+      paddingBottom -= stride
+    }
+  }
+  return { indices, padding: { paddingTop, paddingBottom } }
+}
+
+function Cards({ items, root, render, pinned }: Props) {
   const { ref, stride, start, end, cols } = useViewport(root, true, items.length)
   const virtual = items.length > 24
   const first = virtual ? Math.min(start, items.length) : 0
   const last = virtual ? Math.min(items.length, end) : items.length
+  const { indices, padding } = visibleRows(items.length, first, last, cols, stride, pinned)
   return (
     <div
       ref={ref}
@@ -134,11 +163,10 @@ function Cards({ items, root, render }: Props) {
       data-virtual={virtual || undefined}
       style={{
         gridTemplateColumns: 'repeat(' + cols + ',minmax(0,1fr))',
-        paddingTop: Math.ceil(first / cols) * stride,
-        paddingBottom: Math.ceil((items.length - last) / cols) * stride,
+        ...padding,
       }}
     >
-      {items.slice(first, last).map((a, i) => render(a, i + first))}
+      {indices.map((i) => render(items[i]!, i))}
     </div>
   )
 }
@@ -160,7 +188,7 @@ function Enough({ items, board }: { items: Account[]; board: Board }) {
   )
 }
 
-function Rows({ board: b, now, items, render, root, flat }: Props) {
+function Rows({ board: b, now, items, render, root, flat, pinned }: Props) {
   const { t } = useTranslation('yuyu')
   const labels = useLabels()
   const entries = useMemo(() => {
@@ -180,6 +208,7 @@ function Rows({ board: b, now, items, render, root, flat }: Props) {
   const overview = !flat && b.segment === 'all'
   const first = overview ? 0 : Math.min(start, entries.length)
   const last = overview ? entries.length : Math.min(end, entries.length)
+  const { indices, padding } = visibleRows(entries.length, first, last, 1, stride, pinned)
   return (
     <section className="k-u-card y-table">
       <header className="y-cols">
@@ -190,11 +219,9 @@ function Rows({ board: b, now, items, render, root, flat }: Props) {
         <span>{t('usagePage.resetLabel')}</span>
         <span>{t('usagePage.sub')}</span>
       </header>
-      <div
-        ref={ref}
-        style={{ paddingTop: first * stride, paddingBottom: (entries.length - last) * stride }}
-      >
-        {entries.slice(first, last).map((entry) => {
+      <div ref={ref} style={padding}>
+        {indices.map((i) => {
+          const entry = entries[i]!
           if ('account' in entry) return render(entry.account, entry.index)
           if ('ok' in entry) return <Enough items={entry.ok} key="enough" board={b} />
           return (

@@ -434,6 +434,10 @@
 .y-row[data-sortable] {
   cursor: grab;
 }
+.y-plan[data-drop-target],
+.y-row[data-drop-target] {
+  outline: 2px solid var(--focus-ring-color);
+}
 .y-plan[data-dragging],
 .y-row[data-dragging] {
   background: var(--bg-raised);
@@ -637,10 +641,9 @@
   max-width: 100%;
 }
 .y-row:has(.y-failure) {
-  grid-template-columns: minmax(100px, 1.55fr) minmax(46px, 0.6fr) repeat(
-      2,
-      minmax(70px, 1.2fr)
-    ) minmax(94px, 1.08fr) minmax(0, 1fr) auto;
+  grid-template-columns:
+    minmax(100px, 1.55fr) minmax(46px, 0.6fr) repeat(2, minmax(70px, 1.2fr))
+    minmax(94px, 1.08fr) minmax(0, 1fr) auto;
 }
 .y-row:has(.y-tag):has(.y-reason) {
   grid-template-columns: minmax(104px, 1.3fr) 56px 46px minmax(96px, 2fr) 108px 78px 22px;
