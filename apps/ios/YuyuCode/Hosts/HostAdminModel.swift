@@ -62,6 +62,9 @@ final class HostAdminModel {
   private(set) var providers: [HostModelProvider]?
   /// Managed SSH vault snapshot on this host (`sshVault.get`); nil until read or unsupported.
   private(set) var sshVault: SshVaultFullSnapshot?
+  // These survive a page or window closing, and belong only to this paired computer.
+  var pendingSshRemovals: [SshAdditionCleanup] = []
+  var retryingSshRemovals: Set<UUID> = []
   /// Active SSH session leases on this host (`ssh.listLeases`).
   private(set) var sshLeases: [SshAccessLease] = []
   /// What Kettu's own files take on the host; nil until measured, and from hosts that cannot.

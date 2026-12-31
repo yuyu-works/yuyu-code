@@ -1,5 +1,6 @@
 import YuyuKit
 import SwiftUI
+import UIKit
 
 /// The SSH servers agents on a computer may ask for: each with whether it answers, what to settle
 /// first under the one that needs it, and what ran on them.
@@ -18,6 +19,15 @@ struct SshServersPage: View {
 
   var body: some View {
     Form {
+      ForEach(host.admin.pendingSshRemovals) { item in
+        Section {
+          Text(verbatim: model.removalMessage(item))
+            .foregroundStyle(Palette.danger)
+            .textSelection(.enabled)
+          Button("Try again") { model.retryRemoval(item) }
+            .disabled(!host.state.isConnected || host.admin.retryingSshRemovals.contains(item.id))
+        }
+      }
       if model.unsupported {
         Section { NeedsNewerKettu(host: host, icon: .server) }
       } else if !model.loaded {
@@ -44,7 +54,7 @@ struct SshServersPage: View {
     .toolbar {
       if !model.unsupported {
         ToolbarItem(placement: .topBarTrailing) {
-          Button("Add server", image: .plus) { adding = true }
+          Button("Add server", image: .plus) { add() }
             .disabled(!host.state.isConnected || !model.loaded)
         }
       }
@@ -55,9 +65,16 @@ struct SshServersPage: View {
     }
     .task(id: host.state.isConnected) { await model.follow() }
     .drawer(isPresented: $adding) { SshAddDrawer(model: model) }
+    .onChange(of: adding) { _, shown in if !shown { model.endAddition() } }
     .drawer(item: $trusting) { probe in SshKeyDrawer(model: model, probe: probe) }
     .confirmation($confirm)
     .failureAlert($model.failure)
+  }
+
+  private func add() {
+    guard !adding else { return }
+    model.beginAddition()
+    adding = true
   }
 
   // MARK: Servers
@@ -75,7 +92,7 @@ struct SshServersPage: View {
       }
       if all.isEmpty {
         SetAction {
-          adding = true
+          add()
         } row: {
           SetRow(
             Text("Add a server"),
@@ -468,29 +485,27 @@ private struct SshAddDrawer: View {
   private enum Way { case typed, config }
 
   @Environment(\.putAway) private var putAway
+  @Environment(AppModel.self) private var app
   @State private var way = Way.typed
   @State private var found: [SshConfigCandidate]?
   @State private var unread: String?
-  /// The key the server answered with, waiting for an answer.
-  @State private var probe: SshProbeResult?
-  @State private var made: SshServerForm.Made?
-  @State private var trusting = false
-  @State private var refusal: String?
   @State private var failure: String?
 
   private var host: HostModel { model.host }
 
   var body: some View {
+    let addition = model.addition
     VStack(spacing: 0) {
       SetDrawerBar(
-        title: probe == nil ? Text("Add server") : Text("First time connecting to this server"),
-        subtitle: probe.map { Text(verbatim: "\($0.username)@\($0.host)\($0.port == 22 ? "" : ":\($0.port)")") })
-      if let probe {
+        title: addition?.fingerprint == nil ? Text("Add server") : Text("First time connecting to this server"))
+      if let addition, let probe = addition.fingerprint {
         ScrollView {
-          SshKeyBody(model: model, probe: probe, busy: trusting, failure: $failure, refuse: refuse, trust: trust)
+          SshKeyBody(
+            model: model, probe: probe, busy: addition.busy, failure: $failure,
+            refuse: close, trust: { addition.trust() })
         }
       } else {
-        Segmented(selection: $way, options: [.typed, .config], large: true) { option in
+        Segmented(selection: selection, options: [.typed, .config], large: true) { option in
           switch option {
           case .typed: Text("Enter manually")
           case .config: found.map { Text("From SSH config · \($0.count)") } ?? Text("From SSH config")
@@ -500,56 +515,89 @@ private struct SshAddDrawer: View {
         .padding(.bottom, 14)
         switch way {
         case .typed:
-          SshServerForm(model: model, made: $made, refusal: $refusal) { settle($0) }
+          if let addition { SshServerForm(model: model, addition: addition) }
         case .config:
           SshConfigPicks(model: model, found: found, unread: unread) { putAway() }
         }
       }
     }
     .drawerHeight(.full)
+    .environment(\.putAway, close)
+    .background(SshAddLifetime(model: model, addition: addition))
+    .onChange(of: addition?.kept) { _, kept in if kept == true { close() } }
+    .onChange(of: addition?.failed) { _, failed in
+      if failed == true, addition?.fingerprint != nil { failure = String(localized: "Can't connect") }
+    }
+    .onChange(of: app.section) { close() }
+    .onChange(of: app.paths[.home]?.last) { close() }
+    .onChange(of: app.selection) { close() }
     .task {
       do {
         found = try await host.client.sshConfigHosts()
       } catch is CancellationError {
         return
       } catch {
-        unread = error.localizedDescription
+        unread = String(localized: "Can't connect")
         found = []
       }
     }
   }
 
-  /// What the first connection came to: its key to look at, in, or why not.
-  private func settle(_ result: SshProbeResult?) {
-    switch result?.status {
-    case .newFingerprint, .mismatch: withAnimation(.snappy) { probe = result }
-    case .verified, .gitOnly: putAway()
-    case .authFailed: refusal = String(localized: "It refused the sign-in. Check the user and the password or key.")
-    case .unreachable, .error, nil:
-      refusal = result?.error ?? String(localized: "It can't be reached from \(host.displayName).")
+  private var selection: Binding<Way> {
+    Binding(get: { way }) { next in
+      guard way != next else { return }
+      if next == .config { model.endAddition() } else { model.beginAddition() }
+      way = next
     }
   }
 
-  private func trust() {
-    guard let probe else { return }
-    trusting = true
-    Task {
-      defer { trusting = false }
-      do {
-        try await model.trust(probe)
-        let next = await model.check([probe.serverId]).first
-        withAnimation(.snappy) { self.probe = nil }
-        settle(next)
-      } catch {
-        failure = error.localizedDescription
-      }
-    }
-  }
-
-  /// A server whose first key is not trusted is not added.
-  private func refuse() {
-    if let made { Task { await made.undo(model) } }
+  private func close() {
     putAway()
+    model.endAddition()
+  }
+}
+
+/// The presenting page also disappears under its own cover. Observe removal of the drawer itself
+/// and disconnection of its particular window, never a change of focus or scene phase.
+private struct SshAddLifetime: UIViewRepresentable {
+  let model: SshServersModel
+  let addition: SshServerAddition?
+
+  func makeUIView(context: Context) -> Anchor {
+    let view = Anchor()
+    view.model = model
+    view.addition = addition
+    return view
+  }
+
+  func updateUIView(_ view: Anchor, context: Context) {
+    view.addition = addition
+  }
+
+  static func dismantleUIView(_ view: Anchor, coordinator: ()) {
+    NotificationCenter.default.removeObserver(view, name: UIScene.didDisconnectNotification, object: nil)
+    view.finish()
+  }
+
+  final class Anchor: UIView {
+    var model: SshServersModel?
+    weak var addition: SshServerAddition?
+
+    func finish() {
+      guard let addition, model?.addition === addition else { return }
+      model?.endAddition()
+    }
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      guard let scene = window?.windowScene else { return }
+      let center = NotificationCenter.default
+      center.removeObserver(self, name: UIScene.didDisconnectNotification, object: nil)
+      center.addObserver(
+        self, selector: #selector(disconnected(_:)), name: UIScene.didDisconnectNotification, object: scene)
+    }
+
+    @objc private func disconnected(_ note: Notification) { finish() }
   }
 }
 

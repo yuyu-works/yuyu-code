@@ -5,24 +5,8 @@ import UniformTypeIdentifiers
 /// The fields of a server being added: where it is, how to sign in, and the rest under More
 /// options. Connect tries it before anything counts as added.
 struct SshServerForm: View {
-  /// What Connect already saved on the computer, which a second try changes instead of adding twice.
-  struct Made {
-    var server: String
-    /// The sign-in made for it, removed with it.
-    var credential: String?
-
-    func undo(_ model: SshServersModel) async {
-      try? await model.remove([server])
-      if let credential { _ = try? await model.host.client.deleteSshCredential(credential) }
-      await model.load()
-    }
-  }
-
   let model: SshServersModel
-  @Binding var made: Made?
-  @Binding var refusal: String?
-  /// What the server answered.
-  let connected: (SshProbeResult?) -> Void
+  let addition: SshServerAddition
 
   @State private var address = ""
   @State private var port = "22"
@@ -34,10 +18,18 @@ struct SshServerForm: View {
   @State private var groups = ""
   @State private var note = ""
   @State private var production = false
-  @State private var connecting = false
-  @State private var failure: String?
 
   private var host: HostModel { model.host }
+  private var refusal: String? {
+    if addition.unconfirmed { return model.unknownSave }
+    if addition.failed { return yuyuText("Couldn’t save this server. Try again.") }
+    guard let status = addition.refusal else { return nil }
+    if status == .authFailed {
+      return String(localized: "It refused the sign-in. Check the user and the password or key.")
+    }
+    return String(localized: "It can't be reached from \(host.displayName).")
+  }
+
   private var portNumber: Int? { Int(port).flatMap { (1...65535).contains($0) ? $0 : nil } }
   private var ready: Bool {
     !address.trimmed.isEmpty && !user.trimmed.isEmpty && portNumber != nil && signIn.ready
@@ -74,8 +66,8 @@ struct SshServerForm: View {
             .padding(.horizontal, 16)
             .padding(.top, 14)
         }
-        if refusal != nil, made != nil {
-          Button("Keep it anyway") { connected(keep()) }
+        if addition.refusal != nil {
+          Button("Keep it anyway") { addition.keep() }
             .buttonStyle(.ghost(.regular))
             .padding(.top, 10)
         }
@@ -87,15 +79,14 @@ struct SshServerForm: View {
       Button {
         connect()
       } label: {
-        if connecting { ProgressView().controlSize(.small) } else { Text("Connect and add") }
+        if addition.busy { ProgressView().controlSize(.small) } else { Text("Connect and add") }
       }
       .buttonStyle(.primary(.large, fill: true))
-      .disabled(!ready || connecting)
+      .disabled(!ready || addition.busy || addition.unconfirmed)
       .padding(.horizontal, 16)
       .padding(.vertical, 12)
       .background(Palette.desk)
     }
-    .failureAlert($failure)
   }
 
   @ViewBuilder private var options: some View {
@@ -118,11 +109,6 @@ struct SshServerForm: View {
     if let login = pasted.user { user = login }
   }
 
-  /// A result that says to leave it as it is.
-  private func keep() -> SshProbeResult {
-    SshProbeResult(serverId: made?.server ?? "", alias: "", host: address, status: .verified)
-  }
-
   private func connect() {
     // A port typed after the address, rather than pasted with it.
     if let typed = SshAddress(pasted: address), let number = typed.port {
@@ -130,34 +116,19 @@ struct SshServerForm: View {
       port = String(number)
     }
     guard let portNumber else { return }
-    connecting = true
-    refusal = nil
-    Task {
-      defer { connecting = false }
-      do {
-        let title = name.trimmed
-        let label = title.isEmpty ? "\(user.trimmed)@\(address.trimmed)" : title
-        let credential = try await signIn.save(on: host, name: label, replacing: made?.credential)
-        if case .new(let id) = credential {
-          made = made.map { Made(server: $0.server, credential: id) } ?? Made(server: "", credential: id)
-        }
-        let taken = Set(model.servers.filter { $0.id != made?.server }.map(\.alias))
-        let alias = SshAddress.alias(name: title, host: address.trimmed, taken: taken)
-        var input = SshServerUpsertInput(
-          id: made.flatMap { $0.server.isEmpty ? nil : $0.server }, alias: alias, host: address.trimmed,
-          port: portNumber, username: user.trimmed,
-          groups: groups.split(separator: ",").map { String($0).trimmed }.filter { !$0.isEmpty },
-          tier: production ? .production : .standard, note: note.trimmed, jumpServerId: jump,
-          credentialId: credential.id)
-        if !title.isEmpty, title != alias { input.name = title }
-        let server = try await host.client.upsertSshServer(input)
-        made = Made(server: server.id, credential: made?.credential)
-        await model.load()
-        await host.admin.refreshSshVault()
-        connected(await model.check([server.id]).first)
-      } catch {
-        failure = error.localizedDescription
-      }
+    let title = name.trimmed
+    let label = title.isEmpty ? "\(user.trimmed)@\(address.trimmed)" : title
+    let taken = Set(model.servers.filter { $0.id != addition.serverID }.map(\.alias))
+    let alias = SshAddress.alias(name: title, host: address.trimmed, taken: taken)
+    var input = SshServerUpsertInput(
+      alias: alias, host: address.trimmed, port: portNumber, username: user.trimmed,
+      groups: groups.split(separator: ",").map { String($0).trimmed }.filter { !$0.isEmpty },
+      tier: production ? .production : .standard, note: note.trimmed, jumpServerId: jump)
+    if !title.isEmpty, title != alias { input.name = title }
+    if let kept = signIn.kept {
+      addition.connect(input, signIn: .kept(kept))
+    } else {
+      addition.connect(input, signIn: .new(signIn.input(name: label)))
     }
   }
 }
@@ -214,7 +185,13 @@ struct SshSignIn {
 
   func save(on host: HostModel, name: String, replacing id: String?) async throws -> Saved {
     if let kept { return .kept(kept) }
-    var input = SshCredentialUpsertInput(id: id, name: name, authType: .managedPassword)
+    var input = self.input(name: name)
+    input.id = id
+    return .new(try await host.client.upsertSshCredential(input).id)
+  }
+
+  func input(name: String) -> SshCredentialUpsertInput {
+    var input = SshCredentialUpsertInput(name: name, authType: .managedPassword)
     switch kind {
     case .password: input.password = password
     case .key where fromFile:
@@ -230,7 +207,7 @@ struct SshSignIn {
       input.agentProvider = provider
       input.agentSocketPath = provider == .custom ? socket.trimmed : nil
     }
-    return .new(try await host.client.upsertSshCredential(input).id)
+    return input
   }
 }
 

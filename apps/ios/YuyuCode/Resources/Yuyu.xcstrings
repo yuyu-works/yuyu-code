@@ -1974,6 +1974,40 @@
         }
       }
     },
+    "Couldn’t finish removing these items from %@. Retry in SSH servers.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t finish removing these items from %@. Retry in SSH servers."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能从 %@ 移除以下项目。请在「SSH 服务器」里重试。"
+          }
+        }
+      }
+    },
+    "The save wasn’t confirmed. Check SSH servers and sign-ins on %@ before adding again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The save wasn’t confirmed. Check SSH servers and sign-ins on %@ before adding again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没收到保存确认。再次添加前，请先检查 %@ 上的 SSH 服务器和登录凭据。"
+          }
+        }
+      }
+    },
     "Couldn’t save on %@.": {
       "extractionState": "manual",
       "localizations": {
