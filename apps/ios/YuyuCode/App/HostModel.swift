@@ -293,8 +293,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var readAhead: ThreadReadAhead?
   /// The channel of `client`, which knows what the user waits for.
   @ObservationIgnored private let asking: AskingChannel
-  /// The sessions the host deleted, which a screen may still show but no longer saves.
-  @ObservationIgnored private var deletedSessions: Set<String> = []
+  /// A missing summary alone cannot tell a pending alert whether its session was deleted.
+  private(set) var deletedSessions: Set<String> = []
   /// Where its sessions' drafts are kept; nil once the host is removed, like the cache.
   @ObservationIgnored private var drafts: DraftStore?
   /// The editor's unsaved files, which outlive the pages that edit them.
@@ -720,9 +720,8 @@ final class HostModel: Identifiable {
     }
   }
 
-  /// Deletes what this device saved of the threads of sessions the host deleted.
   private func deleteSavedThreads(of sessionIds: Set<String>) {
-    deletedSessions.formUnion(sessionIds)
+    if !sessionIds.isEmpty { deletedSessions.formUnion(sessionIds) }
     deviceCache?.remove(sessionIds, on: id)
   }
 
@@ -3460,6 +3459,7 @@ final class HostModel: Identifiable {
     reloadTask?.cancel()
     readingLists = true
     // Now, not in the task: the connection's first events may be right behind it.
+    app?.agentInbox.beginFullReload(on: self)
     cache.sessionsAsked()
     reloadTask = Task { [weak self] in
       guard let self else { return }

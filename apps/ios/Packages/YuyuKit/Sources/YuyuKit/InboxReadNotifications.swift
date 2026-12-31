@@ -1,7 +1,7 @@
 import Foundation
 
 /// Identified messages match exactly. Only unnumbered routine alerts use a session cutoff.
-public struct InboxReadNotifications: Sendable {
+public struct InboxReadNotifications: Equatable, Sendable {
   fileprivate var items: [String: Set<String>] = [:]
   fileprivate var routineThrough: [String: Date] = [:]
   fileprivate var batchThrough: Date?
@@ -52,6 +52,11 @@ public struct InboxReadNotifications: Sendable {
 }
 
 extension AgentInboxReducerState {
+  /// Keep cached cards and pending actions visible, but wait for this connection's full list.
+  public mutating func beginFullReload(hostId: String) {
+    loadedHosts.remove(hostId)
+  }
+
   struct PendingItemAction: Equatable, Sendable {
     let token = UUID()
     let through: Date
@@ -81,7 +86,9 @@ extension AgentInboxReducerState {
     let batch = event.allRead == true ? notificationsForMarkAllRead(hostId: hostId, through: through) : nil
     let cutoff = event.item.flatMap { notificationCutoff(hostId: hostId, item: $0, through: through) }
     let senderRead = event.item.flatMap { pendingReadDates(hostId: hostId, item: $0)?.sender }
-    if applyEvent(hostId: hostId, event: event) { return batch }
+    if applyEvent(hostId: hostId, event: event), let batch {
+      return deferRoutinesUntilListed(batch, hostId: hostId)
+    }
     guard let item = event.item else { return nil }
     return notificationsForRead(hostId: hostId, item: item, through: cutoff, senderReadThrough: senderRead)
   }
@@ -98,12 +105,14 @@ extension AgentInboxReducerState {
 
   /// Recheck after awaiting Notification Center. A new message or a manual unread wins.
   public func canClearNotification(
-    _ notice: PushNotice, hostId: String, attention: SessionAttention? = nil
+    _ notice: PushNotice, hostId: String, attention: SessionAttention? = nil, deletedSessions: Set<String> = []
   ) -> Bool {
     guard !notice.keepsAnswerFeedback, let session = notice.sessionId else { return false }
     if let id = notice.inboxItemId { return isConfirmedRead(hostId: hostId, sessionId: session, itemId: id) }
     if notice.kind == .routineEnded { return isSessionRead(hostId: hostId, sessionId: session) }
-    return (notice.kind == .turnEnded || notice.kind == .error) && attention == SessionAttention.none
+    guard notice.kind == .turnEnded || notice.kind == .error else { return false }
+    if let attention { return attention == .none }
+    return deletedSessions.contains(session)
   }
 
   public mutating func notificationsForRead(
@@ -112,14 +121,19 @@ extension AgentInboxReducerState {
     guard !item.unread, isConfirmedRead(hostId: hostId, sessionId: item.sessionId, itemId: item.id) else { return nil }
     var read = InboxReadNotifications.message(item)
     read.batchThrough = senderReadThrough
-    guard let through else { return read }
-    if !loadedHosts.contains(hostId) {
-      let earlier = readsBeforeFirstList[hostId]?[item.sessionId]
-      readsBeforeFirstList[hostId, default: [:]][item.sessionId] = max(earlier ?? through, through)
-    } else if isSessionRead(hostId: hostId, sessionId: item.sessionId) {
+    if let through, !loadedHosts.contains(hostId) || isSessionRead(hostId: hostId, sessionId: item.sessionId) {
       read.routineThrough[item.sessionId] = through
     }
-    return read
+    return deferRoutinesUntilListed(read, hostId: hostId)
+  }
+
+  /// Only confirmed actions enter the queue. Numbered alerts can be settled immediately.
+  mutating func deferRoutinesUntilListed(_ read: InboxReadNotifications, hostId: String) -> InboxReadNotifications {
+    guard !loadedHosts.contains(hostId), !read.routineThrough.isEmpty else { return read }
+    readsBeforeFirstList[hostId, default: [:]].merge(read.routineThrough, uniquingKeysWith: max)
+    var immediate = read
+    immediate.routineThrough = [:]
+    return immediate
   }
 
   /// Capture before applying the read. A batch also confirms earlier optimistic single reads.

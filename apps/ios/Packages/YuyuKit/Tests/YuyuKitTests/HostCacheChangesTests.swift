@@ -273,6 +273,45 @@ private func reply(_ delta: SessionListDelta) -> HostListsReply {
     #expect(cache.deletedSessions(since: before) == ["step"])
   }
 
+  @Test(arguments: [PushNotice.Kind.turnEnded, .error], [true, false])
+  func ordinaryAlertWaitsForConfirmedSessionDeletion(kind: PushNotice.Kind, online: Bool) throws {
+    var session = try summary("s")
+    session.attention = kind == .turnEnded ? .unread : .error
+    var cache = listed([session])
+    let inbox = AgentInboxReducerState()
+    let notice = PushNotice(host: "signer", hostName: "Mac", tag: "s", kind: kind, sessionId: "s")
+    var deleted: Set<String> = []
+    func clears(_ alert: PushNotice) -> Bool {
+      inbox.canClearNotification(
+        alert, hostId: "mac", attention: cache.summaries["s"]?.attention, deletedSessions: deleted)
+    }
+    #expect(!clears(notice))
+    if online {
+      cache.apply(.sessionRemoved(sessionId: "s"))
+      deleted.insert("s")
+    } else {
+      let before = cache.summaries
+      let token = cache.beginSessionsSync(supportsDelta: true, forceFull: true)
+      let list = SessionListDelta(revision: 10, full: true, changed: [], removed: [])
+      let finished = cache.finishSessionsSync(
+        token, sync: SessionListSync(delta: list, sessions: [], runState: false))
+      #expect(finished)
+      #expect(!clears(notice))
+      deleted = cache.deletedSessions(since: before)
+    }
+    #expect(clears(notice))
+    #expect(!inbox.canClearNotification(notice, hostId: "other"))
+    #expect(!clears(notice.unanswered(typed: "Draft")))
+    var numbered = notice
+    numbered.inboxItemId = "one"
+    #expect(!clears(numbered))
+    var routine = notice
+    routine.kind = .routineEnded
+    #expect(!clears(routine))
+    cache.apply(.sessionSummary(session))
+    #expect(!clears(notice))
+  }
+
   @Test func reconcileSummaryFromOpenedSnapshotClearsStaleRunning() throws {
     let staleRunning: SessionSummary = try JSONValue.object([
       "id": "a", "agentId": "codex", "projectPath": "/tmp/project", "scratch": false, "title": "A",

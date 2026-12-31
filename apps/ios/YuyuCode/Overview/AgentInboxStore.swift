@@ -184,6 +184,13 @@ final class AgentInboxStore {
     }
   }
 
+  /// Invalidate an older request even when retrying on the same connection.
+  func beginFullReload(on host: HostModel) {
+    guard owns(host) else { return }
+    loadingHosts.removeValue(forKey: host.id)?.task.cancel()
+    state.beginFullReload(hostId: host.id)
+  }
+
   /// A quiet resume can reconnect without a full reload.
   func refreshDeferredReads(on host: HostModel) {
     guard state.hasDeferredReads(hostId: host.id) else { return }
@@ -263,8 +270,7 @@ final class AgentInboxStore {
     for host in markAllReadHosts(in: senderThreads()) {
       let id = host.id
       let generation = host.welcomeGeneration
-      let batch = state.notificationsForMarkAllRead(hostId: id, through: through)
-      guard let token = state.beginMarkAllRead(hostId: id) else { continue }
+      guard let token = state.beginMarkAllRead(hostId: id, through: through) else { continue }
       Task { @MainActor in
         @MainActor func current() -> Bool {
           owner.isCurrent && app.account.pairingAccount === owner && owns(host) && host.state.isConnected
@@ -276,7 +282,9 @@ final class AgentInboxStore {
           if state.pendingMarkAllRead(hostId: id) == token { state.cancelMarkAllRead(hostId: id) }
           return
         }
-        if state.finishMarkAllRead(hostId: id, token: token, count: result?.count, marked: result?.marked == true) {
+        if let batch = state.finishMarkAllRead(
+          hostId: id, token: token, count: result?.count, marked: result?.marked == true)
+        {
           await NotificationsModel.shared.clearMessageNotifications(hostId: id, matching: batch)
         }
       }

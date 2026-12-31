@@ -667,7 +667,9 @@ final class NotificationsModel {
           _ = host.cachedNeedsYouCount
           _ = host.cachedOverviewBadge
           _ = host.isLive
-          for id in pendingSessionAlerts[host.id] ?? [] { _ = host.summary(id)?.attention }
+          for id in pendingSessionAlerts[host.id] ?? [] where host.summary(id) == nil {
+            _ = host.deletedSessions.contains(id)
+          }
         }
       }
       let currentNeedsYou = app.hosts.reduce(0) { $0 + $1.cachedNeedsYouCount }
@@ -731,7 +733,9 @@ final class NotificationsModel {
         let summary = host.summary(sessionId)
         switch notice.kind {
         case .turnEnded, .error:
-          if app?.agentInbox.state.canClearNotification(notice, hostId: host.id, attention: summary?.attention) == true {
+          if app?.agentInbox.state.canClearNotification(
+            notice, hostId: host.id, attention: summary?.attention, deletedSessions: host.deletedSessions) == true
+          {
             stale.append(request.identifier)
           } else if notice.inboxItemId == nil {
             pending[host.id, default: []].insert(sessionId)

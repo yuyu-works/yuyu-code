@@ -530,6 +530,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   var pendingItemActions: [String: PendingItemAction] = [:]
   private struct AllReadBatch: Equatable, Sendable {
     let token = UUID()
+    let notifications: InboxReadNotifications
     let reads: Set<UUID>
     var earlier: Set<UUID>
     var confirmed = false
@@ -537,7 +538,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   private var allReadBatches: [String: AllReadBatch] = [:]
   /// The RPC and the ordered stream can reach the main actor in either order.
   private var allReadMarks: [String: UUID] = [:]
-  /// Host ids that have completed at least one `agentInbox.list` sync.
+  /// Hosts whose Inbox list is current for this connection.
   public var loadedHosts: Set<String>
   /// A receipt can arrive before the first full list can rule out unread siblings.
   var readsBeforeFirstList: [String: [String: Date]] = [:]
@@ -1029,12 +1030,12 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   /// Optimistically marks all unread items read across all hosts (or a specific host),
   /// returning the set of host ids that had unread items modified.
   @discardableResult
-  public mutating func markAllRead(hostId: String? = nil) -> Set<String> {
+  public mutating func markAllRead(hostId: String? = nil, through: Date = .now) -> Set<String> {
     var affected: Set<String> = []
     for scoped in items.values {
       if let hostId, scoped.hostId != hostId { continue }
       guard scoped.item.unread else { continue }
-      markRead(scoped)
+      markRead(scoped, through: through)
       affected.insert(scoped.hostId)
     }
     return affected
@@ -1047,11 +1048,12 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   }
 
   /// A successful batch also confirms earlier reads. A later read of the same item has its own token.
-  public mutating func beginMarkAllRead(hostId: String) -> UUID? {
+  public mutating func beginMarkAllRead(hostId: String, through: Date = .now) -> UUID? {
     guard pendingMarkAllRead(hostId: hostId) == nil else { return nil }
+    let notifications = notificationsForMarkAllRead(hostId: hostId, through: through)
     let earlier = readTokens(on: hostId)
-    guard markAllRead(hostId: hostId).contains(hostId) else { return nil }
-    let batch = AllReadBatch(reads: readTokens(on: hostId), earlier: earlier)
+    guard markAllRead(hostId: hostId, through: through).contains(hostId) else { return nil }
+    let batch = AllReadBatch(notifications: notifications, reads: readTokens(on: hostId), earlier: earlier)
     allReadBatches[hostId] = batch
     allReadMarks[hostId] = batch.token
     return batch.token
@@ -1070,8 +1072,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
 
   /// A missing result is a failure unless the host's event has already confirmed the read.
   @discardableResult
-  public mutating func finishMarkAllRead(hostId: String, token: UUID, count: Int?, marked: Bool = false) -> Bool {
-    guard let batch = allReadBatches[hostId], batch.token == token else { return false }
+  public mutating func finishMarkAllRead(
+    hostId: String, token: UUID, count: Int?, marked: Bool = false
+  ) -> InboxReadNotifications? {
+    guard let batch = allReadBatches[hostId], batch.token == token else { return nil }
     allReadBatches[hostId] = nil
     let confirmed = batch.confirmed || count != nil
     if !marked || (count ?? 0) == 0 { allReadMarks[hostId] = nil }
@@ -1082,7 +1086,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
         restoreUnread(read.original)
       }
     }
-    return confirmed
+    return confirmed ? deferRoutinesUntilListed(batch.notifications, hostId: hostId) : nil
   }
 
   public mutating func cancelMarkAllRead(hostId: String) {

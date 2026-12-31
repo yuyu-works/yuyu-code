@@ -70,6 +70,9 @@ struct InboxNotificationTests {
     let pending = ScopedAgentInboxItem(hostId: "mac", item: first)
     state.markRead(pending, through: cutoff)
     state.deferRead(pending)
+    state.beginFullReload(hostId: "mac")
+    #expect(state.hasDeferredReads(hostId: "mac"))
+    #expect(state.items[pending.id]?.item.unread == false)
     let later = cutoff.addingTimeInterval(30)
     var current = first
     for step in 1...3 {
@@ -209,27 +212,53 @@ struct InboxNotificationTests {
 
   @Test(arguments: ["read", "later", "archive"], [true, false])
   func remoteActionBeforeFirstListWaitsForUnreadSiblings(action: String, hasSibling: Bool) async throws {
+    try await checkEarlyAction(action, hasSibling: hasSibling, oldList: nil)
+  }
+
+  @Test(arguments: ["read", "later", "archive"], [true, false])
+  func fullReloadWaitsForTheNewListBeforeClearingRoutines(action: String, hasSibling: Bool) async throws {
+    try await checkEarlyAction(action, hasSibling: hasSibling, oldList: [])
+    if action != "read" {
+      var handOff = first
+      handOff.unread = false
+      try await checkEarlyAction(action, hasSibling: hasSibling, oldList: [handOff])
+    }
+  }
+
+  private func checkEarlyAction(_ action: String, hasSibling: Bool, oldList: [AgentInboxItem]?) async throws {
     var state = AgentInboxReducerState()
-    let start = state
     var read = first
     read.unread = false
+    if let oldList {
+      state.applyList(hostId: "mac", items: oldList)
+      state.applyList(hostId: "other", items: [read])
+      state.beginFullReload(hostId: "mac")
+      #expect(state.loadedHosts == ["other"])
+      #expect(state.items["mac/one"]?.item == oldList.first)
+      #expect(state.canClearNotification(routine, hostId: "other"))
+    }
+    let start = state
     if action == "later" { read = try #require(InboxItemAction.later.optimisticUpdate(of: read)) }
     if action == "archive" { read = try #require(InboxItemAction.archive.optimisticUpdate(of: read)) }
     let change = try JSONValue(encoding: AgentInboxChangedEvent(item: read)).decode(as: AgentInboxChangedEvent.self)
     let early = state.applyHostEvent(hostId: "mac", event: change, through: cutoff)
+    #expect(early?.includes(notice(first.id), signingId: "signer", deliveredAt: cutoff) == true)
     #expect(early?.includes(routine, signingId: "signer", deliveredAt: cutoff) == false)
+    #expect(!state.canClearNotification(routine, hostId: "mac"))
     let before = state
     state.applyList(hostId: "other", items: [read])
     let other = state.confirmedNotifications(hostId: "other", since: before)
     #expect(!other.includes(routine, signingId: "signer", deliveredAt: cutoff))
     let listed = hasSibling ? [read, second] : [read]
     let recorder = CallRecorder(["agentInbox.list": ["items": try JSONValue(encoding: listed)]])
-    let response = try await HostClient(channel: recorder).agentInboxListResponse()
+    let response = try await HostClient(channel: recorder).agentInboxListResponse(status: .all, finished: true)
     let prior = state
     state.applyRefresh(hostId: "mac", response: response, since: start)
     let scope = state.confirmedNotifications(hostId: "mac", since: prior)
     #expect(scope.includes(routine, signingId: "signer", deliveredAt: cutoff) == !hasSibling)
+    #expect(state.canClearNotification(routine, hostId: "mac") == !hasSibling)
     #expect(!scope.includes(routine, signingId: "signer", deliveredAt: cutoff.addingTimeInterval(1)))
+    #expect(!scope.includes(routine, signingId: "other", deliveredAt: cutoff))
     let next = state
     state.applyList(hostId: "mac", items: [read])
     let repeated = state.confirmedNotifications(hostId: "mac", since: next)
@@ -509,6 +538,79 @@ struct InboxNotificationTests {
       #expect(state.pendingReadToken(for: snapshot) == nil)
       #expect(state.unreadItems(hostId: "mac").map(\.item.id) == [second.id])
     }
+  }
+
+  @Test(arguments: ["remote", "local", "echo", "failed"], [true, false])
+  func batchBeforeFirstListKeepsOnlyConfirmedSessions(source: String, hasSibling: Bool) async throws {
+    var state = AgentInboxReducerState()
+    let unread = AgentInboxChangedEvent(item: first)
+    _ = state.applyHostEvent(hostId: "mac", event: unread)
+    let all = try JSONValue(encoding: AgentInboxChangedEvent(allRead: true)).decode(as: AgentInboxChangedEvent.self)
+    let early: InboxReadNotifications?
+    if source == "remote" {
+      early = state.applyHostEvent(hostId: "mac", event: all, through: cutoff)
+    } else {
+      let started = state.beginMarkAllRead(hostId: "mac", through: cutoff)
+      let token = try #require(started)
+      if source == "echo" {
+        _ = state.applyHostEvent(hostId: "mac", event: all, through: cutoff.addingTimeInterval(10))
+      }
+      let method = "agentInbox.markAllRead"
+      let recorder = source == "local"
+        ? CallRecorder([method: ["count": 1]])
+        : CallRecorder(errors: [method: HostRequestError(code: "timeout", message: "No reply")])
+      let result = try? await HostClient(channel: recorder).agentInboxMarkAllRead(mark: token)
+      early = state.finishMarkAllRead(hostId: "mac", token: token, count: result?.count, marked: result?.marked == true)
+    }
+    if source == "failed" {
+      #expect(early == nil)
+      #expect(state.items["mac/one"]?.item.unread == true)
+    } else {
+      let confirmed = try #require(early)
+      #expect(confirmed.includes(notice(first.id), signingId: "signer", deliveredAt: cutoff))
+      #expect(!confirmed.includes(routine, signingId: "signer", deliveredAt: cutoff))
+    }
+    #expect(!state.canClearNotification(routine, hostId: "mac"))
+
+    var read = first
+    read.unread = false
+    var extra = read
+    extra.id = "extra"
+    extra.sessionId = "elsewhere"
+    var unrelated = routine
+    unrelated.sessionId = extra.sessionId
+    let listed = hasSibling ? [read, extra, second] : [read, extra]
+    let previous = state
+    state.applyList(hostId: "mac", items: listed)
+    let scope = state.confirmedNotifications(hostId: "mac", since: previous)
+    let shouldClear = !hasSibling && source != "failed"
+    #expect(scope.includes(routine, signingId: "signer", deliveredAt: cutoff) == shouldClear)
+    #expect(state.canClearNotification(routine, hostId: "mac") == !hasSibling)
+    #expect(!scope.includes(unrelated, signingId: "signer", deliveredAt: cutoff))
+    #expect(!scope.includes(routine, signingId: "signer", deliveredAt: cutoff.addingTimeInterval(1)))
+    #expect(!scope.includes(routine, signingId: "other", deliveredAt: cutoff))
+    let next = state
+    state.applyList(hostId: "mac", items: [read])
+    #expect(state.confirmedNotifications(hostId: "mac", since: next).isEmpty)
+  }
+
+  @Test func anotherReloadKeepsTheLaterOfSingleAndBatchCutoffs() throws {
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "mac", items: [first, second])
+    state.beginFullReload(hostId: "mac")
+    let started = state.beginMarkAllRead(hostId: "mac", through: cutoff.addingTimeInterval(-10))
+    let token = try #require(started)
+    var read = first
+    read.unread = false
+    let archived = try #require(InboxItemAction.archive.optimisticUpdate(of: read))
+    _ = state.applyHostEvent(hostId: "mac", event: AgentInboxChangedEvent(item: archived), through: cutoff)
+    state.finishMarkAllRead(hostId: "mac", token: token, count: 2)
+    state.beginFullReload(hostId: "mac")
+    let previous = state
+    state.applyList(hostId: "mac", items: [])
+    let scope = state.confirmedNotifications(hostId: "mac", since: previous)
+    #expect(scope.includes(routine, signingId: "signer", deliveredAt: cutoff))
+    #expect(!scope.includes(routine, signingId: "signer", deliveredAt: cutoff.addingTimeInterval(1)))
   }
 
   @Test func explicitSenderAndHostReadsKeepTheirCutoffAndClearLegacyNotifications() throws {
