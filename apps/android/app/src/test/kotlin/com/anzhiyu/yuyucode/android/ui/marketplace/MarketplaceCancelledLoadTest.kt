@@ -54,6 +54,25 @@ class MarketplaceCancelledLoadTest {
     fun tearDown() = host.stop()
 
     @Test
+    fun `batch refresh stops at the first answer after switching computer`() = runTest {
+        val holder = MarketplaceStateHolder()
+        val routes = host.state.value.marketRoutes
+        holder.keepFor(routes)
+        var current = true
+        channel.respondJson("settings.get", oneInstalled)
+        val load = launch {
+            holder.loadAll(host, refreshRemote = true, routes = routes, isCurrent = { current }) {
+                current = false
+            }
+        }
+        load.join()
+        assertTrue(load.isCancelled)
+        assertTrue(holder.state.value.settings.skills.isEmpty())
+        assertFalse(holder.state.value.hasLoadedOnce)
+        assertFalse(holder.state.value.refreshing)
+    }
+
+    @Test
     fun `a load cancelled at any request does not count as loaded`() = runTest {
         for (method in listOf("market.connections", "market.catalog", "market.community")) {
             val holder = MarketplaceStateHolder()

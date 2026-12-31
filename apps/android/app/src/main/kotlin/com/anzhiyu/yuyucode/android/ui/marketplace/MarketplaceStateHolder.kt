@@ -167,13 +167,14 @@ internal data class MarketplaceUiSnapshot(
     val ownPlugins: AgentOwnPlugins? = null,
     val builtInSkills: List<BuiltInSkill> = emptyList(),
     val skillUpdates: List<SkillUpdateInfo> = emptyList(),
-    val updatingAll: Boolean = false,
+    val updateAllJob: Job? = null,
     val published: MarketPublished? = null,
     val workflowList: List<WorkflowEntry> = emptyList(),
 
     val hasLoadedOnce: Boolean = false,
     val loading: Boolean = true,
     val refreshing: Boolean = false,
+    val refreshOwner: Job? = null,
     val error: String? = null,
     val installingKeys: Set<String> = emptySet(),
     val lastSkillInstall: SkillInstalled? = null,
@@ -187,6 +188,8 @@ internal data class MarketplaceUiSnapshot(
     /** The signed-in connection the account's datasets were read over; see [keptFor]. */
     val routes: MarketRouteCache? = null,
 ) {
+    val updatingAll: Boolean get() = updateAllJob != null
+
     /**
      * This state for the connection and account of [current]: what an earlier one could see, such as
      * private listings, is left out, and everything loads again.
@@ -205,8 +208,10 @@ internal data class MarketplaceUiSnapshot(
         hasLoadedOnce = false,
         loading = true,
         refreshing = false,
+        refreshOwner = null,
         error = null,
         pendingSkillError = null,
+        updateAllJob = null,
         installingKeys = emptySet(),
         lastSkillInstall = null,
         lastFetchedCommunityQuery = null,
@@ -371,6 +376,24 @@ internal class MarketplaceStateHolder {
     /** Keeps what a read over [routes] brought, unless the connection or account changed meanwhile. */
     fun updateFor(routes: MarketRouteCache, transform: (MarketplaceUiSnapshot) -> MarketplaceUiSnapshot) {
         _state.update { if (it.routes === routes) transform(it) else it }
+    }
+
+    fun beginUpdateAll(routes: MarketRouteCache, job: Job): Boolean {
+        _state.update { cur ->
+            if (cur.routes !== routes || cur.updatingAll) return false
+            cur.copy(updateAllJob = job, error = null)
+        }
+        return true
+    }
+
+    fun endUpdateAll(job: Job) {
+        _state.update { cur ->
+            when {
+                cur.updateAllJob !== job -> cur
+                cur.refreshOwner === job -> cur.copy(updateAllJob = null, refreshing = false, refreshOwner = null)
+                else -> cur.copy(updateAllJob = null)
+            }
+        }
     }
 
     /** Finish a confirmed card or detail install on its original computer even after navigation. */

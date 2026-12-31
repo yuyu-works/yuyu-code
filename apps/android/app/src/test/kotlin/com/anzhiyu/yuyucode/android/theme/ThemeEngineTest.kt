@@ -534,6 +534,26 @@ class ThemeEngineTest {
     }
 
     @Test
+    fun staleMarketplaceBatchCannotRefreshOrActivateTheSharedTheme() = runBlocking {
+        val channel = FakeThemeHostChannel(HostThemes(installed = listOf(samplePaperTheme())))
+        var current = true
+        channel.onInstallMarketplace = {
+            current = false
+            ThemeInstallResponse(status = "installed", id = "paper-grain")
+        }
+        val host = onlineHost(channel)
+        try {
+            val store = ThemeStore(persistence = MemoryPersistence(), ioDispatcher = Dispatchers.Unconfined)
+            store.installMarketplace("listing-paper-grain", host, update = true, use = true, isCurrent = { current })
+            assertTrue(store.state.value.installed.isEmpty())
+            assertTrue(store.state.value.isDefaultTheme)
+            assertNull(store.state.value.installingListingId)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
     fun installMarketplaceUpdateAndReplaceConflictInvalidateCachedAssetsEvenWhenVersionUnchanged(
         @TempDir tempDir: Path,
     ) = runBlocking {
