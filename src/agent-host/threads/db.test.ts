@@ -4848,10 +4848,12 @@ describe('entries_by_kind query plans', () => {
       for (const name of indexedStatements) {
         const plan = conn.explainQueryPlan(name)
         expect(plan.length, `${label}:${name} plan`).toBeGreaterThan(0)
+        const expectedIndex =
+          name === 'largeToolEntries' || name === 'uncompressedEntries'
+            ? /USING INDEX entries_by_kind \(session_id=\? AND kind=\? AND pos>\? AND pos<\?\)/
+            : /USING INDEX entries_by_kind \(session_id=\? AND kind=\?(?: AND pos>\?)?\)/
         expect(
-          plan.some((line) =>
-            /USING INDEX entries_by_kind \(session_id=\? AND kind=\?(?: AND pos>\?)?\)/.test(line),
-          ),
+          plan.some((line) => expectedIndex.test(line)),
           `${label}:${name} should use entries_by_kind, got: ${plan.join(' | ')}`,
         ).toBe(true)
         expect(
