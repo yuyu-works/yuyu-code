@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -62,7 +63,9 @@ import com.anzhiyu.yuyucode.android.theme.YuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.home.cards.ListMenuItem
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
@@ -80,6 +83,7 @@ internal fun OverviewView(
     app: AppModel,
     onNavigate: (AppRoute) -> Unit,
     onOpenInbox: () -> Unit,
+    onBatch: (OverviewAnswerBatch) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ui by app.state.collectAsState()
@@ -170,8 +174,15 @@ internal fun OverviewView(
                             onDone = ::exitEdit,
                         )
                     } else {
+                        val batch = remember(entries, states, app) {
+                            OverviewAnswerBatch.open(entries, connection = { host ->
+                                if (app.hostById(host.id) !== host || app.lock.locked.value) null
+                                else host.voiceConnection
+                            })
+                        }
                         OverviewKindFilterBar(
                             kind, projection.counts, onKind = { kind = it; closeDetail() },
+                            onBatch = batch?.let { page -> { onBatch(page) } },
                             onRefresh = { refresh++ },
                             onEdit = { editing = true; closeDetail() },
                             canEdit = visible.any { it.canStop || it.canArchive },
@@ -380,6 +391,7 @@ private fun OverviewKindFilterBar(
     onRefresh: () -> Unit,
     onEdit: () -> Unit,
     canEdit: Boolean,
+    onBatch: (() -> Unit)?,
 ) {
     val colors = Palette.colors
     Row(
@@ -412,7 +424,19 @@ private fun OverviewKindFilterBar(
             }
         }
         YuyuGlassIconButton(icon = YuyuIcon.Refresh, contentDescription = YuyuStrings.t("Refresh overview"), onClick = onRefresh)
-        if (canEdit) TextButton(onClick = onEdit) {
+        if (onBatch != null) {
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                TextButton(onClick = { menu = true }) {
+                    Text(YuyuStrings.t("Select"), style = YuyuType.buttonSmall, color = colors.primaryInk)
+                    YuyuIconView(YuyuIcon.ChevronDown, size = 14.dp, tint = colors.primaryInk)
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (canEdit) ListMenuItem(YuyuStrings.t("Select")) { menu = false; onEdit() }
+                    ListMenuItem(YuyuStrings.t("Answer together…")) { menu = false; onBatch() }
+                }
+            }
+        } else if (canEdit) TextButton(onClick = onEdit) {
             Text(YuyuStrings.t("Select"), style = YuyuType.buttonSmall, color = colors.primaryInk)
         }
     }

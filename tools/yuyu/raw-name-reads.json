@@ -203,6 +203,12 @@
       },
       "reason": "Every displayed name passes through YuyuBrand.workflowServerName or YuyuBrand.workflowSkillName."
     },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewAnswerPage.kt": {
+      "reads": {
+        "entry.request": 2
+      },
+      "reason": "Select permission requests and show their headlines with buildPermissionRequestPresentation, which uses the shared approvalTitle formatter."
+    },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewDecisionStage.kt": {
       "reads": {
         "entry.request": 6

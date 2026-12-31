@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentati
 import com.anzhiyu.yuyucode.android.ui.requests.isClippedEdit
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +71,7 @@ import com.anzhiyu.yuyucode.kit.model.GenUiSaveResult
 import com.anzhiyu.yuyucode.kit.model.GenUiStateDraftStore
 import com.anzhiyu.yuyucode.kit.model.HostRequestEntry
 import com.anzhiyu.yuyucode.kit.model.classifyGenUiSaveFailure
+import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.ExtensionChangeEntry
@@ -93,6 +95,7 @@ import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.ThemeCacheError
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
+import com.anzhiyu.yuyucode.kit.remote.BatchAnswerScope
 import com.anzhiyu.yuyucode.kit.remote.NoiseChannel
 import com.anzhiyu.yuyucode.kit.remote.NoiseException
 import com.anzhiyu.yuyucode.kit.remote.P2pPunchException
@@ -515,11 +518,11 @@ class RequestAnswerer(
         if (linkRequest != null && request != null && of(sessionId).hides(request)) return false
         // A notification can decline a link without an open page. Forwarded cards still need routing.
         val link = linkRequest?.takeIf { allows || linkTarget?.bot != null }
-        if (!sending.add(key)) return false
+        if ((batchAllow && !scope.isActive) || !sending.add(key)) return false
         val subject = if (checkAllow || grantsFullAccess || batchAllow || link != null) request?.approvalSubject() else null
         val origin = if (link != null) linkOrigin(sessionId) else null
         onAccepted()
-        scope.launch {
+        scope.launch(if (batchAllow) BatchAnswerScope() else EmptyCoroutineContext) {
             fun completed(result: Any?) {
                 answered(sessionId, requestId)
                 onAnswered(result)
@@ -685,6 +688,27 @@ class RequestAnswerer(
             }
         }
         return true
+    }
+
+    /** Re-read the exact entry, then check for a newer local update before posting. */
+    internal suspend fun checkBatch(target: BatchPermissionTarget): BatchCheck {
+        val connected = target.connected ?: return BatchCheck.CURRENT
+        val session = target.sessionId
+        val request = target.request
+        if (!connected()) return BatchCheck.SKIP
+        if (of(session).hides(request)) return BatchCheck.GONE
+        val live = try {
+            val open = client.requests(session)
+            waitingRequests(open.entries.map { ThreadEntry.fromJson(it) })
+                .firstOrNull { it.answerKey == request.answerKey } ?: return BatchCheck.GONE
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return if (e is HostRpcException && e.code == "not_found") BatchCheck.GONE else BatchCheck.FAILED
+        }
+        if (!connected()) return BatchCheck.SKIP
+        val local = currentRequest(session, request.answerKey) ?: return BatchCheck.GONE
+        return if (live == request && local == request) BatchCheck.CURRENT else BatchCheck.SKIP
     }
 
     private fun edit(sessionId: String, change: (SessionAnswers) -> SessionAnswers) {
@@ -1292,20 +1316,14 @@ internal fun batchPermissionAnswerSpec(
     permission: PendingPermission,
     allow: Boolean,
 ): Pair<String, Map<String, Any?>>? {
-    val options = permission.options
-    if (allow) {
-        val opt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
-        if (grantsSessionAccess(opt?.id) || (opt == null && options.isNotEmpty())) return null
-        val decision = opt?.kind?.rawValue ?: "allow_once"
-        val payload = if (opt != null) mapOf<String, Any?>("optionId" to opt.id) else emptyMap()
-        return decision to payload
-    }
-    val opt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE }
-        ?: options.firstOrNull { !it.kind.allows }
-    val decision = opt?.kind?.rawValue ?: "reject_once"
-    val payload = if (opt != null) mapOf<String, Any?>("optionId" to opt.id) else emptyMap()
-    return decision to payload
+    val kind = if (allow) PermissionKind.ALLOW_ONCE else PermissionKind.REJECT_ONCE
+    val opt = permission.options.firstOrNull {
+        it.kind == kind && !grantsSessionAccess(it.id) && it.id != KETTU_ALLOW_BOT_MCP_OPTION_ID
+    } ?: return null
+    return kind.rawValue to mapOf("optionId" to opt.id)
 }
+
+internal enum class BatchCheck { CURRENT, GONE, SKIP, FAILED }
 
 /** One selected safe permission targeted by an Overview Inbox batch action. */
 internal data class BatchPermissionTarget(
@@ -1314,6 +1332,7 @@ internal data class BatchPermissionTarget(
     val request: ThreadRequest.Permission,
     val answerer: RequestAnswerer,
     val onAnswered: () -> Unit = {},
+    val connected: (() -> Boolean)? = null,
 )
 
 /** Outcome of dispatching a batch Allow once / Deny across selected permissions. */
@@ -1321,6 +1340,7 @@ internal data class BatchPermissionDispatch(
     val verified: Boolean,
     val dispatchedIds: List<String>,
     val failedIds: Map<String, String> = emptyMap(),
+    val goneIds: Set<String> = emptySet(),
 )
 
 /**
@@ -1340,6 +1360,7 @@ internal suspend fun executeBatchPermissionAnswers(
         return BatchPermissionDispatch(verified = false, dispatchedIds = emptyList())
     }
     val failed = java.util.concurrent.ConcurrentHashMap<String, String>()
+    val gone = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     val pending = mutableListOf<CompletableDeferred<String?>>()
     for (target in targets) {
         if (allow && (target.request.tool.commandInput != null || target.request.tool.rawInput != null) &&
@@ -1353,7 +1374,21 @@ internal suspend fun executeBatchPermissionAnswers(
             request = target.request,
             decision = decision,
             payload = payload,
-            skipVerification = allow,
+            skipVerification = allow || target.connected != null,
+            awaitCurrent = {
+                when (target.answerer.checkBatch(target)) {
+                    BatchCheck.CURRENT -> true
+                    BatchCheck.GONE -> {
+                        gone.add(target.entryId)
+                        false
+                    }
+                    BatchCheck.SKIP -> false
+                    BatchCheck.FAILED -> {
+                        failed[target.entryId] = YuyuStrings.t("Couldn't send your answer")
+                        false
+                    }
+                }
+            },
             onFailed = { reason ->
                 dispatchedId = target.entryId
                 failed[target.entryId] = reason
@@ -1363,7 +1398,12 @@ internal suspend fun executeBatchPermissionAnswers(
                 dispatchedId = target.entryId
                 target.onAnswered()
             },
-            onSettled = { done.complete(dispatchedId) },
+            onSettled = {
+                if (dispatchedId == null && target.answerer.of(target.sessionId).hides(target.request)) {
+                    gone.add(target.entryId)
+                }
+                done.complete(dispatchedId)
+            },
         )
         if (started) pending += done
     }
@@ -1371,6 +1411,7 @@ internal suspend fun executeBatchPermissionAnswers(
         verified = true,
         dispatchedIds = pending.awaitAll().filterNotNull(),
         failedIds = failed.toMap(),
+        goneIds = gone.toSet(),
     )
 }
 
