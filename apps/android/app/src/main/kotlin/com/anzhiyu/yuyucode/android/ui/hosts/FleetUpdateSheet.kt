@@ -447,7 +447,6 @@ fun FleetUpdateSheetContent(
                     }
                 }
             }
-            FleetPreferences(app, hosts)
         }
 
         Spacer(Modifier.height(12.dp))

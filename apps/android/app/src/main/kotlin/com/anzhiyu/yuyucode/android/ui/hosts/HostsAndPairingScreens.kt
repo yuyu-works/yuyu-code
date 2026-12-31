@@ -1272,18 +1272,6 @@ fun HostsListScreen(
                 }
             }
 
-            if (!showFleetBanner && onlineHosts.isNotEmpty()) {
-                item(key = "automatic_updates") {
-                    YuyuCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), padding = PaddingValues(0.dp)) {
-                        HostNavRow(
-                            title = YuyuStrings.t("Automatic updates"),
-                            icon = YuyuIcon.Download,
-                            onClick = { showFleetUpdateSheet = true },
-                        )
-                    }
-                }
-            }
-
             // 账号配额脚注
             val signedIn = (accountStatus as? AccountStatus.SignedIn)?.account
             if (signedIn?.plan != null && signedIn.usage != null) {
