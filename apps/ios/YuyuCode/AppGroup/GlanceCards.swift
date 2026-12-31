@@ -308,7 +308,9 @@ extension AppModel {
           if let last = usage.readings[host.id], ContinuousClock.now - last.at < .seconds(900) { continue }
           guard
             let summary = try? await host.client.usageSummary(
-              dayStarts: usage.starts, from: usage.range.from, to: usage.range.to, scope: .computer)
+              dayStarts: usage.starts, from: usage.range.from, to: usage.range.to, scope: .computer),
+            // An unreadable usage database also returns an empty summary.
+            summary.days.isEmpty ? (try? await host.client.usageStatus().unavailable) == false : true
           else {
             // Preserve a previous reading and keep the per-host retry interval on failure.
             usage.readings[host.id]?.at = .now
