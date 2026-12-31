@@ -50,7 +50,9 @@ public enum InboxDetailRoute: Hashable, Sendable {
 
 extension InboxSenderThread {
   /// A nil route opens the Bot chat. Waiting hand-offs take precedence over open choices.
-  public func inboxRoute(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> InboxDetailRoute? {
+  public func inboxRoute(
+    nowMs: Double = Date.now.timeIntervalSince1970 * 1000, drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
+  ) -> InboxDetailRoute? {
     if latest.autoArchiveSummary == true {
       return .message(hostId: hostId, itemId: latest.id, sessionId: latest.sessionId)
     }
@@ -60,6 +62,13 @@ extension InboxSenderThread {
       $0.status == .open && $0.options?.isEmpty == false && [.defaultChosen, .failed, .report].contains($0.kind)
     }) {
       return messageRoute(for: choice)
+    }
+    if sender.kind == .bot, !drafts.isEmpty,
+      let unsent = items.first(where: { item in
+        drafts[.message(hostId: hostId, itemId: item.id)]?.unsentText.isEmpty == false
+      })
+    {
+      return messageRoute(for: unsent)
     }
     if sender.kind == .bot, !items.contains(where: { $0.kind == .handOff && $0.status == .open }) { return nil }
     // Keep history and sender actions available without marking the other messages read.

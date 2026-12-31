@@ -215,6 +215,8 @@ final class HostModel {
   var boardListRecovery = BoardListRecovery()
   var sessionsRefreshPending = false, sessionsRefreshForceFull = false
   var readingLists = false, hasLiveSessionSync = false, hasLiveBotsSync = false, hasCompleteAgentList = false
+  var botListFailed = false
+  var botsLoadedLive: Bool { state.isConnected && hasLiveBotsSync && gaps[.bots] == nil }
   var reportsRunState = false, triedAgain = false
   var account, refusedAccount, relayId: String?
   var directAddresses: [DirectAddress] = []
@@ -253,6 +255,7 @@ final class HostModel {
 
   func reopenScreens(generation: Int) async {}
   func scheduleReleaseThreads() {}
+  func refreshBotsAfterWelcome() {}
   func readResumedSettings() {}
   func synced() {}
   func saveLists() {}
