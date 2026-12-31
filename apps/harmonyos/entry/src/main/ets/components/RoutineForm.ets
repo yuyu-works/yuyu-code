@@ -308,7 +308,7 @@ export struct RoutineWhereRows {
                   this.expandedPicker = '';
                   if (host.id === this.hostId) return;
                   const nextAgents = this.store.hostAgentsByHost[host.id] ?? [];
-                  const nextAgent = nextAgents.length > 0 ? nextAgents[0].id : this.agentId;
+                  const nextAgent = nextAgents.find(agent => agent.id === this.agentId)?.id ?? nextAgents[0]?.id ?? '';
                   this.emit(host.id, null, nextAgent, []);
                 });
               },

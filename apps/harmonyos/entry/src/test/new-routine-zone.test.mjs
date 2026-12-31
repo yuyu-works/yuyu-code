@@ -101,7 +101,8 @@ function form(t, props = {}) {
   const page = open(NewRoutinePage, {
     store: {
       hosts: [{ id: 'tokyo', signal: 'connected' }, { id: 'york', signal: 'connected' }, { id: 'new', signal: 'connected' }],
-      hostAgentsByHost: {}, selectedHostId: 'tokyo', isHostConnected: () => true,
+      hostAgentsByHost: { tokyo: [{ id: 'codex' }], york: [{ id: 'codex' }], new: [{ id: 'codex' }] },
+      selectedHostId: 'tokyo', isHostConnected: () => true,
       routineZoneByHost: { tokyo: 'Asia/Tokyo', york: 'America/New_York' },
       createRoutine: async (hostId, draft) => { drafts.push([hostId, draft]); return { id: 'made' }; },
     },
@@ -387,10 +388,43 @@ test('creating on another computer drops the original Bot', async () => {
   assert.equal(draft.agentId, 'codex');
 });
 
+test('switching computers keeps an available agent even when it comes second and clears options', async () => {
+  const { page, store, drafts } = copyForm();
+  store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.match(textOn(page), /Agent Codex/);
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'codex');
+  assert.deepEqual(drafts[0][1].options, []);
+});
+
+test('a copy waits for the target computer’s first agent and submits the one shown', async () => {
+  const { page, store, drafts } = copyForm();
+  delete store.hostAgentsByHost.york;
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.equal(page.canSubmit(), false);
+  assert.ok(!controls(page).some(entry => entry.label === 'Create'));
+  await page.submit();
+  assert.deepEqual(drafts, []);
+  store.hostAgentsByHost = { ...store.hostAgentsByHost, york: store.hostAgentsByHost.tokyo };
+  assert.match(textOn(page), /Agent Claude Code/);
+  assert.equal(page.canSubmit(), true);
+  button(page, /^Create$/).press();
+  assert.equal(drafts[0][1].agentId, 'claude-code');
+});
+
+test('a hidden agent on the original computer can still run its own copy', async () => {
+  const { page, drafts } = copyForm({ duplicateFrom: baseBotRoutine({ agentId: 'hidden', botId: undefined }) });
+  await page.submit();
+  assert.equal(drafts[0][1].agentId, 'hidden');
+});
+
 test('returning to the original computer resumes following unless a runner was picked', async () => {
   for (const pick of [null, /Model /, /Effort /]) {
     const { page, drafts, store } = copyForm();
-    store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+    store.hostAgentsByHost.york = [store.hostAgentsByHost.tokyo[0]];
     button(page, /Computer /).press();
     button(page, /^York$/).press();
     assert.match(textOn(page), /Agent Claude Code/);
