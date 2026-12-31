@@ -1,4 +1,4 @@
-import { CLOUD_SYNC, TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
+import { CLOUD_SYNC, HOSTED_TEAMS, TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
 import {
@@ -81,6 +81,7 @@ import { showRemovalResults } from '@renderer/features/team/tasks/removal-result
 import { identityOf } from '@renderer/features/account/model'
 import { i18n, loadEnglishWhenIdle } from '@renderer/lib/i18n'
 import { initInstances } from '@renderer/stores/instances'
+import { followHostedTeams } from '@renderer/stores/hosted-teams'
 import { initTeams } from '@renderer/stores/teams'
 import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
@@ -347,6 +348,7 @@ import {
   registerOpenAgainListener,
   registerOpenSessionHydrator,
   resetLayout,
+  openTeamInvite,
   restoreLayout,
   savedLayout,
   sessionsShown,
@@ -1586,6 +1588,7 @@ export function bootstrap(): Promise<unknown> {
       }
     })
   }
+  if (HOSTED_TEAMS && !TEAM_INSTANCES && (!isWeb || isHosted)) followHostedTeams()
   if (!isWeb) {
     initBrowser()
     initDevices()
@@ -1601,7 +1604,14 @@ export function bootstrap(): Promise<unknown> {
   }
   if (isWeb && TEAM_INSTANCES && window.kettu?.instances) void initInstances()
   if (isWeb && TEAM_INSTANCES && window.kettu?.teams) void initTeams()
-  if (isHosted) void initAccount()
+  if (isHosted) {
+    void initAccount()
+    if (HOSTED_TEAMS && /^\/(team\/invite|join)\/?$/.test(location.pathname) && location.hash) {
+      const invite = location.href
+      history.replaceState(null, '', '/')
+      openTeamInvite(invite)
+    }
+  }
   initTerminals()
   // The terminal command exiting is the only signal a sign-in finished. Read the account again,
   // including when the last attempt had marked it required.

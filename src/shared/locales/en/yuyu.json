@@ -1015,6 +1015,8 @@
       "cleanupPending": "Some server data is still on this computer. We’ll try again at startup or before you add the server again."
     },
     "invite": {
+      "unsupportedTitle": "This invitation is not supported in this version",
+      "unsupportedBody": "Ask the sender for an invitation to a team hosted by Yuyu Code.",
       "title": "Team invite",
       "stateEmpty": "No link yet",
       "stateTwoSteps": "2 steps left",

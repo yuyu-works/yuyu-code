@@ -1,3 +1,4 @@
+import { useHostedTeams } from '@renderer/stores/hosted-teams'
 import {
   useEffect,
   useLayoutEffect,
@@ -79,10 +80,11 @@ function useComputerOffline(): boolean {
  * names its host in the account row.
  */
 export function HostSwitcher() {
+  const hosted = useHostedTeams()
   const hasInstancesApi = TEAM_INSTANCES && Boolean(window.kettu?.instances)
   const otherHostCount = useOtherHosts().length
   const mode = resolveHostSwitcherMode({ isWeb, isHosted, otherHostCount })
-  if (hasInstancesApi) return <SpaceSwitcher />
+  if (hasInstancesApi || hosted !== undefined) return <SpaceSwitcher />
   if (mode !== 'hosted-readonly') return null
   return <HostedHostBadge />
 }
@@ -234,7 +236,9 @@ function SpaceMenu({
         },
   ]
 
+  const canCreate = useHostedTeams()
   const teamItems = buildTeamSectionItems({
+    canCreate: TEAM_INSTANCES || canCreate === true,
     snapshot,
     teamsSnapshot,
     activeCompany,
@@ -306,6 +310,7 @@ function HostedHostBadge() {
 }
 
 function buildTeamSectionItems(options: {
+  canCreate: boolean
   snapshot: ReturnType<typeof useInstancesStore.getState>['snapshot']
   teamsSnapshot: ReturnType<typeof useTeamsStore.getState>['snapshot']
   activeCompany: SavedInstanceRecord | null
@@ -341,7 +346,7 @@ function buildTeamSectionItems(options: {
       checked: activeTeamId === team.teamId,
       onSelect: () => {
         void (async () => {
-          const here = team.instanceId === snapshot?.activeInstanceId
+          const here = team.instanceId === (snapshot?.activeInstanceId ?? OFFICIAL_INSTANCE_ID)
           if (here || (await switchActiveInstance(team.instanceId))) await openTeam(team.teamId)
         })()
       },
@@ -437,14 +442,14 @@ function buildTeamSectionItems(options: {
 
   return [
     ...teamRows,
-    ...serverItems,
-    newTeamItem,
+    ...(TEAM_INSTANCES ? serverItems : []),
+    ...(options.canCreate ? [newTeamItem] : []),
     {
       label: ty('teamInstances.switcher.joinWithInvite'),
       icon: Link01Icon,
       onSelect: () => openTeamInvite(),
     },
-    addServerItem,
+    ...(TEAM_INSTANCES ? [addServerItem] : []),
   ]
 }
 

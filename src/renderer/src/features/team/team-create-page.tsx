@@ -1,6 +1,7 @@
 // Full-page New Team creation flow (Frame A2):
 // Name -> server choice -> recovery policy (+ company key fingerprint) -> mandatory YTRK 4-group confirmation.
 
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -262,7 +263,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     </>
   )
 
-  if (!instancesLoaded || !teamsLoaded) {
+  if ((TEAM_INSTANCES && !instancesLoaded) || !teamsLoaded) {
     return (
       <TeamPageLayout
         backLabel={t('teamWorkspace.common.back')}
@@ -408,7 +409,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
                     {t('teamWorkspace.create.noServerSignIn')}
                   </Button>
                 )}
-                {!policy?.managedLocked && (
+                {TEAM_INSTANCES && !policy?.managedLocked && (
                   <Button size="md" variant="secondary" onClick={() => openTeamServerAdd()}>
                     {ty('teamInstances.addServer.title')}
                   </Button>

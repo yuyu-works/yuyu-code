@@ -994,6 +994,8 @@
       "cleanupPending": "这台电脑上还有些服务器资料没清掉。下次启动或重新添加服务器前会接着清理。"
     },
     "invite": {
+      "unsupportedTitle": "这个版本还不支持这类邀请",
+      "unsupportedBody": "请邀请你的人发一条鱼鱼 Code 托管团队的邀请。",
       "title": "团队邀请",
       "stateEmpty": "还没填链接",
       "stateTwoSteps": "还差两步",
