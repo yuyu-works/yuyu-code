@@ -322,6 +322,7 @@ final class AppModel {
   private var _pairing: PairingStart? {
     didSet { if isSample && pairing != nil { leaveSample?(.addComputer) } }
   }
+  let shortcutWindow = RemoteDesktopShortcutStore.Window()
   private var _remoteDesktop: RemoteDesktopTarget? {
     didSet { if isSample && remoteDesktop != nil { turnDown { remoteDesktop = nil } } }
   }

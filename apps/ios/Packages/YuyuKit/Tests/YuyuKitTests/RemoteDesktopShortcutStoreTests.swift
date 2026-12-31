@@ -34,9 +34,9 @@ import Testing
     return pair.stream
   }
 
-  func broadcast() {
+  func broadcast(_ event: JSONValue? = nil) {
     for subscriber in subscribers {
-      subscriber.yield(["type": "settings.changed", "settings": settings])
+      subscriber.yield(event ?? ["type": "settings.changed", "settings": settings])
     }
   }
 
@@ -96,10 +96,10 @@ import Testing
 
   private func viewer(
     _ host: ShortcutComputer, id: String = "one", mac: Bool = true, site: String = "first",
-    account: @escaping () -> String? = { nil }
+    window: RemoteDesktopShortcutStore.Window = .init(), account: @escaping () -> String? = { nil }
   ) -> RemoteDesktopShortcutStore {
     let store = RemoteDesktopShortcutStore(
-      client: HostClient(channel: host), defaults: UserDefaults(suiteName: domain)!,
+      client: HostClient(channel: host), defaults: UserDefaults(suiteName: domain)!, window: window,
       scope: { .init(instanceKey: site, accountID: account(), hostID: id, hostIsMacOS: mac) })
     store.start(events: host.events(), connected: true)
     return store
@@ -123,10 +123,10 @@ import Testing
     #expect(mac.items == RemoteDesktopShortcut.defaults && windows.items.isEmpty)
     let custom = try #require(RemoteDesktopShortcut(id: "u-1234abcd", name: "Build", key: .init(code: "KeyB")))
     mac.replace([save, custom, save])
-    #expect(mac.items == [save, custom])
-    try await wait { !mac.isSaving }
+    #expect(!mac.isReady && mac.items == RemoteDesktopShortcut.defaults)
+    try await wait { mac.isReady && windows.isReady && mac.items == [save, custom] }
     windows.replace([copy])
-    try await wait { !windows.isSaving }
+    try await wait { windows.isReady && windows.items == [copy] }
     let expected: [JSONValue] = [
       ["patch": ["remoteDesktop": ["shortcuts": ["mac": [save.json, custom.json]]]]],
       ["patch": ["remoteDesktop": ["shortcuts": ["windows": [copy.json]]]]],
@@ -251,68 +251,16 @@ import Testing
     try await wait { phone.isReady && tablet.isReady }
     host.hold = "settings.update"
     phone.replace([copy])
-    try await wait { host.waiting && tablet.items == [copy] }
+    try await wait { host.waiting && tablet.isReady && tablet.items == [copy] }
     tablet.replace([save])
-    try await wait { !tablet.isSaving && host.writes.count == 2 }
+    try await wait { tablet.isReady && tablet.items == [save] && host.writes.count == 2 }
     host.resume()
-    try await wait { !phone.isSaving && phone.items == [save] }
+    try await wait { phone.isReady && phone.items == [save] }
     #expect(tablet.items == [save] && host.shortcuts == ["mac": [save.json]])
   }
 
-  @Test func pendingEditsFollowTheOtherPhonesLatestOrder() async throws {
-    let undo = try #require(RemoteDesktopShortcut(id: "undo"))
-    let search = try #require(RemoteDesktopShortcut(id: "search"))
-    let paste = try #require(RemoteDesktopShortcut(id: "paste"))
-    let host = ShortcutComputer(["mac": [copy.json], "windows": []])
-    let phone = viewer(host)
-    let tablet = viewer(host)
-    defer {
-      host.resume()
-      phone.stop()
-      tablet.stop()
-    }
-    try await wait { phone.isReady && tablet.isReady }
-    host.hold = "settings.update"
-    phone.replace([copy, save, paste])
-    try await wait { host.waiting && tablet.items == [copy, save, paste] }
-    phone.replace([copy, save, paste, undo])
-    phone.replace([copy, save, undo])
-    phone.replace([save, copy, undo], moving: [save.id])
-    tablet.replace([search, copy, save, paste])
-    try await wait { !tablet.isSaving && phone.items == [search, save, copy, undo] }
-    #expect(host.writes.count == 2)
-    host.resume()
-    try await wait { !phone.isSaving && tablet.items == [search, save, copy, undo] }
-    #expect(host.writes.count == 3)
-    #expect(host.shortcuts == ["mac": [search.json, save.json, copy.json, undo.json], "windows": []])
-  }
-
-  @Test func aDownwardDragStaysAfterItsTargetWhenAnotherPhoneInsertsANeighbour() async throws {
-    let undo = try #require(RemoteDesktopShortcut(id: "undo"))
-    let search = try #require(RemoteDesktopShortcut(id: "search"))
-    let host = ShortcutComputer(["mac": []])
-    let phone = viewer(host)
-    defer {
-      host.resume()
-      phone.stop()
-    }
-    try await wait { phone.isReady }
-    host.hold = "settings.update"
-    phone.replace([copy, save, undo])
-    try await wait { host.waiting }
-    phone.replace([save, copy, undo], moving: [copy.id])
-    host.shortcuts = ["mac": [copy.json, save.json, search.json, undo.json]]
-    host.broadcast()
-    try await wait { phone.items.contains(search) }
-    #expect(phone.items == [save, copy, search, undo])
-    host.resume()
-    try await wait { !phone.isSaving }
-    #expect(host.shortcuts == ["mac": [save.json, copy.json, search.json, undo.json]])
-  }
-
-  @Test func aQueuedMoveDoesNotRestoreADeletedKey() async throws {
-    let undo = try #require(RemoteDesktopShortcut(id: "undo"))
-    let host = ShortcutComputer(["mac": []])
+  @Test func oneEditAtATimeKeepsTheConfirmedTableUntilTheReply() async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
     let phone = viewer(host)
     defer {
       host.resume()
@@ -322,32 +270,70 @@ import Testing
     host.hold = "settings.update"
     phone.replace([copy, save])
     try await wait { host.waiting }
-    phone.replace([save, copy], moving: [save.id])
-    host.shortcuts = ["mac": [undo.json, copy.json]]
-    host.broadcast()
-    try await wait { phone.items == [undo, copy] }
-    phone.replace([undo])
+    phone.replace([])
+    phone.replace([save, copy])
+    #expect(phone.isSaving && !phone.isReady && phone.items == [copy])
+    #expect(phone.activeItems.isEmpty && host.writes.count == 1 && host.reads == 1)
+    host.shortcuts = ["mac": [save.json]]
+    host.broadcast(["type": "settings.changed"])
     host.resume()
-    try await wait { !phone.isSaving }
-    #expect(host.shortcuts == ["mac": [undo.json]])
+    try await wait { phone.isReady && phone.items == [save] }
+    #expect(host.writes.count == 1 && host.reads >= 2)
   }
 
-  @Test func rapidEditsApplyImmediatelyAndFinishInOrderEvenWhenLeaving() async throws {
-    let host = ShortcutComputer()
-    let phone = viewer(host)
+  @Test(arguments: [false, true])
+  func reopeningTheViewerWaitsForItsWindowsWrite(fails: Bool) async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    let window = RemoteDesktopShortcutStore.Window()
+    let first = viewer(host, window: window)
     defer { host.resume() }
+    try await wait { first.isReady }
+    if fails { host.rejectHeldWrite = true } else { host.hold = "settings.update" }
+    first.replace([save])
+    try await wait { host.waiting }
+    first.stop()
+    let next = viewer(host, window: window)
+    defer { next.stop() }
+    await Task.yield()
+    #expect(next.isReading && !next.isReady && host.reads == 1)
+    host.resume()
+    try await wait { next.isReady }
+    #expect(next.items == (fails ? [copy] : [save]))
+    #expect(next.failure == nil && host.writes.count == 1 && host.reads == 2)
+  }
+
+  @Test func aSettingsNoticeDuringAFailedWriteWaitsThenReadsTheComputer() async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
     try await wait { phone.isReady }
-    host.hold = "settings.update"
+    host.rejectHeldWrite = true
     phone.replace([save])
     try await wait { host.waiting }
-    phone.replace([save, copy])
-    phone.replace([copy, save])
-    #expect(phone.items == [copy, save] && host.writes.count == 1)
-    phone.stop()
+    host.shortcuts = ["mac": []]
+    host.broadcast(["type": "settings.changed"])
+    try await wait { phone.isReading }
+    #expect(host.reads == 1 && phone.isSaving && phone.items == [copy])
     host.resume()
-    try await wait { !phone.isSaving }
-    #expect(host.writes.count == 2)
-    #expect(host.shortcuts == ["mac": [copy.json, save.json]])
+    try await wait { phone.isReady }
+    #expect(phone.failure == .save && phone.items.isEmpty && host.reads == 2)
+  }
+
+  @Test func settingsNoticesOnlyInvalidateEvenWithMissingOrStaleContents() async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    let phone = viewer(host)
+    defer { phone.stop() }
+    try await wait { phone.isReady }
+    host.shortcuts = ["mac": [save.json]]
+    host.broadcast(["type": "settings.changed", "settings": ["remoteDesktop": ["shortcuts": ["mac": []]]]])
+    try await wait { phone.isReady && phone.items == [save] }
+    host.shortcuts = ["mac": []]
+    host.broadcast(["type": "settings.changed"])
+    try await wait { phone.isReady && phone.items.isEmpty }
+    #expect(host.reads == 3 && host.writes.isEmpty)
   }
 
   @Test func reconnectReadsAgainAndAnOldReadCannotUndoANotification() async throws {
@@ -368,7 +354,7 @@ import Testing
     #expect(!phone.isReady && phone.items == [save])
     host.shortcuts = ["mac": [copy.json]]
     phone.setConnected(true)
-    try await wait { phone.isReady && host.reads == 2 }
+    try await wait { phone.isReady && host.reads == 3 }
     #expect(phone.items == [copy] && host.writes.isEmpty)
   }
 
@@ -398,26 +384,6 @@ import Testing
     #expect(phone.activeItems.isEmpty)
   }
 
-  @Test func disconnectDoesNotReplayAnUnsentEditOverANewerOrder() async throws {
-    let host = ShortcutComputer()
-    let phone = viewer(host)
-    defer {
-      host.resume()
-      phone.stop()
-    }
-    try await wait { phone.isReady }
-    host.hold = "settings.update"
-    phone.replace([save])
-    try await wait { host.waiting }
-    phone.replace([])
-    phone.setConnected(false)
-    host.shortcuts = ["mac": [copy.json]]
-    host.resume()
-    phone.setConnected(true)
-    try await wait { phone.isReady && !phone.isSaving }
-    #expect(phone.items == [copy] && host.writes.count == 1)
-  }
-
   @Test func hiddenShortcutsNeverSubscribeOrReportALateReadFailure() async throws {
     let host = ShortcutComputer()
     let phone = RemoteDesktopShortcutStore(client: .init(channel: host)) {
@@ -427,8 +393,6 @@ import Testing
       host.resume()
       phone.stop()
     }
-    var failures = 0
-    phone.onFailure = { _ in failures += 1 }
     func show(_ visible: Bool) {
       phone.setVisible(visible, events: host.events(), connected: true)
     }
@@ -447,10 +411,10 @@ import Testing
     host.refuse = nil
     show(true)
     try await wait { phone.isReady }
-    #expect(host.subscriptions == 2 && host.reads == 2 && failures == 0)
+    #expect(host.subscriptions == 2 && host.reads == 2 && phone.failure == nil)
   }
 
-  @Test func unknownOwnerCannotReadOrEditAndAChangedConnectionDropsQueuedWork() async throws {
+  @Test func unknownOwnerAndChangedConnectionCannotEdit() async throws {
     let host = ShortcutComputer()
     var connection: Int?
     func make() -> RemoteDesktopShortcutStore {
@@ -462,6 +426,8 @@ import Testing
       return phone
     }
     let unknown = make()
+    unknown.reload()
+    #expect(unknown.failure == .read)
     unknown.replace([])
     await Task.yield()
     #expect(!unknown.isCurrent && !unknown.isReady && host.reads == 0 && host.subscriptions == 0)
@@ -472,7 +438,6 @@ import Testing
     host.hold = "settings.update"
     phone.replace([copy])
     try await wait { host.waiting }
-    phone.replace([save])
     phone.stop()
     connection = 2
     host.resume()
@@ -498,22 +463,20 @@ import Testing
     host.hold = "settings.get"
     phone.reload()
     try await wait { host.waiting }
-    #expect(!phone.isReady && phone.activeItems.isEmpty)
+    #expect(phone.isReading && !phone.isReady && phone.activeItems.isEmpty)
     phone.replace([])
     host.resume()
     try await wait { phone.isReady }
     #expect(phone.items == [save] && host.writes.isEmpty)
   }
 
-  @Test func aFailedWriteDropsQueuedEditsAndNeverResends() async throws {
+  @Test func failedWriteKeepsTheConfirmedTableAndNeverResends() async throws {
     let host = ShortcutComputer(["mac": [save.json]])
     let phone = viewer(host)
     defer {
       host.resume()
       phone.stop()
     }
-    var failures = 0
-    phone.onFailure = { _ in failures += 1 }
     try await wait { phone.isReady }
     host.rejectHeldWrite = true
     phone.replace([copy])
@@ -521,7 +484,7 @@ import Testing
     phone.replace([])
     host.resume()
     try await wait { !phone.isSaving && phone.isReady }
-    #expect(phone.items == [save] && failures == 1)
+    #expect(phone.items == [save] && phone.failure == .save)
     phone.stop()
     phone.start(events: host.events(), connected: true)
     try await wait { phone.isReady }
@@ -533,16 +496,15 @@ import Testing
     host.refuse = "settings.get"
     let phone = viewer(host)
     defer { phone.stop() }
-    var failures = 0
-    phone.onFailure = { _ in failures += 1 }
-    try await wait { failures == 1 }
+    try await wait { phone.failure == .read }
     phone.replace([])
     #expect(!phone.isReady && host.writes.isEmpty && phone.activeItems.isEmpty)
     host.refuse = "settings.update"
     phone.reload()
+    #expect(phone.isReading && phone.failure == nil)
     try await wait { phone.isReady }
     phone.replace([copy])
-    try await wait { failures == 2 && !phone.isSaving }
+    try await wait { phone.failure == .save && phone.isReady }
     #expect(phone.items == [save] && host.writes.count == 1)
     let old = viewer(ShortcutComputer(nil))
     defer { old.stop() }

@@ -75,6 +75,8 @@ final class RemoteDesktopStream {
   private static let monotonicOrigin = ContinuousClock.now
 
   let host: HostModel
+  private let shortcutWindow: RemoteDesktopShortcutStore.Window
+  @ObservationIgnored private var shortcutsVisible = false
   private(set) var shortcuts: RemoteDesktopShortcutStore
 
   private(set) var shortcutSurface = RemoteDesktopShortcutSurface()
@@ -109,7 +111,7 @@ final class RemoteDesktopStream {
   var shortcutInput: RemoteDesktopShortcutInput {
     RemoteDesktopShortcutInput(
       canControl: hasControl && displaySwitch.allowsShortcuts && shortcutsHavePicture
-        && phase == .live && !isAskingHost && shortcuts.isCurrent,
+        && phase == .live && !isAskingHost,
       connection: connectionState, foreground: foreground, session: binarySession)
   }
   @ObservationIgnored let decoder = DeviceDecoder()
@@ -263,11 +265,12 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var recentByteSamples: [(ContinuousClock.Instant, Int)] = []
   @ObservationIgnored private var recentIdrTimes: [ContinuousClock.Instant] = []
 
-  init(host: HostModel) {
+  init(host: HostModel, shortcutWindow: RemoteDesktopShortcutStore.Window) {
+    self.shortcutWindow = shortcutWindow
     self.host = host
     self.connectionState = host.state
     self.client = RemoteDesktopClient(channel: host.client.channel)
-    shortcuts = Self.makeShortcutStore(host)
+    shortcuts = Self.makeShortcutStore(host, window: shortcutWindow)
     clipboard = RemoteDesktopViewerClipboard(board: DesktopPasteboard())
     clipboard.onNotice = { [weak self] in self?.clipboardNotice($0) }
     clipboard.typeWhileLocked = { [weak self] in self?.enqueueInput(.text($0)) }
@@ -486,24 +489,17 @@ final class RemoteDesktopStream {
       hostID: host.id, hostIsMacOS: isMac(host), connection: host.welcomeGeneration, owner: ObjectIdentifier(owner))
   }
 
-  private static func makeShortcutStore(_ host: HostModel) -> RemoteDesktopShortcutStore {
-    RemoteDesktopShortcutStore(client: host.client) { shortcutScope(for: host) }
+  private static func makeShortcutStore(
+    _ host: HostModel, window: RemoteDesktopShortcutStore.Window
+  ) -> RemoteDesktopShortcutStore {
+    RemoteDesktopShortcutStore(client: host.client, window: window) { shortcutScope(for: host) }
   }
 
   func showShortcuts(_ visible: Bool) {
     #if DEBUG
       if RemoteDesktopGallery.isOn { return }
     #endif
-    shortcuts.onFailure = { [weak self] failure in
-      let message = switch failure {
-      case .read: RemoteDesktopText.string("Couldn’t read shortcuts. Try again.")
-      case .save: RemoteDesktopText.string("Couldn’t save shortcuts. Try again.")
-      }
-      self?.showBriefly(
-        Notice(
-          code: .unknown, rawCode: "shortcuts",
-          message: message, isOwn: true))
-    }
+    shortcutsVisible = visible
     shortcuts.setVisible(visible, events: host.events(), connected: host.state.isConnected)
   }
 
@@ -512,7 +508,8 @@ final class RemoteDesktopStream {
     guard started, !shortcuts.isCurrent else { return }
     shortcuts.setConnected(false)
     shortcuts.stop()
-    shortcuts = Self.makeShortcutStore(host)
+    shortcuts = Self.makeShortcutStore(host, window: shortcutWindow)
+    if shortcutsVisible { showShortcuts(true) }
   }
 
   #if DEBUG
@@ -563,6 +560,7 @@ final class RemoteDesktopStream {
     stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
     started = false
+    shortcutsVisible = false
     shortcuts.stop()
     stopSound()
     privacy.end()

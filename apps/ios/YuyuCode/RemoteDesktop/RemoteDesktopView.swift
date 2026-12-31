@@ -37,10 +37,10 @@ struct RemoteDesktopView: View {
     let text: String
   }
 
-  init(host: HostModel, onClose: @escaping () -> Void) {
+  init(host: HostModel, shortcutWindow: RemoteDesktopShortcutStore.Window, onClose: @escaping () -> Void) {
     self.host = host
     self.onClose = onClose
-    _stream = State(initialValue: RemoteDesktopStream(host: host))
+    _stream = State(initialValue: RemoteDesktopStream(host: host, shortcutWindow: shortcutWindow))
   }
 
   var body: some View {
@@ -92,7 +92,10 @@ struct RemoteDesktopView: View {
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.nodePrompt != nil { disconnectAndClose() }
     }
-    .onChange(of: stream.shortcutScope) { refreshShortcuts() }
+    .onChange(of: stream.shortcutScope) { previous, _ in
+      if previous != nil { editingShortcuts = false }
+      stream.shortcutScopeChanged()
+    }
     .onChange(of: stream.activeDisplayIndex) { _, _ in
       stream.stopScrollGlide()
       viewport.reset()
@@ -107,11 +110,6 @@ struct RemoteDesktopView: View {
       try? await Task.sleep(for: .seconds(3))
       if !Task.isCancelled { withAnimation(motion) { hint = nil } }
     }
-  }
-
-  private func refreshShortcuts() {
-    editingShortcuts = false
-    stream.shortcutScopeChanged()
   }
 
   private var showsMouseKeys: Bool {

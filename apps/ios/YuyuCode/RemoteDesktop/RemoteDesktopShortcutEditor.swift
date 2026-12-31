@@ -1,7 +1,7 @@
 import SwiftUI
 import YuyuKit
 
-/// Every change in the list is immediately reflected in the strip and sent to its owner.
+/// Only one edit can be outstanding. Keep the confirmed list still while the computer saves it.
 struct RemoteDesktopShortcutEditor: View {
   private typealias Shortcut = RemoteDesktopShortcut
   let stream: RemoteDesktopStream
@@ -27,9 +27,19 @@ struct RemoteDesktopShortcutEditor: View {
       if store.failure == .save {
         Text("Couldn’t save shortcuts. Try again.", tableName: "Yuyu").foregroundStyle(Palette.dangerStrong)
       }
-      if !store.isReady {
-        if store.failure != .save {
-          Text("Couldn’t read shortcuts. Try again.", tableName: "Yuyu").foregroundStyle(.secondary)
+      if store.isSaving {
+        list
+          .disabled(true)
+          .allowsHitTesting(false)
+          .opacity(0.5)
+          .overlay { ProgressView().controlSize(.small) }
+      } else if store.isReading {
+        ProgressView().frame(maxHeight: .infinity)
+      } else if !store.isReady {
+        Button { store.reload() } label: {
+          Text("Couldn’t read shortcuts. Try again.", tableName: "Yuyu")
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         Spacer()
       } else if making {
@@ -98,7 +108,7 @@ struct RemoteDesktopShortcutEditor: View {
             var next = current
             guard indices.allSatisfy({ next.indices.contains($0) }), (0...next.count).contains(destination) else { return }
             next.move(fromOffsets: indices, toOffset: destination)
-            store.replace(next, moving: Set(indices.map { current[$0].id }))
+            store.replace(next)
           }
         }
       }
