@@ -1325,6 +1325,26 @@ data class RunPage(
     val older: Double? = null,
 )
 
+data class RoutineAgentSelection(
+    val agentId: String,
+    val options: List<RoutineOption>,
+    val agentChanged: Boolean = false,
+) {
+    fun visibleAgentName(agents: List<AgentStatus>, followingBot: Boolean): String? =
+        if (followingBot) null else agents.firstOrNull { it.id == agentId }?.name ?: agentId
+
+    fun onPickerResult(picked: String?, followingBot: Boolean): RoutineAgentSelection {
+        if (picked == null) return this
+        // Even the checked agent is an explicit choice when returning to the original computer.
+        val reset = followingBot || picked != agentId
+        return copy(
+            agentId = if (reset) picked else agentId,
+            options = if (reset) emptyList() else options,
+            agentChanged = true,
+        )
+    }
+}
+
 /** 创建新 Routine 的表单草稿。 */
 data class RoutineDraft(
     val name: String = "",

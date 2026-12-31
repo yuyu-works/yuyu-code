@@ -310,22 +310,20 @@ class RoutineDuplicateDraftTest {
 
     private fun submitCopy(
         draft: RoutineDraft,
-        agentId: String = draft.agentId,
-        options: List<RoutineOption> = draft.options,
-        agentChanged: Boolean = false,
+        selection: RoutineAgentSelection = RoutineAgentSelection(draft.agentId, draft.options),
     ) = RoutineDraft.resolveForNewRoutineSubmit(
         stagedDraft = draft,
         stagedHostId = "h1",
         targetHostId = "h1",
         name = "Daily renamed",
         prompt = draft.prompt,
-        agentId = agentId,
+        agentId = selection.agentId,
         projectPath = draft.projectPath,
-        options = options,
+        options = selection.options,
         schedule = draft.schedule,
         scope = draft.scope,
         timeLimitMinutes = draft.timeLimitMinutes,
-        agentChanged = agentChanged,
+        agentChanged = selection.agentChanged,
     )
 
     @Test
@@ -336,20 +334,77 @@ class RoutineDuplicateDraftTest {
         assertEquals(true, json["inheritBotAgent"]?.jsonPrimitive?.booleanOrNull)
     }
 
+    private val agents = listOf(
+        AgentStatus(id = "codex", name = "Codex", state = "ready"),
+        AgentStatus(id = "claude-code", name = "Claude Code", state = "ready"),
+    )
+
+    private fun follows(selection: RoutineAgentSelection, host: String) =
+        RoutineDraft.copyFollowsBot(followDraft, "h1", host, selection.agentChanged)
+
+    private fun returnFromOtherHost(picked: String?): RoutineAgentSelection {
+        val initial = RoutineAgentSelection(followDraft.agentId, followDraft.options)
+        assertTrue(follows(initial, "h1"))
+        val onOtherHost = follows(initial, "h2")
+        assertFalse(onOtherHost)
+        assertEquals("Codex", initial.visibleAgentName(agents, onOtherHost))
+        return initial.onPickerResult(picked, onOtherHost)
+    }
+
     @Test
-    fun `picking either agent keeps the Bot but drops inheritance`() {
+    fun `reselecting checked Codex on another host keeps Codex back on the original host`() {
+        val selection = returnFromOtherHost("codex")
+        assertEquals("Codex", selection.visibleAgentName(agents, follows(selection, "h1")))
+        val json = submitCopy(followDraft, selection).toJson()
+        assertEquals("bot-1", json["botId"]?.jsonPrimitive?.content)
+        assertFalse("inheritBotAgent" in json)
+        assertEquals("codex", json["agentId"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `dismissing the picker on another host resumes following on return`() {
+        val selection = returnFromOtherHost(null)
+        assertTrue(follows(selection, "h1"))
+        assertNull(selection.visibleAgentName(agents, follows(selection, "h1")))
+        val json = submitCopy(followDraft, selection).toJson()
+        assertEquals("bot-1", json["botId"]?.jsonPrimitive?.content)
+        assertEquals(true, json["inheritBotAgent"]?.jsonPrimitive?.booleanOrNull)
+    }
+
+    @Test
+    fun `picking the stored agent while following stops inheritance and resets options`() {
+        val initial = RoutineAgentSelection(followDraft.agentId, followDraft.options)
+        val selection = initial.onPickerResult("codex", follows(initial, "h1"))
+        assertEquals("Codex", selection.visibleAgentName(agents, follows(selection, "h1")))
+        val codex = submitCopy(followDraft, selection)
+        assertEquals("bot-1", codex.botId)
+        assertFalse("inheritBotAgent" in codex.toJson())
+        assertEquals("codex", codex.agentId)
+        assertTrue(codex.options.isEmpty())
+    }
+
+    @Test
+    fun `reselecting the same agent on a standalone routine preserves its model`() {
+        val draft = followDraft.copy(botId = null, inheritBotAgent = null)
+        val initial = RoutineAgentSelection(draft.agentId, draft.options)
+        val following = RoutineDraft.copyFollowsBot(draft, "h1", "h1", initial.agentChanged)
+        val selection = initial.onPickerResult("codex", following)
+        val submitted = submitCopy(draft, selection)
+        assertEquals("codex", submitted.agentId)
+        assertEquals(listOf(RoutineOption("model", ConfigValue.Text("gpt-5"))), submitted.options)
+    }
+
+    @Test
+    fun `picking another agent and model keeps the Bot but drops inheritance`() {
+        val initial = RoutineAgentSelection(followDraft.agentId, followDraft.options)
+        val picked = initial.onPickerResult("claude-code", follows(initial, "h1"))
+        assertTrue(picked.options.isEmpty())
         val opus = listOf(RoutineOption("model", ConfigValue.Text("claude-opus-4-6")))
-        val claude = submitCopy(followDraft, "claude-code", opus, agentChanged = true)
+        val claude = submitCopy(followDraft, picked.copy(options = opus))
         assertEquals("bot-1", claude.botId)
         assertNull(claude.toJson()["inheritBotAgent"])
         assertEquals("claude-code", claude.agentId)
         assertEquals(opus, claude.options)
-
-        val codex = submitCopy(followDraft, "codex", emptyList(), agentChanged = true)
-        assertEquals("bot-1", codex.botId)
-        assertNull(codex.toJson()["inheritBotAgent"])
-        assertEquals("codex", codex.agentId)
-        assertTrue(codex.options.isEmpty())
     }
 
     @Test
