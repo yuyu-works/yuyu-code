@@ -6,6 +6,7 @@ import Testing
 /// Stand in only for the system audio session. Events and ownership use the app's coordinator.
 @MainActor private final class AudioSessionDevice {
   var busy = false
+  var musicPlaying = false
   var configurationFails = false
   var calling = false
   var recording = false
@@ -14,7 +15,7 @@ import Testing
   lazy var coordinator = MediaAudioPlaybackCoordinator(
     microphoneInUse: { [unowned self] in recording },
     callInProgress: { [unowned self] in calling },
-    otherAudioActive: { [unowned self] in busy },
+    otherAudioActive: { [unowned self] in musicPlaying },
     output: { [unowned self] in route },
     apply: { [unowned self] action, _ in
       if action == .activatePlayback(mode: .mixWithOthers) {
@@ -695,6 +696,7 @@ import Testing
     try await until { audio.hasActivePlayback }
     system.calling = call
     system.busy = !call
+    system.musicPlaying = !call
     if call { audio.callsChanged() } else { audio.interruptionBegan() }
     try await until { old.isClosed }
     audio.interruptionEnded(shouldResume: true)
@@ -708,6 +710,7 @@ import Testing
     #expect(next.attempts == 0 && next.failures.isEmpty)
     system.calling = false
     system.busy = false
+    system.musicPlaying = false
     if call { audio.callsChanged() } else { audio.playbackAvailable() }
     audio.interruptionEnded(shouldResume: true)
     let resumed = try await next.listening(1)
@@ -719,8 +722,14 @@ import Testing
     phone.update(session: nil)
   }
 
-  @Test func busySessionCanRecoverWithoutAnotherInterruptionNotification() async throws {
+  @Test(arguments: [false, true])
+  func busySessionCanRecoverWithoutAnotherInterruptionNotification(musicPlaying: Bool) async throws {
     let phone = listener()
+    let time = DesktopClock()
+    phone.sleepForRecheck = { [clock = time.clock] in
+      _ = clock.now()
+      try await clock.sleep($0)
+    }
     let system = AudioSessionDevice()
     let audio = system.coordinator
     audio.registerDesktop(phone, owner: .remoteDesktop(UUID()))
@@ -734,13 +743,27 @@ import Testing
     try await until { old.isClosed }
     audio.applicationActiveChanged(false)
     system.busy = true
+    system.musicPlaying = musicPlaying
     audio.applicationActiveChanged(true)
-    try await until { system.activations >= 2 }
+    try await until { time.isSlept }
+    #expect(system.activations == 2)
     try await host.exchange()
     #expect(phone.selected && host.attempts == 1 && !audio.hasActivePlayback)
+    for cycle in 1...10 {
+      time.skip(.milliseconds(2_999))
+      try #require(time.isSlept)
+      time.skip(.milliseconds(1))
+      try await until { time.isSlept }
+      #expect(system.activations == 2 + cycle)
+      #expect(phone.selected && !audio.hasActivePlayback && host.failures.isEmpty)
+      #expect(host.attempts == 1 && host.lane.activeStreams == 2)
+    }
+    #expect(UserDefaults(suiteName: domain)!.bool(forKey: "remoteDesktop.sound.first"))
     system.busy = false
+    time.skip(.seconds(3))
     _ = try await host.listening(2)
     try await host.exchange()
+    #expect(system.activations == 13 && phone.selected && !time.isSlept)
     #expect(host.failures.isEmpty && host.attempts == 2 && audio.hasActivePlayback)
     phone.update(session: nil)
   }

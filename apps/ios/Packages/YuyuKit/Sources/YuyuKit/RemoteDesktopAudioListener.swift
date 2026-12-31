@@ -39,6 +39,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
   @ObservationIgnored public var onFailure: ((RemoteDesktopAudioFailure) -> Void)?
   @ObservationIgnored var callInProgress: (() -> Bool)?
   @ObservationIgnored var otherAudioActive: (() -> Bool)?
+  @ObservationIgnored var sleepForRecheck = RemoteDesktopWatchdogClock.continuous.sleep
   @ObservationIgnored var beginPlayback: (() -> MediaAudioPlaybackCoordinator.Activation)?
   @ObservationIgnored public var endPlayback: (() -> Void)?
 
@@ -160,13 +161,10 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     clock?.cancel()
     clock = nil
     if interruption == .busy {
-      // Inactive sessions can miss the release hint. Check only after a known interruption
-      // or contention error, never in response to a quiet stream.
-      clock = Task { [weak self, retryDelay] in
-        repeat {
-          do { try await Task.sleep(for: retryDelay) } catch { return }
-          guard !Task.isCancelled else { return }
-        } while self?.otherAudioActive?() == true
+      // Background music can continue after the system allows mixing again.
+      clock = Task { [weak self, sleepForRecheck] in
+        do { try await sleepForRecheck(.seconds(3)) } catch { return }
+        guard !Task.isCancelled else { return }
         self?.playbackAvailable()
       }
     } else {

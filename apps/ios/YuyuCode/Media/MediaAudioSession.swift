@@ -49,15 +49,6 @@ import YuyuKit
     }
     observers.append(
       center.addObserver(
-        forName: AVAudioSession.silenceSecondaryAudioHintNotification,
-        object: AVAudioSession.sharedInstance(), queue: .main
-      ) { [weak self] notification in
-        let hint = notification.userInfo?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt
-        guard hint == AVAudioSession.SilenceSecondaryAudioHintType.end.rawValue else { return }
-        MainActor.assumeIsolated { self?.playback.playbackAvailable() }
-      })
-    observers.append(
-      center.addObserver(
         forName: AVAudioSession.interruptionNotification,
         object: AVAudioSession.sharedInstance(),
         queue: .main
