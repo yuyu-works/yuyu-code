@@ -687,7 +687,7 @@ export class RemoteDesktopGestures {
   }
 
   // Establish the destination before a paste or its shortcut modifiers reach the host.
-  beforePaste(): void {
+  finishClicks(): void {
     this.stopGlide();
     this.mouseClick = undefined;
     this.flushClick();
@@ -704,7 +704,7 @@ export class RemoteDesktopGestures {
     if (!this.control || this.ime || !mapped) return false;
     // With Ctrl or Command held, what is left of it would zoom the page.
     if (down && (mapped.startsWith('Control') || mapped.startsWith('Meta') ||
-        (mapped === 'KeyV' && (ctrl || meta)))) this.beforePaste();
+        (mapped === 'KeyV' && (ctrl || meta)))) this.finishClicks();
     else if (down) this.stopGlide();
     const plan = this.keys.plan(down ? 'down' : 'up', {
       code: mapped, ctrlKey: ctrl, altKey: alt, shiftKey: shift, metaKey: meta,

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { crc32 } from 'node:zlib';
 import { setImmediate } from 'node:timers/promises';
 import {
-  ClientDataLane, DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES, RemoteDesktopControlDecoder,
+  ClientDataLane, DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES, RemoteDesktopControlDecoder, RemoteDesktopStickyModifiers,
   StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame, harmonyKeyCodeToW3C,
 } from '@yuyu/kit';
 import {
@@ -13,7 +13,10 @@ import {
 import { all, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { RemoteDesktopGestures } from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
-import { toolbarIsMac } from '../main/ets/state/RemoteDesktopToolbarInput.ts';
+import * as toolbarInput from '../main/ets/state/RemoteDesktopToolbarInput.ts';
+import * as keyboard from '../main/ets/state/RemoteDesktopKeyboard.ts';
+import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
+import { DesktopTyping } from '../main/ets/state/RemoteDesktopTyping.ts';
 import { DesktopChoices, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
 
 const vectors = JSON.parse(readFileSync(
@@ -1082,8 +1085,8 @@ test('all alternate records share one 300 ms budget and timely text still wins',
 
 // Bind the real page callbacks to the viewer above and let ArkUI's blur and
 // foreground watchers run through the same release path as on the device.
-function focusActions(f, getData, trackpad = false) {
-  let props, toolbar;
+function focusActions(f, getData, trackpad = false, platform = 'darwin') {
+  let props, toolbar, keys;
   const board = { getChangeCount: () => f.change, getData };
   const pasteboard = { getSystemPasteboard: () => board, ShareOption: { CROSSDEVICE: 2 },
     MIMETYPE_TEXT_PLAIN: 'text/plain' };
@@ -1104,17 +1107,19 @@ function focusActions(f, getData, trackpad = false) {
     open: true, live: true, control: true, language: 'en', canPasteImage: f.state.canPasteImage,
   });
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
-    toolbarIsMac, harmonyKeyCodeToW3C, KeyType, desktopPaste, overlaps: () => false, RemoteDesktopCanvas: values => { props = values; },
+    ...toolbarInput, ...keyboard, ...layout, harmonyKeyCodeToW3C, KeyType, desktopPaste, overlaps: () => false,
+    RemoteDesktopCanvas: values => { props = values; },
+    RemoteDesktopKeyRow: values => { keys = values; }, $stickyRevision: 0,
     RemoteDesktopControls: values => { toolbar = values; },
     RemoteDesktopPanel: values => { panel.onPaste = values.onPaste; },
   });
   const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
     viewer: f.viewer, info: f.state, visible: true, foreground: true, inactive: false,
-    security: { locked: false }, preview: null, sticky: { clearAll() {}, attach: () => false },
+    security: { locked: false }, preview: null, sticky: new RemoteDesktopStickyModifiers(), stickyRevision: 0,
     chrome: true, areaWidth: 320, areaHeight: 240, fullHeight: 240, bottom: 0, side: 0,
     plan: { free: { x: 0, y: 0, width: 320, height: 240 }, panel: {} },
     mouseDevices: { start() {}, stop() {}, detected() {} },
-    trackpad, store: { hostById: () => ({ platform: 'darwin', name: 'desktop' }) }, buttons: () => false,
+    trackpad, store: { hostById: () => ({ platform, name: 'desktop' }) }, buttons: () => false,
     connection() {}, facts() {}, holder() {}, canSpeak() {}, nodeRows() {}, regions: {},
     Notices() {}, latencyWords: () => '', videoSize: { width: 320, height: 240 },
   });
@@ -1132,6 +1137,43 @@ function focusActions(f, getData, trackpad = false) {
   });
   return {
     decoded, blur: controls.onBlur[0],
+    external(entry) {
+      this.mouse('Move');
+      this.keyboard('after');
+      textOn(stage);
+      const { RemoteDesktopKeyRow } = load('components/RemoteDesktopKeyRow.ets', {
+        ...keyboard, ...toolbarInput, ...layout, ...load('yuyu/RemoteDesktopStrings.ets'),
+        harmonyKeyCodeToW3C, KeyType, RemoteDesktopStickyModifiers, DesktopTyping,
+      });
+      const row = open(RemoteDesktopKeyRow, { ...keys, language: 'en', palette: {},
+        getUIContext: () => ({ getFocusController: () => ({ requestFocus() {} }) }) });
+      const field = all(row, 'TextInput')[0];
+      const key = (code, down, flags) => {
+        const event = { keyCode: code, type: down ? KeyType.Down : KeyType.Up, metaKey: Number(flags.includes('Meta')),
+          getModifierKeyState: ([name]) => flags.includes(name) };
+        if (!stage.ime) return controls.onKeyEvent[0](event);
+        const taken = field.onKeyEvent[0](event);
+        if (!taken && down && !flags.length) field.onWillInsert[0]({ insertValue: code === 2038 ? 'v' : 'a' });
+        return taken;
+      };
+      return {
+        mod(name, lock = false) {
+          const button = all(row, 'Stack').find(s => s.accessibilityText?.[0].trim() === toolbarInput.toolbarModifier(platform, name));
+          button.onClick[0]();
+          if (lock) button.onClick[0]();
+        },
+        ready() {
+          if (entry === 'canvas') {
+            keys.onClose();
+            canvas.imeOpen = stage.ime;
+            all(canvas, 'Stack');
+          }
+        },
+        sticky: stage.sticky,
+        v: (down, ...flags) => key(2038, down, flags),
+        a() { key(2017, true, []); key(2017, false, []); },
+      };
+    },
     click(kind) {
       if (kind === 'button') {
         toolbar.onPress('left', true);
@@ -1314,6 +1356,151 @@ test('motion alone preserves a paste during a read and while waiting for WANT', 
   assert.deepEqual(f.frames(OFFER).map(m => m.paste), [true]);
   assert.deepEqual(f.frames(CANCEL), []);
   assert.deepEqual(f.frames(CONTENT).map(m => m.id), [image.id]);
+});
+
+for (const platform of ['darwin', 'win32']) {
+  const primary = platform === 'darwin' ? 'meta' : 'ctrl';
+  const physical = platform === 'darwin' ? 'Meta' : 'Ctrl';
+  for (const entry of ['canvas', 'row']) {
+    test(`${entry} finishes the pending tap before reading sticky V modifiers on ${platform}`, async t => {
+      clock(t);
+      for (const kind of ['direct', 'pointer', 'button']) {
+        for (const name of [primary, 'shift']) {
+          for (const locked of [false, true]) {
+            const f = await desktop(t, { change: 7 });
+            let reads = 0;
+            const ui = focusActions(f, async () => { reads++; return copyData('words'); }, kind === 'pointer', platform);
+            const keys = ui.external(entry);
+            keys.mod(name, locked);
+            keys.ready();
+            ui.click(kind);
+            await tick(t, 50);
+            keys.v(true, ...(name === 'shift' ? [physical] : []));
+            keys.v(false);
+            const paste = name === 'shift' ? !locked : locked;
+            assert.equal(reads, Number(paste), kind + ' ' + name + ' locked=' + locked);
+            await setImmediate();
+            await tick(t, 350);
+            const sent = f.messages('input').map(m => m.event).filter(e => e.kind !== 'mouseMove');
+            assert.deepEqual(sent.filter(e => e.kind === 'mouseButton').map(e => [e.action, e.modifiers]),
+              [['click', [name]]]);
+            assert.equal(sent[0].kind, 'mouseButton');
+            assert.equal(keys.sticky.modeOf(name), locked ? 'locked' : 'off');
+            if (paste) {
+              assert.deepEqual(f.messages('clipboard').map(m => m.text), ['words']);
+              assert.equal(sent.length, 1);
+            } else if (locked) {
+              assert.deepEqual(sent[1].modifiers.slice().sort(), [primary, name].sort());
+            } else {
+              assert.ok(sent[1].text === 'v' || (sent[1].code === 'KeyV' && !sent[1].modifiers?.length));
+            }
+            f.viewer.close('paused');
+          }
+        }
+      }
+    });
+
+    test(`${entry} combines physical and on-screen modifiers before paste on ${platform}`, async t => {
+      for (const mod of ['shift', 'alt', 'ctrl', 'meta', 'locked shift', 'locked primary']) {
+        const f = await desktop(t, { change: 7 });
+        let reads = 0;
+        const ui = focusActions(f, async () => { reads++; return copyData('words'); }, false, platform);
+        const keys = ui.external(entry);
+        const locked = mod.startsWith('locked');
+        const name = mod === 'locked primary' ? primary : mod === 'locked shift' ? 'shift' : mod;
+        keys.mod(name, locked);
+        keys.ready();
+        assert.equal(keys.sticky.modeOf(name), locked ? 'locked' : 'one-shot');
+        keys.v(true, physical);
+        keys.v(true, physical);
+        keys.v(false);
+        keys.a();
+        await setImmediate();
+        const plain = name === primary;
+        assert.equal(reads, plain ? 1 : 0, mod);
+        assert.deepEqual(f.messages('clipboard').map(m => m.text), plain ? ['words'] : []);
+        const inputs = f.messages('input').map(m => m.event).filter(e => e.action !== 'up');
+        const v = inputs.find(e => e.code === 'KeyV');
+        if (plain) assert.equal(v, undefined);
+        else assert.deepEqual(v?.modifiers?.slice().sort(), [primary, name].sort(), mod);
+        const a = inputs.find(e => e.code === 'KeyA' || e.text === 'a');
+        assert.ok(a);
+        assert.deepEqual(a.modifiers ?? [], locked ? [name] : [], mod);
+        assert.equal(keys.sticky.modeOf(name), locked ? 'locked' : 'off');
+        f.viewer.close('paused');
+      }
+    });
+
+    test(`${entry} consumes a one-shot only on the intercepted V down on ${platform}`, async t => {
+      const f = await desktop(t, { change: 7 });
+      let reads = 0;
+      const ui = focusActions(f, async () => { reads++; return copyData('words'); }, false, platform);
+      const keys = ui.external(entry);
+      keys.mod(primary);
+      keys.ready();
+      keys.v(true);
+      assert.equal(reads, 1);
+      assert.equal(keys.sticky.modeOf(primary), 'off');
+      keys.sticky.tap('alt', Date.now());
+      keys.v(true);
+      keys.v(false);
+      assert.equal(keys.sticky.modeOf('alt'), 'one-shot');
+      keys.a();
+      await setImmediate();
+      assert.equal(reads, 1);
+      const inputs = f.messages('input').map(m => m.event);
+      assert.ok(!inputs.some(e => e.code === 'KeyV' || e.text === 'v'));
+      assert.deepEqual(inputs.find(e => e.code === 'KeyA').modifiers, ['alt']);
+    });
+  }
+}
+
+test('without images a tap still consumes its one-shot before a bare V', async t => {
+  clock(t);
+  for (const entry of ['canvas', 'row']) {
+    const f = await desktop(t, { capabilities: [] });
+    let reads = 0;
+    const ui = focusActions(f, async () => { reads++; return copyData('unused'); });
+    const keys = ui.external(entry);
+    keys.mod('meta');
+    keys.ready();
+    ui.click('direct');
+    await tick(t, 50);
+    keys.v(true);
+    keys.v(false);
+    await tick(t, 350);
+    assert.equal(reads, 0);
+    const sent = f.messages('input').map(m => m.event).filter(e => e.action || e.text);
+    assert.equal(sent[0].action, 'click');
+    assert.deepEqual(sent[0].modifiers, ['meta']);
+    assert.ok(sent[1].text === 'v' || (sent[1].code === 'KeyV' && !sent[1].modifiers?.length));
+    f.viewer.close('paused');
+  }
+});
+
+test('a modifier lit after a tap belongs to V and never to that tap', async t => {
+  clock(t);
+  for (const name of ['meta', 'shift']) {
+    const f = await desktop(t, { change: 7 });
+    let reads = 0;
+    const ui = focusActions(f, async () => { reads++; return copyData('words'); });
+    const keys = ui.external('row');
+    ui.click('direct');
+    await tick(t, 30);
+    keys.mod(name);
+    await tick(t, 20);
+    keys.v(true, ...(name === 'shift' ? ['Meta'] : []));
+    keys.v(false);
+    await setImmediate();
+    await tick(t, 350);
+    const sent = f.messages('input').map(m => m.event).filter(e => e.action);
+    assert.equal(sent[0].action, 'click');
+    assert.equal(sent[0].modifiers?.length ?? 0, 0);
+    assert.equal(reads, Number(name === 'meta'));
+    if (name === 'shift') assert.deepEqual(sent[1].modifiers.slice().sort(), ['meta', 'shift']);
+    assert.equal(keys.sticky.modeOf(name), 'off');
+    f.viewer.close('paused');
+  }
 });
 
 test('keys, mouse and text each change the paste target once while sound plays', async t => {

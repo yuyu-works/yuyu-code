@@ -9,6 +9,7 @@ import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { DesktopMouseAxis } from '../main/ets/state/DesktopMouseAxis.ts';
+import { desktopKeyModifiers } from '../main/ets/state/RemoteDesktopKeyboard.ts';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
 import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import { DesktopChoices, DesktopReconnect, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
@@ -36,7 +37,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
     emptyRelaySnapshot: () => ({ relayOn: true, rdNodes: [], preference: 'auto' }),
     relayRegions: { async refreshDesktopNodes() {} },
-    ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
+    ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState, desktopKeyModifiers,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
     RemoteDesktopVideoController: class { close() { this.closed = true; } holdPicture() { this.held = true; } },

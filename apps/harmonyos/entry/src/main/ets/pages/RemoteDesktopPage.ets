@@ -7,7 +7,7 @@ import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { localizedRegionName, sameRdNode, hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
   DesktopAudioError, DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
-  RdNode, RelayPreference, RemoteDesktopVideoPacket, ViewerNetwork,
+  RdNode, RelayPreference, RemoteDesktopModifier, RemoteDesktopVideoPacket, ViewerNetwork,
 } from '@yuyu/kit';
 import { RemoteDesktopCanvas } from '../components/RemoteDesktopCanvas';
 import { desktopHaptic, RemoteDesktopControls } from '../components/RemoteDesktopControls';
@@ -34,6 +34,7 @@ import { DesktopSound } from '../state/DesktopSound';
 import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
+import { desktopKeyModifiers } from '../state/RemoteDesktopKeyboard';
 import type { DesktopCursorShape } from '../state/RemoteDesktopPointer';
 import { DESKTOP_KEY_ROW, desktopHeight, desktopLayout, desktopNoticeBounds, overlaps } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout, DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
@@ -237,7 +238,8 @@ struct DesktopStage {
   private video: RemoteDesktopVideoController = new RemoteDesktopVideoController();
   private desktopOutput?: DesktopOutput;
   private imageToast?: number;
-  private pasteHeld: boolean = false;
+  // V repeats keep the first down's route even after it consumes a one-shot modifier.
+  private handledV?: boolean;
   private viewer?: RemoteDesktopViewer;
   private gestures?: RemoteDesktopGestures;
   private visible: boolean = false;
@@ -330,7 +332,7 @@ struct DesktopStage {
           this.closeVoice();
         }
         if (!state.control || state.phase !== 'live' || state.screenLocked || this.info.screen !== state.screen ||
-          this.info.canPasteImage !== state.canPasteImage) this.pasteHeld = false;
+          this.info.canPasteImage !== state.canPasteImage) this.handledV = undefined;
         if (this.info.screen !== state.screen || (this.info.control && !state.control) ||
           (this.info.phase === 'live' && state.phase === 'opening')) {
           this.ime = false;
@@ -424,7 +426,7 @@ struct DesktopStage {
 
   private pause(): void {
     this.mouseDevices.stop();
-    this.pasteHeld = false;
+    this.handledV = undefined;
     this.closeVoice();
     if (this.security.locked) this.cancelResume();
     else if (this.info.phase !== 'stopped' || this.reconnect?.isActive) this.paused = true;
@@ -507,7 +509,7 @@ struct DesktopStage {
   }
 
   private release(lostFocus: boolean = false): void {
-    this.pasteHeld = false;
+    this.handledV = undefined;
     this.clearModifiers();
     this.viewer?.release(lostFocus);
   }
@@ -558,28 +560,43 @@ struct DesktopStage {
     this.imageToast = id;
   }
 
-  private paste(read: DesktopPasteReader): void {
-    if (!this.canSendInput()) return;
-    this.gestures?.beforePaste();
-    this.viewer?.paste(this.platform(), read);
-  }
-
   private pasteKey(event: KeyEvent): boolean {
     if (harmonyKeyCodeToW3C(event.keyCode) !== 'KeyV') return false;
     if (event.type !== KeyType.Down) {
-      const held = this.pasteHeld;
-      this.pasteHeld = false;
-      return held;
+      const handled = this.handledV;
+      this.handledV = undefined;
+      return handled === true;
     }
-    if (!this.info.canPasteImage || this.voiceStep || !this.canSendInput()) return false;
+    if (this.handledV !== undefined) return this.handledV;
+    if (this.voiceStep || !this.canSendInput()) return false;
+    // The previous tap may own the one-shot shortcut key. Settle it before taking a snapshot.
+    this.gestures?.finishClicks();
+    if (!this.info.canPasteImage) return false;
+    this.handledV = false;
+    const physical: RemoteDesktopModifier[] = [];
     try {
-      if (event.getModifierKeyState?.(['Shift']) || event.getModifierKeyState?.(['Alt']) ||
-        (!event.getModifierKeyState?.(['Ctrl']) && event.metaKey !== 1)) return false;
+      if (event.metaKey === 1) physical.push('meta');
+      if (event.getModifierKeyState?.(['Ctrl'])) physical.push('ctrl');
+      if (event.getModifierKeyState?.(['Shift'])) physical.push('shift');
+      if (event.getModifierKeyState?.(['Alt'])) physical.push('alt');
     } catch { return false; }
-    if (!this.pasteHeld) {
-      this.pasteHeld = true;
-      this.paste(active => desktopPaste(active, true));
+    const platform = this.platform();
+    const mac = toolbarIsMac(platform);
+    const modifiers = desktopKeyModifiers(physical, mac);
+    const sticky = this.sticky.activeModifiers();
+    for (const key of sticky) if (!modifiers.includes(key)) modifiers.push(key);
+    const plain = modifiers.length === 1 && modifiers[0] === (mac ? 'meta' : 'ctrl');
+    // The canvas forwards other shortcuts itself. A text field would paste locally
+    // without the extra on-screen modifiers, so forward that combination as a key.
+    const fieldShortcut = this.ime && sticky.length > 0 && (physical.includes('ctrl') || physical.includes('meta'));
+    if (!plain && !fieldShortcut) return false;
+    this.handledV = true;
+    if (sticky.length) {
+      this.sticky.consumeOneShot();
+      this.stickyRevision++;
     }
+    if (plain) this.viewer?.paste(platform, active => desktopPaste(active, true));
+    else this.input({ kind: 'key', code: 'KeyV', action: 'press', modifiers }, false);
     return true;
   }
 
@@ -813,7 +830,7 @@ struct DesktopStage {
   private nextDisplay(): void {
     const screens = this.info.screens;
     this.clearModifiers();
-    this.pasteHeld = false;
+    this.handledV = undefined;
     this.viewer?.selectDisplay(screens[(screens.indexOf(this.info.screen) + 1) % screens.length]);
   }
 
@@ -1211,6 +1228,7 @@ struct DesktopStage {
         palette: this.dark, language: this.language, platform: this.platform(), canControl: this.canSendInput(),
         wide: this.areaWidth, side: this.side, bottom: this.fullHeight > this.areaHeight ? 0 : this.bottom,
         sticky: this.sticky, stickyRevision: $stickyRevision,
+        onBeforeModifier: (): void => this.gestures?.finishClicks(),
         onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
         onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
         onClose: (): void => { this.ime = false; },
@@ -1238,7 +1256,11 @@ struct DesktopStage {
       canPasteImage: this.info.canPasteImage,
       onSound: (): void => this.viewer?.toggleAudio(),
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
-      onPaste: (read: DesktopPasteReader): void => this.paste(read),
+      onPaste: (read: DesktopPasteReader): void => {
+        if (!this.canSendInput()) return;
+        this.gestures?.finishClicks();
+        this.viewer?.paste(this.platform(), read);
+      },
       onLeave: (): void => this.leave(),
       onRotate: (): void => {
         this.panel = false;
@@ -1341,7 +1363,7 @@ struct DesktopStage {
           onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
           onRelease: (lostFocus: boolean): void => this.release(lostFocus),
           onKeyboardFocus: (): void => {
-            this.pasteHeld = false;
+            this.handledV = undefined;
             this.clearModifiers();
             this.viewer?.blurClipboard();
           },

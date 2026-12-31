@@ -31,6 +31,7 @@ export struct RemoteDesktopKeyRow {
   onInput: (event: RemoteDesktopInputEvent) => void = () => {};
   onClose: () => void = () => {};
   onPasteKey?: (event: KeyEvent) => boolean;
+  onBeforeModifier: () => void = (): void => {};
   @State private typed: string[] = ['', ''];
   @State private word: string = '';
   @State private active: RemoteDesktopModifier[] = [];
@@ -169,6 +170,7 @@ export struct RemoteDesktopKeyRow {
     .accessibilityDescription(this.copy().modifierHint)
     .onClick((): void => {
       if (!this.canControl) return;
+      this.onBeforeModifier();
       this.sticky.tap(mod, Date.now());
       this.stickyRevision++;
     });
