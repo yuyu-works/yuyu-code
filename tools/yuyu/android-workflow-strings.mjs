@@ -258,6 +258,60 @@ const TEXT = [
   ['Runs once when the run before it ends.', '上次运行结束后补跑一次。'],
   ['Runs once when its Bot has a free slot.', '它的 Bot 有空闲名额后补跑一次。'],
   ["Runs once when its Bot's daily limit starts over.", '它的 Bot 每日上限重新计算后补跑一次。'],
+
+  // Blocked workflow step reasons and computer-only guidance
+  ["%@ can't run workflow steps.", '%@ 不能执行工作流步骤。'],
+  [
+    "It needs %@, which this computer doesn't have installed and on. Add it in the Marketplace, then retry.",
+    '它要用 %@，这台电脑上没装或已关掉。在市场里装好后重试。',
+  ],
+  [
+    'Host “%@” is offline. The step starts once it reconnects.',
+    '主机“%@”当前离线，重新连上后自动开始。',
+  ],
+  [
+    "Host “%@” isn't paired with this computer. Pair it or pin another host.",
+    '主机“%@”未与这台电脑配对，请先配对或固定到其他主机。',
+  ],
+  [
+    "Project “%@” wasn't found on host “%@”. Check the step's remote project setting or add it on that host, then retry.",
+    '主机“%2$@”上未找到项目“%1$@”。请核对步骤的远端项目配置，或在该主机上添加该项目后重试。',
+  ],
+  [
+    "This task's Auto candidate pool is empty. Add at least one Agent + Model or clear the pool restriction to continue.",
+    '本次任务的 Auto 候选池为空。请至少添加一个智能体 + 模型组合，或解除本次任务的候选池限制后继续。',
+  ],
+  [
+    "No candidate in this task's Auto pool is currently usable: %@.",
+    '本次任务的 Auto 候选池中当前没有可用组合：%@。',
+  ],
+  [
+    "This step is pinned to %@ (%@), which is outside this task's locked Auto candidate pool. Adjust the pool, pin an in-pool model, or switch this step back to Auto.",
+    '该步骤固定了 %1$@（%2$@），但不在本次任务锁定的 Auto 候选池中。请调整候选池、改选池内模型或切回 Auto。',
+  ],
+  [
+    "This review step cannot reuse %@ (%@) from the reviewed step, and no other usable candidate exists in this task's Auto candidate pool.",
+    '该审查步骤不能复用被审步骤使用的 %1$@（%2$@），且本次任务的 Auto 候选池中没有其他可用组合。',
+  ],
+  ['default model', '默认模型'],
+  ['agent disabled', '智能体已停用'],
+  ['agent removed', '智能体已移除'],
+  ['cannot run steps', '不支持步骤执行'],
+  ['Auto off', '未开启 Auto'],
+  ['model unavailable', '模型不可用'],
+  ['missing required tools', '缺少所需工具'],
+  ['plan limit reached', '已达套餐限额'],
+  ['To ignore the limit and continue, use your computer.', '要忽略限额继续，请到电脑上处理。'],
+  ['To run it locally instead, use your computer.', '要转到本机续跑，请到电脑上处理。'],
+  [
+    'To change the Auto pool or ignore the limit, use your computer.',
+    '要调整候选池或忽略限额，请到电脑上处理。',
+  ],
+  ['To change the Auto pool, use your computer.', '要调整候选池，请到电脑上处理。'],
+  [
+    'To allow the same model or change the Auto pool, use your computer.',
+    '要允许同模型审查或调整候选池，请到电脑上处理。',
+  ],
 ]
 
 /** Each key with its English and its Chinese. */
