@@ -20,6 +20,7 @@ import {
 } from '@shared/remote-desktop'
 import { clipboardParts } from '@shared/remote-desktop-clipboard'
 import { REMOTE_DESKTOP_PRIVACY_CAPABILITY } from '@shared/remote-desktop-privacy'
+import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { RemoteDesktopHostService } from '../main/remote-desktop/host-service'
@@ -413,6 +414,7 @@ function open(
     relayed?: boolean
     punchFailed?: boolean
     readsReplaces?: () => boolean
+    onControl?: (message: RemoteDesktopHostToViewerControl) => void
   } = {},
   hostLeft?: () => Promise<boolean>,
 ) {
@@ -475,7 +477,10 @@ function open(
       const node = { nodeName: 'Bluebird', ...(hostLeft ? { hostLeft } : {}) }
       return { lane: attempt.line, ...(way === 'node' ? node : {}) }
     },
-    send: (message) => sent.push({ at: now(), message }),
+    send: (message) => {
+      sent.push({ at: now(), message })
+      if (message.type === 'control') known.onControl?.(message.message)
+    },
     ended: () => ended++,
     log: (line) => log.push(line),
     warn: (message) => log.push(message),
@@ -768,7 +773,24 @@ describe("a sponsor's relay the user has not agreed to", () => {
 describe('clipboard sharing across a route change', () => {
   async function sharing(shareClipboard = true, clipboard = true) {
     const plan: Plan = { relay: { at: 0 } }
-    const t = open(plan, { clipboard })
+    let local = 'already here'
+    const t = open(plan, { clipboard }, true, {
+      onControl: (message) => {
+        if (message.type === 'clipboard') void viewer.receive(message)
+      },
+    })
+    const viewer = new ViewerClipboard({
+      own: {
+        read: async () => ({ kind: 'text', text: local }),
+        write: async (text) => {
+          local = text
+        },
+      },
+      send: (part) => t.session.control(part),
+      type: () => {},
+      say: () => {},
+    })
+    const keys: string[] = []
     const writes: string[] = []
     const pastes: string[] = []
     let held = 'already on the host'
@@ -805,7 +827,9 @@ describe('clipboard sharing across a route change', () => {
           sendControl: async (message) => {
             if (message.type !== 'input') return
             const event = message.event
-            if (event.kind === 'key' && event.code === 'KeyV') pastes.push(held)
+            if (event.kind !== 'key') return
+            keys.push(event.code)
+            if (event.code === 'KeyV') pastes.push(held)
           },
           onControl: none,
           onVideoBytes: none,
@@ -823,7 +847,6 @@ describe('clipboard sharing across a route change', () => {
     t.host.controlHost = service
     await until(() => t.lives().length === 1)
     expect(t.lives()[0]).toMatch(/^own-relay /)
-    let id = 0
     const messages = () => t.of('control').map(({ message }) => message.message)
     return {
       ...t,
@@ -831,8 +854,14 @@ describe('clipboard sharing across a route change', () => {
       pastes,
       ready: () => messages().flatMap((m) => (m.type === 'session.ready' ? [m.clipboard] : [])),
       received: () => messages().flatMap((m) => (m.type === 'clipboard' ? [m.text] : [])),
+      keys,
+      local: () => local,
+      copied: (text: string) => {
+        held = text
+      },
       offer: (text: string, paste = false) => {
-        for (const part of clipboardParts(id++, text, paste)) t.session.control(part)
+        local = text
+        return paste ? viewer.paste(text, true) : viewer.offer()
       },
       copyOnHost: async (text: string, wait = 500) => {
         held = text
@@ -856,18 +885,18 @@ describe('clipboard sharing across a route change', () => {
 
   it('keeps both directions and delivers a queued copy once without replaying a paste', async () => {
     const t = await sharing()
-    t.offer('first', true)
+    await t.offer('first', true)
     await passed(500)
     expect(t.pastes).toEqual(['first'])
     await t.move()
-    t.offer('during')
+    await t.offer('during')
     await t.finish()
     expect(t.ready()).toEqual([true, true])
     // The host uses a real timer to give the app time to paste before the next write.
     await vi.waitFor(() => expect(t.writes).toEqual(['first', 'during']))
     expect(t.pastes).toEqual(['first'])
     expect(t.received()).toEqual([])
-    t.offer('from viewer')
+    await t.offer('from viewer')
     await passed(500)
     expect(t.writes).toEqual(['first', 'during', 'from viewer'])
     await t.copyOnHost('from host')
@@ -884,12 +913,159 @@ describe('clipboard sharing across a route change', () => {
       await t.copyOnHost('from relay', RTT / 2 + 100)
       t.type('ControlLeft', 'up')
       await passed(1)
-      if (newer) t.offer('newer')
+      if (newer) await t.offer('newer')
       await t.finish()
       expect(t.received()).toEqual(newer ? [] : ['from relay'])
       expect(t.writes).toEqual(newer ? ['newer'] : [])
     },
   )
+
+  async function moving(delay = RTT / 2) {
+    const t = await sharing()
+    t.type('ControlLeft', 'down')
+    await t.move()
+    t.line('relay')!.delay = delay
+    t.line('direct')!.delay = delay === 10 ? 5 : delay
+    return t
+  }
+
+  it.each([10, RTT / 2])('finishes a copy on a %i ms relay after immediate keyup', async (ms) => {
+    const t = await moving(ms)
+    await t.copyOnHost('copy', 15)
+    t.type('ControlLeft', 'up')
+    await passed(50)
+    t.type('KeyA')
+    t.type('KeyB')
+    await passed(450)
+    expect(t.lives()).toHaveLength(2)
+    await passed(2_000)
+    expect(t.received()).toEqual(['copy'])
+    expect(t.local()).toBe('copy')
+    expect(t.keys.filter((code) => code !== 'ControlLeft')).toEqual(['KeyC', 'KeyA', 'KeyB'])
+  })
+
+  it('lets a menu copy finish on the second clipboard check', async () => {
+    const t = await moving(10)
+    t.session.control({
+      type: 'input',
+      event: { kind: 'mouseButton', button: 'left', action: 'up' },
+    })
+    t.type('ControlLeft', 'up')
+    await passed(200)
+    t.copied('from the menu')
+    await passed(300)
+    expect(t.received()).toEqual(['from the menu'])
+    expect(t.lives()).toHaveLength(2)
+  })
+
+  it('moves promptly when the copy already arrived before keyup', async () => {
+    const t = await moving(10)
+    await t.copyOnHost('done')
+    expect(t.received()).toEqual(['done'])
+    t.type('ControlLeft', 'up')
+    await passed(60)
+    expect(t.lives()).toHaveLength(2)
+    expect(t.received()).toEqual(['done'])
+  })
+
+  it('stops waiting for unchanged text without sending the baseline', async () => {
+    const t = await moving(10)
+    t.type('KeyC')
+    t.type('ControlLeft', 'up')
+    await passed(2_500)
+    expect(t.lives()).toHaveLength(2)
+    expect(t.received()).toEqual([])
+    expect(t.local()).toBe('already here')
+  })
+
+  it.each(['close', 'pause', 'release', 'takeover'])(
+    'stops waiting and ignores late clipboard text on %s',
+    async (end) => {
+      const t = await moving(10)
+      t.type('KeyC')
+      t.type('ControlLeft', 'up')
+      await passed(40)
+      expect(t.lives()).toHaveLength(1)
+      const service = t.host.controlHost!
+      if (end === 'close') t.session.close()
+      if (end === 'pause') t.session.control({ type: 'video.pause', paused: true })
+      if (end === 'release') t.session.control({ type: 'input.releaseAll' })
+      if (end === 'takeover') {
+        await service.handleRequest(
+          { kind: 'remote', deviceId: '9'.repeat(32), deviceName: 'Other', via: 'direct' },
+          'remoteDesktop.open',
+          { mode: 'control', takeOver: true },
+        )
+      }
+      await passed(12)
+      t.host.say(t.viewers()[0]!, clipboardParts(0, 'late')[0]!)
+      await passed(200)
+      expect(t.lives()).toHaveLength(end === 'close' ? 1 : 2)
+      if (end === 'takeover') expect(service.getStatus().activeController?.deviceName).toBe('Other')
+      expect(t.received()).toEqual([])
+      expect(t.local()).toBe('already here')
+    },
+  )
+
+  describe.each(['before keyup', 'queued', 'after takeover'])('local copy %s', (when) => {
+    it.each(['text', 'parts', 'paste'])('keeps the newer %s', async (kind) => {
+      const t = await moving()
+      const newer = kind === 'parts' ? 'newer'.repeat(2_100) : 'newer'
+      const paste = kind === 'paste'
+      await t.copyOnHost('from relay', RTT / 2 + 100)
+      if (when === 'before keyup') await t.offer(newer, paste)
+      t.type('ControlLeft', 'up')
+      await passed(1)
+      if (when === 'queued') await t.offer(newer, paste)
+      await t.finish()
+      if (when === 'after takeover') {
+        await t.offer(newer, paste)
+        await passed(500)
+      }
+      const earlier = when === 'after takeover' ? ['from relay'] : []
+      expect(t.local()).toBe(newer)
+      expect(t.received()).toEqual(earlier)
+      expect(t.writes).toEqual([newer])
+      expect(t.pastes).toEqual(paste ? [newer] : [])
+      await t.copyOnHost('next')
+      await vi.waitFor(() => expect(t.local()).toBe('next'))
+      expect(t.received()).toEqual([...earlier, 'next'])
+      expect(t.pastes).toEqual(paste ? [newer] : [])
+    })
+  })
+
+  it('accepts a fresh copy on the same relay after the local text gets there', async () => {
+    const t = await moving()
+    await t.copyOnHost('old'.repeat(4_000), RTT / 2 + 100)
+    await t.offer('newer')
+    await passed(500)
+    expect(t.received()).toEqual([])
+    expect(t.local()).toBe('newer')
+    await t.copyOnHost('fresh')
+    expect(t.local()).toBe('fresh')
+    t.type('ControlLeft', 'up')
+    await t.finish()
+    expect(t.received()).toEqual(['fresh'])
+    expect(t.writes).toEqual(['newer'])
+  })
+
+  it('discards a superseded multi-part copy and long-text notice as a whole', async () => {
+    const t = await moving()
+    const relay = t.viewers()[0]!
+    const parts = clipboardParts(20, 'x'.repeat(12_000))
+    t.host.say(relay, parts[0]!)
+    t.host.say(relay, { type: 'clipboard.long' })
+    await t.offer('local')
+    await passed(200)
+    t.host.say(relay, parts[1]!)
+    await passed(RTT)
+    expect(t.received()).toEqual([])
+    const reports = t.of('control').map(({ message }) => message.message.type)
+    expect(reports).not.toContain('clipboard.long')
+    expect(t.local()).toBe('local')
+    t.type('ControlLeft', 'up')
+    await t.finish()
+  })
 
   it.each([
     ['host', false, true],
@@ -899,7 +1075,7 @@ describe('clipboard sharing across a route change', () => {
     await t.move()
     await t.finish()
     expect(t.ready()).toEqual([false, false])
-    t.offer('private here')
+    await t.offer('private here')
     await passed(500)
     await t.copyOnHost('private there')
     expect(t.writes).toEqual([])
@@ -910,7 +1086,7 @@ describe('clipboard sharing across a route change', () => {
     const t = await sharing()
     await t.move(true)
     expect(t.lives()).toHaveLength(1)
-    t.offer('still here')
+    await t.offer('still here')
     await passed(500)
     await t.copyOnHost('still there')
     expect(t.writes).toEqual(['still here'])
