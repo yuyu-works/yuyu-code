@@ -20,7 +20,11 @@ import {
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import type { ScreenHandover, ScreenWindowState } from '@shared/screen-window'
+import type {
+  ScreenHandover,
+  ScreenWindowLastFrame,
+  ScreenWindowState,
+} from '@shared/screen-window'
 import { UnsavedGuardHost } from '@renderer/components/unsaved-prompt'
 import {
   getUnsavedGuardSnapshot,
@@ -1179,6 +1183,7 @@ const target: ScreenHandover = {
 }
 function windowBridge() {
   let update!: (list: ScreenWindowState[]) => void
+  let lastFrame!: (frame: ScreenWindowLastFrame) => void
   let back!: () => void
   let signal: ((intent: { id: string; cancel: boolean }) => void) | undefined
   const close = vi.fn()
@@ -1190,7 +1195,9 @@ function windowBridge() {
       update = listener
     },
     onOpenFailed: vi.fn(),
-    onLastFrame: vi.fn(),
+    onLastFrame: (listener: typeof lastFrame) => {
+      lastFrame = listener
+    },
     close,
     handBack: async (hostId: string, requestId: string, id: string, cancel: boolean) => {
       if (hostId === target.hostId && requestId === target.requestId) signal?.({ id, cancel })
@@ -1220,7 +1227,9 @@ function windowBridge() {
     }),
   })
   initScreenWindows()
-  return { current, close, back: () => back(), closed: () => update([]) }
+  const thumbnail = (dataUrl: string) =>
+    lastFrame({ hostId: target.hostId, requestId: target.requestId, dataUrl })
+  return { current, close, back: () => back(), closed: () => update([]), thumbnail }
 }
 
 it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume', 'retry'] as const)(
@@ -1749,92 +1758,140 @@ it.each([
 )
 
 describe.each(['window', 'web', 'pane'] as const)('reconnecting in the %s', (surface) => {
-  it.each(['legacy lock', 'numbered lock', 'unlocked'] as const)(
-    'shows only the appropriate picture after a drop (%s)',
-    async (state) => {
-      vi.useFakeTimers()
-      try {
-        const hostId = surface === 'web' ? null : 'host'
-        const thumbnail = surface === 'window' ? vi.fn() : undefined
-        const t = mountPane(
-          'you',
-          undefined,
-          surface === 'pane' ? pane : desktop(hostId, thumbnail),
-        )
-        const key = hostId ?? 'self'
-        const current = () => useRemoteDesktopSessionsStore.getState().byKey[key]!
-        t.ready('control', myself)
-        await t.live()
-        const canvas = t.canvas()
-        // Thumbnail generation copies the visible canvas into an offscreen one.
-        const paints = () => t.drawImage.mock.calls.filter(([source]) => source !== canvas)
-        expect(paints()).toHaveLength(1)
-        const original = 'data:image/jpeg;base64,AA=='
-        const blank = 'data:image/jpeg;base64,AQ=='
-        if (thumbnail) {
-          expect(thumbnail).toHaveBeenLastCalledWith(original)
-          vi.mocked(HTMLCanvasElement.prototype.toDataURL).mockImplementation(() =>
-            t.clearRect.mock.calls.length ? blank : original,
-          )
-        }
-        act(() => setRemoteDesktopLastFrame(hostId, 'Remote', original))
-        expect(current().lastFrameDataUrl).toBeTruthy()
-        const locked = state !== 'unlocked'
-        if (locked) {
-          act(() =>
-            t.emit({
-              type: 'control',
-              message: {
-                type: 'notice',
-                code: 'screen_locked',
-                message: '',
-                ...(state === 'numbered lock' ? { afterSeq: t.lastSeq() } : {}),
-              },
-            }),
-          )
-          expect(current().locked).toBe('dark')
-        }
-        t.clearRect.mockClear()
-        let clearedAtDrop: boolean | undefined
-        const stop = useRemoteDesktopSessionsStore.subscribe(({ byKey }) => {
-          if (byKey[key]?.phase === 'reconnecting' && clearedAtDrop === undefined)
-            clearedAtDrop = t.clearRect.mock.calls.length > 0
-        })
-        try {
-          act(() => t.emit({ type: 'closed', transportDropped: true }))
-        } finally {
-          stop()
-        }
-        expect(clearedAtDrop).toBe(locked)
-        if (locked) expect(t.clearRect).toHaveBeenCalledWith(0, 0, canvas.width, canvas.height)
-        const waiting = () => {
-          expect(t.canvas()).toBe(canvas)
-          expect(paints()).toHaveLength(1)
-          expect(t.view.container.querySelector('.k-rd-poster')).toBeNull()
-          expect(current()).toMatchObject({ hasFirstFrame: false, heldFrame: !locked })
-          if (thumbnail) expect(thumbnail).toHaveBeenLastCalledWith(locked ? blank : original)
-          if (locked) expect(current().lastFrameDataUrl).toBeNull()
-          else expect(t.clearRect).not.toHaveBeenCalled()
-        }
-        waiting()
-        act(() => vi.advanceTimersByTime(0))
-        expect(t.opens).toHaveLength(2)
-        waiting()
-        t.ready('control', { ...myself, viewerId: 'again' }, undefined, 'again')
-        waiting()
-        act(() =>
-          t.emit({ type: 'phase', phase: 'live', viewerId: 'again', routeKind: 'lan-direct' }),
-        )
-        expect(current()).toMatchObject({ phase: 'live', locked: null })
-        waiting()
-        await t.live(2, false)
-        expect(paints()).toHaveLength(2)
-        expect(current()).toMatchObject({ hasFirstFrame: true, heldFrame: false, locked: null })
-      } finally {
-        vi.useRealTimers()
+  it.each([
+    'legacy lock',
+    'numbered lock',
+    'unlocked',
+    'legacy picture',
+    'numbered picture',
+    'explicit unlock',
+  ] as const)('shows only the appropriate picture after a drop (%s)', async (state) => {
+    vi.useFakeTimers()
+    try {
+      // Separate keys stand in for the two windows' independent session stores.
+      const hostId = surface === 'web' ? null : surface === 'window' ? 'child' : 'host'
+      const thumbnail = surface === 'window' ? vi.fn<(url: string) => void>() : undefined
+      const t = mountPane('you', undefined, surface === 'pane' ? pane : desktop(hostId, thumbnail))
+      const key = hostId ?? 'self'
+      const current = () => useRemoteDesktopSessionsStore.getState().byKey[key]!
+      const mainFrame = () => useRemoteDesktopSessionsStore.getState().byKey.host?.lastFrameDataUrl
+      if (thumbnail) {
+        const bridge = windowBridge()
+        act(() => bridge.current())
+        thumbnail.mockImplementation(bridge.thumbnail)
       }
-    },
-  )
+      t.ready('control', myself)
+      const canvas = t.canvas()
+      // The thumbnail canvas copies the visible canvas without painting a new video frame.
+      const paints = () => t.drawImage.mock.calls.filter(([source]) => source !== canvas)
+      const original = 'data:image/jpeg;base64,AA=='
+      const blank = 'data:image/jpeg;base64,AQ=='
+      const second = 'data:image/jpeg;base64,Ag=='
+      let image = blank
+      t.drawImage.mockImplementation((source) => {
+        if (source !== canvas) image = paints().length === 1 ? original : second
+      })
+      t.clearRect.mockImplementation(() => {
+        image = blank
+      })
+      vi.mocked(HTMLCanvasElement.prototype.toDataURL).mockImplementation(() => image)
+      await t.live()
+      expect(paints()).toHaveLength(1)
+      if (thumbnail) {
+        expect(thumbnail).toHaveBeenLastCalledWith(original)
+        expect(mainFrame()).toBe(original)
+      }
+      act(() => setRemoteDesktopLastFrame(hostId, 'Remote', original))
+      expect(current().lastFrameDataUrl).toBe(original)
+      const numbered = state === 'numbered lock' || state === 'numbered picture'
+      const pictured =
+        state === 'legacy picture' || state === 'numbered picture' || state === 'explicit unlock'
+      const cover =
+        state === 'legacy lock' || state === 'numbered lock' || state === 'legacy picture'
+      if (state !== 'unlocked') {
+        act(() =>
+          t.emit({
+            type: 'control',
+            message: {
+              type: 'notice',
+              code: 'screen_locked',
+              message: '',
+              ...(numbered ? { afterSeq: t.lastSeq() } : {}),
+            },
+          }),
+        )
+        expect(current().locked).toBe('dark')
+      }
+      if (pictured) {
+        act(() => vi.advanceTimersByTime(3001))
+        await t.live(3_001_000, false)
+        expect(current().locked).toBe('pictured')
+        expect(image).toBe(second)
+        if (thumbnail && !numbered) expect(mainFrame()).toBe(original)
+      }
+      if (state === 'explicit unlock') {
+        act(() =>
+          t.emit({
+            type: 'control',
+            message: { type: 'notice', code: 'screen_unlocked', message: '' },
+          }),
+        )
+        expect(current().locked).toBeNull()
+      }
+      const previous = image
+      t.clearRect.mockClear()
+      let clearedAtDrop: boolean | undefined
+      const stop = useRemoteDesktopSessionsStore.subscribe(({ byKey }) => {
+        if (byKey[key]?.phase === 'reconnecting' && clearedAtDrop === undefined)
+          clearedAtDrop = t.clearRect.mock.calls.length > 0
+      })
+      try {
+        act(() => t.emit({ type: 'closed', transportDropped: true }))
+      } finally {
+        stop()
+      }
+      expect(clearedAtDrop).toBe(cover)
+      if (cover) expect(t.clearRect).toHaveBeenCalledWith(0, 0, canvas.width, canvas.height)
+      const waiting = () => {
+        expect(t.canvas()).toBe(canvas)
+        expect(paints()).toHaveLength(pictured ? 2 : 1)
+        expect(image).toBe(cover ? blank : previous)
+        expect(t.view.container.querySelector('.k-rd-poster')).toBeNull()
+        expect(current()).toMatchObject({ hasFirstFrame: false, heldFrame: !cover })
+        if (thumbnail) {
+          const expected = cover ? blank : numbered ? second : original
+          expect(thumbnail).toHaveBeenLastCalledWith(expected)
+          expect(mainFrame()).toBe(expected)
+        }
+        if (cover) expect(current().lastFrameDataUrl).toBeNull()
+        else expect(t.clearRect).not.toHaveBeenCalled()
+      }
+      waiting()
+      act(() => vi.advanceTimersByTime(0))
+      expect(t.opens).toHaveLength(2)
+      waiting()
+      if (pictured) {
+        act(() => t.emit({ type: 'error', error: { code: 'host_offline', message: '' } }))
+        expect(current().phase).toBe('reconnecting')
+        waiting()
+        act(() => vi.advanceTimersByTime(1_000))
+        expect(t.opens).toHaveLength(3)
+        waiting()
+      }
+      t.ready('control', { ...myself, viewerId: 'again' }, undefined, 'again')
+      waiting()
+      act(() =>
+        t.emit({ type: 'phase', phase: 'live', viewerId: 'again', routeKind: 'lan-direct' }),
+      )
+      expect(current()).toMatchObject({ phase: 'live', locked: null })
+      waiting()
+      await t.live(4_000_000, false)
+      expect(paints()).toHaveLength(pictured ? 3 : 2)
+      expect(current()).toMatchObject({ hasFirstFrame: true, heldFrame: false, locked: null })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 it('offers to reconnect over the last picture in the computer pane', async () => {
