@@ -393,6 +393,8 @@ import {
   decodeBase64Url,
   encodeBase64Url,
   rawSessionIdOf,
+  reconnectsAfter,
+  DEFAULT_RESTART_TIMEOUT_MS,
   sessionBoardStatus,
   sessionBoardWork,
   BackgroundTask,
@@ -15784,6 +15786,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     // Routine runs can be watched without making the rest of their session editable.
     const thread = this.threads[id];
     const host = this.hosts.find((row: HostSummary): boolean => row.id === hostId);
+    void this.hostUpdatesRevision;
     const tracker = this.hostUpdateTrackersByHost[hostId];
     const status = sessionBoardStatus({
       signal: this.signal(host),
@@ -15791,6 +15794,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       missed: this.boardMissedHosts.includes(hostId),
       restarting: tracker !== undefined && trackerIsRestarting(tracker) && !trackerIsRestartTimedOut(tracker),
       closed: this.boardClosed(host?.connectionReason),
+      refused: host?.connectionReason !== undefined && !reconnectsAfter(host.connectionReason),
       summaryMatches: summary?.hostId === hostId,
       hasClient: this.clients.has(hostId),
       listReady: this.sessionCardListReady(hostId) && !this.failedListHosts.includes(hostId),
@@ -16926,16 +16930,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.boardListTimer = setTimeout((): void => {
       this.boardListTimer = -1;
       if (this.foreground && this.activeSessionId?.startsWith(id + '/') && this.clients.get(id) === client) {
-        this.retryCardList(id);
+        this.retryCardList(id, true);
       }
     }, delay);
   }
 
-  retryCardList(id: string): void {
+  retryCardList(id: string, automatic: boolean = false): void {
     const client = this.clients.get(id);
     if (client && this.failedListHosts.includes(id) && this.hostOnline(id) &&
       (this.listRequests.get(id) ?? 0) === 0) {
-      void this.loadHostList(id, client, this.activeSessionId?.startsWith(id + '/') === true);
+      const onBoard = this.activeSessionId?.startsWith(id + '/') === true;
+      if (onBoard && !automatic) this.resetBoardListRetry();
+      void this.loadHostList(id, client, onBoard);
     }
   }
 
@@ -18301,12 +18307,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const liveLink = this.connections.get(host.id);
     const nextConnGen = liveLink?.connectionGeneration ?? 0;
     this.subscriptionInbox?.welcome(host.id, nextConnGen, resumed);
-    const nextGitGen = liveLink?.welcomeGeneration ?? nextConnGen;
+    const welcomeGeneration = liveLink?.welcomeGeneration ?? nextConnGen;
     const previous = this.gitWatchConnections.get(host.id);
-    const restoreGit = !previous || previous.link !== liveLink || previous.generation !== nextGitGen;
-    if (restoreGit) {
+    const newWelcome = !previous || previous.link !== liveLink || previous.generation !== welcomeGeneration;
+    if (newWelcome) {
       this.disconnectGitWatches(host.id);
-      if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: nextGitGen });
+      if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: welcomeGeneration });
     }
     if (!resumed) this.appIssues = recordDropKey(this.appIssues, host.id);
     const wasOnline = this.hostOnline(host.id);
@@ -18342,7 +18348,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.boardMissedHosts.includes(host.id)) this.boardMissedHosts = this.boardMissedHosts.filter(id => id !== host.id);
     this.showHost(host, 'connected');
     if (!wasOnline) this.refreshPendingAsks();
-    if (restoreGit) {
+    if (newWelcome) {
       const prefix = host.id + '\n';
       this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
         if (!key.startsWith(prefix)) return;
@@ -18412,7 +18418,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const needsListLoad = !resumed || this.archivesToCheck(host.id).length > 0 || (!wasOnline && !this.listRequests.has(host.id)) ||
       (client.wire.needsSessionsSync === true && (this.listRequests.get(host.id) ?? 0) === 0);
     if (needsListLoad) {
-      void this.loadHostList(host.id, client);
+      if (newWelcome || !wasOnline || !resumed) void this.loadHostList(host.id, client);
     } else if (resumed && this.listRequests.get(host.id) === 0) {
       ahead?.synced();
     }
@@ -20092,10 +20098,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       connection === this.hostConnectionGeneration(hostId);
   }
 
+  private setHostUpdateTracker(hostId: string, next: HostUpdateTrackerState): void {
+    const previous = this.hostUpdateTrackersByHost[hostId]?.restartSession?.startedAt;
+    this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+    const start = next.restartSession?.startedAt;
+    if (start === undefined || start === previous) return;
+    const remaining = start + DEFAULT_RESTART_TIMEOUT_MS - Date.now();
+    if (remaining <= 0) return;
+    setTimeout((): void => {
+      if (this.hostUpdateTrackersByHost[hostId]?.restartSession?.startedAt === start) this.hostUpdatesRevision++;
+    }, remaining);
+  }
+
   private applyHostUpdateStatus(hostId: string, status: HostUpdateStatus): void {
     const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
     const next = trackerApplyStatus(prev, status, Date.now());
-    this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+    this.setHostUpdateTracker(hostId, next);
     this.hostUpdateSupportedByHost = recordSet(this.hostUpdateSupportedByHost, hostId, true);
     if (this.hostUpdateErrorByHost[hostId] !== undefined) {
       this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
@@ -20156,7 +20174,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const prev = this.hostUpdateTrackersByHost[hostId];
     if (prev === undefined) return;
     const next = trackerConnectionChanged(prev, false, Date.now());
-    this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+    this.setHostUpdateTracker(hostId, next);
     this.hostUpdatesRevision++;
   }
 
@@ -20169,7 +20187,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!current()) return;
       const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       const next = trackerReconcileAfterReconnect(prev, version, res.updateStatus, Date.now());
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+      this.setHostUpdateTracker(hostId, next);
       this.hostUpdateSupportedByHost = recordSet(this.hostUpdateSupportedByHost, hostId, true);
       this.hostUpdatesRevision++;
     } catch (err) {
@@ -20177,7 +20195,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const prev = this.hostUpdateTrackersByHost[hostId];
       if (prev !== undefined) {
         const next = trackerReconcileAfterReconnect(prev, version, undefined, Date.now());
-        this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+        this.setHostUpdateTracker(hostId, next);
         this.hostUpdatesRevision++;
       }
       if (err instanceof HostCallError && err.code === 'unknown_method') {
@@ -20288,13 +20306,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     try {
       const client = this.requireHostClient(hostId);
       const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerBeginAction(prev, pending));
+      this.setHostUpdateTracker(hostId, trackerBeginAction(prev, pending));
       this.hostUpdatesRevision++;
       const canSend = (): boolean => active() && (!current || current());
       const res = await client.call(request(client), undefined, canSend, 'noReplay');
       if (!active()) return;
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId,
+      this.setHostUpdateTracker(hostId,
         trackerFinishAction(cur, res.updateStatus, expectedRestart, Date.now()));
       this.hostUpdatesRevision++;
       if (batch && this.fleetInBatchHosts.get(hostId) === batch) {
@@ -20328,7 +20346,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         }
       }
       const next = trackerFailAction(this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker());
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+      this.setHostUpdateTracker(hostId, next);
       this.hostUpdatesRevision++;
       if (current && !current()) return;
       // A computer that restarts as asked may drop the connection before it answers.
@@ -20462,7 +20480,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (completed) {
         const cur = this.hostUpdateTrackersByHost[hostId];
         if (!notice || cur?.completedUpdate !== notice) return;
-        this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerDismissCompleted(cur));
+        this.setHostUpdateTracker(hostId, trackerDismissCompleted(cur));
         this.hostUpdatesRevision++;
       }
       if (!current()) return;

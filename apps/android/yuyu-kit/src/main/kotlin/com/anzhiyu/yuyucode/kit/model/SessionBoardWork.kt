@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason as HostClosingReason
 import kotlinx.serialization.json.JsonPrimitive
 
 // Match only the final report, since the command itself may mention an exit code.
@@ -48,14 +49,15 @@ fun sessionBoardWork(
     connecting: Boolean = false,
     awaitingRound: Boolean? = null,
     restarting: Boolean = false,
-    closed: Boolean = false,
+    closing: HostClosingReason? = null,
     sessionsPending: Boolean = false,
     sessionMatches: Boolean = true,
     threadLive: Boolean = true,
 ): SessionBoardWork {
     val status = when {
         online -> if (sessionsPending || !sessionMatches || !threadLive) BoardStatus.UPDATING else BoardStatus.LIVE
-        restarting || (!closed && (awaitingRound ?: connecting)) -> BoardStatus.CONNECTING
+        closing?.reconnects == false -> BoardStatus.LOST
+        restarting || (closing == null && (awaitingRound ?: connecting)) -> BoardStatus.CONNECTING
         else -> BoardStatus.LOST
     }
     val summaries = sessions.associateBy { it.id }

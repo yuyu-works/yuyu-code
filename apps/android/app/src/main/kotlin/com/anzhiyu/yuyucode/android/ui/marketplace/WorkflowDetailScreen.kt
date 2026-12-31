@@ -61,10 +61,12 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.NavigationPlace
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.android.app.shouldApplyDeferredNavigation
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -1148,6 +1150,7 @@ fun WorkflowDetailScreen(
                         confirmRemove = null
                         busy = true
                         error = null
+                        val origin = app.currentNavigationPlace()
                         scope.launch {
                             fun current() = isActive && currentRoute.first === host && currentRoute.second == workflowId
                             try {
@@ -1160,7 +1163,9 @@ fun WorkflowDetailScreen(
                                     WorkflowRemoval.Outcome.DISMISS -> {
                                         host.marketplaceState.markInstalledDirty()
                                         app.showToast(YuyuStrings.t("Workflow removed"))
-                                        onBack()
+                                        dismissRemovedWorkflow(
+                                            AppRoute.WorkflowDetail(host.id, workflowId), origin, app.currentNavigationPlace(), onBack,
+                                        )
                                     }
                                     WorkflowRemoval.Outcome.REFRESH, WorkflowRemoval.Outcome.CHANGED -> {
                                         host.marketplaceState.markInstalledDirty()
@@ -1350,6 +1355,15 @@ internal data class WorkflowDetailSnapshot(
 private sealed class WorkflowFileSheetTarget {
     data object Current : WorkflowFileSheetTarget()
     data class PendingVersion(val hash: String) : WorkflowFileSheetTarget()
+}
+
+internal fun dismissRemovedWorkflow(
+    detail: AppRoute.WorkflowDetail,
+    origin: NavigationPlace,
+    current: NavigationPlace,
+    onBack: () -> Unit,
+) {
+    if (origin.topRoute == detail && shouldApplyDeferredNavigation(origin, current)) onBack()
 }
 
 private enum class WorkflowFileSheetMode { CHANGES, FILE }

@@ -2720,6 +2720,7 @@ export class LiveSessions {
       params: wire !== null && method.startsWith('market.') && Object.keys(wire).length > 0
         ? { ...wire, locale: shownLanguage() } : wire,
     };
+    if (method === 'sessions.list') this.latestListId = request.id;
     const pending: PendingRequest = { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch };
     if (method === 'sessions.open' || method === 'sessions.snapshot') pending.clockGeneration = this.connectionGeneration();
     this.pending.set(request.id, pending);
@@ -5090,6 +5091,7 @@ export class LiveSessions {
   receive(message: unknown, forwardAgentStatus: boolean = false): LiveSessionUpdate | null {
     let request: LiveSessionRequest | undefined;
     let sessionId: string | undefined;
+    let listEpoch: number | undefined;
     let resyncSessionId: string | undefined;
     try {
       const raw = object(typeof message === 'string' ? JSON.parse(message) : message);
@@ -5128,6 +5130,7 @@ export class LiveSessions {
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
         const agentList = request.method === 'agents.list' || request.method === 'agents.check';
         if (agentList && id <= this.agentsThrough) return { ack: { requestId: id, method: request.method } };
+        if (request.method === 'sessions.list') listEpoch = pending.listSyncEpoch;
         const update = this.response(pending, raw.result);
         if (agentList && update.agents !== undefined) this.agentsThrough = id;
         if (request.method === 'settings.removeAgent') {
@@ -5503,6 +5506,7 @@ export class LiveSessions {
       }
       return null;
     } catch (cause) {
+      if (request?.id === this.latestListId && listEpoch === this.sessionsSyncEpoch) this.markSessionsNeedSync(true);
       if (request !== undefined) this.releaseBuffer(request);
       if (cause instanceof ReportNotSubmittedError) {
         const error: LiveSessionError = {
@@ -6380,7 +6384,6 @@ export class LiveSessions {
       }
       this.summaries = summaries;
       this.removalParents.clear();
-      this.latestListId = request.id;
       const lists = this.partitionedLists();
       const sessionListRemovedIds = !Array.isArray(result) && !object(result).full
         ? array(object(result).removed ?? []).map(identifier) : undefined;

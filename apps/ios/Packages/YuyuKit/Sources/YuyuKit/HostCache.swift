@@ -53,7 +53,7 @@ public struct HostCache: Sendable {
   public private(set) var sessionsRevision: Int?
   /// True until a live `sessions.list` sync completes after startup, disconnect, or global resync.
   public private(set) var needsSessionsBaselineSync = true
-  // A clean resume also freezes the revision cursor, but only a reset invalidates the board.
+  // A clean resume keeps the board live unless a reset or an unread row requires a full list.
   private var requiresFullSessionList = false
   public var boardListReady: Bool { loaded && !requiresFullSessionList }
   /// Monotonic counter invalidating superseded or interrupted `sessions.list` syncs.
@@ -293,8 +293,12 @@ public struct HostCache: Sendable {
   /// Clears buffered concurrent events if an in-flight `sessions.list` sync fails or is cancelled.
   /// Only a failure of the current read can leave a gap to retry.
   @discardableResult
-  public mutating func cancelSessionsSync(_ token: SessionsSyncToken) -> Bool {
+  public mutating func cancelSessionsSync(_ token: SessionsSyncToken, error: (any Error)? = nil) -> Bool {
     guard activeSessionsSyncEpoch == token.epoch else { return false }
+    if let error, !Task.isCancelled, ReplyFailure(error)?.stage == .decode {
+      resetSessionsRevision()
+      return true
+    }
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
     return true
@@ -309,7 +313,11 @@ public struct HostCache: Sendable {
     clearPrepared: Bool = true
   ) -> Bool {
     guard activeSessionsSyncEpoch == token.epoch else { return false }
-    if sync.failure == nil && sync.delta?.full != false { requiresFullSessionList = false }
+    if sync.failure != nil {
+      requiresFullSessionList = true
+    } else if sync.delta?.full != false {
+      requiresFullSessionList = false
+    }
     let buffered = bufferedSessionEvents
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()

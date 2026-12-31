@@ -78,8 +78,9 @@ public struct HostConnectionRecovery: Equatable, Sendable {
 
   public mutating func roundMissed() { awaitingRound = false }
 
-  public func boardConnecting(signalBusy: Bool, restarting: Bool = false, closed: Bool = false) -> Bool {
-    restarting || (!closed && (awaitingRound ?? signalBusy))
+  public func boardConnecting(signalBusy: Bool, restarting: Bool = false, closing: ClosingReason? = nil) -> Bool {
+    if let closing { return restarting && closing.reconnects }
+    return restarting || (awaitingRound ?? signalBusy)
   }
 
   /// Applies a `.state(...)` message from the underlying channel.

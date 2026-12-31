@@ -264,7 +264,7 @@ final class HostModel: Identifiable {
   private var connectionRecovery = HostConnectionRecovery()
   var boardConnecting: Bool {
     connectionRecovery.boardConnecting(
-      signalBusy: signal.isBusy, restarting: isRestartingForUpdate, closed: closing != nil)
+      signalBusy: signal.isBusy, restarting: isRestartingForUpdate, closing: closing)
   }
   /// Coalesces deferred off-screen thread release onto the next main-actor turn.
   @ObservationIgnored private var pendingReleaseThreads = false
@@ -3445,10 +3445,11 @@ final class HostModel: Identifiable {
         readAhead?.synced()
       }
     } catch {
-      guard cache.cancelSessionsSync(syncToken), !Task.isCancelled, state.isConnected,
+      guard state.isConnected, cache.cancelSessionsSync(syncToken, error: error), !Task.isCancelled,
         !(error is CancellationError), (error as? HostRequestError)?.isConnectionLost != true,
         !boardListReady || gaps[.sessions] != nil
       else { return }
+      hasLiveSessionSync = false
       note([.sessions: .whole], of: [.sessions])
     }
   }
@@ -3506,7 +3507,9 @@ final class HostModel: Identifiable {
     if case .success(let sessions) = lists.sessions {
       sessionsRead = applySessionList(sessions, token: syncToken, clearPrepared: !inPlace)
       if sessionsRead { deletedSessions = cache.deletedSessions(since: beforeSessions) }
-    } else if cache.cancelSessionsSync(syncToken), !lists.isInterrupted {
+    } else if case .failure(let error) = lists.sessions,
+      cache.cancelSessionsSync(syncToken, error: lists.isInterrupted ? nil : error), !lists.isInterrupted
+    {
       hasLiveSessionSync = false
       note([.sessions: .whole], of: [.sessions])
     }
