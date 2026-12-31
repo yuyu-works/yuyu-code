@@ -636,7 +636,11 @@ final class RemoteDesktopCanvasUIView: UIView {
     case .trackpad:
       stream.sendTrackpadMouseButton(button, action: action, order: order)
     case .direct:
-      guard let point, let norm = picturePoint(at: point) else { return }
+      guard let point, let norm = surfaceGesture.engine.picturePoint(at: .init(x: point.x, y: point.y), in: touchContext())
+      else {
+        if button == .left { stream.missedClick() }
+        return
+      }
       // One that follows goes where the first went, so the pointer stays there.
       if order == .first { stream.sendDirectMove(x: norm.x, y: norm.y) }
       stream.sendMouseButton(button, action: action, x: norm.x, y: norm.y, order: order)
@@ -646,22 +650,6 @@ final class RemoteDesktopCanvasUIView: UIView {
   }
 
   // MARK: - Coordinate Helpers
-
-  /// Where on the computer's screen a point of this view is, or nil beside the picture.
-  private func picturePoint(at point: CGPoint) -> RemoteDesktopViewport.Point? {
-    let slack = CGFloat(RemoteDesktopCanvasTouch.edgeSlack)
-    let near = videoContainer.frame.insetBy(dx: -slack, dy: -slack)
-    return near.contains(convert(point, to: stage)) ? normalizedPoint(for: point) : nil
-  }
-
-  private func normalizedPoint(for point: CGPoint) -> RemoteDesktopViewport.Point? {
-    viewport.normalizedPoint(
-      for: RemoteDesktopViewport.Point(x: Double(point.x), y: Double(point.y + lift)),
-      videoSize: video,
-      containerSize: container,
-      clampToBounds: true
-    )
-  }
 
   private func applyViewportPan(dx: Double, dy: Double) {
     var next = viewport
@@ -709,7 +697,7 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
   private let contextProvider: () -> RemoteDesktopCanvasTouch.Context
   private let delayedClick: () -> Void
   private let perform: ([RemoteDesktopCanvasTouch.Action]) -> Void
-  private var engine = RemoteDesktopCanvasTouch()
+  private(set) var engine = RemoteDesktopCanvasTouch()
   private var activeTouches: [UITouch] = []
   private var fingerIds: [ObjectIdentifier: Int] = [:]
   private var nextFingerId = 1

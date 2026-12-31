@@ -62,8 +62,8 @@ struct RemoteDesktopView: View {
     .onAppear {
       OrientationLock.allowLandscape(orientationToken)
       UIApplication.shared.isIdleTimerDisabled = true
-      stream.start()
       stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
+      stream.start()
     }
     .onDisappear {
       stream.stop()
@@ -78,6 +78,9 @@ struct RemoteDesktopView: View {
     }
     .onChange(of: host.app?.networkChanges) { _, _ in
       stream.networkChanged()
+    }
+    .onChange(of: host.app?.lock.canProcessShares) {
+      stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
     }
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.nodePrompt != nil { disconnectAndClose() }
@@ -134,8 +137,12 @@ struct RemoteDesktopView: View {
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
     let video = RemoteDesktopViewport.Size(width: layout.video.width, height: layout.video.height)
     let container = RemoteDesktopViewport.Size(width: layout.size.width, height: layout.size.height)
+    let ready = stream.hasCurrentPicture && stream.pictureSize != nil && container.width > 0 && container.height > 0
     let position = stream.hasRenderedFrame ? stream.position : .init()
     let viewport = position.viewport(video: video, container: container, covers: layout.covers)
+    let binding = Binding(get: { viewport }, set: { next in
+      if ready && stream.hasCurrentPicture { stream.position.record(next, video: video, container: container) }
+    })
     let sideways = layout.form == .sideways
     let showsToolbar = !typing && !dictating
     let safe = layout.safe
@@ -164,11 +171,9 @@ struct RemoteDesktopView: View {
           toolbar: showsToolbar ? layout.toolbar : nil, floating: layout.form == .roomy),
         keyboardTop: keyboardTop,
         covers: layout.covers,
-        viewport: Binding(get: { viewport }, set: { next in
-          guard stream.hasCurrentPicture, container.width > 0, container.height > 0 else { return }
-          stream.position = RemoteDesktopPosition(next, video: video, container: container)
-        })
+        viewport: binding
       )
+      .onChange(of: ready ? layout : nil, initial: true) { if ready { binding.wrappedValue = viewport } }
 
       if showsState { wakeSurface(stateOverlay(layout)) }
 
@@ -482,12 +487,17 @@ struct RemoteDesktopView: View {
         progress(Text("Establishing direct P2P connection to \(host.displayName)…"))
       case .reconnecting:
         progress(Text("Reconnecting…", tableName: "Yuyu"))
-        if let reason = RemoteDesktopReturn.waiting(
-          for: host.displayName, online: stream.connectionState.isConnected,
-          stopping: host.desktopStopping, updating: host.isRestartingForUpdate)
-        {
-          Text(verbatim: reason).font(.desktop(13, .regular)).foregroundStyle(.white.opacity(0.85))
-            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        if stream.canResume {
+          let online = stream.connectionState.isConnected
+          let update = online || host.desktopStopping ? nil : host.adminIfCreated?.updateTracker
+          TimelineView(.explicit(RemoteDesktopReturn.refreshDates(update))) { tick in
+            if let reason = RemoteDesktopReturn.waiting(
+              for: host.displayName, online: online, stopping: host.desktopStopping, update: update, at: tick.date)
+            {
+              Text(verbatim: reason).font(.desktop(13, .regular)).foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
+          }
         }
       case .paused:
         Image(icon: .pause)

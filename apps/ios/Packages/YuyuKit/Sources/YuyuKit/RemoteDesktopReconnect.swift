@@ -36,6 +36,7 @@ public final class RemoteDesktopReconnect {
 
   private let clock: RemoteDesktopWatchdogClock
   private let readiness: @MainActor () async -> RemoteChannel.Readiness
+  private let canResume: @MainActor () -> Bool
   private let isAllowed: @MainActor () -> Bool
   private let open: @MainActor () -> Void
   private let giveUp: @MainActor () -> Void
@@ -60,12 +61,14 @@ public final class RemoteDesktopReconnect {
   public init(
     clock: RemoteDesktopWatchdogClock = .continuous,
     readiness: @escaping @MainActor () async -> RemoteChannel.Readiness,
+    canResume: @escaping @MainActor () -> Bool = { true },
     isAllowed: @escaping @MainActor () -> Bool,
     open: @escaping @MainActor () -> Void,
     giveUp: @escaping @MainActor () -> Void
   ) {
     self.clock = clock
     self.readiness = readiness
+    self.canResume = canResume
     self.isAllowed = isAllowed
     self.open = open
     self.giveUp = giveUp
@@ -168,9 +171,11 @@ public final class RemoteDesktopReconnect {
 
   /// Opens the picture if the computer is there. Returns when to look again, if it does.
   private func look(early: Bool = false) async -> Duration? {
+    guard canResume() else { return Self.step }
     let pending = waiting
     let readiness = await readiness()
     guard !Task.isCancelled, isActive, waiting == pending else { return nil }
+    guard canResume() else { return Self.step }
     guard readiness != .over, isAllowed() else {
       stop()
       giveUp()

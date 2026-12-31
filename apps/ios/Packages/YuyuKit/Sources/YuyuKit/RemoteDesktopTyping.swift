@@ -78,13 +78,13 @@ public struct RemoteDesktopHardwareKeys: Sendable {
     }
     if handlesPaste(
       usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: combined,
-      composing: composing, canControl: canControl && clipboard.handlesKeyboardPaste, paste: paste)
+      composing: composing, canControl: checkShortcut && combined == [hostIsMacOS ? .meta : .ctrl], paste: paste)
     {
       return true
     }
     let event = self.event(
       usage: usage, action: action, special: special, letterOrDigit: letterOrDigit,
-      modifiers: mapped, composing: composing, canControl: canControl)
+      modifiers: combined, composing: composing, canControl: canControl)
     guard case .key(let code, let edge, let held)? = event else { return false }
     if checkShortcut, code == "KeyV" { modifiedVUsage = usage }
     sendKey(code, edge, held)

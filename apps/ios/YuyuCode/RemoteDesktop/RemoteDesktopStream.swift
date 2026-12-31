@@ -180,6 +180,7 @@ final class RemoteDesktopStream {
   @ObservationIgnored private let firstFrameWatchdog = RemoteDesktopFirstFrameWatchdog()
   @ObservationIgnored private lazy var reconnection = RemoteDesktopReconnect(
     readiness: { [weak self] in await self?.readiness() ?? .over },
+    canResume: { [weak self] in self?.canResume == true },
     isAllowed: { [weak self] in self.map { $0.terms == $0.currentTerms } ?? false },
     open: { [weak self] in self?.openStream(bypassBackoff: true) },
     giveUp: { [weak self] in self?.giveUp() })
@@ -194,6 +195,8 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var started = false
   @ObservationIgnored private var sceneActive = true
   private var foreground = false
+  private var unlocked: Bool { host.app?.lock.canProcessShares == true }
+  var canResume: Bool { foreground && unlocked }
   @ObservationIgnored private var pausedByScene = false
   @ObservationIgnored private var resumingConnection = false
   @ObservationIgnored private var generation = 0
@@ -291,7 +294,7 @@ final class RemoteDesktopStream {
   /// True when interactive inputs are currently permitted to be sent to the host. A picture on a
   /// connection of its own takes them without the session's.
   private var hasControl: Bool {
-    mode == .control && !touchLocked && viewerId != nil && !pausedByScene
+    canResume && mode == .control && !touchLocked && viewerId != nil && !pausedByScene
       && (!usingLegacyRpc || connectionState.isConnected)
   }
 
@@ -427,6 +430,7 @@ final class RemoteDesktopStream {
       }
     #endif
     connectionState = host.state
+    displaySwitch = RemoteDesktopDisplaySwitch()
     if let account = host.app?.account {
       let saved = Self.recent.enter(
         page, account: account.signedInId.value, owner: account.pairingAccount, pairing: host, host: host.id)
@@ -492,9 +496,7 @@ final class RemoteDesktopStream {
   func stop() {
     stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
-    if hasRenderedFrame, let display = displaySwitch.shown {
-      Self.recent.leave(page, (display, position, quality))
-    }
+    Self.recent.leave(page, screen: displaySwitch, position: position, quality: quality)
     started = false
     stopSound()
     privacy.end()
@@ -560,11 +562,13 @@ final class RemoteDesktopStream {
   func setSceneActive(_ active: Bool, foreground: Bool) {
     if active && self.foreground && !foreground { clipboard.lostFocus() }
     self.foreground = foreground
-    sound?.setWindowActive(foreground)
+    // A transient system sheet may keep an existing picture, never resume a paused one.
+    let active = canResume || (active && started && sceneActive && unlocked)
+    sound?.setWindowActive(canResume)
     guard sceneActive != active else { return }
     sceneActive = active
     clipboard.setActive(active && !touchLocked)
-    guard started else { return }
+    guard started else { pausedByScene = !active; return }
 
     if !active {
       cancelNodeSwitch()
@@ -614,7 +618,7 @@ final class RemoteDesktopStream {
       acks.reset()
       let gen = generation
       Task { [weak self] in
-        guard let self else { return }
+        guard let self, self.canResume, self.generation == gen else { return }
         do {
           _ = try await self.client.pause(viewerId: currentViewerId, paused: false)
           guard self.generation == gen, self.viewerId == currentViewerId else { return }
@@ -707,12 +711,12 @@ final class RemoteDesktopStream {
   }
 
   /// Switches the active captured monitor when the host has multiple displays.
-  func selectDisplay(_ index: Int) {
+  func selectDisplay(_ index: Int, automatic: Bool = false) {
     stopScrollGlide()
     guard let currentViewerId = viewerId, index != activeDisplayIndex else { return }
     let previousDisplayIndex = activeDisplayIndex
     resetDisplayInput()
-    beginDisplaySwitch(to: index)
+    beginDisplaySwitch(to: index, automatic: automatic)
 
     let gen = generation
     let switchGen = displayGeneration
@@ -730,7 +734,8 @@ final class RemoteDesktopStream {
         guard self.generation == gen, self.displaySwitch.acceptsReply(switchGen), self.viewerId == currentViewerId else {
           return
         }
-        let update = self.displaySwitch.selected(result, foreground: self.sceneActive && !self.pausedByScene)
+        let update = self.displaySwitch.selected(
+          result, foreground: self.sceneActive && !self.pausedByScene, atUs: Self.monotonicMicros())
         self.applyDisplaysUpdate(update)
         self.resetCursorForDisplayChange()
       } catch {
@@ -841,6 +846,7 @@ final class RemoteDesktopStream {
 
   func cancelImageTransfer() { clipboard.cancel() }
   func delayedClick() { clipboard.delayedClick() }
+  func missedClick() { clipboard.missedClick() }
 
   private func settleClicks() {
     settleTap()
@@ -1035,6 +1041,7 @@ final class RemoteDesktopStream {
       let event = pointer.fingerButton(
         button, action, at: point, order: order, onKey: onKey, modifiers: &stickyModifiers, canControl: canControl)
     else { return }
+    if button == .left && action == .click { clipboard.settlingClick() }
     let now = Self.monotonicSeconds()
     cursorReconcileTask?.cancel()
     cursorReconcileTask = nil
@@ -1417,6 +1424,7 @@ final class RemoteDesktopStream {
 
   /// While one that went is on its way back, what the user has of it stays as it is.
   private func openStream(bypassBackoff: Bool) {
+    guard started, canResume else { return }
     generation += 1
     let gen = generation
     teardownActiveSession(closeRemoteViewer: true)
@@ -1765,7 +1773,7 @@ final class RemoteDesktopStream {
     let replaces = host.features.contains(desktopReplacesFeature) ? claim.replaces : nil
 
     openTask = Task { [weak self] in
-      guard let self else { return }
+      guard let self, self.started, self.canResume, self.generation == gen else { return }
       do {
         let result = try await self.client.open(
           mode: desiredMode,
@@ -1777,7 +1785,7 @@ final class RemoteDesktopStream {
           mapPrimaryModifier: false,
           localCursor: self.localCursorEnabled
         )
-        guard self.generation == gen else {
+        guard self.generation == gen, self.unlocked else {
           let orphan = result.viewerId
           let client = self.client
           Task.detached(priority: .utility) { try? await client.close(viewerId: orphan) }
@@ -1810,7 +1818,7 @@ final class RemoteDesktopStream {
         }
       } catch is CancellationError {
       } catch {
-        guard self.generation == gen else { return }
+        guard self.generation == gen, self.sceneActive, self.unlocked else { return }
         self.openBuffer.clear()
         self.failStream(with: error)
       }
@@ -2066,6 +2074,7 @@ final class RemoteDesktopStream {
     let fit = displaySwitch.fitGeneration
     displaySwitch.rendered()
     if fit != displaySwitch.fitGeneration { position = .init() }
+    else if first { position = position.saved }
     firstFrameWatchdog.markFirstFrameReceived()
     guard first else { return }
     hasRenderedFrame = true
@@ -2367,14 +2376,14 @@ final class RemoteDesktopStream {
 
   private func resetDisplayInput() {
     releaseInput()
-    clipboard.lostFocus()
+    clipboard.lostFocus(discardingPastes: true)
     binaryInputFlushTask?.cancel()
     binaryInputFlushTask = nil
     resetCursorForDisplayChange()
   }
 
-  private func beginDisplaySwitch(to index: Int) {
-    displaySwitch.begin(index: index)
+  private func beginDisplaySwitch(to index: Int, automatic: Bool = false) {
+    displaySwitch.begin(index: index, automatic: automatic)
     clearDisplayPicture()
     if let viewerId { scheduleFirstFrameWatchdog(for: viewerId, generation: generation) }
   }
@@ -2414,7 +2423,7 @@ final class RemoteDesktopStream {
     if let active = activeDisplay, active.width > 0, active.height > 0 {
       pictureSize = CGSize(width: active.width, height: active.height)
     }
-    if let target = update.select, viewerId != nil { return selectDisplay(target) }
+    if let target = update.select, viewerId != nil { return selectDisplay(target, automatic: true) }
     // A display list can arrive before ready supplies the viewer needed to start the clock.
     if update.armWatchdog || readyViewer != nil, let viewerId {
       scheduleFirstFrameWatchdog(for: viewerId, generation: generation)

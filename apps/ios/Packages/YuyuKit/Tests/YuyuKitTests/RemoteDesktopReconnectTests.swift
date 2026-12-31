@@ -6,6 +6,8 @@ import Testing
 /// What the app gives the rule, and what the rule had it do.
 @MainActor private final class Desk {
   var readiness = RemoteChannel.Readiness.ready
+  var lock = AppLockState(isEnabled: false)
+  var onCheck: (() -> Void)?
   var isAllowed = true
   private(set) var opened = 0
   private(set) var gaveUp = 0
@@ -20,7 +22,8 @@ import Testing
       try await clock.sleep($0)
     })
   private(set) lazy var rule = RemoteDesktopReconnect(
-    clock: clock, readiness: { [unowned self] in readiness }, isAllowed: { [unowned self] in isAllowed },
+    clock: clock, readiness: { [unowned self] in onCheck?(); return readiness },
+    canResume: { [unowned self] in lock.canProcessShares }, isAllowed: { [unowned self] in isAllowed },
     open: { [unowned self] in
       opened += 1
       isTrying = true
@@ -84,6 +87,7 @@ import Testing
     #expect(desk.opened == 0)
     #expect(try await desk.ended(.cut))
     await desk.rule.quietWelcome()
+    #expect(desk.opened == 1)
     await desk.rule.quietWelcome()
     try await desk.sessionConnected()
     try await desk.wait(.seconds(2))
@@ -95,6 +99,35 @@ import Testing
     await desk.rule.quietWelcome()
     try await desk.wait(.seconds(5))
     #expect(desk.opened == 1)
+  }
+
+  @Test(arguments: ["before", "during", "over", "timer", "cancel"])
+  func lockedWelcomeAndRetryWaitForUnlock(_ order: String) async throws {
+    let desk = Desk()
+    desk.pictureCame()
+    #expect(try await desk.ended(.cut))
+    if order == "over" { desk.readiness = .over }
+    if order == "during" || order == "over" || order == "timer" {
+      desk.onCheck = { [unowned desk] in desk.lock = AppLockState(isEnabled: true) }
+    } else {
+      desk.lock = AppLockState(isEnabled: true)
+    }
+    if order != "timer" { await desk.rule.quietWelcome() }
+    try await desk.wait(.milliseconds(1500))
+    #expect(desk.lock.locked && desk.opened == 0 && desk.gaveUp == 0)
+    desk.rule.stop()
+    desk.onCheck = nil
+    desk.readiness = .ready
+    desk.lock.didDeclineUnlock()
+    await desk.rule.quietWelcome()
+    try await desk.wait(.seconds(3))
+    #expect(desk.opened == 0 && desk.gaveUp == 0)
+    _ = desk.lock.didUnlock()
+    if order != "cancel" { desk.rule.resume() }
+    await desk.rule.quietWelcome()
+    try await desk.wait(.seconds(3))
+    #expect(desk.opened == (order == "cancel" ? 0 : 1))
+    desk.rule.stop()
   }
 
   @Test func earlyWelcomeDoesNotPostponeTheNextCheck() async throws {

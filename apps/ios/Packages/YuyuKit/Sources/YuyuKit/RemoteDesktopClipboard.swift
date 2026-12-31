@@ -206,6 +206,7 @@ extension RemoteDesktopClipboardShare {
     let primary: RemoteDesktopModifier?
     var shortcut = false
     var delayedClick = false
+    var clickFocus: Int?
     var text: String?
     var hasImage = false
     var isImage: Bool { hasImage && lookup == nil && text?.isEmpty != false }
@@ -299,18 +300,39 @@ extension RemoteDesktopClipboardShare {
   public func delayedClick() {
     guard let session, enabled else { return }
     let focus = session.clipboardFocus
-    for paste in pastes where paste.focus == focus { paste.delayedClick = true }
+    for paste in pastes where paste.focus == focus {
+      paste.delayedClick = true
+      paste.clickFocus = focus
+    }
     guard let item = transfer, item.change != nil, item.focus == focus, !item.storeOnly else { return }
     // After an offer the paste bit is on the wire. Keep the tail behind the actual click.
     if item.announced { item.waitForClick.withLock { $0 = true } }
     item.storeOnly = true
   }
 
+  /// Only the click settling this tap may carry its waiting text across a focus change.
+  public func settlingClick() {
+    guard !pastes.isEmpty, let focus = session?.clipboardFocus else { return }
+    for paste in pastes where paste.clickFocus == focus && paste.focus == focus { paste.clickFocus = focus &+ 1 }
+  }
+
+  /// The picture moved out from under a pending tap. Retire the offered target before sending the tail.
+  public func missedClick() {
+    for paste in pastes { paste.clickFocus = nil }
+    guard let item = transfer, let stream, item.focus == session?.clipboardFocus,
+      item.waitForClick.withLock({ $0 }), !item.sentLast.withLock({ $0 }) else { return }
+    session?.targetClipboard(Int(nextImageID), on: stream) { sent in
+      if sent { item.waitForClick.withLock { $0 = false } }
+    }
+    nextImageID &+= 2
+  }
+
   /// A call or Control Center releases input but lets the computer finish storing the image.
-  public func lostFocus() {
+  public func lostFocus(discardingPastes: Bool = false) {
+    if discardingPastes { cancel() }
     guard images, enabled else { return }
-    endPasteWindow()
-    for paste in pastes { paste.delayedClick = false }
+    if !discardingPastes { endPasteWindow() }
+    for paste in pastes { paste.clickFocus = nil }
     session?.send(.inputReleaseAll)
   }
 
@@ -344,7 +366,7 @@ extension RemoteDesktopClipboardShare {
       if share.screenLocked { cancel() }
     case .control(.clipboard(let part)):
       guard enabled, let text = share.receive(part) else { return }
-      cancel()
+      cancelTransfer()
       board.text = text
       share.took(change: board.changeCount)
     case .control(.clipboardImage(let status, let id)):
@@ -441,8 +463,8 @@ extension RemoteDesktopClipboardShare {
       pasteImage(paste, read: read)
       return true
     }
-    let queuedText = paste.delayedClick && paste.text?.isEmpty == false
-    guard queuedText || paste.focus == session.clipboardFocus else { return true }
+    let focus = session.clipboardFocus
+    guard paste.focus == focus || (paste.clickFocus == focus && paste.text?.isEmpty == false) else { return true }
     if paste.shortcut { return shortcut(paste, session: session) }
     cancelTransfer()
     switch share.pasteCaptured(change: paste.change, text: paste.text) {
@@ -498,7 +520,7 @@ extension RemoteDesktopClipboardShare {
         guard let bytes = await read(), !Task.isCancelled else { throw CancellationError() }
         let (image, data) = try await prepareImage(bytes)
         guard !Task.isCancelled, let self, self.transfer === item else { return }
-        guard self.canTransfer, board.changeCount == change, let stream = self.stream else { return self.cancel() }
+        guard self.canTransfer, board.changeCount == change, let stream = self.stream else { return self.cancelTransfer() }
         item.total = data.count
         item.bytes = data
         item.image = image
@@ -593,12 +615,12 @@ extension RemoteDesktopClipboardShare {
       transmit(item)
     case .content:
       guard let expectedChange = item.expectedChange, let image = item.image else { return }
-      guard frame.value == item.offset, item.offset + frame.data.count <= item.total else { return cancel() }
+      guard frame.value == item.offset, item.offset + frame.data.count <= item.total else { return cancelTransfer() }
       item.bytes.append(frame.data)
       item.offset += frame.data.count
       progress(item)
       guard item.offset == item.total, let stream, let session else { return }
-      guard board.changeCount == expectedChange else { return cancel() }
+      guard board.changeCount == expectedChange else { return cancelTransfer() }
       work = Task { [weak self, board] in
         guard await image.matches(item.bytes), !Task.isCancelled, self?.transfer === item,
           self?.canTransfer == true, board.changeCount == expectedChange,
@@ -606,7 +628,7 @@ extension RemoteDesktopClipboardShare {
             item.bytes, type: image.type, expectedChange: expectedChange,
             ifCurrent: { session.canShareImage(on: stream) })
         else {
-          if self?.transfer === item { self?.cancel() }
+          if self?.transfer === item { self?.cancelTransfer() }
           return
         }
         guard let self, self.transfer === item, self.canTransfer else { return }

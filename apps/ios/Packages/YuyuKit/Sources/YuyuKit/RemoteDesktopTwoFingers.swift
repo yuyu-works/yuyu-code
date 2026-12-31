@@ -396,7 +396,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
 
   private struct PendingTap: Sendable {
     var point: Point
-    var target: Point?
+    var target: Point
     var time: TimeInterval
   }
 
@@ -941,7 +941,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
       isViewOnlyPanning = false
     } else if !endedSteering, !landedForSteering, !endedDirectDrag, !isDirectLongPressed, !directSlid, !caughtGlide,
       context.canControl, !context.holdsMouseKey,
-      time - firstDownTime <= RemoteDesktopTrackpadTouch.tapTime
+      time - firstDownTime <= RemoteDesktopTrackpadTouch.tapTime, let target = picturePoint(at: liftPoint, in: context)
     {
       if countsClicks {
         let follows = tapRow.tap(down: firstDownPoint, at: firstDownTime, up: liftPoint, at: time)
@@ -956,7 +956,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
         if let pending = pendingDirectTap {
           out.append(.directClick(point: pending.point, order: .first))
         }
-        pendingDirectTap = PendingTap(point: liftPoint, target: picturePoint(at: liftPoint, in: context), time: time)
+        pendingDirectTap = PendingTap(point: liftPoint, target: target, time: time)
       }
     } else if let pending = pendingDirectTap {
       pendingDirectTap = nil
@@ -1269,7 +1269,7 @@ public struct RemoteDesktopCanvasTouch: Sendable {
     )
   }
 
-  private func picturePoint(at point: Point, in context: Context) -> Point? {
+  public func picturePoint(at point: Point, in context: Context) -> Point? {
     let rect = pictureRect(in: context)
     guard rect.width > 0, rect.height > 0 else { return nil }
     let sp = stagePoint(point, in: context)

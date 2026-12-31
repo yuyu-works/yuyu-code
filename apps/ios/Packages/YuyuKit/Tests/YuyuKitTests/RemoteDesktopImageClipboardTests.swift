@@ -239,7 +239,7 @@ private let png = Data(
           let change = screen.receive(control, foreground: true)
           if change.releaseInput {
             session.discardInputs()
-            phone.lostFocus()
+            phone.lostFocus(discardingPastes: true)
             sticky.clear()
             _ = surface.handleEnvironmentChange(
               modeChanged: false, countsChanged: false, controlChanged: true,
@@ -305,6 +305,7 @@ private let png = Data(
 
   private func click(_ order: RemoteDesktopMouseButtons.Order = .first) {
     if let event = buttons.event(.left, .click, at: nil, order: order, modifiers: &sticky, canControl: true) {
+      phone.settlingClick()
       session.send(.input(event))
     }
   }
@@ -313,7 +314,8 @@ private let png = Data(
   func dispatch(_ actions: [RemoteDesktopCanvasTouch.Action]) {
     for action in actions {
       switch action {
-      case .directClick(_, let order): click(order)
+      case .directClick(let point, let order):
+        if surface.picturePoint(at: point, in: context) != nil { click(order) } else { phone.missedClick() }
       case .trackpad(let steps):
         for step in steps {
           if step == .click { click() }
@@ -331,14 +333,14 @@ private let png = Data(
     }
   }
 
-  func tap(_ source: String, at time: TimeInterval = 1) {
+  func tap(_ source: String, at time: TimeInterval = 1, y: Double = 200) {
     if source == "button" {
       let down = left.down(.paired, at: time)
       let up = left.up(at: time + 0.04)
       #expect(down.isEmpty && up.isEmpty)
     } else {
       context.isTrackpad = source == "trackpad"
-      let finger = RemoteDesktopCanvasTouch.Finger(id: 1, point: .init(x: 200, y: 200))
+      let finger = RemoteDesktopCanvasTouch.Finger(id: 1, point: .init(x: 200, y: y))
       dispatch(surface.touchesBegan([finger], at: time, in: context))
       dispatch(surface.touchesEnded([finger], at: time + 0.04, in: context))
     }
@@ -610,6 +612,34 @@ private let png = Data(
     #expect(host.board.image == png && !host.phone.paste())
   }
 
+  @Test(arguments: [true, false], [true, false])
+  func onlyTheHostPrimaryMayReadForPhysicalV(mac: Bool, locked: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.mac = mac
+    try await host.open()
+    host.board.text = "private"
+    let other: RemoteDesktopModifier = mac ? .ctrl : .meta
+    host.tapModifier(other, at: 1)
+    if locked { host.tapModifier(other, at: 1.1) }
+    host.key(.down, [])
+    host.key(.down, [])
+    host.key(.up, [])
+    try await host.flushInput()
+    let down = RemoteDesktopInputEvent.key(code: "KeyV", action: .down, modifiers: [other])
+    let up = RemoteDesktopInputEvent.key(code: "KeyV", action: .up)
+    #expect(host.keyEvents == [down.json, up.json] && host.sticky.hasActiveModifiers == locked)
+    #expect(host.board.metadataReads == 0 && host.board.textReads == 0 && host.offers.isEmpty)
+    #expect(!host.messages.contains { $0["type"] == "clipboard" })
+    host.sticky.clear()
+    host.tapModifier(mac ? .meta : .ctrl, at: 2)
+    host.key(.down, [])
+    host.key(.down, [])
+    host.key(.up, [])
+    try await host.flushInput()
+    #expect(host.board.textReads == 1 && host.messages.filter { $0["text"] == "private" }.count == 1)
+  }
+
   @Test func oneShotShiftAppliesToPhysicalPasteOnly() async throws {
     let host = try ClipDesktop()
     defer { host.close() }
@@ -855,6 +885,64 @@ private let png = Data(
     host.pasteFromPanel()
     try await eventually { host.cancels == [first] && host.offers.count == 2 }
     #expect(host.offers.last?.id != first && host.board.imageReads == 3)
+  }
+
+  @Test(arguments: ["receive", "write", "encode"], [true, false])
+  func staleImageLeavesTheFollowingTextQueueIntact(_ stage: String, imageFirst: Bool) async throws {
+    let board = Board()
+    let codec = StalledCodec(.encode)
+    let phone = RemoteDesktopViewerClipboard(board: board) { try await codec.prepare($0) }
+    let host = try ClipDesktop(board: board, using: phone)
+    defer { board.holdWrite = false; board.releaseText(); codec.release(); host.close() }
+    try await host.open()
+    if stage == "encode" {
+      host.pasteFromPanel()
+      try await eventually { codec.stalled != nil }
+    } else {
+      try await host.offer(8)
+      try await eventually { host.frames.contains { $0.kind == .want } }
+      if stage == "write" {
+        board.holdWrite = true
+        try await host.send(.init(.content, 8, data: png))
+        try await eventually { board.writing }
+      }
+    }
+    board.changeCount += 1
+    board.text = ""
+    board.alternate = "first"
+    board.holdAlternate = true
+    host.pasteFromPanel()
+    try await eventually { board.waitingTexts.count == 1 }
+    board.changeCount += 1
+    board.text = "second"
+    host.pasteFromPanel()
+    if !imageFirst {
+      board.releaseText()
+      try await eventually { host.messages.contains { $0["text"] == "second" } }
+    }
+    if stage == "receive" { try await host.send(.init(.content, 8, data: png)) }
+    board.holdWrite = false
+    codec.release()
+    try await eventually { !phone.transferring }
+    board.releaseText()
+    try await eventually { host.messages.contains { $0["text"] == "second" } }
+    #expect(host.messages.compactMap { $0["text"]?.stringValue } == ["first", "second"])
+    #expect(board.written.isEmpty && host.offers.isEmpty)
+  }
+
+  @Test func incomingTextDoesNotRevokeQueuedOutgoingText() async throws {
+    let host = try ClipDesktop()
+    defer { host.device.resume(); host.close() }
+    try await host.open()
+    host.device.pause()
+    host.board.text = "local"
+    host.pasteFromPanel()
+    try await eventually { host.device.waitingForDrain }
+    try await host.say(RemoteDesktopClipboardPart(id: 4, part: 0, parts: 1, text: "remote").json)
+    #expect(host.board.text == "remote")
+    host.device.resume()
+    try await host.flushInput()
+    #expect(host.messages.compactMap { $0["text"]?.stringValue } == ["local"])
   }
 
   @Test func pendingAlternateTextKeepsLaterPastesInOrder() async throws {
@@ -1418,6 +1506,41 @@ private let png = Data(
     #expect(counts == [1, 1])
   }
 
+  @Test(arguments: [160.0, 275.4, 275.5, 400.0, 524.6, 300.0], [true, false])
+  func directTapChecksThePictureBeforeHoldingTheImageTail(y: Double, offered: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.device.resume(); host.board.holdRead = false; host.close() }
+    try await host.open()
+    host.context.containerSize = .init(width: 400, height: 800)
+    host.board.holdRead = !offered
+    host.pasteFromPanel()
+    if offered {
+      try await eventually { host.offers.count == 1 }
+      host.device.pause()
+      try await host.send(.init(.want, host.offers[0].id))
+      try await eventually { host.device.waitingForDrain }
+    } else {
+      try await eventually { host.board.imageReads == 1 }
+    }
+    host.tap("direct", y: y)
+    let inside = (275.5...524.5).contains(y)
+    #expect(host.surface.hasPendingClick == inside)
+    if y == 300 { host.context.containerSize.height = 1100 }
+    host.expireClicks()
+    host.board.holdRead = false
+    host.device.resume()
+    try await eventually { host.offers.count == 1 }
+    let offer = host.offers[0]
+    if !offered { try await host.send(.init(.want, offer.id)) }
+    try await eventually { host.frames.contains { $0.kind == .content && $0.id == offer.id } }
+    try await host.flushInput()
+    #expect(offer.paste == (offered || !inside))
+    let clicks = host.messages.filter { $0["event"]?["action"] == "click" }
+    #expect(clicks.count == (inside && y != 300 ? 1 : 0))
+    let ids = host.messages.filter { $0["type"] == "clipboard.target" }.compactMap { $0["id"]?.intValue }
+    #expect(ids == (offered && y == 300 ? [offer.id, offer.id + 2] : [offer.id]))
+  }
+
   @Test(arguments: ["button", "direct", "trackpad"], [true, false])
   func delayedTapProtectsAnImageBeforeOrAfterOffer(_ source: String, offered: Bool) async throws {
     let host = try ClipDesktop()
@@ -1485,6 +1608,45 @@ private let png = Data(
     let sent = host.messages.compactMap { $0["text"]?.stringValue ?? $0["event"]?["action"]?.stringValue }
     #expect(sent == ["queued", "down", "up", "click"])
     #expect(!host.messages.contains { $0["type"] == "input.releaseAll" })
+  }
+
+  @Test(arguments: ["click", "before", "tab", "blur", "twice", "keyFirst"])
+  func alternateTextFollowsOnlyItsOwnSettledTap(_ order: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.board.releaseText(); host.close() }
+    try await host.open()
+    host.board.text = ""
+    host.board.alternate = "late"
+    host.board.holdAlternate = true
+    host.pasteFromPanel()
+    try await eventually { host.board.waitingTexts.count == 1 }
+    if order == "keyFirst" { host.session.send(.input(.key(code: "Tab", action: .press))) }
+    host.tap("direct")
+    if order == "before" {
+      host.board.releaseText()
+      try await eventually { host.messages.contains { $0["text"] == "late" } }
+    }
+    host.settleClicks()
+    if order == "tab" { host.session.send(.input(.key(code: "Tab", action: .press))) }
+    if order == "blur" { host.phone.lostFocus() }
+    if order == "twice" { host.tap("direct", at: 1.5); host.settleClicks() }
+    host.board.changeCount += 1
+    host.board.text = "last"
+    host.pasteFromPanel()
+    host.board.releaseText()
+    try await eventually { host.messages.contains { $0["text"] == "last" } }
+    let sent = host.messages.compactMap {
+      $0["text"]?.stringValue ?? $0["event"]?["code"]?.stringValue ?? $0["event"]?["action"]?.stringValue
+    }
+    let expected = switch order {
+    case "before": ["late", "click", "last"]
+    case "click": ["click", "late", "last"]
+    case "tab": ["click", "Tab", "last"]
+    case "keyFirst": ["Tab", "click", "last"]
+    case "twice": ["click", "click", "last"]
+    default: ["click", "last"]
+    }
+    #expect(sent == expected)
   }
 
   @Test(arguments: [true, false])
