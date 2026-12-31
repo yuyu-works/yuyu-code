@@ -1553,6 +1553,29 @@ it.each([
   expect(t.send.mock.calls.filter(([m]) => m.type === 'input')).toEqual([])
 })
 
+it.each([true, false])(
+  'keeps the sleeping pane covered and lets its controller wake it (%s)',
+  async (control) => {
+    const t = control ? await controlledPane(false) : mountPane('agent')
+    if (!control) {
+      t.ready('view')
+      await t.live()
+    }
+    act(() => {
+      t.emit({
+        type: 'control',
+        message: { type: 'notice', code: 'screen_locked', message: '', afterSeq: 1 },
+      })
+      t.emit({ type: 'control', message: { type: 'notice', code: 'display_asleep', message: '' } })
+    })
+    const cover = t.view.container.querySelector('.k-rd-overlay[data-locked]')
+    expect(cover?.textContent).toMatch(/asleep/)
+    expect(cover?.textContent?.includes('Move the mouse')).toBe(control)
+    t.send.mockClear()
+    t.input(control)
+  },
+)
+
 it('offers to reconnect over the last picture in the computer pane', async () => {
   const t = mountPane('you')
   t.ready('control', myself)

@@ -292,12 +292,13 @@ function RemoteScreenWatch({
   const [intrinsicSize, setIntrinsicSize] = useState<{ width: number; height: number } | null>(null)
 
   const askId = control.kind === 'asks' ? control.ask.id : undefined
+  const asleep = session?.phase === 'live' && session.notice?.code === 'display_asleep'
   const interactive =
     !readOnly &&
     (control.kind === 'you' || control.kind === 'asks') &&
     session?.phase === 'live' &&
     session.mode === 'control' &&
-    session.hasFirstFrame &&
+    (session.hasFirstFrame || asleep) &&
     canControlPane(hostId, pointer.id, turn, askId)
   const interactiveRef = useRef(interactive)
   const bindCanvas = useCallback(
@@ -559,9 +560,12 @@ function RemoteScreenWatch({
   const phase = session?.phase ?? 'connecting'
   const showErrorState = phase === 'error' || phase === 'closed'
   const lockedDark = session?.locked === 'dark'
-  const captureFailed =
+  const failure =
     phase === 'live' && !session?.locked && session?.notice?.code === 'capture_failed'
-  const awaitsFrame = !showErrorState && !lockedDark && !captureFailed && !session?.hasFirstFrame
+      ? 'captureFailed'
+      : null
+  const cover = asleep ? 'displayAsleep' : lockedDark ? 'locked' : failure
+  const awaitsFrame = !showErrorState && !cover && !session?.hasFirstFrame
   const waitingMessage =
     phase === 'live' && !session?.locked && session?.notice?.code === 'display_waiting'
       ? trd('yuyu:remoteDesktop.displayWaiting')
@@ -641,19 +645,22 @@ function RemoteScreenWatch({
               if (interactiveRef.current) event.preventDefault()
             }}
           />
-          {(lockedDark || captureFailed) && (
+          {cover && (
             <div
               className="k-rd-overlay"
               data-locked={lockedDark || undefined}
-              data-soft={captureFailed || undefined}
+              data-passthrough={(asleep && interactive) || undefined}
+              data-soft={!!failure || undefined}
               role="status"
             >
               <div className="k-rd-empty">
-                <h2>{trd(captureFailed ? 'viewer.captureFailed.title' : 'viewer.locked.title')}</h2>
-                <p>
-                  {trd(captureFailed ? 'viewer.captureFailed.summary' : 'viewer.locked.summary')}
-                </p>
-                {captureFailed && (
+                <h2>{trd(`viewer.${cover}.title`)}</h2>
+                {cover === 'displayAsleep' ? (
+                  interactive && <p>{trd('viewer.displayAsleep.wakeHint')}</p>
+                ) : (
+                  <p>{trd(`viewer.${cover}.summary`)}</p>
+                )}
+                {failure && (
                   <button type="button" className="kp-btn" onClick={retryConnect}>
                     {trd('viewer.reconnect')}
                   </button>
@@ -685,7 +692,7 @@ function RemoteScreenWatch({
               />
             )}
           </AnimatePresence>
-          {!lockedDark && !captureFailed && !showConnecting && control.kind === 'agent' && at && (
+          {!cover && !showConnecting && control.kind === 'agent' && at && (
             <ControlPointer
               id={pointer.id}
               name={pointer.name}
