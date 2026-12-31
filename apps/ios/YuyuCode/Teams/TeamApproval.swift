@@ -77,6 +77,13 @@ final class TeamApproval {
   /// The team as it is now.
   var detail: TeamDetail? { team.flatMap(teams.team) }
 
+  var needsUpdate: Bool {
+    switch page {
+    case .over(.differs), .over(.mismatch), .over(.notMine), .over(.trouble(.paused)): return false
+    default: return holdup == .updateRequired || detail?.requiresUpdate == true
+    }
+  }
+
   /// Whether its code shows which device it is. Digits are compared otherwise.
   var isByCode: Bool {
     #if DEBUG
@@ -396,7 +403,8 @@ final class TeamRemoval {
 
   /// What to say of it on the page that it was asked for on.
   func note(server: String, hosted: Bool) -> String? {
-    obstacle?.note(
+    guard obstacle != .updateRequired else { return nil }
+    return obstacle?.note(
       server: server,
       whileUpdating: yuyuText("The team’s keys are updating. This continues when that’s done."),
       hosted: hosted)

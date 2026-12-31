@@ -2199,7 +2199,8 @@ export class InstanceManager {
       return { ok: false, code: 'needs-sign-in', origin, instanceId, instanceName }
     }
     if (status === 426) {
-      return { ok: false, code: 'upgrade-required', origin, instanceId, instanceName }
+      const code = errCode === 'client_upgrade_required' ? errCode : 'upgrade-required'
+      return { ok: false, code, origin, instanceId, instanceName }
     }
     if (errCode === 'account_disabled') {
       const instance = this.instances.find((item) => item.id === instanceId)
