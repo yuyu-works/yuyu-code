@@ -18,6 +18,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -165,7 +166,7 @@ internal fun DiagnosticExportSheet(
                             item { Text(YuyuStrings.t("Computers"), style = YuyuType.section, color = Palette.colors.ink2) }
                             items(all) { host ->
                                 SettingsToggleRow(
-                                    title = host.state.value.name,
+                                    title = host.state.collectAsState().value.name,
                                     subtitle = if (host in available) null else YuyuStrings.t("Not connected"),
                                     checked = host in chosen,
                                     onCheckedChange = { enabled -> chosen = if (enabled) chosen + host else chosen - host },
@@ -237,7 +238,7 @@ private fun ColumnScope.DiagnosticFiles(
     LazyColumn(Modifier.weight(1f, fill = false)) {
         groups.forEach { (number, group) ->
             item {
-                val title = if (number == 0) YuyuStrings.t("This device") else hosts[number - 1].state.value.name
+                val title = if (number == 0) YuyuStrings.t("This device") else hosts[number - 1].state.collectAsState().value.name
                 Text(title, style = YuyuType.section, color = colors.ink2, modifier = Modifier.padding(top = 14.dp))
             }
             items(group) { item ->
