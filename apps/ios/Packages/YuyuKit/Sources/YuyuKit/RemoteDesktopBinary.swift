@@ -11,6 +11,7 @@ public enum RemoteDesktopBinaryConstants {
   public static let pluginId = "sh.kettu.remote-desktop"
   public static let controlChannel = "rd/control"
   public static let videoChannel = "rd/video"
+  public static let audioChannel = "rd/audio"
 
   public static let controlInitWindow = 262_144
   public static let videoInitWindow = 1_048_576
@@ -762,6 +763,8 @@ public final class RemoteDesktopBinarySession: Sendable {
     let mode: RemoteDesktopMode
     var control: MuxStream?
     var video: MuxStream?
+    var offersAudio = false
+    var audio: MuxStream?
     /// What goes to the computer, in order.
     var outbound: AsyncStream<RemoteDesktopViewerToHostControl>.Continuation?
     var isLive = false
@@ -770,6 +773,7 @@ public final class RemoteDesktopBinarySession: Sendable {
 
     func close() {
       outbound?.finish()
+      audio?.cancel()
       video?.cancel()
       control?.cancel()
       if ownsLane { path.lane.close() }
@@ -963,7 +967,44 @@ public final class RemoteDesktopBinarySession: Sendable {
     }
   }
 
-  /// Closes both streams, cancels pending tasks, and tears down the owned Data Lane.
+  /// A ready message can precede the video acknowledgement or come from a losing route.
+  /// Only the path that actually opened both streams can carry its viewer's sound.
+  var audioPath: RDViewerDial.Path? {
+    guard let viewer = state.withLock({ $0.closed || $0.receivedServerClose ? nil : $0.viewer }),
+      viewer.isLive, viewer.offersAudio, viewer.closing == nil, !viewer.path.lane.isClosed,
+      viewer.control?.isClosed == false, viewer.video?.isClosed == false
+    else { return nil }
+    return viewer.path
+  }
+
+  func openAudio(for viewerId: String) async throws -> MuxStream {
+    guard let path = audioPath, path.viewerId == viewerId else { throw CancellationError() }
+    let stream = try await path.lane.openStream(
+      target: .plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.audioChannel),
+      initWindow: 32_768, meta: ["viewerId": .string(path.viewerId), "v": 1])
+    let accepted = state.withLock { state in
+      guard !Task.isCancelled, !state.closed, !state.receivedServerClose, state.viewer?.path.viewerId == viewerId,
+        state.viewer?.offersAudio == true, state.viewer?.closing == nil, state.viewer?.audio == nil
+      else { return false }
+      state.viewer?.audio = stream
+      return true
+    }
+    guard accepted else {
+      stream.cancel()
+      throw CancellationError()
+    }
+    return stream
+  }
+
+  func stopAudio() {
+    let stream = state.withLock { state in
+      defer { state.viewer?.audio = nil }
+      return state.viewer?.audio
+    }
+    stream?.cancel()
+  }
+
+  /// Closes all streams, cancels pending tasks, and tears down the owned Data Lane.
   public func close() {
     traceEnd("closed")
     let teardown = state.withLock { state -> (tasks: [Task<Void, Never>], viewer: Viewer?)? in
@@ -1239,6 +1280,13 @@ public final class RemoteDesktopBinarySession: Sendable {
         guard let messages = try? decoder.push(chunk) else { continue }
         for json in messages {
           guard let msg = RemoteDesktopHostToViewerControl(json: json) else { continue }
+          if case .sessionReady(let id, _, _, _, _, _, _, _, _, _, _, let capabilities) = msg {
+            state.withLock { state in
+              guard state.viewer?.path.viewerId == path.viewerId else { return }
+              state.viewer?.offersAudio =
+                id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioListen)
+            }
+          }
           if case .sessionClosed(_, let reason, _) = msg {
             state.withLock { $0.receivedServerClose = true }
             traceEnd("\(reason)")

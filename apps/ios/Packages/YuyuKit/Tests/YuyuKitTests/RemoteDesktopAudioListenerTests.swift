@@ -1,0 +1,416 @@
+import Foundation
+import Testing
+
+@testable import YuyuKit
+
+@MainActor private final class SilentOutput: RemoteDesktopAudioDecoding, RemoteDesktopAudioPlaying {
+  var played = 0
+  var stopped = 0
+
+  func decode(_ payload: Data) throws -> [Float] { Array(repeating: 0.25, count: 1920) }
+  func reset() {}
+  func play(_ samples: [Float]) throws { played += 1 }
+  func stop() { stopped += 1 }
+}
+
+@MainActor private func until(_ place: SourceLocation = #_sourceLocation, _ ready: () -> Bool) async throws {
+  let deadline = ContinuousClock.now + patience
+  while !ready(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+  try #require(ready(), sourceLocation: place)
+}
+
+/// The other end of the viewer's encrypted connection. A test can hold an acknowledgement,
+/// refuse an open, end the send half, or cancel an accepted stream with a reason.
+@MainActor private final class AudioDesktop {
+  let lane: ClientDataLane
+  let session: RemoteDesktopBinarySession
+  private var ready = false
+  private var live = false
+  private var videoRequest: MuxIncomingRequest?
+  private var control: MuxStream?
+  private var video: MuxStream?
+  private var pictures: [RemoteDesktopVideoPacket] = []
+  private(set) var messages: [JSONValue] = []
+  private(set) var channels: [String] = []
+  private(set) var audio: [MuxStream] = []
+  private(set) var failures: [RemoteDesktopAudioFailure] = []
+  var holdAudio = false
+  var pendingAudio: MuxIncomingRequest?
+  var refusal: String?
+
+  var viewer: JSONValue? { control?.meta?["viewerId"] }
+  var attempts: Int { channels.count { $0 == "rd/audio" } }
+
+  init(route: DataLaneRouteKind = .direct, mode: RemoteDesktopMode = .control) throws {
+    let (device, computer) = MemoryTransport.pair()
+    let ciphers = try connectedCiphers()
+    lane = ClientDataLane(
+      transport: device, channel: NoiseChannel(ciphers: ciphers.device), routeKind: route,
+      welcomeVersion: 1, welcomeFeatures: [dataLaneFeature])
+    session = RemoteDesktopBinarySession.attach(lane: lane, params: .init(mode: mode))
+    Task { [weak self] in
+      var incoming = NoiseChannel(ciphers: ciphers.host)
+      let transport = NoiseStreamMuxTransport(transport: computer, channel: incoming)
+      let mux = StreamMux(
+        role: .responder, transport: transport,
+        onIncoming: { [weak self] request in
+          // handleJson calls this synchronously on the host reader below.
+          MainActor.assumeIsolated { self?.accept(request) }
+        })
+      defer { mux.close() }
+      while let frame = try? await computer.receive() {
+        switch try incoming.open(frame) {
+        case .json(let json)?: mux.handleJson(json)
+        case .bytes(let id, let data)?: mux.handleBytes(stream: id, data: data)
+        case nil: continue
+        }
+      }
+    }
+  }
+
+  private func accept(_ request: MuxIncomingRequest) {
+    guard case .plugin(RemoteDesktopBinaryConstants.pluginId, let channel) = request.target else {
+      Issue.record("Unexpected stream target")
+      return request.reject()
+    }
+    channels.append(channel)
+    switch channel {
+    case "rd/control":
+      let stream = request.accept()
+      control = stream
+      Task { [weak self] in
+        var decoder = RemoteDesktopControlDecoder()
+        for await event in stream.events {
+          guard case .data(let bytes) = event else { continue }
+          stream.consume(bytes.count)
+          let messages = try decoder.push(bytes)
+          self?.messages += messages
+        }
+      }
+    case "rd/video":
+      videoRequest = request
+    case "rd/audio":
+      #expect(audio.allSatisfy(\.isClosed))
+      #expect(request.meta == ["viewerId": viewer ?? .null, "v": 1])
+      if let refusal { return request.reject(HostRequestError(code: refusal, message: "Unavailable")) }
+      if holdAudio {
+        pendingAudio = request
+        return
+      }
+      audio.append(request.accept())
+    default:
+      Issue.record("Unexpected desktop stream")
+      request.reject()
+    }
+  }
+
+  func open(
+    _ listener: RemoteDesktopAudioListener, offersAudio: Bool = true, readyFirst: Bool = false,
+    differentViewer: Bool = false
+  ) async throws {
+    listener.onFailure = { [weak self] in self?.failures.append($0) }
+    Task { [weak self, session] in
+      for await event in session.events {
+        guard let self else { return }
+        switch event {
+        case .phase(.live, _): live = true
+        case .control(.sessionReady): ready = true
+        case .video(let packet):
+          pictures.append(packet)
+          continue
+        default: continue
+        }
+        listener.update(session: session)
+      }
+    }
+    try await until { self.videoRequest != nil }
+    let request = try #require(videoRequest)
+    let control = try #require(self.control)
+    let id = try #require(viewer)
+    #expect(request.meta?["viewerId"] == id)
+    #expect(channels == ["rd/control", "rd/video"])
+    if !readyFirst {
+      video = request.accept()
+      try await until { self.live }
+    }
+    var response: JSONObject = ["type": "session.ready", "viewerId": id, "mode": control.meta?["mode"] ?? .null]
+    if differentViewer { response["viewerId"] = "another-viewer" }
+    if offersAudio { response["capabilities"] = ["audio.listen"] }
+    try await control.write(RemoteDesktopBinaryCodec.encodeControlMessage(.object(response)))
+    try await until { self.ready }
+    if readyFirst {
+      #expect(attempts == 0)
+      video = request.accept()
+      try await until { self.live }
+    }
+  }
+
+  func listening(_ count: Int) async throws -> MuxStream {
+    try await until {
+      self.audio.count == count && self.audio.count { !$0.isClosed } == 1 && self.lane.activeStreams == 3
+    }
+    return try #require(audio.first { !$0.isClosed })
+  }
+
+  /// Check both directions after a failure with actual traffic on the original streams.
+  func exchange() async throws {
+    let input = RemoteDesktopViewerToHostControl.input(.key(code: "Tab", action: .press))
+    let sent = messages.count
+    session.send(input)
+    let picture = RemoteDesktopVideoPacket(
+      kind: .key, displayIndex: 0, cursorIncluded: false, hardwareEncoded: true, seq: UInt32(pictures.count + 1),
+      timestampUs: 0, width: 1280, height: 800, payload: Data([1, 2, 3]))
+    let video = try #require(self.video)
+    try await video.write(RemoteDesktopBinaryCodec.encodeVideoPacket(picture))
+    try await until { self.messages.dropFirst(sent).contains(input.json) && self.pictures.contains(picture) }
+    #expect(!session.isClosed && !lane.isClosed)
+  }
+
+  func close() {
+    session.close()
+    lane.close()
+  }
+}
+
+@MainActor @Suite(ShownLanguageScope("en")) final class RemoteDesktopAudioListenerTests {
+  private let domain = "DesktopAudio." + UUID().uuidString
+  private let output = SilentOutput()
+
+  deinit { UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain) }
+
+  private func listener(_ id: String = "first", supported: Bool = true) -> RemoteDesktopAudioListener {
+    RemoteDesktopAudioListener(
+      hostID: id, defaults: UserDefaults(suiteName: domain)!, decoder: supported ? output : nil,
+      player: output, retryDelay: .milliseconds(30))
+  }
+
+  @Test(arguments: ["old", "noDecoder", "differentViewer"])
+  func onlyAnEligibleViewerCanListen(_ condition: String) async throws {
+    let phone = listener(supported: condition != "noDecoder")
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone, offersAudio: condition != "old", differentViewer: condition == "differentViewer")
+    #expect(!phone.visible)
+    phone.toggle()
+    try await host.exchange()
+    #expect(host.channels == ["rd/control", "rd/video"])
+    #expect(!phone.selected && host.lane.activeStreams == 2)
+  }
+
+  @Test func viewOnlyCanListenAndCancelAnUnacknowledgedOpen() async throws {
+    let phone = listener()
+    let host = try AudioDesktop(mode: .view)
+    defer { host.close() }
+    try await host.open(phone)
+    #expect(phone.visible && !phone.selected)
+    #expect(host.attempts == 0)
+    host.holdAudio = true
+    phone.toggle()
+    try await until { host.pendingAudio != nil }
+    phone.toggle()
+    try await until { host.lane.activeStreams == 2 }
+    let pending = try #require(host.pendingAudio)
+    let late = pending.accept()
+    try await until { late.isClosed }
+    host.holdAudio = false
+    for _ in 0..<5 { phone.toggle() }
+    try await until { host.audio.contains { !$0.isClosed } && host.lane.activeStreams == 3 }
+    #expect(host.audio.filter { !$0.isClosed }.count == 1)
+    for _ in 0..<3 { phone.toggle() }
+    try await until { host.audio.allSatisfy(\.isClosed) && host.lane.activeStreams == 2 }
+    #expect(!phone.selected && host.failures.isEmpty)
+  }
+
+  @Test(arguments: ["audio_unsupported", "audio_denied", "audio_failed"])
+  func onlyCaptureFailureRetriesAndTheDesktopSurvives(_ code: String) async throws {
+    let phone = listener()
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    host.refusal = code
+    phone.toggle()
+    try await until { !host.failures.isEmpty }
+    try await host.exchange()
+    #expect(!phone.selected && host.lane.activeStreams == 2)
+    #expect(host.attempts == (code == "audio_failed" ? 2 : 1))
+    #expect(host.failures.map(\.rawValue) == [code])
+    let error = try #require(host.failures.first)
+    let expected = [
+      "audio_unsupported": "This computer can't share its sound",
+      "audio_denied": "Allow audio recording in that computer's system settings",
+      "audio_failed": "The sound stopped. Tap to try again",
+    ]
+    #expect(String(localized: error.message) == expected[code])
+  }
+
+  @Test func malformedStreamRetriesOnceAndCancellationUsesItsOwnReason() async throws {
+    let phone = listener()
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let first = try await host.listening(1)
+    try await first.write(Data(repeating: 0, count: 16))
+    let retry = try await host.listening(2)
+    #expect(first.isClosed && host.failures.isEmpty)
+    retry.cancel(HostRequestError(code: "audio_denied", message: "Denied"))
+    try await until { !host.failures.isEmpty }
+    try await host.exchange()
+    #expect(host.failures == [.denied])
+    #expect(host.attempts == 2 && !phone.selected)
+  }
+
+  @Test func stoppingDuringTheRetryDelayPreventsAnotherOpen() async throws {
+    let phone = RemoteDesktopAudioListener(
+      hostID: "first", defaults: UserDefaults(suiteName: domain)!, decoder: output, player: output)
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let first = try await host.listening(1)
+    first.cancel(HostRequestError(code: "audio_failed", message: "Stopped"))
+    try await until { self.output.stopped > 0 }
+    #expect(phone.selected)
+    phone.toggle()
+    try await Task.sleep(for: .milliseconds(1100))
+    try await host.exchange()
+    #expect(!phone.selected && host.attempts == 1 && host.failures.isEmpty)
+  }
+
+  @Test func silenceIsNotAnEndAndARegularEndDoesNotReopen() async throws {
+    let phone = listener()
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let stream = try await host.listening(1)
+    try await Task.sleep(for: .milliseconds(1200))
+    #expect(phone.selected && host.attempts == 1 && output.played == 0)
+    try await stream.end()
+    try await until { !phone.selected && host.lane.activeStreams == 2 }
+    try await host.exchange()
+    #expect(host.failures.isEmpty && host.attempts == 1)
+  }
+
+  @Test(arguments: [false, true])
+  func displayBackgroundAndNewRouteRespectTheChoice(listen: Bool) async throws {
+    let phone = listener()
+    let first = try AudioDesktop()
+    defer { first.close() }
+    try await first.open(phone)
+    if listen {
+      phone.toggle()
+      _ = try await first.listening(1)
+    }
+    let select = RemoteDesktopViewerToHostControl.sessionSelectDisplay(displayIndex: 1)
+    first.session.send(select)
+    try await until { first.messages.contains(select.json) }
+    #expect(first.lane.activeStreams == (listen ? 3 : 2))
+
+    phone.setActive(false)
+    try await until { first.audio.allSatisfy(\.isClosed) && first.lane.activeStreams == 2 }
+    phone.setActive(true)
+    if listen { _ = try await first.listening(2) }
+    try await first.exchange()
+    #expect(first.attempts == (listen ? 2 : 0))
+
+    // Let the audio reader hear the lane close before the app tears down the session.
+    first.lane.close()
+    try await until { first.session.isClosed }
+    phone.update(session: nil)
+    #expect(first.failures.isEmpty)
+    let next = try AudioDesktop(route: .p2p)
+    defer { next.close() }
+    try await next.open(phone, readyFirst: true)
+    #expect(next.viewer != first.viewer)
+    if listen {
+      let stream = try await next.listening(1)
+      #expect(stream.meta?["viewerId"] == next.viewer)
+    }
+    try await next.exchange()
+    #expect(phone.selected == listen && next.attempts == (listen ? 1 : 0))
+    phone.update(session: nil)
+    try await until { next.lane.activeStreams == 2 }
+  }
+
+  @Test func dictationAndCallsPauseButHeadphonesDisconnectForGood() async throws {
+    let phone = listener()
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let first = try await host.listening(1)
+    var frames = Data()
+    for seq: UInt8 in 0..<3 {
+      frames.append(contentsOf: [1, 0, 0, 1, 0, 0, 0, seq, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+    }
+    try await first.write(frames)
+    try await until { self.output.played > 0 }
+    let stops = output.stopped
+    phone.setSpeaking(true)
+    #expect(output.stopped > stops && phone.selected)
+    try await until { first.isClosed }
+    phone.setSpeaking(false)
+    let second = try await host.listening(2)
+    phone.interruptionBegan()
+    try await until { second.isClosed }
+    phone.setSpeaking(true)
+    phone.interruptionEnded(shouldResume: true)
+    try await host.exchange()
+    #expect(host.attempts == 2 && phone.selected)
+    phone.setSpeaking(false)
+    let third = try await host.listening(3)
+    phone.headphonesRemoved()
+    try await until { third.isClosed }
+    phone.setActive(false)
+    phone.setActive(true)
+    try await host.exchange()
+    #expect(!phone.selected && host.attempts == 3 && host.failures.isEmpty)
+    phone.update(session: nil)
+    let reopened = try AudioDesktop()
+    defer { reopened.close() }
+    let same = listener()
+    try await reopened.open(same)
+    try await reopened.exchange()
+    #expect(!same.selected && reopened.attempts == 0)
+  }
+
+  @Test func listeningIsRememberedOnlyForTheSameComputer() async throws {
+    for (id, resumes) in [("first", false), ("other", false), ("first", true)] {
+      let phone = listener(id)
+      let host = try AudioDesktop()
+      defer { host.close() }
+      try await host.open(phone)
+      #expect(phone.selected == resumes)
+      if resumes {
+        _ = try await host.listening(1)
+      } else {
+        try await host.exchange()
+        #expect(host.attempts == 0)
+        if id == "first" {
+          phone.toggle()
+          _ = try await host.listening(1)
+        }
+      }
+      phone.update(session: nil)
+      try await until { host.lane.activeStreams == 2 }
+    }
+  }
+
+  @Test func dedicatedAudioRequiresItsPreparedDesktopAndBothStreams() {
+    let scope = RDStreamScope(viewerId: "desktop")
+    let sound = LaneTarget.plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: "rd/audio")
+    let metadata: JSONObject = ["viewerId": "desktop", "v": 1]
+    let window = RDStreamScope(viewerId: "desktop", purpose: .computerLive)
+    #expect(!window.take(sound, meta: metadata))
+    for channel in ["rd/control", "rd/video"] {
+      #expect(!scope.take(sound, meta: metadata))
+      let target = LaneTarget.plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: channel)
+      #expect(scope.take(target, meta: ["viewerId": "desktop"]))
+    }
+    #expect(!scope.take(sound, meta: ["viewerId": "other", "v": 1]))
+    #expect(!scope.take(sound, meta: ["viewerId": "desktop", "v": 2]))
+    #expect(!scope.take(sound, meta: ["viewerId": "desktop", "v": 1, "extra": true]))
+    #expect(scope.take(sound, meta: metadata))
+  }
+}

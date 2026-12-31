@@ -115,8 +115,10 @@ struct RemoteDesktopAudioStreamDecoder: Sendable {
     }
   }
 
+  var canPlay: Bool { queue.count >= (playing ? 1 : target) }
+
   public func tick() throws {
-    guard queue.count >= (playing ? 1 : target) else { return }
+    guard canPlay else { return }
     var payload = queue.removeFirst()
     var samples = try decode(payload)
     // Catch up at quiet points only, leaving at least four ticks between skips.

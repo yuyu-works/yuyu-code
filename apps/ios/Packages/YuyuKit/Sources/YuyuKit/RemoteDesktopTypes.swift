@@ -375,6 +375,7 @@ public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
   /// Takes `clicks` on a `mouseButton` event.
   public static let clicks = "input.clicks"
   public static let privacyScreen = "privacy.screen"
+  public static let audioListen = "audio.listen"
 
   public var names: Set<String>
 

@@ -1,0 +1,192 @@
+import Foundation
+import Observation
+
+public enum RemoteDesktopAudioFailure: String, Sendable {
+  case unsupported = "audio_unsupported"
+  case denied = "audio_denied"
+  case failed = "audio_failed"
+
+  public var message: String.LocalizationValue {
+    switch self {
+    case .unsupported: "This computer can't share its sound"
+    case .denied: "Allow audio recording in that computer's system settings"
+    case .failed: "The sound stopped. Tap to try again"
+    }
+  }
+}
+
+/// Sound belongs to the full-screen viewer. A failed or cancelled listen never ends the picture.
+@MainActor @Observable public final class RemoteDesktopAudioListener {
+  public private(set) var visible = false
+  public var selected: Bool { visible && wanted }
+  @ObservationIgnored public var onFailure: ((RemoteDesktopAudioFailure) -> Void)?
+  @ObservationIgnored public var beginPlayback: (() -> Bool)?
+  @ObservationIgnored public var endPlayback: (() -> Void)?
+
+  private let defaults: UserDefaults
+  private let key: String
+  private let buffer: RemoteDesktopAudioBuffer?
+  private let retryDelay: Duration
+  private var wanted: Bool
+  private var active = true
+  private var speaking = false
+  private var interrupted = false
+  private var playing = false
+  @ObservationIgnored private weak var session: RemoteDesktopBinarySession?
+  @ObservationIgnored private var viewerID: String?
+  @ObservationIgnored private var reader: Task<Void, Never>?
+  @ObservationIgnored private var clock: Task<Void, Never>?
+
+  public init(
+    hostID: String, defaults: UserDefaults = .standard, decoder: (any RemoteDesktopAudioDecoding)?,
+    player: any RemoteDesktopAudioPlaying, retryDelay: Duration = .seconds(1)
+  ) {
+    self.defaults = defaults
+    key = "remoteDesktop.sound." + hostID
+    wanted = defaults.bool(forKey: key)
+    buffer = decoder.map { RemoteDesktopAudioBuffer(decoder: $0, player: player) }
+    self.retryDelay = retryDelay
+  }
+
+  isolated deinit { stop() }
+
+  /// Called at both session.ready and video acknowledgement, in either order.
+  public func update(session next: RemoteDesktopBinarySession?) {
+    let id = next?.audioPath?.viewerId
+    guard session !== next || viewerID != id else { return }
+    stop()
+    session = next
+    viewerID = id
+    visible = buffer != nil && id != nil
+    reconcile()
+  }
+
+  public func toggle() {
+    guard visible else { return }
+    choose(!wanted)
+  }
+
+  private func choose(_ enabled: Bool) {
+    wanted = enabled
+    defaults.set(enabled, forKey: key)
+    reconcile()
+  }
+
+  public func headphonesRemoved() {
+    if wanted { choose(false) }
+  }
+
+  public func setActive(_ active: Bool) {
+    self.active = active
+    reconcile()
+  }
+
+  public func setSpeaking(_ speaking: Bool) {
+    self.speaking = speaking
+    reconcile()
+  }
+
+  public func interruptionBegan() {
+    interrupted = true
+    reconcile()
+  }
+
+  public func interruptionEnded(shouldResume: Bool) {
+    guard interrupted else { return }
+    interrupted = false
+    if !shouldResume { wanted = false }
+    reconcile()
+  }
+
+  private func reconcile() {
+    guard selected, active, !speaking, !interrupted else { return stop() }
+    if reader == nil { listen(retry: false) }
+  }
+
+  private func stop() {
+    guard let reader else { return }
+    reader.cancel()
+    self.reader = nil
+    session?.stopAudio()
+    clock?.cancel()
+    clock = nil
+    buffer?.reset()
+    if playing {
+      playing = false
+      endPlayback?()
+    }
+  }
+
+  private func listen(retry: Bool) {
+    guard let session, let viewerID, let buffer else { return }
+    reader = Task { [weak self, retryDelay] in
+      if retry {
+        do { try await Task.sleep(for: retryDelay) } catch { return }
+      }
+      let stream: MuxStream
+      do {
+        stream = try await session.openAudio(for: viewerID)
+      } catch {
+        guard !Task.isCancelled else { return }
+        let code = (error as? HostRequestError)?.code
+        self?.finished(code.flatMap(RemoteDesktopAudioFailure.init(rawValue:)), retry: retry)
+        return
+      }
+      guard !Task.isCancelled, self != nil else { return stream.cancel() }
+      guard session.audioPath?.viewerId == viewerID else {
+        self?.stop()
+        return
+      }
+      guard self?.beginPlayback?() ?? true else {
+        if !Task.isCancelled { self?.finished(.failed, retry: retry) }
+        return
+      }
+      self?.playing = true
+      let start = ContinuousClock.now
+      for await event in stream.events {
+        guard !Task.isCancelled, let self else { return }
+        switch event {
+        case .data(let bytes):
+          stream.consume(bytes.count)
+          do {
+            try buffer.receive(bytes, atMs: Int64((ContinuousClock.now - start) / .milliseconds(1)))
+            startClock(retry: retry)
+          } catch {
+            return finished(.failed, retry: retry)
+          }
+        case .end: return finished(nil, retry: retry)
+        case .closed(let error):
+          return finished(error.flatMap { RemoteDesktopAudioFailure(rawValue: $0.code) }, retry: retry)
+        }
+      }
+    }
+  }
+
+  private func startClock(retry: Bool) {
+    guard clock == nil, let buffer, buffer.canPlay else { return }
+    clock = Task { [weak self] in
+      var next = ContinuousClock.now
+      while !Task.isCancelled {
+        next += .milliseconds(20)
+        do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+        guard !Task.isCancelled, let self else { return }
+        do { try buffer.tick() } catch { return finished(.failed, retry: retry) }
+        if !buffer.canPlay {
+          self.clock = nil
+          return
+        }
+        // Never burst through missed ticks after the app has been busy.
+        if next + .milliseconds(20) <= .now { next = .now }
+      }
+    }
+  }
+
+  private func finished(_ failure: RemoteDesktopAudioFailure?, retry: Bool) {
+    stop()
+    // Loss of the entire lane is handled by the picture's reconnect. Keep the listener's choice.
+    guard let viewerID, session?.audioPath?.viewerId == viewerID else { return }
+    if failure == .failed && !retry { return listen(retry: true) }
+    choose(false)
+    if let failure { onFailure?(failure) }
+  }
+}
