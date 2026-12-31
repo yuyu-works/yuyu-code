@@ -98,6 +98,7 @@ import {
   type SyncRestoreContext,
   type SyncRollbackOperation,
 } from './manager'
+import { isLocalBundleItem, portableVault } from './local-bundles'
 import {
   applySyncedCustomSkillUpserts,
   mergeMarketChanges,
@@ -826,7 +827,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           unavailableScopes.push('secrets.cloudflare')
         }
       }
-      secretsVault = vault
+      secretsVault = portableVault(vault, (item) => unavailableItems.push(item))
     }
 
     // 主机/网络/中继偏好输入（无私钥元数据）
@@ -1228,6 +1229,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
 
     for (const upsert of batch.upserts) {
+      if (isLocalBundleItem(upsert.domain, upsert.itemId, upsert.value)) continue
       if (upsert.domain === 'themes') {
         const themeItem = upsert.value as PortableThemeItem
         if (themeItem && themeItem.kind === 'tweak' && THEME_ID.test(themeItem.themeId)) {
@@ -1307,6 +1309,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           customSkillUpserts.push({
             kind: 'custom',
             id: skillItem.id,
+            ...(upsert.expectedSkillDigest && { expectedSkillDigest: upsert.expectedSkillDigest }),
             name: skillItem.name,
             description: skillItem.description,
             agents: skillItem.agents === 'all' ? 'all' : [...skillItem.agents],
@@ -1629,6 +1632,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
 
     for (const del of batch.deletes) {
+      if (isLocalBundleItem(del.domain, del.itemId)) continue
       const itemId = decodeSyncItemId(del.itemId) ?? del.itemId
       if (del.domain === 'themes') {
         if (itemId.startsWith(THEME_TWEAK_SYNC_PREFIX)) {

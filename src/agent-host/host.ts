@@ -617,7 +617,7 @@ import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
 import { atLimitSettingsChanged } from './sessions/notices'
 import { SessionManager } from './sessions'
 import { lowerStepMode } from './sessions/lower-step-mode'
-import { afterPreflight } from './sessions/home-grant'
+import { afterPreflight, checkUpload } from './sessions/home-grant'
 import type { SessionMcp } from './sessions/deps'
 import {
   canonicalizeConfigDir,
@@ -3213,8 +3213,9 @@ export class AgentHost {
       },
       log,
     })
+    // Uploads check at the file gate, after the browser has selected the files.
     const needsBrowserApproval = (answer: BrowserCallAnswer) =>
-      'error' in answer && answer.error.code === 'needs_allow'
+      'error' in answer && answer.error.code === 'needs_allow' && !answer.error.upload
     this.artifactService = new ArtifactService({
       platform,
       personalAgentV1: this.personalAgentV1,
@@ -3392,7 +3393,7 @@ export class AgentHost {
         uploadDirect: (sessionId) =>
           !isExternalStarter(sessionId) &&
           pluginOfCaller(sessionId) === null &&
-          this.sessions.gatePasses(sessionId, 'browser.upload'),
+          checkUpload(sessionId, () => this.sessions.gatePasses(sessionId, 'browser.upload')),
         ask: (sessionId, tab) =>
           this.sessions.surfaceAccessAsked(
             sessionId,
@@ -12593,8 +12594,8 @@ export class AgentHost {
         this.marketCommunity.report({ kind: 'report', ...report }),
       'market.translateListing': (params) => this.translateListing(params),
       'market.bundlePrepare': ({ id }) => this.marketBundles.prepare(id),
-      'market.bundlePrepareLocal': ({ path: filePath }) =>
-        this.marketBundles.prepareLocal(filePath),
+      'market.bundlePrepareLocal': ({ path: filePath, review }) =>
+        this.marketBundles.prepareLocal(filePath, review),
       'market.bundleCommit': ({ token, values }) => this.marketBundles.commit(token, values),
       'market.bundleCancel': ({ token }) => this.marketBundles.cancel(token),
       'mcp.retry': async () => {
@@ -13709,6 +13710,7 @@ export class AgentHost {
       'workflows.undoApprove': ({ workflowId, copyId }) =>
         this.workflowLibrary.undoApprove(workflowId, copyId),
       'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),
+      'workflows.removeBroken': (params) => this.workflowLibrary.removeBroken(params),
       'workflows.suggestions': ({ sessionId }) => this.workflowSuggestions.forSession(sessionId),
       'workflows.suggestionFile': async ({ id }) => ({
         text: await this.workflowSuggestions.file(id),

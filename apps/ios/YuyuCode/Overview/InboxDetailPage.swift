@@ -137,6 +137,8 @@ struct InboxDetailPage: View {
     let generation = host?.welcomeGeneration
     let sending = app.agentInbox.isSending(hostId: thread.hostId, itemId: item.id)
     let activeOption = draft.activeOption(for: item)
+    let primary = AgentInboxApprovalSubmission.resolve(
+      action: .primary, note: draft.reply, selectedOption: activeOption)
     let isSummary = item.autoArchiveSummary == true
     let replies =
       isSummary ? [item.replyText(for: item.done?.answer)].compactMap { $0 } : app.agentInbox.replies(for: thread)
@@ -285,7 +287,7 @@ struct InboxDetailPage: View {
             isHandOffOpen: item.kind == .handOff && item.status == .open && item.renderKind != .approval,
             showDoneCheck: item.kind == .handOff && item.status == .done && replies.isEmpty,
             showApprovalRow: item.renderKind == .approval && item.status == .open,
-            hasSelectedOption: activeOption != nil,
+            sendsReply: primary.sendsReply,
             connected: host?.state.isConnected == true,
             busy: sending,
             draft: Binding(
@@ -302,10 +304,12 @@ struct InboxDetailPage: View {
                 host: host, generation: generation, thread: thread, draft: draft, answer: submission.answer, label: label)
             },
             onApprove: {
-              submitApproval(host: host, generation: generation, thread: thread, draft: draft, action: .primary)
+              submitApproval(host: host, generation: generation, thread: thread, draft: draft, submission: primary)
             },
             onDecline: {
-              submitApproval(host: host, generation: generation, thread: thread, draft: draft, action: .decline)
+              submitApproval(
+                host: host, generation: generation, thread: thread, draft: draft,
+                submission: .resolve(action: .decline, note: draft.reply))
             }
           )
           .id(route)
@@ -339,6 +343,7 @@ struct InboxDetailPage: View {
   // MARK: - More Menu
 
   private func perform(_ action: InboxItemAction, detail: InboxDetail, host: HostModel?) {
+    let through = Date.now
     let item = detail.thread.latest
     guard let host, isPageVisible, host.id == detail.thread.hostId,
       let shown = resolvedDetail, shown.pinnedRoute == detail.pinnedRoute,
@@ -351,7 +356,7 @@ struct InboxDetailPage: View {
       app.replaceTop(.inboxDetail(current))
     }
     Task { @MainActor in
-      guard await app.agentInbox.updateSingleItem(action, host: host, item: item),
+      guard await app.agentInbox.updateSingleItem(action, host: host, item: item, through: through),
         isPageVisible, current == detail.pinnedRoute, resolvedDetail?.draftKey == detail.draftKey,
         action.shouldDismiss(draft: app.agentInbox[draft: detail.draftKey], inSplitView: embedded || isSplitRoot),
         app.paths[.home]?.last == .inboxDetail(initialRoute)
@@ -1003,10 +1008,9 @@ struct InboxDetailPage: View {
   }
 
   private func submitApproval(
-    host: HostModel?, generation: Int?, thread: InboxSenderThread, draft: InboxReplyDraft, action: AgentInboxApprovalAction
+    host: HostModel?, generation: Int?, thread: InboxSenderThread, draft: InboxReplyDraft,
+    submission: AgentInboxApprovalSubmission
   ) {
-    let submission = AgentInboxApprovalSubmission.resolve(
-      action: action, note: draft.reply, selectedOption: draft.activeOption(for: thread.latest))
     let label: String? =
       switch submission.label {
       case .approved: String(localized: "Approved")
@@ -1079,7 +1083,7 @@ private struct InboxReplyFooter: View {
   let isHandOffOpen: Bool
   let showDoneCheck: Bool
   let showApprovalRow: Bool
-  let hasSelectedOption: Bool
+  let sendsReply: Bool
   let connected: Bool
   let busy: Bool
   @Binding var draft: InboxReplyDraft
@@ -1090,12 +1094,8 @@ private struct InboxReplyFooter: View {
 
   @FocusState private var isFocused: Bool
 
-  private var trimmed: String {
-    draft.reply.trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
   private var canSend: Bool {
-    (!trimmed.isEmpty || hasSelectedOption) && connected && !busy
+    sendsReply && connected && !busy
   }
 
   var body: some View {
@@ -1143,8 +1143,7 @@ private struct InboxReplyFooter: View {
           Button(action: onApprove) {
             HStack(spacing: 5) {
               Image(icon: .check).font(Typography.icon(15, .semibold))
-              let submission = AgentInboxApprovalSubmission.resolve(action: .primary, note: draft.reply)
-              Text(submission.consumesNote ? "Send" : "Approve")
+              sendsReply ? Text("Send") : Text("Approve")
             }
             .font(Typography.scaled(16, .semibold, relativeTo: .callout))
             .foregroundStyle(Palette.primaryInk)

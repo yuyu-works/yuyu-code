@@ -333,20 +333,33 @@ struct RequestDock: View {
     }
   }
 
-  private var actions: some View {
+  @ViewBuilder private var actions: some View {
     if let openWork = openWorkSessionAction {
       RequestAnswers(
         answers: request.answers(answerer, drafts: drafts), askedEveryTime: request.asksEveryTime,
         given: { answered += 1 }, open: openWork, openTitle: Text("Open work session", tableName: "Yuyu"))
     } else {
+      let preview = request.projectGrantPreview(drafts)
+      if let preview { BotProjectGrantNote(preview: preview) }
       RequestAnswers(
-        answers: request.answers(answerer, drafts: drafts), askedEveryTime: request.asksEveryTime,
+        answers: request.answers(answerer, drafts: drafts, preview: preview), askedEveryTime: request.asksEveryTime,
         given: { answered += 1 }, open: openMissing, showsFirst: showsFirst)
+      .id(request.targetRevision)
     }
   }
 }
 
 extension OpenRequest {
+  var targetRevision: Int? {
+    guard case .botTargetAccess(let entry) = self else { return nil }
+    return entry.grantRevision
+  }
+
+  @MainActor func projectGrantPreview(_ drafts: RequestDrafts) -> BotTargetGrantPreview? {
+    guard case .botTargetAccess(let entry) = self else { return nil }
+    return entry.projectGrantPreview(at: drafts.botTargetLevel(for: entry))
+  }
+
   /// A command by its name alone, `git push …` or `rm -rf …`; a tap on it shows all of it.
   fileprivate var short: Text? {
     guard case .permission(let tool) = self, let name = AskedSubject(tool).name else { return nil }
