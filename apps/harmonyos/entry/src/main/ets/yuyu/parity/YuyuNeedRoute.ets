@@ -1,5 +1,5 @@
 import {
-  AccountViewState, DeferredWorkflowAnswerCoordinator, taskNeedKey, applyAgentInboxList, buildAgentInboxListParams, initialAccountState,
+  AccountViewState, DeferredWorkflowAnswerCoordinator, stepNoteKey, taskNeedKey, applyAgentInboxList, buildAgentInboxListParams, initialAccountState,
   isUnsupportedAgentInboxRpcError, parseAgentInboxListResponse, SECOND_TAP_MS, TEAM_INSTANCES, InboxDetailReadTracker,
 } from '@yuyu/kit';
 import type { AgentInboxStoreState, InboxSenderThread, TaskViewSummary, TeamDeskState } from '@yuyu/kit';
@@ -612,8 +612,8 @@ struct NeedTask {
 
   private noteKey(need: string): string {
     const host = this.item.hostId;
-    return host + '/task/' + JSON.stringify([this.store.overviewResolutionScope(host),
-      this.item.task?.id, this.item.task?.createdAt, need]);
+    return stepNoteKey(host, this.store.overviewResolutionScope(host),
+      this.item.task?.id, this.item.task?.createdAt, need);
   }
 
   private saveNote(need: string, text: string): void {

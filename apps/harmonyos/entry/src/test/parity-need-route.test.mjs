@@ -935,6 +935,27 @@ test('a task note survives an unsent answer and a late success leaves newer typi
   assert.equal(f.dock().noteText, 'a newer draft');
 });
 
+test('retyping the same note during Overview hold keeps it in both the dock and store', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gate = Promise.withResolvers();
+  const notes = [];
+  const f = taskCard(t, 'review', { reviewTaskRound: (...args) => { notes.push(args[4]); return gate.promise; } });
+  f.type('same note');
+  taskButton(f, 'reply Send back').press();
+  t.mock.timers.tick(5000);
+  await tick();
+  assert.deepEqual(notes, ['same note']);
+  // Retyping the exact same text while the answer is held/in flight replaces the draft object and must survive success.
+  f.type('same note');
+  gate.resolve(f.view);
+  await tick();
+  assert.equal(f.dock().noteText, 'same note');
+  f.page.targetId = '';
+  textOn(f.page);
+  f.page.targetId = f.row.id;
+  assert.equal(f.dock().noteText, 'same note');
+});
+
 test('a wide task shows the first review or person step and rechecks that round before writing', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const kind of ['review', 'person']) {

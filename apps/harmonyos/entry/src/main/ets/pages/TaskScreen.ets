@@ -2,8 +2,8 @@
 // cards or as a chart, and over them what waits for the user or a line to the step at work.
 
 import {
-  archivedRoot, currentWorkflowStep, phoneStepPick, workflowLocaleName, workflowNoteSession, workflowSourceId,
-  workflowStepDisplayName, DockPlace, effectiveSessionPinScope,
+  archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, workflowLocaleName,
+  workflowNoteSession, workflowSourceId, workflowStepDisplayName, DockPlace, effectiveSessionPinScope,
 } from '@yuyu/kit';
 import type {
   RoundView,
@@ -986,6 +986,12 @@ export struct TaskScreen {
     .onScrollStart((): void => { this.getUIContext().getFocusController().clearFocus(); });
   }
 
+  private stepNoteKeyFor(need: string): string {
+    const scope = this.store.overviewResolutionScope(this.hostId);
+    if (scope.length === 0 || need.length === 0) return '';
+    return stepNoteKey(this.hostId, scope, this.taskId, this.summary()?.createdAt, need);
+  }
+
   /** Over the page: what waits for the user, or a line to the step at work. */
   @Builder
   private Bottom() {
@@ -1001,7 +1007,15 @@ export struct TaskScreen {
             palette: this.palette,
             lang: this.lang,
             isDark: this.isDark,
+            notesRevision: this.store.workflowNoteRevision,
             arrival: this.dockPlace.entry,
+            readDraft: (need: string): string => {
+              const key = this.stepNoteKeyFor(need);
+              return key.length > 0 ? (this.store.inboxNotes.get(key)?.text ?? '') : '';
+            },
+            onDraftChange: (need: string, text: string): void => {
+              saveStepNote(this.store.inboxNotes, this.stepNoteKeyFor(need), text);
+            },
             agentNameOf: (id: string): string => this.store.agentDisplayName(this.hostId, id),
             onReview: (roundId: string, approve: boolean, note?: string): Promise<boolean> => {
               return this.runAction(async (): Promise<void> => {

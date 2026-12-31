@@ -3,8 +3,15 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { grantsApproval, needsUnlockedApp } from '../main/ets/state/AppLockActions.ts';
+import { createHash, randomUUID } from 'node:crypto';
+import * as artifactsProtocol from '../main/ets/state/ArtifactsProtocol.ts';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
+import * as hostSessions from '../main/ets/state/HostSessions.ts';
+import * as pendingSend from '../main/ets/state/PendingSend.ts';
 import { parseTaskView } from '../main/ets/state/WorkflowProtocol.ts';
 import { usageLimitsResetTime } from '../main/ets/state/UsageLimitsFormat.ts';
+import { documentWords } from '../main/ets/yuyu/YuyuDocumentText.ts';
+import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { isSlowWatchedMethod } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import {
   taskBlockedElsewhereText,
@@ -353,6 +360,19 @@ test('YuyuTaskStopText formats every blocked, elsewhere, paused, and stuck reaso
 const workflow = workflowParts({ resolveProtectedPalette: () => ({}) });
 const { TaskDock } = load('components/TaskDock.ets', workflow);
 const { TaskScreen } = load('pages/TaskScreen.ets', { ...workflow, TaskDock });
+const docParts = {
+  ...workflow,
+  ...artifactsProtocol,
+  ...hostSessions,
+  ...pendingSend,
+  ...serverCopy,
+  friendlyErrorWords,
+  documentWords,
+  util: { generateRandomUUID: randomUUID },
+  currentCryptoPrimitives: () => ({ sha256: async bytes => createHash('sha256').update(bytes).digest() }),
+};
+Object.assign(docParts, load('yuyu/YuyuDocumentComments.ets', docParts));
+const { TaskDocumentScreen } = load('pages/TaskDocumentScreen.ets', docParts);
 
 async function settle() {
   for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
@@ -567,4 +587,330 @@ test('TaskDock shows blocked agent names, elsewhere guidance, and stuck reason p
   const item = { kind: 'task', task: pausedView.summary };
   assert.equal(copyScope.needItemSummary(item, undefined, pausedView, 'zh-CN'), '已达工作流上限，等你决定');
   assert.equal(copyScope.needItemSummary(item, undefined, pausedView, 'en'), "Paused at the workflow's limit");
+});
+
+
+test('TaskScreen preserves step notes across step switches, page reopens, and failures, and clears on success', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const twoNeeds = [
+    { kind: 'review', stepId: 'plan', roundId: 'r1' },
+    { kind: 'blocked', stepId: 'build', reason: { kind: 'tools', missing: ['mcp-git'] } },
+  ];
+  const taskExtra = {
+    steps: [
+      { id: 'plan', name: 'Plan', state: 'needs_you' },
+      { id: 'build', name: 'Build', state: 'needs_you' },
+    ],
+    workflow: {
+      format: 1,
+      name: 'Ship',
+      description: '',
+      steps: [
+        { id: 'plan', name: 'Plan', by: 'agent', prompt: '', outcomes: [] },
+        { id: 'build', name: 'Build', by: 'agent', prompt: '', outcomes: [{ name: 'go', to: [] }] },
+      ],
+    },
+    rounds: [{ id: 'r1', stepId: 'plan', n: 1, state: 'reviewing' }],
+  };
+
+  // 1. Two waiting steps: typing on step 1, switching to step 2 (empty), typing on step 2, switching back,
+  // and reopening TaskScreen on the same store keeps both step notes isolated and intact.
+  const first = await screenWithNeeds(twoNeeds);
+  first.store.taskViews['h1/t1'] = parseTaskView(rawTask(twoNeeds, taskExtra), 'h1', 'Mac');
+  const screen1 = Object.assign(new TaskScreen.struct(), {
+    store: first.store,
+    hostId: 'h1',
+    taskId: 't1',
+    palette: { desk: '#F6F6F7' },
+    lang: 'en',
+  });
+  const dock1 = mountedComponent(screen1, TaskDock);
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  all(dock1, 'TextInput')[0].onChange[0]('Note for review');
+  assert.equal(dock1.noteText, 'Note for review');
+
+  // Switch to step 2 (blocked): input starts empty; write a separate note there.
+  dock1.stepByHand(1);
+  assert.equal(dock1.noteText, '');
+  all(dock1, 'TextInput')[0].onChange[0]('Note for blocked');
+  assert.equal(dock1.noteText, 'Note for blocked');
+
+  // Switch back to step 1: original note is still there.
+  dock1.stepByHand(-1);
+  assert.equal(dock1.noteText, 'Note for review');
+
+  // Reopen a fresh TaskScreen on the same store: both notes survive.
+  const screen2 = Object.assign(new TaskScreen.struct(), {
+    store: first.store,
+    hostId: 'h1',
+    taskId: 't1',
+    palette: { desk: '#F6F6F7' },
+    lang: 'en',
+  });
+  const dock2 = mountedComponent(screen2, TaskDock);
+  assert.equal(dock2.noteText, 'Note for review');
+  dock2.stepByHand(1);
+  assert.equal(dock2.noteText, 'Note for blocked');
+
+  // 2. Send back (review), Answer (person), Retry (blocked), and Extend (circuit_breaker):
+  // notes stay on canceled verification, failure, and offline; clear on success so re-blocked step starts empty.
+  const cases = [
+    [
+      'send back',
+      { kind: 'review', stepId: 'plan', roundId: 'r1' },
+      'Send back',
+      'tasks.review',
+      false,
+    ],
+    [
+      'answer',
+      { kind: 'person', stepId: 'build', roundId: 'r2' },
+      'go',
+      'tasks.answer',
+      true,
+    ],
+    [
+      'retry',
+      { kind: 'blocked', stepId: 'build', reason: { kind: 'tools', missing: ['mcp-git'] } },
+      'Retry step',
+      'tasks.retry',
+      false,
+    ],
+    [
+      'extend',
+      { kind: 'circuit_breaker', stepId: 'build', reason: 'max_rounds', rounds: 10, elapsedMs: 60000, limit: 10 },
+      'Add 5 rounds and continue',
+      'tasks.extendCircuitBreaker',
+      true,
+    ],
+  ];
+
+  for (const [label, need, buttonLabel, method, checksAuth] of cases) {
+    const app = await screenWithNeeds([need], { verifyResult: 'canceled' });
+    app.store.taskViews['h1/t1'] = parseTaskView(rawTask([need], taskExtra), 'h1', 'Mac');
+    const screen = Object.assign(new TaskScreen.struct(), {
+      store: app.store,
+      hostId: 'h1',
+      taskId: 't1',
+      palette: { desk: '#F6F6F7' },
+      lang: 'en',
+    });
+    const dock = mountedComponent(screen, TaskDock);
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    all(dock, 'TextInput')[0].onChange[0](`keep ${label}`);
+    assert.equal(app.store.inboxNotes.size, 1, `${label}: saved in store.inboxNotes`);
+
+    const press = async () => {
+      const btn = controls(dock).find(c => c.label.includes(buttonLabel));
+      assert.ok(btn, `${label}: missing button ${buttonLabel}`);
+      btn.press();
+      await settle();
+    };
+
+    // Canceled verification keeps the note.
+    if (checksAuth) {
+      await press();
+      assert.equal(app.sent.length, 0, `${label}: canceled verification sends nothing`);
+      assert.equal(dock.noteText, `keep ${label}`, `${label}: note stays after cancel`);
+      assert.equal(app.store.inboxNotes.size, 1, `${label}: stored note stays after cancel`);
+    }
+
+    // Server error keeps the note.
+    app.securityLock.verifySensitiveAction = async () => 'success';
+    const link = app.store.connections.get('h1');
+    const normalSend = link.send;
+    link.send = async raw => {
+      const req = JSON.parse(raw);
+      app.sent.push(req);
+      app.store.clients.get('h1').receive({
+        type: 'response',
+        id: req.id,
+        error: { code: 'failed', message: 'Boom' },
+      });
+    };
+    await press();
+    assert.equal(dock.noteText, `keep ${label}`, `${label}: note stays after failure`);
+    assert.equal(app.store.inboxNotes.size, 1, `${label}: stored note stays after failure`);
+
+    // Disconnected host keeps the note.
+    const savedConn = app.store.connections.get('h1');
+    app.store.connections.delete('h1');
+    app.store.hosts[0].status = 'offline';
+    const offlineScreen = Object.assign(new TaskScreen.struct(), {
+      store: app.store,
+      hostId: 'h1',
+      taskId: 't1',
+      palette: { desk: '#F6F6F7' },
+      lang: 'en',
+    });
+    const offlineDock = mountedComponent(offlineScreen, TaskDock);
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    assert.equal(offlineDock.noteText, `keep ${label}`, `${label}: note still visible when offline`);
+    assert.equal(app.store.inboxNotes.size, 1, `${label}: stored note stays when offline`);
+
+    // Reconnect and send successfully: clears stored note so same step waiting again starts empty.
+    app.store.connections.set('h1', savedConn);
+    app.store.hosts[0].status = 'online';
+    link.send = normalSend;
+    const onlineScreen = Object.assign(new TaskScreen.struct(), {
+      store: app.store,
+      hostId: 'h1',
+      taskId: 't1',
+      palette: { desk: '#F6F6F7' },
+      lang: 'en',
+    });
+    const onlineDock = mountedComponent(onlineScreen, TaskDock);
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    controls(onlineDock).find(c => c.label.includes(buttonLabel)).press();
+    await settle();
+    assert.equal(app.sent.at(-1).method, method, `${label}: sent ${method}`);
+    assert.equal(app.sent.at(-1).params.note, `keep ${label}`, `${label}: note included in payload`);
+    assert.equal(app.store.inboxNotes.size, 0, `${label}: stored note cleared after success`);
+
+    // Same step waits again -> input starts empty.
+    app.store.taskViews['h1/t1'] = parseTaskView(rawTask([need], taskExtra), 'h1', 'Mac');
+    const reopened = Object.assign(new TaskScreen.struct(), {
+      store: app.store,
+      hostId: 'h1',
+      taskId: 't1',
+      palette: { desk: '#F6F6F7' },
+      lang: 'en',
+    });
+    const reopenedDock = mountedComponent(reopened, TaskDock);
+    assert.equal(reopenedDock.noteText, '', `${label}: empty when step waits again`);
+  }
+});
+
+test('TaskDock and TaskDocumentScreen share review notes, survive failure, sync on close, and do not resend sent notes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const reviewNeed = { kind: 'review', stepId: 'plan', roundId: 'r1' };
+  const docTaskExtra = {
+    steps: [{ id: 'plan', name: 'Plan', state: 'needs_you' }],
+    workflow: {
+      format: 1,
+      name: 'Ship',
+      description: '',
+      steps: [{ id: 'plan', name: 'Plan', by: 'agent', prompt: '', outcomes: [] }],
+    },
+    rounds: [{
+      id: 'r1',
+      stepId: 'plan',
+      n: 1,
+      state: 'reviewing',
+      document: { artifactId: 'doc1', version: 1, title: 'Plan' },
+    }],
+  };
+  const { store, screen } = await screenWithNeeds([reviewNeed]);
+  store.taskViews['h1/t1'] = parseTaskView(rawTask([reviewNeed], docTaskExtra), 'h1', 'Mac');
+  store.readArtifactDocumentMarkdown = async () => '# Plan\n\nDraft text';
+
+  const reviews = [];
+  let failReview = true;
+  let reviewReturnsNeeds = [reviewNeed];
+  const link = store.connections.get('h1');
+  link.send = async raw => {
+    const req = JSON.parse(raw);
+    const client = store.clients.get('h1');
+    if (req.method === 'artifacts.watch' || req.method === 'artifacts.unwatch') {
+      return client.receive({ type: 'response', id: req.id, result: null });
+    }
+    if (req.method === 'artifacts.list') {
+      return client.receive({
+        type: 'response',
+        id: req.id,
+        result: [{ id: 'doc1', title: 'Plan', version: 1, project: '/repo', sessionId: 's1', updatedAt: 1, type: 'document' }],
+      });
+    }
+    if (req.method === 'artifacts.comments') {
+      return client.receive({ type: 'response', id: req.id, result: [] });
+    }
+    if (req.method === 'tasks.review') {
+      reviews.push(req);
+      if (failReview) {
+        return client.receive({
+          type: 'response',
+          id: req.id,
+          error: { code: 'failed', message: 'Network hiccup' },
+        });
+      }
+      return client.receive({
+        type: 'response',
+        id: req.id,
+        result: rawTask(reviewReturnsNeeds, docTaskExtra),
+      });
+    }
+    return client.receive({ type: 'response', id: req.id, result: null });
+  };
+
+  // Remount dock on the task with document review.
+  const activeDock = mountedComponent(screen, TaskDock);
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  all(activeDock, 'TextInput')[0].onChange[0]('Note from dock');
+  assert.equal(activeDock.noteText, 'Note from dock');
+
+  // Open document page: sees the dock note.
+  let backs = 0;
+  const openDoc = () => open(TaskDocumentScreen, {
+    store,
+    hostId: 'h1',
+    taskId: 't1',
+    artifactId: 'doc1',
+    version: 1,
+    docTitle: 'Plan',
+    reviewRoundId: 'r1',
+    palette: {},
+    lang: 'en',
+    onBack: () => { backs++; },
+  });
+  const doc1 = openDoc();
+  await settle();
+  assert.equal(doc1.reviewNote, 'Note from dock');
+
+  // Send back from document page fails -> sent with dock note, note kept on doc and in store.
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  controls(doc1).find(c => c.label.includes('Send back')).press();
+  await settle();
+  assert.equal(reviews.length, 1);
+  assert.deepEqual(reviews[0].params, { taskId: 't1', roundId: 'r1', approve: false, note: 'Note from dock' });
+  assert.equal(doc1.reviewNote, 'Note from dock');
+  assert.equal(backs, 0);
+
+  // Edit note on document page -> revision does NOT bump per keystroke; bumps once on close.
+  const revBefore = store.workflowNoteRevision;
+  const docInput = all(doc1, 'TextInput').at(-1);
+  docInput.onChange[0]('Edited on doc 1');
+  docInput.onChange[0]('Edited on doc 2');
+  assert.equal(store.workflowNoteRevision, revBefore);
+  doc1.aboutToDisappear();
+  assert.equal(store.workflowNoteRevision, revBefore + 1);
+
+  // Returning to TaskScreen updates the mounted TaskDock to the edited note.
+  const syncedDock = mountedComponent(screen, TaskDock);
+  assert.strictEqual(syncedDock, activeDock);
+  assert.equal(syncedDock.noteText, 'Edited on doc 2');
+
+  // Reopen document page, send back succeeds -> sends edited note, clears draft, bumps revision on close.
+  failReview = false;
+  const doc2 = openDoc();
+  await settle();
+  assert.equal(doc2.reviewNote, 'Edited on doc 2');
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  const revBeforeSend = store.workflowNoteRevision;
+  controls(doc2).find(c => c.label.includes('Send back')).press();
+  await settle();
+  assert.equal(reviews.length, 2);
+  assert.deepEqual(reviews[1].params, { taskId: 't1', roundId: 'r1', approve: false, note: 'Edited on doc 2' });
+  assert.equal(store.inboxNotes.size, 0);
+  assert.equal(backs, 1);
+  doc2.aboutToDisappear();
+  assert.equal(store.workflowNoteRevision, revBeforeSend + 1);
+
+  // Dock refreshes on return and has an empty note, so a subsequent send does not carry the already-sent note.
+  const dockAfter = mountedComponent(screen, TaskDock);
+  assert.equal(dockAfter.noteText, '');
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  controls(dockAfter).find(c => c.label.includes('Send back')).press();
+  await settle();
+  assert.equal(reviews.length, 3);
+  assert.equal(reviews[2].params.note, undefined);
 });
