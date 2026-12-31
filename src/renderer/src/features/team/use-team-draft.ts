@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { TeamFormFields, TeamFormScope } from '@shared/teams'
+import type { TeamFormFields, TeamFormScope, TeamsApi } from '@shared/teams'
 import { setPendingFlush } from '@renderer/lib/pending-flush'
 import { isWeb } from '@renderer/lib/platform'
 
@@ -18,13 +18,28 @@ const differs = (a: TeamFormFields, b: TeamFormFields) =>
 
 // A reopened editor waits for the last write, including a write delayed by the first read.
 const writes = new Map<string, Promise<boolean>>()
+// An unwritten edit already lives in the window's quit listener. Reconnect
+// that listener to the same account and form when the user returns.
+const detached = new Map<string, ReturnType<typeof createEditor>>()
 
 function editorFor(key: string) {
   const request = window.kettu?.teams?.formDraft
   if (!request || isWeb) return null
+  const previous = detached.get(key)
+  return previous?.request === request ? previous : createEditor(key, request)
+}
+
+function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) {
   const scope = JSON.parse(key) as TeamFormScope
   let listener: Listener | undefined
+  let lastEdit: Edit | undefined
+  let issue: Issue | null = null
+  const notify = (value: Issue | null) => {
+    issue = value
+    listener?.issue(value)
+  }
   let reading: Promise<TeamFormFields | null> | undefined
+  let loaded: TeamFormFields | null | undefined
   let writing: Promise<boolean> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending: Edit | undefined
@@ -37,13 +52,15 @@ function editorFor(key: string) {
     reading = result
     void result.then(
       (value) => {
-        if (reading === result) listener?.loaded(value)
+        if (reading !== result) return
+        loaded = value
+        listener?.loaded(value)
       },
       () => {
         if (reading !== result) return
         reading = undefined
         listener?.loaded(null)
-        listener?.issue('failed')
+        notify('failed')
       },
     )
     return result
@@ -51,7 +68,7 @@ function editorFor(key: string) {
   const enqueue = (run: () => Promise<boolean>, retry?: Edit) => {
     const previous = writes.get(key)
     const result = (previous ? previous.then(run) : run()).catch(() => {
-      listener?.issue('failed')
+      notify('failed')
       return false
     })
     writing = result
@@ -62,7 +79,11 @@ function editorFor(key: string) {
       // A failed autosave is still work. Retry the same revision on quit without
       // invalidating the warning the user already acknowledged.
       if (!ok && retry) pending = retry
-      else setPendingFlush(flush, false)
+      else {
+        lastEdit = undefined
+        if (detached.get(key) === editor) detached.delete(key)
+        setPendingFlush(flush, false)
+      }
     })
     return result
   }
@@ -81,43 +102,53 @@ function editorFor(key: string) {
         const changed = Object.fromEntries(fields.map((k) => [k, before[k] ?? '']))
         const stored = await request({ ...scope, values, changed })
         if (!stored) {
-          listener?.issue('skipped')
+          notify('skipped')
           return false
         }
         if (fields.some((k) => (stored[k] ?? '') !== (values[k] ?? ''))) {
-          listener?.issue(stored)
+          notify(stored)
           return false
         }
         // The other window's fields have not been displayed in this editor.
         written = edit.edits
       }
-      listener?.issue(null)
+      notify(null)
       return true
     }, edit)
   }
   const change = (initial: TeamFormFields, edits: Partial<TeamFormFields>) => {
     revision++
     pending = { initial, edits }
+    lastEdit = pending
     setPendingFlush(flush, true)
     clearTimeout(timer)
     timer = setTimeout(flush, 300)
   }
   const replace = (fields: TeamFormFields) => {
     clearTimeout(timer)
+    lastEdit = undefined
+    issue = null
     pending = undefined
     writing = undefined
     written = {}
+    loaded = fields
     reading = Promise.resolve(fields)
     revision++
     listener?.replace(fields)
     setPendingFlush(flush, false)
   }
-  return {
+  const editor = {
+    request,
     attach(next: Listener) {
+      if (detached.get(key) === editor) detached.delete(key)
       listener = next
-      void read().then(next.loaded, () => {})
+      if (lastEdit) next.replace(lastEdit.initial, lastEdit.edits)
+      next.issue(issue)
+      if (loaded !== undefined) next.loaded(loaded)
+      else void read()
       return () => {
         listener = undefined
+        if (lastEdit) detached.set(key, editor)
       }
     },
     change,
@@ -126,16 +157,17 @@ function editorFor(key: string) {
       if (pending) void flush()
       else
         void read().then(
-          () => listener?.issue(null),
+          () => notify(null),
           () => {},
         )
     },
     resolve(fields: TeamFormFields, keep: boolean) {
       if (writing && !pending) return
       const edit = pending
+      const before = { ...(loaded ?? edit?.initial), ...written }
       const local = Object.fromEntries(
         fieldsOf(edit?.edits ?? {})
-          .filter((k) => edit?.edits[k] !== written[k])
+          .filter((k) => (edit?.edits[k] ?? '') !== (before[k] ?? ''))
           .map((k) => [k, edit?.edits[k]]),
       )
       replace(fields)
@@ -152,18 +184,19 @@ function editorFor(key: string) {
         if (start !== revision || !listener) return false
         if (latest && differs(values, latest)) {
           replace(latest)
-          listener.issue('review')
+          notify('review')
           return false
         }
         return true
       } catch {
-        listener?.issue('failed')
+        notify('failed')
         return false
       }
     },
     discard(values: TeamFormFields) {
       clearTimeout(timer)
       revision++
+      lastEdit = undefined
       pending = undefined
       void enqueue(async () => {
         await request({ ...scope, values, discard: true })
@@ -171,6 +204,7 @@ function editorFor(key: string) {
       })
     },
   }
+  return editor
 }
 
 export function useTeamDraft(scope: TeamFormScope | null, initial: TeamFormFields = { name: '' }) {

@@ -235,6 +235,45 @@ it('requires review before publishing a draft with content saved in another wind
   expect(editor.getByRole('alert').textContent).toMatch(/review|refresh|reopen|check|compare/i)
 })
 
+it.each(['Use saved draft', 'Keep my edits'])(
+  'resolves a conflict without reapplying a reverted name (%s)',
+  async (choice) => {
+    const before = { name: 'Draft', body: 'Before', kind: 'skill' as const }
+    const latest = { ...before, name: 'Renamed elsewhere', body: 'Other text' }
+    const formDraft = vi
+      .fn<NonNullable<TeamsApi['formDraft']>>()
+      .mockResolvedValueOnce(before)
+      .mockResolvedValueOnce(latest)
+      .mockImplementation(async ({ values }) => values ?? latest)
+    const view = await openPage({ formDraft }, null)
+    fireEvent.click(view.getByText('Publish…'))
+    await settle()
+    const name = view.getByLabelText('Resource name')
+    fireEvent.change(name, { target: { value: 'Temporary' } })
+    fireEvent.change(name, { target: { value: before.name } })
+    fireEvent.change(view.getByRole('textbox', { name: 'Content' }), {
+      target: { value: 'My text' },
+    })
+    window.dispatchEvent(new Event('pagehide'))
+    await settle()
+    expect(view.getByRole('alert').textContent).toContain(latest.body)
+    fireEvent.click(view.getByRole('button', { name: choice }))
+    window.dispatchEvent(new Event('pagehide'))
+    await settle()
+    expect(view.getByDisplayValue(latest.name)).toBeTruthy()
+    expect(view.queryByRole('alert')).toBeNull()
+    if (choice === 'Keep my edits') {
+      expect(view.getByDisplayValue('My text')).toBeTruthy()
+      expect(formDraft).toHaveBeenLastCalledWith(
+        expect.objectContaining({ changed: { body: latest.body } }),
+      )
+    } else {
+      expect(view.getByDisplayValue(latest.body)).toBeTruthy()
+      expect(formDraft).toHaveBeenCalledTimes(2)
+    }
+  },
+)
+
 it.each(['skip', 'error'])(
   'keeps unwritten fields and warns on exit after an automatic save (%s)',
   async (failure) => {
@@ -304,6 +343,47 @@ it('retries a failed read before writing and omits edits undone before saving', 
   expect(formDraft).toHaveBeenLastCalledWith(
     expect.objectContaining({ changed: { body: 'Old text' } }),
   )
+})
+
+it('ignores a late read when moving from a new draft to an existing resource', async () => {
+  const read = Promise.withResolvers<TeamFormFields>()
+  const formDraft = vi.fn(({ resourceId }: TeamFormRequest) =>
+    resourceId ? Promise.resolve(null) : read.promise,
+  )
+  const view = await openPage({ formDraft }, null)
+  showSharedResource('admin')
+  fireEvent.click(view.getByText('Publish…'))
+  fireEvent.click(view.getAllByRole('button', { name: 'Edit' }).at(-1)!)
+  await settle()
+  expect(view.getByDisplayValue('Original')).toBeTruthy()
+  read.resolve({ name: 'Another draft', body: 'Unrelated text', kind: 'skill' })
+  await settle()
+  expect(view.getByDisplayValue('Original')).toBeTruthy()
+  expect(view.queryByDisplayValue('Unrelated text')).toBeNull()
+})
+
+it('restores unsaved edits after leaving and reopening the same form', async () => {
+  let failed = true
+  const formDraft = vi.fn(async ({ values }: TeamFormRequest) => {
+    if (!values) return null
+    if (failed) throw new Error('disk full')
+    return values
+  })
+  const first = await openPage({ formDraft }, null)
+  fireEvent.click(first.getByText('Publish…'))
+  await settle()
+  fireEvent.change(first.getByLabelText('Resource name'), { target: { value: 'Still here' } })
+  first.unmount()
+  await settle()
+  const second = await openPage({ formDraft }, null)
+  fireEvent.click(second.getByText('Publish…'))
+  await settle()
+  expect(second.getByDisplayValue('Still here')).toBeTruthy()
+  failed = false
+  fireEvent.click(second.getByRole('button', { name: 'Retry' }))
+  await settle()
+  expect(formDraft).toHaveBeenCalledTimes(3)
+  expect(second.queryByRole('alert')).toBeNull()
 })
 
 it('keeps saved fields when typing before the draft arrives and leaving', async () => {
