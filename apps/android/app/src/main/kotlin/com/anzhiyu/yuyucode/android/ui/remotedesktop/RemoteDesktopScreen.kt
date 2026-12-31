@@ -125,7 +125,6 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
-import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.common.rememberScreenRotation
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
@@ -289,13 +288,6 @@ fun RemoteDesktopScreen(
     }
     val voiceShown = canControl && (voice.active || voicePreview != null)
 
-    // The system keyboard also closes from its own button or a back gesture.
-    val imeVisible by rememberImeVisibleState()
-    var imeWasVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(imeVisible, keyboardOpen) {
-        if (keyboardOpen && imeWasVisible && !imeVisible) keyboardOpen = false
-        imeWasVisible = keyboardOpen && imeVisible
-    }
     LaunchedEffect(session.viewerId, canControl) {
         voice.cancel()
         if (!canControl) keyboardOpen = false
@@ -803,6 +795,7 @@ fun RemoteDesktopScreen(
             }
             if (keyboardOpen) {
                 RemoteDesktopKeyboard(
+                    access = controller.clipboardAccess,
                     bottom = keyboardBottom,
                     width = maxWidth.value,
                     height = maxHeight.value,

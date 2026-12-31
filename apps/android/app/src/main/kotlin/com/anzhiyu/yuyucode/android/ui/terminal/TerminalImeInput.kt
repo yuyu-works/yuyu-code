@@ -513,6 +513,7 @@ internal fun isHandledByComposeKeyboardActions(editorAction: Int): Boolean = whe
 internal class TerminalImeInputController(
     private val nowMs: () -> Long = { SystemClock.uptimeMillis() },
     private val crossChannelDedupWindowMs: Long = DEFAULT_CROSS_CHANNEL_DEDUP_WINDOW_MS,
+    private val acceptsEdits: () -> Boolean = { true },
 ) {
     private var currentFieldValue: TextFieldValue = EMPTY_VALUE
     private var pendingFlushedPrefix: String = ""
@@ -537,6 +538,7 @@ internal class TerminalImeInputController(
         next: TextFieldValue,
         hasStickyModifier: Boolean = false,
     ): TerminalImeTextChange {
+        if (!acceptsEdits()) return TerminalImeTextChange(currentFieldValue, null, resetGeneration)
         if (next.text.isEmpty()) {
             currentFieldValue = EMPTY_VALUE
             pendingFlushedPrefix = ""

@@ -3,9 +3,14 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import com.anzhiyu.yuyucode.android.system.AppLockAndPrivacyTest.FakeAppLockPrefs
 import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import kotlinx.coroutines.CompletableDeferred
@@ -14,6 +19,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -70,6 +76,57 @@ class RemoteDesktopFocusTest {
             assertTrue(viewer.isClosed)
         } finally {
             h.tearDown()
+        }
+    }
+
+    @Test
+    fun aTemporaryOverlayKeepsImeCompositionAndReleasesHeldKeysWithoutTyping() = runTest {
+        for (pause in listOf(false, true)) for (loseWindow in listOf(false, true)) {
+            if (!loseWindow && !pause) continue
+            val h = createHarness(paused = true)
+            val c = h.controller
+            val page = Page(c)
+            try {
+                page.resume()
+                runCurrent()
+                val viewer = requireNotNull(h.transport).openedSessions.single()
+                bringToLive(viewer, RemoteDesktopRouteKind.P2P)
+                renderVideo(viewer)
+                val ime = DesktopIme(c.clipboardAccess)
+                c.openKeyboard {}
+                assertFalse(ime.dismissed(true))
+                val composing = TextFieldValue("ni", TextRange(2), TextRange(0, 2))
+                assertNull(ime.field.onTextFieldValueChange(composing).bytesToSend)
+                val shift = RemoteDesktopInputEvent.Key("ShiftLeft", RemoteDesktopKeyAction.DOWN)
+                c.sendInput(shift)
+                if (loseWindow) c.clipboardAccess.onWindowFocusChanged(false)
+                if (pause) page.pause()
+                assertFalse(c.clipboardAccess.acceptsInput)
+                assertTrue(c.uiState.value.canControl)
+                assertFalse(ime.dismissed(false))
+                for (edit in listOf(TextFieldValue("ni"), TextFieldValue(""))) {
+                    val ignored = ime.field.onTextFieldValueChange(edit)
+                    assertNull(ignored.bytesToSend)
+                    assertEquals(composing, ignored.nextFieldValue)
+                }
+                c.screenInput.send(RemoteDesktopInputEvent.Text("blocked"))
+                fun inputs() = viewer.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+                assertEquals(listOf(shift, shift.copy(action = RemoteDesktopKeyAction.UP)), inputs())
+                if (pause) page.resume()
+                if (loseWindow) c.clipboardAccess.onWindowFocusChanged(true)
+                assertFalse(ime.dismissed(false))
+                assertFalse(ime.dismissed(true))
+                assertTrue(ime.field.hasActiveComposition)
+                val committed = ime.field.onTextFieldValueChange(TextFieldValue("你"))
+                val text = RemoteDesktopInputEvent.Text(requireNotNull(committed.bytesToSend))
+                c.screenInput.send(text)
+                assertEquals(RemoteDesktopInputEvent.Text("你"), inputs().last())
+                assertTrue(ime.dismissed(false))
+                page.lifecycle.currentState = Lifecycle.State.CREATED
+                assertFalse(c.uiState.value.canControl)
+            } finally {
+                h.tearDown()
+            }
         }
     }
 
