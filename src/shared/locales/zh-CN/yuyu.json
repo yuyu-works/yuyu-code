@@ -673,8 +673,6 @@
     "noStun": "跨网 P2P 暂不可用，目前只有同一网络里的设备能直连。"
   },
   "remoteDesktop": {
-    "watchHint": "切换到操作模式后，就能使用鼠标和键盘。",
-    "requestControl": "在这里操作",
     "displayWaiting": "正在等待这块显示器的画面…",
     "frameTimeout": "未能及时收到画面，请重试。"
   },

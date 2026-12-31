@@ -650,86 +650,6 @@ it.each(['win32', 'darwin', 'linux'] as const)(
   },
 )
 
-it('hides only an idle local pointer and restores it on motion, exit, menus or control', () => {
-  vi.useFakeTimers()
-  try {
-    renderViewerStyles()
-    const { container } = mount({ mode: 'view' })
-    const canvas = container.querySelector('canvas')!
-    const cursor = () => getComputedStyle(canvas).cursor
-    fireEvent.pointerMove(canvas)
-    act(() => vi.advanceTimersByTime(1999))
-    expect(cursor()).not.toBe('none')
-    act(() => vi.advanceTimersByTime(1))
-    expect(cursor()).toBe('none')
-    fireEvent.pointerMove(canvas)
-    expect(cursor()).not.toBe('none')
-    act(() => vi.advanceTimersByTime(2000))
-    fireEvent.pointerLeave(canvas)
-    expect(cursor()).not.toBe('none')
-    fireEvent.pointerMove(canvas)
-    act(() => vi.advanceTimersByTime(2000))
-    fireEvent.click(button('Stream diagnostics'))
-    expect(cursor()).not.toBe('none')
-    fireEvent.pointerMove(canvas)
-    act(() => vi.advanceTimersByTime(2500))
-    expect(cursor()).not.toBe('none')
-    fireEvent.click(button('Stream diagnostics'))
-    fireEvent.pointerMove(canvas)
-    act(() => vi.advanceTimersByTime(2000))
-    expect(cursor()).toBe('none')
-    patch({ mode: 'control' })
-    expect(cursor()).not.toBe('none')
-  } finally {
-    vi.useRealTimers()
-  }
-})
-
-it.each(['wheel', 'key', 'click'])(
-  'offers control once on %s, then only on another click',
-  async (action) => {
-    const toggle = vi.spyOn(sessions, 'toggleRemoteDesktopReadOnly').mockResolvedValue()
-    const { container } = mount({ mode: 'view' })
-    const canvas = container.querySelector('canvas')!
-    const key = () =>
-      fireEvent.keyDown(container.querySelector('.k-rd-stage')!, { key: 'a', code: 'KeyA' })
-    const hint = () => container.querySelector<HTMLButtonElement>('.k-rd-tag .k-rd-btn')
-    vi.useFakeTimers()
-    try {
-      if (action === 'wheel') fireEvent.wheel(canvas, { deltaY: 2 })
-      if (action === 'key') key()
-      if (action === 'click') fireEvent.click(canvas)
-      expect(hint()?.textContent).toBe('Request control')
-      expect(toggle).not.toHaveBeenCalled()
-      act(() => vi.advanceTimersByTime(6000))
-      patch({ phase: 'reconnecting', hasFirstFrame: false })
-      patch({ phase: 'live', hasFirstFrame: true })
-      key()
-      fireEvent.wheel(canvas, { deltaY: 2 })
-      expect(hint()).toBeNull()
-      fireEvent.click(canvas)
-      await act(async () => {
-        fireEvent.click(hint()!)
-      })
-      expect(toggle).toHaveBeenCalledExactlyOnceWith('studio')
-      patch({ mode: 'control' })
-      expect(hint()).toBeNull()
-      patch({ mode: 'view' })
-      key()
-      expect(hint()).toBeTruthy()
-      patch({
-        activeController: { viewerId: 'b', deviceId: 'phone', deviceName: 'Phone', via: 'direct' },
-      })
-      fireEvent.click(canvas)
-      expect(hint()).toBeNull()
-      expect(button('Take over')).toBeTruthy()
-      expect(toggle).toHaveBeenCalledTimes(1)
-    } finally {
-      vi.useRealTimers()
-    }
-  },
-)
-
 function fullscreenViewer(theme = 'light', props: Partial<RemoteDesktopViewerProps> = {}) {
   const { container } = mount({}, props)
   const page = container.querySelector('.k-rd-page')!
@@ -975,28 +895,5 @@ it('can opt out of shortcut capture on exit through the folded full-screen toolb
     expect(send.mock.lastCall?.[3]?.captureShortcuts).toBe(false)
   } finally {
     restore()
-  }
-})
-
-it('hides the stationary pointer again after focus returns over the picture', () => {
-  vi.useFakeTimers()
-  try {
-    renderViewerStyles()
-    const { container } = mount({ mode: 'view' })
-    const canvas = container.querySelector('canvas')!
-    const matches = canvas.matches.bind(canvas)
-    vi.spyOn(canvas, 'matches').mockImplementation(
-      (selector) => selector === ':hover' || matches(selector),
-    )
-    fireEvent.pointerMove(canvas)
-    act(() => vi.advanceTimersByTime(2000))
-    expect(getComputedStyle(canvas).cursor).toBe('none')
-    fireEvent.blur(window)
-    expect(getComputedStyle(canvas).cursor).not.toBe('none')
-    fireEvent.focus(window)
-    act(() => vi.advanceTimersByTime(2000))
-    expect(getComputedStyle(canvas).cursor).toBe('none')
-  } finally {
-    vi.useRealTimers()
   }
 })

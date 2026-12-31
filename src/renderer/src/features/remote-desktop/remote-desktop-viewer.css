@@ -518,10 +518,6 @@
   cursor: default;
 }
 
-.k-rd-canvas[data-readonly='true'][data-idle] {
-  cursor: none;
-}
-
 /* Read-only tag over the picture */
 .k-rd-viewport .k-rd-tag {
   position: absolute;
@@ -539,17 +535,6 @@
   font-size: var(--text-caption);
   font-weight: var(--weight-medium);
   pointer-events: none;
-}
-
-.k-rd-viewport .k-rd-tag:has(button) {
-  height: auto;
-  max-width: calc(100% - 20px);
-  flex-wrap: wrap;
-  padding: 4px 4px 4px 10px;
-}
-
-.k-rd-tag .k-rd-btn {
-  pointer-events: auto;
 }
 
 /* Percentages in the transform refer to the whole viewport, independent of the glyph size. */
