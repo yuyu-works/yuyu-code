@@ -40,8 +40,8 @@ import org.junit.jupiter.api.Test
 class RemoteDesktopShortcutsTest {
     private val saved = hashMapOf<String, Any?>()
     private fun prefs() = RemoteDesktopPrefs(settings(saved), false)
-    private fun ControllerHarness.list(mac: Boolean = true, server: String = "one") =
-        DesktopShortcutList(host, prefs(), server, mac)
+    private fun ControllerHarness.list(mac: Boolean = true, server: String = "one", accountId: String? = null) =
+        DesktopShortcutList(host, prefs(), server, mac, accountId)
     private val save = RemoteShortcut.presets.single { it.id == "save" }
     private val combo = RemoteShortcut.custom(RemoteShortcutKey("KeyK", listOf(RemoteDesktopModifier.SHIFT)), "Commit")
 
@@ -109,6 +109,37 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
+    fun olderHostSeparatesAccountsAndSignedOutEditsWithoutSync() = runTest {
+        fun channel() = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) }
+        val h = createHarness(channel = channel())
+        val other = createHarness(channel = channel(), hostKey = ByteArray(32) { 0x22 })
+        try {
+            renderVideo(connect(h))
+            val state = h.host.state.value
+            h.list(accountId = "first").edit { listOf(combo) }
+            val second = h.list(accountId = "second")
+            assertEquals(RemoteShortcut.defaults, second.items(state))
+            second.edit { listOf(save) }
+            val signedOut = h.list()
+            assertEquals(RemoteShortcut.defaults, signedOut.items(state))
+            signedOut.edit { emptyList() }
+
+            assertEquals(listOf(combo), h.list(accountId = "first").items(state))
+            assertEquals(listOf(save), h.list(accountId = "second").items(state))
+            assertTrue(h.list().items(state).isEmpty())
+            assertEquals(RemoteShortcut.defaults, h.list(mac = false, accountId = "first").items(state))
+            renderVideo(connect(other))
+            assertTrue(other.host.state.value.hostSettingsLoaded)
+            assertEquals(RemoteShortcut.defaults, other.list(accountId = "first").items(other.host.state.value))
+            runCurrent()
+            assertEquals(0, h.channel.count("settings.update") + other.channel.count("settings.update"))
+        } finally {
+            other.tearDown()
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun phonesShareOnlyTheEditedListAndALateReplyCannotOverrideANewerPush() = runTest {
         var lists = buildJsonObject { put("windows", JsonArray(emptyList())) }
         val phones = mutableListOf<FakeHostChannel>()
@@ -134,7 +165,7 @@ class RemoteDesktopShortcutsTest {
         var other: ControllerHarness? = null
         try {
             renderVideo(connect(a))
-            val first = a.list()
+            val first = a.list(accountId = "first")
             assertEquals(RemoteShortcut.defaults, first.items(a.host.state.value))
             first.edit { listOf(combo, save) }
             assertEquals(listOf(combo, save), first.items(a.host.state.value))
@@ -144,7 +175,7 @@ class RemoteDesktopShortcutsTest {
             ), writes.single())
             val b = createHarness(channel = phone()).also { other = it }
             renderVideo(connect(b))
-            val second = b.list()
+            val second = b.list(accountId = "second")
             assertEquals(listOf(combo, save), second.items(b.host.state.value))
             second.edit { it.reversed() }
             runCurrent()

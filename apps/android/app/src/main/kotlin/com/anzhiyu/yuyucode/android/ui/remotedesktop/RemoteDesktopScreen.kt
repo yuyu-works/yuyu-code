@@ -250,8 +250,12 @@ fun RemoteDesktopScreen(
     val zoomed by remember(host.id) { derivedStateOf { viewport.zoom > ZOOMED } }
 
     val canControl = session.canControl && !localTouchLocked
-    val shortcuts = remember(host, isMacHost, prefs) {
-        DesktopShortcutList(host, prefs, app.state.value.activeInstance.key, isMacHost)
+    val settings by app.state.collectAsState()
+    val account by app.account.status.collectAsState()
+    val serverKey = settings.activeInstance.key
+    val accountId = account.accountOrNull?.profile?.id
+    val shortcuts = remember(host, isMacHost, prefs, serverKey, accountId) {
+        DesktopShortcutList(host, prefs, serverKey, isMacHost, accountId)
     }
     var editingShortcuts by remember(shortcuts, session.viewerId, canControl, session.allowsShortcuts) { mutableStateOf(false) }
     val otherController = session.activeController?.deviceName?.takeIf { it.isNotBlank() }
@@ -637,8 +641,6 @@ fun RemoteDesktopScreen(
             )
 
             val region by app.regionSnapshot.collectAsState()
-            val settings by app.state.collectAsState()
-            val account by app.account.status.collectAsState()
             val nodes = if ((panelOpen || session.previousNode != null) &&
                 account is AccountStatus.SignedIn && !settings.localMode && settings.relayEnabled &&
                 !settings.officialNodesOnly && controller.allowsNodes()

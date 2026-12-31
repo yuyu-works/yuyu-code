@@ -16,9 +16,10 @@ internal class DesktopShortcutList(
     private val prefs: RemoteDesktopPrefs,
     server: String,
     mac: Boolean,
+    accountId: String?,
 ) {
     private val os = if (mac) "mac" else "windows"
-    private val owner = "$server/${host.id}/$os"
+    private val owner = "$server/${host.id}/$os/" + (accountId?.let { "account:$it" } ?: "signed-out")
     private var local by mutableStateOf(runCatching {
         RemoteShortcut.read(prefs.shortcuts(owner)?.let { Json.parseToJsonElement(it) })
     }.getOrDefault(RemoteShortcut.defaults))
