@@ -2,13 +2,14 @@
 // database and reads the agents' logs. Main builds it with `?modulePath` and passes its path in
 // `host:init`.
 
-import { parentPort, workerData } from 'node:worker_threads'
+import { parentPort, receiveMessageOnPort, workerData } from 'node:worker_threads'
 import type { UsageRequest } from './protocol'
 import { LOG_READERS } from './readers'
 import { startUsageService } from './service'
 
 const port = parentPort!
-const handle = startUsageService((workerData as { file: string }).file, LOG_READERS, (reply) =>
-  port.postMessage(reply),
-)
-port.on('message', (request: UsageRequest) => handle(request))
+const handle = startUsageService((workerData as { file: string }).file, LOG_READERS, {
+  reply: (message) => port.postMessage(message),
+  receive: () => receiveMessageOnPort(port)?.message as UsageRequest | undefined,
+})
+port.on('message', handle)
