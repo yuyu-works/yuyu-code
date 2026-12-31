@@ -6,6 +6,8 @@ import type { StateCreator } from 'zustand/vanilla'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
 import type { Platform } from '@shared/platform'
 import type { HostConnection } from '@shared/remote/hosts'
+import { audioMeta, audioTarget, ViewerAudioLane } from '@shared/remote/rd-audio-lane'
+import { audioPair } from '@shared/remote/testing/audio-pair'
 import {
   REMOTE_DESKTOP_ERROR_REASONS,
   type SystemKeyEvent,
@@ -6257,6 +6259,52 @@ describe('full viewer sound', () => {
       expect(line.handle.close).not.toHaveBeenCalled()
     },
   )
+  it('retries an unavailable audio stream once after one second without interrupting control or video', async () => {
+    const { viewer, line } = setup()
+    const pair = audioPair()
+    const lane = new ViewerAudioLane((message) => {
+      if (
+        message.type === 'audio' ||
+        message.type === 'audio-ended' ||
+        message.type === 'audio-error'
+      )
+        viewer.receive(message)
+    })
+    line.listen.mockImplementation((on: boolean, id?: number) => lane.listen(on, id))
+    try {
+      const control = await pair.viewer.openStream({ ...audioTarget, channel: 'rd/control' })
+      const video = await pair.viewer.openStream({ ...audioTarget, channel: 'rd/video' })
+      lane.route((signal) =>
+        pair.viewer.openStream(audioTarget, { meta: audioMeta('rd_1'), signal }),
+      )
+      viewer.toggle()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(pair.taps).toHaveLength(1)
+      const error = { code: 'unavailable', message: 'Audio port closed' } as const
+      await pair.taps[0]!.cancel(error)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(pair.taps).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(pair.taps).toHaveLength(2)
+      await pair.taps[1]!.cancel(error)
+      await vi.advanceTimersByTimeAsync(2500)
+      expect(pair.taps).toHaveLength(2)
+      expect(viewer.snapshot()).toEqual({ on: false, error: 'audio_failed' })
+      const input = vi.fn()
+      const frame = vi.fn()
+      pair.streams.get('rd/control')!.onData(input)
+      video.onData(frame)
+      await control.write(Uint8Array.of(1))
+      await pair.streams.get('rd/video')!.write(Uint8Array.of(2))
+      expect(input).toHaveBeenCalledWith(Uint8Array.of(1))
+      expect(frame).toHaveBeenCalledWith(Uint8Array.of(2))
+    } finally {
+      viewer.attach(null)
+      pair.viewer.close()
+      pair.host.close()
+    }
+  })
+
   it('uses one desktop choice across isolated window origins, including a late stop', async () => {
     const choices = new Map<string, boolean>()
     const preference = async (id: string, value: boolean | null) => {
