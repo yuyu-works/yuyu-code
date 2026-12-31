@@ -814,3 +814,15 @@ test('one turn using two models counts once per agent and once per model', () =>
   assert.equal(stats.usageBreakdown(page, 'agent', 'requests')[0].value, 1);
   assert.deepEqual(stats.usageBreakdown(page, 'model', 'requests').map(r => r.value), [1, 1]);
 });
+
+test('Codex credits follow the computer with the newest limits', () => {
+  const first = computer(a, 'same@example.org', 30);
+  const latest = computer(b, 'same@example.org', 80);
+  first.agents[0].balances = [{ label: 'Balance', amount: 50, currency: 'credits' }];
+  latest.agents[0].balances = [{ label: 'Balance', amount: 0, currency: 'credits' }];
+  const card = () => limits.usageLimitsCards([first, latest]).cards[0];
+  assert.equal(card().readOn, 'b');
+  assert.equal(card().balances[0].amount, 0);
+  delete latest.agents[0].balances;
+  assert.deepEqual(card().balances, []);
+});
