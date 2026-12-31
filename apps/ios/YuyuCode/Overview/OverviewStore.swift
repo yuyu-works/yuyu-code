@@ -412,17 +412,26 @@ final class OverviewStore {
 
   // MARK: - Canonical Waiting Queue (Single Source of Truth)
 
-  private func waitingHandOffs(in app: AppModel) -> [InboxSenderThread] {
-    app.agentInbox.senderThreads().compactMap { thread in
+  private func waitingHandOffs(in app: AppModel, threads: [InboxSenderThread]? = nil) -> [InboxSenderThread] {
+    (threads ?? app.agentInbox.senderThreads()).compactMap { thread in
       guard let host = app.host(thread.hostId) else { return nil }
-      return OverviewWaitingDeduplicator.waitingThread(thread) { app.agentInbox.isArchived($0, on: host) }
+      return OverviewWaitingDeduplicator.waitingThread(thread, nowMs: app.agentInbox.deferrals.nowMs) {
+        app.agentInbox.isArchived($0, on: host)
+      }
     }
+  }
+
+  func inboxBadge(in app: AppModel) -> OverviewBadgeState {
+    let threads = app.agentInbox.senderThreads()
+    let waiting =
+      waitingEntries(in: app, threads: threads).count + (app.teamInstancesEnabled ? app.teams.waiting.count : 0)
+    return .resolve(waitingCount: waiting, threads: threads, nowMs: app.agentInbox.deferrals.nowMs)
   }
 
   /// Deduplicated waiting items across sessions, workflow tasks, routines, and Inbox hand-offs.
   /// Guarantees identical counts across Overview's "Needs you" rows, the "While you were away"
   /// summary card, and the Inbox switcher badge.
-  func waitingEntries(in app: AppModel) -> [OverviewWaitingEntry] {
+  func waitingEntries(in app: AppModel, threads: [InboxSenderThread]? = nil) -> [OverviewWaitingEntry] {
     var blockingOrder: [OverviewWaitingKey] = []
     var blockingNeeds: [OverviewWaitingKey: [NeedItem]] = [:]
     var blockingTitle: [OverviewWaitingKey: String] = [:]
@@ -442,7 +451,7 @@ final class OverviewStore {
 
     var handOffOrder: [OverviewWaitingKey] = []
     var handOffByKey: [OverviewWaitingKey: InboxSenderThread] = [:]
-    for thread in waitingHandOffs(in: app) {
+    for thread in waitingHandOffs(in: app, threads: threads) {
       let key = OverviewWaitingKey.fromInboxSender(
         hostId: thread.hostId,
         sender: thread.sender,

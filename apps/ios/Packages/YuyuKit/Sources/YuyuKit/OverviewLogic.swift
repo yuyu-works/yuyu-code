@@ -773,11 +773,15 @@ public enum OverviewWaitingKey: Hashable, Sendable {
 public enum OverviewWaitingDeduplicator {
   /// In the review queue, an unrelated newer report must never receive the answer to a hand-off.
   public static func waitingThread(
-    _ thread: InboxSenderThread, isArchived: (AgentInboxItem) -> Bool
+    _ thread: InboxSenderThread, nowMs: Double = Date.now.timeIntervalSince1970 * 1000,
+    isArchived: (AgentInboxItem) -> Bool
   ) -> InboxSenderThread? {
     guard !thread.isMuted else { return nil }
     let items = thread.allItems
-    guard let handOff = items.first(where: { $0.kind == .handOff && $0.status == .open && !isArchived($0) })
+    guard
+      let handOff = items.first(where: {
+        $0.kind == .handOff && $0.status == .open && !$0.isDeferred(nowMs: nowMs) && !isArchived($0)
+      })
     else { return nil }
     var result = thread
     result.latest = handOff

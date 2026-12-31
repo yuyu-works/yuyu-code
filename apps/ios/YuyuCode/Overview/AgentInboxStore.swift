@@ -86,10 +86,6 @@ final class AgentInboxStore {
     state.openItems(nowMs: nowMs)
   }
 
-  var unreadOpenMessagesCount: Int {
-    state.unreadOpenCount
-  }
-
   /// All visible Inbox rows, one per sender across all computers, newest first.
   func senderThreads() -> [InboxSenderThread] {
     state.senderThreads(

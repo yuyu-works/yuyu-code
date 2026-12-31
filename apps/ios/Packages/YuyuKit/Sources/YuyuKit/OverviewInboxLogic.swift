@@ -1,12 +1,22 @@
 import Foundation
 import Observation
 
-/// Top-bar badge state for the Home Inbox button: counts ONLY blocking requests (`Needs you`)
-/// across all paired computers. Non-blocking agent messages and ready sessions never increment it,
-/// and zero blocking items hides the badge completely.
+/// Overview and Inbox show waiting groups first, then visible unread messages.
 public enum OverviewBadgeState: Equatable, Sendable {
   case waiting(Int)
+  case unread(Int)
   case hidden
+
+  public static func resolve(waitingCount: Int, threads: [InboxSenderThread], nowMs: Double) -> Self {
+    if waitingCount > 0 { return .waiting(waitingCount) }
+    let count = threads.reduce(0) { $0 + $1.unreadCount(nowMs: nowMs) }
+    return count > 0 ? .unread(count) : .hidden
+  }
+
+  public var isWaiting: Bool {
+    if case .waiting = self { return true }
+    return false
+  }
 
   public static func resolve(waitingCount: Int) -> OverviewBadgeState {
     waitingCount > 0 ? .waiting(waitingCount) : .hidden
@@ -23,14 +33,14 @@ public enum OverviewBadgeState: Equatable, Sendable {
 
   public var count: Int {
     switch self {
-    case .waiting(let n): n
+    case .waiting(let n), .unread(let n): n
     case .hidden: 0
     }
   }
 
   public var displayText: String? {
     switch self {
-    case .waiting(let n): Self.formattedCount(n)
+    case .waiting(let n), .unread(let n): Self.formattedCount(n)
     case .hidden: nil
     }
   }
@@ -474,7 +484,11 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   public func indicator(nowMs: Double) -> InboxTabDot {
     guard !isMuted else { return .none }
     if waitingMessage(nowMs: nowMs) != nil { return .waiting }
-    return allItems.contains(where: \.unread) ? .unread : .none
+    return unreadCount(nowMs: nowMs) > 0 ? .unread : .none
+  }
+
+  fileprivate func unreadCount(nowMs: Double) -> Int {
+    isMuted ? 0 : allItems.count { $0.unread && !$0.isDeferred(nowMs: nowMs) }
   }
 
   /// True when this sender has any unread message and is neither muted nor waiting on a hand-off.
@@ -956,7 +970,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       if scoped.item.kind == .handOff && scoped.item.status == .open && !scoped.item.isDeferred(nowMs: nowMs) {
         return .waiting
       }
-      if scoped.item.unread {
+      if scoped.item.unread && !scoped.item.isDeferred(nowMs: nowMs) {
         anyUnread = true
       }
     }

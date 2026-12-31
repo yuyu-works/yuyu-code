@@ -291,20 +291,18 @@ private struct TabTopBarScrollMask: View {
   }
 }
 
-/// The team Overview glass button (`.overview` Kanban icon): solid `attDot` capsule badge counting
-/// ONLY blocking requests (`Needs you`) across all computers and teams.
-/// Hidden when zero blocking requests wait.
+/// The same waiting or unread count as the Inbox switcher.
 struct OverviewButton: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    let badge = OverviewBadgeState.resolve(waitingCount: app.requests.items(in: app).count + app.teams.waiting.count)
+    let badge = app.overviewStore.inboxBadge(in: app)
     GlassButton(.overview, label: "Overview") {
       app.showOverview(app.teamInstancesEnabled && !app.teams.waiting.isEmpty ? .inbox : .overview)
     }
       .overlay(alignment: .topTrailing) {
-        if case .waiting(let count) = badge {
-          CountBadge(count: count, largest: count > 99 ? 1 : 1.2)
+      if badge.count > 0 {
+        CountBadge(count: badge.count, blue: !badge.isWaiting, largest: badge.count > 99 ? 1 : 1.2)
             .offset(x: 3, y: -3)
             .allowsHitTesting(false)
             .accessibilityHidden(true)

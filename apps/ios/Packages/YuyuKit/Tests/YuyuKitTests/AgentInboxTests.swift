@@ -1256,7 +1256,7 @@ private func sampleInboxItemJSON(
     #expect(doneThread.opensBotPage == true)
     #expect(doneThread.inboxRoute() == nil)
 
-    // 3. Deferring hides the Inbox indicators, but the open hand-off stays in Overview.
+    // 3. The deferred hand-off returns to Overview and Inbox at the same time.
     let nowMs = Date.now.timeIntervalSince1970 * 1000
     let deferredFuture = makeItem(
       id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
@@ -1266,7 +1266,7 @@ private func sampleInboxItemJSON(
     #expect(deferredThread.hasWaitingHandOff == false)
     #expect(deferredThread.opensBotPage == false)
     #expect(state.tabDot == .none)
-    #expect(OverviewWaitingDeduplicator.waitingThread(deferredThread) { _ in false }?.latest == deferredFuture)
+    #expect(OverviewWaitingDeduplicator.waitingThread(deferredThread) { _ in false } == nil)
 
     let deferredBoundary = makeItem(
       id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
@@ -1277,7 +1277,9 @@ private func sampleInboxItemJSON(
     #expect(boundaryThread.waitingMessage(nowMs: 100)?.id == "b-handoff")
     #expect(state.tabDot(nowMs: 90) == .none)
     #expect(state.tabDot(nowMs: 100) == .waiting)
-    #expect(OverviewWaitingDeduplicator.waitingThread(boundaryThread) { _ in false }?.latest == deferredBoundary)
+    #expect(OverviewWaitingDeduplicator.waitingThread(boundaryThread, nowMs: 90) { _ in false } == nil)
+    #expect(
+      OverviewWaitingDeduplicator.waitingThread(boundaryThread, nowMs: 100) { _ in false }?.latest == deferredBoundary)
 
     let deferredExpired = makeItem(
       id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
@@ -1558,6 +1560,27 @@ private func sampleInboxItemJSON(
     #expect(state.replaceItem(hostId: "h1", expected: liveAnswered, with: first) == false)
     #expect(state.items["h1/m-1"] == nil)
     #expect(state.items["h1/m-2"]?.item == sibling)
+  }
+
+  @Test func badgesUseOnlyVisibleDueMessagesAndPrioritizeWaiting() throws {
+    var state = AgentInboxReducerState()
+    let muted = AgentInboxSender(kind: .session, id: "quiet")
+    let due = makeItem(id: "later", sessionId: "later", kind: .handOff, laterAt: 500)
+    let hidden = makeItem(id: "hidden", sessionId: "archived")
+    let items = [due, hidden, makeItem(id: "quiet", sessionId: "quiet", sender: muted)]
+    state.applyList(hostId: "mac", items: items, muted: [muted])
+    let archived: (String, String) -> Bool = { _, session in session == "archived" }
+    let row = try #require(state.senderThread(hostId: "mac", sender: due.resolvedSender))
+    #expect(row.indicator(nowMs: 400) == .none)
+    #expect(state.tabDot(nowMs: 400, isSessionArchived: archived) == .none)
+    #expect(state.tabDot(nowMs: 500, isSessionArchived: archived) == .waiting)
+    state.applyList(hostId: "pc", items: [makeItem(id: "a"), makeItem(id: "b"), makeItem(id: "c", status: .done)])
+    let rows = state.senderThreads(isSessionArchived: archived)
+    #expect(OverviewBadgeState.resolve(waitingCount: 0, threads: rows, nowMs: 400).count == 3)
+    #expect(OverviewBadgeState.resolve(waitingCount: 1, threads: rows, nowMs: 500) == .waiting(1))
+    state.applyEvent(hostId: "pc", event: AgentInboxChangedEvent(allRead: true))
+    let remaining = state.senderThreads(isSessionArchived: archived)
+    #expect(OverviewBadgeState.resolve(waitingCount: 0, threads: remaining, nowMs: 400) == .hidden)
   }
 
   @Test func tabDotPrioritizesWaitingHandOffOverUnreadAndIgnoresMutedSenders() {
