@@ -526,10 +526,10 @@ describe('RemoteHost relay credentials', () => {
     await host.setEnabled(true)
     const child = fakeHosts.instances[0]!
     host.setToken('access', 'relay', { a: { token: 'node', expiresAt: Date.now() + 60_000 } })
-    expect(child.config.initMessage()).toMatchObject({ relay: { relayToken: 'relay' } })
+    expect(child.config.initMessage(0, false)).toMatchObject({ relay: { relayToken: 'relay' } })
     account = 'two'
     host.accountChanged()
-    expect(child.config.initMessage()).toMatchObject({
+    expect(child.config.initMessage(0, false)).toMatchObject({
       account,
       relay: { token: null, relayToken: null, nodeTokens: {} },
     })

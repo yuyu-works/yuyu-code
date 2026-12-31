@@ -116,6 +116,34 @@ describe('the tokens the remote host holds', () => {
     token.stop()
   })
 
+  it('retries a refused ordinary grant on reconnect without renewing the short grant', async () => {
+    const send = vi.fn()
+    const exchange = vi.fn(async () => ({ token: 'short', expiresAt: HOUR }))
+    const grant = { token: 'ordinary', expiresAt: HOUR, validUntil: 12 * HOUR }
+    const ordinary = vi
+      .fn(async () => ({ ...grant, token: 'replacement' }))
+      .mockResolvedValueOnce(grant)
+      .mockRejectedValueOnce(new Error('offline'))
+    const tokens = new RelayToken({
+      current: async () => ({ token: 'access', expiresAt: HOUR }),
+      exchange,
+      ordinary,
+      signedIn: () => true,
+      needed: () => true,
+      send,
+    })
+    await tokens.ready()
+    tokens.unauthorized('ordinary')
+    await tokens.ready()
+    expect(ordinary).toHaveBeenCalledTimes(2)
+    expect(send.mock.lastCall?.[5]?.token).toBeUndefined()
+    tokens.reconnect()
+    await tokens.ready()
+    expect(send.mock.lastCall?.[5]?.token).toBe('replacement')
+    expect(exchange).toHaveBeenCalledTimes(1)
+    tokens.stop()
+  })
+
   it('keeps B if A is refused late and the service sends A again', async () => {
     const t = tokens({ relayTokens: true })
     t.exchange
@@ -1008,6 +1036,7 @@ describe('the tokens the remote host holds', () => {
       await vi.advanceTimersByTimeAsync(delay ? 1 : 0)
       expect(t.sent).toEqual([
         ['access-1', 'relay-1'],
+        ['access-1', null],
         ['access-2', null],
         ['access-3', 'relay-2'],
       ])
@@ -1086,7 +1115,7 @@ describe('the tokens the remote host holds', () => {
     t.token.stop()
   })
 
-  it('keeps the relay refusal cooldown even if access needs renewing sooner', async () => {
+  it('replaces a refused relay when access renews before the retry timer', async () => {
     const t = tokens({ relayTokens: true })
     await t.token.ready()
     t.current.mockResolvedValueOnce({ token: 'short', expiresAt: 30_000 })
@@ -1095,7 +1124,8 @@ describe('the tokens the remote host holds', () => {
     t.token.unauthorized('relay-2')
     await vi.advanceTimersByTimeAsync(30_000)
     expect(t.current).toHaveBeenCalledTimes(3)
-    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    expect(t.sent.at(-1)).toEqual(['access-2', 'relay-3'])
     await vi.advanceTimersByTimeAsync(30_000)
     expect(t.exchange).toHaveBeenCalledTimes(3)
     t.token.stop()
@@ -1196,13 +1226,16 @@ describe('the tokens the remote host holds', () => {
     expect(t.exchange).toHaveBeenCalledTimes(4)
     expect(t.sent).toEqual([
       ['access-1', 'relay-1'],
+      ['access-1', null],
       ['access-2', 'relay-2'],
+      ['access-2', null],
       ['access-3', 'relay-3'],
+      ['access-3', null],
       ['access-4', null],
     ])
     t.token.reconnect()
     await t.token.ready()
-    expect(t.sent.slice(4)).toEqual([['access-5', 'relay-4']])
+    expect(t.sent.slice(7)).toEqual([['access-5', 'relay-4']])
     t.token.stop()
   })
 
@@ -1219,16 +1252,18 @@ describe('the tokens the remote host holds', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(t.sent).toEqual([
       ['first', 'relay-1'],
+      ['first', null],
       ['next', 'relay-2'],
     ])
     await vi.advanceTimersByTimeAsync(100)
     t.token.unauthorized('relay-2')
     await vi.advanceTimersByTimeAsync(59_999 - 100)
     expect(t.exchange).toHaveBeenCalledTimes(2)
-    expect(t.sent).toHaveLength(2)
+    expect(t.sent).toHaveLength(4)
+    expect(t.sent.at(-1)).toEqual(['next', null])
     await vi.advanceTimersByTimeAsync(1)
     expect(t.exchange).toHaveBeenCalledTimes(3)
-    expect(t.sent.slice(2)).toEqual([['access-1', 'relay-3']])
+    expect(t.sent.slice(4)).toEqual([['access-1', 'relay-3']])
     t.token.stop()
   })
 
@@ -1249,13 +1284,14 @@ describe('the tokens the remote host holds', () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(t.sent).toEqual([
         ['access-1', 'relay-1'],
+        ['access-1', null],
         ['access-2', null],
       ])
       const delay = outcome === '429' ? 300_000 : 60_000
       await vi.advanceTimersByTimeAsync(delay - 1)
       expect(t.exchange).toHaveBeenCalledTimes(2)
       await vi.advanceTimersByTimeAsync(1)
-      expect(t.sent.slice(2)).toEqual([['access-3', 'relay-2']])
+      expect(t.sent.slice(3)).toEqual([['access-3', 'relay-2']])
       t.token.stop()
     },
   )
@@ -1266,10 +1302,13 @@ describe('the tokens the remote host holds', () => {
     t.current.mockResolvedValueOnce({ token: 'access-1', expiresAt: Date.now() + HOUR })
     t.token.unauthorized('access-1')
     await t.token.ready()
-    expect(t.sent).toEqual([['access-1', null]])
+    expect(t.sent).toEqual([
+      ['access-1', null],
+      [null, null],
+    ])
     await vi.advanceTimersByTimeAsync(60_000)
     expect(t.current.mock.calls.at(-1)).toEqual(['access-1'])
-    expect(t.sent.slice(1)).toEqual([['access-2', null]])
+    expect(t.sent.slice(2)).toEqual([['access-2', null]])
     t.token.stop()
   })
 

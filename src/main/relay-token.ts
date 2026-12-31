@@ -559,6 +559,8 @@ export class RelayToken {
       const missing =
         !existingFresh &&
         Object.keys(this.relay?.nodeTokens ?? {}).some((id) => !this.ordinary?.nodeTokens?.[id])
+      // A reconnect can bring a refused ordinary grant forward while the short one is fresh.
+      const retryOrdinary = refused !== undefined && !this.ordinary?.token
       const due = this.ordinaryDue ? relayRemaining(this.ordinaryDue, this.now()) : 0
       if (
         access &&
@@ -567,7 +569,7 @@ export class RelayToken {
         !this.suspended &&
         performance.now() >= this.rateLimitedUntil &&
         (this.relay || failed) &&
-        (due <= 0 || ((renew || missing) && !this.unsupported))
+        (due <= 0 || ((renew || missing || retryOrdinary) && !this.unsupported))
       ) {
         // Give a short grant to Remote Desktop without waiting for the ordinary exchange.
         this.prune(this.now())
@@ -666,8 +668,10 @@ export class RelayToken {
       }
       this.deniedAccess = undefined
       if (this.refusedAccess !== access.token) this.refusedAccess = undefined
-      if (!this.relay?.token && this.refused.rejected('', access.token)) failed = true
-      this.send(access.token)
+      const refusedFallback = !this.relay?.token && this.refused.rejected('', access.token)
+      if (refusedFallback) failed = true
+      // A refused standalone access token was already withdrawn when the refusal arrived.
+      if (!refusedFallback || this.access || this.relay || this.ordinary) this.send(access.token)
       const deadline = this.relay?.token ? this.relay.deadline : null
       const tick = relayTick()
       const remaining = deadline ? relayRemaining(deadline, now, tick) : Infinity
