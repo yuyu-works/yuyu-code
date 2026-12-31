@@ -302,7 +302,8 @@ import Testing
     #expect(next.failure == nil && host.writes.count == 1 && host.reads == 2)
   }
 
-  @Test func aSettingsNoticeDuringAFailedWriteWaitsThenReadsTheComputer() async throws {
+  @Test(arguments: [false, true])
+  func foregroundOrSettingsDuringAFailedWriteWaitsAndPreservesTheError(foreground: Bool) async throws {
     let host = ShortcutComputer(["mac": [copy.json]])
     let phone = viewer(host)
     defer {
@@ -314,12 +315,15 @@ import Testing
     phone.replace([save])
     try await wait { host.waiting }
     host.shortcuts = ["mac": []]
-    host.broadcast(["type": "settings.changed"])
+    if foreground { phone.foregrounded() } else { host.broadcast(["type": "settings.changed"]) }
     try await wait { phone.isReading }
     #expect(host.reads == 1 && phone.isSaving && phone.items == [copy])
     host.resume()
     try await wait { phone.isReady }
     #expect(phone.failure == .save && phone.items.isEmpty && host.reads == 2)
+    phone.foregrounded()
+    try await wait { phone.isReady && host.reads == 3 }
+    #expect(phone.failure == .save && host.writes.count == 1)
   }
 
   @Test func settingsNoticesOnlyInvalidateEvenWithMissingOrStaleContents() async throws {
@@ -397,6 +401,7 @@ import Testing
       phone.setVisible(visible, events: host.events(), connected: true)
     }
     show(false)
+    phone.foregrounded()
     phone.setConnected(true)
     show(false)
     await Task.yield()
@@ -468,6 +473,55 @@ import Testing
     host.resume()
     try await wait { phone.isReady }
     #expect(phone.items == [save] && host.writes.isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func failedWriteMustReadAgainBeforeEditing(readFails: Bool) async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    try await wait { phone.isReady }
+    host.rejectHeldWrite = true
+    phone.replace([save])
+    try await wait { host.waiting }
+    host.shortcuts = ["mac": []]
+    if readFails { host.refuse = "settings.get" }
+    host.resume()
+    try await wait { !phone.isReading && !phone.isSaving }
+    #expect(host.reads == 2 && host.writes.count == 1)
+    if readFails {
+      #expect(phone.failure == .read && !phone.isReady && phone.activeItems.isEmpty)
+      phone.replace([save])
+      #expect(!phone.isSaving && host.writes.count == 1)
+      host.refuse = nil
+      phone.reload()
+      try await wait { phone.isReady }
+      #expect(phone.failure == nil && phone.items.isEmpty && host.reads == 3)
+    } else {
+      #expect(phone.failure == .save && phone.isReady && phone.items.isEmpty)
+    }
+  }
+
+  @Test func foregroundDuringSaveUsesTheNewTableAfterTheReply() async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    try await wait { phone.isReady }
+    host.hold = "settings.update"
+    phone.replace([save])
+    try await wait { host.waiting }
+    phone.foregrounded()
+    #expect(phone.isSaving && phone.isReading && host.reads == 1)
+    host.shortcuts = ["mac": [copy.json, save.json]]
+    host.resume()
+    try await wait { phone.isReady && phone.items == [copy, save] }
+    #expect(host.writes.count == 1 && phone.failure == nil)
   }
 
   @Test func failedWriteKeepsTheConfirmedTableAndNeverResends() async throws {

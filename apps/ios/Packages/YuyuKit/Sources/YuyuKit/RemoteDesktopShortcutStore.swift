@@ -102,7 +102,7 @@ private extension HostClient {
       for await event in events {
         guard !Task.isCancelled, let self else { return }
         // Even a complete-looking snapshot can describe an earlier change or another device.
-        if self.connected, isCurrent, event["type"] == "settings.changed" { readSettings(opening: false) }
+        if event["type"] == "settings.changed" { refresh() }
       }
     }
     setConnected(connected)
@@ -134,6 +134,13 @@ private extension HostClient {
   /// Always start a new read on entry. A notification during a write waits for its reply too.
   public func reload() { readSettings(opening: true) }
 
+  public func foregrounded() { refresh() }
+
+  private func refresh() {
+    guard connected, isCurrent else { return }
+    readSettings(opening: false)
+  }
+
   private func readSettings(opening: Bool) {
     #if DEBUG
       if !connected && loaded && local { return }
@@ -145,7 +152,7 @@ private extension HostClient {
       failure = .read
       return
     }
-    failure = nil
+    if opening || failure == .read { failure = nil }
     let previous = window.write
     reader = Task { [weak self] in
       await previous?.value
@@ -189,7 +196,7 @@ private extension HostClient {
         }
         self.items = next
       } catch {
-        failure = .save
+        saveFailed()
       }
       return
     }
@@ -206,9 +213,15 @@ private extension HostClient {
         guard let shared = try sharedList(answer) else { throw invalidReply }
         self.items = shared
       } catch {
-        if !Task.isCancelled, connected, isCurrent { failure = .save }
+        if !Task.isCancelled, connected, isCurrent { saveFailed() }
       }
     }
+  }
+
+  private func saveFailed() {
+    failure = .save
+    // A read requested during the write is already waiting for this answer.
+    if !isReading { refresh() }
   }
 
   private func localList() -> [RemoteDesktopShortcut] {

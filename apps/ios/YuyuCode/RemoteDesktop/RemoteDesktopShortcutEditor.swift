@@ -24,7 +24,7 @@ struct RemoteDesktopShortcutEditor: View {
   var body: some View {
     VStack(spacing: 0) {
       header
-      if store.failure == .save {
+      if store.isReady, store.failure == .save {
         Text("Couldn’t save shortcuts. Try again.", tableName: "Yuyu").foregroundStyle(Palette.dangerStrong)
       }
       if store.isSaving {
@@ -43,9 +43,9 @@ struct RemoteDesktopShortcutEditor: View {
         }
         Spacer()
       } else if making {
-        composer
+        composer.disabled(!stream.shortcutInput.enabled)
       } else {
-        list
+        list.disabled(!stream.shortcutInput.enabled)
       }
     }
     .padding(.top, 12)
@@ -56,7 +56,6 @@ struct RemoteDesktopShortcutEditor: View {
     .presentationDragIndicator(.visible)
     .presentationDetents([.fraction(0.88), .large])
     .presentationCompactAdaptation(.sheet)
-    .onChange(of: stream.shortcutInput.enabled) { if !stream.shortcutInput.enabled { dismiss() } }
     .onChange(of: stream.connectionState) { if !stream.connectionState.isConnected { dismiss() } }
     .onChange(of: mac) { dismiss() }
   }
@@ -83,7 +82,7 @@ struct RemoteDesktopShortcutEditor: View {
         Button(action: addCustom) {
           Text("Add (shortcut)", tableName: "Yuyu").frame(minWidth: 52, minHeight: 44)
         }
-        .disabled(!store.isReady || full || draft.key == nil)
+        .disabled(!store.isReady || !stream.shortcutInput.enabled || full || draft.key == nil)
       } else {
         Button { dismiss() } label: { Text("Done").frame(minWidth: 52, minHeight: 44) }
       }

@@ -622,6 +622,7 @@ final class RemoteDesktopStream {
     let returning = !self.foreground && foreground
     self.foreground = foreground
     shortcutSurface.setForeground(foreground)
+    if returning { shortcuts.foregrounded() }
     if returning && sceneActive && hasRenderedFrame { requestKeyframeRecovery() }
     sound?.setWindowActive(foreground)
     guard sceneActive != active else { return }
