@@ -455,6 +455,35 @@ describe.each([
     return both
   }
 
+  it('keeps edits queued ahead of a pulled update and deletion, even after restart', async () => {
+    const { a, b, settle } = await share()
+    await a.edit('Note', 'from A')
+    await a.remove('Other')
+    await a.manager.sync()
+
+    // The host accepts these edits after both local reads, before it writes the pull.
+    const upsert = b.memory.syncUpsert.bind(b.memory)
+    const remove = b.memory.syncDelete.bind(b.memory)
+    b.memory.syncUpsert = async (...args) => {
+      await b.edit('Note', 'edited on B')
+      return upsert(...args)
+    }
+    b.memory.syncDelete = async (...args) => {
+      await b.edit('Other', 'kept on B')
+      return remove(...args)
+    }
+    await b.manager.sync()
+    b.memory.syncUpsert = upsert
+    b.memory.syncDelete = remove
+    expect.soft(await b.text('Note')).toBe('edited on B')
+    expect.soft(await b.text('Other')).toBe('kept on B')
+    await b.restart()
+    await settle()
+    expect(await b.text('Note')).toBe('edited on B')
+    expect(await b.text('Other')).toBe('kept on B')
+    expect(await b.manager.listConflicts()).toHaveLength(2)
+  })
+
   it.each(['local', 'remote'] as const)(
     'stays where it was edited until the user chooses the %s side',
     async (choice) => {

@@ -332,8 +332,10 @@ public struct NotificationSoundDedupeKey: Codable, Hashable, Sendable {
   }
 
   /// Derives a deduplication key for a push notification; nil for notices that have no Live Activity
-  /// counterpart (`deviceRequest`, `deviceJoined`, `routineEnded`, `routinePaused`, warning/reset limits).
+  /// counterpart (`deviceRequest`, `deviceJoined`, `routineEnded`, `routinePaused`, warning/reset limits,
+  /// workflows).
   public init?(notice: PushNotice) {
+    guard notice.taskId == nil else { return nil }
     switch notice.kind {
     case .permission:
       let session = notice.sessionId ?? ""

@@ -1117,7 +1117,11 @@ private fun Banners(
         val notice = session.noticeMessage?.takeIf {
             it.isNotBlank() && session.isActiveSession && session.noticeCode != session.pictureNotice
         }
-        if (notice != null) AmberBanner(icon = YuyuIcon.Alert, text = notice, onDismiss = onDismissNotice)
+        if (notice != null) AmberBanner(
+            icon = YuyuIcon.Alert,
+            text = notice,
+            onDismiss = onDismissNotice.takeUnless { session.noticeCode == "screen_locked" && session.coverPicture },
+        )
     }
 }
 

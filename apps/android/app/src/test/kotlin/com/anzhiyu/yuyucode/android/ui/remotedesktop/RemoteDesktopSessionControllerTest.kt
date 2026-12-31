@@ -1407,6 +1407,126 @@ class RemoteDesktopSessionControllerTest {
     }
 
     @Test
+    fun aLockWaitsForResumeAndAFreshPictureFromTheCurrentViewer() = runTest {
+        val h = createHarness()
+        val c = h.controller
+        val page = RemoteDesktopFocusTest.Page(c)
+        try {
+            page.resume()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            repeat(2) { attempt ->
+                val stream = sessions.last()
+                bringToLive(stream, RemoteDesktopRouteKind.DIRECT)
+                renderVideo(stream)
+                assertTrue(c.uiState.value.canControl)
+                page.pause()
+                val cutoff = if (attempt == 0) 200L else 3L
+                stream.emit(RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.Notice("screen_locked", "", cutoff)))
+                runCurrent()
+                assertFalse(c.uiState.value.canControl)
+                advanceTimeBy(2_000)
+                fun requests() = stream.sentMessages.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                assertEquals(0, requests())
+                page.resume()
+                runCurrent()
+                assertEquals(1, requests())
+                sendVideoPacket(stream, RemoteDesktopFrameKind.CONFIG, cutoff.toUInt() + 1u)
+                sendVideoPacket(stream, RemoteDesktopFrameKind.KEY, cutoff.toUInt() + 2u)
+                assertTrue(c.uiState.value.canControl)
+                if (attempt == 0) {
+                    c.reconnect()
+                    runCurrent()
+                    assertEquals(2, sessions.size)
+                }
+            }
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun legacyLockKeepsTheUnsignedCaptureBoundaryThroughUnlock() = runTest {
+        val receipts = mutableListOf<String>()
+        val channel = FakeHostChannel()
+            .handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+            .handle("remoteDesktop.ack") { _, params -> receipts.add(params["seq"].toString()); JsonNull }
+        val h = createHarness(useBinaryTransport = false, channel = channel)
+        try {
+            val c = h.controller
+            c.start()
+            runCurrent()
+            legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, 0)
+            legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, 0)
+            assertTrue(c.uiState.value.canControl)
+            for (code in listOf("screen_locked", "screen_unlocked")) {
+                channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.notice")
+                    put("viewerId", "rpc")
+                    put("code", code)
+                    if (code == "screen_locked") put("afterSeq", 2147483648L)
+                })
+                runCurrent()
+            }
+            legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, Int.MAX_VALUE, 0)
+            legacyPacket(channel, RemoteDesktopFrameKind.KEY, Int.MIN_VALUE, 0)
+            assertFalse(c.uiState.value.canControl)
+            assertTrue("2147483648" in receipts)
+            legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, Int.MIN_VALUE + 1, 0)
+            legacyPacket(channel, RemoteDesktopFrameKind.KEY, Int.MIN_VALUE + 2, 0)
+            assertTrue(c.uiState.value.canControl)
+            assertNull(c.uiState.value.noticeCode)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun aLockCoversLateDrawsAndUnlockStillNeedsAFreshPicture() = runTest {
+        val pending = ArrayDeque<() -> Unit>()
+        var defer = false
+        val h = createHarness(mainExecutor = { if (defer) pending.addLast(it) else it() })
+        try {
+            val c = h.controller
+            c.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            renderVideo(session)
+            assertTrue(c.uiState.value.canControl)
+            defer = true
+            sendVideoPacket(session, RemoteDesktopFrameKind.DELTA, 3u)
+            notify(h, "screen_locked")
+            assertFalse(c.uiState.value.hasRenderedVideo)
+            assertFalse(c.uiState.value.noticeMessage.isNullOrBlank())
+            fun requests() = session.sentMessages.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+            assertEquals(1, requests())
+            assertTrue(pending.isNotEmpty())
+            while (pending.isNotEmpty()) pending.removeFirst().invoke()
+            assertFalse(c.uiState.value.canControl)
+            advanceTimeBy(1_501)
+            assertEquals(2, requests())
+            defer = false
+            sendVideoPacket(session, RemoteDesktopFrameKind.DELTA, 4u)
+            assertFalse(c.uiState.value.hasRenderedVideo)
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 5u)
+            assertTrue(c.uiState.value.canControl)
+            assertNull(c.uiState.value.noticeCode)
+            assertTrue(c.uiState.value.hostWait.locked)
+            notify(h, "screen_locked")
+            assertFalse(c.uiState.value.canControl)
+            notify(h, "screen_unlocked")
+            assertFalse(c.uiState.value.hasRenderedVideo)
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 6u)
+            assertTrue(c.uiState.value.canControl)
+            assertFalse(c.uiState.value.hostWait.locked)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun `a picture takes away the wait for it and nothing else`() {
         val live = RemoteDesktopSessionUiState(hasRenderedVideo = true)
         // The computer says no end of the wait, and the picture was there before it.
@@ -1414,7 +1534,7 @@ class RemoteDesktopSessionControllerTest {
         assertNull(shown.noticeCode)
         assertNull(shown.noticeMessage)
         val locked = live.copy(noticeCode = "screen_locked", noticeMessage = "Locked")
-        assertEquals(locked, locked.withPicture())
+        assertEquals(live, locked.withPicture())
         // A computer that sends no notices: a picture changes nothing.
         assertEquals(live, live.withPicture())
         assertEquals(live, RemoteDesktopSessionUiState().withPicture())

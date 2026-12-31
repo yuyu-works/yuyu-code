@@ -5,6 +5,7 @@ import {
 } from '@shared/remote-desktop'
 import { PictureWrites } from '../../remote-host/rd-picture-writes'
 import type { ViewerRecord } from './host-viewer'
+import { connectLanePort } from './lane-port'
 import { VideoDelivery } from './video-delivery'
 import { deliverDataLaneVideoBytes } from './video-packets'
 
@@ -13,6 +14,79 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+})
+
+it('withdraws queued writes and isolates their completions after a capture pause', async () => {
+  const writes = new PictureWrites(() => 0, vi.fn())
+  const frame = (seq: number) =>
+    encodeRemoteDesktopVideoFrame({
+      kind: 'jpeg',
+      seq,
+      displayIndex: 0,
+      width: 16,
+      height: 16,
+      timestampUs: 0,
+      cursorIncluded: false,
+      hardwareEncoded: false,
+      payload: Uint8Array.of(1, 2),
+    })
+  const credit = Promise.withResolvers<void>()
+  const sent: number[] = []
+  writes.push(frame(1), async (_, start) => {
+    await credit.promise
+    if (start()) sent.push(1)
+  })
+  expect(writes.discard()).toBe(false)
+  writes.push(frame(2), async (_, start) => {
+    if (start()) sent.push(2)
+  })
+  credit.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(sent).toEqual([2])
+  expect(writes.discard()).toBe(false)
+  writes.push(frame(3).subarray(0, 25), async (_, start) => {
+    expect(start()).toBe(true)
+  })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(writes.discard()).toBe(true)
+  writes.close()
+})
+
+it('forgets flight and drain timers on a capture pause', () => {
+  const key = vi.fn()
+  const delivery = new VideoDelivery(key, vi.fn(), true)
+  delivery.accept(1, 1500000, false, true)
+  delivery.pressure(true, 1)
+  delivery.pressure(false)
+  delivery.discard()
+  delivery.ack(1)
+  vi.advanceTimersByTime(25000)
+  expect(key).not.toHaveBeenCalled()
+  expect(delivery.stalled).toBe(false)
+  expect(delivery.accept(2, 128, true)).toBe(true)
+  expect(delivery.accept(3, 1500000, false, true)).toBe(true)
+  delivery.close()
+})
+
+it('withdraws pending media writes on a capture pause before the lane opens', async () => {
+  const messages: unknown[] = []
+  const ready = Promise.withResolvers<void>()
+  connectLanePort(
+    { send: (msg) => messages.push(msg), onMessage() {}, onClose() {}, close() {} },
+    'direct',
+    async (sink) => {
+      await sink.write(Uint8Array.of(1))
+      sink.discardPictures?.()
+      await sink.write(Uint8Array.of(2))
+      return { afterAccept: () => ready.resolve() }
+    },
+    () => ({ code: 'unavailable', message: 'Closed' }),
+  )
+  await ready.promise
+  expect(messages).toEqual([
+    { type: 'lane.ack', ok: true },
+    { type: 'lane.data', data: Uint8Array.of(2) },
+  ])
 })
 
 it.each([

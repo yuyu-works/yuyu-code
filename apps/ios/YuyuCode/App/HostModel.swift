@@ -172,6 +172,7 @@ final class HostModel: Identifiable {
   private(set) var providers: [HostModelProvider] = []
   /// Per-agent model provider bindings and defaults (`agentProviders.listAll`).
   private(set) var agentProviders: [String: AgentProvidersConfig] = [:]
+  @ObservationIgnored private var agentProviderWrites = 0
   /// This connection's prepared session, which New session shows the options of.
   private(set) var prepared: SessionSummary?
   /// The lists read at least once, from the host or from what this device saved of it.
@@ -3129,8 +3130,19 @@ final class HostModel: Identifiable {
 
   /// Refreshes cached agent-provider bindings from `agentProviders.listAll`.
   func refreshAgentProviders() async {
+    let writes = agentProviderWrites
     guard state.isConnected, let loaded = try? await client.listAllAgentProviders() else { return }
-    agentProviders = loaded
+    acceptAgentProviders(loaded, since: writes)
+  }
+
+  private func acceptAgentProviders(_ loaded: [String: AgentProvidersConfig], since writes: Int) {
+    // A list requested before Undo can still contain the switched default. Read again
+    // so other agents' binding changes in that list are not lost either.
+    if writes == agentProviderWrites {
+      agentProviders = loaded
+    } else {
+      Task { await refreshAgentProviders() }
+    }
   }
 
   /// Returns a cached model provider by ID.
@@ -3269,12 +3281,17 @@ final class HostModel: Identifiable {
   }
 
   /// Persists the agent's default model/provider selection on the host (best-effort).
-  func rememberAgentModelSelection(agentId: String, choice: AgentDefaultProviderChoice) {
-    if choice.kind == .official, isOfficialDisabled(for: agentId) { return }
-    Task {
-      if let updated = try? await client.setAgentDefaultProvider(agentId, choice: choice) {
-        agentProviders[agentId] = updated
-      }
+  @discardableResult
+  func rememberAgentModelSelection(
+    agentId: String, choice: AgentDefaultProviderChoice, replacing prior: ProviderDefaultChange? = nil
+  ) -> ProviderDefaultChange? {
+    if choice.kind == .official, isOfficialDisabled(for: agentId) { return nil }
+    return ProviderDefaultChange(
+      client: client, agentId: agentId, previous: agentProviders[agentId]?.defaultSelection, choice: choice,
+      replacing: prior
+    ) { [weak self] in
+      self?.agentProviderWrites += 1
+      self?.agentProviders[agentId] = $0
     }
   }
 
@@ -3534,6 +3551,7 @@ final class HostModel: Identifiable {
     async let noProjectRead = try? client.noProject()
     async let inboxList: Void = refreshOverviewMessages()
     async let providersList = try? client.listProviders()
+    let providerWrites = agentProviderWrites
     async let agentProvidersMap = try? client.listAllAgentProviders()
     async let remoteStatusRead = try? client.remoteStatus()
     async let rdStatusTask: Void = refreshRemoteDesktopStatus()
@@ -3575,7 +3593,7 @@ final class HostModel: Identifiable {
       if let botGroups, groupsRevision == connectionRecovery.pinRevision { cache.load(botPins: botGroups.pins) }
     }
     if let loadedProviders { providers = loadedProviders }
-    if let loadedAgentProviders { agentProviders = loadedAgentProviders }
+    if let loadedAgentProviders { acceptAgentProviders(loadedAgentProviders, since: providerWrites) }
     if let remoteStatus { applyRemoteStatus(remoteStatus) }
     // A welcome can also arrive while waiting for Bot pins. End the old event buffer
     // before asking again, without dropping events for any overlapping refresh.

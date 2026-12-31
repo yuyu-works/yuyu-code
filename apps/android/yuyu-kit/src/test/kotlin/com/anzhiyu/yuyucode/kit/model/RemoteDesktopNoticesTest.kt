@@ -44,7 +44,8 @@ class RemoteDesktopNoticesTest {
     fun `a picture ends only the wait for one`() {
         assertEquals(true, remoteDesktopNoticeEndsWithPicture("display_waiting"))
         assertEquals(true, remoteDesktopNoticeEndsWithPicture("display_asleep"))
-        for (code in listOf("screen_locked", "screen_saver_protected", "permission_lost", "from_a_newer_host", null)) {
+        assertEquals(true, remoteDesktopNoticeEndsWithPicture("screen_locked"))
+        for (code in listOf("screen_saver_protected", "permission_lost", "from_a_newer_host", null)) {
             assertEquals(false, remoteDesktopNoticeEndsWithPicture(code))
         }
     }

@@ -15,6 +15,9 @@ struct TeamPage: View {
     Group {
       if let team, !isOver { page(of: team) } else { Palette.app.ignoresSafeArea() }
     }
+    .safeAreaInset(edge: .bottom) {
+      if team?.requiresUpdate == true, !isOver { TeamAppUpdate().padding(.horizontal, 16) }
+    }
     // The team's home, or the list of teams, says what became of it.
     .onChange(of: isOver, initial: true) { if isOver { app.teams.closePages(in: route.team) } }
   }
@@ -270,8 +273,8 @@ struct NewKeyButton: View {
         isBusy = false
       }
     }
-    .disabled(isBusy || team.isRestoring)
-    if let obstacle { TeamStepNote(text: note(on: obstacle), ink: Palette.danger) }
+    .disabled(isBusy || team.isRestoring || team.requiresUpdate)
+    if let obstacle, obstacle != .updateRequired { TeamStepNote(text: note(on: obstacle), ink: Palette.danger) }
   }
 
   private func note(on obstacle: TeamObstacle) -> String {
@@ -291,7 +294,9 @@ private struct TeamKeyCard: View {
   var body: some View {
     let words = team.words(for: project.key)
     TeamCard(icon: .key, title: words.title, text: words.text) {
-      if project.key == .damaged { NewKeyButton(team: team, projects: [project.id]) } else { TryAgainButton() }
+      if project.key == .damaged {
+        NewKeyButton(team: team, projects: [project.id])
+      } else if !team.requiresUpdate { TryAgainButton() }
     }
   }
 }
@@ -310,7 +315,9 @@ private struct TeamKeyPage: View {
         Tile(icon: .key, size: .large)
       }
     } actions: {
-      if key == .damaged { NewKeyButton(team: team, projects: projects.map(\.id)) } else { TryAgainButton() }
+      if key == .damaged {
+        NewKeyButton(team: team, projects: projects.map(\.id))
+      } else if !team.requiresUpdate { TryAgainButton() }
     }
     .navigationBarTitleDisplayMode(.inline)
     .onChange(of: projects.isEmpty) { if projects.isEmpty { dismiss() } }
@@ -325,7 +332,7 @@ private struct TeamMembersPage: View {
   var body: some View {
     Form {
       TeamHoldup(team: team)
-      if !team.waiting.isEmpty {
+      if !team.requiresUpdate, !team.waiting.isEmpty {
         Section {
           ForEach(team.waiting) { device in
             TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -557,7 +564,7 @@ private struct TeamHoldup: View {
   let team: TeamDetail
 
   var body: some View {
-    if let holdup = team.holdup(hosted: app.activeInstance.isOfficial) {
+    if team.standing != .updateRequired, let holdup = team.holdup(hosted: app.activeInstance.isOfficial) {
       Section {
         TeamRemark(icon: team.pause == nil ? .serverStack : .alert, title: holdup.title, text: holdup.text ?? "")
       }

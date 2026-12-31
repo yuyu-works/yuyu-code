@@ -401,6 +401,15 @@ class RemoteDesktopClipEntryTest {
         }
     }
 
+    private suspend fun drawLockScreen() {
+        until { controller.uiState.value.hostWait.locked && !controller.uiState.value.canControl }
+        video.write(RemoteDesktopBinaryCodec.encodeVideoPacket(RemoteDesktopVideoPacket(
+            RemoteDesktopFrameKind.KEY, 0, false, true, 3u, 3uL, 1920, 1080, buildAvccAccessUnit(64),
+        )))
+        until { controller.uiState.value.canControl }
+        assertTrue(controller.uiState.value.hostWait.locked)
+    }
+
     @Test
     fun lockedHostKeepsPhysicalPasteEvenAfterAnotherBanner() = desktop { request ->
         val clip = requireNotNull(request).accept()
@@ -408,7 +417,7 @@ class RemoteDesktopClipEntryTest {
             control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj("type" to "notice", "code" to code)))
         }
         notice("screen_locked")
-        until { controller.uiState.value.hostWait.locked }
+        drawLockScreen()
         notice("uipi_blocked")
         until { controller.uiState.value.noticeCode == "uipi_blocked" }
         for (mac in listOf(false, true)) {
@@ -1112,6 +1121,7 @@ class RemoteDesktopClipEntryTest {
                 until { controller.uiState.value.hostWait.locked }
             }
             release.complete(Unit)
+            if (!blur) drawLockScreen()
             sendKey(RemoteKey("KeyC"))
             expectInput(Key("KeyC"))
         }

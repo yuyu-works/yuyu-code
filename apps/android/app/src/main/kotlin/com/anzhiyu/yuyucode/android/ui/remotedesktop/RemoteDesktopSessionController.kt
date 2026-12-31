@@ -483,7 +483,7 @@ internal class RemoteDesktopSessionController(
                     bin.networkChanged()
                     bin.send(RemoteDesktopViewerToHostControl.VideoPause(false))
                     requestFreshKeyframe(force = true)
-                    startFirstFrameWatchdog(generation)
+                    startFirstFrameWatchdog(generation, immediate = false)
                 }
             }
         }
@@ -781,16 +781,23 @@ internal class RemoteDesktopSessionController(
         _uiState.update { it.copy(privacy = it.privacy.reconnecting()) }
     }
 
-    private fun takeNotice(code: String, message: String) {
+    private fun takeNotice(code: String, message: String, afterSeq: Long? = null) {
         val before = _uiState.value
         if (code == "display_asleep" && before.hostWait.display == code) return
         if (code == "capture_failed") releaseHeldInputs()
         val effect = before.noticeEffect(code, message)
         _uiState.update { it.withNotice(code, effect, host.state.value.name) }
         val after = _uiState.value
-        if (captures.interrupted(code)) {
+        if (code == "screen_locked") {
+            captures.locked(afterSeq)
+            releaseHeldInputs()
+            decoder.reset(preserveConfig = afterSeq == null)
+            startFirstFrameWatchdog(generation, immediate = true)
+        } else if (captures.interrupted(code)) {
             beginDisplaySwitch(before.activeDisplayIndex)
-        } else if (before.needsFirstFrame != after.needsFirstFrame) {
+        } else if (before.needsFirstFrame != after.needsFirstFrame ||
+            before.waitingForLockPicture != after.waitingForLockPicture
+        ) {
             startFirstFrameWatchdog(generation, immediate = true)
         }
         if (effect == RemoteDesktopNoticeEffect.KEEP) return
@@ -1170,7 +1177,7 @@ internal class RemoteDesktopSessionController(
 
             is RemoteDesktopHostToViewerControl.Notice -> {
                 clipboard?.notice(message.code)
-                takeNotice(message.code, message.message)
+                takeNotice(message.code, message.message, message.afterSeq)
             }
 
             is RemoteDesktopHostToViewerControl.SessionStats -> {
@@ -1201,7 +1208,8 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun acceptsCapture(kind: RemoteDesktopFrameKind, timestampUs: Long): Boolean {
+    private fun acceptsCapture(kind: RemoteDesktopFrameKind, seq: UInt, timestampUs: Long): Boolean {
+        if (captures.retired(seq)) return false
         if (captures.accepts(kind, timestampUs)) return true
         if (_uiState.value.waitingForPicture) requestFreshKeyframe(recovery = true)
         return false
@@ -1224,7 +1232,8 @@ internal class RemoteDesktopSessionController(
 
         if (current?.invoke() == false ||
             (place.probe != null && packet.kind != RemoteDesktopFrameKind.CONFIG) ||
-            !_uiState.value.acceptsFrame(packet.displayIndex) || !acceptsCapture(packet.kind, packet.timestampUs.toLong())
+            !_uiState.value.acceptsFrame(packet.displayIndex) ||
+            !acceptsCapture(packet.kind, packet.seq, packet.timestampUs.toLong())
         ) {
             video.processed()
             return
@@ -1238,12 +1247,14 @@ internal class RemoteDesktopSessionController(
         }
 
         val activeViewerId = _uiState.value.viewerId ?: session.viewerId
+        // A media key and its config share one reporting interval. Only the picture opens host input.
+        val mediaConfig = current != null && packet.kind == RemoteDesktopFrameKind.CONFIG
         decoder.submitFrame(packet.asFrame(activeViewerId), current) { seq, decodeMs, _ ->
             video.processed()
             postToMain {
                 if (stopped || generation != gen || current?.invoke() == false) return@postToMain
                 val activeBin = binarySession ?: return@postToMain
-                receipts.processed(activeBin, seq, decodeMs, decoder.pendingDecodeCount)
+                receipts.processed(activeBin, seq, decodeMs.takeUnless { mediaConfig }, decoder.pendingDecodeCount)
             }
         }
     }
@@ -1259,6 +1270,7 @@ internal class RemoteDesktopSessionController(
 
         privacyJob?.cancel()
         usingLegacyRpc = true
+        captures.reset()
         trace?.step(RdDesktopTrace.Stage.RPC)
         trace?.route(routeKind)
         _uiState.update {
@@ -1307,7 +1319,9 @@ internal class RemoteDesktopSessionController(
                     is RemoteDesktopEvent.Frame -> {
                         val frame = ev.frame
                         if (frame.viewerId != currentId) return
-                        if (!_uiState.value.acceptsFrame(frame.displayIndex) || !acceptsCapture(frame.kind, frame.timestampUs)) {
+                        if (!_uiState.value.acceptsFrame(frame.displayIndex) ||
+                            !acceptsCapture(frame.kind, frame.seq.toUInt(), frame.timestampUs)
+                        ) {
                             if (legacyAckCoalescer.record(frame.seq, null)) {
                                 postToMain { scheduleLegacyAckDrain(gen) }
                             }
@@ -1361,7 +1375,7 @@ internal class RemoteDesktopSessionController(
 
                     is RemoteDesktopEvent.Notice -> {
                         if (ev.viewerId != currentId) return
-                        takeNotice(ev.code, ev.message)
+                        takeNotice(ev.code, ev.message, ev.afterSeq)
                     }
 
                     is RemoteDesktopEvent.Stats -> {
@@ -1524,11 +1538,15 @@ internal class RemoteDesktopSessionController(
         watchdogJob = null
     }
 
-    private fun startFirstFrameWatchdog(gen: Int, immediate: Boolean = false) {
+    private fun startFirstFrameWatchdog(gen: Int, immediate: Boolean = _uiState.value.waitingForLockPicture) {
         cancelFirstFrameWatchdog()
         if (!awaitingFirstFrame(gen)) return
-        if (immediate) requestFreshKeyframe(force = true)
-        watchdogJob = scope.launch {
+        watchdogJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (immediate) {
+                resumed.first { it }
+                if (!awaitingFirstFrame(gen)) return@launch
+                requestFreshKeyframe(force = true)
+            }
             delay(1_500L)
             resumed.first { it }
             if (!awaitingFirstFrame(gen)) return@launch
@@ -1537,9 +1555,11 @@ internal class RemoteDesktopSessionController(
             resumed.first { it }
             if (!awaitingFirstFrame(gen)) return@launch
             requestFreshKeyframe()
+            // A locked computer gets the two follow-ups but no terminal first-picture timeout.
+            if (!_uiState.value.needsFirstFrame) return@launch
             delay(FIRST_FRAME_TIMEOUT_MS - 4_000L)
             resumed.first { it }
-            if (!awaitingFirstFrame(gen)) return@launch
+            if (!awaitingFirstFrame(gen) || !_uiState.value.needsFirstFrame) return@launch
             // The keyframe requests brought no picture: end with a reason rather than wait on.
             watchdogJob = null
             trace?.finish(RdDesktopTrace.Result.TIMEOUT)
@@ -1559,7 +1579,8 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun awaitingFirstFrame(gen: Int): Boolean =
-        !stopped && generation == gen && !pausedByLifecycle && _uiState.value.needsFirstFrame
+        !stopped && generation == gen && !pausedByLifecycle &&
+            (_uiState.value.needsFirstFrame || _uiState.value.waitingForLockPicture)
 
     private fun requestFreshKeyframe(force: Boolean = false, fromDecoder: Boolean = false, recovery: Boolean = false) {
         val state = _uiState.value
@@ -1590,14 +1611,14 @@ internal class RemoteDesktopSessionController(
             val display = displayGeneration
             val pictures = pictureGeneration
             val waiting = state.waitingForPicture
-            val first = !fromDecoder && state.needsFirstFrame
+            val first = !fromDecoder && waiting
             fun currentViewer() = !stopped && usingLegacyRpc && generation == gen && _uiState.value.viewerId == vid
             fun stillNeeded(): Boolean {
                 if (!currentViewer() || pausedByLifecycle || displayGeneration != display) return false
                 val current = _uiState.value
                 return when {
                     recovery -> current.waitingForPicture && canView
-                    first -> current.needsFirstFrame
+                    first -> decoder.currentResetGeneration == decoderReset && awaitingFirstFrame(gen)
                     fromDecoder && waiting ->
                         decoder.hasSurface && decoder.currentResetGeneration == decoderReset && current.waitingForPicture
                     fromDecoder ->

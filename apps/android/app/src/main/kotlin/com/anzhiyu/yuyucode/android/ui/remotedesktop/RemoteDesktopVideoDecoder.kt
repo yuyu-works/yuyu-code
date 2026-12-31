@@ -7,6 +7,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.view.Surface
 import com.anzhiyu.yuyucode.kit.model.AvccConfig
 import com.anzhiyu.yuyucode.kit.model.AvccConverter
@@ -131,6 +132,7 @@ internal interface VideoCodecInstance {
         isKeyFrame: Boolean,
     )
     fun dequeueOutput(timeoutUs: Long): VideoOutputPollResult
+    fun setOnFrameRenderedListener(listener: (Long) -> Unit)
     fun releaseOutputBuffer(index: Int, render: Boolean)
     fun stop()
     fun release()
@@ -176,6 +178,10 @@ private class AndroidMediaCodecInstance(
             }
             else -> VideoOutputPollResult.TryAgainLater
         }
+    }
+
+    override fun setOnFrameRenderedListener(listener: (Long) -> Unit) {
+        codec.setOnFrameRenderedListener({ _, pts, _ -> listener(pts) }, Handler(checkNotNull(Looper.myLooper())))
     }
 
     override fun releaseOutputBuffer(index: Int, render: Boolean) {
@@ -476,7 +482,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                             outputHeight = h
                             onVideoSizeChanged(w, h, submitResetGen)
                         }
-                        onPicture(DecodedPicture(submitResetGen, frame.cursorIncluded, bitmap, w, h))
+                        onPicture(DecodedPicture(submitResetGen, frame.cursorIncluded, bitmap, w, h, current))
                         onProcessed(frame.seq, elapsedMs, true)
                     } else {
                         onProcessed(frame.seq, elapsedMs, false)
@@ -517,20 +523,20 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     }
 
     /** Clears decoder state across display switches or pause/resume transitions. */
-    fun reset() {
+    fun reset(preserveConfig: Boolean = false) {
         if (released.get()) return
-        resetGeneration.incrementAndGet()
+        val generation = resetGeneration.incrementAndGet()
         latestJpegSeq.set(Int.MIN_VALUE)
         cancelPendingFrameTasks()
         executor.post {
             if (released.get()) return@post
             stopCodecLocked()
-            avccConfig = null
+            if (preserveConfig) configGeneration = generation else avccConfig = null
             outputWidth = 0
             outputHeight = 0
             maxInputSizeHint = 0
             maxInputSizeRejected = false
-            frameGate.onSurfaceOrCodecReset(preserveConfig = false)
+            frameGate.onSurfaceOrCodecReset(preserveConfig = preserveConfig && avccConfig != null)
         }
     }
 
@@ -658,6 +664,11 @@ internal class RemoteDesktopVideoDecoder internal constructor(
 
         if (started != null) {
             codec = started
+            started.setOnFrameRenderedListener { pts ->
+                if (codec !== started || released.get()) return@setOnFrameRenderedListener
+                val picture = picturesByPts.remove(pts) ?: return@setOnFrameRenderedListener
+                if (picture.valid && resetGeneration.get() == picture.generation) onPicture(picture)
+            }
             configuredMaxInputSize = appliedMaxInputSize
             if (outputWidth != w || outputHeight != h) {
                 outputWidth = w
@@ -863,15 +874,19 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             }
         }
         val output = newest ?: return DrainOutcome(drainedAny = drainedAny, rendered = false)
-        val picture = picturesByPts.remove(output.presentationTimeUs)
-            ?: DecodedPicture(configGeneration, cursorIncluded = false)
-        val stale = !picture.valid || picture.generation != submitResetGen || resetGeneration.get() != picture.generation
-        instance.releaseOutputBuffer(output.index, !stale)
-        // A switch may invalidate the surface while releaseOutputBuffer blocks.
-        if (stale || !picture.valid || resetGeneration.get() != picture.generation || released.get()) {
+        // Releasing a buffer only schedules a draw. Keep its metadata until the surface confirms it.
+        val picture = picturesByPts[output.presentationTimeUs]
+        if (picture == null || !picture.valid || picture.generation != submitResetGen ||
+            resetGeneration.get() != picture.generation
+        ) {
+            picturesByPts.remove(output.presentationTimeUs)
+            instance.releaseOutputBuffer(output.index, false)
             return DrainOutcome(drainedAny = true, rendered = false)
         }
-        onPicture(picture)
+        instance.releaseOutputBuffer(output.index, true)
+        if (!picture.valid || resetGeneration.get() != picture.generation || released.get()) {
+            return DrainOutcome(drainedAny = true, rendered = false)
+        }
         return DrainOutcome(drainedAny = true, rendered = true)
     }
 

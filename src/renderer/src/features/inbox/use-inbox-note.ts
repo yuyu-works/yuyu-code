@@ -11,7 +11,7 @@ import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useHostName } from '@renderer/stores/window-host'
-import { useInboxUiStore } from './inbox-store'
+import { inboxUndoQueue, useInboxUiStore } from './inbox-store'
 import type { InboxEntryItem } from './requests-model'
 import { sendInboxNote } from './send-note'
 import { isCurrentRequest, requestHostOnline, requestInstance } from './use-requests'
@@ -113,12 +113,16 @@ export function useInboxNote(session: SessionSummary | null, request?: InboxEntr
       return
     }
     ui.setSenderBusy(key, true)
-    const arrived = () => clearSentDraft(key, ui.draftEdits[key])
+    const edit = ui.draftEdits[key]
+    const arrived = () => clearSentDraft(key, edit)
     try {
       await sendInboxNote(session.id, text, arrived)
       arrived()
       toast(t('overview.toast.sent'))
     } catch (caught) {
+      if (edit !== undefined && useInboxUiStore.getState().draftEdits[key] === edit) {
+        inboxUndoQueue.restoreInput(key, edit)
+      }
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {
       ui.setSenderBusy(key, false)

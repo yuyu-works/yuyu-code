@@ -589,6 +589,7 @@ sealed class RemoteDesktopEvent {
         val viewerId: String,
         val code: String,
         val message: String,
+        val afterSeq: Long? = null,
     ) : RemoteDesktopEvent()
 
     data class Stats(
@@ -634,7 +635,7 @@ sealed class RemoteDesktopEvent {
                 "remoteDesktop.frame" -> {
                     val viewerId = json.str("viewerId") ?: return null
                     val kind = RemoteDesktopFrameKind.fromRaw(json.str("kind")) ?: return null
-                    val seq = json.int("seq") ?: return null
+                    val seq = json.captureSequence("seq")?.toInt() ?: return null
                     // Decodes both stream `$bytes` objects and standard/URL-safe base64 strings.
                     val data = json.bytes("data") ?: return null
                     Frame(
@@ -693,6 +694,7 @@ sealed class RemoteDesktopEvent {
                         viewerId = viewerId,
                         code = code,
                         message = json.str("message") ?: "",
+                        afterSeq = json.captureSequence("afterSeq"),
                     )
                 }
 
@@ -719,6 +721,8 @@ sealed class RemoteDesktopEvent {
     }
 }
 
+internal fun JsonObject.captureSequence(key: String): Long? = long(key)?.takeIf { it in 0L..0xffffffffL }
+
 /** Coalesced ACK payload tracking the newest decoded frame sequence and optional decode timing. */
 data class RemoteDesktopAckPayload(
     val seq: Int,
@@ -739,7 +743,7 @@ class RemoteDesktopAckCoalescer {
     fun record(seq: Int, decodeMs: Double? = null): Boolean = synchronized(lock) {
         val current = pending
         val shouldSchedule = current == null
-        if (current == null || seq >= current.seq) {
+        if (current == null || seq.toUInt() >= current.seq.toUInt()) {
             pending = RemoteDesktopAckPayload(
                 seq = seq,
                 decodeMs = decodeMs?.takeIf { it.isFinite() && it >= 0.0 },

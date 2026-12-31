@@ -32,6 +32,12 @@ public final class TeamFollowing {
     owner === source?.owner && owner.isCurrent && owner.id?.lowercased() == id.lowercased()
   }
 
+  /// An explicit invite can open a sync before the hosted list has answered.
+  public func apply(_ listing: HostedTeamListing, for owner: PairingAccount) {
+    guard listing.requiresUpdate, owner === source?.owner, owner.isCurrent else { return }
+    source?.sync?.requests.window.requireUpdate(for: nil)
+  }
+
   /// Looking up an inactive server shares the same clock as opening its teams.
   public func savedTeams(of account: TeamAccount) async -> [TeamDetail] {
     var account = account
@@ -58,6 +64,7 @@ public final class TeamFollowing {
       team.owner = owner
       team.restoreClock = restoreClock
       team.window = windows[scope] ?? team.window
+      team.window.follow(owner)
       windows[scope] = team.window
       next = makeSync(team)
     }

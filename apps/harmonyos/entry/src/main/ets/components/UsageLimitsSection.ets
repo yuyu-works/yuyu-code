@@ -1,3 +1,4 @@
+import { usageAlias } from '../yuyu/parity/UsageNames';
 import { i18n } from '@kit.LocalizationKit';
 import { formattedPlanPercent, usageLimitsBalanceOnly, usageLimitsGroups, usageLimitsHeading, usageLimitsLeadTightest,
   usageLimitsScope, usageLimitsSpendable, usageLimitsWide } from '../state/UsageLimitsModel';
@@ -8,6 +9,7 @@ import { usageLimitsBalanceExpiry, usageLimitsBalanceLabel, usageLimitsBalanceSu
   usageLimitsDuration, usageLimitsHasBalanceExpiry, usageLimitsMoney, usageLimitsResetError,
   usageLimitsResetShort, usageLimitsShortName, usageLimitsText } from '../state/UsageLimitsFormat';
 import type { ThemePalette } from '../theme/Palette';
+import { usageNumberFont, usageTracking } from '../theme/UsageNumbers';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AgentBubble } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
@@ -214,6 +216,7 @@ export struct UsageLimitsSection {
 
 @Component
 struct UsageLimitsCardView {
+  @StorageProp('usageHideAccountNames') hidden: boolean = false;
   @Prop card: UsageLimitsCard;
   @Prop @Watch('updateCard') cards: UsageLimitsCard[] = [];
   @Prop now: number;
@@ -297,8 +300,9 @@ struct UsageLimitsCardView {
               Row({ space: 4 }) {
                 Text(this.windowName(id)).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
                   .maxLines(1).flexShrink(0);
-                Text(this.percent(id)).fontSize(scaledFont(13.5, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
-                  .fontWeight(FontWeight.Medium).fontColor(this.window(id)?.reached ? this.palette.dangerStrong : this.palette.ink)
+                Text(this.percent(id)).fontSize(scaledFont(13.5, this.textSizeIndex)).fontFamily(usageNumberFont())
+                  .letterSpacing(usageTracking(scaledFont(13.5, this.textSizeIndex)))
+                  .fontWeight(600).fontColor(this.window(id)?.reached ? this.palette.dangerStrong : this.palette.ink)
                   .maxLines(1).flexShrink(0);
               }.width('100%').alignItems(VerticalAlign.Center);
               if (this.resetLine(id)) {
@@ -314,8 +318,9 @@ struct UsageLimitsCardView {
             Row({ space: 3 }) {
               Text(this.windowName(id)).fontSize(scaledFont(11.5, this.textSizeIndex)).fontColor(this.palette.ink3)
                 .maxLines(1).flexShrink(0);
-              Text(this.percent(id)).fontSize(scaledFont(12, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
-                .fontWeight(FontWeight.Medium).fontColor(this.window(id)?.reached ? this.palette.dangerStrong : this.palette.ink)
+              Text(this.percent(id)).fontSize(scaledFont(12, this.textSizeIndex)).fontFamily(usageNumberFont())
+                .letterSpacing(usageTracking(scaledFont(12, this.textSizeIndex)))
+                .fontWeight(600).fontColor(this.window(id)?.reached ? this.palette.dangerStrong : this.palette.ink)
                 .textAlign(TextAlign.End).maxLines(1).flexShrink(0);
               if (this.resetLine(id)) {
                 Text(this.resetLine(id)).fontSize(scaledFont(10.5, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
@@ -334,9 +339,9 @@ struct UsageLimitsCardView {
     Column() {
       Column({ space: 10 }) {
         Row({ space: 6 }) {
-          AgentBubble({ agentId: this.card.agentId, agentName: this.card.name, bubbleColor: this.palette.subtle,
+          AgentBubble({ agentId: this.card.agentId, agentName: this.hidden ? usageAlias(this.card) : this.card.name, bubbleColor: this.palette.subtle,
             bubbleSize: 22, isDark: this.isDark, ink: this.palette.ink });
-          Text(usageLimitsHeading(this.card, this.cards)).fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium)
+          Text(this.hidden ? usageAlias(this.card) : usageLimitsHeading(this.card, this.cards)).fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
           if (this.card.state === 'failed') {
             YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
@@ -376,7 +381,8 @@ struct UsageLimitsCardView {
                 }
                 Text(usageLimitsMoney(balance, this.language))
                   .fontSize(scaledFont(index === 0 ? 20 : 14, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+                  .fontFamily(usageNumberFont()).letterSpacing(usageTracking(scaledFont(index === 0 ? 20 : 14, this.textSizeIndex)))
+                  .fontWeight(600).fontColor(this.palette.ink);
                 if (usageLimitsBalanceExpiry(balance, this.now, this.language) !== null) {
                   Text(usageLimitsBalanceExpiry(balance, this.now, this.language) ?? '')
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
@@ -388,7 +394,8 @@ struct UsageLimitsCardView {
           } else {
             ForEach(usageLimitsBalanceTotals(this.card.balances), (balance: UsageLimitsBalance, index: number) => {
               Text(usageLimitsMoney(balance, this.language)).fontSize(scaledFont(index === 0 ? 22 : 12, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+                .fontFamily(usageNumberFont()).letterSpacing(usageTracking(scaledFont(index === 0 ? 22 : 12, this.textSizeIndex)))
+                .fontWeight(600).fontColor(this.palette.ink);
             });
           }
         } else {
@@ -494,13 +501,21 @@ struct ExternalQuotaCardView {
           Text(this.windowLine(item)).fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(this.palette.ink2).layoutWeight(1)
           Text(externalWindowValue(item, this.displayMode)).fontSize(scaledFont(14, this.textSizeIndex))
-            .fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink)
+            .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(scaledFont(14, this.textSizeIndex)))
+            .fontColor(this.palette.ink)
         }.width('100%')
       })
       ForEach(this.card.balances, (balance: UsageLimitsBalance) => {
-        Text((balance.label ? usageLimitsBalanceLabel(balance.label, this.language) + ' · ' : '') +
-          usageLimitsBalanceSummary(balance, this.now, this.language))
-          .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink).width('100%')
+        Text() {
+          if (balance.label) {
+            Span(usageLimitsBalanceLabel(balance.label, this.language) + ' · ');
+          }
+          Span(usageLimitsMoney(balance, this.language)).fontFamily(usageNumberFont()).fontWeight(600)
+            .letterSpacing(usageTracking(scaledFont(14, this.textSizeIndex)));
+          if (usageLimitsBalanceExpiry(balance, this.now, this.language) !== null) {
+            Span(' · ' + usageLimitsBalanceExpiry(balance, this.now, this.language));
+          }
+        }.fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink).width('100%')
       })
       if (externalQuotaNote(this.card, this.now, this.language)) {
         Text(externalQuotaNote(this.card, this.now, this.language))

@@ -161,6 +161,37 @@ function setup(initial = 0) {
   }
 }
 
+it('clears media writes and repairs on a capture pause and restarts on a fresh key', () => {
+  const s = setup()
+  s.link.loss = 0
+  s.connect()
+  s.advance(120)
+  s.send(true, 100000)
+  expect(s.host.onMedia).toBe(true)
+  s.advance(3)
+  s.host.discardPictures()
+  const sent = s.link.pictures
+  s.advance(600)
+  expect(s.link.pictures).toBe(sent)
+  expect(s.shown).toEqual([])
+  const fresh = s.send(true)
+  s.advance(500)
+  expect(s.shown.map((p) => p.seq)).toEqual([fresh])
+  s.close()
+})
+
+it('resets pending config and a split media header on a capture pause', () => {
+  const s = setup()
+  s.connect()
+  s.host.video(encode(packet('config', 1)))
+  s.host.video(encode(packet('key', 2)).subarray(0, 9))
+  s.host.discardPictures()
+  expect(s.host.video(encode(packet('jpeg', 3)))).toBe(true)
+  s.advance(1100)
+  expect(s.video).toEqual([3])
+  s.close()
+})
+
 it('exchanges opaque side packets only while open and reports a refused datagram', () => {
   const { timer, advance } = clock()
   const { peers, tracks, link } = path(timer)

@@ -5,12 +5,14 @@ import { execFileSync } from 'node:child_process'
 import {
   appendFile,
   chmod,
+  cp,
   lstat,
   mkdir,
   mkdtemp,
   open,
   readFile,
   readdir,
+  readlink,
   realpath,
   rename,
   rm,
@@ -21,6 +23,7 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_WORKTREE_SETTINGS } from '@shared/git'
 import { WorktreeManager } from './manager'
@@ -34,9 +37,29 @@ import { inspection } from '../validate/git'
 import { taskWorktreeRemoval } from '../workflow/branch-worktrees'
 import { createWorktreeGit } from './git'
 
+let busyRemoval: { at: string; run(): Promise<void> } | undefined
+let duringWalk: { at: string; visits: number; run(): Promise<void> } | undefined
+
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>()
-  return { ...fs, open: vi.fn(fs.open), lstat: vi.fn(fs.lstat) }
+  return {
+    ...fs,
+    open: vi.fn(fs.open),
+    lstat: vi.fn(fs.lstat),
+    async rm(file: string, options: Parameters<typeof fs.rm>[1]) {
+      if (busyRemoval?.at === file) {
+        const busy = busyRemoval
+        busyRemoval = undefined
+        await busy.run()
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      }
+      await fs.rm(file, options)
+    },
+    async readdir(file: string, options: Parameters<typeof fs.readdir>[1]) {
+      if (duringWalk?.at === file && ++duringWalk.visits === 2) await duringWalk.run()
+      return fs.readdir(file, options)
+    },
+  }
 })
 
 const PLATFORM = process.platform as Platform
@@ -258,11 +281,12 @@ const DROP_PART: [string, (at: string) => Promise<void> | void][] = [
 ]
 
 /** Pushes a commit from a clone outside of the worktree. */
-async function pushFromElsewhere(work: Work, to: string): Promise<void> {
+async function pushFromElsewhere(work: Work, to: string, publish = false): Promise<void> {
   const folder = path.join(dir, `beside-${made}`)
   git(dir, 'clone', '-q', work.origin, folder)
   await commit(folder, 'new.txt')
   git(folder, 'push', '-q', to, 'main')
+  if (publish) git(folder, 'push', '-q', 'origin', 'main')
 }
 
 /** A commit that the remote has on none of its branches. */
@@ -483,6 +507,16 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
     },
   ],
   [
+    'a mirror whose only push cannot be verified at the upstream',
+    'unpushed',
+    async (work) => {
+      const mirror = clone(work, 'copy.git', '--mirror')
+      await pushFromElsewhere(work, mirror)
+      git(mirror, 'pack-refs', '--all')
+      return mirror
+    },
+  ],
+  [
     'a bare repository that others push to',
     'unpushed',
     async (work) => {
@@ -540,12 +574,12 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
 
 /** What can go along with the worktree. */
 const ELSEWHERE_TOO: [string, Put][] = [
-  // A mirror refresh replaces its refs, even a local-only push. Packing the refs changes nothing.
+  // A mirror refresh can recover a published push, including packed refs.
   [
     'a mirror that others push to',
     async (work) => {
       const mirror = clone(work, 'copy.git', '--mirror')
-      await pushFromElsewhere(work, mirror)
+      await pushFromElsewhere(work, mirror, true)
       return mirror
     },
   ],
@@ -553,7 +587,7 @@ const ELSEWHERE_TOO: [string, Put][] = [
     'such a mirror that git packed since',
     async (work) => {
       const mirror = clone(work, 'copy.git', '--mirror')
-      await pushFromElsewhere(work, mirror)
+      await pushFromElsewhere(work, mirror, true)
       git(mirror, 'pack-refs', '--all')
       return mirror
     },
@@ -608,6 +642,56 @@ async function discard({ manager, project, record }: Work) {
     expected: await manager.inspect(project, record),
   })
 }
+
+it('keeps the last commit shared only with a doomed mirror', async () => {
+  const work = await makeWork(['app'])
+  const mirror = clone(work, 'cache.git', '--mirror')
+  const checkout = path.join(work.inside, 'checkout')
+  git(work.inside, 'clone', '-q', mirror, checkout)
+  await commit(checkout, 'offline')
+  git(checkout, 'push', '-q', 'origin', 'main')
+  const oid = commitAt(checkout)!
+  expect(hasCommit(work.origin, oid)).toBe(false)
+  await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
+  expect(hasCommit(mirror, oid)).toBe(true)
+})
+
+it('keeps a whole ignored folder inside a nested checkout', async () => {
+  const work = await makeWork(['app'])
+  const checkout = clone(work, 'nested')
+  await mkdir(path.join(checkout, '.inside'))
+  const file = path.join(checkout, '.inside', '.env')
+  await writeFile(file, 'private')
+  await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'uncommitted' } })
+  expect(await readFile(file, 'utf8')).toBe('private')
+})
+
+it('keeps a nested checkout with its own ignored environment file', async () => {
+  const work = await makeWork(['app'])
+  const checkout = clone(work, 'nested')
+  await appendFile(path.join(checkout, '.git/info/exclude'), '\n.env\n')
+  const file = path.join(checkout, '.env')
+  await writeFile(file, 'local')
+  await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'uncommitted' } })
+  expect(await readFile(file, 'utf8')).toBe('local')
+})
+
+it.each(['file URL', 'ordinary clone'])(
+  'keeps a reflog-only commit in a nested checkout (%s)',
+  async (kind) => {
+    const work = await makeWork(['app'])
+    const checkout = clone(work, 'checkout')
+    if (kind === 'file URL') {
+      const mirror = clone(work, 'mirror.git', '--mirror')
+      git(checkout, 'remote', 'set-url', 'origin', pathToFileURL(mirror).href)
+    }
+    await commit(checkout, 'draft')
+    const oid = git(checkout, 'rev-parse', 'HEAD')
+    git(checkout, 'reset', '-q', '--hard', 'origin/main')
+    await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
+    expect(hasCommit(path.join(checkout, '.git'), oid)).toBe(true)
+  },
+)
 
 it('cleans an ignored mirror containing just the published main branch', async () => {
   const work = await makeWork(['app'])
@@ -706,6 +790,78 @@ describe('Swift package cache', () => {
     git(mirror, 'remote', 'rename', 'origin', 'upstream')
     expect(hasCommit(mirror, git(checkout, 'rev-parse', 'HEAD'))).toBe(true)
     await expect(cleanUp(work)).resolves.toMatchObject({ branchDeleted: true })
+  })
+
+  it.skipIf(PLATFORM === 'win32')(
+    'keeps a reflog-only commit when a symlink before .. names a different mirror',
+    async () => {
+      const work = await makeWork(['app'])
+      const checkout = clone(work, 'checkout')
+      const other = clone(work, 'other/mirror.git', '--mirror')
+      const link = path.join(work.inside, 'link')
+      await symlink(other, link)
+      await commit(checkout, 'local.swift')
+      const oid = git(checkout, 'rev-parse', 'HEAD')
+      const decoy = path.join(work.inside, 'mirror.git')
+      git(work.inside, 'clone', '-q', '--mirror', checkout, decoy)
+      git(checkout, 'reset', '-q', '--hard', 'origin/main')
+      const origin = `${link}/../mirror.git`
+      git(checkout, 'remote', 'set-url', 'origin', origin)
+      expect(await realpath(origin)).toBe(other)
+      expect(path.resolve(origin)).toBe(decoy)
+      expect(hasCommit(other, oid)).toBe(false)
+      expect(hasCommit(decoy, oid)).toBe(true)
+      await expect(cleanUp(work)).rejects.toMatchObject({
+        found: { path: checkout, reason: 'unpushed' },
+      })
+      expect(hasCommit(path.join(checkout, '.git'), oid)).toBe(true)
+    },
+  )
+
+  it('keeps a reflog-only commit when the local mirror borrows outside objects', async () => {
+    const work = await makeWork(['app'])
+    const mirror = clone(work, 'mirror.git', '--mirror', '--shared')
+    const checkout = path.join(work.inside, 'checkout')
+    git(work.inside, 'clone', '-q', mirror, checkout)
+    await commit(checkout, 'local.swift')
+    const oid = git(checkout, 'rev-parse', 'HEAD')
+    git(checkout, 'reset', '-q', '--hard', 'origin/main')
+    expect(git(checkout, 'rev-list', '--all')).not.toContain(oid)
+    expect(git(checkout, 'rev-list', '--reflog')).toContain(oid)
+    await expect(cleanUp(work)).rejects.toMatchObject({
+      found: { path: checkout, reason: 'unpushed' },
+    })
+    expect(hasCommit(path.join(checkout, '.git'), oid)).toBe(true)
+  })
+
+  it.skipIf(PLATFORM === 'win32')(
+    'keeps a reflog-only commit when the mirror link leads outside the worktree',
+    async () => {
+      const work = await makeWork(['app'])
+      const checkout = clone(work, 'checkout')
+      const outside = path.join(dir, `linked-mirror-${made}.git`)
+      git(dir, 'clone', '-q', '--mirror', work.origin, outside)
+      const link = path.join(work.inside, 'mirror.git')
+      await symlink(outside, link)
+      git(checkout, 'remote', 'set-url', 'origin', link)
+      await commit(checkout, 'local.swift')
+      const oid = git(checkout, 'rev-parse', 'HEAD')
+      git(checkout, 'reset', '-q', '--hard', 'origin/main')
+      await expect(cleanUp(work)).rejects.toMatchObject({
+        found: { path: checkout, reason: 'unpushed' },
+      })
+      expect(hasCommit(path.join(checkout, '.git'), oid)).toBe(true)
+    },
+  )
+
+  it('keeps a checkout when its local mirror directory can no longer be read', async () => {
+    const work = await makeWork(['app'])
+    const mirror = clone(work, 'mirror.git', '--mirror')
+    const checkout = path.join(work.inside, 'checkout')
+    git(work.inside, 'clone', '-q', mirror, checkout)
+    await rename(mirror, mirror + '.moved')
+    await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+    expect(await isThere(checkout)).toBe(true)
   })
 
   it('does not use a mirror outside the worktree', async () => {
@@ -884,6 +1040,25 @@ describe('incomplete worktree registrations', () => {
     await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
     expect(await isThere(gitDir)).toBe(true)
   })
+
+  it.runIf(PLATFORM === 'darwin')(
+    'keeps a deinitialized store with a decomposed accent on disk',
+    async () => {
+      const work = await makeWork(['app'])
+      const name = 'caf\u00e9'
+      git(work.at, 'submodule', '--quiet', 'add', work.origin, name)
+      git(work.at, 'commit', '-q', '-m', 'add module')
+      const modules = path.join(git(work.at, 'rev-parse', '--absolute-git-dir'), 'modules')
+      const oid = git(path.join(work.at, name), 'rev-parse', 'HEAD')
+      git(work.at, 'submodule', 'deinit', '-f', name)
+      const store = path.join(modules, name.normalize('NFD'))
+      await rename(path.join(modules, name), path.join(modules, 'temp'))
+      await rename(path.join(modules, 'temp'), store)
+      await writeFile(path.join(work.at, 'extra'), 'ordinary change')
+      await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
+      expect(hasCommit(store, oid)).toBe(true)
+    },
+  )
 
   it('keeps the object store after deinit when HEAD is missing', async () => {
     const work = await makeWork(['app'])
@@ -1636,6 +1811,75 @@ describe('local file retention', () => {
     }
   }
 
+  it('does not remove a manual replacement with the same path and branch', async () => {
+    const { project, record, at, remove } = await setup()
+    git(project, 'worktree', 'remove', at)
+    git(project, 'worktree', 'add', '-q', at, record.branch)
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(path.join(at, 'a.txt'))).toBe(true)
+    expect(git(at, 'branch', '--show-current')).toBe(record.branch)
+  })
+
+  it.skipIf(NO_RIGHTS)('names an unreadable file in an ignored folder and keeps it', async () => {
+    const { manager, project, record, at } = await setup()
+    const file = path.join(at, '.inside', 'private')
+    await writeFile(file, 'local', { mode: 0 })
+    const removal = taskWorktreeRemoval(manager, {
+      worktreeUsers: () => [],
+      usersBesideTask: () => [],
+      closeUsers: async () => {},
+    })
+    expect(
+      await removal.remove({ projectPath: project, record, into: [] }, 'delete'),
+    ).toMatchObject({
+      removed: false,
+      kept: [{ message: expect.stringContaining(file) }],
+    })
+    await chmod(file, 0o600)
+    expect(await readFile(file, 'utf8')).toBe('local')
+  })
+
+  it('keeps a whole ignored folder in a legacy checkout until the project has a copy', async () => {
+    const { manager, project, record, at } = await setup()
+    delete record.localFilesId
+    git(project, 'worktree', 'remove', at)
+    git(project, 'worktree', 'add', '-q', at, record.branch)
+    await mkdir(path.join(at, '.inside'))
+    const file = path.join(at, '.inside', '.env')
+    await writeFile(file, 'local')
+    const removal = taskWorktreeRemoval(manager, {
+      worktreeUsers: () => [],
+      usersBesideTask: () => [],
+      closeUsers: async () => {},
+    })
+    const target = { projectPath: project, record, into: [] }
+    expect(await removal.remove(target, 'delete')).toMatchObject({
+      removed: false,
+      kept: [{ message: expect.stringContaining('.env') }],
+    })
+    expect(await readFile(file, 'utf8')).toBe('local')
+    await mkdir(path.join(project, '.inside'))
+    await writeFile(path.join(project, '.inside', '.env'), 'local')
+    expect(await removal.remove(target, 'delete')).toMatchObject({ removed: true })
+  })
+
+  it('keeps a unique ignored draft in a completed task without a restore target', async () => {
+    const { manager, project, record, at } = await setup()
+    const file = path.join(at, '.env')
+    await writeFile(file, 'local')
+    const removal = taskWorktreeRemoval(manager, {
+      worktreeUsers: () => [],
+      usersBesideTask: () => [],
+      closeUsers: async () => {},
+    })
+    const target = { projectPath: project, record, into: [] }
+    expect(await removal.remove(target, 'delete')).toMatchObject({ removed: false })
+    expect(await readFile(file, 'utf8')).toBe('local')
+    await writeFile(path.join(project, '.env'), 'local')
+    expect(await removal.remove(target, 'delete')).toMatchObject({ removed: true })
+    expect(await readFile(path.join(project, '.env'), 'utf8')).toBe('local')
+  })
+
   it('restores only the repository actually recreated after interrupted cleanup', async () => {
     let first = ''
     const { manager, project, record, folders, files, logs, remove } = await setup(
@@ -1757,7 +2001,16 @@ describe('local file retention', () => {
   it('skips identical files, ignored directories, system files and links', async () => {
     const { project, at, files, remove } = await setup()
     for (const base of [project, at]) await writeFile(path.join(base, '.env'), 'same')
-    for (const name of ['node_modules', 'dist']) {
+    for (const name of [
+      'node_modules',
+      'dist',
+      'build',
+      'target',
+      '.gradle',
+      'DerivedData',
+      '.venv',
+    ]) {
+      await appendFile(path.join(project, '.git/info/exclude'), name + '/\n')
       await mkdir(path.join(at, name))
       await writeFile(path.join(at, name, 'output'), 'generated')
     }
@@ -1933,5 +2186,271 @@ describe('local file retention', () => {
     await remove(second)
     expect(await isThere(at)).toBe(false)
     expect(await isThere(files)).toBe(false)
+  })
+})
+
+describe('removal rechecks', { timeout: 30000 }, () => {
+  async function sample(busy?: (folder: string, project: string) => Promise<void>) {
+    const run = createExec(() => ENV).exec
+    let attempted = false
+    const manager = createWorktreeGit({
+      platform: PLATFORM,
+      homeDir: dir,
+      removeRetryDelaysMs: [1],
+      exec: async (file, args, options) => {
+        if (busy && !attempted && args.includes('worktree') && args.includes('remove')) {
+          attempted = true
+          await busy(args.at(-1)!, options.cwd!)
+          return { stdout: '', stderr: 'Resource busy', code: 1, failure: null, message: '' }
+        }
+        return run(file, args, options)
+      },
+    })
+    const work = await makeWork(['app'], manager)
+    const { at, project, record } = work
+    await commit(at, '.gitignore', '.inside/\nbuild/\nnode_modules/\n')
+    git(project, 'merge', '--ff-only', record.branch)
+    await mkdir(path.join(at, 'build'))
+    const remove = async (confirmed = true, hiddenWork = '') =>
+      manager.remove(project, record, {
+        branch: 'delete',
+        task: true,
+        checkHiddenWork: true,
+        ...(confirmed ? ({ confirmed: true, fromClient: true } as const) : {}),
+        expected: { ...(await manager.inspect(project, record)), hiddenWork },
+      })
+    return { ...work, remove }
+  }
+
+  async function unregister(at: string, project: string) {
+    await rm(path.join(at, '.git'))
+    git(project, 'worktree', 'prune', '--expire', 'now')
+    expect(git(project, 'worktree', 'list')).not.toContain(at)
+  }
+
+  async function addNotes(at: string) {
+    const notes = path.join(at, 'build', 'notes')
+    await mkdir(notes, { recursive: true })
+    git(notes, 'init', '-q', '-b', 'main')
+    await commit(notes, 'private', 'local')
+    return git(notes, 'rev-parse', 'HEAD')
+  }
+
+  async function verifyNotes(at: string, head: string) {
+    const notes = path.join(at, 'build', 'notes')
+    expect(git(notes, 'show', head + ':private')).toBe('local')
+    expect(await readFile(path.join(notes, 'private'), 'utf8')).toBe('local')
+  }
+
+  for (const confirmed of [true, false]) {
+    it.each(['retry', 'unregistered'])(
+      'protects late nested commits on %s (confirmed=' + confirmed + ')',
+      async (how) => {
+        let head = ''
+        const { at, remove } = await sample(async (folder, repo) => {
+          if (how === 'unregistered') await unregister(folder, repo)
+          head = await addNotes(folder)
+        })
+        await expect(remove(confirmed)).rejects.toMatchObject({ code: 'conflict' })
+        await verifyNotes(at, head)
+      },
+    )
+
+    it.skipIf(PLATFORM === 'win32')(
+      'rejects a new checkout link (confirmed=' + confirmed + ')',
+      async () => {
+        let moved = ''
+        const { remove } = await sample(async (folder) => {
+          moved = folder + '-moved'
+          await rename(folder, moved)
+          await symlink(moved, folder)
+        })
+        await expect(remove(confirmed)).rejects.toMatchObject({ code: 'conflict' })
+        expect(await readFile(path.join(moved, 'a.txt'), 'utf8')).toBe('a.txt\n')
+      },
+    )
+  }
+
+  it('refuses a replacement registration at the same path after a busy error', async () => {
+    const { remove, at } = await sample(async (folder) => {
+      const registration = git(folder, 'rev-parse', '--absolute-git-dir')
+      await rename(registration, registration + '-original')
+      await cp(registration + '-original', registration, { recursive: true })
+      await rm(registration + '-original', { recursive: true })
+    })
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(path.join(at, 'a.txt'), 'utf8')).toBe('a.txt\n')
+  })
+
+  it('keeps a late stash even after confirmation of the original nested work', async () => {
+    let stash = ''
+    const { at, remove } = await sample(async (folder) => {
+      const notes = path.join(folder, 'build', 'notes')
+      await writeFile(path.join(notes, 'private'), 'stashed')
+      git(notes, 'stash', 'push')
+      stash = git(notes, 'rev-parse', 'refs/stash')
+    })
+    const head = await addNotes(at)
+    const warning = await remove().catch((error) => error)
+    expect(warning.data.hiddenWork).toBeTruthy()
+    await expect(remove(true, warning.data.hiddenWork)).rejects.toMatchObject({ code: 'conflict' })
+    expect(git(path.join(at, 'build', 'notes'), 'show', stash + ':private')).toBe('stashed')
+    await verifyNotes(at, head)
+  })
+
+  it('checks a checkout unregistered between inspection and the first removal', async () => {
+    const { at, project, record } = await sample()
+    const run = createExec(() => ENV).exec
+    let armed = false
+    let head = ''
+    const manager = createWorktreeGit({
+      platform: PLATFORM,
+      homeDir: dir,
+      exec: async (file, args, options) => {
+        const result = await run(file, args, options)
+        if (armed && !head && args.includes('worktree') && args.includes('list')) {
+          await unregister(at, project)
+          head = await addNotes(at)
+        }
+        return result
+      },
+    })
+    const expected = await manager.inspect(project, record)
+    await expect(
+      manager.remove(project, record, {
+        expected,
+        branch: 'delete',
+        task: true,
+        checkHiddenWork: true,
+        stillWanted: () => {
+          armed = true
+          return true
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    await verifyNotes(at, head)
+  })
+
+  it('protects late nested commits on recursive retry', async () => {
+    const { at, project, remove } = await sample()
+    await unregister(at, project)
+    let head = ''
+    busyRemoval = {
+      at,
+      run: async () => {
+        head = await addNotes(at)
+      },
+    }
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    await verifyNotes(at, head)
+  })
+
+  it.skipIf(PLATFORM === 'win32').each(['parent', 'target'])(
+    'stops before traversing a replacement %s link on recursive retry',
+    async (kind) => {
+      const { at, project, remove } = await sample()
+      await unregister(at, project)
+      const swap = kind === 'parent' ? path.dirname(at) : at
+      const outside = swap + '-outside'
+      const build = path.join(outside, path.relative(swap, at), 'build')
+      await mkdir(build, { recursive: true })
+      await writeFile(path.join(build, 'target'), 'external')
+      await symlink('target', path.join(build, 'link'))
+      busyRemoval = {
+        at,
+        run: async () => {
+          await rename(swap, swap + '-original')
+          await symlink(outside, swap)
+        },
+      }
+      await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+      expect(await readFile(path.join(build, 'target'), 'utf8')).toBe('external')
+      expect(await readlink(path.join(build, 'link'))).toBe('target')
+    },
+  )
+
+  it('checks drafts after collecting links and before removing any', async () => {
+    const { at, project, remove } = await sample()
+    await unregister(at, project)
+    const slow = path.join(at, 'build', 'slow')
+    await mkdir(slow)
+    const file = path.join(at, 'draft')
+    await writeFile(file, 'first')
+    const link = path.join(at, 'build', 'link')
+    if (PLATFORM !== 'win32') await symlink('../draft', link)
+    duringWalk = { at: slow, visits: 0, run: () => writeFile(file, 'later') }
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(file, 'utf8')).toBe('later')
+    if (PLATFORM !== 'win32') expect(await readlink(link)).toBe('../draft')
+  })
+
+  it.each(['.env', '.env.local'])(
+    'protects %s inside a collapsed ignored build folder',
+    async (name) => {
+      const { at, remove } = await sample()
+      const file = path.join(at, 'build', name)
+      await writeFile(file, 'first')
+      expect(git(at, 'status', '--porcelain', '--ignored=matching')).toContain('!! build/')
+      await expect(remove(false)).rejects.toMatchObject({ code: 'conflict' })
+      const warning = await remove().catch((error) => error)
+      expect(warning.data.hiddenWork).toBeTruthy()
+      expect(await readFile(file, 'utf8')).toBe('first')
+      await writeFile(file, 'later')
+      const again = await remove(true, warning.data.hiddenWork).catch((error) => error)
+      expect(again.data.hiddenWork).not.toBe(warning.data.hiddenWork)
+      expect(await readFile(file, 'utf8')).toBe('later')
+      await remove(true, again.data.hiddenWork)
+      expect(await isThere(at)).toBe(false)
+    },
+  )
+
+  it('rejects a recreated directory on a partial Git removal', async () => {
+    const { at, remove } = await sample(async (folder, project) => {
+      await unregister(folder, project)
+      await rename(folder, folder + '-old')
+      await mkdir(path.join(folder, 'build'), { recursive: true })
+      await writeFile(path.join(folder, 'build', 'output'), 'new')
+    })
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(path.join(at, 'build', 'output'), 'utf8')).toBe('new')
+  })
+
+  it('checks the identity of the next repository after removing the first', async () => {
+    const run = createExec(() => ENV).exec
+    let next = ''
+    const manager = createWorktreeGit({
+      platform: PLATFORM,
+      homeDir: dir,
+      exec: async (file, args, options) => {
+        const result = await run(file, args, options)
+        if (!next && args.includes('worktree') && args.includes('remove')) {
+          next = work.folders.find((folder) => folder !== args.at(-1))!
+          await rename(next, next + '-old')
+          await cp(next + '-old', next, { recursive: true })
+        }
+        return result
+      },
+    })
+    const work = await makeWork(['api', 'web'], manager)
+    await expect(cleanUpHidden(work)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await readFile(path.join(next, 'a.txt'), 'utf8')).toBe('a.txt\n')
+  })
+
+  it('allows a retry with the same confirmed hidden work', async () => {
+    const { remove, at } = await sample(async () => {})
+    await addNotes(at)
+    const warning = await remove().catch((error) => error)
+    expect(warning.data.hiddenWork).toBeTruthy()
+    await remove(true, warning.data.hiddenWork)
+    expect(await isThere(at)).toBe(false)
+  })
+
+  it('allows generated output and dependency env files', async () => {
+    const { at, remove } = await sample()
+    await writeFile(path.join(at, 'build', 'output'), 'output')
+    await mkdir(path.join(at, 'node_modules', 'build'), { recursive: true })
+    await writeFile(path.join(at, 'node_modules', 'build', '.env'), 'dependency')
+    await remove(false)
+    expect(await isThere(at)).toBe(false)
   })
 })

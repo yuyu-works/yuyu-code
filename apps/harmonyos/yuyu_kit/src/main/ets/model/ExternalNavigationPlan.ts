@@ -777,7 +777,7 @@ export function parseExternalDeepLink(
   }
   // Malformed. The app says so instead of doing nothing, except for a notification of its own, which names the host.
   if (routeHost === 'artifact' && hostId === undefined && matchedPrefix !== KETTU_SCHEME_PREFIX) return { kind: 'artifact', rawUri: artifactUri };
-  if (routeHost === 'routine' && (routineId !== undefined || sessionId !== undefined)) {
+  if (routeHost === 'routine' && (hostId !== undefined || routineId !== undefined || sessionId !== undefined)) {
     const link: ExternalDeepLink = { kind: 'routine' };
     if (hostId !== undefined) link.hostId = hostId;
     if (routineId !== undefined) link.routineId = routineId;

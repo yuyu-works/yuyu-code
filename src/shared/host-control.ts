@@ -818,6 +818,8 @@ export interface HostActivityFollowTask {
   needsYou?: true
   /** True when the task is stuck or merge-failed with no active parallel work. */
   error?: true
+  /** True while the notice that the task needs the user applies. */
+  told?: true
   steps?: FollowStepState[]
   done?: number
   total?: number
@@ -1760,7 +1762,11 @@ export type MainToRemoteHost =
   | { type: 'remote-host:flush-events'; requestId: number }
   // What the agent host says needs the user, what waits and what was seen, for the devices'
   // notifications.
-  | { type: 'remote-host:attention'; attention: Extract<HostToMain, { type: 'host:attention' }> }
+  | {
+      type: 'remote-host:attention'
+      // A workflow task's goes as its step's session; `ofTask` names the task.
+      attention: Extract<HostToMain, { type: 'host:attention' }> & { ofTask?: string }
+    }
   | { type: 'remote-host:waiting'; sessions: Record<string, string[]> }
   | { type: 'remote-host:live-activity'; activity: HostActivitySnapshot }
   | { type: 'remote-host:seen'; sessionId: string }
@@ -1827,6 +1833,7 @@ export type MainToRemoteHost =
         | {
             kind: 'push-file'
             localPath: string
+            expected?: import('./remote-desktop-files').FileVersion
             filename?: string
             targetDir?: string
             projectPath?: string

@@ -731,6 +731,7 @@ sealed class RemoteDesktopHostToViewerControl {
     data class Notice(
         val code: String,
         val message: String,
+        val afterSeq: Long? = null,
     ) : RemoteDesktopHostToViewerControl()
 
     data class SessionStats(val stats: RemoteDesktopSessionStats) : RemoteDesktopHostToViewerControl()
@@ -829,7 +830,7 @@ sealed class RemoteDesktopHostToViewerControl {
                 )
                 "notice" -> {
                     val code = obj.str("code") ?: return null
-                    Notice(code = code, message = obj.str("message") ?: "")
+                    Notice(code, obj.str("message") ?: "", obj.captureSequence("afterSeq"))
                 }
                 "session.stats" -> SessionStats(RemoteDesktopSessionStats.fromJson(obj))
                 "session.closed" -> SessionClosed(

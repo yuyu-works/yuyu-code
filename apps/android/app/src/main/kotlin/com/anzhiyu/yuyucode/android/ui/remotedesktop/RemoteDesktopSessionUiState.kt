@@ -63,7 +63,6 @@ internal data class RemoteDesktopSessionUiState(
     val agentOperator: RemoteDesktopAgentOperator? = null,
     val hostWait: RemoteDesktopHostWait = RemoteDesktopHostWait(),
     val wakeRequested: Boolean = false,
-    val coverPicture: Boolean = false,
     val noticeCode: String? = null,
     val noticeMessage: String? = null,
     val cursorShape: String = "arrow",
@@ -132,11 +131,10 @@ internal data class RemoteDesktopSessionUiState(
     fun withPicture(jpeg: Bitmap? = null, included: Boolean = cursorIncluded): RemoteDesktopSessionUiState {
         val ends = remoteDesktopNoticeEndsWithPicture(noticeCode) || noticeCode == "no_active_display"
         if (hasRenderedVideo && fallbackBitmap === jpeg && cursorIncluded == included &&
-            !ends && !coverPicture && hostWait.display == null
+            !ends && hostWait.display == null
         ) return this
         return copy(
             hasRenderedVideo = true,
-            coverPicture = false,
             cursorIncluded = included,
             hostWait = if (hostWait.display == null) hostWait else hostWait.copy(display = null),
             wakeRequested = false,
@@ -155,13 +153,16 @@ internal data class RemoteDesktopSessionUiState(
         val wait = hostWait.after(code)
         val next = if (wait == hostWait) this else copy(
             hostWait = wait,
-            coverPicture = coverPicture || wait.display != null || code == "screen_locked",
-            hasRenderedVideo = hasRenderedVideo && code != "capture_failed",
             wakeRequested = wakeRequested && (wait.display == "display_asleep" || code == "screen_locked"),
         )
         return when (effect) {
             RemoteDesktopNoticeEffect.SHOW, RemoteDesktopNoticeEffect.SHOW_BRIEFLY ->
-                next.copy(noticeCode = code, noticeMessage = localizedNoticeMessage(code, hostName))
+                next.copy(
+                    noticeCode = code,
+                    noticeMessage = localizedNoticeMessage(code, hostName),
+                    hasRenderedVideo = next.hasRenderedVideo && code != "screen_locked" && code != "capture_failed",
+                    fallbackBitmap = next.fallbackBitmap.takeUnless { code == "screen_locked" },
+                )
             RemoteDesktopNoticeEffect.CLEAR -> next.copy(noticeCode = null, noticeMessage = null)
             RemoteDesktopNoticeEffect.KEEP -> next
         }
@@ -199,6 +200,8 @@ internal data class RemoteDesktopSessionUiState(
     val isActiveSession: Boolean
         get() = viewerId != null && (phase is Phase.Live || phase is Phase.Paused)
 
+    val coverPicture: Boolean get() = !hasRenderedVideo
+
     /** Whether a picture from this connection (and selected display) is on screen. */
     val hasCurrentPicture: Boolean
         get() = hasRenderedVideo && !reconnecting
@@ -211,21 +214,27 @@ internal data class RemoteDesktopSessionUiState(
         get() = if (noticeCode == "permission_lost") noticeCode else hostWait.display
 
     val showPictureCard: Boolean
-        get() = waitingForPicture || (phase is Phase.Live && pictureNotice == "permission_lost")
+        get() = (waitingForPicture && (noticeCode != "screen_locked" || pictureNotice != null)) ||
+            (phase is Phase.Live && pictureNotice == "permission_lost")
 
     val showPictureRetry: Boolean get() = showPictureCard && pictureNotice != "display_asleep"
 
+    val waitingForLockPicture: Boolean
+        get() = waitingForPicture && hostWait.locked && pictureNotice == null && activeDisplayIndex >= 0
+
     /** Whether controller timers or transitions may ask the host for a keyframe. */
     val canRequestPicture: Boolean
-        get() = phase is Phase.Live && (hasCurrentPicture || !hostWait.active)
+        get() = phase is Phase.Live && (hasCurrentPicture || waitingForLockPicture || !hostWait.active)
 
     /** Whether an active live session may forward an explicit decoder keyframe request. */
     val canRecoverVideo: Boolean
         get() = phase is Phase.Live && viewerId != null
 
     val needsFirstFrame: Boolean
-        get() = waitingForPicture && (activeDisplayIndex >= 0 || displays.isNotEmpty()) &&
-            !hostWait.active && noticeCode != "permission_lost"
+        get() = waitingForPicture && noticeCode != "permission_lost" && if (activeDisplayIndex < 0) {
+            // The host can report a lock even while the selected display is absent.
+            displays.isNotEmpty() && hostWait.display == null
+        } else !hostWait.active
 
     private val controlsSession: Boolean
         get() = viewerId != null && phase is Phase.Live && mode == RemoteDesktopMode.CONTROL
