@@ -71,6 +71,7 @@ internal data class RemoteDesktopLayoutInput(
     val insetBottom: Float = 0f,
     val tablet: Boolean = false,
     val fontScale: Float = 1f,
+    /** Saved for this orientation, independent of the current frame and overlays. */
     val showShortcuts: Boolean = false,
     val showMouseKeys: Boolean = true,
     /** Height of the wrapped reading in a landscape shortcut column, or zero when hidden. */
@@ -175,9 +176,10 @@ private const val MOUSE_KEYS_WIDTH =
  * the toolbar by moving into the opposite bar. On a tablet or with shortcuts visible, the picture
  * can also move or get smaller to avoid the mouse keys.
  */
-internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput, pinnedToolbar: Rect? = null): RemoteDesktopLayout {
+internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput, stripAvailable: Boolean = true): RemoteDesktopLayout {
     val sideways = input.width > input.height && !input.tablet
-    var toolbar = pinnedToolbar ?: if (sideways) sideToolbar(input) else bottomToolbar(input)
+    val toolbar = if (sideways) sideToolbar(input) else bottomToolbar(input)
+    val showStrip = input.showShortcuts && stripAvailable
     val clear = if (sideways) {
         Rect(input.insetLeft, input.insetTop, toolbar.left, input.height)
     } else {
@@ -188,15 +190,15 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput, pinnedToolbar:
     // Decide from the original black bar. Never shrink a picture just to make a strip appear.
     val sideTop = input.insetTop + 8f
     val sideBottom = input.height - input.insetBottom - 8f
-    val sideStrip = input.showShortcuts && sideways && fitted.left - clear.left >= 66f &&
+    val rightEdge = input.width - input.insetRight - RemoteDesktopMetrics.TOOLBAR_MIN_WIDTH
+    val bar = min(input.picture.left, rightEdge - input.picture.width)
+    val sideStrip = showStrip && sideways && bar - clear.left >= 66f &&
         sideBottom - sideTop >= RemoteDesktopMetrics.MIN_TARGET
-    // Keep the reading above the toolbar if its buttons can still fit an icon and two lines.
+    // A wrapped reading can use the first slot on the left without moving the toolbar.
     val hasReading = sideStrip && input.latencyHeight > 0f
     val readingBottom = min(sideBottom, sideTop + max(RemoteDesktopMetrics.MIN_TARGET, input.latencyHeight))
     val belowReading = readingBottom + RemoteDesktopMetrics.KEY_GAP
-    val buttonHeight = max(RemoteDesktopMetrics.MIN_TARGET, 30f + 30f * input.fontScale)
-    val aboveToolbar = hasReading && input.height - input.insetBottom - belowReading >= ToolbarControls.size * buttonHeight
-    if (aboveToolbar) toolbar = toolbar.copy(top = belowReading)
+    val aboveToolbar = belowReading <= toolbar.top
 
     val targets = LinkedHashMap<RemoteDesktopControl, Rect>()
     if (sideways) {
@@ -212,7 +214,7 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput, pinnedToolbar:
         }
     }
 
-    val uprightStrip = input.showShortcuts && !input.tablet && !sideways &&
+    val uprightStrip = showStrip && !input.tablet && !sideways &&
         toolbar.top - input.insetTop >= 62f && toolbar.width >= 64f
     val mouseKeys = when {
         sideStrip && input.showMouseKeys -> mouseKeysOppositeShortcuts(input, toolbar)
@@ -225,15 +227,18 @@ internal fun remoteDesktopLayout(input: RemoteDesktopLayoutInput, pinnedToolbar:
     if (mouseKeys.values.all { screen.holds(it) } && !anyOverlap(mouseKeys.values + toolbar)) targets += mouseKeys
 
     val avoidMouse = input.showMouseKeys && RemoteDesktopControl.LEFT in targets
-    val tabletStrip = input.showShortcuts && input.tablet && toolbar.left - input.insetLeft >= 64f
+    val tabletStrip = showStrip && input.tablet && toolbar.left - input.insetLeft >= 64f
     val free = when {
-        sideStrip && avoidMouse -> clear.copy(left = clear.left + 66f, right = mouseKeys.values.minOf { it.left })
+        sideStrip -> clear.copy(
+            left = clear.left + 66f,
+            right = if (avoidMouse) mouseKeys.values.minOf { it.left } else clear.right,
+        )
         uprightStrip -> clear.copy(bottom = toolbar.top - 54f)
         else -> clear
     }
     val picture = when {
         fitted.isEmpty -> fitted
-        sideStrip && avoidMouse -> fitWithin(fitted, free)
+        sideStrip -> fitWithin(fitted, free)
         uprightStrip || tabletStrip -> {
             val bottom = if (avoidMouse) min(free.bottom, mouseKeys.values.minOf { it.top }) else free.bottom
             fitWithin(fitted, free.copy(bottom = bottom))
@@ -322,14 +327,22 @@ private fun bottomToolbar(input: RemoteDesktopLayoutInput): Rect {
         room - width
     } else (room - width) / 2f
     // Icon, gap and two lines of label.
-    val height = max(RemoteDesktopMetrics.TOOLBAR_HEIGHT, 34f + 30f * input.fontScale)
+    val height = if (input.showShortcuts) RemoteDesktopMetrics.TOOLBAR_HEIGHT else
+        max(RemoteDesktopMetrics.TOOLBAR_HEIGHT, 34f + 30f * input.fontScale)
     val bottom = input.height - input.insetBottom
     return Rect(left, bottom - height, left + width, bottom)
 }
 
 private fun sideToolbar(input: RemoteDesktopLayoutInput): Rect {
-    // A narrow black bar narrows the strip first, before it goes over the picture.
     val right = input.width - input.insetRight
+    if (input.showShortcuts) {
+        // Reserve one reading even when Controls, a missing frame or a narrow margin hides it.
+        val slot = 8f + RemoteDesktopMetrics.MIN_TARGET + RemoteDesktopMetrics.KEY_GAP
+        val room = input.height - input.insetTop - ToolbarControls.size * RemoteDesktopMetrics.MIN_TARGET
+        val top = input.insetTop + slot.coerceAtMost(room.coerceAtLeast(0f))
+        return Rect(right - RemoteDesktopMetrics.TOOLBAR_WIDTH, top, input.width, input.height)
+    }
+    // With shortcuts off the original toolbar still narrows to fit the picture.
     val width = (right - input.picture.right)
         .coerceIn(RemoteDesktopMetrics.TOOLBAR_MIN_WIDTH, RemoteDesktopMetrics.TOOLBAR_WIDTH)
     return Rect(right - width, input.insetTop, input.width, input.height)

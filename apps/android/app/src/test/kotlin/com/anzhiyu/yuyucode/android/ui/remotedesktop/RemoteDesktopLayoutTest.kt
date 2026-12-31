@@ -135,7 +135,7 @@ class RemoteDesktopLayoutTest {
                 )
                 val hidden = remoteDesktopLayout(screen)
                 assertTrue(hidden.latency == null)
-                assertEquals(screen.insetTop, hidden.toolbar.top)
+                assertEquals(screen.insetTop + 62f, hidden.toolbar.top)
                 // A short reading and a wrapped poor-network message.
                 for (height in listOf(48f, 88f)) {
                     val layout = remoteDesktopLayout(screen.copy(latencyHeight = height))
@@ -149,14 +149,28 @@ class RemoteDesktopLayoutTest {
                     assertFalse(badge.overlaps(layout.toolbar))
                     assertFalse(layout.targets.values.any { badge.overlaps(it) }) { "$badge on $layout" }
                     assertTrue(layout.targets.values.all { it.height >= 48f })
-                    if (base == tall) {
+                    assertEquals(hidden.toolbar, layout.toolbar)
+                    if (height <= 48f) {
                         assertTrue(badge.left >= layout.toolbar.left && badge.bottom < layout.toolbar.top)
                         assertEquals(hidden.shortcuts, keys)
                     } else {
                         assertEquals(keys.left, badge.left)
                         assertTrue(badge.bottom < keys.top)
-                        assertEquals(hidden.toolbar, layout.toolbar)
                     }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun changingVideoAndReadingCannotMoveEnabledToolbar() {
+        for (window in listOf(input(874f, 402f), input(800f, 820f), input(640f, 640f))) {
+            val screen = window.copy(showShortcuts = true)
+            val fixed = remoteDesktopLayout(screen).toolbar
+            for (picture in listOf(Rect.Zero, Rect(0f, 0f, window.width, window.height), window.picture)) {
+                for (height in listOf(0f, 48f, 88f)) {
+                    val changed = screen.copy(picture = picture, fontScale = 1.3f, latencyHeight = height)
+                    assertEquals(fixed, remoteDesktopLayout(changed).toolbar)
                 }
             }
         }
@@ -192,7 +206,7 @@ class RemoteDesktopLayoutTest {
         val narrow = input(771f, 360f, fontScale = RemoteDesktopMetrics.MAX_FONT_SCALE).copy(showShortcuts = true)
         val layout = remoteDesktopLayout(narrow)
         assertTrue(layout.shortcuts == null)
-        assertTrue(layout.fitsLatency(Rect(8f, 1f, 62f, 49f), layout.picture, true))
+        assertTrue(layout.fitsLatency(Rect(6f, 1f, 54f, 49f), layout.picture, true))
         assertFalse(layout.fitsLatency(Rect(8f, 8f, 220f, 76f), layout.picture, true))
         val resized = remoteDesktopLayout(input(736f, 360f).copy(showShortcuts = true))
         assertFalse(resized.fitsLatency(Rect(8f, 1f, 62f, 49f), resized.picture, true))

@@ -441,9 +441,8 @@ fun RemoteDesktopScreen(
         val insetBottom = rememberClosedBottomSafeClearanceDp().value
         val landscape = maxWidth > maxHeight
         var shortcutsShown by remember(prefs, landscape) { mutableStateOf(prefs.shortcutsShown(landscape)) }
-        // Size the toolbar for the closed panel, including when the window changes under an open panel.
-        val showShortcuts = shortcutsShown && session.showShortcutStrip(
-            localTouchLocked, keyboardOpen || imeVisible, voiceShown, panel = false,
+        val stripAvailable = session.showShortcutStrip(
+            localTouchLocked, keyboardOpen || imeVisible, voiceShown, panelOpen,
         )
         val delayText = when {
             session.reconnecting -> YuyuStrings.t("Reconnecting…")
@@ -455,7 +454,7 @@ fun RemoteDesktopScreen(
             else -> null
         }
         val fontScale = density.fontScale.coerceAtMost(RemoteDesktopMetrics.MAX_FONT_SCALE)
-        val latencyHeight = if (delayText != null && landscape && !isTablet && showShortcuts) {
+        val latencyHeight = if (delayText != null && landscape && !isTablet && shortcutsShown && stripAvailable) {
             val sideStyle = sideLatencyStyle()
             val measurer = rememberTextMeasurer()
             remember(delayText, sideStyle, density, measurer) {
@@ -484,12 +483,12 @@ fun RemoteDesktopScreen(
             insetRight = with(density) { cutout.getRight(this, direction).toDp().value },
             insetBottom = insetBottom,
             tablet = isTablet,
-            showShortcuts = showShortcuts,
+            showShortcuts = shortcutsShown,
             showMouseKeys = mouseKeysShown,
             fontScale = fontScale,
             latencyHeight = latencyHeight,
         )
-        val layout = rememberRemoteDesktopLayout(placement, panelOpen)
+        val layout = remember(placement, stripAvailable) { remoteDesktopLayout(placement, stripAvailable) }
         val fittedRect = with(density) {
             VideoCanvasRect(
                 left = layout.picture.left.dp.toPx(),
@@ -1053,24 +1052,6 @@ private fun RemoteDesktopChrome(content: @Composable () -> Unit) {
     ) {
         YuyuProtectedSurface(content)
     }
-}
-
-/** Keep all four hit targets in place while Controls hides the shortcuts and latency. */
-@Composable
-internal fun rememberRemoteDesktopLayout(input: RemoteDesktopLayoutInput, panelOpen: Boolean): RemoteDesktopLayout {
-    var lastToolbar by remember(
-        input.width, input.height, input.tablet, input.insetLeft, input.insetTop, input.insetRight, input.insetBottom,
-    ) { mutableStateOf<Rect?>(null) }
-    val pinned = if (panelOpen) lastToolbar else null
-    val layout = remember(input, panelOpen, pinned) {
-        if (!panelOpen) remoteDesktopLayout(input)
-        else remoteDesktopLayout(
-            input.copy(showShortcuts = false, latencyHeight = 0f),
-            pinned ?: remoteDesktopLayout(input).toolbar,
-        )
-    }
-    SideEffect { lastToolbar = layout.toolbar }
-    return layout
 }
 
 @Composable
