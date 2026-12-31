@@ -1,3 +1,4 @@
+import { usageAlias } from '../yuyu/parity/UsageNames';
 import { i18n } from '@kit.LocalizationKit';
 import { formattedPlanPercent, shownPlanPercent, usageLimitsGroups, usageLimitsScope, usageLimitsSpendable, usageLimitsWindows } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsGroup, UsageLimitsPlace } from '../state/UsageLimitsModel';
@@ -21,6 +22,7 @@ import { minTouchRegion } from '../theme/TouchRegion';
 @Component
 export struct UsageLimitsAccountPage {
   @Prop @Watch('updateWindows') card: UsageLimitsCard | null = null;
+  @StorageProp('usageHideAccountNames') hidden: boolean = false;
   @Prop title: string = '';
   @Prop @Watch('updateWindows') now: number = Date.now();
   @Prop palette: ThemePalette;
@@ -48,6 +50,7 @@ export struct UsageLimitsAccountPage {
   private updateWindows(): void { this.windows = usageLimitsWindows(this.card?.limits ?? [], this.now); }
 
   private accountLine(): string {
+    if (this.hidden) return '';
     return [this.card?.provider ? '' : this.card?.places[0]?.harnessName ?? '', this.card?.email ?? this.card?.signInLabel ?? '']
       .filter(part => part.length > 0).join(' · ');
   }
@@ -92,7 +95,7 @@ export struct UsageLimitsAccountPage {
     Row({ space: 24 }) {
       UsageLimitsRings({ windows: this.ringWindows(), subscriptionDates: true, palette: this.palette, ringSize: 128,
         showRemaining: this.displayMode === 'left', agentId: this.card!.agentId,
-        agentName: this.card!.name, isDark: this.isDark }).opacity(this.card!.state === 'failed' ? 0.45 : 1);
+        agentName: this.hidden ? usageAlias(this.card!) : this.card!.name, isDark: this.isDark }).opacity(this.card!.state === 'failed' ? 0.45 : 1);
       Column({ space: 10 }) {
         ForEach(this.ringWindows(), (item: UsageLimitsCardWindow) => {
           Column() {
@@ -167,7 +170,7 @@ export struct UsageLimitsAccountPage {
 
   build() {
     Column() {
-      PageTitleBar({ title: this.title || usageLimitsText(this.language, 'Plan limits', '套餐限额'),
+      PageTitleBar({ title: this.hidden && this.card ? usageAlias(this.card) : this.title || usageLimitsText(this.language, 'Plan limits', '套餐限额'),
         backLabel: usageLimitsText(this.language, 'Back', '返回'), palette: this.palette,
         isDark: this.isDark, textStep: this.textSizeIndex, onBack: () => this.onBack() });
       if (this.card === null) {
@@ -226,7 +229,7 @@ export struct UsageLimitsAccountPage {
                 Row({ space: 18 }) {
                   UsageLimitsRings({ windows: this.windows, palette: this.palette, ringSize: 128,
                     showRemaining: this.displayMode === 'left',
-                    agentId: this.card.agentId, agentName: this.card.name, isDark: this.isDark })
+                    agentId: this.card.agentId, agentName: this.hidden ? usageAlias(this.card) : this.card.name, isDark: this.isDark })
                     .opacity(this.card.state === 'failed' ? 0.45 : 1);
                   Column({ space: 9 }) {
                     ForEach(this.windows, (window: UsageLimitsCardWindow) => {
@@ -355,8 +358,8 @@ export struct UsageLimitsAccountPage {
                       .maxLines(this.subscriptionDates ? undefined : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
                     Text(usageLimitsText(
                       this.language,
-                      `as ${place.harnessName === place.agentName ? place.harnessName : `${place.harnessName} · ${place.agentName}`}`,
-                      `作为 ${place.harnessName === place.agentName ? place.harnessName : `${place.harnessName} · ${place.agentName}`}`,
+                      `as ${this.hidden ? usageAlias(this.card!) : place.harnessName === place.agentName ? place.harnessName : `${place.harnessName} · ${place.agentName}`}`,
+                      `作为 ${this.hidden ? usageAlias(this.card!) : place.harnessName === place.agentName ? place.harnessName : `${place.harnessName} · ${place.agentName}`}`,
                     ))
                       .fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
                       .maxLines(this.subscriptionDates ? undefined : 1).textOverflow({ overflow: TextOverflow.Ellipsis });

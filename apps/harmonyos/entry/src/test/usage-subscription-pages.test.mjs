@@ -328,7 +328,7 @@ test('Usage on this account opens statistics for the current matching profiles w
     ...usage, reportedPlans, UsageFeed, UsageLimitsFeed, UsageCalendar, initialAccountState: () => ({}),
     accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'official',
     i18n: { getCalendar: () => ({ getFirstDayOfWeek: () => 1 }), getTimeZone: () => ({ getID: () => 'UTC' }) },
-    YuyuUsagePage: props => { child = props; },
+    YuyuUsagePage: props => { child = { ...props, input: props.readInput() }; },
     usageRequest: async (_, id, method, params) => {
       if (method === 'agents.list') return listing.promise;
       if (method === 'usage.externalQuotas') return { sources: [], cards: [], updatedAt: now };
@@ -349,7 +349,7 @@ test('Usage on this account opens statistics for the current matching profiles w
   listing.resolve(profiles);
   await new Promise(setImmediate);
   textOn(shell);
-  const { YuyuUsagePage } = load('yuyu/parity/YuyuUsagePage.ets', { ...usage,
+  const { YuyuUsagePage } = load('yuyu/parity/YuyuUsagePage.ets', { ...usage, ...subscriptions, Scroller: class {},
     PersistentStorage: { persistProp() {} }, setInterval: () => 0, clearInterval() {} });
   const stats = open(YuyuUsagePage, child);
   assert.equal(stats.stats, true);

@@ -62,7 +62,7 @@ function route(t, id = '', plans = new Map(), options = {}) {
     shareUsage: async (context, file) => { exports.push([context, file]); return share.run(); },
     i18n: { getCalendar: () => ({ getFirstDayOfWeek: () => 1 }), getTimeZone: () => ({ getID: () => 'UTC' }) },
     ...model, ...limits, UsageFeed, UsageCalendar, accountSession, initialAccountState: () => ({}),
-    accountScopeKey: () => accountSession.scope, YuyuUsagePage: props => { child = props; },
+    accountScopeKey: () => accountSession.scope, YuyuUsagePage: props => { child = { ...props, input: props.readInput() }; },
   };
   Object.assign(parts, load('yuyu/parity/YuyuUsageActions.ets', parts));
   const { YuyuUsageRoute } = load('yuyu/parity/YuyuUsageRoute.ets', parts);
@@ -1543,4 +1543,22 @@ test('a disk total without agent details cannot represent a selected agent', asy
   const filtered = model.usageBoard(f.props().input, '', 'codex', Date.now());
   assert.equal(filtered.page, null);
   assert.equal(filtered.stats, 'reading');
+});
+
+test('model and project picks update both usage summaries without re-reading quota', async t => {
+  const f = route(t, 'a');
+  await settle();
+  for (const filter of [{ kind: 'model', value: 'test-model' }, { kind: 'project', value: '' }, null]) {
+    const start = f.calls.length;
+    f.props().onDimension(filter);
+    await settle();
+    const requests = f.calls.slice(start);
+    const summaries = requests.filter(([, method]) => method === 'usage.summary');
+    assert.ok(summaries.length >= 2);
+    for (const [, , params] of summaries) {
+      assert.equal(params.model, filter?.kind === 'model' ? filter.value : undefined);
+      assert.equal(params.project, filter?.kind === 'project' ? filter.value : undefined);
+    }
+    assert.ok(!requests.some(([, method]) => method === 'agents.list'));
+  }
 });

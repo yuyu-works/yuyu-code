@@ -41,7 +41,7 @@ test('old positions and external tab names cannot send Usage to Computers', () =
 test('links and notifications keep their target and leave replies and other existing actions alone', () => {
   assert.deepEqual(model.externalPage({ kind: 'usage', hostId: 'a', agentId: 'g' }, 'b'),
     { kind: 'usage', hostId: 'a', agentId: 'g' });
-  assert.deepEqual(model.externalPage({ kind: 'usage', notificationId: 7 }, 'b'), { kind: 'usage', hostId: 'b' });
+  assert.deepEqual(model.externalPage({ kind: 'usage', notificationId: 7 }, 'b'), { kind: 'usage', hostId: 'b', openQuota: true });
   assert.deepEqual(model.externalPage({ kind: 'overview' }, 'b'), { kind: 'overview' });
   assert.deepEqual(model.externalPage({ kind: 'overview', hostId: 'a', requestId: 'r' }, 'b'),
     { kind: 'need', hostId: 'a', targetId: 'r' });
@@ -380,7 +380,7 @@ test('every navigation callback has a caller and carries the exact computer, row
     ['openBotChat', 'h', 'b', 'parallel'], ['dispatchBot', 'h', 'b'], ['openBotPanel', 'h', 'b', 'memory'],
     ['openBotSettings', 'h', 'b', 'system', 'lifecycle'], ['openPausedCalls', 'h', 'b'],
     ['openPage', { kind: 'youDetail', setting: 'account' }], ['openUsageCard', card],
-    ['openPage', { kind: 'addComputer' }], ['openPage', { kind: 'usage', hostId: '' }],
+    ['openPage', { kind: 'addComputer' }], ['openPage', { kind: 'usage', hostId: '', openQuota: true }],
     ['openComputersLink', 'updates'], ['newSession', 'h'], ['openComputer', 'h', 'report', undefined, recorded],
     ['openTeam', 'server', 'team'],
   ]);

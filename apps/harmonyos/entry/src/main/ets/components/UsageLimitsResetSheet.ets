@@ -1,3 +1,4 @@
+import { usageAlias } from '../yuyu/parity/UsageNames';
 import { util } from '@kit.ArkTS';
 import { UsageLimitsResetRequest, usageLimitsWindows } from '../state/UsageLimitsModel';
 import type { UsageLimitsAccountResets, UsageLimitsCard, UsageLimitsCredit } from '../state/UsageLimitsModel';
@@ -11,6 +12,7 @@ import { YuyuButton } from './YuyuControls';
 @Component
 export struct UsageLimitsResetSheet {
   @Prop card: UsageLimitsCard;
+  @StorageProp('usageHideAccountNames') hidden: boolean = false;
   @Prop title: string;
   @Prop connected: boolean = false;
   @Prop palette: ThemePalette;
@@ -41,13 +43,14 @@ export struct UsageLimitsResetSheet {
   private accountLine(): string {
     const card = this.snapshot();
     const place = card.places.find(item => item.hostId === card.resets?.hostId && item.agentId === card.resets?.agentId);
+    if (this.hidden) return [usageAlias(card), place?.hostName ?? ''].filter(value => !!value).join(' · ');
     return [place?.harnessName ?? card.name, card.email ?? '', place?.hostName ?? ''].filter(value => value.length > 0).join(' · ');
   }
 
   private agentTitle(): string {
     const card = this.snapshot();
     const place = card.places.find(item => item.hostId === card.resets?.hostId && item.agentId === card.resets?.agentId);
-    return place?.harnessName ?? this.title;
+    return this.hidden ? usageAlias(card) : place?.harnessName ?? this.title;
   }
 
   private lead(): string {

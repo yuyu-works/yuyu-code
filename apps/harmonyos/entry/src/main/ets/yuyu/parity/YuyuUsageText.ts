@@ -59,6 +59,18 @@ export class UsageWords {
   clearFailed: string = "Couldn't clear usage record.";
   clearUnknown: string = "Couldn't confirm whether the usage record was cleared. Check usage first.";
 
+  hide(hidden: boolean): string {
+    return this === zh ? (hidden ? '显示账号名' : '隐藏账号名') : (hidden ? 'Show account names' : 'Hide account names');
+  }
+
+  tabHint(): string { return this === zh ? '，标签页，共 2 个' : ', tab, 2 tabs'; }
+  balance(): string { return this === zh ? '余额' : 'Balance'; }
+  account(): string { return this === zh ? '账号' : 'Account'; }
+  source(): string { return this === zh ? '来源' : 'Source'; }
+  allAccounts(): string { return this === zh ? '所有账号' : 'All accounts'; }
+  search(n: number): string { return this === zh ? '搜 ' + n + ' 个账号' : 'Search ' + n + ' accounts'; }
+  recent(): string { return this === zh ? '刚刚' : 'Just now'; }
+
   requests(count: number): string { return count + (this === zh ? ' 次请求' : ' requests'); }
 
   confirmClear(name: string): string {
@@ -82,6 +94,7 @@ export class UsageWords {
 
   order(sort: QuotaSort): string {
     if (sort === 'custom') return this.custom;
+    if (sort === 'expiry') return this === zh ? '最早到期' : 'Soonest expiry';
     if (sort === 'reset') return this.reset;
     return sort === 'name' ? this.name : this.risk;
   }

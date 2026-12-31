@@ -1,6 +1,6 @@
 import { emptyParts, partsTotal } from '../state/UsageTypes';
 import type { TokenParts, UsageMetric, UsagePage } from '../state/UsageTypes';
-import { addUsageParts, usageCurrencies, usageDayTotals, usageFigures, usagePageClock, usageValue } from './UsageStats';
+import { addUsageParts, usageCacheRate, usageCurrencies, usageDayTotals, usageFigures, usagePageClock, usageValue } from './UsageStats';
 
 export interface UsageFile { name: string; text: string; }
 export type UsageFileFormat = 'csv' | 'json';
@@ -10,6 +10,7 @@ interface Fields {
   input: number;
   output: number;
   reasoning: number;
+  cacheRate: number | null;
   cacheRead: number;
   cacheWrite: number;
   requests: number;
@@ -67,7 +68,7 @@ function rounded(value: number, digits: number): number {
 
 function fields(parts: TokenParts, codes: string[]): Fields {
   const result: Fields = { tokens: partsTotal(parts), input: parts.input, output: parts.output,
-    reasoning: parts.reasoning, cacheRead: parts.cacheRead, cacheWrite: parts.cacheWrite, requests: parts.requests,
+    reasoning: parts.reasoning, cacheRate: usageCacheRate(parts), cacheRead: parts.cacheRead, cacheWrite: parts.cacheWrite, requests: parts.requests,
     turns: parts.turns, estimatedCost: {}, cacheSaved: {}, unpricedTokens: parts.unpricedTokens };
   for (const code of codes) {
     result.estimatedCost[code] = null;
@@ -104,6 +105,7 @@ function csvLine(section: string, row: Row, codes: string[], names: Map<string, 
   const f = fields(row.parts, codes);
   const counts = [f.tokens, f.input, f.output, f.reasoning, f.cacheRead, f.cacheWrite, f.requests, f.turns];
   const columns = words.concat(counts.map((n: number): string => String(n)));
+  columns.push(f.cacheRate === null ? '' : String(rounded(f.cacheRate * 100, 2)));
   for (const code of codes) {
     columns.push(String(f.estimatedCost[code] ?? ''), String(f.cacheSaved[code] ?? ''));
   }
@@ -113,7 +115,7 @@ function csvLine(section: string, row: Row, codes: string[], names: Map<string, 
 
 // Finish serializing the displayed page before opening a file or awaiting the share panel.
 export function usageExport(page: UsagePage, metric: UsageMetric, agent: string | null, names: Map<string, string>,
-  format: UsageFileFormat, now: number = Date.now()): UsageFile | null {
+  format: UsageFileFormat, now: number = Date.now(), hidden: boolean = false): UsageFile | null {
   const days = usageDayTotals(page.summary.days, page.starts, agent)
     .filter(day => day.day >= page.range.from && day.day < page.range.to);
   const facts = usageFigures(days, page.range, metric, page.scope);
@@ -163,6 +165,14 @@ export function usageExport(page: UsagePage, metric: UsageMetric, agent: string 
     return { key, name: key, agents: Array.from(point.agents.keys()), parts: point.parts,
       share: facts.total > 0 ? amount / facts.total : 0 };
   });
+  const alias = (id: string): string => names.get(id) ?? 'Agent';
+  if (hidden) {
+    for (const row of agentRows) {
+      row.name = alias(row.key);
+      row.key = row.name;
+    }
+    for (const row of modelRows.concat(projectRows, agentRows, series)) row.agents = row.agents.map(alias);
+  }
   const codes: string[] = [];
   for (const parts of [facts.parts].concat(modelRows.concat(projectRows, agentRows, series).map(row => row.parts), clock)) {
     for (const item of usageCurrencies(parts)) {
@@ -179,11 +189,11 @@ export function usageExport(page: UsagePage, metric: UsageMetric, agent: string 
   const name = 'yuyu-usage-' + from + (from === to ? '' : '-to-' + to) + '.' + format;
   if (format === 'csv') {
     const columns = ['section', 'name', 'key', 'agents', 'total_tokens', 'input_tokens', 'output_tokens',
-      'reasoning_tokens', 'cache_read_tokens', 'cache_write_tokens', 'requests', 'turns'];
+      'reasoning_tokens', 'cache_read_tokens', 'cache_write_tokens', 'requests', 'turns', 'cache_rate_percent'];
     for (const code of codes) columns.push('estimated_cost_' + code.toLowerCase(), 'cache_saved_' + code.toLowerCase());
     columns.push('unpriced_tokens', 'share_percent');
     const summary: Row = { name: host + (page.cached ? ' (cached)' : '') + (page.dailyOnly ? ' (daily only)' : ''),
-      key: from === to ? from : from + '..' + to, agents: Array.from(agents.keys()), parts: facts.parts, share: 1 };
+      key: from === to ? from : from + '..' + to, agents: hidden ? Array.from(agents.keys()).map(alias) : Array.from(agents.keys()), parts: facts.parts, share: 1 };
     const lines = [columns.join(','), csvLine('summary', summary, codes, names)];
     for (const row of modelRows) lines.push(csvLine('model', row, codes, names));
     for (const row of projectRows) lines.push(csvLine('project', row, codes, names));
@@ -200,7 +210,7 @@ export function usageExport(page: UsagePage, metric: UsageMetric, agent: string 
   const payload: Payload = {
     schemaVersion: 1, exportedAt: new Date(now).toISOString(), currencies: codes,
     timezone: clean(page.calendar.timeZone), pricesAsOf: clean(page.summary.pricesAsOf),
-    filters: { host: clean(host), scope: page.scope, metric, agent: agent === null ? null : clean(agent),
+    filters: { host: clean(host), scope: page.scope, metric, agent: agent === null ? null : clean(hidden ? alias(agent) : agent),
       model: null, project: null, range: { from, to }, cached: page.cached === true, dailyOnly: page.dailyOnly === true },
     totals, breakdowns: { models: entries(modelRows, codes), projects: entries(projectRows, codes),
       agents: entries(agentRows, codes), tokenTypes: [kind('cacheRead', totals.cacheRead), kind('cacheWrite', totals.cacheWrite),

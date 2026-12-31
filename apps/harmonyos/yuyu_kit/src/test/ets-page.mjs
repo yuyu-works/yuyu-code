@@ -6,6 +6,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import { blankComments, closing } from './host-contract.mjs';
 import { minTouchRegion } from '../../../entry/src/main/ets/theme/TouchRegion.ts';
 
+import * as usageNames from '../../../entry/src/main/ets/yuyu/parity/UsageNames.ts';
+
 const ets = new URL('../../../entry/src/main/ets/', import.meta.url);
 
 // What is being filled, and the page it is on.
@@ -177,6 +179,7 @@ export function load(path, parts = {}, stored = {}) {
   const { code, declared, names } = prepare(readFileSync(new URL(path, ets), 'utf8'));
   const missing = names.filter((name) => !(name in parts) && !(name in globalThis));
   const scope = { minTouchRegion, ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
+  if (/\/(UsageLimits(AccountPage|ResetSheet)|YuyuUsage(Actions|Page))\.ets$/.test(path)) Object.assign(scope, usageNames);
   if (path === 'pages/Index.ets' && !scope.registerUsageNumbers) {
     scope.registerUsageNumbers = load('theme/UsageNumbers.ets', { $rawfile: parts.$rawfile }).registerUsageNumbers;
   }

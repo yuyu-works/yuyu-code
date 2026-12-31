@@ -962,7 +962,7 @@ struct Index {
           a.parity?.chatTab === b.parity?.chatTab && a.parity?.workHostId === b.parity?.workHostId &&
           a.parity?.workPath === b.parity?.workPath && a.parity?.targetId === b.parity?.targetId &&
           a.parity?.providerCardId === b.parity?.providerCardId &&
-          a.parity?.usageAgentId === b.parity?.usageAgentId;
+          a.parity?.usageAgentId === b.parity?.usageAgentId && a.parity?.openQuota === b.parity?.openQuota;
       case 'overview': return true;
       case 'project':
       case 'noProject':
@@ -2530,9 +2530,9 @@ struct Index {
     });
   }
 
-  private switchToUsageForHost(hostId: string, usageAgentId?: string): void {
+  private switchToUsageForHost(hostId: string, usageAgentId?: string, openQuota: boolean = true): void {
     if (IOS_PARITY_UI) {
-      this.pushShell(usageAgentId ? { kind: 'usage', hostId, usageAgentId } : { kind: 'usage', hostId });
+      this.pushShell(usageAgentId ? { kind: 'usage', hostId, usageAgentId } : { kind: 'usage', hostId, openQuota });
       return;
     }
     this.clearRoutes();
@@ -3468,7 +3468,7 @@ struct Index {
       this.store.dropArtifactLink();
       const retryHost = target.retryHostId;
       if (IOS_PARITY_UI && !retryHost && (target.usage || target.overview)) {
-        if (target.usage) this.switchToUsageForHost(target.hostId ?? this.store.selectedHostId ?? '');
+        if (target.usage) this.switchToUsageForHost(target.hostId ?? this.store.selectedHostId ?? '', undefined, !!target.hostId);
         else this.pushShell({ kind: 'overview' });
         return;
       }
@@ -3677,7 +3677,7 @@ struct Index {
         (this.store.hosts.length === 0 && this.store.pairing.active))) return;
       if (IOS_PARITY_UI && link.kind === 'usage' && top?.parity?.kind === 'usage' &&
         top.parity.hostId === (link.hostId ?? this.store.selectedHostId ?? '') &&
-        !top.parity.usageAgentId && top.parity.agentId === link.agentId) return;
+        !top.parity.usageAgentId && !!top.parity.agentId && top.parity.agentId === link.agentId) return;
       // Show the empty page without persisting a server choice on behalf of an external caller.
       if ((link.kind === 'overview' || link.kind === 'usage') && this.store.showsOnboarding) {
         this.store.onboardingFinished = true;
@@ -3759,7 +3759,7 @@ struct Index {
       const page = externalPage(link, this.store.selectedHostId ?? '');
       if (!page) return;
       if (page.agentId && (!SUBSCRIPTION_DATES || !page.hostId || !this.store.hostById(page.hostId))) {
-        this.pushShell({ kind: 'usage', hostId: page.hostId ?? '' });
+        this.pushShell({ kind: 'usage', hostId: page.hostId ?? '', openQuota: true });
       } else {
         this.pushShell(page);
       }
@@ -6576,7 +6576,7 @@ struct Index {
       }).layoutWeight(1);
       GlassButton({
         icon: 'usage', label: this.strings().tabUsage, palette: this.palette(), isDark: this.isDark(),
-        onTap: (): void => this.switchToUsageForHost(this.store.selectedHostId ?? ''),
+        onTap: (): void => this.switchToUsageForHost(this.store.selectedHostId ?? '', undefined, false),
       });
     }.width('100%').padding({ right: 12 }).height(TAB_TOP_BAR_HEIGHT);
   }

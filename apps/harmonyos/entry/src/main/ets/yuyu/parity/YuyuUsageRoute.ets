@@ -1,3 +1,4 @@
+import type { UsageDimension } from './UsageCharts';
 import { common } from '@kit.AbilityKit';
 import { i18n } from '@kit.LocalizationKit';
 import { initialAccountState } from '@yuyu/kit';
@@ -35,6 +36,7 @@ export struct YuyuUsageRoute {
   @ObjectLink @Watch('syncHosts') store: AppStore;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('syncHosts') account: AccountViewState = initialAccountState();
   @Prop @Watch('targetChanged') hostId: string = '';
+  @Prop openQuota: boolean = false;
   @Prop usageAgentId: string = '';
   @Prop providerCardId: string = '';
   @Prop palette: ThemePalette;
@@ -57,8 +59,29 @@ export struct YuyuUsageRoute {
   @State private logRevision: number = 0;
   private reimport?: ReimportAttempt;
   @State private selected: string = '';
+  @State private dimension: UsageDimension | null = null;
   @State private focus: UsageFocus | null = null;
-  @State private input: UsageInput | null = null;
+  @State private revision: number = 0;
+  @State @Watch('publish') private input: UsageInput | null = null;
+  private paint: number = -1;
+  private lastPaint: number = 0;
+
+  private publish(): void {
+    const wait = this.lastPaint + 240 - Date.now();
+    if (!this.input || this.input.limits.cards.length < 17 || wait <= 0) {
+      clearTimeout(this.paint);
+      this.paint = -1;
+      this.lastPaint = Date.now();
+      this.revision++;
+    } else if (this.paint === -1) {
+      this.paint = setTimeout((): void => {
+        this.paint = -1;
+        this.lastPaint = Date.now();
+        this.revision++;
+      }, wait);
+    }
+  }
+
   private feed?: UsageFeed;
   private limits?: UsageLimitsFeed;
   private owner: string = '';
@@ -106,6 +129,8 @@ export struct YuyuUsageRoute {
   }
 
   private stop(): void {
+    clearTimeout(this.paint);
+    this.paint = -1;
     this.epoch++;
     this.dismiss();
     this.exporting = false;
@@ -131,7 +156,8 @@ export struct YuyuUsageRoute {
     if (!this.stopConnections) return;
     if (id !== this.selected) this.dismiss();
     this.selected = id;
-    if (this.owner !== this.ownerKey() || this.focus) {
+    if (this.owner !== this.ownerKey() || this.focus || this.dimension) {
+      this.dimension = null;
       this.focus = null;
       this.start();
     } else {
@@ -285,6 +311,10 @@ export struct YuyuUsageRoute {
     const query = ++this.query;
     const call = (id: string, method: string, params: Object | null): Promise<Object | null> => {
       if (query !== this.query) return Promise.reject(new Error('Cancelled'));
+      if (method === 'usage.summary' && this.dimension && params) {
+        const fields = params as Record<string, Object>;
+        fields[this.dimension.kind] = this.dimension.value;
+      }
       return this.read(id, method, params, epoch);
     };
     this.feed = new UsageFeed(call, (state: UsageState): void => {
@@ -317,7 +347,7 @@ export struct YuyuUsageRoute {
     }, (): UsageCalendar => {
       const calendar = new UsageCalendar(i18n.getCalendar(this.language).getFirstDayOfWeek() - 1, i18n.getTimeZone().getID());
       return usageCalendar(calendar, this.focus);
-    }, Date.now, this.store.deviceCache ?? undefined, this.focus !== null);
+    }, Date.now, this.store.deviceCache ?? undefined, this.focus !== null || this.dimension !== null);
     this.feed.setForeground(this.store.inForeground !== false);
     const previous = this.input?.usage;
     if (previous) {
@@ -537,7 +567,7 @@ export struct YuyuUsageRoute {
       YuyuUsagePage({
         store: this.store, palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
         topInset: this.topInset, bottomInset: this.bottomInset, isDark: this.isDark, reduceMotion: this.reduceMotion,
-        input: this.input, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
+        readInput: (): UsageInput | null => this.input, revision: this.revision, openQuota: this.openQuota, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
         onOpenFilters: (): void => this.feed?.readTodayForFilters(),
         onRefresh: (id: string): void => {
           if (id !== this.selected || !this.stopConnections) return;
@@ -552,6 +582,11 @@ export struct YuyuUsageRoute {
         onSelectHost: (id: string): void => this.select(id),
         onScopeChange: (scope: UsageScope): void => this.feed?.setScope(scope),
         onRangeChange: (range: UsageRange): void => this.feed?.setRange(range),
+        dimension: this.dimension, onDimension: (next: UsageDimension | null): void => {
+          if (!this.stopConnections) return;
+          this.dimension = next;
+          this.showFocus(this.focus);
+        },
         onFocusChange: (focus: UsageFocus | null): void => this.showFocus(focus),
         onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.display(mode),
         onOpenCard: this.onOpenCard,
