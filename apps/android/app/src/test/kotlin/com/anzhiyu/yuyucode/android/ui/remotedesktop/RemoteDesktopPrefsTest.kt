@@ -10,6 +10,22 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RemoteDesktopPrefsTest {
+    @Test
+    fun soundIsOptInAndLocalToEachComputer() {
+        val saved = hashMapOf<String, Any?>()
+        val first = RemoteDesktopPrefs(settings(saved), tablet = false)
+        assertFalse(first.sound("office"))
+        first.setSound("office", true)
+        val reopened = RemoteDesktopPrefs(settings(saved), tablet = true)
+        assertTrue(reopened.sound("office"))
+        assertFalse(reopened.sound("home"))
+        reopened.setSound("home", true)
+        reopened.setSound("office", false)
+        assertFalse(first.sound("office"))
+        assertTrue(first.sound("home"))
+        assertFalse(RemoteDesktopPrefs(settings(hashMapOf()), tablet = false).sound("home"))
+    }
+
     /** Settings that are kept nowhere but in [saved]. */
     private fun settings(saved: MutableMap<String, Any?>): SharedPreferences {
         val loader = javaClass.classLoader

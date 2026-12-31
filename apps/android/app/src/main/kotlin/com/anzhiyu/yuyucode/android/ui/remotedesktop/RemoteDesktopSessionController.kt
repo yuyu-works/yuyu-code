@@ -38,6 +38,8 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAckCoalescer
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioPath
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
@@ -84,6 +86,7 @@ internal interface RemoteDesktopBinarySessionHandle {
     val routeKind: RemoteDesktopRouteKind? get() = null
     val events: ReceiveChannel<RemoteDesktopBinaryInbound>
     val isClosed: Boolean
+    val audioPath: RemoteDesktopAudioPath?
     val canSwitchNode: Boolean get() = !isClosed
     fun send(message: RemoteDesktopViewerToHostControl)
     fun close()
@@ -101,6 +104,7 @@ private class RealRemoteDesktopBinarySessionHandle(
     override val routeKind: RemoteDesktopRouteKind? get() = delegate.routeKind
     override val events: ReceiveChannel<RemoteDesktopBinaryInbound> get() = delegate.events
     override val isClosed: Boolean get() = delegate.isClosed
+    override val audioPath get() = delegate.audioPath
     override val canSwitchNode: Boolean get() = delegate.canSwitchNode
     override fun send(message: RemoteDesktopViewerToHostControl) = delegate.send(message)
     override fun close() = delegate.close()
@@ -152,6 +156,7 @@ internal class RemoteDesktopSessionController(
     private val elapsedRealtimeNanos: () -> Long = { SystemClock.elapsedRealtimeNanos() },
     decoderExecutor: DecoderExecutor? = null,
     codecFactory: VideoCodecFactory = AndroidMediaCodecFactory,
+    private val sound: RemoteDesktopSound? = null,
     private val newTrace: (Boolean) -> RdDesktopTrace? = { null },
 ) {
     private val postToMain: (() -> Unit) -> Unit = mainExecutor ?: run {
@@ -413,6 +418,7 @@ internal class RemoteDesktopSessionController(
     fun setLifecyclePaused(paused: Boolean) {
         if (stopped || pausedByLifecycle == paused) return
         pausedByLifecycle = paused
+        sound?.setActive(!paused)
         if (paused) {
             nodePrompt?.job?.cancel()
             cancelFirstFrameWatchdog()
@@ -926,6 +932,7 @@ internal class RemoteDesktopSessionController(
                                 }
                             }
                             RemoteDesktopBinaryInbound.Phase.LIVE -> {
+                                sound?.attach(session.audioPath)
                                 val liveRoute = event.routeKind ?: _uiState.value.routeKind
                                 trace?.route(liveRoute)
                                 lastRoute = liveRoute
@@ -1051,6 +1058,7 @@ internal class RemoteDesktopSessionController(
         if (stopped || generation != gen) return
         when (message) {
             is RemoteDesktopHostToViewerControl.SessionReady -> {
+                sound?.attach(binarySession?.audioPath)
                 privacyJob?.cancel()
                 trace?.step(RdDesktopTrace.Stage.READY)
                 if (claim.granted(message.mode ?: claim.mode, message.activeController?.viewerId, binarySession?.replacing == true)) {
@@ -1806,6 +1814,7 @@ internal class RemoteDesktopSessionController(
     /** Seal the reader before sampling its decisions, even when switching to RPC. */
     private fun releaseBinarySession(): String? {
         val session = binarySession ?: return null
+        sound?.attach(null)
         session.close()
         claim.left(session.viewerToReplace)
         if (session.pendingMode == RemoteDesktopMode.VIEW) claim.granted(RemoteDesktopMode.VIEW, null, false)

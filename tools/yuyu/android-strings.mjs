@@ -1171,6 +1171,12 @@ function brandTable(source) {
       '没能盖住 %@ 的屏幕，旁边的人还看得到。',
     ],
     ['Voice input', '语音输入'],
+    ["This computer can't share its sound", '那台电脑还听不了声音'],
+    [
+      "Allow audio recording in that computer's system settings",
+      '那台电脑还没允许录制声音，在它的系统设置里打开',
+    ],
+    ['The sound stopped. Tap to try again', '声音断了，再点一次试试'],
     ['Switch display', '换显示器'],
     ['Switch node', '切换节点'],
     ['%@ · In use', '%@ · 使用中'],

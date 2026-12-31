@@ -115,6 +115,7 @@ internal data class RemoteDesktopPanelState(
     val pointerSpeed: Float,
     val mouseKeysShown: Boolean,
     val showsLatency: Boolean,
+    val sound: Boolean?,
     val zoomed: Boolean,
 )
 
@@ -126,6 +127,7 @@ internal class RemoteDesktopPanelActions(
     val onTogglePrivacy: () -> Unit,
     val onTakeOver: () -> Unit,
     val onVoice: () -> Unit,
+    val onSound: () -> Unit,
     val onFitScreen: () -> Unit,
     val onSelectDisplay: (Int) -> Unit,
     val onSelectNode: (String?) -> Unit,
@@ -348,6 +350,9 @@ private fun PanelContent(
                 onClick = actions.onVoice,
             ),
         )
+        state.sound?.let { selected ->
+            add(PanelTile(YuyuIcon.Volume, YuyuStrings.t("Sound"), on = selected, onClick = actions.onSound))
+        }
         if (session.displays.size > 1) {
             add(
                 PanelTile(

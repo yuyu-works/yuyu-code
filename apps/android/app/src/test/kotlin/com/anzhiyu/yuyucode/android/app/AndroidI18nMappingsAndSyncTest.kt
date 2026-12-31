@@ -15,6 +15,8 @@ import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionAgentFormat
 import com.anzhiyu.yuyucode.android.ui.overview.localizedInboxOutcomeLabel
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopFailure
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopSessionUiState
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.localizedSoundFailure
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioFailure
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.localizedNoticeMessage
 import com.anzhiyu.yuyucode.android.ui.requests.OrderedPermissionOption
 import com.anzhiyu.yuyucode.android.ui.requests.PermissionActionRole
@@ -303,6 +305,18 @@ class AndroidI18nMappingsAndSyncTest {
             .withNotice("display_asleep", RemoteDesktopNoticeEffect.SHOW, "Studio")
             .noticeMessage
         assertNotEquals(enNotice, zhNotice)
+    }
+
+    @Test
+    fun soundFailuresUseTheViewerLanguage() {
+        YuyuStrings.currentLocale = "en"
+        assertEquals("This computer can't share its sound", localizedSoundFailure(RemoteDesktopAudioFailure.UNSUPPORTED))
+        assertEquals("Allow audio recording in that computer's system settings", localizedSoundFailure(RemoteDesktopAudioFailure.DENIED))
+        assertEquals("The sound stopped. Tap to try again", localizedSoundFailure(RemoteDesktopAudioFailure.FAILED))
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("那台电脑还听不了声音", localizedSoundFailure(RemoteDesktopAudioFailure.UNSUPPORTED))
+        assertEquals("那台电脑还没允许录制声音，在它的系统设置里打开", localizedSoundFailure(RemoteDesktopAudioFailure.DENIED))
+        assertEquals("声音断了，再点一次试试", localizedSoundFailure(RemoteDesktopAudioFailure.FAILED))
     }
 
     // ---- S-01: Remote desktop notice codes ----

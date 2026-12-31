@@ -131,6 +131,7 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberScreenRotation
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import com.anzhiyu.yuyucode.android.voice.VoiceInput
+import com.anzhiyu.yuyucode.android.voice.VoicePlaybackGate
 import com.anzhiyu.yuyucode.android.voice.VoicePreview
 import com.anzhiyu.yuyucode.android.voice.VoiceRecordingBar
 import com.anzhiyu.yuyucode.android.voice.rememberVoiceInput
@@ -214,6 +215,8 @@ fun RemoteDesktopScreen(
     var lastTouchEndMs by remember(host.id) { mutableLongStateOf(0L) }
     var stickyModifiers by remember(host.id) { mutableStateOf(StickyModifierState()) }
 
+    var soundSelected by remember(host.id) { mutableStateOf<Boolean?>(null) }
+    val sound = rememberDesktopSound(host.id, prefs, { app.showToast(it) }) { soundSelected = it }
     val confirmNode = rememberRelayConsent(host.id)
     val controller = remember(host.id) {
         RemoteDesktopSessionController(
@@ -232,6 +235,7 @@ fun RemoteDesktopScreen(
             },
             onToast = { message -> app.showToast(message) },
             confirmRdRelay = confirmNode,
+            sound = sound,
             newTrace = { automatic ->
                 RdDesktopTrace(automatic, desktopNetwork(context), SystemClock::elapsedRealtime) { line ->
                     Log.i("RemoteDesktop", line)
@@ -279,7 +283,8 @@ fun RemoteDesktopScreen(
     var voicePreview by remember(session.viewerId, canControl) { mutableStateOf<String?>(null) }
     // Not in a key(): when one changes, Compose 1.8 forgets what the rest of this function remembers
     // (b/383769314), and the content below would go on with the old canControl.
-    val voice = rememberVoiceInput(app, isSample = host.channel is FixtureChannel) { text, _ ->
+    val playback = remember(sound) { VoicePlaybackGate(sound::setSpeaking, sound::awaitQuiet) }
+    val voice = rememberVoiceInput(app, isSample = host.channel is FixtureChannel, playback = playback) { text, _ ->
         if (canControl && text.isNotBlank()) voicePreview = text
     }
     val voiceShown = canControl && (voice.active || voicePreview != null)
@@ -693,6 +698,7 @@ fun RemoteDesktopScreen(
                     pointerSpeed = pointerSpeed,
                     mouseKeysShown = mouseKeysShown,
                     showsLatency = showsLatency,
+                    sound = soundSelected,
                     zoomed = zoomed,
                 ),
                 actions = RemoteDesktopPanelActions(
@@ -718,6 +724,7 @@ fun RemoteDesktopScreen(
                         localTouchLocked = false
                         if (otherController != null) controller.takeOver() else controller.requestControl()
                     },
+                    onSound = sound::toggle,
                     onVoice = {
                         panelOpen = false
                         voice.startOrAsk(context)
@@ -919,6 +926,10 @@ internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private 
             val name = if (value == RemoteDesktopTouchMode.DIRECT) "touch" else "pointer"
             prefs.edit { putString("mode", name) }
         }
+
+    fun sound(hostId: String): Boolean = prefs.getBoolean("sound-$hostId", false)
+
+    fun setSound(hostId: String, enabled: Boolean) = prefs.edit { putBoolean("sound-$hostId", enabled) }
 
     var showsLatency: Boolean
         get() = prefs.getBoolean("latency", true)

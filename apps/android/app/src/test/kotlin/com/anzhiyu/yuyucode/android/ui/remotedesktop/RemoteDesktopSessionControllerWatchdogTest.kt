@@ -26,6 +26,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioPath
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
@@ -200,6 +201,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
             mainExecutor = { it() },
             elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
             elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            sound = null,
             decoderExecutor = InlineDecoderExecutor(),
         )
         try {
@@ -402,6 +404,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
             mainExecutor = { it() },
             elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
             elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            sound = null,
             decoderExecutor = InlineDecoderExecutor(),
         )
         try {
@@ -479,6 +482,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
             mainExecutor = { it() },
             elapsedRealtimeMs = { 10_000L + testScheduler.currentTime },
             elapsedRealtimeNanos = { (10_000L + testScheduler.currentTime) * 1_000_000L },
+            sound = null,
             decoderExecutor = InlineDecoderExecutor(),
         )
         try {
@@ -500,6 +504,7 @@ class RemoteDesktopSessionControllerWatchdogTest {
         override val viewerId: String,
         override val routeKind: RemoteDesktopRouteKind?,
     ) : RemoteDesktopBinarySessionHandle {
+        override val audioPath: RemoteDesktopAudioPath? = null
         private val channel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
         private var closedFlag = false
         val sent = mutableListOf<RemoteDesktopViewerToHostControl>()
