@@ -14288,7 +14288,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     this.draftImageReads.clear();
     this.recentJoins.clear();
-    this.cancelInboxTimer();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
     this.usageFeed?.close();
@@ -14315,6 +14314,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.sponsorPreferSent.clear();
     relayRegions.accountChanged();
     for (const link of this.connections.values()) link.accountChanged();
+    // Direct connections can keep their inbox and its pending deadlines across accounts.
+    this.agentInboxChanged();
     this.notifyHostConnectionChanged('');
     if (this.usagePageOpen) this.openUsage(this.usageHostId);
     this.syncNotificationsNow();
