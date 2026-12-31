@@ -1284,6 +1284,7 @@ struct DesktopStage {
           if (this.blocked()) return;
           this.closeVoice();
           this.panel = false;
+          this.gestures?.openKeyboard();
           this.ime = true;
         },
         onPanel: (): void => {
@@ -1334,6 +1335,11 @@ struct DesktopStage {
           onInput: (event: RemoteDesktopInputEvent, releaseOnly: boolean): void => this.input(event, true, releaseOnly),
           onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
           onRelease: (lostFocus: boolean): void => this.release(lostFocus),
+          onKeyboardFocus: (): void => {
+            this.pasteHeld = false;
+            this.clearModifiers();
+            this.viewer?.blurClipboard();
+          },
           onToggleChrome: (): void => this.toggleChrome(),
           onView: (zoom: number, picture: DesktopRect): void => {
             this.zoom = zoom;

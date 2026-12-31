@@ -17,6 +17,11 @@ interface WaitingPaste {
 }
 
 type WaitingInput = RemoteDesktopInputEvent | WaitingPaste;
+type Press = Extract<RemoteDesktopInputEvent, { kind: 'key' | 'mouseButton' }>;
+
+function pressId(event: Press): string {
+  return event.kind === 'key' ? 'key:' + event.code : event.button;
+}
 
 function delta(total: number): number {
   return Math.max(-MAX_DELTA, Math.min(MAX_DELTA, total));
@@ -80,7 +85,7 @@ export class RemoteDesktopPasteQueue {
       return;
     }
     if (event.kind === 'key' || event.kind === 'mouseButton') {
-      const id = event.kind === 'key' ? 'key:' + event.code : event.button;
+      const id = pressId(event);
       if (event.action === 'up') {
         if (!this.downs.delete(id)) return;
       } else if (event.action === 'down') {
@@ -112,22 +117,26 @@ export class RemoteDesktopPasteQueue {
         return { kind: 'wheel', deltaX, deltaY, x: first.x, y: first.y };
       }
     } else if (first.kind === 'key' || first.kind === 'mouseButton') {
-      const id = first.kind === 'key' ? 'key:' + first.code : first.button;
+      const id = pressId(first);
       if (this.downs.get(id) === first) this.downs.delete(id);
     }
     return this.waiting.shift();
   }
 
-  release(): void {
+  release(only?: Press): void {
+    const selected = only && pressId(only);
+    if (selected !== undefined && !this.downs.has(selected)) return;
     // Only the unpaired downs (including repeats) after the last up are held.
     for (let i = this.waiting.length - 1; i >= 0 && this.downs.size; i--) {
       const event = this.waiting[i];
       if (event.kind !== 'key' && event.kind !== 'mouseButton') continue;
-      const id = event.kind === 'key' ? 'key:' + event.code : event.button;
+      const id = pressId(event);
+      if (selected !== undefined && id !== selected) continue;
       if (event.action === 'up') this.downs.delete(id);
       if (event.action === 'down' && this.downs.has(id)) this.waiting.splice(i, 1);
     }
-    this.downs.clear();
+    if (selected === undefined) this.downs.clear();
+    else this.downs.delete(selected);
   }
 
   clear(): void {

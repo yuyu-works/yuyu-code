@@ -1367,7 +1367,8 @@ export class RemoteDesktopViewer {
       const held = event.kind === 'key' ? (this.binary?.keys ?? this.keys).has(event.code) : this.buttons.has(event.button);
       if (held) this.send(this.writeInput(event));
       // A key repeat can also have a down waiting behind the paste.
-      if (!releaseOnly) this.pasting?.input(event);
+      if (releaseOnly) this.pasting?.release(event);
+      else this.pasting?.input(event);
       return;
     }
     if (this.pasting) this.pasting.input(event);
@@ -1398,9 +1399,13 @@ export class RemoteDesktopViewer {
     this.buttons.clear();
   }
 
+  blurClipboard(): void {
+    this.images.blur();
+  }
+
   release(lostFocus = false): void {
     // Releasing held keys alone keeps the paste destination.
-    if (lostFocus) this.images.blur();
+    if (lostFocus) this.blurClipboard();
     this.pasting?.release();
     if (this.closed || !this.state.control) return;
     this.releaseButtons();

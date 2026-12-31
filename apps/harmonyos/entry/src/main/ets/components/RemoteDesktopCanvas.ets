@@ -6,6 +6,7 @@ import { DesktopMouseCursor } from '../state/DesktopMouseCursor';
 import { TrackpadViewport } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopModifier, RemoteDesktopMouseButton, TrackpadPoint } from '@yuyu/kit';
 import { RemoteDesktopGestures, showsDesktopPointer } from '../state/RemoteDesktopGestures';
+import type { DesktopRelease } from '../state/RemoteDesktopGestures';
 import { DESKTOP_POINTER_CANVAS, DESKTOP_POINTER_HOTSPOT, desktopPointerSpec } from '../state/RemoteDesktopPointer';
 import type { DesktopCursorShape, DesktopPointerBar, DesktopPointerPoint } from '../state/RemoteDesktopPointer';
 import type { DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
@@ -72,6 +73,7 @@ export struct RemoteDesktopCanvas {
   @Prop @Watch('resetView') resetId: number = 0;
   onInput: (event: RemoteDesktopInputEvent, releaseOnly: boolean) => void = (): void => {};
   onRelease: (lostFocus: boolean) => void = (_lostFocus: boolean): void => {};
+  onKeyboardFocus: () => void = (): void => {};
   onPasteKey?: (event: KeyEvent) => boolean;
   onToggleChrome: () => void = (): void => {};
   onView: (zoom: number, picture: DesktopRect) => void = (): void => {};
@@ -102,7 +104,10 @@ export struct RemoteDesktopCanvas {
     input: (event: RemoteDesktopInputEvent, releaseOnly: boolean = false): void => {
       if (this.canControl) this.onInput(event, releaseOnly);
     },
-    release: (lostFocus: boolean): void => this.onRelease(lostFocus),
+    release: (reason: DesktopRelease): void => {
+      if (reason === 'keyboard') this.onKeyboardFocus();
+      else this.onRelease(reason === 'blur');
+    },
     toggleChrome: (): void => this.onToggleChrome(),
     changed: (): void => this.project(),
     held: (): void => desktopHaptic(),
@@ -335,7 +340,7 @@ export struct RemoteDesktopCanvas {
     if (!this.mounted || event.sourceTool === SourceTool.Pen) return;
     const device = event.deviceId ?? -1;
     if (event.action === MouseAction.CANCEL || event.action === MouseAction.LEAVE_WINDOW) {
-      this.axes?.reset();
+      if (device < 0 || device === this.axisDevice) this.axes?.reset();
       this.gestures.mouseCancelled(device);
       return;
     }
@@ -416,7 +421,7 @@ export struct RemoteDesktopCanvas {
   }
 
   private handleHardwareKey(event: KeyEvent): boolean {
-    if (!this.canControl || this.imeOpen) return false;
+    if (!this.canControl || this.imeOpen || this.gestures.keyboardOpen) return false;
     if (this.onPasteKey?.(event)) return true;
     if (event.type !== KeyType.Down && event.type !== KeyType.Up) {
       this.gestures.cancel();
@@ -460,10 +465,11 @@ export struct RemoteDesktopCanvas {
     .onAxisEvent((event: AxisEvent): void => this.axis(event))
     .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKey(event))
     .onBlur((): void => {
-      const keepPointer = this.imeOpen && this.mouseReady && this.gestures.mouseOver;
-      this.gestures.releaseHardwareKeys(true);
-      if (!keepPointer) this.axes?.reset();
-      this.gestures.cancel(true, keepPointer);
+      // The page can already own the keyboard before ArkUI updates imeOpen.
+      if (this.imeOpen || this.gestures.keyboardOpen) return;
+      this.gestures.releaseHardwareKeys();
+      this.axes?.reset();
+      this.gestures.cancel(true);
     })
   }
 }

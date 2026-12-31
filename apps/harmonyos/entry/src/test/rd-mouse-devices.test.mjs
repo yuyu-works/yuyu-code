@@ -66,6 +66,7 @@ function desktop(t, { devices = [], kept = {}, unavailable, noList, noWatch, lis
       allowsNodes() { return false; }
       close(issue) { this.output.update({ ...new DesktopViewState(), phase: 'stopped', issue }); }
       release() { f.releases++; }
+      blurClipboard() {}
       input(event) { f.sent.push(event); }
     },
     showAppToast() {}, $stickyRevision: 0, RemoteDesktopKeyRow: props => { f.keys = props; },
@@ -84,8 +85,8 @@ function desktop(t, { devices = [], kept = {}, unavailable, noList, noWatch, lis
     stage.video.onVideoSizeChanged(w, h);
     f.stack().onAreaChange[0]({}, { width, height });
   };
-  f.mouse = (deviceId, action, x = 195, y = 420) =>
-    f.stack().onMouse[0]({ deviceId, action: `MouseAction.${action}`, button: 'MouseButton.Right', x, y });
+  f.mouse = (deviceId, action, x = 195, y = 420, button = 'Right') =>
+    f.stack().onMouse[0]({ deviceId, action: `MouseAction.${action}`, button: 'MouseButton.' + button, x, y });
   f.wheel = (x = 195, y = 420) => f.stack().onAxisEvent[0]({ action: 'AxisAction.BEGIN', x, y, deviceId: 1,
     getHorizontalAxisValue: () => 0, getVerticalAxisValue: () => 15, getPinchAxisScaleValue: () => 0 });
   f.click = (x = 195, y = 420) => {
@@ -168,6 +169,34 @@ test('tablet pan stops at the floating toolbar in the middle and the safe bottom
     assert.deepEqual(f.canvas().free, free);
   }
 });
+
+for (const end of [16, 1008]) {
+  test('a horizontal tablet drag from the bottom above the toolbar stays on its row to x=' + end, t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+    const f = desktop(t);
+    Object.assign(f.stage, { side: 12, bottom: 16 });
+    f.resize(1024, 768, 1024, 768);
+    const g = f.canvas().gestures;
+    g.pinch({ x: 512, y: 344 }, 2);
+    f.mouse(1, 'Move', 512, 684);
+    for (let i = 0; i < 60; i++) t.mock.timers.tick(16);
+    assert.equal(g.zoomed().y + g.zoomed().height, 688);
+    f.mouse(1, 'Move', 512, 520);
+    f.mouse(1, 'Press', 512, 520, 'Left');
+    const { panX, panY, cursorY } = g.viewport;
+    assert.ok(Math.abs(cursorY - 0.877907) < 1e-6);
+    for (let i = 1; i <= 16; i++) {
+      if (i <= 8) f.mouse(1, 'Move', 512 + (end - 512) * i / 8, 520);
+      t.mock.timers.tick(16);
+      assert.equal(g.viewport.panY, panY, 'frame ' + i);
+      assert.equal(g.viewport.cursorY, cursorY);
+    }
+    assert.ok((g.viewport.panX - panX) * (end - 512) > 0);
+    f.mouse(1, 'Release', end, 520, 'Left');
+    assert.deepEqual(f.sent.filter(e => e.kind === 'mouseButton').map(e => [e.action, e.y]),
+      [['down', cursorY], ['up', cursorY]]);
+  });
+}
 
 test('hiding the toolbar at full pan exposes the last columns instead of leaving a dead strip', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
@@ -274,6 +303,40 @@ for (const action of ['click', 'wheel']) {
 }
 
 for (const pad of [false, true]) {
+  for (const gesture of ['drag', 'legacy double', 'counted double']) {
+    test(`opening the keyboard keeps a mouse ${gesture} in ${pad ? 'pointer' : 'direct'} mode`, t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+      for (const order of ['after', 'before', 'none']) {
+        const f = desktop(t);
+        f.stage.trackpad = pad;
+        f.live({ countsClicks: gesture === 'counted double' });
+        const blur = f.stack().onBlur[0];
+        const before = f.releases;
+        if (gesture !== 'drag') f.click(150, 420);
+        f.mouse(1, 'Press', 150, 420, 'Left');
+        if (gesture === 'drag') f.mouse(1, 'Move', 175, 420);
+        t.mock.timers.tick(100);
+        f.controls.onKeyboard();
+        if (order === 'before') blur();
+        f.stack();
+        if (order === 'after') blur();
+        t.mock.timers.tick(40);
+        assert.equal(f.buttons().at(-1), 'left down', order);
+        const x = gesture === 'drag' ? 245 : 150;
+        f.mouse(1, 'Move', x, 420);
+        f.mouse(1, 'Release', x, 420, 'Left');
+        const buttons = f.sent.filter(e => e.kind === 'mouseButton');
+        const pair = ['left down', 'left up'];
+        assert.deepEqual(f.buttons(), gesture === 'drag' ? pair : gesture === 'legacy double' ?
+          [...pair, ...pair, 'left doubleClick'] : [...pair, ...pair], order);
+        assert.ok(Math.abs(buttons.at(-1).x - x / 390) < 1e-6);
+        if (gesture === 'counted double') assert.deepEqual(buttons.map(e => e.clicks), [1, 1, 2, 2]);
+        else assert.ok(buttons.every(e => !('clicks' in e)));
+        assert.equal(f.releases, before);
+      }
+    });
+  }
+
   test('opening the keyboard sends the completed tap before Shift up in ' + (pad ? 'pointer' : 'direct') + ' mode', async t => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
     const f = await connected(t);

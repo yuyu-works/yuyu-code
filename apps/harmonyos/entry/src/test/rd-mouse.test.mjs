@@ -164,6 +164,36 @@ test('an old Mac gets each left press and release, then a doubleClick on every e
   assert.deepEqual(buttons().map(sanitizeRemoteDesktopInputEvent), buttons());
 });
 
+test('an old Mac ignores slow short drags but keeps quick jitter through the hold threshold', t => {
+  const { g, wait, buttons } = fixture(t, false, false);
+  g.mac = true;
+  const press = (ms, dx = 0) => {
+    g.mouse(a, 'left', true);
+    for (let i = 1; i <= dx; i++) {
+      wait(Math.floor(ms / dx));
+      g.mouse({ x: a.x + i, y: a.y });
+    }
+    wait(dx ? ms % dx : ms);
+    g.mouse({ x: a.x + dx, y: a.y }, 'left', false);
+  };
+  const pair = ['down', 'up', 'down', 'up'];
+  for (const dx of [0, 1, 2, 3, 4]) {
+    wait(501);
+    const before = buttons().length;
+    press(30);
+    press(1000, dx);
+    assert.deepEqual(buttons().slice(before).map(e => e.action), pair);
+  }
+  for (const ms of [40, 420, 421]) {
+    wait(501);
+    const before = buttons().length;
+    press(ms, 4);
+    press(30, 2);
+    assert.deepEqual(buttons().slice(before).map(e => e.action), ms > 420 ? pair : [...pair, 'doubleClick']);
+  }
+  assert.ok(buttons().every(e => !('clicks' in e)));
+});
+
 test('dragging back, changing buttons, scrolling or missing the click window breaks an old Mac pair', t => {
   const { g, wait, buttons } = fixture(t, false, false);
   g.mac = true;

@@ -1083,7 +1083,7 @@ test('all alternate records share one 300 ms budget and timely text still wins',
 // Bind the real page callbacks to the viewer above and let ArkUI's blur and
 // foreground watchers run through the same release path as on the device.
 function focusActions(f, getData) {
-  let props;
+  let props, toolbar;
   const board = { getChangeCount: () => f.change, getData };
   const pasteboard = { getSystemPasteboard: () => board, ShareOption: { CROSSDEVICE: 2 },
     MIMETYPE_TEXT_PLAIN: 'text/plain' };
@@ -1106,11 +1106,13 @@ function focusActions(f, getData) {
   });
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
     toolbarIsMac, harmonyKeyCodeToW3C, KeyType, desktopPaste, overlaps: () => false, RemoteDesktopCanvas: values => { props = values; },
+    RemoteDesktopControls: values => { toolbar = values; },
   });
   const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
     viewer: f.viewer, info: f.state, visible: true, foreground: true, inactive: false,
     security: { locked: false }, preview: null, sticky: { clearAll() {}, attach: () => false },
-    areaWidth: 320, fullHeight: 240, bottom: 0, side: 0, plan: { free: { x: 0, y: 0, width: 320, height: 240 } },
+    chrome: true, areaWidth: 320, areaHeight: 240, fullHeight: 240, bottom: 0, side: 0,
+    plan: { free: { x: 0, y: 0, width: 320, height: 240 }, panel: {} },
     mouseDevices: { start() {}, stop() {}, detected() {} },
     store: { hostById: () => ({ platform: 'darwin' }) }, buttons: () => false,
     Notices() {}, latencyWords: () => '', videoSize: { width: 320, height: 240 },
@@ -1120,7 +1122,7 @@ function focusActions(f, getData) {
     ...pointer, RemoteDesktopGestures, KeyType,
     DesktopMouseCursor: class { update() { return true; } restore() {} },
   });
-  const canvas = open(RemoteDesktopCanvas, { ...props, getUIContext: () => ({}) });
+  const canvas = open(RemoteDesktopCanvas, { ...props, getUIContext: () => ({ animateTo: (_, change) => change() }) });
   const controls = all(canvas, 'Stack')[0];
   controls.onAreaChange[0]({}, { width: 320, height: 240 });
   const hardware = (keyCode, type, metaKey = 0) => controls.onKeyEvent[0]({ keyCode, type, metaKey });
@@ -1132,7 +1134,20 @@ function focusActions(f, getData) {
       hardware(2038, KeyType.Up, 1);
     },
     key: (down, code = 2017) => hardware(code, down ? KeyType.Down : KeyType.Up),
-    mouse: action => controls.onMouse[0]({ action: 'MouseAction.' + action, x: 160, y: 120, button: 'MouseButton.Left' }),
+    mouse: (action, button = 'Left') => controls.onMouse[0]({
+      action: 'MouseAction.' + action, x: 160, y: 120, button: 'MouseButton.' + button,
+    }),
+    keyboard(order) {
+      toolbar.onKeyboard();
+      if (order === 'before') controls.onBlur[0]();
+      const render = () => {
+        canvas.imeOpen = stage.ime;
+        all(canvas, 'Stack');
+      };
+      if (order === 'before') return render;
+      render();
+      if (order === 'after') controls.onBlur[0]();
+    },
     inactive() {
       stage.inactive = true;
       stage.checkVisibility();
@@ -1292,6 +1307,124 @@ for (const outcome of ['denied', 'image']) {
 }
 
 for (const pluginVersion of ['1.2.0', '1.0.0']) {
+  for (const order of ['after', 'before', 'none']) {
+    test(`keyboard transfer with blur ${order} drops only unpaired keys behind the paste on ${pluginVersion}`, async t => {
+      clock(t);
+      for (const hover of [false, true]) {
+        for (const held of ['queued', 'pair and repeat', 'sent']) {
+          const f = await desktop(t, { pluginVersion, change: 7 });
+          const gate = Promise.withResolvers();
+          const ui = focusActions(f, async () => copyData('', [() => gate.promise]));
+          if (hover) ui.mouse('Move');
+          if (held === 'sent') ui.key(true, 2054);
+          ui.shortcut();
+          await setImmediate();
+          await tick(t, 30);
+          ui.key(true, 2054);
+          if (held === 'pair and repeat') {
+            ui.key(false, 2054);
+            ui.key(true, 2054);
+            ui.key(true, 2054);
+          }
+          await tick(t, 60);
+          const target = f.viewer.images.target;
+          const render = ui.keyboard(order);
+          await tick(t, 210);
+          // The read may finish after blur but before ArkUI propagates imeOpen.
+          render?.();
+          await setImmediate();
+          const keys = f.messages('input').map(m => m.event).filter(e => e.kind === 'key');
+          assert.deepEqual(keys.map(e => [e.code, e.action]), held === 'queued' ? [] :
+            [['Enter', 'down'], ['Enter', 'up']], held + ' hover=' + hover);
+          assert.equal(f.messages('input.releaseAll').length, 0);
+          assert.equal(f.viewer.images.target, target + 1);
+          assert.deepEqual(f.frames(OFFER).map(m => m.paste), [false]);
+          gate.resolve('');
+          f.viewer.close('paused');
+        }
+      }
+    });
+  }
+
+  test('keyboard transfer keeps a mouse drag queued behind the paste on ' + pluginVersion, async t => {
+    clock(t);
+    const f = await desktop(t, { pluginVersion, change: 7 });
+    const gate = Promise.withResolvers();
+    const ui = focusActions(f, async () => copyData('', [() => gate.promise]));
+    ui.shortcut();
+    await setImmediate();
+    await tick(t, 30);
+    ui.mouse('Press');
+    ui.key(true, 2054);
+    await tick(t, 60);
+    ui.keyboard('after');
+    await tick(t, 210);
+    const actions = () => f.messages('input').map(m => m.event).filter(e => e.action).map(e => [e.button, e.action]);
+    assert.deepEqual(actions(), [['left', 'down']]);
+    ui.mouse('Release');
+    await setImmediate();
+    assert.deepEqual(actions(), [['left', 'down'], ['left', 'up']]);
+    assert.equal(f.messages('input.releaseAll').length, 0);
+    gate.resolve('');
+  });
+
+  test('mouse exit keeps physical Shift until its own release on ' + pluginVersion, async t => {
+    for (const exit of ['LEAVE_WINDOW', 'CANCEL']) {
+      const f = await desktop(t, { pluginVersion });
+      const ui = focusActions(f);
+      ui.mouse('Move');
+      ui.key(true, 2047);
+      ui.mouse(exit);
+      ui.mouse('ENTER_WINDOW');
+      ui.mouse('Press');
+      ui.mouse('Release');
+      ui.key(false, 2047);
+      await setImmediate();
+      const events = f.messages('input').map(m => m.event).filter(e => e.action);
+      assert.deepEqual(events.map(e => [e.code ?? e.button, e.action]),
+        [['ShiftLeft', 'down'], ['left', 'down'], ['left', 'up'], ['ShiftLeft', 'up']], exit);
+      assert.deepEqual(events[1].modifiers, ['shift']);
+      assert.equal(f.messages('input.releaseAll').length, 0);
+      f.viewer.close('paused');
+    }
+  });
+
+  test('mouse exit keeps the paste target through WANT on ' + pluginVersion, async t => {
+    clock(t);
+    const f = await desktop(t, { pluginVersion, change: 7 });
+    const ui = focusActions(f);
+    ui.mouse('Move');
+    await f.paste(local(7));
+    const [image] = f.frames(OFFER);
+    assert.equal(image.paste, true);
+    const target = f.viewer.images.target;
+    await tick(t, 60);
+    ui.mouse('LEAVE_WINDOW');
+    await tick(t, 50);
+    ui.mouse('ENTER_WINDOW');
+    await f.write(clipFrame(WANT, image.id));
+    await tick(t, 350);
+    assert.equal(f.viewer.images.target, target);
+    assert.equal(f.messages('input.releaseAll').length, 0);
+    assert.deepEqual(f.frames(CONTENT).map(part => [part.id, part.data]), [[image.id, png]]);
+  });
+
+  test('real blur releases both mouse buttons and the physical keyboard once on ' + pluginVersion, async t => {
+    const f = await desktop(t, { pluginVersion });
+    const ui = focusActions(f);
+    ui.key(true, 2047);
+    ui.mouse('Press');
+    ui.mouse('Press', 'Right');
+    ui.blur();
+    ui.mouse('Release');
+    ui.mouse('Release', 'Right');
+    ui.key(false, 2047);
+    await setImmediate();
+    const ups = f.messages('input').map(m => m.event).filter(e => e.action === 'up');
+    assert.deepEqual(ups.map(e => e.code ?? e.button).sort(), ['ShiftLeft', 'left', 'right']);
+    assert.equal(f.messages('input.releaseAll').length, pluginVersion === '1.2.0' ? 1 : 0);
+  });
+
   test('window leave preserves completed key and mouse pairs during an alternate read on ' + pluginVersion, async t => {
     clock(t);
     for (const finish of ['timeout', 'text', 'later', 'held', 'twice', 'repeat', 'mouseHeld', 'revoked']) {
@@ -1323,7 +1456,17 @@ for (const pluginVersion of ['1.2.0', '1.0.0']) {
       const letters = [['KeyA', 'down'], ['KeyA', 'up']];
       const expected = [...letters, ['left', 'down'], ['left', 'up']];
       if (finish === 'twice') expected.push(...letters);
+      // Leaving the window cancels only the mouse. A held keyboard key still awaits its own up.
+      if (finish === 'held' || finish === 'repeat') expected.push(letters[0]);
+      if (finish === 'repeat') expected.push(letters[0]);
       assert.deepEqual(pairs, finish === 'revoked' ? [] : expected, finish);
+      if (finish === 'held' || finish === 'repeat') {
+        ui.key(false);
+        await setImmediate();
+        assert.equal(f.messages('input').length, events.length + 1);
+        const last = f.messages('input').at(-1).event;
+        assert.deepEqual([last.code, last.action], letters[1]);
+      }
       assert.deepEqual(f.messages('clipboard').map(m => m.text), finish === 'text' ? ['words'] : []);
       assert.deepEqual(f.frames(OFFER).map(m => m.paste), ['text', 'revoked'].includes(finish) ? [] : [false]);
       gate.resolve('');

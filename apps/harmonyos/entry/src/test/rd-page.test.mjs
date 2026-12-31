@@ -50,6 +50,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
         this.closed = true;
       }
       release() {}
+      blurClipboard() {}
       input(event) { sent.push(event); }
     },
     RemoteDesktopCanvas: draws('canvas'), RemoteDesktopControls: draws('controls'), RemoteDesktopPanel: draws('panel'),

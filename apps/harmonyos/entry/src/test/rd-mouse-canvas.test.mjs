@@ -147,6 +147,20 @@ test('black bars, view only, missing frames and reconnect leave the system curso
   assert.deepEqual(f.sent, []);
 });
 
+test('a late exit from the old mouse cannot release the new mouse or cancel a direct tap', t => {
+  const f = screen(t);
+  f.mouse('Move', a);
+  f.mouse('Press', b, 'Left', { deviceId: 8 });
+  f.mouse('LEAVE_WINDOW', a);
+  assert.deepEqual(f.buttons().map(e => e.action), ['down']);
+  f.mouse('Release', b, 'Left', { deviceId: 8 });
+  f.touch('Down', a);
+  f.mouse('LEAVE_WINDOW', b, undefined, { deviceId: 8 });
+  f.touch('Up', a);
+  assert.deepEqual(f.buttons().map(e => [e.action, e.x, e.y]),
+    [['down', 0.6, 0.5], ['up', 0.6, 0.5], ['click', 0.2, 0.25]]);
+});
+
 test('touch after mouse cancel ignores synthetic enter and release while a real move takes over', t => {
   const f = screen(t);
   f.mouse('Press', a, 'Left');
@@ -247,7 +261,7 @@ test('a pinch keeps the desktop position under the two-finger center and never s
   assert.deepEqual(f.sent, []);
 });
 
-test('a trackpad pinch or resize limits the mouse lift until a finger or hover exit takes over', t => {
+test('a trackpad pinch or resize limits the mouse lift until hover exit', t => {
   const f = screen(t, { videoSize: { width: 800, height: 400 } });
   const g = f.view.gestures;
   const bottom = () => g.zoomed().y + g.zoomed().height - f.view.lift;
@@ -279,12 +293,16 @@ test('a trackpad pinch or resize limits the mouse lift until a finger or hover e
       f.root();
       assert.equal(bottom(), 297);
       assert.ok(g.mouseOver);
+      f.touch('Down', a);
+      assert.equal(g.mouseOver, false);
+      assert.equal(f.view.lift, 13);
+      f.touch('Up', a);
+      f.mouse('Move', { x: edge.x - 1, y: edge.y });
+      assert.ok(g.mouseOver);
     }
-    if (change === 'pinch') f.root().onHover[0](false);
-    else f.touch('Down', a);
+    f.root().onHover[0](false);
     assert.equal(g.mouseOver, false);
     assert.equal(f.view.lift, change === 'pinch' ? 38 : 37); // Touch avoidance leaves extra pointer room.
-    if (change === 'resize') f.touch('Up', a);
     f.view.imeOpen = false;
     f.root();
   }
@@ -299,6 +317,55 @@ test('a trackpad pinch or resize limits the mouse lift until a finger or hover e
   assert.equal(f.view.lift, 0);
   assert.equal(bottom(), 255);
 });
+
+for (const countsClicks of [true, false]) {
+  test(`a direct tap takes over the lifted mouse picture without moving its target (counts=${countsClicks})`, t => {
+    const f = screen(t, { countsClicks });
+    f.mouse('Move', { x: 200, y: 272 });
+    f.view.imeOpen = true;
+    f.view.visibleHeight = 336;
+    f.root();
+    assert.equal(f.view.lift, 40);
+    f.touch('Down', a);
+    const down = f.view.lift;
+    f.wait(90);
+    const held = f.view.lift;
+    f.touch('Up', a);
+    const up = f.view.lift;
+    f.wait(500);
+    assert.deepEqual(f.buttons().map(e => [e.action, e.x * 400, e.y * 400]), [['click', a.x, a.y + 40]]);
+    assert.deepEqual([down, held, up, f.view.lift], [40, 40, 40, 40]);
+  });
+
+  for (const first of ['Press', 'Move']) {
+    test(`mouse ${first} after a direct tap matches the lifted hotspot (counts=${countsClicks})`, t => {
+      const f = screen(t, { countsClicks, imeOpen: true, visibleHeight: 336 });
+      f.view.cursorX = 0.5;
+      f.view.cursorY = 0.68;
+      f.root();
+      assert.equal(f.view.lift, 40);
+      const finger = { x: 120, y: 260 };
+      f.touch('Down', finger);
+      f.touch('Up', finger);
+      f.wait(40);
+      const lift = f.view.lift;
+      assert.ok(lift > 0);
+      f.mouse(first, b, 'Left');
+      assert.equal(f.view.lift, lift);
+      if (first === 'Press') f.mouse('Release', b, 'Left');
+      f.wait(500);
+      assert.equal(f.view.lift, lift);
+      assert.deepEqual(f.buttons().map(e => e.action), first === 'Press' ? ['click', 'down', 'up'] : ['click']);
+      const events = first === 'Press' ? f.buttons().slice(1) : [f.sent.at(-1)];
+      if (first === 'Move') assert.equal(events[0].kind, 'mouseMove');
+      for (const event of events) {
+        assert.equal(event.x * 400, b.x);
+        assert.equal(event.y * 400 - lift, b.y);
+      }
+      assert.deepEqual([f.view.pointerX, f.view.pointerY - f.view.lift], [b.x, b.y]);
+    });
+  }
+}
 
 test('mouse drag, extra button, out-of-bounds release and unplug travel through the canvas', t => {
   const f = screen(t);

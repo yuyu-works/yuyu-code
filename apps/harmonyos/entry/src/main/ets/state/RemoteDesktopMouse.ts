@@ -16,17 +16,23 @@ function slide(value: number, start: number, end: number): number {
 // A stationary physical cursor stays fixed in window space. Pan the desktop
 // underneath it, allowing the last row to reach the top of the keyboard.
 export function desktopMousePan(
-  view: TrackpadViewport, point: TrackpadPoint, picture: DesktopRect, free: DesktopRect, lift: number, bottom: number,
+  view: TrackpadViewport, point: TrackpadPoint, picture: DesktopRect, free: DesktopRect, lift: number,
+  bottom: number, edge: number,
 ): TrackpadViewport {
   if (view.zoom <= 1) return view;
   const right = free.x + free.width;
-  const edge = Math.min(free.y + free.height, bottom);
   const dx = slide(point.x, free.x, right);
-  const dy = slide(point.y, free.y, edge);
+  let dy = slide(point.y, free.y, edge);
+  if (dy < 0 && edge > bottom) {
+    // Beside the toolbar, slow to a stop at the safe inset without pulling a higher last row back down.
+    const last = picture.y + picture.height * view.desktopToViewportNormalized(0, 1).y - lift;
+    dy = Math.max(dy, Math.min(0, edge - last));
+  }
   if (!dx && !dy) return view;
   const frame = view.withFrame({
     left: (free.x - picture.x) / picture.width, right: (right - picture.x) / picture.width,
-    top: (free.y + lift - picture.y) / picture.height, bottom: (edge + lift - picture.y) / picture.height,
+    top: dy ? (free.y + lift - picture.y) / picture.height : view.frame.top,
+    bottom: dy ? (bottom + lift - picture.y) / picture.height : view.frame.bottom,
   });
   return frame.applyDirectPan(dx / picture.width, dy / picture.height);
 }
