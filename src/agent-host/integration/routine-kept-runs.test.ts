@@ -625,6 +625,138 @@ it('keeps a run opened during history inspection before the phone reports it sho
   await phone.request('sessions.show', { sessionIds: [sessionId] })
 })
 
+it.each(['open', 'prompt', 'queue', 'mode'] as const)(
+  'protects a later run on %s while the first run is being inspected',
+  async (action) => {
+    const started = await start(CODEX)
+    const { host, window } = started
+    const { sessions } = host.host
+    const routineId = await createRoutine(window, FULL_ACCESS)
+    const { run, kept } = runsOf(started, routineId)
+    const sessionId = await run('later')
+    const first = await run('first')
+    const phone = host.connect({ id: 'phone', name: 'Phone' })
+    const check = sessions.mustStay.bind(sessions)
+    const writable = vi.spyOn(sessions, 'assertUserWritable')
+    let result: Promise<unknown> | undefined
+    let early = false
+    vi.spyOn(sessions, 'mustStay').mockImplementationOnce(async (id) => {
+      expect(id).toBe(first)
+      if (action === 'open') await phone.request('sessions.open', { sessionId })
+      else {
+        const request =
+          action === 'mode'
+            ? phone.request('sessions.setConfigOption', {
+                sessionId,
+                optionId: 'mode',
+                value: 'plan',
+              })
+            : phone.request(action === 'prompt' ? 'sessions.prompt' : 'sessions.queue', {
+                sessionId,
+                content: [{ type: 'text', text: 'Go on' }],
+              })
+        let finished = false
+        result = request
+          .then(
+            () => 'sent',
+            (error: unknown) => error,
+          )
+          .finally(() => {
+            finished = true
+          })
+        await new Promise((resolve) => setImmediate(resolve))
+        early = finished
+      }
+      return check(id)
+    })
+    await deleteElsewhere(started, routineId)
+    if (action !== 'open') {
+      expect(await result).toBe('sent')
+      expect(early).toBe(false)
+      expect(writable.mock.calls.filter(([id]) => id === sessionId).length).toBeGreaterThanOrEqual(
+        2,
+      )
+    }
+    expect(kept()).toEqual(['later'])
+    expect(sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+    await window.open(sessionId)
+    expect(modeOf(window, sessionId)).toBe(action === 'mode' ? 'plan' : 'agent')
+  },
+)
+
+it('protects an open from the start of sync deletion, before listing runs', async () => {
+  const started = await start({})
+  const { host, window } = started
+  const routineId = await createRoutine(window)
+  const id = await runsOf(started, routineId).run('opened')
+  const deleting = deleteElsewhere(started, routineId)
+  await host.host.sessions.open(id)
+  await deleting
+  expect(host.host.sessions.summary(id)).toMatchObject({ origin: 'user', routine: null })
+})
+
+it.each(['kept', 'failed', 'stopped'])(
+  'holds a child message through the whole family check (%s)',
+  async (outcome) => {
+    const started = await start(CODEX)
+    const { host, window } = started
+    const { sessions, routines } = host.host
+    const routineId = await createRoutine(window, FULL_ACCESS)
+    const { run } = runsOf(started, routineId)
+    const later = await run('later')
+    const root = await run('pinned')
+    await window.request('sessions.pin', { sessionId: root, pinned: true })
+    const child = await startFrom(started, root)
+    const internals = sessions as unknown as {
+      narrowMode(record: SessionRecord): Promise<void>
+      reviveForSend(id: string): Promise<unknown>
+    }
+    const narrow = internals.narrowMode.bind(sessions)
+    const resume = Promise.withResolvers<void>()
+    const checking = Promise.withResolvers<void>()
+    vi.spyOn(internals, 'narrowMode').mockImplementationOnce(async (record) => {
+      checking.resolve()
+      await resume.promise
+      expect(record.id).toBe(root)
+      if (outcome !== 'kept') throw new Error('Interrupted')
+      await narrow(record)
+    })
+    const deleting = Promise.allSettled([
+      deleteElsewhere(started, routineId),
+      deleteElsewhere(started, routineId),
+    ])
+    await checking.promise
+    const revive = vi.spyOn(internals, 'reviveForSend')
+    const prompt = vi.spyOn(sessions, 'prompt')
+    const sent = Promise.allSettled([send(window, child, 'Continue'), send(window, later, 'Next')])
+    try {
+      await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2), PATIENT)
+      expect(revive).not.toHaveBeenCalled()
+      if (outcome === 'stopped') {
+        await routines.shutdown()
+        expect(await sent).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }])
+      }
+    } finally {
+      resume.resolve()
+    }
+    const results = await deleting
+    if (outcome === 'kept') {
+      expect(results).toMatchObject([{ status: 'fulfilled' }, { status: 'fulfilled' }])
+      expect(await sent).toMatchObject([{ status: 'fulfilled' }, { status: 'fulfilled' }])
+      expect(modeOf(window, child)).toBe('agent')
+    } else {
+      expect(results).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }])
+      expect(await sent).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }])
+      expect(revive).not.toHaveBeenCalled()
+      if (outcome === 'failed') {
+        await deleteElsewhere(started, routineId)
+        expect(sessions.has(later)).toBe(false)
+        await write(window, child, 'Fresh request')
+      }
+    }
+  },
+)
+
 async function runWithAnotherProject() {
   const started = await start(CODEX)
   const { host, window } = started
@@ -957,6 +1089,8 @@ async function closedBelow() {
       options: object,
     ): Promise<void>
     flushed(live: { id: string }): Promise<void>
+    revive(id: string): Promise<object>
+    attachClosed(live: object): Promise<AgentConnection>
     live: Map<string, { connection: AgentConnection | null }>
     release(live: object, why: string): void
     releasing: Map<string, Promise<void>>
@@ -1082,14 +1216,16 @@ it.each([
   }
   const ends = () => window.entries(below).filter(({ kind }) => kind === 'turn_end').length
   const before = ends()
-  const sent: Promise<unknown>[] = []
+  const reconnecting: Promise<unknown>[] = []
+  const reconnect = () => internals.revive(below).then((live) => internals.attachClosed(live))
   const narrowing = vi.spyOn(internals, 'narrowMode')
   const narrows = () => narrowing.mock.calls.some(([record]) => record.id === below)
   const head = threads.head.bind(threads)
   vi.spyOn(threads, 'head').mockImplementation(async (sessionId) => {
     const stored = await head(sessionId)
-    if (sessionId === below && narrows() && sent.length === 0) {
-      sent.push(send(window, below, 'Go on'))
+    if (sessionId === below && narrows() && reconnecting.length === 0) {
+      // An internal reconnect can overlap the check. A user send now waits for it.
+      reconnecting.push(reconnect())
       await vi.waitFor(() => expect(resuming).toHaveBeenCalled(), PATIENT)
     }
     return stored
@@ -1105,8 +1241,8 @@ it.each([
     await second.host.host.agents.defaultMode('codex', second.host.project)
     await new Promise((resolve) => setImmediate(resolve))
     void letGo()
-    sent.push(
-      send(window, below, 'Go on'),
+    reconnecting.push(
+      reconnect(),
       effort.catch(() => {}),
     )
   } else if (when === 'while its agent takes the lower mode') {
@@ -1115,14 +1251,15 @@ it.each([
     await letGo()
   }
   const outcome = await deleted
-  await Promise.all(sent)
+  await Promise.all(reconnecting)
   await window.open(below)
-  await until(window, () => ends() > before)
-  await untilStatus(window, below, 'ready')
   expect(resuming).toHaveBeenCalledOnce()
   // Where that failed, the next try takes it back.
   await deleteElsewhere(second, routineId)
   await untilMode('agent')
+  await send(window, below, 'Go on')
+  await until(window, () => ends() > before)
+  await untilStatus(window, below, 'ready')
   await set('thought_level', 'low')
   await untilMode('agent')
   expect(outcome).toMatch(/^deleted$|is not stored yet$/)

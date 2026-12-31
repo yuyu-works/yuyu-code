@@ -1792,7 +1792,7 @@ export class SessionManager {
   private readonly branchSwitches = new Map<string, Promise<void>>()
   /** Sessions currently applying a turn undo, preventing concurrent dispatch or teardown. */
   private readonly turnUndos = new Map<string, Promise<void>>()
-  private readonly runRemovals = new RunRemovals()
+  readonly runRemovals = new RunRemovals(this.records, this.live, (id) => this.descendants(id))
   /** Active teardown waiters (`archive`, `delete`, `close`) serialized through `settled()`. */
   private readonly teardownPending = new Map<string, number>()
   /** Called once no archive, close or delete of the session is under way any more. */
@@ -27702,7 +27702,7 @@ export class SessionManager {
     this.refuseWhileHeld()
     this.assertRegistered(sessionId)
     const keeping = source === 'user' && this.runRemovals.beforeWrite(sessionId)
-    if (keeping) await keeping
+    if (keeping) this.assertUserWritable(await keeping)
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.reportsSent.delete(sessionId)
@@ -30177,7 +30177,7 @@ export class SessionManager {
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
     const keeping = options?.source === 'user' && this.runRemovals.beforeWrite(sessionId)
-    if (keeping) await keeping
+    if (keeping) this.assertUserWritable(await keeping)
     await this.assertSubagentCanPrompt(sessionId)
     // A retry must not undo an archive made after the original send.
     const itemId = await this.sends.once(
@@ -41152,7 +41152,7 @@ export class SessionManager {
     opts?: { remember?: boolean },
   ): Promise<void> {
     const keeping = this.runRemovals.beforeMode(sessionId, optionId, this.live.get(sessionId))
-    if (keeping) await keeping
+    if (keeping) this.assertUserWritable(await keeping)
     // A level set before it goes first, as the last one set holds.
     const level = this.botLevels.pending(sessionId)
     if (level) await level
@@ -48745,7 +48745,7 @@ export class SessionManager {
   }
 
   beginRunRemoval(sessionId: string): RunRemoval {
-    return this.runRemovals.begin(sessionId, this.descendants(sessionId))
+    return this.runRemovals.begin(sessionId)
   }
 
   /** Keep the whole run when any session in it is in use or cannot be checked. */

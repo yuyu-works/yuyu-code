@@ -1081,6 +1081,7 @@ export class RoutinesManager {
     const inFlight = this.deleting.get(routineId)
     if (inFlight) return inFlight
     const routine = this.routineOf(routineId)
+    const finish = elsewhere && this.deps.sessions.watchRemovals?.(routineId)
     let succeeded = false
     const deleting = Promise.resolve()
       .then(async () => {
@@ -1088,6 +1089,7 @@ export class RoutinesManager {
         succeeded = true
       })
       .finally(() => {
+        if (finish) finish(succeeded && !this.stopped)
         if (this.deleting.get(routineId) === deleting) this.deleting.delete(routineId)
         if (!succeeded && this.routines.has(routineId)) {
           this.scheduler.refresh()
@@ -1924,6 +1926,7 @@ export class RoutinesManager {
   /** Marks every working run interrupted and flushes the records; the host is stopping. */
   async shutdown(): Promise<void> {
     this.stopped = true
+    this.deps.sessions.cancelRemovals?.()
     this.scheduler.stop()
     for (const live of this.runs.values()) {
       live.abort?.abort()
