@@ -366,12 +366,9 @@ export class RemoteDesktopGestures {
       point.y < Math.min(box.y + box.height, this.keyboardBottom) && this.inside(point);
   }
 
-  // A sleeping host can be live before it has sent any video. Use the
-  // current picture bounds without taking ownership or starting a pan.
-  wakeMouse(point: TrackpadPoint): void {
-    if (!this.control || !this.hit(point)) return;
-    const p = this.target(point);
-    this.sink.input({ kind: 'mouseMove', x: p.x, y: p.y });
+  // Resolve a wake move without taking ownership or starting a pan.
+  wakeTarget(point: TrackpadPoint): TrackpadPoint | undefined {
+    return this.hit(point) ? this.target(point) : undefined;
   }
 
   private stopEdge(): void {

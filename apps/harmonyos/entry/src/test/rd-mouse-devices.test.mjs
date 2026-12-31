@@ -192,13 +192,14 @@ async function connected(t) {
   f.stage.viewer = viewer;
   f.emit = (type, data) => viewer.event({ type: 'remoteDesktop.' + type, viewerId, ...data });
   f.notice = code => f.emit('notice', { code });
-  f.frame = seq => f.emit('frame', { seq, displayIndex: 0, kind: 'jpeg', data: Uint8Array.of(seq),
+  f.frame = (seq, displayIndex = 0) => f.emit('frame', { seq, displayIndex, kind: 'jpeg', data: Uint8Array.of(seq),
     timestampUs: seq * 1000, width: 1600, height: 900, cursorIncluded: false, hardwareEncoded: false });
   await viewer.start({
     allowed: () => true, dispose() {}, options: { host: { id: 'mac' } },
     link: { hostId: 'mac', route: 'direct', features: [], async request(method, params) {
       if (method === 'remoteDesktop.status') return { supported: true, installed: true, enabled: true, permissionsReady: true };
       if (method === 'remoteDesktop.open') return { viewerId, mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0 }] };
+      if (method === 'remoteDesktop.selectDisplay') return { activeDisplayIndex: params.displayIndex };
       if (method === 'remoteDesktop.input') f.sent.push(params.event);
       return { ok: true };
     } },
@@ -330,6 +331,50 @@ test('a queued edge tick cannot wake the display between a sleep notice and the 
   assert.equal(f.sent[0].kind, 'mouseMove');
   assert.equal(f.canvas().mouseOver, false);
 });
+
+for (const index of [1, 0]) {
+  test('a real move wakes a confirmed display before its first draw after ' + (index ? 'switch' : 'reattach'), async t => {
+    const f = await connected(t);
+    const displays = [{ index: 0 }, { index: 1 }];
+    f.frame(1);
+    f.present();
+    if (index) {
+      f.emit('displays', { activeDisplayIndex: 0, displays });
+      f.stage.viewer.selectDisplay(index);
+    } else f.notice('no_active_display');
+    f.mouse(1, 'Move');
+    f.click();
+    f.wheel();
+    await setImmediate();
+    f.emit('displays', { activeDisplayIndex: index, displays });
+    f.mouse(1, 'Move');
+    assert.equal(f.stage.info.screen, index);
+    assert.equal(f.stage.info.phase, 'opening');
+    f.notice('display_asleep');
+    f.mouse(1, 'Hover');
+    f.mouse(1, 'ENTER_WINDOW');
+    f.mouse(1, 'Move', 100, 20);
+    f.click();
+    f.wheel();
+    f.emit('modeChanged', { mode: 'view' });
+    f.mouse(1, 'Move');
+    f.emit('modeChanged', { mode: 'control' });
+    assert.deepEqual(f.sent, []);
+    f.mouse(1, 'Move');
+    assert.deepEqual(f.sent, [{ kind: 'mouseMove', x: 0.5, y: 0.5 }]);
+    assert.equal(f.stage.info.phase, 'opening');
+    f.frame(2, index);
+    f.mouse(1, 'Move');
+    f.click();
+    f.wheel();
+    assert.equal(f.sent.length, 1);
+    f.present();
+    f.click();
+    f.wheel();
+    assert.deepEqual(f.buttons(), ['left down', 'left up']);
+    assert.equal(f.sent.filter(e => e.kind === 'wheel').length, 1);
+  });
+}
 
 for (const initial of [true, false]) {
   test('only real mouse movement wakes ' + (initial ? 'an initially sleeping display' : 'a sleeping live display'), async t => {

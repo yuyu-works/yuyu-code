@@ -225,6 +225,51 @@ test('mouse readiness requires a presented picture from the current display, eve
   assert.equal(f.state.hasPicture, true);
 });
 
+for (const clock of ['continuous', 'restarted', 'untimed']) {
+  test(`restoring the same display ignores pre-removal JPEGs until a fresh draw (${clock})`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+    const inputs = () => f.messages.filter(m => m.type === 'input').map(m => m.event.kind);
+    const attempt = () => {
+      f.viewer.input(buttonEvent('click'));
+      f.viewer.input({ kind: 'wheel', x: 0.5, y: 0.5, deltaX: 0, deltaY: 40 });
+    };
+    f.ready();
+    f.video(1);
+    f.presented();
+    tick(4000);
+    for (const code of ['no_active_display', 'screen_locked', 'screen_unlocked']) f.control('notice', { code });
+    f.control('displays.changed', { activeDisplayIndex: 0, displays });
+    assert.equal(f.state.awaitingWake, false);
+    assert.equal(f.state.hasPicture, false);
+    f.video(50);
+    assert.equal(f.state.hasPicture, false);
+    const stale = f.presented;
+    stale();
+    attempt();
+    assert.deepEqual(inputs(), []);
+    assert.equal(f.state.hasPicture, false);
+    tick(2000);
+    assert.equal(f.messages.filter(m => m.type === 'video.pause' && !m.paused).length, 1);
+    if (clock === 'untimed') {
+      f.video(0);
+      f.presented();
+      assert.equal(f.state.hasPicture, false);
+      tick(1001);
+    }
+    f.video(clock === 'continuous' ? 6001 : clock === 'restarted' ? 2 : 0);
+    stale();
+    attempt();
+    assert.equal(f.state.hasPicture, false);
+    assert.deepEqual(inputs(), []);
+    f.presented();
+    assert.equal(f.state.hasPicture, true);
+    attempt();
+    assert.deepEqual(inputs(), ['mouseButton', 'wheel']);
+  });
+}
+
 test('a frame queued before a missing display notice cannot supply the first picture after ready', async t => {
   const f = await binary(t);
   f.video(1);
@@ -665,6 +710,31 @@ test('initial sleep allows wake input and releases, then waits for the new pictu
   assert.equal(f.choices.lastRoute, 'p2p');
   f.viewer.input(enterKey);
   assert.deepEqual(inputs(), [move, down, up, enterKey]);
+});
+
+test('wake moves need confirmation and cannot extend the display switch deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  f.control('notice', { code: 'display_asleep' });
+  f.viewer.input(move);
+  assert.equal(f.state.awaitingWake, false);
+  t.mock.timers.tick(14000);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  assert.equal(f.state.awaitingWake, true);
+  assert.equal(f.state.hasPicture, false);
+  f.viewer.input(move);
+  f.viewer.input(buttonEvent('click'));
+  f.viewer.input({ kind: 'wheel', deltaX: 0, deltaY: 3 });
+  f.viewer.input(enterKey);
+  assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [move]);
+  t.mock.timers.tick(1000);
+  assert.equal(f.state.issue, 'timeout');
+  assert.equal(f.state.awaitingWake, false);
 });
 
 test('the next sleep uses the restarted capture clock and still accepts untimed video', async t => {

@@ -506,8 +506,9 @@ struct DesktopStage {
     return { x: free.x, y: free.y, width: this.areaWidth - 2 * this.side, height: Math.max(0, bottom - free.y) };
   }
 
-  private mouseAvailable(): boolean {
-    return this.visible && this.info.phase === 'live' && !this.reconnecting && !this.info.askingHost &&
+  private mouseAvailable(wake: boolean = false): boolean {
+    const ready = wake ? this.info.control && this.info.awaitingWake : this.info.phase === 'live' && this.info.hasPicture;
+    return ready && this.visible && !this.reconnecting && !this.info.askingHost &&
       !this.info.approval && !this.panel && !this.switchPrompt && !this.voiceStep &&
       !this.security.locked && this.foreground && !this.inactive;
   }
@@ -1306,9 +1307,9 @@ struct DesktopStage {
           mouseArea: this.mouseArea(),
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
           canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.screenButtons(),
-          mouseReady: this.info.hasPicture && this.mouseAvailable(),
-          acceptsMouse: (wake: boolean): boolean => this.mouseAvailable() &&
-            (wake ? this.info.awaitingWake : this.info.hasPicture),
+          mouseReady: this.mouseAvailable(),
+          acceptsMouse: (wake: boolean): boolean => this.mouseAvailable(wake),
+          onWakeMove: (x: number, y: number): void => this.viewer?.input({ kind: 'mouseMove', x, y }),
           mouseEpoch: this.mouseEpoch,
           onMouseDetected: (deviceId: number): void => this.mouseDevices.detected(deviceId),
           mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,
