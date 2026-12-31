@@ -1,5 +1,7 @@
+import { DisplaySleep } from '@renderer/features/remote-desktop/display-sleep'
 import {
   awaitingUnlockPicture,
+  closeDecoder,
   displayUnavailable,
   waitingForPicture,
   type ManagedSession,
@@ -47,6 +49,39 @@ export function clearIdleTimer(entry: ManagedSession): void {
   if (entry.idleTimer !== null) {
     clearTimeout(entry.idleTimer)
     entry.idleTimer = null
+  }
+}
+
+// A dial can show several viewers. Ready and its notices can precede the live phase.
+export function trackPictureViewer(
+  entry: ManagedSession,
+  commit: (entry: ManagedSession, patch: Partial<ManagedSession['snapshot']>) => void,
+): (id?: string) => void {
+  let current: string | undefined
+  const reset = () => {
+    entry.sleep = new DisplaySleep()
+    entry.afterSeq = entry.drawnSeq = undefined
+  }
+  reset()
+  return (id) => {
+    if (!id || id === current) return
+    const previous = current
+    current = id
+    if (!previous) return
+
+    reset()
+    const { hasFirstFrame, locked, notice } = entry.snapshot
+    if (hasFirstFrame && !locked) return
+    clearWatchdogs(entry)
+    entry.jpeg = null
+    closeDecoder(entry)
+    entry.lastKeyframeReqAt = -Infinity
+    if (locked) entry.sink?.cover?.()
+    commit(entry, {
+      locked: null,
+      hasFirstFrame: false,
+      ...(notice?.code === 'display_asleep' ? { notice: null } : {}),
+    })
   }
 }
 

@@ -18,6 +18,7 @@ export function CaptureFailure({
 }) {
   const { t } = useTranslation('remoteDesktop')
   const { t: common } = useTranslation('common')
+  const reason = notice.code === 'no_active_display' ? 'noActiveDisplay' : 'captureFailed'
   const [dismissed, dismiss] = useState<Notice>()
   if (dismissed === notice) return <div className="k-rd-retry">{reconnect}</div>
   return (
@@ -27,8 +28,8 @@ export function CaptureFailure({
           <Icon icon={ComputerIcon} size={18} />
         </span>
       )}
-      <h2>{t('viewer.captureFailed.title')}</h2>
-      <p>{t('viewer.captureFailed.summary')}</p>
+      <h2>{t(`viewer.${reason}.title`)}</h2>
+      <p>{t(`viewer.${reason}.summary`)}</p>
       <div className="k-rd-empty__actions">
         {reconnect}
         <button

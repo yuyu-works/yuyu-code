@@ -2048,6 +2048,8 @@ describe('moving a picture from a relay to a better way', () => {
     const known = { viewerId: node!.id, mode: 'control', activeController: { viewerId: node!.id } }
     for (const message of heard) expect(message).toMatchObject(known)
     expect(heard.at(-1)!.codec).toBe('jpeg')
+    const ready = t.of('control').filter(({ message }) => message.message.type === 'session.ready')
+    expect(ready.at(-1)!.message.sourceViewerId).toBe(punched!.id)
   })
 
   it('discards old display input queued during handover and preserves releases', async () => {

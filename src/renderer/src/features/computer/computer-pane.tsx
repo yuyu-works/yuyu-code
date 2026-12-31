@@ -545,8 +545,8 @@ function RemoteScreenWatch({
   const lockedDark = session?.locked === 'dark'
   const failure =
     phase === 'live' &&
-    (!session?.locked || session.unlocking) &&
-    session?.notice?.code === 'capture_failed'
+    (session?.notice?.code === 'no_active_display' ||
+      ((!session?.locked || session.unlocking) && session?.notice?.code === 'capture_failed'))
       ? session.notice
       : null
   const cover = asleep ? 'displayAsleep' : 'locked'
@@ -643,7 +643,7 @@ function RemoteScreenWatch({
               className="k-rd-overlay"
               data-locked={lockedDark || undefined}
               data-passthrough={(asleep && interactive) || undefined}
-              data-soft={(!!failure && !lockedDark) || undefined}
+              data-soft={(failure?.code === 'capture_failed' && !lockedDark) || undefined}
               role="status"
             >
               {failure ? (

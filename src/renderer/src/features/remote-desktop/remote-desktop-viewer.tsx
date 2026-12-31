@@ -1805,17 +1805,7 @@ export function RemoteDesktopViewer({
               data-soft={(captureFailed && !locked) || undefined}
               role="status"
             >
-              {captureFailed ? (
-                <CaptureFailure notice={notice} reconnect={reconnectButton} />
-              ) : (
-                <div className="k-rd-empty">
-                  <span className="k-rd-empty__icon" aria-hidden>
-                    <Icon icon={ComputerIcon} size={18} />
-                  </span>
-                  <h2>{t('viewer.noActiveDisplay.title')}</h2>
-                  <p>{t('viewer.noActiveDisplay.summary')}</p>
-                </div>
-              )}
+              <CaptureFailure notice={notice} reconnect={reconnectButton} />
             </div>
           )}
 
