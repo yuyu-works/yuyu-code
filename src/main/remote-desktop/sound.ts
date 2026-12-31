@@ -102,12 +102,15 @@ export class DesktopSound {
     }
     try {
       const { caller, viewerId } = viewer
-      const stream = await bridge.openAudio!({
-        viewerId,
-        peerDeviceId: caller.deviceId,
-        peerDeviceName: caller.deviceName,
-        via: caller.via === 'p2p' ? 'direct' : caller.via,
-      })
+      const stream = await bridge.openAudio!(
+        {
+          viewerId,
+          peerDeviceId: caller.deviceId,
+          peerDeviceName: caller.deviceName,
+          via: caller.via === 'p2p' ? 'direct' : caller.via,
+        },
+        signal,
+      )
       const cancel = () => void stream.cancel().catch(() => {})
       if (signal.aborted) return cancel()
       signal.addEventListener('abort', cancel, { once: true })

@@ -134,6 +134,7 @@ export interface RemoteDesktopPluginBridge {
   requestPermission(permission: RemoteDesktopPermissionKind): Promise<RemoteDesktopPluginState>
   openAudio?(
     params: Parameters<RemoteDesktopPluginBridge['openViewerStreams']>[0],
+    signal?: AbortSignal,
   ): Promise<Pick<MuxStream, 'cancel' | 'onClose' | 'onEnd' | 'onData' | 'consume'>>
   openViewerStreams(params: {
     viewerId: string
@@ -581,19 +582,22 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
 
   async openAudio(
     params: Parameters<RemoteDesktopPluginBridge['openViewerStreams']>[0],
+    signal?: AbortSignal,
   ): Promise<MuxStream> {
-    const { device, via } = await this.viewerDevice(params)
+    const { device, via } = await this.viewerDevice(params, signal)
     return this.openLocalBusStream(
       'rd/audio',
       CONTROL_INIT_WINDOW,
       { viewerId: params.viewerId, v: 1 },
       device,
       via,
+      signal,
     )
   }
 
   private async viewerDevice(
     params: Parameters<RemoteDesktopPluginBridge['openViewerStreams']>[0],
+    signal?: AbortSignal,
   ) {
     if (!this.proc || !this.binding) {
       throw new PortRequestError({
@@ -602,7 +606,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         data: desktopReason('rd_helper_not_running', 'helper_not_running'),
       })
     }
-    await this.waitForSocketConnected()
+    await this.waitForSocketConnected(signal)
 
     const via = params.via === 'relay' ? ('relay' as const) : ('direct' as const)
     const device: PairedDevice = {
@@ -1141,7 +1145,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     })
   }
 
-  private async waitForSocketConnected(): Promise<void> {
+  private async waitForSocketConnected(signal?: AbortSignal): Promise<void> {
     const binding = this.binding
     if (!binding) {
       throw new PortRequestError({
@@ -1167,7 +1171,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
           data: desktopReason('rd_helper_stream_timeout', 'helper_stream_timeout'),
         })
       }
-      await new Promise((resolve) => setTimeout(resolve, 15))
+      await delay(15, undefined, { signal })
     }
   }
 
@@ -1177,7 +1181,9 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     meta: Record<string, unknown>,
     device: PairedDevice,
     via: 'direct' | 'relay',
+    signal?: AbortSignal,
   ): Promise<MuxStream> {
+    signal?.throwIfAborted()
     const streamId = this.nextLocalStreamId++
     const target: LaneTarget = {
       kind: 'plugin',
@@ -1189,32 +1195,35 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     return new Promise<MuxStream>((resolve, reject) => {
       let settled = false
       void this.bus
-        .handleIncomingLaneRequest({
-          streamId,
-          device,
-          via,
-          target,
-          initWindow,
-          meta,
-          accept: () => {
-            settled = true
-            resolve(pair.host)
-            return pair.bus
+        .handleIncomingLaneRequest(
+          {
+            streamId,
+            device,
+            via,
+            target,
+            initWindow,
+            meta,
+            accept: () => {
+              settled = true
+              resolve(pair.host)
+              return pair.bus
+            },
+            reject: (error) => {
+              if (settled) return
+              settled = true
+              reject(
+                new PortRequestError(
+                  error ?? {
+                    code: 'unavailable',
+                    message: `Plugin refused ${channel}`,
+                    data: desktopReason('rd_helper_stream_refused', 'helper_stream_refused'),
+                  },
+                ),
+              )
+            },
           },
-          reject: (error) => {
-            if (settled) return
-            settled = true
-            reject(
-              new PortRequestError(
-                error ?? {
-                  code: 'unavailable',
-                  message: `Plugin refused ${channel}`,
-                  data: desktopReason('rd_helper_stream_refused', 'helper_stream_refused'),
-                },
-              ),
-            )
-          },
-        })
+          signal,
+        )
         .then(() => {
           if (!settled) {
             settled = true

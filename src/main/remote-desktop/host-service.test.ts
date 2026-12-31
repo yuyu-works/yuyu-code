@@ -1809,12 +1809,13 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await service.dispose()
   })
 
-  async function socketHost(capabilities: string[] = []) {
+  async function socketHost(capabilities: string[] = [], holdAudio = false) {
     const socketDir = await makeTempDir()
     let socketPathFromHandshake = ''
     let pluginSocket: net.Socket | null = null
     const controls = new Map<string, number>()
     const taps: number[] = []
+    const cancelled: number[] = []
     const videos = new Map<string, number>()
     const keys: [number, string, string][] = []
     const send = (
@@ -1879,6 +1880,10 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
               for (const frame of decoded.frames) {
                 if (frame.type === PluginStreamFrameType.OPEN) {
                   const open = decodeOpenPayload(frame.payload)
+                  if (open?.channel === 'rd/audio' && open.meta?.v === 1) {
+                    taps.push(frame.streamId)
+                    if (holdAudio) continue
+                  }
                   sock.write(
                     encodeBusFrame({
                       type: PluginStreamFrameType.ACK,
@@ -1886,7 +1891,6 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
                       payload: encodeAckPayload({ ok: true, initWindow: 262_144 }),
                     }),
                   )
-                  if (open?.channel === 'rd/audio' && open.meta?.v === 1) taps.push(frame.streamId)
                   const viewerId = String(open?.meta?.viewerId)
                   if (open?.channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
                     videos.set(viewerId, frame.streamId)
@@ -1894,6 +1898,8 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
                     controls.set(viewerId, frame.streamId)
                     decoders.set(frame.streamId, new RemoteDesktopControlDecoder())
                   }
+                } else if (frame.type === PluginStreamFrameType.CANCEL) {
+                  cancelled.push(frame.streamId)
                 } else if (frame.type === PluginStreamFrameType.DATA) {
                   const result = decoders.get(frame.streamId)?.push(frame.payload)
                   for (const raw of result?.ok ? result.messages : []) {
@@ -1962,18 +1968,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
         socketPathFromHandshake,
       }
     }
-    return { service, open, send, videoPacket, keys, taps }
-  }
-
-  it('passes split audio and a denial through a real local socket without closing video', async () => {
-    const { service, send, taps } = await socketHost(['audio.capture'])
-    const caller = {
-      deviceId: '6'.repeat(32),
-      deviceName: 'Reader',
-      via: 'direct',
-      role: 'owner',
-    } as const
-    const connect = async (channel: string) => {
+    const connect = async (viewerId: string, channel: string) => {
       const { client, host } = createMemoryPortPair()
       const messages: unknown[] = []
       const ack = new Promise<unknown>((resolve) =>
@@ -1983,18 +1978,53 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
         }),
       )
       service.connectDataLanePort(
-        caller,
+        { deviceId: '6'.repeat(32), deviceName: 'Reader', via: 'direct', role: 'owner' },
         channel,
-        { viewerId: 'audio_1', mode: 'view', v: 1 },
+        { viewerId, mode: 'view', v: 1 },
         host as never,
       )
       expect(await ack).toMatchObject({ ok: true })
-      return messages
+      return { client, messages }
     }
-    const control = await connect('rd/control')
-    const video = await connect('rd/video')
+    return { service, open, send, videoPacket, keys, taps, videos, cancelled, connect }
+  }
+
+  it('cancels a pending native audio open before its ack without retiring the next listener', async () => {
+    const { connect, send, taps, cancelled, videos, videoPacket } = await socketHost(
+      ['audio.capture'],
+      true,
+    )
+    const first = await connect('a', 'rd/control')
+    await connect('a', 'rd/video')
+    await connect('b', 'rd/control')
+    const video = await connect('b', 'rd/video')
+    await connect('a', 'rd/audio')
+    await vi.waitFor(() => expect(taps).toHaveLength(1))
+    const old = taps[0]!
+    const shared = await connect('b', 'rd/audio')
+    first.client.close()
+    expect(cancelled).not.toContain(old)
+    shared.client.close()
+    await vi.waitFor(() => expect(cancelled.filter((id) => id === old)).toEqual([old]))
+    const fresh = await connect('b', 'rd/audio')
+    await vi.waitFor(() => expect(taps).toHaveLength(2))
+    for (const id of [taps[1]!, old])
+      send(PluginStreamFrameType.ACK, id, encodeAckPayload({ ok: true, initWindow: 262144 }))
+    const wire = Buffer.from('01000003000000000000000000000000fcfffe', 'hex')
+    send(PluginStreamFrameType.DATA, old, Uint8Array.of(255, 255))
+    send(PluginStreamFrameType.DATA, taps[1]!, wire)
+    send(PluginStreamFrameType.DATA, videos.get('b')!, videoPacket(1))
+    await vi.waitFor(() => expect(video.messages.at(-1)).toMatchObject({ type: 'lane.data' }))
+    expect(fresh.messages.slice(1)).toEqual([{ type: 'lane.data', data: Uint8Array.from(wire) }])
+    expect(cancelled.filter((id) => taps.includes(id))).toEqual([old])
+  })
+
+  it('passes split audio and a denial through a real local socket without closing video', async () => {
+    const { connect, send, taps } = await socketHost(['audio.capture'])
+    const { messages: control } = await connect('audio_1', 'rd/control')
+    const { messages: video } = await connect('audio_1', 'rd/video')
     expect(taps).toHaveLength(0)
-    const sound = await connect('rd/audio')
+    const { messages: sound } = await connect('audio_1', 'rd/audio')
     await vi.waitFor(() => expect(taps).toHaveLength(1))
     const wire = Buffer.from('01000003000000000000000000000000fcfffe', 'hex')
     send(PluginStreamFrameType.DATA, taps[0]!, wire.subarray(0, 5))
