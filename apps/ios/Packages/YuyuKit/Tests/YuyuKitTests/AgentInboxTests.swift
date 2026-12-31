@@ -1227,6 +1227,21 @@ private func sampleInboxItemJSON(
     #expect(threads.allSatisfy { $0.supportsSenderActions })
   }
 
+  @Test func deniedBotCardWithNoteReopensInInbox() throws {
+    let bot = AgentInboxSender(kind: .bot, id: "b")
+    let item = makeItem(id: "ask", sender: bot, kind: .handOff, status: .done, unread: false)
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "mac", items: [item], muted: [])
+    let row = try #require(state.senderThread(hostId: "mac", sender: bot))
+    var note = InboxReplyDraft()
+    note.text = "Keep this"
+    let drafts: [InboxDetailRoute: InboxReplyDraft] = [.message(hostId: "mac", itemId: item.id): note]
+    let route = try #require(row.inboxRoute(drafts: drafts))
+    let detail = try #require(state.detail(for: route))
+    #expect(drafts[detail.draftKey]?.unsentText == note.text)
+    #expect(row.inboxRoute() == nil)
+  }
+
   @Test func botQuestionsStayInInboxAcrossNewerReportsCompletionDeferralAndMute() throws {
     let botSender = AgentInboxSender(kind: .bot, id: "b-1")
     let handOff = makeItem(
@@ -2174,7 +2189,7 @@ private func sampleInboxItemJSON(
     let list = try source("InboxView.swift")
     let page = try source("InboxDetailPage.swift")
     let store = try source("AgentInboxStore.swift")
-    #expect(list.contains("thread.inboxRoute()"))
+    #expect(list.contains("thread.inboxRoute(drafts: app.agentInbox.drafts)"))
     #expect(page.contains("app.agentInbox.detail(for: current)"))
     #expect(page.contains("readTracker.automaticReads("))
     #expect(!page.contains("markSenderRead("))

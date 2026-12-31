@@ -242,7 +242,7 @@ struct InboxView: View {
 
   private func open(_ thread: InboxSenderThread) {
     let route: AppRoute
-    if let detail = thread.inboxRoute() {
+    if let detail = thread.inboxRoute(drafts: app.agentInbox.drafts) {
       route = .inboxDetail(detail)
       if case .sender = detail, inSplitList, app.paths[.home]?.first == route,
         thread.allItems.contains(where: \.unread), let host = app.host(thread.hostId)

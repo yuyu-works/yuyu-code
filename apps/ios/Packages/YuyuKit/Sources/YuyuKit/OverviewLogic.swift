@@ -42,11 +42,20 @@ public enum InboxDetailRoute: Hashable, Sendable {
 
 extension InboxSenderThread {
   /// A nil route opens the Bot chat. A waiting card takes priority over a more recent report.
-  public func inboxRoute(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> InboxDetailRoute? {
+  public func inboxRoute(
+    nowMs: Double = Date.now.timeIntervalSince1970 * 1000, drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
+  ) -> InboxDetailRoute? {
     if latest.autoArchiveSummary == true {
       return .message(hostId: hostId, itemId: latest.id, sessionId: latest.sessionId)
     }
     if let waiting = waitingMessage(nowMs: nowMs) { return messageRoute(for: waiting) }
+    if sender.kind == .bot, !drafts.isEmpty,
+      let unsent = allItems.first(where: { item in
+        drafts[.message(hostId: hostId, itemId: item.id)]?.unsentText.isEmpty == false
+      })
+    {
+      return messageRoute(for: unsent)
+    }
     if opensBotPage { return nil }
     if sender.kind == .bot { return messageRoute(for: latest) }
     return .sender(hostId: hostId, sender: sender)

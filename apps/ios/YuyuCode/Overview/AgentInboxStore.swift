@@ -62,7 +62,7 @@ final class AgentInboxStore {
   }
 
   /// yuyu: Answering can dismiss the detail page. Keep any unsent note with its original message.
-  private var drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
+  private(set) var drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
   /// Single-item status actions (`later`, `archive`, `reopen`) currently in flight.
   private var pendingItemActions: [String: UUID] = [:]
 
