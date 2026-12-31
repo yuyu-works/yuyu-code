@@ -813,7 +813,7 @@ interface PendingRequest {
   clockOnly?: boolean;
   peekEntry?: boolean;
   acceptRoutine?: (routine: Routine) => boolean;
-  clockGeneration?: number;
+  welcomeGeneration?: number;
   onRetryAck?: (failureRevision: number) => void;
   acceptTaskDelete?: () => boolean;
 }
@@ -2718,7 +2718,8 @@ export class LiveSessions {
         ? { ...wire, locale: shownLanguage() } : wire,
     };
     const pending: PendingRequest = { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch };
-    if (method === 'sessions.open' || method === 'sessions.snapshot') pending.clockGeneration = this.connectionGeneration();
+    if (method === 'sessions.open' || method === 'sessions.snapshot' || method === 'bots.sendChat' ||
+      method === 'bots.sendMain') pending.welcomeGeneration = this.connectionGeneration();
     this.pending.set(request.id, pending);
     return request;
   }
@@ -5137,9 +5138,13 @@ export class LiveSessions {
             this.latestSharing = update.sharingStatus;
           }
         }
+        // HostSessions publishes the Bot before the caller resumes. Keep the receipt but drop an old Bot.
+        if (update.botSendMain !== undefined && pending.welcomeGeneration !== this.connectionGeneration()) {
+          update.botChanged = undefined;
+        }
         // Only publish samples from this connection in request order, including clock-only reads.
         if (update.hostNow !== undefined) {
-          if (update.hostNow <= 0 || pending.clockGeneration !== this.connectionGeneration() || id <= this.clockThrough) {
+          if (update.hostNow <= 0 || pending.welcomeGeneration !== this.connectionGeneration() || id <= this.clockThrough) {
             update.hostNow = undefined;
           } else {
             this.clockThrough = id;

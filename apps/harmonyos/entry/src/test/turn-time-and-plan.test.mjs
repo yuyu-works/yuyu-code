@@ -102,9 +102,16 @@ test('a list corrects each computer by its own clock before any session was open
 
 test('idle computers give clock samples on first list, reconnect and foreground', async () => {
   const { store, hosts } = phone({ h1: HOUR });
+  const link = { connectionGeneration: 1, welcomeGeneration: 1, setForeground() {} };
+  store.connections.set('h1', link);
   hosts.h1.runs('ready');
   await settle();
   assert.equal(hosts.h1.asked.length, 1);
+  link.connectionGeneration++;
+  store.connected({ id: 'h1', name: 'h1', addresses: [] }, true, '');
+  await settle();
+  assert.equal(hosts.h1.asked.length, 1, 'metadata on a probed connection is not another welcome');
+  link.welcomeGeneration++;
   hosts.h1.ahead = -HOUR;
   store.connected({ id: 'h1', name: 'h1', addresses: [] }, true, '');
   await settle();
@@ -125,6 +132,7 @@ test('the clock is measured again on the next connection, also when that one res
   hosts.h1.runs();
   await settle();
   hosts.h1.ahead = 0;
+  store.connections.set('h1', { connectionGeneration: 1, welcomeGeneration: 1 });
   store.connected({ id: 'h1', name: 'h1', addresses: [] }, true, '');
   await settle();
   assert.equal(store.onPhoneClock('h1', AT), AT);

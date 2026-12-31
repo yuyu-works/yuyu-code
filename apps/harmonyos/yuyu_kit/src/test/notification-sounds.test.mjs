@@ -1836,7 +1836,7 @@ function quotaConnection(t) {
   const client = new HostSessions('one', 'Mac', async raw => requests.push(JSON.parse(raw)),
     update => store.receiveUpdate('one', update));
   store.clients.set('one', client);
-  t.after(() => client.close());
+  t.after(() => { store.clients.delete('one'); client.close(); });
   store.onHostEvent((id, event) => {
     if (event.raw.kind === 'plan-limit' && store.allowsHostSound(id, event)) events.push(event.raw.key);
   });
@@ -1924,4 +1924,17 @@ test('the first quota read retries before an event arrives and ignores a retired
   f.reply(true);
   await current;
   assert.deepEqual(f.events, ['week']);
+});
+
+test('a path probe without a welcome preserves the current quota read and confirmed choice', async t => {
+  const f = quotaConnection(t);
+  f.connection.welcomeGeneration = 1;
+  const read = f.read();
+  f.send('week');
+  f.connection.connectionGeneration++;
+  f.reply(true);
+  await read;
+  f.connection.connectionGeneration++;
+  f.send('day');
+  assert.deepEqual(f.events, ['week', 'day']);
 });

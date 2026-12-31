@@ -997,6 +997,7 @@ type HomeListName = 'projects' | 'tasks' | 'bots' | 'routines';
 type HostSwitchGroup = 'settings' | 'notifications' | 'memory';
 
 interface HostClockSample {
+  client?: HostSessions;
   generation: number;
   hostNow: number;
   uptime: number;
@@ -1597,7 +1598,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private botScreensByHost: Map<string, BotScreens> = new Map();
   private clockByHost: Record<string, HostClockSample> = {};
   /** The computers whose clock was measured, or asked for, over the connection they have now. */
-  private clockAsked: Set<string> = new Set();
+  private clockAsked: WeakMap<HostSessions, number> = new WeakMap();
   private deviceListWatchersByHost: Map<string, MobileDeviceListWatcher> = new Map();
   private gitHubWatches: Map<string, GitHubReferenceWatch> = new Map();
   artifacts: ArtifactSummary[] = [];
@@ -1652,8 +1653,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private planNotices(hostId: string): PlanNoticeState {
     const previous = this.waitingPlans.get(hostId);
     if (previous?.current()) return previous;
+    const owner = this.hostWriteOwner(hostId, false, true);
+    const generation = this.hostWelcomeGeneration(hostId);
     const state: PlanNoticeState = {
-      current: this.hostWriteOwner(hostId), delay: 1000, events: new Map<string, HostWireEvent>(),
+      current: (): boolean => owner() && generation === this.hostWelcomeGeneration(hostId),
+      delay: 1000, events: new Map<string, HostWireEvent>(),
     };
     this.waitingPlans.set(hostId, state);
     return state;
@@ -2947,7 +2951,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!IOS_PARITY_UI) return () => {};
     const key = id + '/' + list;
     const request = ++this.listReadSequence;
-    const generation = this.hostConnectionGeneration(id);
+    const current = (): number => list === 'bots' ? this.hostWelcomeGeneration(id) : this.hostConnectionGeneration(id);
+    const generation = current();
     this.homeListRequests.set(key, request);
     if (!this.homeListReads[key] || this.homeListReads[key] === 'failed' ||
       (list === 'bots' && this.homeListReads[key] === 'unsupported')) {
@@ -2955,7 +2960,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     }
     return (state: HomeListState): void => {
       if (this.homeListRequests.get(key) !== request || this.clients.get(id) !== client ||
-        generation !== this.hostConnectionGeneration(id)) return;
+        generation !== current()) return;
       this.homeListRequests.delete(key);
       if (this.homeListReads[key] !== state) this.homeListReads = recordSet(this.homeListReads, key, state);
     };
@@ -8785,13 +8790,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.saveListsToCache(channel.hostId);
   }
 
+  // A successful path probe retires control requests without changing the welcomed session.
+  private hostWelcomeGeneration(hostId: string): number {
+    const link = this.connections.get(hostId);
+    return this.accountConnectionEpoch * 1_048_576 + (link?.welcomeGeneration ?? link?.connectionGeneration ?? 0);
+  }
+
   hasCurrentBotList(hostId: string): boolean {
     const client = this.clients.get(hostId);
-    return client !== undefined && this.botListGeneration.get(client) === this.hostConnectionGeneration(hostId);
+    return client !== undefined && this.botListGeneration.get(client) === this.hostWelcomeGeneration(hostId);
   }
 
   private currentBotConnection(id: string, client: HostSessions, generation: number): boolean {
-    return this.clients.get(id) === client && this.hostOnline(id) && generation === this.hostConnectionGeneration(id);
+    return this.clients.get(id) === client && this.hostOnline(id) && generation === this.hostWelcomeGeneration(id);
   }
 
   async refreshBots(hostId?: string): Promise<void> {
@@ -8804,7 +8815,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       await Promise.all([
         (async (): Promise<void> => {
           const report = this.trackHomeList(id, client, 'bots');
-          const generation = this.hostConnectionGeneration(id);
+          const generation = this.hostWelcomeGeneration(id);
           try {
             const owner = this.cardOwner?.();
             const askedAt = this.botChatsOrder.taken;
@@ -9186,7 +9197,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     refs: ContentRefItem[] = [],
   ): Promise<BotSendMainResult> {
     const client = this.requireBotClient(hostId);
-    const generation = this.hostConnectionGeneration(hostId);
+    const generation = this.hostWelcomeGeneration(hostId);
     const res = await client.call(
       client.wire.sendBotMain(botId, textValue, undefined, undefined, attachments, refs, start),
     );
@@ -9675,13 +9686,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   ): Promise<BotChatsLoadOutcome> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId) || !this.hasCurrentBotList(hostId)) return 'cancelled';
-    const generation = this.hostConnectionGeneration(hostId);
+    const generation = this.hostWelcomeGeneration(hostId);
     return await loadBotChatPages({
       isValid: (): boolean => {
         if (isActive !== undefined && !isActive()) return false;
-        if (!this.hostOnline(hostId) || !this.hasCurrentBotList(hostId)) return false;
-        if (this.clients.get(hostId) !== client) return false;
-        if (this.hostConnectionGeneration(hostId) !== generation) return false;
+        if (!this.currentBotConnection(hostId, client, generation) || !this.hasCurrentBotList(hostId)) return false;
         const live = this.botById(hostId, botId);
         return live !== undefined && live.createdAt === createdAt;
       },
@@ -9821,7 +9830,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     requestId?: string,
   ): Promise<BotSendMainResult> {
     const client = this.requireBotClient(hostId);
-    const generation = this.hostConnectionGeneration(hostId);
+    const generation = this.hostWelcomeGeneration(hostId);
     if (!this.hasCurrentBotList(hostId)) {
       const bot = this.botById(hostId, botId);
       const chat = bot === undefined ? undefined : botChatById(bot, chatId);
@@ -14235,8 +14244,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       // A computer that is not connected now is read when it connects.
       for (const id of Array.from(this.clients.keys())) {
         if (this.hostOnline(id)) {
-          this.clockAsked.delete(id);
-          this.measureHostClock(id);
+          this.measureHostClock(id, true);
           this.readChangingLists(id);
         }
       }
@@ -15544,6 +15552,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private closeClient(hostId: string): void {
     this.subscriptionInbox?.disconnect(hostId);
     this.waitingPlans.delete(hostId);
+    this.clockByHost = recordDropKey(this.clockByHost, hostId);
     this.forgetComposerLists(hostId);
     this.agentOptionsByHost = recordDropKey(this.agentOptionsByHost, hostId);
     this.disconnectGitWatches(hostId, true);
@@ -16971,7 +16980,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** Advance the sample through sleep and wall-clock corrections. */
   hostClockNow(hostId: string, now: number = Date.now(), uptime?: number): number {
     const sample = this.clockByHost[hostId];
-    if (!sample || sample.generation !== this.hostConnectionGeneration(hostId)) return now;
+    if (!sample || sample.client !== this.clients.get(hostId) ||
+      sample.generation !== this.hostWelcomeGeneration(hostId)) return now;
     const elapsed = (uptime ?? systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)) - sample.uptime;
     return sample.hostNow + elapsed;
   }
@@ -16982,18 +16992,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private takeHostClock(hostId: string, hostNow: number): void {
-    this.clockAsked.add(hostId);
+    const client = this.clients.get(hostId);
+    const generation = this.hostWelcomeGeneration(hostId);
+    if (client) this.clockAsked.set(client, generation);
     const sample: HostClockSample = {
-      generation: this.hostConnectionGeneration(hostId), hostNow,
+      client, generation, hostNow,
       uptime: systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
     };
     this.clockByHost = recordSet(this.clockByHost, hostId, sample);
   }
 
   /** A state-only snapshot also works for an idle session or an inbox sender. */
-  private measureHostClock(hostId: string): void {
+  private measureHostClock(hostId: string, foreground: boolean = false): void {
     const client = this.clients.get(hostId);
-    if (client === undefined || this.clockAsked.has(hostId) || !this.hostOnline(hostId)) return;
+    if (client === undefined || !this.hostOnline(hostId)) return;
+    const generation = this.hostWelcomeGeneration(hostId);
+    if (!foreground && this.clockAsked.get(client) === generation) return;
     let session: SessionSummary | undefined = undefined;
     for (const list of [this.sessions, this.subSessions, this.taskSessions, this.botSessions]) {
       for (const entry of list) {
@@ -17006,7 +17020,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const sessionId = session ? rawSessionIdOf(session.id) :
       Object.values(this.agentInboxState.byKey).find(row => row.hostId === hostId)?.item.sessionId;
     if (!sessionId) return;
-    this.clockAsked.add(hostId);
+    this.clockAsked.set(client, generation);
     void client.call(client.wire.readClock(sessionId)).catch((): void => {});
   }
 
@@ -18465,7 +18479,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       void this.refreshAgentOptions(host.id);
       this.notifyHostConnectionChanged(host.id);
     }
-    this.clockAsked.delete(host.id);
     this.subagentReads?.clearHost(host.id);
     this.measureHostClock(host.id);
     this.requestRounds.nextHost(host.id);
@@ -18823,7 +18836,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (this.clients.get(id) !== client || !this.hostOnline(id)) return (): boolean => false;
       return this.hostWriteGuard(id);
     };
-    client.wire.connectionGeneration = (): number => this.hostConnectionGeneration(id);
+    client.wire.connectionGeneration = (): number => this.hostWelcomeGeneration(id);
     this.clients.set(id, client);
     this.stopReadAhead(id);
     this.ensureReadAhead(id, client);
@@ -19204,7 +19217,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.boardMissedHosts = this.boardMissedHosts.filter(id => id !== hostId);
     this.savedHosts.delete(hostId);
     this.forgetRequestScope(hostId);
-    this.clockAsked.delete(hostId);
     this.subagentReads?.clearHost(hostId);
     this.clockByHost = recordDropKey(this.clockByHost, hostId);
     if (!this.demoOnly && !this.demoHosts.has(hostId)) {
