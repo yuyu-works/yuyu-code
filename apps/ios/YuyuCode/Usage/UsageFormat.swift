@@ -234,7 +234,17 @@ nonisolated enum UsageFormat {
 
   /// A figure to three digits at most, as the overview's large numbers read: "1.95M", "840K".
   static func figure(_ value: Double) -> String {
-    GeometrySafety.finite(value).formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
+    let safe = GeometrySafety.finite(value)
+    if Locale.current.language.languageCode?.identifier == "zh" {
+      if safe < 10_000 { return whole(safe) }
+      let unit = safe >= 100_000_000 ? 100_000_000.0 : 10_000.0
+      let digits = safe / unit >= 100 ? 0 : 1
+      let count = (safe / unit).formatted(.number.precision(.fractionLength(digits)))
+      return unit == 10_000
+        ? String(localized: "\(count) ten-thousands", table: "Yuyu")
+        : String(localized: "\(count) hundred-millions", table: "Yuyu")
+    }
+    return safe.formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
   }
 
   /// `figure` for tokens: in the unit this device shows them in.
@@ -245,12 +255,6 @@ nonisolated enum UsageFormat {
 
 // The usage charts' colors, from the desktop's tokens.
 extension Palette {
-  /// An agent's series color, by its place in the host's agents, so it stays with the agent
-  /// whatever a filter leaves; one the host no longer lists takes the place after them.
-  static func series(_ agentId: String, order: [String]) -> Color {
-    chartSeries[(order.firstIndex(of: agentId) ?? order.count) % chartSeries.count]
-  }
-
   /// A plan window's bar at its level.
   static func limit(_ level: PlanLimit.Level) -> Color {
     switch level {

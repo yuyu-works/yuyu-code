@@ -22,7 +22,7 @@ struct UsageFocus: Hashable {
 }
 
 /// What the breakdown lists.
-enum UsageGroup: String, CaseIterable { case model, project, agent, type }
+enum UsageGroup: String, CaseIterable { case model, project, agent }
 
 /// A plan window the statistics count, from its start to its reset.
 struct UsageWindow: Hashable {
@@ -49,7 +49,7 @@ struct UsageAsk: Hashable {
 struct UsageReading {
   var ask: UsageAsk
   var page: UsagePage
-  /// Every agent's last 53 weeks, whatever the filters, for the tile.
+  /// Every agent's last 53 weeks, whatever the filters, for period totals.
   var base: UsagePage
   /// The same as `page` without the model, for the list of models, and without the project.
   var models: UsagePage?
@@ -81,6 +81,7 @@ final class UsagePageModel {
   /// rate-limited per account/agent key, and broadcast completion to every active Usage view.
   @ObservationIgnored private static let sharedReads = PlanLimitReadStore()
 
+  @ObservationIgnored var catalog: [String] = []
   private(set) var range: UsageRange
   private(set) var window: UsageWindow?
   private(set) var scope = UsageScope.computer
@@ -97,7 +98,8 @@ final class UsagePageModel {
   private(set) var board: UsageBoard? {
     didSet { updateImporting() }
   }
-  private(set) var tile: UsageTile?
+  private(set) var spending: UsageSpending?
+  var cacheSelected = false
   /// The answers `board` was made of, added up, for the export.
   @ObservationIgnored private(set) var page: UsagePage?
   private(set) var status: UsageStatus?
@@ -285,7 +287,7 @@ final class UsagePageModel {
     if (switched || scopeChanged) && !self.hosts.isEmpty { resetFiltersForHostChange() }
     if switched || scopeChanged || !active || connected.contains(where: { next[$0.key] != $0.value }) {
       board = nil
-      tile = nil
+      spending = nil
       page = nil
       used = [:]
       missing = []
@@ -887,7 +889,7 @@ final class UsagePageModel {
       if let hours = page.hours { page.hours = .init(starts: hours.starts, summary: hours.summary.only(ids)) }
       return page
     }
-    tile = all.page.map { UsageTile($0, now: Self.now) }
+    spending = all.page.map { UsageSpending($0, now: Self.now) }
     guard let rawPage = merge({ own($0, $1.page) }).page, let rawWide = merge({ $1.page }).page else {
       board = nil
       self.page = nil
@@ -918,7 +920,7 @@ final class UsagePageModel {
       ask: ask, page: metricPage, wide: metricWide, models: metricModels, projects: metricProjects,
       earlier: metricEarlier, focus: focus, metric: metric, names: names, now: Self.now,
       rawPage: rawPage, rawWide: rawWide, rawModels: rawModels, rawProjects: rawProjects,
-      currencies: currencies, currency: activeCurrency)
+      currencies: currencies, currency: activeCurrency, catalog: catalog.isEmpty ? names.order : catalog)
   }
 }
 

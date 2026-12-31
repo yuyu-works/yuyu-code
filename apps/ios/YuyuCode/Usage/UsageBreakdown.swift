@@ -1,297 +1,134 @@
 import SwiftUI
 import YuyuKit
 
-/// Where the metric went: by model, project, agent or kind of token, as a ring and a table. A row
-/// keeps the whole page to it, and another tap takes that back.
-struct UsageBreakdownCard: View {
+struct UsageMix: View {
   let board: UsageBoard
-  let names: UsageNames
-  @Binding var group: UsageGroup
-  let drill: (UsageGroup, UsageBoard.Row) -> Void
-  @State private var all = false
-  @Environment(\.dynamicTypeSize) private var typeSize
-  @ScaledMetric(relativeTo: .subheadline) private var amountWidth: CGFloat = 50
-  @ScaledMetric(relativeTo: .subheadline) private var shareWidth: CGFloat = 38
-
-  /// The kinds of token count tokens, whatever the metric: a cost is not known by kind.
-  private var kind: UsageMetric.Kind { group == .type ? .tokens : board.kind }
-  private var rows: [UsageBoard.Row] { board.rows[group] ?? [] }
-  private var unsplit: Bool { group == .type && (board.kind == .requests || board.kind == .turns) }
+  @Environment(\.dynamicTypeSize) private var type
 
   var body: some View {
-    let rows = rows
-    let top = group == .type ? rows.count : rows.count > 6 ? 5 : 6
-    let first = Array(rows.prefix(top))
-    let rest = Array(rows.dropFirst(top))
-    let total = max(rows.reduce(0) { $0 + $1.value }, .leastNonzeroMagnitude)
-    let chosen = rows.contains(where: \.on)
-    UsageCard(title: Text("Breakdown")) {
-      EmptyView()
+    let parts = board.allParts
+    let values = [parts.cacheRead, parts.cacheWrite, parts.input, parts.output, parts.reasoning]
+    UsageCard(title: Text("Token mix", tableName: "Yuyu")) {
+      if let saved = UsageWords.savedSummary(
+        parts.pricedCurrencies, fallback: parts.cacheSaved, symbols: board.currencySymbols)
+      {
+        Text("Saved \(UsageNumber.text(saved, 14)) with caching", tableName: "Yuyu")
+          .font(Typography.facts).foregroundStyle(Palette.usagePart(2)).lineLimit(1).minimumScaleFactor(0.65)
+      }
     } content: {
-      Segmented(selection: $group, options: UsageGroup.allCases, track: Palette.selected, height: 34) { name($0) }
-        .padding(.top, 12)
-      if unsplit {
-        Text("Requests don’t split by token type. Switch the metric to Tokens or Cost.")
-          .font(Typography.scaled(14, relativeTo: .subheadline)).lineSpacing(2).foregroundStyle(Palette.ink3)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.top, 16).padding(.bottom, 4)
-      } else if rows.isEmpty {
-        Text("Not known for this range while the computer is offline.")
-          .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.top, 16).padding(.bottom, 4)
-      } else {
-        summary(rows, first: first, rest: rest, total: total, chosen: chosen)
-        VStack(spacing: 0) {
-          header
-          ForEach(Array(first.enumerated()), id: \.element.id) { index, row in
-            line(row, color: color(row, index), total: total, chosen: chosen)
-          }
-          if !rest.isEmpty {
-            if all {
-              ForEach(rest) { line($0, color: Palette.usageRest, total: total, chosen: chosen) }
-              Button {
-                withAnimation(.snappy(duration: 0.25)) { all = false }
-              } label: {
-                Text("Show top \(top)").foregroundStyle(Palette.primaryInk)
-                  .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                  .overlay(alignment: .top) { hairline }
-                  .contentShape(Rectangle())
-              }
-              .buttonStyle(.plain)
-            } else {
-              others(rest, total: total)
-            }
-          }
-        }
-        .font(Typography.scaled(14, relativeTo: .subheadline)).tracking(-0.21).monospacedDigit()
-        .padding(.bottom, -8)
-      }
-    }
-    .onChange(of: group) { all = false }
-  }
-
-  private func name(_ group: UsageGroup) -> Text {
-    switch group {
-    case .model: Text("Model")
-    case .project: Text("Project")
-    case .agent: Text("Agent")
-    case .type: Text("Type")
-    }
-  }
-
-  private func color(_ row: UsageBoard.Row, _ rank: Int) -> Color {
-    guard let color = row.color else { return Palette.usageRank(rank) }
-    return group == .type ? Palette.usagePart(color) : Palette.usageAgent(color)
-  }
-
-  // MARK: The ring
-
-  private func summary(
-    _ rows: [UsageBoard.Row], first: [UsageBoard.Row], rest: [UsageBoard.Row], total: Double, chosen: Bool
-  ) -> some View {
-    let mine = chosen ? rows.filter(\.on) : rows
-    let value = mine.reduce(0) { $0 + $1.value }
-    let tokens = mine.reduce(0) { $0 + $1.tokens }
-    let costs = mine.compactMap(\.cost)
-    let mergedCurrencies = UsageWords.mergeCurrencies(mine.map(\.currencyCosts))
-    return HStack(spacing: 20) {
-      UsageDonut(
-        parts: first.enumerated().map { index, row in
-          (row.value, color(row, index).opacity(chosen && !row.on ? 0.25 : 1))
-        }
-          + (rest.isEmpty
-            ? []
-            : [
-              (
-                rest.reduce(0) { $0 + $1.value },
-                Palette.usageRest.opacity(chosen && !rest.contains(where: \.on) ? 0.5 : 1)
-              )
-            ])
-      )
-      .frame(width: 104, height: 104)
-      VStack(alignment: .leading, spacing: 0) {
-        Text(verbatim: UsageWords.value(value, kind, currency: board.currency, symbols: board.currencySymbols))
-          .font(Typography.scaled(26, .semibold, relativeTo: .title2))
-          .tracking(-0.78).foregroundStyle(Palette.ink)
-        Group {
-          if chosen {
-            Text("of \(UsageWords.value(total, kind, currency: board.currency, symbols: board.currencySymbols))")
-          } else {
-            count(rows.count)
-          }
-          if kind == .cost {
-            Text("\(Text.figure(UsageFormat.tokenFigure(Double(tokens)))) tokens")
-          } else if group == .type {
-            if let costText = UsageWords.costSummary(
-              board.allParts.pricedCurrencies, fallback: board.allParts.cost, symbols: board.currencySymbols)
-            {
-              Text("\(Text.figure(costText)) at API prices")
-            }
-          } else if let costText = UsageWords.costSummary(
-            mergedCurrencies, fallback: costs.isEmpty ? nil : costs.reduce(0, +), symbols: board.currencySymbols)
-          {
-            Text("\(Text.figure(costText)) at API prices")
-          }
-        }
-        .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
-        .padding(.top, 2)
-      }
-      .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-      Spacer(minLength: 0)
-    }
-    .padding(.top, 16).padding(.bottom, 8).padding(.leading, 2)
-    .accessibilityElement(children: .combine)
-  }
-
-  private func count(_ count: Int) -> Text {
-    switch group {
-    case .model: Text("in \(count) models")
-    case .project: Text("in \(count) projects")
-    case .agent: Text("from \(count) agents")
-    case .type: Text("in \(count) kinds of token")
-    }
-  }
-
-  // MARK: The table
-
-  private var showsCost: Bool { group != .type && !typeSize.isAccessibilitySize }
-
-  private var header: some View {
-    HStack(spacing: 9) {
-      name(group).frame(maxWidth: .infinity, alignment: .leading)
-      (kind == .requests ? Text("Requests") : kind == .turns ? Text("Turns") : Text("Tokens"))
-        .frame(minWidth: amountWidth, alignment: .trailing).fixedSize()
-      if showsCost { Text("Cost").frame(width: amountWidth + 2, alignment: .trailing) }
-      Text(LocalizedStringResource("Usage share", defaultValue: "Share").shown).frame(
-        width: shareWidth, alignment: .trailing)
-    }
-    .font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
-    .lineLimit(1).minimumScaleFactor(0.7)
-    .frame(minHeight: 30)
-    .accessibilityHidden(true)
-  }
-
-  private var hairline: some View { Rectangle().fill(Palette.line).frame(height: 0.5) }
-
-  private func line(_ row: UsageBoard.Row, color: Color, total: Double, chosen: Bool) -> some View {
-    Button {
-      drill(group, row)
-    } label: {
-      cells(
-        color: color, tokens: row.tokens, requests: row.requests, cost: row.cost,
-        currencyCosts: row.currencyCosts, share: row.value / total
+      UsageMixBar(values: values.map(Double.init)).padding(.vertical, 12)
+      LazyVGrid(
+        columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: type.isAccessibilitySize ? 1 : 2),
+        spacing: 9
       ) {
-        let name =
-          group == .agent
-          ? names.agentName(row.id)
-          : row.name.map(names.safe)
-            ?? (group == .model ? String(localized: "Unknown model") : String(localized: "No project"))
-        Text(verbatim: name).contentTransition(.opacity)
-          .font(
-            group == .model && row.name != nil
-              ? Typography.mono(13, relativeTo: .footnote)
-              : Typography.scaled(14, row.on ? .semibold : .regular, relativeTo: .subheadline)
-          )
-          .tracking(group == .model ? -0.4 : -0.21)
-          .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-          .truncationMode(group == .project ? .middle : .tail)
-      }
-      .opacity(chosen && !row.on ? 0.4 : 1)
-    }
-    .buttonStyle(.plain)
-    .allowsHitTesting(group != .type)
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(group == .type ? [] : row.on ? [.isButton, .isSelected] : .isButton)
-    .accessibilityRemoveTraits(group == .type ? .isButton : [])
-    .sensoryFeedback(.selection, trigger: row.on)
-  }
-
-  private func others(_ rest: [UsageBoard.Row], total: Double) -> some View {
-    let costs = rest.compactMap(\.cost)
-    let currencies = UsageWords.mergeCurrencies(rest.map(\.currencyCosts))
-    return Button {
-      withAnimation(.snappy(duration: 0.25)) { all = true }
-    } label: {
-      cells(
-        color: Palette.usageRest, tokens: rest.reduce(0) { $0 + $1.tokens },
-        requests: rest.reduce(0) { $0 + $1.requests }, cost: costs.isEmpty ? nil : costs.reduce(0, +),
-        currencyCosts: currencies, share: rest.reduce(0) { $0 + $1.value } / total
-      ) {
-        HStack(spacing: 4) {
-          switch group {
-          case .model: Text("\(rest.count) other models")
-          case .project: Text("\(rest.count) other projects")
-          default: Text("\(rest.count) other agents")
-          }
-          Image(icon: .chevronDown).font(Typography.icon(13, .medium)).foregroundStyle(Palette.faint)
+        ForEach(values.indices.filter { values[$0] > 0 }, id: \.self) { index in
+          HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 2).fill(Palette.usagePart(index)).frame(width: 9, height: 9)
+            Text(verbatim: UsageWords.part(index)).font(Typography.scaled(13, relativeTo: .body)).foregroundStyle(
+              Palette.ink2)
+            Spacer(minLength: 0)
+            UsageNumber.text(UsageFormat.tokenFigure(Double(values[index])), 15)
+          }.lineLimit(1).minimumScaleFactor(0.65).accessibilityElement(children: .combine)
         }
       }
     }
-    .buttonStyle(.plain)
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isButton)
-  }
-
-  private func cells<Name: View>(
-    color: Color, tokens: Int, requests: Int, cost: Double?, currencyCosts: [UsageCurrencyParts], share: Double,
-    @ViewBuilder name: () -> Name
-  ) -> some View {
-    let amount = kind == .requests || kind == .turns ? requests : tokens
-    let costText: String =
-      if kind == .cost {
-        cost.map { UsageWords.costShort($0, board.currency, symbols: board.currencySymbols) } ?? "–"
-      } else {
-        UsageWords.costShortSummary(currencyCosts, fallback: cost, symbols: board.currencySymbols) ?? "–"
-      }
-    return HStack(spacing: 9) {
-      RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 9, height: 9)
-      name().foregroundStyle(Palette.ink).frame(maxWidth: .infinity, alignment: .leading)
-      Text(
-        verbatim: kind == .requests || kind == .turns
-          ? UsageFormat.figure(Double(amount)) : UsageFormat.tokenFigure(Double(amount))
-      )
-      .fontWeight(kind == .cost ? .regular : .medium).foregroundStyle(kind == .cost ? Palette.ink3 : Palette.ink)
-      .frame(minWidth: amountWidth, alignment: .trailing).fixedSize()
-      if showsCost {
-        Text(verbatim: costText)
-          .fontWeight(kind == .cost ? .medium : .regular).foregroundStyle(kind == .cost ? Palette.ink : Palette.ink3)
-          .frame(width: amountWidth + 2, alignment: .trailing)
-      }
-      Text(verbatim: UsageFormat.share(share)).foregroundStyle(Palette.ink3)
-        .frame(width: shareWidth, alignment: .trailing)
-    }
-    .lineLimit(1).minimumScaleFactor(0.75)
-    .frame(minHeight: 44)
-    .overlay(alignment: .top) { hairline }
-    .contentShape(Rectangle())
   }
 }
 
-/// Parts of a whole as a ring.
-struct UsageDonut: View {
-  let parts: [(value: Double, color: Color)]
+struct UsageBreakdownCard: View {
+  let board: UsageBoard
+  let names: UsageNames
+  let cache: Bool
+  @Binding var group: UsageGroup
+  let drill: (UsageGroup, UsageBoard.Row) -> Void
+  @State private var expanded = false
+  @Environment(\.dynamicTypeSize) private var type
 
   var body: some View {
-    Canvas { context, size in
-      let total = parts.reduce(0) { $0 + $1.value }
-      guard total > 0 else { return }
-      let center = CGPoint(x: size.width / 2, y: size.height / 2)
-      let radius = min(size.width, size.height) / 2 - 7
-      let gap = parts.count > 1 ? 1.6 / radius : 0
-      var at = -Double.pi / 2
-      for part in parts {
-        let angle = part.value / total * 2 * .pi
-        let shown = max(0.5 / radius, angle - gap)
-        context.stroke(
-          Path {
-            $0.addArc(
-              center: center, radius: radius, startAngle: .radians(at), endAngle: .radians(at + shown),
-              clockwise: false)
-          }, with: .color(part.color), lineWidth: 14)
-        at += angle
+    let rows = board.rows[group] ?? []
+    let sorted = cache ? rows.sorted { ($0.cacheShare ?? -1) > ($1.cacheShare ?? -1) } : rows
+    let total = rows.reduce(0) { $0 + $1.value }
+    if !rows.isEmpty {
+      UsageCard(title: Text("Breakdown")) {
+        if !type.isAccessibilitySize { selector.frame(maxWidth: 230) }
+      } content: {
+        if type.isAccessibilitySize { selector.padding(.top, 8) }
+        ForEach(expanded ? sorted : Array(sorted.prefix(5))) { row in
+          let fraction = cache ? row.cacheShare ?? 0 : total > 0 ? row.value / total : 0
+          item(row, share: fraction)
+        }
+        if rows.count > 5 {
+          Button {
+            expanded.toggle()
+          } label: {
+            HStack {
+              if expanded { Text("Show less", tableName: "Yuyu") } else { rest(rows.count - 5) }
+              Image(icon: .chevronDown).rotationEffect(.degrees(expanded ? 180 : 0))
+            }.font(Typography.facts).frame(maxWidth: .infinity, minHeight: 36)
+          }.buttonStyle(.plain).foregroundStyle(Palette.ink2)
+        }
+      }
+      .onChange(of: group) { expanded = false }
+    }
+  }
+
+  private var selector: some View {
+    Segmented(
+      selection: $group, options: UsageGroup.allCases, small: true, track: UsageStyle.track(),
+      thumb: UsageStyle.pair(0xffffff, 0x4b4b50)
+    ) { item in
+      switch item {
+      case .model: Text("Model")
+      case .project: Text("Project")
+      case .agent: Text("Agent")
       }
     }
-    .accessibilityHidden(true)
+  }
+
+  private func rest(_ count: Int) -> Text {
+    switch group {
+    case .model: Text("\(count) other models")
+    case .project: Text("\(count) other projects")
+    case .agent: Text("\(count) more agents", tableName: "Yuyu")
+    }
+  }
+
+  private func name(_ row: UsageBoard.Row) -> String {
+    switch group {
+    case .model: row.name.map { names.safe($0) } ?? String(localized: "Unknown model")
+    case .project: row.id.isEmpty ? String(localized: "No project") : names.projectName(row.id)
+    case .agent: names.agentName(row.id)
+    }
+  }
+
+  private func item(_ row: UsageBoard.Row, share: Double) -> some View {
+    let cost =
+      UsageWords.costShortSummary(row.currencyCosts, fallback: row.cost, symbols: board.currencySymbols)
+      ?? String(localized: "No price", table: "Yuyu")
+    let primary =
+      cache
+      ? board.format(row.cacheShare, .cache)
+      : board.kind == .cost
+        ? board.format(row.cost, .cost) : board.format(row.value, board.metric == .tokens ? .tokens : .requests)
+    let secondary = board.kind == .cost ? UsageFormat.tokenFigure(Double(row.tokens)) : cost
+    return Button {
+      drill(group, row)
+    } label: {
+      VStack(spacing: 7) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Text(verbatim: name(row)).font(Typography.scaled(14, .medium, relativeTo: .body))
+            .foregroundStyle(row.on ? UsageStyle.blue : Palette.ink).truncationMode(.middle)
+          Spacer(minLength: 0)
+          UsageNumber.text(secondary, 13).foregroundStyle(Palette.ink3)
+          UsageNumber.text(primary, 16).layoutPriority(1)
+        }.lineLimit(1).minimumScaleFactor(0.65)
+        GeometryReader { geo in
+          Capsule().fill(UsageStyle.plot[1].opacity(0.35 + min(1, share * 1.5) * 0.65))
+            .frame(width: geo.size.width * min(1, max(0, share)))
+        }.frame(height: 5).background(Palette.subtle, in: Capsule())
+      }
+      .padding(.top, 14).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).accessibilityAddTraits(row.on ? .isSelected : [])
   }
 }

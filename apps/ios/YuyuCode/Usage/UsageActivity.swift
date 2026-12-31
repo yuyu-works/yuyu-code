@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Every day of the last 12 months, shaded by its tokens, and what they add up to.
 struct UsageActivityCard: View {
@@ -28,8 +28,6 @@ struct UsageActivityCard: View {
         .accessibilityHidden(true)
       }
     } content: {
-      Text("Last 12 months").font(Typography.facts).foregroundStyle(Palette.ink3).padding(.top, 4)
-        .fixedSize(horizontal: false, vertical: true)
       grid.padding(.top, 12)
       facts.padding(.top, 14).padding(.bottom, 2)
     }
@@ -39,8 +37,9 @@ struct UsageActivityCard: View {
 
   // MARK: The days
 
-  private let pitch: CGFloat = 15.5
-  private let cell: CGFloat = 12.5
+  @State private var available: CGFloat = 324
+  private var pitch: CGFloat { max(9, (available - 4) / 27) }
+  private var cell: CGFloat { pitch - 2.4 }
   private let head: CGFloat = 18
   private let edge: CGFloat = 2
 
@@ -67,6 +66,11 @@ struct UsageActivityCard: View {
             picked = picked == index ? nil : index
           }
           .padding(.trailing, 14).padding(.vertical, 1)
+      }
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.width
+      } action: {
+        available = $0
       }
       .scrollIndicators(.hidden)
       .defaultScrollAnchor(.trailing)
@@ -193,7 +197,7 @@ struct UsageActivityCard: View {
           Text("Longest streak"), String(localized: "\(longest.days) days"),
           Text("since \(UsageFormat.day(longest.from))")
         )
-        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
+
       }
     }
   }
@@ -202,22 +206,21 @@ struct UsageActivityCard: View {
     VStack(alignment: .leading, spacing: 2) {
       name.font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
       HStack(alignment: .firstTextBaseline, spacing: 5) {
-        Text(verbatim: value).font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
+        UsageNumber.text(value, 17)
           .foregroundStyle(Palette.ink)
         if let more { more.font(Typography.facts).tracking(-0.13).foregroundStyle(Palette.ink3) }
       }
-      .monospacedDigit()
+
     }
     .lineLimit(1).minimumScaleFactor(0.8)
     .accessibilityElement(children: .combine)
   }
 }
 
-/// The metric by hour of the day, with the nine hours that hold the most.
+/// The metric by hour of the day, with its peak highlighted.
 struct UsageHoursCard: View {
   let hours: UsageBoard.Hours
   let board: UsageBoard
-  let rangeText: String
   @State private var picked: Int?
   @State private var width: CGFloat = 0
 
@@ -229,7 +232,7 @@ struct UsageHoursCard: View {
           value: UsageWords.value(
             hours.values[picked], board.kind, currency: board.currency, symbols: board.currencySymbols))
       } else {
-        UsageMeta(text: Text(verbatim: rangeText))
+        UsageMeta(text: Text("Busiest \(span(hours.peak, 1))", tableName: "Yuyu"))
       }
     } content: {
       Canvas { context, size in draw(context, size) }
@@ -266,17 +269,10 @@ struct UsageHoursCard: View {
           Text(verbatim: hour == 24 ? Self.endOfDay : UsageFormat.axisHour(hour))
         }
       }
-      .font(Typography.scaled(11, relativeTo: .caption2)).foregroundStyle(Palette.ink3).monospacedDigit()
+      .font(Typography.scaled(11, relativeTo: .caption2)).foregroundStyle(Palette.ink3)
       .lineLimit(1).minimumScaleFactor(0.6)
       .padding(.top, 5)
       .accessibilityHidden(true)
-      UsageFoot {
-        Text("Busiest \(Text.figure(UsageFormat.axisHour(hours.peak)))")
-        if let busiest = hours.busiest {
-          Text("\(Text.figure(span(busiest.from, 9))) holds \(UsageFormat.share(busiest.share))")
-        }
-        Text("Quietest \(Text.figure(UsageFormat.axisHour(hours.quietest)))")
-      }
     }
     .sensoryFeedback(.selection, trigger: picked)
     .onChange(of: hours.values) { picked = nil }
@@ -294,15 +290,6 @@ struct UsageHoursCard: View {
   private func draw(_ context: GraphicsContext, _ size: CGSize) {
     let most = max(hours.values.max() ?? 0, .leastNonzeroMagnitude)
     let step = size.width / 24
-    if let busiest = hours.busiest {
-      for band in UsageChartSafety.hourBands(from: busiest.from) {
-        let rect = CGRect(
-          x: CGFloat(band.from) * step, y: 0, width: CGFloat(band.to - band.from) * step, height: size.height)
-        context.fill(
-          Path(roundedRect: rect, cornerRadii: RectangleCornerRadii(topLeading: 6, topTrailing: 6)),
-          with: .color(Palette.attDot.opacity(0.08)))
-      }
-    }
     for (hour, value) in hours.values.enumerated() where value > 0 {
       let height = size.height * max(0.03, value / most)
       let rect = CGRect(
@@ -314,7 +301,7 @@ struct UsageHoursCard: View {
         Path(
           roundedRect: rect,
           cornerRadii: RectangleCornerRadii(topLeading: 2.5, bottomLeading: 1, bottomTrailing: 1, topTrailing: 2.5)),
-        with: .color(strong ? Palette.attDot : Palette.usageHeat(2)))
+        with: .color(strong ? UsageStyle.blue : UsageStyle.quiet))
     }
   }
 }

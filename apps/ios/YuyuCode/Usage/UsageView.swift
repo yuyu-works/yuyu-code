@@ -50,9 +50,8 @@ struct UsageView: View {
 
   private func currencySymbols(_ quota: QuotaBoard) -> UsageCurrencySymbols {
     var codes = quota.currencies(for: part)
-    if let tile = model.tile {
-      codes += tile.currencyCosts.map(\.currency)
-      codes += tile.spark.flatMap { $0.currencyCosts.map(\.currency) }
+    if let costs = model.spending {
+      codes += (costs.week + costs.month).map(\.currency)
     }
     if part == .stats, let board = model.board, !board.empty {
       codes += board.allParts.pricedCurrencies.map(\.currency)
@@ -133,6 +132,7 @@ struct UsageView: View {
     .ignoresSafeArea(.keyboard, edges: .bottom)
     .task(id: visits) {
       guard !Task.isCancelled else { return }
+      model.catalog = UsageNames(hosts: app.hosts).order
       if phase == .active { await model.open(hosts) } else { model.pause() }
     }
     .task(id: hosts.filter { $0.state.isConnected && $0.known.contains(.agents) }.map(\.id)) {
@@ -268,7 +268,8 @@ struct UsageView: View {
     guard model.canExport, let page = model.page, let board = model.board else { return }
     let place = hosts.count == 1 ? hosts[0].displayName : String(localized: "All computers")
     let file = UsageExport(
-      page: page, board: board, window: model.window, focus: model.focus, metric: model.metric, place: place,
+      page: page, board: board, window: model.window, focus: model.focus, metric: model.metric,
+      cacheSelected: model.cacheSelected, place: place,
       names: names)
     do { UsageExport.share(try file.write(format)) } catch { say(names.failure(error.localizedDescription)) }
   }
