@@ -53,6 +53,8 @@ export interface RemoteDesktopSessionSnapshot {
   locked: 'pictured' | 'dark' | null
   /** The host unlocked, but its next picture has not reached the canvas. */
   unlocking?: boolean
+  /** Absent for older computers that cannot identify a fresh lock screen. */
+  lockAfterSeq?: number
   closedReason: ViewerCloseReason | null
   viewerError: RemoteDesktopViewerError | null
   fps: number

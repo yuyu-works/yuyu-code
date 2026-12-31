@@ -2926,6 +2926,14 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
+  it('publishes the lock frame boundary only for a numbered lock notice', () => {
+    const t = lockViewer()
+    t.lock(0)
+    expect(t.snapshot().lockAfterSeq).toBe(0)
+    t.lock()
+    expect(t.snapshot().lockAfterSeq).toBeUndefined()
+  })
+
   it('uses the original three-second cover and immediate unlock for an unnumbered host', async () => {
     const t = lockViewer()
     t.lock()
@@ -8624,9 +8632,11 @@ describe('full viewer sound', () => {
       viewer.toggle()
       viewer.receive({ type: 'audio-error', code })
       vi.advanceTimersByTime(999)
+      expect(!!viewer.snapshot().reconnecting).toBe(code === 'audio_failed')
       expect(line.listen.mock.calls.filter(([on]) => on)).toHaveLength(1)
       vi.advanceTimersByTime(1)
       if (code === 'audio_failed') {
+        expect(viewer.snapshot().reconnecting).toBeUndefined()
         expect(line.listen).toHaveBeenLastCalledWith(true, expect.any(Number))
         viewer.receive({ type: 'audio-error', code })
       }

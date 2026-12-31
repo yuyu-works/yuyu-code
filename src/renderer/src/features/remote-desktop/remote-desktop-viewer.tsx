@@ -99,6 +99,7 @@ import {
   type RemoteDesktopAttachOptions,
 } from '@renderer/stores/remote-desktop-sessions'
 import { ClipboardBanner } from './clipboard-banner'
+import { useFileConfirmation } from './use-file-confirmation'
 import { ViewerCursor } from './watched-cursor'
 import { ReadOnlyTag } from './read-only-tag'
 import { useRemotePointer } from './remote-pointer'
@@ -335,7 +336,12 @@ export function RemoteDesktopViewer({
   }, [offersAudio])
   const canListen = offersAudio && opus
   const listenDisabled = phase !== 'live' || !!speaker.pending
-  const listenTitle = speaker.on ? t('viewer.stopListening') : t('viewer.listen')
+  const audioStatus = speaker.pending
+    ? t('viewer.readingAudio')
+    : speaker.reconnecting
+      ? t('viewer.reconnectingAudio')
+      : null
+  const listenTitle = audioStatus ?? t(speaker.on ? 'viewer.stopListening' : 'viewer.listen')
   useEffect(() => {
     sound.available(canListen && !listenDisabled)
   }, [sound, canListen, listenDisabled])
@@ -389,6 +395,18 @@ export function RemoteDesktopViewer({
       : t('viewer.privacyScreenHint', { host: displayName })
   const hostStats = session?.hostStats ?? null
   const sharing = phase === 'live' && mode === 'control' && session?.sharesClipboard === true
+  const [draggingFiles, setDraggingFiles] = useState(false)
+  const canDrop = () => !isWeb && sharing && canDropRemoteDesktopFiles(hostId)
+  useEffect(() => {
+    if (!draggingFiles) return
+    const clear = () => setDraggingFiles(false)
+    window.addEventListener('dragend', clear)
+    window.addEventListener('blur', clear)
+    return () => {
+      window.removeEventListener('dragend', clear)
+      window.removeEventListener('blur', clear)
+    }
+  }, [draggingFiles])
   const { handlers, onPointerDown, blur } = useRemotePointer(
     hostId,
     phase === 'live' && mode === 'control' && (hasFirstFrame || wakesOnInput),
@@ -646,18 +664,31 @@ export function RemoteDesktopViewer({
 
   // Full screen, there is nothing of this app's to use a shortcut on but the bar.
   const capturing = captureShortcuts || (fullscreen.active && mode === 'control')
+  const confirmation = useFileConfirmation(imeRef)
+  const inStage = useCallback(
+    (target: EventTarget | null) => {
+      const node = target as Node | null
+      return !!(stageRef.current?.contains(node) || confirmation.contains(node))
+    },
+    [confirmation],
+  )
   const showShortcutAccess = useSystemKeys(
     hostId,
     capturing && (hasFirstFrame || wakesOnInput),
     phase,
     mode,
-    fullscreen.active ? 'fullscreen' : stageRef,
+    fullscreen.active ? 'fullscreen' : pageRef,
+    inStage,
   )
 
-  const handleKeyDown = useCallback(
+  const handleKey = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      if (event.target !== imeRef.current && event.target !== stageRef.current) return
+      const down = event.type === 'keydown'
+      const onBar = confirmation.contains(event.target as Node)
+      if (!onBar && event.target !== imeRef.current && event.target !== stageRef.current) return
+      if (confirmation.local(event)) return
       if (
+        down &&
         composingRef.current &&
         event.key === 'Escape' &&
         !event.nativeEvent.isComposing &&
@@ -667,7 +698,7 @@ export function RemoteDesktopViewer({
       }
       const intercept = sendRemoteDesktopKeyEvent(
         hostId,
-        'down',
+        down ? 'down' : 'up',
         {
           code: event.code,
           repeat: event.repeat,
@@ -680,54 +711,31 @@ export function RemoteDesktopViewer({
         },
         { captureShortcuts: capturing },
       )
-      if (intercept) {
+      if (down && intercept) {
         if (wakesOnInput) setWakeRequest(notice)
         event.preventDefault()
         event.stopPropagation()
       }
     },
-    [capturing, hostId, resetImeSink, wakesOnInput, notice],
-  )
-
-  const handleKeyUp = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      if (event.target !== imeRef.current && event.target !== stageRef.current) return
-      sendRemoteDesktopKeyEvent(
-        hostId,
-        'up',
-        {
-          code: event.code,
-          metaKey: event.metaKey,
-          ctrlKey: event.ctrlKey,
-          altKey: event.altKey,
-          shiftKey: event.shiftKey,
-          isComposing: event.nativeEvent.isComposing,
-          keyCode: event.keyCode,
-        },
-        { captureShortcuts: capturing },
-      )
-    },
-    [capturing, hostId],
+    [capturing, confirmation, hostId, resetImeSink, wakesOnInput, notice],
   )
 
   const handleStageBlur = useCallback(
     (event: FocusEvent<HTMLDivElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      if (inStage(event.target) && !inStage(event.relatedTarget)) {
         resetImeSink()
         blur()
       }
     },
-    [blur, resetImeSink],
+    [blur, inStage, resetImeSink],
   )
 
   // Something may have been copied in this window since.
   const handleStageFocus = useCallback(
     (event: FocusEvent<HTMLDivElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-        offerRemoteDesktopClipboard(hostId)
-      }
+      if (!inStage(event.relatedTarget)) offerRemoteDesktopClipboard(hostId)
     },
-    [hostId],
+    [hostId, inStage],
   )
 
   const handleTogglePrivacy = (): void => {
@@ -1056,6 +1064,9 @@ export function RemoteDesktopViewer({
       data-kettu-region="remote-desktop"
       data-fullscreen={fullscreen.active || undefined}
       className="k-rd-page"
+      onKeyDown={handleKey}
+      onKeyUp={handleKey}
+      onBlur={handleStageBlur}
     >
       <ProtectedPortalContext value={fullscreen.active ? pageNode : null}>
         {fullscreen.active && (
@@ -1187,7 +1198,7 @@ export function RemoteDesktopViewer({
                 <DropdownMenuTrigger
                   className="k-rd-t k-rd-bar-display"
                   disabled={phase !== 'live'}
-                  aria-label={t('viewer.display')}
+                  aria-label={currentDisplayLabel}
                   title={t('viewer.display')}
                 >
                   <span>{currentDisplayLabel}</span>
@@ -1201,7 +1212,7 @@ export function RemoteDesktopViewer({
                     }}
                   >
                     {displayOptions.map((o) => (
-                      <DropdownMenuRadioItem key={o.value} value={o.value}>
+                      <DropdownMenuRadioItem key={o.value} value={o.value} closeOnClick>
                         {o.label}
                       </DropdownMenuRadioItem>
                     ))}
@@ -1214,7 +1225,9 @@ export function RemoteDesktopViewer({
               <DropdownMenuTrigger
                 className="k-rd-t k-rd-bar-quality"
                 disabled={phase !== 'live'}
-                aria-label={t('viewer.quality.label')}
+                aria-label={
+                  quality ? t('viewer.quality.current', { quality: currentQualityLabel }) : currentQualityLabel
+                }
                 title={t('viewer.quality.label')}
               >
                 <span>{currentQualityLabel}</span>
@@ -1228,7 +1241,7 @@ export function RemoteDesktopViewer({
                   }}
                 >
                   {qualityOptions.map((o) => (
-                    <DropdownMenuRadioItem key={o.value} value={o.value}>
+                    <DropdownMenuRadioItem key={o.value} value={o.value} closeOnClick>
                       {o.label}
                     </DropdownMenuRadioItem>
                   ))}
@@ -1398,7 +1411,7 @@ export function RemoteDesktopViewer({
                     onCheckedChange={sound.toggle}
                   >
                     <Icon icon={speaker.on ? VolumeHighIcon : VolumeOffIcon} size={15} />
-                    {listenTitle}
+                    {audioStatus ?? t('viewer.listen')}
                   </DropdownMenuCheckboxItem>
                 )}
                 {privacyControl?.visible && folded.includes('privacy') && (
@@ -1525,12 +1538,20 @@ export function RemoteDesktopViewer({
           </AlertDialog>
         )}
         <div className="k-rd-banners">
+          {draggingFiles && canDrop() && (
+            <div className="k-rd-banner" role="status">
+              {t('viewer.clipboard.dropHint')}
+            </div>
+          )}
           {canListen && speaker.error && (
             <div className="k-rd-banner" data-tone="warning" role="status">
               <span className="k-rd-banner__lead">
                 <Icon icon={Alert02Icon} size={15} />
                 <span>{t(`viewer.${speaker.error}`)}</span>
               </span>
+              <button type="button" className="k-rd-btn" onClick={sound.dismissError}>
+                {common('actions.dismiss')}
+              </button>
             </div>
           )}
           {privacyControl?.warning && (
@@ -1591,7 +1612,13 @@ export function RemoteDesktopViewer({
             <div className="k-rd-banner" data-tone="warning" role="status">
               <span className="k-rd-banner__lead">
                 <Icon icon={SquareLock02Icon} size={15} />
-                <span>{t('viewer.locked.banner')}</span>
+                <span>
+                  {t(
+                    session?.lockAfterSeq === undefined
+                      ? 'viewer.locked.banner'
+                      : 'viewer.locked.title',
+                  )}
+                </span>
               </span>
             </div>
           )}
@@ -1606,31 +1633,34 @@ export function RemoteDesktopViewer({
             </div>
           )}
 
-          <ClipboardBanner canvas={canvasRef} hostId={hostId} host={displayName} />
+          <ClipboardBanner
+            capturing={capturing}
+            canvas={canvasRef}
+            hostId={hostId}
+            host={displayName}
+            confirmationRef={confirmation.bind}
+          />
         </div>
 
         <div
           ref={stageRef}
           className="k-rd-stage"
           onDragOver={(event) => {
-            if (
-              !isWeb &&
-              sharing &&
-              canDropRemoteDesktopFiles(hostId) &&
-              event.dataTransfer.types.includes('Files')
-            ) {
+            const accepts = canDrop() && event.dataTransfer.types.includes('Files')
+            setDraggingFiles(accepts)
+            if (accepts) {
               event.preventDefault()
               event.stopPropagation()
               event.dataTransfer.dropEffect = 'copy'
             }
           }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+              setDraggingFiles(false)
+          }}
           onDrop={(event) => {
-            if (
-              !isWeb &&
-              sharing &&
-              canDropRemoteDesktopFiles(hostId) &&
-              event.dataTransfer.files.length
-            ) {
+            setDraggingFiles(false)
+            if (canDrop() && event.dataTransfer.files.length) {
               event.preventDefault()
               event.stopPropagation()
               pasteIntoRemoteDesktop(hostId, '', Array.from(event.dataTransfer.files), true)
@@ -1638,10 +1668,7 @@ export function RemoteDesktopViewer({
           }}
           tabIndex={-1}
           data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
-          onKeyDown={handleKeyDown}
-          onKeyUp={handleKeyUp}
           onFocus={handleStageFocus}
-          onBlur={handleStageBlur}
         >
           <div
             className="k-rd-viewport"
@@ -1809,7 +1836,13 @@ export function RemoteDesktopViewer({
                   <Icon icon={SquareLock02Icon} size={18} />
                 </span>
                 <h2>{t('viewer.locked.title')}</h2>
-                <p>{t('viewer.locked.summary')}</p>
+                <p>
+                  {t(
+                    session?.lockAfterSeq === undefined
+                      ? 'viewer.locked.summary'
+                      : 'viewer.locked.waiting',
+                  )}
+                </p>
               </div>
             </div>
           )}

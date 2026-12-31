@@ -45,6 +45,7 @@ import { useAppIcon } from '@renderer/features/session/app-icon'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { useRemotePointer } from '@renderer/features/remote-desktop/remote-pointer'
 import { ClipboardBanner } from '@renderer/features/remote-desktop/clipboard-banner'
+import { useFileConfirmation } from '@renderer/features/remote-desktop/use-file-confirmation'
 import { formatRemoteDesktopViewerError } from '@renderer/features/remote-desktop/viewer-error'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -472,12 +473,14 @@ function RemoteScreenWatch({
     }
   }, [resolutionWidth, resolutionHeight])
 
-  const handleKeyDown = useCallback(
+  const confirmation = useFileConfirmation(imeRef)
+  const handleKey = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      if (!interactiveRef.current) return
+      const down = event.type === 'keydown'
+      if (!interactiveRef.current || confirmation.local(event)) return
       const intercept = sendRemoteDesktopKeyEvent(
         hostId,
-        'down',
+        down ? 'down' : 'up',
         {
           code: event.code,
           repeat: event.repeat,
@@ -490,33 +493,12 @@ function RemoteScreenWatch({
         },
         { captureShortcuts: false },
       )
-      if (intercept) {
+      if (down && intercept) {
         event.preventDefault()
         event.stopPropagation()
       }
     },
-    [hostId],
-  )
-
-  const handleKeyUp = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      if (!interactiveRef.current) return
-      sendRemoteDesktopKeyEvent(
-        hostId,
-        'up',
-        {
-          code: event.code,
-          metaKey: event.metaKey,
-          ctrlKey: event.ctrlKey,
-          altKey: event.altKey,
-          shiftKey: event.shiftKey,
-          isComposing: event.nativeEvent.isComposing,
-          keyCode: event.keyCode,
-        },
-        { captureShortcuts: false },
-      )
-    },
-    [hostId],
+    [confirmation, hostId],
   )
 
   const handleStageBlur = useCallback(
@@ -584,11 +566,18 @@ function RemoteScreenWatch({
     <div
       ref={stageRef}
       className="kp-cframe"
-      onKeyDown={handleKeyDown}
-      onKeyUp={handleKeyUp}
+      onKeyDown={handleKey}
+      onKeyUp={handleKey}
       onBlur={handleStageBlur}
     >
-      {interactive && <ClipboardBanner canvas={canvasRef} hostId={hostId} host={hostName} />}
+      {interactive && (
+        <ClipboardBanner
+          confirmationRef={confirmation.bind}
+          canvas={canvasRef}
+          hostId={hostId}
+          host={hostName}
+        />
+      )}
       <textarea
         ref={imeRef}
         className="kp-cwin-ime"
@@ -659,6 +648,8 @@ function RemoteScreenWatch({
                 <h2>{trd(`viewer.${cover}.title`)}</h2>
                 {cover === 'displayAsleep' ? (
                   interactive && <p>{trd('viewer.displayAsleep.wakeHint')}</p>
+                ) : cover === 'locked' && session?.lockAfterSeq !== undefined ? (
+                  <p>{trd('viewer.locked.waiting')}</p>
                 ) : (
                   <p>{trd(`viewer.${cover}.summary`)}</p>
                 )}
