@@ -360,12 +360,24 @@ class HostClient(
      * Whether a message sent with [requestId] to [scope], a session or a Bot, has arrived
      * (`sessions.checkSend`). Older hosts answer `unknown_method`.
      */
-    suspend fun checkSend(scope: String, requestId: String): Boolean {
+    suspend fun checkSend(scope: String, requestId: String): Boolean =
+        sendReceipt(scope, requestId) == SendReceipt.SENT
+
+    enum class SendReceipt { SENT, PROCESSING, MISSING, UNKNOWN }
+
+    suspend fun sendReceipt(scope: String, requestId: String): SendReceipt {
         val result = channel.request("sessions.checkSend", buildJsonObject {
             put("scope", scope)
             put("requestId", requestId)
-        }) as? JsonObject
-        return (result?.get("sent") as? JsonPrimitive)?.booleanOrNull == true
+        }) as? JsonObject ?: return SendReceipt.UNKNOWN
+        val sent = (result["sent"] as? JsonPrimitive)?.booleanOrNull
+        val pending = (result["pending"] as? JsonPrimitive)?.booleanOrNull
+        return when {
+            sent == true -> SendReceipt.SENT
+            pending == true -> SendReceipt.PROCESSING
+            sent == false && ("pending" !in result || pending == false) -> SendReceipt.MISSING
+            else -> SendReceipt.UNKNOWN
+        }
     }
 
     suspend fun unqueue(sessionId: String, itemId: String) {

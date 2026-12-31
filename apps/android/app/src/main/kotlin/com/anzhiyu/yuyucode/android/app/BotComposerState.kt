@@ -24,6 +24,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.PendingComposerUpload
 import com.anzhiyu.yuyucode.android.ui.composer.formatAttachmentBatchError
 import com.anzhiyu.yuyucode.android.ui.composer.planAttachmentBatch
 import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
+import com.anzhiyu.yuyucode.kit.client.HostClient.SendReceipt
 import com.anzhiyu.yuyucode.kit.client.PendingSend
 import com.anzhiyu.yuyucode.kit.client.addAttachment
 import com.anzhiyu.yuyucode.kit.client.heldAttachments
@@ -390,6 +391,99 @@ class BotComposerController(
 
     /** Asking the host whether a first message without an answer arrived, by its request id. */
     private val sendChecks = HashMap<String, Job>()
+    internal class Resend(
+        val pending: PendingSend,
+        val chatId: String?,
+        val choices: String,
+        val unsentId: String? = null,
+        val start: BotUnsentStart? = null,
+    ) {
+        fun matches(cur: BotPreSessionState): Boolean = if (unsentId != null) {
+            cur.unsent.any { it.id == unsentId && it.send == pending } && cur.unsentStarts[unsentId] == start
+        } else {
+            cur.pendingSend == pending && cur.picksFingerprint() == choices &&
+                PendingSend.message(cur.content()) == pending.message
+        }
+    }
+
+    private var checking: Resend? = null
+    private val _resend = MutableStateFlow<Resend?>(null)
+    internal val resend = _resend.asStateFlow()
+
+    internal fun dismissResend(prompt: Resend) {
+        _resend.compareAndSet(prompt, null)
+    }
+
+    internal fun confirmResend(
+        prompt: Resend,
+        onSuccess: (String) -> Unit = {},
+        onFailure: (String) -> Unit = {},
+    ) {
+        if (!_resend.compareAndSet(prompt, null)) return
+        checkBeforeRetry(prompt, true, onSuccess, onFailure)
+    }
+
+    // A missing receipt can still be followed by success. Check again on the confirmation tap.
+    private fun checkBeforeRetry(
+        attempt: Resend,
+        confirmed: Boolean,
+        onSuccess: (String) -> Unit,
+        onFailure: (String) -> Unit,
+    ) {
+        synchronized(uploadHandoffLock) {
+            if (checking != null || _resend.value != null || !attempt.matches(_state.value)) return
+            checking = attempt
+        }
+        scope.launch {
+            val pending = attempt.pending
+            try {
+                if (!host.isOnline) {
+                    onFailure(YuyuStrings.t("Computer is offline"))
+                    return@launch
+                }
+                val receipt = try {
+                    host.client.sendReceipt(pending.scope, pending.requestId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    SendReceipt.UNKNOWN
+                }
+                if (receipt == SendReceipt.SENT) {
+                    sendArrived(pending)
+                    return@launch
+                }
+                if (!attempt.matches(_state.value)) return@launch
+                if (receipt == SendReceipt.PROCESSING) {
+                    if (!stillPolling(pending)) checkPendingSends()
+                    onFailure(YuyuStrings.t("The computer is still processing your last message."))
+                    return@launch
+                }
+                // An explicit retry with identical choices can reuse the original id while
+                // the host still supports receipts and the original check is active.
+                val reuse = receipt == SendReceipt.MISSING && attempt.choices == pending.options &&
+                    stillPolling(pending) && !confirmed
+                if (!confirmed && !reuse) {
+                    _resend.value = attempt
+                    return@launch
+                }
+                if (attempt.unsentId != null) {
+                    retryFirst(attempt.unsentId, onSuccess, onFailure, checked = attempt, reuse = reuse)
+                    return@launch
+                }
+                val live = host.state.value
+                dispatchFirstSend(
+                    attempt.chatId, live.bot(botId), live.agentOptions, onSuccess, onFailure,
+                    checked = attempt, reuse = reuse,
+                )
+            } finally {
+                synchronized(uploadHandoffLock) { if (checking === attempt) checking = null }
+            }
+        }
+    }
+
+    private fun stillPolling(send: PendingSend): Boolean =
+        synchronized(sendChecks) { sendChecks[send.requestId]?.isActive == true }
+
     /** Attachments restored with the draft are checked with the host once, as it keeps them. */
     private var attachmentsChecked = _state.value.attachments.isEmpty()
 
@@ -436,6 +530,7 @@ class BotComposerController(
 
     /** The message had arrived: it goes from here, unless what the box holds was changed since. */
     private fun sendArrived(pending: PendingSend) {
+        _resend.update { it?.takeUnless { prompt -> prompt.pending.requestId == pending.requestId } }
         _state.update { cur ->
             val gone = cur.unsent.filter { it.send?.requestId == pending.requestId }.map { it.id }.toSet()
             val left = cur.copy(
@@ -459,8 +554,11 @@ class BotComposerController(
         scope.launch {
             // The computer lets go of the attachments of a message it got.
             val pending = _state.value.pendingSend
-            if (pending != null && runCatching { host.client.checkSend(pending.scope, pending.requestId) }.getOrDefault(false)) {
-                sendArrived(pending)
+            if (pending != null) {
+                if (runCatching { host.client.checkSend(pending.scope, pending.requestId) }.getOrDefault(false)) {
+                    sendArrived(pending)
+                }
+                // The host may already have consumed these attachments without a receipt yet.
                 return@launch
             }
             val held = try {
@@ -557,6 +655,7 @@ class BotComposerController(
             snapshot
         }
         if (pending.draft.isNotEmpty() || pending.attachments.isNotEmpty() || pending.unsent.isNotEmpty()) {
+            _resend.value = null
             sessionModel.adoptPreSessionDraft(
                 text = pending.draft,
                 attachments = pending.attachments,
@@ -943,6 +1042,14 @@ class BotComposerController(
         id: String,
         onSuccess: (sessionId: String) -> Unit = {},
         onFailure: (String) -> Unit = {},
+    ) = retryFirst(id, onSuccess, onFailure)
+
+    private fun retryFirst(
+        id: String,
+        onSuccess: (String) -> Unit,
+        onFailure: (String) -> Unit,
+        checked: Resend? = null,
+        reuse: Boolean = false,
     ) {
         var target: UnsentMessage? = null
         var pending: BotUnsentStart? = null
@@ -951,7 +1058,7 @@ class BotComposerController(
             val cur = _state.value
             val found = cur.unsent.firstOrNull { it.id == id } ?: return
             val request = cur.unsentStarts[id] ?: return
-            if (cur.sending) return
+            if (cur.sending || (checked != null && !checked.matches(cur))) return
             val live = host.state.value
             if (live.waitingForGroupPermissions(request.chatId?.let { live.bot(botId)?.chat(it) })) {
                 onFailure(YuyuStrings.t("Syncing group permissions"))
@@ -960,7 +1067,15 @@ class BotComposerController(
             if (!host.isOnline) {
                 offline = true
             } else {
-                val send = found.send ?: PendingSend(scope = botId, message = PendingSend.message(found.content))
+                val prior = found.send
+                val choices = PendingSend.fingerprint(listOf(request.toString()))
+                if (prior?.unsure == true && checked == null) {
+                    checkBeforeRetry(Resend(prior, request.chatId, choices, id, request), false, onSuccess, onFailure)
+                    return
+                }
+                val send = prior?.takeIf { reuse } ?: PendingSend(
+                    scope = botId, message = PendingSend.message(found.content), options = choices,
+                )
                 target = found.copy(send = send)
                 pending = request
                 saveOnItsWay(
@@ -1073,13 +1188,18 @@ class BotComposerController(
         agentOptions: List<AgentOptions>,
         onSuccess: (sessionId: String) -> Unit,
         onFailure: (String) -> Unit,
+        checked: Resend? = null,
+        reuse: Boolean = false,
     ) {
         var captured: Pair<BotPreSessionState, BotChatStartPlan>? = null
+        var check: Resend? = null
         var failure: String? = null
         synchronized(uploadHandoffLock) {
             _state.update { cur ->
                 captured = null
+                check = null
                 failure = null
+                if (checked != null && !checked.matches(cur)) return@update cur
                 if (!cur.hasPayload || cur.sending || cur.uploading > 0) return@update cur
                 if (!host.isOnline) {
                     failure = YuyuStrings.t("Computer is offline")
@@ -1116,15 +1236,15 @@ class BotComposerController(
                             BotPermissionMode.isAllowed(agent, normalized, limit, live.effectiveVersion)
                     }
                 }
-                if (awaiting != null && (awaiting.options != options || !allowed)) {
-                    failure = host.unsureWords
+                if (awaiting != null && checked == null) {
+                    check = Resend(awaiting, chatId, options)
                     return@update cur
                 }
                 if (!allowed) {
                     failure = YuyuStrings.t("This permission mode is unavailable in this chat. Choose another mode before sending.")
                     return@update cur
                 }
-                val send = PendingSend.next(cur.pendingSend, botId, message, options)
+                val send = PendingSend.next(cur.pendingSend.takeIf { reuse }, botId, message, options)
                 captured = cur.copy(pendingSend = send) to plan
                 cur.copy(
                     draft = "",
@@ -1137,6 +1257,7 @@ class BotComposerController(
             }
             captured?.first?.let { saveOnItsWay(it.copy(pendingSend = it.pendingSend?.copy(unsure = true))) }
         }
+        check?.let { checkBeforeRetry(it, false, onSuccess, onFailure) }
         failure?.let { onFailure(it) }
         val (sent, startPlan) = captured ?: return
         val trimmed = sent.draft.trim()

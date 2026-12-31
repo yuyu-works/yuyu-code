@@ -431,6 +431,7 @@ class BotAndSessionComposerParityTest {
         val options = listOf(codexOptions())
         val requests = mutableListOf<JsonObject>()
         val channel = FixtureChannel()
+            .respondJson("sessions.checkSend", """{"sent":false}""")
             .handle("agents.options") { YuyuJson.encodeToJsonElement(options) }
             .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(live))) }
             .handle("bots.sendChat") {

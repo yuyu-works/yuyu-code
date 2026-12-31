@@ -196,4 +196,145 @@ class BotFirstSendPermissionTest {
         assertEquals("Wait", session.state.value.draft)
         blocked.complete(Unit)
     }
+
+    private fun pick(mode: String) =
+        composer.pickPreSessionOption("mode", ConfigValue.Text(mode), "codex", options)
+
+    private suspend fun timeoutThenChangeMode(): String {
+        channel.handle("bots.sendChat") {
+            sent.add(it)
+            throw HostRpcException("timeout", "No answer")
+        }
+        pick("workspace-write")
+        send()
+        val original = requireNotNull(composer.state.value.pendingSend).requestId
+        assertEquals(original, sent.single().str("requestId"))
+        live = groupBot.copy(channels = mapOf("plugin:tg:bot" to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.READ)))
+        host.refreshBots().getOrThrow()
+        pick("read-only")
+        checks.clear()
+        return original
+    }
+
+    @Test
+    fun sessionAppearingDuringProcessingDoesNotStartASecondSend() = withDraft {
+        val original = timeoutThenChangeMode()
+        channel.respondJson("sessions.checkSend", """{"sent":false,"pending":true}""")
+        channel.respondOk("sessions.queue")
+        val session = host.sessionModel("new-session")
+        composer.migrateDraftTo(session)
+        session.send()
+        assertFalse(channel.recorded.any { it.method == "sessions.queue" })
+        assertEquals(original, session.state.value.pendingSend?.requestId)
+        assertEquals("Original", session.state.value.draft)
+        assertEquals(listOf(file), session.state.value.attachments)
+        assertNull(session.openingRetry.value)
+        channel.respondJson("sessions.checkSend", """{"sent":false}""")
+        session.send()
+        val prompt = requireNotNull(session.openingRetry.value)
+        assertFalse(channel.recorded.any { it.method == "sessions.queue" })
+        repeat(3) { session.answerOpeningRetry(prompt, true) }
+        val queued = channel.recorded.single { it.method == "sessions.queue" }.params
+        assertTrue(original != queued.str("requestId"))
+        assertEquals(sent.single()["content"], queued["content"])
+    }
+
+    @Test
+    fun missingReceiptRequiresConfirmationBeforeResending() = withDraft {
+        val original = timeoutThenChangeMode()
+        send()
+        assertEquals(listOf(original), checks)
+        assertEquals(1, sent.size)
+        assertEquals(original, composer.state.value.pendingSend?.requestId)
+        assertEquals(listOf(file), composer.state.value.attachments)
+        val prompt = requireNotNull(composer.resend.value)
+        composer.confirmResend(prompt)
+        assertEquals(listOf(original, original), checks.take(2))
+        assertEquals(2, sent.size)
+        assertTrue(sent.last().str("requestId") != original)
+        assertEquals("read-only", sent.last().obj("start").str("mode"))
+        assertEquals(sent.first()["content"], sent.last()["content"])
+        assertEquals("Original", sent.last().str("text"))
+    }
+
+    @Test
+    fun lateSuccessClearsTheOriginalWithoutResending() = withDraft {
+        val original = timeoutThenChangeMode()
+        channel.handle("sessions.checkSend") {
+            checks.add(it.str("requestId"))
+            buildJsonObject { put("sent", true) }
+        }
+        send()
+        assertNull(composer.state.value.pendingSend)
+        assertEquals(listOf(original), checks)
+        assertFalse(composer.state.value.hasPayload)
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun retryTapsShareOneReceiptCheckAndOneSend() = withDraft {
+        val original = timeoutThenChangeMode()
+        val checking = CompletableDeferred<Unit>()
+        channel.handle("sessions.checkSend") {
+            checks.add(it.str("requestId"))
+            checking.await()
+            buildJsonObject { put("sent", false) }
+        }
+        repeat(3) { send() }
+        assertEquals(listOf(original), checks)
+        checking.complete(Unit)
+        assertEquals(1, sent.size)
+        val prompt = requireNotNull(composer.resend.value)
+        repeat(3) { composer.confirmResend(prompt) }
+        assertEquals(2, sent.size)
+        assertTrue(sent.last().str("requestId") != original)
+    }
+
+    @Test
+    fun processingReceiptDoesNotAllowAnotherSend() = withDraft {
+        val original = timeoutThenChangeMode()
+        channel.handle("sessions.checkSend") {
+            checks.add(it.str("requestId"))
+            buildJsonObject { put("sent", false); put("pending", true) }
+        }
+        send()
+        assertEquals(listOf(original), checks)
+        assertEquals(1, sent.size)
+        assertEquals(original, composer.state.value.pendingSend?.requestId)
+        assertNull(composer.resend.value)
+    }
+
+    @Test
+    fun successWhileConfirmingWinsOverTheRetry() = withDraft {
+        timeoutThenChangeMode()
+        send()
+        val prompt = requireNotNull(composer.resend.value)
+        channel.respondJson("sessions.checkSend", """{"sent":true}""")
+        composer.confirmResend(prompt)
+        assertFalse(composer.state.value.hasPayload)
+        assertNull(composer.state.value.pendingSend)
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun unsupportedReceiptsRequireConfirmationAndRecheckDraft() = withDraft {
+        val original = timeoutThenChangeMode()
+        channel.fail("sessions.checkSend", "unknown_method")
+        composer.checkPendingSends()
+        send()
+        val prompt = requireNotNull(composer.resend.value)
+        composer.dismissResend(prompt)
+        assertEquals(original, composer.state.value.pendingSend?.requestId)
+        send()
+        val next = requireNotNull(composer.resend.value)
+        composer.updateDraft("Changed")
+        composer.confirmResend(next)
+        assertEquals(1, sent.size)
+        assertEquals("Changed", composer.state.value.draft)
+        composer.updateDraft("Original")
+        send()
+        composer.confirmResend(requireNotNull(composer.resend.value))
+        assertEquals(2, sent.size)
+        assertTrue(sent.last().str("requestId") != original)
+    }
 }

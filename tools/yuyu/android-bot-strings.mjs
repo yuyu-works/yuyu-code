@@ -1,5 +1,8 @@
 // Android Bot UI strings whose wording is maintained alongside Yuyu.xcstrings.
 const TEXT = [
+  ['Your last message may not have arrived. Send it again?', '上一条可能没送到，要重新发送吗？'],
+  ['Send again', '重新发送'],
+  ['The computer is still processing your last message.', '电脑还在处理上一条消息，请稍等。'],
   ['Syncing group permissions', '同步中'],
   ['Couldn’t sync group permissions. Try again.', '群聊权限同步失败，请重试。'],
   [

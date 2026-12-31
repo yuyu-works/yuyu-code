@@ -32,6 +32,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.planAttachmentBatch
 import com.anzhiyu.yuyucode.android.ui.common.ShellCommandAction
 import com.anzhiyu.yuyucode.android.ui.session.ComposeSessionDisclosures
 import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
+import com.anzhiyu.yuyucode.kit.client.HostClient.SendReceipt
 import com.anzhiyu.yuyucode.kit.client.PendingSend
 import com.anzhiyu.yuyucode.kit.client.addAttachment
 import com.anzhiyu.yuyucode.kit.client.applySessionMcp
@@ -2226,6 +2227,10 @@ class SessionModel(
         val content = buildDraftContent(cur)
         val fingerprint = PendingSend.message(content)
         val before = cur.pendingSend?.takeIf { it.message == fingerprint }
+        if (before?.unsure == true && before.scope != ref.sessionId) {
+            checkOpening(OpeningRetry(before, switchFingerprint(cur), steerNow))
+            return
+        }
         val send = PendingSend.next(before, ref.sessionId, fingerprint, switchFingerprint(cur))
         // Sent again, so it may be in the thread or the queue already.
         val again = before != null && (before.scope != send.scope || before.requestId == send.requestId)
@@ -2643,6 +2648,75 @@ class SessionModel(
         )
     }
 
+    // The Bot may get its session before the opening request gets its receipt. Switching to
+    // sessions.queue changes the scope, so even the same choices need a new id and consent.
+    internal class OpeningRetry(
+        val pending: PendingSend,
+        val choices: String,
+        val steerNow: Boolean,
+        val unsentId: String? = null,
+    )
+
+    private var checkingOpening = false
+    private val _openingRetry = MutableStateFlow<OpeningRetry?>(null)
+    internal val openingRetry = _openingRetry.asStateFlow()
+
+    internal fun answerOpeningRetry(prompt: OpeningRetry, send: Boolean) {
+        if (_openingRetry.compareAndSet(prompt, null) && send) checkOpening(prompt, confirmed = true)
+    }
+
+    private fun checkOpening(attempt: OpeningRetry, confirmed: Boolean = false) {
+        if (checkingOpening || _openingRetry.value != null || waitingForGroupPermissions()) return
+        if (!host.isOnline) {
+            host.reportActionError(YuyuStrings.t("Computer is offline"))
+            return
+        }
+        checkingOpening = true
+        scope.launch {
+            val pending = attempt.pending
+            try {
+                val receipt = try {
+                    host.client.sendReceipt(pending.scope, pending.requestId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    SendReceipt.UNKNOWN
+                }
+                if (receipt == SendReceipt.SENT) {
+                    sendArrived(pending)
+                    return@launch
+                }
+                val cur = _state.value
+                val id = attempt.unsentId
+                if (id == null) {
+                    if (cur.pendingSend != pending || PendingSend.message(buildDraftContent(cur)) != pending.message ||
+                        switchFingerprint(cur) != attempt.choices || cur.uploading > 0 || cur.handingOver
+                    ) return@launch
+                } else if (cur.unsent.none { it.id == id && it.send == pending }) return@launch
+                if (!host.isOnline || waitingForGroupPermissions()) return@launch
+                when {
+                    receipt == SendReceipt.PROCESSING -> {
+                        if (sendChecks[pending.requestId]?.isActive != true) checkPendingSends()
+                        host.reportActionError(YuyuStrings.t("The computer is still processing your last message."))
+                    }
+                    !confirmed -> _openingRetry.value = attempt
+                    id == null -> {
+                        editDraft { it.copy(pendingSend = null) }
+                        send(attempt.steerNow)
+                    }
+                    else -> {
+                        editDraft { state ->
+                            state.copy(unsent = state.unsent.map { if (it.id == id) it.copy(send = null) else it })
+                        }
+                        retryUnsent(id)
+                    }
+                }
+            } finally {
+                checkingOpening = false
+            }
+        }
+    }
+
     /** Asks once whether [pending] arrived; false when the host can't be reached or is too old to tell. */
     private suspend fun hasArrived(pending: PendingSend): Boolean = try {
         host.client.checkSend(pending.scope, pending.requestId)
@@ -2677,6 +2751,7 @@ class SessionModel(
 
     /** The message had arrived: it goes from here, unless what the box holds was changed since. */
     private fun sendArrived(pending: PendingSend) {
+        _openingRetry.update { it?.takeUnless { retry -> retry.pending.requestId == pending.requestId } }
         arrivedSends.add(pending.requestId)
         editDraft { cur ->
             val left = cur.copy(unsent = cur.unsent.filterNot { it.send?.requestId == pending.requestId })
@@ -2725,8 +2800,8 @@ class SessionModel(
                     val beforeSend = next.send
                     val ready = if (beforeSend != null && beforeSend.scope != to) {
                         // One that may have started this chat, before the chat had its session.
-                        if (beforeSend.unsure && hasArrived(beforeSend)) {
-                            arrived(listOf(next))
+                        if (beforeSend.unsure) {
+                            if (hasArrived(beforeSend)) arrived(listOf(next)) else fail(listOf(next), host.unsureWords)
                             continue
                         }
                         val updated = next.copy(send = PendingSend(scope = to, message = PendingSend.message(next.content)))
@@ -2788,6 +2863,12 @@ class SessionModel(
 
     fun retryUnsent(id: String) {
         if (waitingForGroupPermissions()) return
+        val message = state.value.unsent.firstOrNull { it.id == id } ?: return
+        val pending = message.send
+        if (pending?.unsure == true && pending.scope != (message.handoffBotId ?: ref.sessionId)) {
+            checkOpening(OpeningRetry(pending, pending.options, false, id))
+            return
+        }
         editDraft {
             it.copy(unsent = it.unsent.map { m -> if (m.id == id) m.copy(failure = null, sent = null) else m })
         }

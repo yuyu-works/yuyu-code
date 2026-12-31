@@ -3569,6 +3569,44 @@ fun BotChatScreen(
         )
     }
 
+    val resend by botComposer.resend.collectAsState()
+    val openingRetry = sessionModel?.openingRetry?.collectAsState()?.value
+    if (resend != null || openingRetry != null) {
+        val prompt = resend
+        fun answer(send: Boolean) {
+            if (openingRetry != null) {
+                sessionModel?.answerOpeningRetry(openingRetry, send)
+            } else if (prompt != null) {
+                if (send) {
+                    botComposer.confirmResend(
+                        prompt,
+                        onSuccess = { haptics.confirm() },
+                        onFailure = { app.showToast(it) },
+                    )
+                } else botComposer.dismissResend(prompt)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { answer(false) },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    YuyuStrings.t("Your last message may not have arrived. Send it again?"),
+                    style = YuyuType.navTitle,
+                    color = colors.ink,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { answer(false) }) {
+                    Text(YuyuStrings.t("Cancel"), color = colors.ink2)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { answer(true) }) { Text(YuyuStrings.t("Send again"), color = colors.control) }
+            },
+        )
+    }
+
     // Rename chat dialog
     if (renamingOpen && currentChat != null) {
         AlertDialog(
