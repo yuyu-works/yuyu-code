@@ -1,19 +1,6 @@
 // Android Bot UI strings whose wording is maintained alongside Yuyu.xcstrings.
 const TEXT = [
   [
-    'This chat or agent has changed. Check the conversation before sending.',
-    '对话或智能体已变更，请核对后再发送。',
-  ],
-  [
-    'This choice applies only to the failed message. Tap Retry to send it.',
-    '只为这条没发出去的消息选择权限。选好后，点“重试”发送。',
-  ],
-  ['Your last message may not have arrived. Send it again?', '上一条可能没送到，要重新发送吗？'],
-  ['Send again', '重新发送'],
-  ['The computer is still processing your last message.', '电脑还在处理上一条消息，请稍等。'],
-  ['Syncing group permissions', '同步中'],
-  ['Couldn’t sync group permissions. Try again.', '群聊权限同步失败，请重试。'],
-  [
     'This permission mode is unavailable in this chat. Choose another mode before sending.',
     '当前对话不能使用这个权限模式，请重新选择后再发送。',
   ],
