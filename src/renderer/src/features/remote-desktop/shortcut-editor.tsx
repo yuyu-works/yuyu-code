@@ -26,6 +26,7 @@ import { tabSensors } from '@renderer/components/tab-sensors'
 import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { needsLiteralControl } from '@renderer/stores/remote-desktop-shortcut-input'
 import { shortcutText } from './shortcut-menu'
 import type { useShortcutSettings } from './shortcut-settings'
@@ -190,23 +191,26 @@ function Row({
   item,
   os,
   index,
+  disabled,
   remove,
   move,
 }: {
   item: RemoteDesktopShortcut
   os: ShortcutOS
   index: number
+  disabled?: boolean
   remove(): void
   move(to: number): void
 }) {
   const { t } = useTranslation('remoteDesktop')
   const { name, symbol } = shortcutText(item, os, t)
-  const { ref, handleRef } = useSortable({ id: item.id, index })
+  const { ref, handleRef } = useSortable({ id: item.id, index, disabled })
   return (
     <li ref={ref} className="flex min-h-row items-center gap-2 rounded-lg">
       <button
         type="button"
         ref={handleRef}
+        disabled={disabled}
         className="flex size-7 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground focus-ring"
         aria-label={t('shortcuts.reorder', { name: name ?? symbol })}
         aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
@@ -226,6 +230,7 @@ function Row({
         variant="ghost"
         size="icon-sm"
         aria-label={t('shortcuts.remove', { name: name ?? symbol })}
+        disabled={disabled}
         onClick={remove}
       >
         <Icon icon={Cancel01Icon} size={14} />
@@ -250,10 +255,11 @@ export function ShortcutEditor({
   const { t } = useTranslation('remoteDesktop')
   const { t: common } = useTranslation('common')
   const [creating, setCreating] = useState(false)
-  const { os, items, update, local } = settings
-  if (!os || !items) return null
+  const { os, items = [], update, local, saving } = settings
+  if (!os) return null
   const available = SHORTCUT_IDS.filter((id) => !items.some((item) => item.id === id))
   const full = items.length >= MAX_SHORTCUTS
+  const canAdd = !full && !saving
   const move = (from: number, to: number) => {
     if (!items[from] || !items[to] || from === to) return
     update({ kind: 'move', item: items[from], target: items[to].id, after: from < to })
@@ -268,7 +274,8 @@ export function ShortcutEditor({
       <DialogContent size="confirm" showCloseButton finalFocus={finalFocus}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-1.5">
-            {creating && (
+            {saving && <Spinner />}
+            {creating && settings.items && (
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -278,7 +285,7 @@ export function ShortcutEditor({
                 <Icon icon={ArrowLeft01Icon} size={16} />
               </Button>
             )}
-            {t(creating ? 'shortcuts.create' : 'shortcuts.title')}
+            {t(creating && settings.items ? 'shortcuts.create' : 'shortcuts.title')}
           </DialogTitle>
         </DialogHeader>
         {local && <p className="text-small text-muted-foreground">{t('shortcuts.local')}</p>}
@@ -292,13 +299,19 @@ export function ShortcutEditor({
             {t('shortcuts.limit', { count: MAX_SHORTCUTS })}
           </p>
         )}
-        {creating ? (
+        {settings.error === 'read' ? (
+          <Button variant="outline" onClick={settings.reload}>
+            {t('shortcuts.loadError')}
+          </Button>
+        ) : !settings.items ? (
+          <Spinner className="mx-auto" />
+        ) : creating ? (
           <CreateShortcut
             os={os}
             literal={literal}
             send={send}
             add={
-              full
+              !canAdd
                 ? undefined
                 : (item) => {
                     update({ kind: 'add', item })
@@ -328,6 +341,7 @@ export function ShortcutEditor({
                         key={item.id}
                         item={item}
                         index={index}
+                        disabled={saving}
                         os={os}
                         move={(to) => move(index, to)}
                         remove={() => update({ kind: 'remove', item })}
@@ -351,7 +365,7 @@ export function ShortcutEditor({
                         size="sm"
                         variant="secondary"
                         title={symbol}
-                        disabled={full}
+                        disabled={!canAdd}
                         onClick={() => update({ kind: 'add', item: { id } })}
                       >
                         {name}
@@ -361,7 +375,12 @@ export function ShortcutEditor({
                 </div>
               </div>
             )}
-            <Button variant="outline" size="md" disabled={full} onClick={() => setCreating(true)}>
+            <Button
+              variant="outline"
+              size="md"
+              disabled={!canAdd}
+              onClick={() => setCreating(true)}
+            >
               <Icon icon={Add01Icon} size={14} />
               {t('shortcuts.create')}
             </Button>

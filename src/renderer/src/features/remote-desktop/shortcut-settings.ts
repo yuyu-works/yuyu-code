@@ -15,15 +15,9 @@ import { useAccountStore } from '@renderer/stores/account'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useInstancesStore } from '@renderer/stores/instances'
-import {
-  remoteDesktopSessionKey,
-  useRemoteDesktopSessionsStore,
-} from '@renderer/stores/remote-desktop-sessions'
-import { useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { createShortcutList, type ShortcutListState, type ShortcutSource } from './shortcut-edits'
 
-type List = RemoteDesktopShortcut[]
 export type ScreenShortcuts = Pick<
   ScreenWindowApi['screen'],
   'shortcuts' | 'shortcutAccount' | 'target'
@@ -36,49 +30,31 @@ function sourceFor(
   screen?: ScreenShortcuts,
 ): ShortcutSource {
   if (screen) return { get: () => screen.shortcuts(), set: screen.shortcuts }
-  const patch = (items: List) => ({ remoteDesktop: { shortcuts: { [os]: items } } })
+  const patch = (items: RemoteDesktopShortcut[]) => ({
+    remoteDesktop: { shortcuts: { [os]: items } },
+  })
   const { settings, hosts } = window.kettu
   if (hostId === null) {
     return {
       get:
         window.kettu.remoteDesktop.getShortcuts ??
         (async () => (await settings.get()).remoteDesktop.shortcuts),
-      set: (items) => settings.update(patch(items)),
-      subscribe: (receive) => settings.onChanged((file) => receive(file.remoteDesktop.shortcuts)),
+      set: async (items) => (await settings.update(patch(items))).remoteDesktop.shortcuts,
+      subscribe: (reload) => settings.onChanged(reload),
     }
   }
+  const shortcuts = (file: unknown) => (file as HostSettingsPart).remoteDesktop?.shortcuts
   return {
-    get: async () => {
-      const file = (await hosts.request(hostId, 'settings.get', undefined)) as HostSettingsPart
-      return file.remoteDesktop?.shortcuts
-    },
-    set: (items) => hosts.request(hostId, 'settings.update', { patch: patch(items) }),
-    subscribe: (receive) =>
+    get: () => hosts.request(hostId, 'settings.get', undefined).then(shortcuts),
+    set: (items) =>
+      hosts.request(hostId, 'settings.update', { patch: patch(items) }).then(shortcuts),
+    subscribe: (reload) =>
       hosts.onSession((id, change) => {
         if (hostId !== id || change.kind !== 'event') return
         const event: { type?: unknown } = change.event
-        if (isHostAdminEvent(event) && event.type === 'settings.changed')
-          receive(event.settings.remoteDesktop?.shortcuts)
+        if (isHostAdminEvent(event) && event.type === 'settings.changed') reload()
       }),
   }
-}
-
-function ownerOf(
-  status = useAccountStore.getState().status,
-  sites = useInstancesStore.getState().snapshot,
-) {
-  const direct = window.kettu.client === 'web' && !window.kettu.hosted
-  return shortcutAccountId(direct ? SIGNED_OUT : status, TEAM_INSTANCES ? sites : undefined)
-}
-
-function connection(
-  hostId: string | null,
-  hosts = useHostsStore.getState().status?.hosts,
-  primary = useWebHostStore.getState().host,
-) {
-  const host = hostId ? hosts?.find((h) => h.id === hostId && !h.removed) : primary
-  if (host?.connection.state === 'online')
-    return [host.id, host.platform, host.lastOnlineAt, 'addedAt' in host && host.addedAt].join('/')
 }
 
 export function useShortcutSettings(
@@ -87,6 +63,7 @@ export function useShortcutSettings(
   platform: Platform | undefined,
   screen: ScreenShortcuts | undefined,
   editing: boolean,
+  viewer: string | null | undefined,
 ) {
   const web = hostId === null && window.kettu.client === 'web'
   const primary = useWebHostStore((s) => (web ? s.host : null))
@@ -94,40 +71,31 @@ export function useShortcutSettings(
   const known = useHostPlatformsStore((s) => hostPlatformById(s, hostId))
   const target = platform ?? known ?? (hostId === null && !web ? window.kettu.platform : undefined)
   const os = target && shortcutOS(target)
-  const sites = useInstancesStore((s) => (TEAM_INSTANCES ? s.snapshot : null))
-  const owner = useAccountStore((s) => (screen ? null : ownerOf(s.status, sites)))
-  const sessionKey = remoteDesktopSessionKey(hostId)
-  const viewer = useRemoteDesktopSessionsStore((s) => s.byKey[sessionKey]?.viewerId)
-  const link = useHostsStore((s) =>
-    !screen && (web || hostId) ? connection(hostId, s.status?.hosts, primary) : null,
+  const sites = useInstancesStore((s) => (TEAM_INSTANCES ? s.snapshot : undefined))
+  const direct = window.kettu.client === 'web' && !window.kettu.hosted
+  const owner = useAccountStore((s) =>
+    screen ? null : shortcutAccountId(direct ? SIGNED_OUT : s.status, sites),
   )
+  const link = useHostsStore((s) => {
+    if (screen || (!web && !hostId)) return null
+    const host = primary ?? s.status?.hosts?.find((h) => h.id === hostId && !h.removed)
+    if (host?.connection.state !== 'online') return
+    const paired = 'addedAt' in host ? host.addedAt : null
+    return JSON.stringify([host.id, host.platform, host.lastOnlineAt, paired])
+  })
   const list = useMemo(() => {
-    if (!os || !viewer || computer === undefined || owner === undefined || link === undefined)
-      return
-    const key = (id: string | null) => 'rd.shortcuts.' + JSON.stringify([id, computer, os])
+    if (!os || !viewer || computer === undefined || link === undefined) return
+    const key = (id?: string | null) =>
+      id === undefined ? undefined : 'rd.shortcuts.' + JSON.stringify([id, computer, os])
     const scope = screen
       ? async () => {
-          const [id, bound] = await Promise.all([screen.shortcutAccount(), screen.target()]).catch(
-            () => [] as const,
-          )
-          if (id !== undefined && bound && bound.hostId === hostId && bound.platform === target)
-            return key(id)
+          const [id, bound] = await Promise.all([screen.shortcutAccount(), screen.target()])
+          return bound && bound.hostId === hostId && bound.platform === target ? key(id) : ''
         }
       : key(owner)
-    // A paused viewer can still finish saving after navigation.
-    function current() {
-      const session = useRemoteDesktopSessionsStore.getState().byKey[sessionKey]
-      if (!session || session.viewerId !== viewer || !['live', 'paused'].includes(session.phase))
-        return false
-      if (screen) return true
-      const { main } = useViewStore.getState()
-      if (main.kind === 'remote-desktop' && main.hostId !== hostId) return false
-      return ownerOf() === owner && (link === null || connection(hostId) === link)
-    }
-    return createShortcutList(os, sourceFor(hostId, os, screen), scope, current)
-  }, [os, viewer, computer, screen, owner, sessionKey, hostId, target, link])
+    return createShortcutList(os, sourceFor(hostId, os, screen), scope)
+  }, [os, viewer, computer, screen, owner, hostId, target, link])
   const state = useStore(list?.store ?? empty)
-  const editor = !!screen && editing
-  useLayoutEffect(() => list?.watch(open), [open, list, editor])
-  return { os, ...state, update: list?.update ?? (() => {}), reload: list?.reload }
+  useLayoutEffect(() => (open ? list?.watch() : undefined), [open, list, editing])
+  return { os, link, ...state, update: list?.update ?? (() => {}), reload: list?.reload }
 }

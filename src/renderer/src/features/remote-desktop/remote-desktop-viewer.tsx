@@ -274,14 +274,15 @@ export function RemoteDesktopViewer({
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [shortcutOpen, setShortcutOpen] = useState(false)
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState<string>()
   const shortcutFocus = useRef<'screen' | 'editor' | null>(null)
   const shortcuts = useShortcutSettings(
-    shortcutOpen || editing || moreOpen,
+    shortcutOpen || !!editing || moreOpen,
     hostId,
     hostPlatform,
     screenShortcuts,
-    editing,
+    !!editing,
+    session?.viewerId,
   )
   const [switching, setSwitching] = useState(false)
   const [paintedSessionKey, setPaintedSessionKey] = useState<string | null>(null)
@@ -313,7 +314,7 @@ export function RemoteDesktopViewer({
   const quality = session?.quality ?? 'auto'
   const codec = session?.codec ?? (webCodecsAvailable ? 'h264' : 'jpeg')
   const displays = session?.displays ?? []
-  const showEditor = editing && !!shortcuts.items
+  const showEditor = !!editing && !!shortcuts.os
   const localKeys =
     shortcutOpen ||
     showEditor ||
@@ -914,17 +915,16 @@ export function RemoteDesktopViewer({
     (folded.includes('display') && displays.length > 1) ||
     folded.includes('readOnly') ||
     folded.includes('privacy')
-  useEffect(() => {
-    setShortcutOpen(false)
-    setEditing(false)
-  }, [sessionKey, phase])
+  useEffect(() => setShortcutOpen(false), [sessionKey, phase])
+  useLayoutEffect(() => setEditing(undefined), [sessionKey, phase, viewerId, shortcuts.link])
   useLayoutEffect(() => {
     if (moreOpen && !hasMoreItems) setMoreOpen(false)
     if (shortcutOpen && shortcutsFolded) setShortcutOpen(false)
     if (displayMenuOpen && (displays.length < 2 || folded.includes('display')))
       setDisplayMenuOpen(false)
     if (qualityMenuOpen && folded.includes('quality')) setQualityMenuOpen(false)
-    if (editing && (!shortcuts.reload || shortcuts.error === 'read')) setEditing(false)
+    const changed = shortcuts.scope !== undefined && shortcuts.scope !== editing
+    if (editing && (!shortcuts.reload || changed)) setEditing(undefined)
   })
   const anyMenuOpen = localKeys || hudOpen
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
@@ -1050,7 +1050,7 @@ export function RemoteDesktopViewer({
       }
       edit={() => {
         shortcutFocus.current = 'editor'
-        setEditing(true)
+        setEditing(shortcuts.scope)
       }}
     />
   )
@@ -1070,11 +1070,10 @@ export function RemoteDesktopViewer({
       <ProtectedPortalContext value={fullscreen.active ? pageNode : null}>
         {showEditor && (
           <ShortcutEditor
-            key={shortcuts.scope}
             settings={shortcuts}
             literal={literal}
             send={sendShortcut}
-            close={() => setEditing(false)}
+            close={() => setEditing(undefined)}
             finalFocus={imeRef}
           />
         )}
@@ -1523,11 +1522,6 @@ export function RemoteDesktopViewer({
           </AlertDialog>
         )}
         <div className="k-rd-banners">
-          {!showEditor && shortcuts.error === 'save' && (
-            <div role="alert" className="k-rd-banner" data-tone="warning">
-              {t('shortcuts.saveError')}
-            </div>
-          )}
           {privacyControl?.warning && (
             <div className="k-rd-banner" data-tone="warning" role="status">
               <span className="k-rd-banner__lead">
