@@ -407,7 +407,7 @@ private fun TeamOver(app: AppModel, view: TeamView, pageHeight: Dp) {
 private fun LazyListScope.waitingDevices(app: AppModel, view: TeamView, now: Long) {
     if (view.waiting.isEmpty()) return
     item(key = "team_waiting") {
-        TeamGroupTitle(YuyuTeamStrings.t("Needs your approval"), count = view.waiting.size, waits = true)
+        TeamGroupTitle(YuyuTeamStrings.t("Needs your approval"), count = view.waiting.size)
     }
     items(view.waiting, key = { "team_waiting_${it.request}" }) { device ->
         TeamRow(

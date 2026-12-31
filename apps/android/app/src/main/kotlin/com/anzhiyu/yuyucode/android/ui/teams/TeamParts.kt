@@ -175,9 +175,9 @@ internal fun TeamNotice.text(hosted: Boolean): String = when (kind) {
     )
 }
 
-/** The title of a group on the home, with an orange dot when it waits for the user. */
+/** The title of a group on the home. */
 @Composable
-internal fun TeamGroupTitle(text: String, modifier: Modifier = Modifier, count: Int? = null, waits: Boolean = false) {
+internal fun TeamGroupTitle(text: String, modifier: Modifier = Modifier, count: Int? = null) {
     val colors = Palette.colors
     Row(
         modifier = modifier
@@ -187,7 +187,6 @@ internal fun TeamGroupTitle(text: String, modifier: Modifier = Modifier, count: 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (waits) TeamDot(colors.attDot)
         Text(
             text = text,
             style = YuyuType.section.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
@@ -197,16 +196,6 @@ internal fun TeamGroupTitle(text: String, modifier: Modifier = Modifier, count: 
             Text(text = count.toString(), style = YuyuType.facts.tabular, color = colors.ink3)
         }
     }
-}
-
-@Composable
-internal fun TeamDot(color: Color, modifier: Modifier = Modifier, size: Dp = 6.5.dp) {
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(color),
-    )
 }
 
 /** A row of the home itself, outside of any card. */
