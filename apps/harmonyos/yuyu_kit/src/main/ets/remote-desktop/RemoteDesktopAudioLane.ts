@@ -92,11 +92,14 @@ export class RemoteDesktopAudioLane {
             const next = waiting.shift();
             if (!next) break;
             decoding = next;
+            let settled = false;
             sink.packet(next.packet, (): void => {
-              if (signal.aborted || stream.closed || decoding !== next) return;
+              if (signal.aborted || stream.closed || settled) return;
+              settled = true;
               // Returning credit may itself deliver more bytes. Keep this
               // packet marked busy until that synchronous call returns.
               stream.consume(HEADER_BYTES + next.packet.payload.length);
+              if (decoding !== next) return;
               decoding = undefined;
               drain();
             }, next.receivedMs);
@@ -114,10 +117,18 @@ export class RemoteDesktopAudioLane {
           const receivedMs = sink.nowMs();
           const result = decoder.push(bytes);
           if (!result.ok) { finish(result.code); return; }
+          let discarded = 0;
           for (const packet of result.packets) {
+            if ((packet.flags & 1) !== 0) {
+              // A submitted packet keeps its own credit until its callback.
+              decoding = undefined;
+              for (const old of waiting) discarded += HEADER_BYTES + old.packet.payload.length;
+              waiting.length = 0;
+            }
             waiting.push({ packet, receivedMs });
           }
           drain();
+          if (discarded > 0) stream.consume(discarded);
         } catch {
           finish('audio_failed');
         }

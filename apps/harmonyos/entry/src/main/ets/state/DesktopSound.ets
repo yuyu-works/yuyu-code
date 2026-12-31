@@ -127,6 +127,22 @@ export function holdDesktopPlayback(): DesktopPlaybackHold {
   };
 }
 
+class AudioSegment {
+  decoder?: OpusDecoder;
+  done?: () => void;
+
+  complete(): void {
+    const done = this.done;
+    this.done = undefined;
+    done?.();
+  }
+
+  close(): void {
+    try { this.decoder?.close(); } catch { /* Still release the renderer and route listeners. */ }
+    this.decoder = undefined;
+  }
+}
+
 class DesktopPlayer implements DesktopAudioPlayer {
   private readonly events: DesktopAudioEvents;
   private readonly privateRoute: () => void;
@@ -136,8 +152,8 @@ class DesktopPlayer implements DesktopAudioPlayer {
   private readonly focus: audio.AudioSessionManager = this.manager.getSessionManager();
   private readonly streams: audio.AudioStreamManager = this.manager.getStreamManager();
   private renderer?: audio.AudioRenderer;
-  private decoder?: OpusDecoder;
-  private decoded?: () => void;
+  private segment?: AudioSegment;
+  private retiring?: AudioSegment;
   private epoch: number = 0;
   private playing: boolean = false;
   private closed: boolean = false;
@@ -248,14 +264,7 @@ class DesktopPlayer implements DesktopAudioPlayer {
       return;
     }
     const id = ++this.epoch;
-    this.decoder = createOpusDecoder((seq: number, flags: number, arrival: number, pcm: Int16Array): void => {
-      if (id !== this.epoch) return;
-      if (pcm.length !== 1920) { this.events.failed(); return; }
-      this.pcm.push(seq, flags, pcm, arrival);
-      const done = this.decoded;
-      this.decoded = undefined;
-      done?.();
-    });
+    this.segment = this.openSegment();
     transition = transition.then((): Promise<void> => this.play(id)).catch((): void => {
       if (id === this.epoch) this.events.failed();
     });
@@ -294,18 +303,52 @@ class DesktopPlayer implements DesktopAudioPlayer {
     if (id === this.epoch) this.playing = true;
   }
 
+  private openSegment(): AudioSegment {
+    const segment = new AudioSegment();
+    segment.decoder = createOpusDecoder((seq: number, flags: number, arrival: number, pcm: Int16Array): void => {
+      if (segment === this.retiring) {
+        this.retiring = undefined;
+        segment.close();
+        segment.complete();
+        return;
+      }
+      if (segment !== this.segment) return;
+      if (pcm.length !== 1920) { this.events.failed(); return; }
+      this.pcm.push(seq, flags, pcm, arrival);
+      segment.complete();
+    });
+    return segment;
+  }
+
   packet(packet: RemoteDesktopAudioPacket, receivedMs: number, done: () => void): void {
-    this.decoded = done;
-    if (!this.decoder?.submit(packet.seq, packet.flags, receivedMs, packet.payload)) this.events.failed();
+    if ((packet.flags & 1) !== 0) {
+      this.pcm.reset();
+      // An idle native decoder resets its codec on the flag. Never wait for a busy
+      // one, and keep at most one retired worker even across repeated cuts.
+      if (this.segment?.done) {
+        const oldest = this.retiring;
+        oldest?.close();
+        this.retiring = this.segment;
+        this.segment = this.openSegment();
+        oldest?.complete();
+      }
+    }
+    const segment = this.segment;
+    if (!segment) return;
+    segment.done = done;
+    if (!segment.decoder?.submit(packet.seq, packet.flags, receivedMs, packet.payload)) this.events.failed();
   }
 
   private silence(): void {
     this.epoch++;
     this.playing = false;
-    this.decoded = undefined;
     this.pcm.reset();
-    try { this.decoder?.close(); } catch { /* Still release the renderer and route listeners. */ }
-    this.decoder = undefined;
+    const current = this.segment;
+    const retired = this.retiring;
+    this.segment = undefined;
+    this.retiring = undefined;
+    current?.close();
+    retired?.close();
   }
 
   pause(): Promise<void> {

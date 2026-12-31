@@ -82,6 +82,7 @@ export function soundSystem() {
     createOpusDecoder(output) {
       const decoder = {
         submit(seq, flags, ms, data) {
+          if (f.submit) return f.submit(decoder, seq, flags, ms, data);
           output(seq, flags, ms, new Int16Array(1920).fill(data[0] * 100));
           return true;
         },

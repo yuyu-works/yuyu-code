@@ -148,6 +148,16 @@ for (const [name, quiet, missing, dropped] of [
   });
 }
 
+test('rd/audio counts amplitudes through 163 as quiet and keeps 164 and above', () => {
+  for (const level of [163, 164, 200, -163, -164, -200]) {
+    const buffer = new RemoteDesktopAudioBuffer();
+    buffer.push(0, 0, stereo(level), 0);
+    buffer.push(1, 0, stereo(0), 20);
+    for (let i = 2; i <= 10; i++) buffer.push(i, 0, stereo(1000 + i), i * 20);
+    assert.equal(pull(buffer)[samples / 2], Math.abs(level) < 164 ? 0 : level, String(level));
+  }
+});
+
 test('rd/audio skips a quiet arrival and fades into its successor without rebuffering', () => {
   const buffer = new RemoteDesktopAudioBuffer();
   for (let seq = 0; seq < 10; seq++) buffer.push(seq, 0, stereo(1000 + seq), seq * 20);

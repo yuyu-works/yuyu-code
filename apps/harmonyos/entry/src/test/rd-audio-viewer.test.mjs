@@ -270,6 +270,62 @@ for (const pause of ['worker', 'callback', 'renderer']) {
   }
 }
 
+for (const late of ['PCM', 'failure']) {
+  test(`a discontinuity retires queued audio and a late ${late} only returns its own credit`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const system = soundSystem();
+    const f = await desktop(t, { system });
+    await f.tap();
+    const stream = f.sound;
+    const credit = stream.sendCredit;
+    const renderer = system.renderers[0];
+    const send = (...numbers) => stream.write(Buffer.concat(numbers.map(seq => {
+      const packet = Buffer.alloc(1024);
+      packet[0] = 1;
+      packet[1] = seq === 3 ? 1 : 0;
+      packet.writeUInt16BE(1008, 2);
+      packet.writeUInt32BE(seq >>> 0, 4);
+      packet[16] = 10 + seq;
+      return packet;
+    })));
+    // Leave playable PCM in the renderer in addition to the undecoded burst.
+    await send(-4, -3, -2, -1);
+    assert.equal(stream.sendCredit, credit);
+    const pending = new Map();
+    system.submit = (decoder, seq, flags, ms) => {
+      pending.set(seq, () => decoder.output(seq, flags, ms,
+        seq === 0 && late === 'failure' ? new Int16Array() : new Int16Array(1920).fill(1000 + seq)));
+      return true;
+    };
+    await send(0, 1, 2);
+    await send(3, 4);
+    assert.ok(renderer.pull().every(sample => sample === 0));
+    assert.deepEqual([...pending.keys()], [0, 3]);
+    pending.get(0)();
+    pending.get(0)();
+    assert.deepEqual([...pending.keys()], [0, 3]);
+    assert.equal(stream.sendCredit, credit - 5 * 1024);
+    assert.ok(renderer.pull().every(sample => sample === 0));
+    pending.get(3)();
+    assert.equal(stream.sendCredit, credit - 1024);
+    pending.get(4)();
+    assert.ok(renderer.pull().every(sample => sample === 0));
+    await send(5, 6, 7);
+    pending.get(5)();
+    assert.equal(renderer.pull()[960], 1003);
+    pending.get(6)();
+    pending.get(7)();
+    assert.equal(stream.sendCredit, credit);
+    t.mock.timers.tick(1000);
+    await setImmediate();
+    assert.equal(stream.closed, false);
+    assert.deepEqual(f.channels(), [...pair, 'rd/audio']);
+    assert.deepEqual(f.notices, []);
+    await f.draw();
+    await f.checkInput();
+  });
+}
+
 test('only a full viewer with both audio capabilities can listen', async t => {
   const saved = new Map([['one', true]]);
   for (const options of [{ capabilities: null }, { capabilities: [] }, { capabilities: ['audio.capture'] },
