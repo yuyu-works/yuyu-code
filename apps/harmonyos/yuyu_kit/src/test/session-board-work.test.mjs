@@ -139,6 +139,39 @@ test('two taps and a host switch cannot keep a board retry for the previous host
   assert.equal(store.boardWork(other).status, 'live');
 });
 
+test('terminal refusals override an update restart while a normal shutdown waits', () => {
+  const { store, host, link, work } = boardApp();
+  host.signal = 'unreachable';
+  link.timeToDial = 0;
+  store.hostUpdateTrackersByHost.h1 = { status: { phase: 'restarting' } };
+  for (const reason of ['removed', 'rejected', 'invalid', 'other_account', 'update_client', 'update_host']) {
+    host.connectionReason = reason;
+    assert.equal(work().status, 'lost', reason);
+  }
+  host.connectionReason = 'stopping';
+  assert.equal(work().status, 'connecting');
+});
+
+test('update restart deadline refreshes the board once without another link event', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const { store, host, work } = boardApp();
+  host.signal = 'unreachable';
+  store.boardRoundMissed(host.id);
+  const status = { current: '1', phase: 'restarting' };
+  store.applyHostUpdateStatus(host.id, status);
+  t.mock.timers.tick(10000);
+  store.applyHostUpdateStatus(host.id, status);
+  const before = store.hostUpdatesRevision;
+  t.mock.timers.tick(289999);
+  assert.equal(store.hostUpdatesRevision, before);
+  assert.equal(work().status, 'connecting');
+  t.mock.timers.tick(1);
+  assert.equal(store.hostUpdatesRevision, before + 1);
+  assert.equal(work().status, 'lost');
+  t.mock.timers.tick(300000);
+  assert.equal(store.hostUpdatesRevision, before + 1);
+});
+
 test('foregroundRoundAndAutomaticRetries', () => {
   const { store, host, link, work } = boardApp();
   host.signal = 'offline';

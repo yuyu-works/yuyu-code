@@ -264,7 +264,7 @@ final class HostModel: Identifiable {
   private var connectionRecovery = HostConnectionRecovery()
   var boardConnecting: Bool {
     connectionRecovery.boardConnecting(
-      signalBusy: signal.isBusy, restarting: isRestartingForUpdate, closed: closing != nil)
+      signalBusy: signal.isBusy, restarting: isRestartingForUpdate, closing: closing)
   }
   /// Coalesces deferred off-screen thread release onto the next main-actor turn.
   @ObservationIgnored private var pendingReleaseThreads = false

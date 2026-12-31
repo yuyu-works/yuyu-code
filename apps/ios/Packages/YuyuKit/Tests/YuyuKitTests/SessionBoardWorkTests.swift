@@ -145,10 +145,10 @@ import Testing
 
   @Test func foregroundRoundAndAutomaticRetries() {
     var recovery = HostConnectionRecovery()
-    func work(busy: Bool = false, restarting: Bool = false, closed: Bool = false) -> SessionBoardWork {
+    func work(busy: Bool = false, restarting: Bool = false, closing: ClosingReason? = nil) -> SessionBoardWork {
       SessionBoardWork(
         id: "p", summaries: [:], index: HomeTreeIndex(), tasks: [task], connected: false,
-        connecting: recovery.boardConnecting(signalBusy: busy, restarting: restarting, closed: closed))
+        connecting: recovery.boardConnecting(signalBusy: busy, restarting: restarting, closing: closing))
     }
     #expect(work(busy: true).status == .connecting)
     recovery.channelStateChanged(.hostOffline(since: nil), resuming: false)
@@ -158,11 +158,14 @@ import Testing
     #expect(work().status == .lost)
     recovery.returnedToForeground()
     #expect(work().status == .connecting)
-    #expect(work(closed: true).status == .lost)
+    #expect(work(closing: .stopping).status == .lost)
     recovery.roundMissed()
     #expect(work().status == .lost)
     #expect(work(busy: true).status == .lost)
-    #expect(work(restarting: true, closed: true).status == .connecting)
+    #expect(work(restarting: true, closing: .stopping).status == .connecting)
+    for reason in ClosingReason.allCases where !reason.reconnects {
+      #expect(work(busy: true, restarting: true, closing: reason).status == .lost)
+    }
     recovery.roundMissed()
     #expect(work().status == .lost)
   }
