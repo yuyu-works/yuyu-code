@@ -274,6 +274,9 @@ export function needItemSummary(
     if (primaryNeed?.kind === 'person' || primaryNeed?.kind === 'asking') {
       return lang === 'zh-CN' ? '需要你的输入' : 'Needs your input';
     }
+    if (primaryNeed?.kind === 'circuit_breaker') {
+      return lang === 'zh-CN' ? '已达工作流上限，等你决定' : "Paused at the workflow's limit";
+    }
     if (primaryNeed?.kind === 'stuck' || primaryNeed?.kind === 'blocked' || item.task.error) {
       return lang === 'zh-CN' ? '任务卡住，需要处理' : 'Task stuck — needs attention';
     }

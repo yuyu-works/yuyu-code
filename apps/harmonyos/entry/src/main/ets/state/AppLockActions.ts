@@ -109,7 +109,7 @@ const INTERACTIVE_ACTIONS = new Set<string>([
   'sync.approveKeyHandoff', 'sync.handoff', 'sync.now', 'sync.rejectKeyHandoff', 'sync.resolveGateItems',
   'sync.setAutoTrustHandoff', 'sync.setBackend', 'sync.setDomain', 'sync.setEnabled',
   'sync.setRequireExecutableGate',
-  'tasks.answer', 'tasks.cancel', 'tasks.delete', 'tasks.note', 'tasks.pin', 'tasks.publishWorkflow',
+  'tasks.answer', 'tasks.cancel', 'tasks.delete', 'tasks.extendCircuitBreaker', 'tasks.note', 'tasks.pin', 'tasks.publishWorkflow',
   'tasks.removeWorktree', 'tasks.retry', 'tasks.review', 'tasks.saveWorkflow', 'tasks.start',
   'tasks.update',
   'terminals.create', 'terminals.handBack', 'terminals.input', 'terminals.kill', 'terminals.rename',
@@ -143,6 +143,7 @@ export function grantsApproval(method: string, params: Record<string, unknown> |
     case 'workflows.approve': return true;
     case 'tasks.review': return params.approve === true;
     case 'tasks.answer': return true;
+    case 'tasks.extendCircuitBreaker': return true;
     case 'decisions.answer': return params.kind === 'pick';
     case 'bots.channelReplyAnswer': return params.action === 'send';
     case 'bots.deliveryAction': return params.action === 'merge' || params.action === 'push_pr' || params.action === 'continue';

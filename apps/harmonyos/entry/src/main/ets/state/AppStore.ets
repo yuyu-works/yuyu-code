@@ -9,7 +9,7 @@ import {
   activeWorkflow, canStopWorkflowImmediately, retargetPendingShareAfterSend, sameShareImportSnapshot,
   clearAllGenUiDrafts, clearGenUiDraftsForHost, clearGenUiDraftsForSession, workflowNoteSession,
 } from '@yuyu/kit';
-import type { ShareImportSnapshot } from '@yuyu/kit';
+import type { ShareImportSnapshot, TaskExtendLimit } from '@yuyu/kit';
 import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
@@ -5741,6 +5741,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       canSend ? 'noReplay' : undefined);
     if (res.taskView !== undefined) {
       // HostSessions already published this reply. A successful retry invalidates its own send guard.
+      if (canSend) return res.taskView;
+      this.upsertTask(res.taskView.summary);
+      this.upsertTaskView(hostId, res.taskView);
+      return res.taskView;
+    }
+    throw new Error('Missing task view');
+  }
+
+  async extendTaskLimit(hostId: string, taskId: string, by: TaskExtendLimit, note?: string,
+    canSend?: () => boolean): Promise<TaskViewSummary> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    const res = await client.call(client.wire.extendTaskLimit(taskId, by, note), undefined, canSend,
+      canSend ? 'noReplay' : undefined);
+    if (res.taskView !== undefined) {
       if (canSend) return res.taskView;
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);

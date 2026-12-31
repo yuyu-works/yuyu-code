@@ -417,6 +417,7 @@ export type StuckReason =
   | 'session_gone'
   | 'start_failed'
   | 'merge_failed'
+  | 'paths_outside'
   | 'unknown';
 
 export interface SentBack {
@@ -474,7 +475,25 @@ export function isNoteOnlyReview(round: RoundView | undefined): boolean {
   return round !== undefined && round.state === 'reviewing' && round.document === undefined;
 }
 
-export type BlockedReasonKind = 'limit' | 'unusable' | 'no_agent' | 'no_picker' | 'picking' | 'unknown';
+export type BlockedReasonKind =
+  | 'limit'
+  | 'unusable'
+  | 'tools'
+  | 'no_agent'
+  | 'no_picker'
+  | 'picking'
+  | 'host_offline'
+  | 'host_unknown'
+  | 'project_unknown'
+  | 'pool_unavailable'
+  | 'pool_conflict'
+  | 'unknown';
+
+export interface BlockedPoolIssue {
+  agentId: string;
+  model: string;
+  why: string;
+}
 
 export interface BlockedReason {
   kind: BlockedReasonKind;
@@ -482,6 +501,13 @@ export interface BlockedReason {
   resetsAt?: number;
   why?: string;
   roundId?: string;
+  missing?: string[];
+  host?: string;
+  project?: string;
+  empty?: boolean;
+  issues?: BlockedPoolIssue[];
+  conflict?: string;
+  model?: string;
 }
 
 export interface HeldPick {
@@ -497,7 +523,29 @@ export interface WaitingView {
   pick?: HeldPick;
 }
 
-export type TaskNeedKind = 'person' | 'review' | 'asking' | 'blocked' | 'stuck' | 'end_merge' | 'unknown';
+export type TaskNeedKind =
+  | 'person'
+  | 'review'
+  | 'asking'
+  | 'blocked'
+  | 'stuck'
+  | 'end_merge'
+  | 'circuit_breaker'
+  | 'unknown';
+
+export type TaskPauseKind = 'max_rounds' | 'max_duration';
+
+export interface TaskNeedPause {
+  kind: TaskPauseKind;
+  rounds: number;
+  elapsedMs: number;
+  limit: number;
+}
+
+export interface TaskExtendLimit {
+  rounds?: number;
+  minutes?: number;
+}
 
 export interface TaskNeedSummary {
   kind: TaskNeedKind;
@@ -510,6 +558,7 @@ export interface TaskNeedSummary {
   conflicts?: string[];
   error?: string;
   errorMessage?: HostMessage;
+  pause?: TaskNeedPause;
 }
 
 export interface ArrowView {

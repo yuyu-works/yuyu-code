@@ -43,7 +43,7 @@ import type {
   SideChatEntry, SideChatEntryStatus, SideChatSaw, SideChatSawCopy, SideChatStep, SideChatView, SiteAccessChoice,
   SshAccessDecision, SshAccessLease, SshExecDecision, SshLeaseDurationMinutes, SshRolloutDecision,
   SshVaultSnapshot, StepPick, SubagentEntryInfo, SubmittedReport, SubmittedReportResult, SurfaceAccessChoice, TakeoverEntry,
-  TaskStartInput, TaskSummary, TaskViewSummary, ThreadEntry, ToolContentDigest, ToolInputDigest, ToolKind, ToolStatus,
+  TaskExtendLimit, TaskStartInput, TaskSummary, TaskViewSummary, ThreadEntry, ToolContentDigest, ToolInputDigest, ToolKind, ToolStatus,
   StillRunning, UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, UnreadableWorkflow, WorkflowEntry, WorkflowFile, WorkflowRefresh,
   WorkflowSettings, WorkflowSuggestionItem, WorkflowSuggestionReply, WorktreeFailure, WorktreeHold, WorktreeInspection,
   WorktreeSavedCommits,
@@ -2866,6 +2866,13 @@ export class LiveSessions {
     const params: WireObject = { taskId: identifier(taskId), stepId: identifier(stepId) };
     if (note !== undefined && note.trim().length > 0) params.note = note.trim();
     return this.request('tasks.retry', params);
+  }
+  extendTaskLimit(taskId: string, by: TaskExtendLimit, note?: string): LiveSessionRequest {
+    const params: WireObject = { taskId: identifier(taskId) };
+    if (by.rounds !== undefined) params.addRounds = by.rounds;
+    if (by.minutes !== undefined) params.addDurationMinutes = by.minutes;
+    if (note !== undefined && note.trim().length > 0) params.note = note.trim();
+    return this.request('tasks.extendCircuitBreaker', params);
   }
   cancelTask(taskId: string): LiveSessionRequest {
     return this.request('tasks.cancel', { taskId: identifier(taskId) });
@@ -5906,6 +5913,7 @@ export class LiveSessions {
     if (request.method === 'tasks.get' || request.method === 'tasks.update' ||
       request.method === 'tasks.start' || request.method === 'tasks.review' ||
       request.method === 'tasks.answer' || request.method === 'tasks.retry' ||
+      request.method === 'tasks.extendCircuitBreaker' ||
       request.method === 'tasks.cancel' || request.method === 'tasks.note' ||
       request.method === 'tasks.pin') {
       const taskView = parseTaskView(result, this.hostId, this.hostName);

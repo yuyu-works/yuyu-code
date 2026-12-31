@@ -19,7 +19,12 @@ import { providersThemesStrings } from '../../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { usageFilterStrings } from '../../theme/UsageFilterStrings';
-import { blockedReasonText, formatRelativeTimestamp } from '../../theme/WorkflowStrings';
+import { formatRelativeTimestamp } from '../../theme/WorkflowStrings';
+import {
+  taskBlockedReasonText,
+  taskPausedLibraryLine,
+  taskStuckReasonText,
+} from '../YuyuTaskStopText';
 import { partsWords } from '../YuyuParityText';
 import { currentRetryStep, libraryModel } from './YuyuLibraryModel';
 import type { LibraryArea, LibraryDisplay, LibraryGroup, LibraryInstalledGroup, LibraryItem, LibraryNotice,
@@ -203,8 +208,21 @@ export struct YuyuLibraryPage {
       const number = Math.max(0, line.task.steps.findIndex(s => s.id === stop?.stepId)) + 1;
       return w.limit.replace('{at}', String(number)).split('{agent}').join(agent);
     }
-    if (reason) return blockedReasonText(reason, this.strings.language);
+    if (reason) {
+      return taskBlockedReasonText(
+        reason,
+        this.strings.language,
+        (id: string): string => this.store.agentDisplayName(line.task.hostId, id),
+        false,
+        this.now,
+      );
+    }
+    const stepName = line.step || stop?.stepId || line.workflow;
+    if (stop?.kind === 'circuit_breaker') return taskPausedLibraryLine(stepName, this.strings.language);
     if (stop?.kind === 'end_merge') return project.branchDidntMerge;
+    if (stop?.stuckReason === 'paths_outside') {
+      return taskStuckReasonText('paths_outside', stepName, this.strings.language, project.stepStuck);
+    }
     let title = project.stepStuck;
     switch (stop?.stuckReason) {
       case 'start_failed': title = project.stepCantStart; break;
@@ -215,7 +233,7 @@ export struct YuyuLibraryPage {
       case 'session_gone': title = w.gone; break;
       case 'merge_failed': title = w.mergeFailed; break;
     }
-    return title.split('{step}').join(line.step || stop?.stepId || line.workflow);
+    return title.split('{step}').join(stepName);
   }
 
   private taskNote(line: LibraryTask): string {

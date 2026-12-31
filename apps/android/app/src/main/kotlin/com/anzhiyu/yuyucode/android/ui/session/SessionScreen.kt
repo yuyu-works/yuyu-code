@@ -2668,6 +2668,9 @@ fun SessionScreen(
                             error = workflowContinueError,
                             canOpenStepSession = canOpenStepSession,
                             showTaskLink = true,
+                            agentName = { id ->
+                                hostState.agents.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() } ?: id
+                            },
                             onContinue = {
                                 if (workflowContinueBusy) return@WorkflowInterruptedCard
                                 workflowContinueBusy = true

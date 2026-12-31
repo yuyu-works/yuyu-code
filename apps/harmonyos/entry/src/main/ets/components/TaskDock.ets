@@ -9,6 +9,8 @@ import type {
   DockEntry,
   HandedDocument,
   RoundView,
+  TaskExtendLimit,
+  TaskNeedKind,
   TaskNeedSummary,
   TaskViewSummary,
   WorkflowOutcome,
@@ -19,10 +21,14 @@ import { HOST_FOREGROUND_KEY, KEYBOARD_UP_KEY } from '../entryability/EntryAbili
 import { ownAnswers } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { workflowCopy } from '../theme/WorkflowStrings';
 import {
-  blockedReasonText,
-  workflowCopy,
-} from '../theme/WorkflowStrings';
+  taskBlockedElsewhereText,
+  taskBlockedReasonText,
+  taskStuckReasonText,
+  taskUnknownNeedText,
+} from '../yuyu/YuyuTaskStopText';
+import { YuyuTaskPauseDock } from '../yuyu/YuyuTaskPauseDock';
 import { ANSWER_WAIT_OPACITY } from './AnswerSwitch';
 import { requestStrings } from '../theme/RequestStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
@@ -51,7 +57,9 @@ export struct TaskDock {
   onDraftChange?: (need: string, text: string) => void;
   onReview?: (roundId: string, approve: boolean, note?: string) => Promise<boolean>;
   onAnswer?: (roundId: string, outcome: string, note?: string) => Promise<boolean>;
-  onRetryStep?: (stepId: string, note?: string) => void;
+  agentNameOf?: (id: string) => string;
+  onRetryStep?: (stepId: string, note?: string) => Promise<boolean>;
+  onExtend?: (by: TaskExtendLimit, note?: string) => Promise<boolean>;
   /** Someone else takes over a step that is stuck. */
   onPickAgent?: (stepId: string) => void;
   onCancelTask?: () => void;
@@ -200,8 +208,10 @@ export struct TaskDock {
     return undefined;
   }
 
-  private stepTitleOf(stepId: string | undefined): string {
-    if (stepId === undefined || stepId.length === 0) return workflowCopy(this.lang).endMergeOpen;
+  private stepTitleOf(stepId: string | undefined, kind?: TaskNeedKind): string {
+    if (stepId === undefined || stepId.length === 0) {
+      return kind === 'end_merge' ? workflowCopy(this.lang).endMergeOpen : workflowCopy(this.lang).statusWaiting;
+    }
     if (this.taskView.fullWorkflow !== undefined) {
       return workflowStepDisplayName(this.taskView.fullWorkflow, stepId, this.lang);
     }
@@ -225,7 +235,32 @@ export struct TaskDock {
     if (item.kind === 'person') return 'hand';
     if (item.kind === 'asking') return 'chat-question';
     if (item.kind === 'blocked' || item.kind === 'stuck') return 'alert-circle';
-    return 'merge';
+    if (item.kind === 'circuit_breaker') return 'clock';
+    if (item.kind === 'end_merge') return 'merge';
+    return 'alert-circle';
+  }
+
+  private blockedSummary(item: TaskNeedSummary): string {
+    if (item.blockedReason === undefined) return item.detail ?? workflowCopy(this.lang).stuckDetail;
+    return taskBlockedReasonText(
+      item.blockedReason,
+      this.lang,
+      this.agentNameOf,
+      this.stepOf(item.stepId)?.by === 'agent',
+    );
+  }
+
+  private blockedElsewhere(item: TaskNeedSummary): string {
+    return item.blockedReason !== undefined ? (taskBlockedElsewhereText(item.blockedReason, this.lang) ?? '') : '';
+  }
+
+  private stuckSummary(item: TaskNeedSummary): string {
+    return taskStuckReasonText(
+      item.stuckReason,
+      this.stepTitleOf(item.stepId, item.kind),
+      this.lang,
+      workflowCopy(this.lang).stuckDetail,
+    );
   }
 
   private approvalPalette(): ThemePalette {
@@ -266,10 +301,16 @@ export struct TaskDock {
     if (sent && this.noteRevision === revision) this.editNote('');
   }
 
-  private clearNote(): string | undefined {
-    const trimmed = this.noteText.trim();
-    this.noteText = '';
-    return trimmed.length > 0 ? trimmed : undefined;
+  private async retryStep(stepId: string): Promise<void> {
+    const revision = this.noteRevision;
+    const sent = await this.onRetryStep?.(stepId, this.noteText.trim() || undefined);
+    if (sent && this.noteRevision === revision) this.editNote('');
+  }
+
+  private async extendLimit(by: TaskExtendLimit): Promise<void> {
+    const revision = this.noteRevision;
+    const sent = await this.onExtend?.(by, this.noteText.trim() || undefined);
+    if (sent && this.noteRevision === revision) this.editNote('');
   }
 
   build() {
@@ -303,7 +344,7 @@ export struct TaskDock {
       // Header + pager
       Row({ space: 8 }) {
         YuyuIcon({ icon: this.iconFor(item), iconSize: 16, tint: this.tintFor(item) });
-        Text(this.stepTitleOf(item.stepId))
+        Text(this.stepTitleOf(item.stepId, item.kind))
           .fontSize(14)
           .fontWeight(600)
           .fontColor(this.approvalPalette().ink)
@@ -579,12 +620,16 @@ export struct TaskDock {
           }
         });
       } else if (item.kind === 'blocked') {
-        Text(item.blockedReason !== undefined
-          ? blockedReasonText(item.blockedReason, this.lang)
-          : (item.detail ?? workflowCopy(this.lang).stuckDetail))
+        Text(this.blockedSummary(item))
           .fontSize(12.5)
           .lineHeight(18)
           .fontColor(this.approvalPalette().danger);
+        if (this.blockedElsewhere(item).length > 0) {
+          Text(this.blockedElsewhere(item))
+            .fontSize(12.5)
+            .lineHeight(18)
+            .fontColor(this.approvalPalette().ink2);
+        }
 
         TextInput({ text: this.noteText, placeholder: workflowCopy(this.lang).blockedNotePlaceholder })
           .fontSize(13.5)
@@ -593,7 +638,10 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .onChange((val: string): void => { this.noteText = val; });
+          .onChange((val: string): void => {
+            if (this.shownNeed !== taskNeedKey(item)) return;
+            this.editNote(val);
+          });
 
         Button({ type: ButtonType.Normal }) {
           Row({ space: 6 }) {
@@ -613,14 +661,20 @@ export struct TaskDock {
         .onAreaChange((): void => this.pause.buttonsMoved())
         .onClick((): void => {
           if (!this.canAnswer(identity)) return;
-          if (this.onRetryStep !== undefined && item.stepId !== undefined) {
-            this.onRetryStep(item.stepId, this.clearNote());
-          }
+          if (item.stepId !== undefined) void this.retryStep(item.stepId);
         });
       } else if (item.kind === 'stuck') {
-        Text(item.detail ?? workflowCopy(this.lang).stuckDetail)
+        Text(this.stuckSummary(item))
           .fontSize(12.5)
+          .lineHeight(18)
           .fontColor(this.approvalPalette().ink2);
+        if (item.detail !== undefined && item.detail.length > 0) {
+          Text(item.detail)
+            .fontSize(12)
+            .lineHeight(17)
+            .fontColor(this.approvalPalette().ink3)
+            .copyOption(CopyOptions.LocalDevice);
+        }
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).stuckCancel)
@@ -651,9 +705,7 @@ export struct TaskDock {
           .enabled(this.hostOnline && !this.busy && !this.answersWait && item.stepId !== undefined)
           .onClick((): void => {
             if (!this.canAnswer(identity)) return;
-            if (this.onRetryStep !== undefined && item.stepId !== undefined) {
-              this.onRetryStep(item.stepId, this.clearNote());
-            }
+            if (item.stepId !== undefined) void this.retryStep(item.stepId);
           });
         }
         .width('100%')
@@ -675,7 +727,28 @@ export struct TaskDock {
             if (this.onPickAgent !== undefined && item.stepId !== undefined) this.onPickAgent(item.stepId);
           });
         }
-      } else {
+      } else if (item.kind === 'circuit_breaker') {
+        YuyuTaskPauseDock({
+          pause: item.pause,
+          noteText: this.noteText,
+          palette: this.approvalPalette(),
+          lang: this.lang,
+          hostOnline: this.hostOnline,
+          busy: this.busy,
+          answersWait: this.answersWait,
+          onNoteChange: (val: string): void => {
+            if (this.shownNeed !== taskNeedKey(item)) return;
+            this.editNote(val);
+            this.onDraftChange?.(this.shownNeed, val);
+          },
+          onButtonsMoved: (): void => this.pause.buttonsMoved(),
+          onSubmit: (): void => {
+            if (!this.canAnswer(identity) || item.pause === undefined) return;
+            const by: TaskExtendLimit = item.pause.kind === 'max_duration' ? { minutes: 30 } : { rounds: 5 };
+            void this.extendLimit(by);
+          },
+        });
+      } else if (item.kind === 'end_merge') {
         Text(wordedText(item.errorMessage, item.error ?? workflowCopy(this.lang).endMergeDetail, this.lang))
           .fontSize(12.5)
           .fontColor(this.approvalPalette().ink2);
@@ -695,6 +768,11 @@ export struct TaskDock {
             this.onOpenSession(this.fullSessionId(item.sessionId));
           }
         });
+      } else {
+        Text(taskUnknownNeedText(this.lang))
+          .fontSize(12.5)
+          .lineHeight(18)
+          .fontColor(this.approvalPalette().ink2);
       }
     }
     .width('100%')
