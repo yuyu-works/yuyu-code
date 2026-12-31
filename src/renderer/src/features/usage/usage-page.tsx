@@ -63,7 +63,7 @@ import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PageHead } from '@renderer/features/shell/top-bar'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
-import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
+import { AwayContent, HostAwayNotice } from '@renderer/features/shell/window-host-away'
 import { CardSlot } from '@renderer/features/slots/card-slot'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, bytes, clockTime, currencyName, longAgo, tokens } from '@renderer/lib/format'
@@ -452,7 +452,7 @@ function Page() {
   if (view === 'quota') {
     panelBody = (
       <>
-        {awayHost !== null && <WindowHostAway hostId={awayHost.id} read={quota.cards.length > 0} />}
+        {awayHost !== null && <HostAwayNotice host={awayHost} read={quota.cards.length > 0} />}
         <AwayContent away={away}>
           <QuotaView
             wallets={wallets}
@@ -465,7 +465,7 @@ function Page() {
       </>
     )
   } else if (away && !page) {
-    panelBody = <WindowHostAway hostId={awayHost.id} read={false} />
+    panelBody = <HostAwayNotice host={awayHost} read={false} />
   } else if (unavailable) {
     panelBody = (
       <>
@@ -483,12 +483,12 @@ function Page() {
   } else {
     panelBody = (
       <>
-        {awayHost !== null && <WindowHostAway hostId={awayHost.id} read />}
+        {awayHost !== null && <HostAwayNotice host={awayHost} read />}
         {error && <ReadFailed error={error} kept={!!page} />}
         {page && importing && <ImportProgress alone={false} />}
         {page && <ExternalLogsBanner />}
         <AwayContent away={away}>
-          {shownPage && <MissingHosts page={shownPage} />}
+          {!away && shownPage && <MissingHosts page={shownPage} />}
           {overview}
           {shownPage?.unread ? null : shownPage ? (
             <Body

@@ -1,10 +1,16 @@
 import { NO_USAGE, type UsageSummary } from '@shared/usage'
-import { dayOf, dayStarts, rangeOf } from '@renderer/features/usage/model'
+import { dayOf, dayStarts, firstDayOfWeek, rangeOf } from '@renderer/features/usage/model'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
 import UsagePage from '@renderer/features/usage/usage-page'
-import { applyLanguage } from '@renderer/lib/i18n'
-import { setUsageView, useUsageStore, type UsagePage as PageData } from '@renderer/stores/usage'
+import { applyLanguage, currentLocale } from '@renderer/lib/i18n'
+import { useHostsStore } from '@renderer/stores/hosts'
+import {
+  followUsageHosts,
+  setUsageView,
+  useUsageStore,
+  type UsagePage as PageData,
+} from '@renderer/stores/usage'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 afterEach(() => cleanup())
@@ -37,8 +43,7 @@ it.each(['en', 'zh-CN'] as const)('switches the usage summary cards in %s', asyn
   }
 })
 
-it('enables export only when every selected computer has answered for the range', async () => {
-  seedStores()
+function reading() {
   const saved = useUsageStore.getState()
   const today = dayOf(Date.now())
   const filters = { ...saved.filters, range: { kind: '7' } as const }
@@ -58,7 +63,7 @@ it('enables export only when every selected computer has answered for the range'
     filters,
     generation: saved.generations.figures,
     today,
-    firstDay: 0,
+    firstDay: firstDayOfWeek(currentLocale()),
     starts: dayStarts(range),
     range,
     summary,
@@ -71,6 +76,13 @@ it('enables export only when every selected computer has answered for the range'
     missing: [],
     unread: false,
   }
+  return { filters, page }
+}
+
+it('enables export only when every selected computer has answered for the range', async () => {
+  seedStores()
+  const saved = useUsageStore.getState()
+  const { filters, page } = reading()
   try {
     useUsageStore.setState({ view: 'usage', filters, page: null, preview: page })
     const { container, unmount } = render(<UsagePage />)
@@ -83,6 +95,46 @@ it('enables export only when every selected computer has answered for the range'
     unmount()
   } finally {
     cleanup()
+    useUsageStore.setState(saved, true)
+  }
+})
+
+function studio(state: 'online' | 'offline' | 'connecting') {
+  const status = useHostsStore.getState().status!
+  const host = status.hosts.find((h) => h.id === 'studio')!
+  const connection: typeof host.connection =
+    state === 'online' ? { state, peer: true as const } : { state }
+  useHostsStore.setState({ status: { ...status, hosts: [{ ...host, connection }] } })
+}
+
+it.each([null, 'studio'])('blocks export until a fresh reply for %s', (hostFilter) => {
+  seedStores()
+  const saved = useUsageStore.getState()
+  const hosts = useHostsStore.getState()
+  const { filters, page } = reading()
+  studio('online')
+  page.key = hostFilter ?? '*'
+  page.byHost.summaries = new Map([['studio', page.summary]])
+  useUsageStore.setState({ view: 'usage', filters, hostFilter, page, preview: null })
+  const stop = followUsageHosts()
+  try {
+    const { container } = render(<UsagePage />)
+    const disabled = () => container.querySelector<HTMLButtonElement>('.k-u-export')!.disabled
+    expect(disabled()).toBe(false)
+    for (const state of ['offline', 'connecting', 'online'] as const) {
+      act(() => studio(state))
+      expect(disabled()).toBe(true)
+      const notices = [...container.querySelectorAll('[role="status"]')]
+      expect(notices.some((notice) => notice.textContent?.includes('Studio'))).toBe(true)
+      expect(container.querySelector('.k-u__wait')).toBeNull()
+      if (hostFilter && state !== 'online') expect(useUsageStore.getState().loading).toBe(false)
+    }
+    act(() => useUsageStore.setState({ page: { ...page, missing: [] }, loading: false }))
+    expect(disabled()).toBe(false)
+  } finally {
+    cleanup()
+    stop()
+    useHostsStore.setState(hosts, true)
     useUsageStore.setState(saved, true)
   }
 })

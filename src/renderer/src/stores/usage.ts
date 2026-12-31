@@ -59,7 +59,7 @@ export {
   USAGE_VISIT_FRESH_MS,
   type UsagePageFreshnessInput,
 }
-import { isAway, otherHosts, shownHosts, useHostsStore, type OtherHost } from './hosts'
+import { otherHosts, shownHosts, useHostsStore, type OtherHost } from './hosts'
 import { useSettingsStore } from './settings'
 import { openUsage, THIS_COMPUTER, useViewStore } from './view'
 import type { WindowHost } from './window-host'
@@ -535,7 +535,7 @@ export function resolveUsageHostAway(
   const key = resolveUsageHostKey(hosts, filter)
   if (key === null || key === ALL_SCOPE_KEY) return null
   const matched = hosts.find((host) => host.id === key)
-  return matched && isAway(matched.connection) ? matched : null
+  return matched && matched.connection.state !== 'online' ? matched : null
 }
 
 export function useUsageHostKey(): string | null {
@@ -662,18 +662,21 @@ function offlinePage(
   current: UsagePage | null,
 ): UsagePage | null {
   const last = keptPages.lastFor(host, filters, today, firstDay, current)
-  if (!last || last.key === usageKey([host])) return last
+  if (!last) return null
+  const shown = {
+    ...last,
+    filters: { ...last.filters, range: filters.range },
+    key: usageKey([host]),
+  }
+  if (last.key === shown.key) return { ...shown, missing: [host] }
   const { summaries, hours, sameTime } = last.byHost
   const only = (map: HostSummaries['summaries']) =>
     new Map(map.has(host) ? [[host, map.get(host)!]] : [])
-  return withAnswers(
-    { ...last, key: usageKey([host]) },
-    {
-      summaries: only(summaries),
-      hours: only(hours),
-      sameTime: only(sameTime),
-    },
-  )
+  return withAnswers(shown, {
+    summaries: only(summaries),
+    hours: only(hours),
+    sameTime: only(sameTime),
+  })
 }
 
 /** Publish the selection and its exact snapshot together, including on account jumps. */
@@ -931,7 +934,16 @@ export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<voi
   const firstDay = firstDayOfWeek(currentLocale())
   const cacheKey = pageKey(hosts, filters, today, firstDay, Date.now())
   const finish = targets.map((hostId) => partReads.start(hostId, kind))
-  useUsageStore.setState({ loading: true })
+  // An offline reading stops being exportable immediately. Reconnecting alone cannot
+  // clear the warning: wait for this computer's answer, including after a failed read.
+  const missing =
+    page && hosts.filter((host) => page.missing.includes(host) || !targets.includes(host))
+  useUsageStore.setState({
+    loading: true,
+    ...(page &&
+      missing &&
+      missing.length !== page.missing.length && { page: { ...page, missing } }),
+  })
   try {
     const result = await fetchRange(id, hosts, filters, generations.figures, today, firstDay, page)
     if (!result || id !== request) return
@@ -1184,14 +1196,12 @@ function warmRanges(): void {
   schedule()
 }
 
-/** Keep the warning on mixed totals containing a last reading. A single host has its own notice. */
+/** A cached answer may count towards a total but cannot make it complete for export. */
 function missingFrom(
   hosts: readonly (string | null)[],
   { summaries }: HostSummaries,
 ): (string | null)[] {
-  return hosts.filter(
-    (hostId) => !summaries.has(hostId) || (hosts.length > 1 && !reachable(hostId)),
-  )
+  return hosts.filter((hostId) => !summaries.has(hostId) || !reachable(hostId))
 }
 
 /** Each answering host's agents with usage in the range, as `UsagePage.used` holds them. */

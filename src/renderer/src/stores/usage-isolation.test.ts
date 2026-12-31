@@ -14,7 +14,7 @@ interface Used {
   tokens: number
 }
 
-type Connection = { status: boolean; second?: boolean }
+type Connection = { status: { remote: boolean; second?: boolean } }
 const { used, away, hostAt, listeners } = vi.hoisted(() => ({
   used: new Map<string | null, Used[]>(),
   away: { remote: false, second: undefined as boolean | undefined },
@@ -42,9 +42,8 @@ vi.mock('./view', () => ({
   useViewStore: { getState: () => ({ hostFilter: null }), subscribe: () => () => {} },
 }))
 vi.mock('./hosts', () => ({
-  isAway: () => false,
-  otherHosts: ({ status, second }: Connection) => [
-    { id: 'remote', connection: { state: status ? 'offline' : 'online' } },
+  otherHosts: ({ status: { remote, second } }: Connection) => [
+    { id: 'remote', connection: { state: remote ? 'offline' : 'online' } },
     ...(second === undefined
       ? []
       : [{ id: 'second', connection: { state: second ? 'offline' : 'online' } }]),
@@ -52,7 +51,7 @@ vi.mock('./hosts', () => ({
   shownHosts: (hosts: { id: string }[], filter: string | null) =>
     filter === 'this' ? [null] : filter ? [filter] : [null, ...hosts.map((h) => h.id)],
   useHostsStore: {
-    getState: () => ({ status: away.remote, second: away.second }),
+    getState: () => ({ status: away }),
     subscribe: (listener: (state: Connection, previous: Connection) => void) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -622,10 +621,10 @@ describe('usage changes across computers', () => {
   )
 
   function setOffline(status: boolean, second = away.second): void {
-    const previous = { status: away.remote, second: away.second }
+    const previous = { status: { ...away } }
     away.remote = status
     away.second = second
-    for (const listener of listeners) listener({ status, second }, previous)
+    for (const listener of listeners) listener({ status: { ...away } }, previous)
   }
 
   it('advances online comparisons without polling every host twice', async () => {
@@ -682,6 +681,50 @@ describe('usage changes across computers', () => {
     expect(page?.summary.models[0]?.input).toBe(92)
     expect(page?.hours?.summary.days[0]?.input).toBe(92)
     expect(page?.sameTime).toBeNull()
+  })
+
+  it('marks missing hosts before pending and failed reads and clears them per reply', async () => {
+    used.set(null, [{ at: Date.now(), agentId: 'codex', tokens: 10 }])
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    await loadUsagePage()
+    const gate = Promise.withResolvers<void>()
+    const answerNow = hostAt.getMockImplementation()!
+    hostAt.mockImplementation((...args) =>
+      args[1] === 'usage.summary'
+        ? gate.promise.then(() => answerNow(...args))
+        : answerNow(...args),
+    )
+    setOffline(true)
+    const check = (tokens: number, missing: string[], loading: boolean) => {
+      const state = useUsageStore.getState()
+      expect(state.tile?.todayTokens).toBe(tokens)
+      expect(state.page?.missing).toEqual(missing)
+      expect(state.loading).toBe(loading)
+    }
+    check(81, ['remote'], true)
+    await vi.advanceTimersByTimeAsync(2500)
+    check(81, ['remote'], true)
+    gate.reject(new Error('busy'))
+    await vi.advanceTimersByTimeAsync(0)
+    check(81, ['remote'], false)
+    expect(useUsageStore.getState().error).toContain('busy')
+    hostAt.mockImplementation(answerNow)
+    used.set('second', [{ at: Date.now(), agentId: 'codex', tokens: 11 }])
+    setOffline(false, false)
+    await vi.advanceTimersByTimeAsync(0)
+    setOffline(true, true)
+    await vi.advanceTimersByTimeAsync(0)
+    check(92, ['remote', 'second'], false)
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 89 }])
+    setOffline(false, true)
+    check(92, ['remote', 'second'], true)
+    await vi.advanceTimersByTimeAsync(0)
+    check(110, ['second'], false)
+    used.set('second', [{ at: Date.now(), agentId: 'codex', tokens: 23 }])
+    setOffline(false, false)
+    check(110, ['second'], true)
+    await vi.advanceTimersByTimeAsync(0)
+    check(122, [], false)
   })
 
   it('keeps the last remote reading until reconnect', async () => {
