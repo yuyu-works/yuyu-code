@@ -215,7 +215,7 @@ fun RemoteDesktopScreen(
     var stickyModifiers by remember(host.id) { mutableStateOf(StickyModifierState()) }
 
     var soundSelected by remember(host.id) { mutableStateOf<Boolean?>(null) }
-    val sound = rememberDesktopSound(host.id, prefs, app.lock, { app.showToast(it) }) { soundSelected = it }
+    val sound = rememberDesktopSound(host.id, prefs, { app.showToast(it) }) { soundSelected = it }
     val confirmNode = rememberRelayConsent(host.id)
     val controller = remember(host.id) {
         RemoteDesktopSessionController(
@@ -243,6 +243,7 @@ fun RemoteDesktopScreen(
             phoneClipboard = AndroidPhoneClipboard(context.applicationContext, view::hasWindowFocus),
         )
     }
+    WatchDesktopSound(sound, app.lock, controller.clipboardAccess)
     val session by controller.uiState.collectAsState()
     val zoomed by remember(host.id) { derivedStateOf { viewport.zoom > ZOOMED } }
 

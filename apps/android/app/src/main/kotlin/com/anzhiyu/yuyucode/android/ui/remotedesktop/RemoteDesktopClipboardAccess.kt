@@ -9,7 +9,15 @@ internal class RemoteDesktopClipboardAccess(private val interrupt: () -> Unit) {
     var viewOnly by mutableStateOf(false)
         private set
 
-    val allowed get() = !viewOnly
+    private var locked = false
+    private var blockedNow: () -> Boolean = { false }
+    val allowed get() = !viewOnly && !locked && !blockedNow()
+
+    fun updateLock(value: Boolean, current: () -> Boolean) {
+        blockedNow = current
+        locked = value
+        if (value) interrupt()
+    }
 
     fun setLocalViewOnly(value: Boolean) {
         viewOnly = value

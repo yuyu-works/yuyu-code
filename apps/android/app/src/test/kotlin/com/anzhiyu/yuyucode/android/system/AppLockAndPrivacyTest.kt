@@ -36,7 +36,7 @@ import com.anzhiyu.yuyucode.android.widget.resolveWidgetSessionApproval
 
 class AppLockAndPrivacyTest {
 
-    private class FakeAppLockPrefs(
+    internal class FakeAppLockPrefs(
         private val booleans: MutableMap<String, Boolean> = mutableMapOf(),
         private val ints: MutableMap<String, Int> = mutableMapOf(),
     ) : AppLockPrefs {

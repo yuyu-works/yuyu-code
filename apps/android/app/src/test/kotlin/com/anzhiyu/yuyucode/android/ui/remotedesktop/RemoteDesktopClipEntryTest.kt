@@ -7,6 +7,12 @@ import android.content.ClipDescription
 import android.os.PersistableBundle
 import android.view.InputDevice
 import android.view.KeyEvent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import com.anzhiyu.yuyucode.android.system.AppLockAndPrivacyTest.FakeAppLockPrefs
+import com.anzhiyu.yuyucode.android.system.AppLockController
+import com.anzhiyu.yuyucode.android.system.BiometricAuthOutcome
 import com.anzhiyu.yuyucode.android.system.CLIPBOARD_EXTRA_IS_SENSITIVE
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.str
@@ -40,6 +46,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -351,6 +358,117 @@ class RemoteDesktopClipEntryTest {
         assertEquals("input", nextControl().str("type"))
         panel()
         assertEquals(text, nextControl().str("text"))
+    }
+
+    @Test
+    fun lockedDirectSessionRejectsLateOffersAndInterruptedWrites() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        var now = 1_000L
+        var confirmed = true
+        val lock = AppLockController(
+            prefs = FakeAppLockPrefs(
+                mutableMapOf(AppLockController.KEY_LOCK_APP to true),
+                mutableMapOf(AppLockController.KEY_LOCK_DELAY_SECONDS to 5),
+            ),
+            authenticateOutcome = { _, _, _, done ->
+                done(if (confirmed) BiometricAuthOutcome.Confirmed else BiometricAuthOutcome.Cancelled)
+            },
+            nowMs = { now },
+        )
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        var systemBlocked = false
+        val soundLocks = mutableListOf<Boolean>()
+        val observer = DesktopSoundLifecycle(owner.lifecycle, lock, { systemBlocked }, controller.clipboardAccess) {
+            soundLocks += it
+        }
+        val watch = observer.watch(ui.backgroundScope)
+        owner.lifecycle.addObserver(observer)
+        suspend fun rejectLateCopy(id: Int) {
+            val before = reads
+            assertFalse(controller.pasteFromPhone())
+            assertEquals(before, reads)
+            hostText(id)
+            hostFrame(clip, 1, id)
+            expect(clip, 4, id)
+            assertEquals(0, texts)
+            assertEquals(0, publications)
+            assertTrue(controller.uiState.value.canControl)
+        }
+        try {
+            lock.unlockInternal(null, "Unlock")
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            ui.runCurrent()
+            assertFalse(soundLocks.last())
+            toggleViewOnly()
+            assertFalse(soundLocks.last())
+            toggleViewOnly()
+
+            panel()
+            expect(clip, 1, 1)
+            assertEquals("clipboard.target", nextControl().str("type"))
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            expect(clip, 4, 1)
+            hostFrame(clip, 2, 1)
+            rejectLateCopy(10)
+            lock.onEnterBackground()
+            now += 6_000
+            lock.onEnterForeground()
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            confirmed = false
+            lock.unlockInternal(null, "Unlock")
+            assertTrue(lock.locked.value)
+            rejectLateCopy(11)
+            confirmed = true
+            lock.unlockInternal(null, "Unlock")
+            ui.runCurrent()
+
+            storing = CompletableDeferred()
+            hostFrame(clip, 1, 12)
+            expect(clip, 2, 12)
+            hostFrame(clip, 3, 12)
+            until { staging }
+            // The cover is live even before the lock collector runs.
+            lock.onEnterBackground()
+            assertFalse(controller.pasteFromPhone())
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            expect(clip, 4, 12)
+            rejectLateCopy(13)
+            now += 6_000
+            lock.onEnterForeground()
+            rejectLateCopy(14)
+            lock.unlockInternal(null, "Unlock")
+            ui.runCurrent()
+            storing!!.complete(Unit)
+            until { !staging }
+            assertEquals(0, publications)
+
+            panel()
+            expect(clip, 1, 2)
+            assertEquals("clipboard.target", nextControl().str("type"))
+            systemBlocked = true
+            assertFalse(controller.pasteFromPhone())
+            observer.lock()
+            expect(clip, 4, 2)
+            hostFrame(clip, 2, 2)
+            observer.refresh()
+            rejectLateCopy(15)
+            systemBlocked = false
+            observer.refresh()
+            hostFrame(clip, 2, 2)
+            hostFrame(clip, 1, 16)
+            expect(clip, 2, 16)
+            hostFrame(clip, 3, 16)
+            until { publications == 1 }
+            hostText(17)
+            until { texts == 1 }
+            assertFalse(soundLocks.last())
+        } finally {
+            watch.cancel()
+            owner.lifecycle.removeObserver(observer)
+        }
     }
 
     private fun brokenPath(reject: Boolean) = desktop { request ->
