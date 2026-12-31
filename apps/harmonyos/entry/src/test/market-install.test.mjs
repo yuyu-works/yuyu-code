@@ -215,7 +215,8 @@ test('folder workflows reject unreadable content and changes of computer during 
           if (kind === 'switched') page.hostId = 'B';
           if (kind === 'closed') page.aboutToDisappear();
           if (kind === 'locked') current = false;
-          return { kind, path: params.path, text: 'truncated' };
+          const unreadable = kind === 'binary' || kind === 'too-large';
+          return { kind: unreadable ? kind : 'text', path: params.path, text: 'format: 2' };
         },
       },
     });
