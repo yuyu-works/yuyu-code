@@ -12178,7 +12178,7 @@ describe('Codex subagent requests on reopen', () => {
       projectPath: dir,
       options: { mode: 'agent-full-access' },
     })
-    const root = (await sessions.open(id)).session.acpSessionId
+    const root = (await sessions.open(id)).session.acpSessionId!
     function announce(threadId: string, parentThreadId = root) {
       server.notify('thread/started', {
         thread: { ...threadResponse(threadId).thread, parentThreadId },
@@ -12218,11 +12218,16 @@ describe('Codex subagent requests on reopen', () => {
     { host, id, server, root, connection }: Awaited<ReturnType<typeof fixture>>,
     historyChild = 'earlier',
     prior = false,
+    pauseRoot = false,
   ) {
     const reading = Promise.withResolvers<void>()
     const resume = Promise.withResolvers<void>()
     const stop = new AbortController()
     server.on('thread/items/list', async ({ threadId }) => {
+      if ((threadId === root) === pauseRoot) {
+        reading.resolve()
+        await resume.promise
+      }
       if (threadId === root)
         return {
           data: [
@@ -12242,8 +12247,6 @@ describe('Codex subagent requests on reopen', () => {
           ],
           nextCursor: null,
         }
-      reading.resolve()
-      await resume.promise
       return {
         data: prior
           ? [{ turnId: 'old', item: { type: 'agentMessage', id: 'prior', text: 'Previous' } }]
@@ -12398,28 +12401,52 @@ describe('Codex subagent requests on reopen', () => {
     expect(notices).toEqual([])
   })
 
-  it.each(['earlier', 'worker'])(
-    'restores an unloaded child after replay of %s',
-    async (historyChild) => {
-      const f = await unloaded()
-      const { sessions, announce, server, load, read, notices, sid, order } = f
-      const { replay, resume } = await holdHistory(f, historyChild)
-      announce('worker')
-      const req = server.request(method, ask('worker'))
-      await f.unknown()
+  it.each(
+    ['earlier', 'worker'].flatMap((history) =>
+      ['root', 'child', 'after', 'turn only'].map((when) => ({ history, when })),
+    ),
+  )('restores an unloaded child (history: $history, request: $when)', async ({ history, when }) => {
+    const f = await unloaded()
+    const { sessions, announce, server, load, read, notices, sid, order, served, replies } = f
+    const { replay, resume } = await holdHistory(f, history, false, when === 'root')
+    if (when === 'after') {
       resume.resolve()
       await replay
       await nextTurn()
-      read.resolve(stored)
-      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
-      await vi.waitFor(() => expect(notices).toHaveLength(1))
-      expect(order()).toEqual(['u:old', 't:one'])
-      expect(f.host.live.get(sid)!.positions.get('t:one')).toBe(8)
-      expect(sessions.summary(sid).permissionCount).toBe(1)
-      await sessions.respond(sid, notices[0]!, { optionId: 'decline' })
-      expect(await req.answer).toEqual({ decision: 'decline' })
-    },
-  )
+    }
+    if (when === 'turn only')
+      server.notify('turn/started', { threadId: 'worker', turn: codexTurn('worker') })
+    else announce('worker')
+    if (when === 'after') await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+    const first = server.request(method, ask('worker'))
+    await f.unknown()
+    expect(notices).toEqual([])
+    if (when !== 'after') {
+      resume.resolve()
+      await replay
+      await nextTurn()
+    }
+    read.resolve(stored)
+    await vi.waitFor(() => expect(notices).toHaveLength(1), { timeout: 1000 })
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(order()).toEqual(['u:old', 't:one'])
+    const second = server.request(method, ask('worker', 'two'))
+    await vi.waitFor(() => expect(sessions.summary(sid).permissionCount).toBe(2))
+    expect(order()).toEqual(['u:old', 't:one', 't:two'])
+    const positions = f.host.live.get(sid)!.positions
+    expect([positions.get('t:one'), positions.get('t:two')]).toEqual([8, 9])
+    expect((await sessions.requests(sid)).entries.map((e) => e.id)).toEqual(['t:one', 't:two'])
+    expect(notices).toHaveLength(2)
+    await sessions.respond(sid, notices[0]!, { optionId: 'decline' })
+    await sessions.respond(sid, notices[1]!, { optionId: 'allow_once' })
+    expect(await first.answer).toEqual({ decision: 'decline' })
+    expect(await second.answer).toEqual({ decision: 'accept' })
+    expect(replies.filter((id) => id === first.id || id === second.id)).toEqual([
+      first.id,
+      second.id,
+    ])
+    expect(served.size).toBe(0)
+  })
 
   it.each([false, true])(
     'keeps the final reply and end before child close (request: %s)',
@@ -12599,6 +12626,95 @@ describe('Codex subagent requests on reopen', () => {
       read.resolve(stored)
       await vi.waitFor(() => expect(served.has(req.id)).toBe(false), { timeout: 1000 })
       expect(await req.answer).toEqual({ decision: 'decline' })
+      expect(notices).toEqual([])
+    },
+  )
+
+  it('rejects queued and incoming requests while close waits for an earlier transition', async () => {
+    const { sessions, server, id, announce, read, unknown, served, notices } = await unloaded()
+    announce('worker')
+    const first = server.request(method, ask('worker'))
+    await unknown()
+    expect(served.has(first.id)).toBe(true)
+    const transition = Promise.withResolvers<void>()
+    const host = sessions as unknown as { settled(id: string): Promise<void> }
+    vi.spyOn(host, 'settled').mockReturnValueOnce(transition.promise)
+    const close = sessions.close(id)
+    try {
+      const second = server.request(method, ask('worker', 'two'))
+      await unknown()
+      expect(server.sent('turn/interrupt')).toHaveLength(0)
+      expect(served.size).toBe(0)
+      expect(await first.answer).toEqual({ decision: 'decline' })
+      expect(await second.answer).toEqual({ decision: 'decline' })
+    } finally {
+      transition.resolve()
+      await close
+      read.resolve(stored)
+      await nextTurn()
+    }
+    expect(notices).toEqual([])
+  })
+
+  it.each(['read first', 'close first', 'withdraw'])(
+    'stops queued and incoming requests before interrupt completes: %s',
+    async (when) => {
+      const {
+        sessions,
+        id,
+        server,
+        replies,
+        notices,
+        load,
+        read,
+        served,
+        announce,
+        unknown,
+        order,
+      } = await unloaded()
+      const interrupt = Promise.withResolvers<void>()
+      server.on('turn/interrupt', async () => {
+        await interrupt.promise
+        return {}
+      })
+      announce('worker')
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+      const first = server.request(method, ask('worker'))
+      await unknown()
+      expect(served.has(first.id)).toBe(true)
+      if (when === 'withdraw') {
+        server.notify('serverRequest/resolved', { threadId: 'worker', requestId: first.id })
+        await unknown()
+      }
+      const close = sessions.close(id)
+      const declined = async (request: typeof first) => {
+        await vi.waitFor(() => expect(served.has(request.id)).toBe(false), { timeout: 700 })
+        expect(await request.answer).toEqual({ decision: 'decline' })
+        expect(replies.filter((id) => id === request.id)).toHaveLength(1)
+      }
+      try {
+        await vi.waitFor(() => expect(server.sent('turn/interrupt')).toHaveLength(1))
+        if (when !== 'withdraw') await declined(first)
+        const during = server.request(method, ask('worker', 'during'))
+        await unknown()
+        await declined(during)
+        if (when !== 'close first') {
+          read.resolve(stored)
+          await vi.waitFor(() => expect(order()).toEqual(['u:old']))
+          const attached = server.request(method, ask('worker', 'attached'))
+          await unknown()
+          await declined(attached)
+        }
+        expect(served.size).toBe(0)
+        expect(notices).toEqual([])
+      } finally {
+        interrupt.resolve()
+        await close
+        read.resolve(stored)
+        await nextTurn()
+      }
+      expect(replies.filter((id) => id === first.id)).toHaveLength(when === 'withdraw' ? 0 : 1)
+      expect(served.size).toBe(0)
       expect(notices).toEqual([])
     },
   )

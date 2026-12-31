@@ -3018,8 +3018,6 @@ export class CodexConnection implements AgentConnection {
     this.targets.delete(sessionId)
     this.subscriptions.flush(sessionId)
     if (options?.unload) return
-    // Replay cleanup detaches empty temporary children just before the queue drains.
-    if (this.queuedParents.has(sessionId) && target && !target.context().replaying) return
     this.rejectWaiting(sessionId)
     const removal = this.hiddenRemoval(sessionId)
     this.dropThread(sessionId)
@@ -4603,7 +4601,7 @@ export class CodexConnection implements AgentConnection {
 
   // Requests from app-server.
 
-  private rejectWaiting(id: string): void {
+  rejectWaiting(id: string): void {
     for (const [stop, ids] of this.waiting) if (ids.includes(id)) stop()
   }
 
@@ -4620,6 +4618,8 @@ export class CodexConnection implements AgentConnection {
     const root = this.topOf(key)
     const owner = this.targets.get(root)
     const parentKey = this.queuedParents.get(key) ?? this.parents.get(key) ?? ''
+    const closing = () => owner?.isClosing?.() || this.targets.get(parentKey)?.isClosing?.()
+    if (closing() || this.unregistered.has(root)) return refusal(method)
     return new Promise((resolve) => {
       let timer: NodeJS.Timeout | undefined
       const stop = (): void => finish()
@@ -4633,6 +4633,7 @@ export class CodexConnection implements AgentConnection {
       }
       const run = (): void => {
         if (!this.waiting.has(stop)) return
+        if (closing()) return stop()
         const target = this.targets.get(key)
         const parent = this.targets.get(parentKey)
         if (parentKey && this.parents.get(key) !== parentKey) return stop()

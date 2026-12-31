@@ -154,6 +154,7 @@ export interface SessionTarget {
   context(): MapperContext
   /** Re-evaluate the current segment, since a background report can resume a live turn. */
   isOwnerDirect?(): boolean
+  isClosing?(): boolean
   /** Verified owner delegation for this segment. Each ACP adapter must also check its live mode. */
   isOwnerDelegatedFullAccess?(): boolean
   apply(output: MapperOutput): void
@@ -1261,6 +1262,8 @@ export interface AgentConnection {
     beforeReplay?: () => void,
   ): Promise<{ setup: SessionSetup; branches: SessionBranchesResult }>
 
+  /** Decline queued requests as soon as the session starts closing. */
+  rejectWaiting?(sessionId: string): void
   /** Routes a session's updates to `target`, first replaying any that arrived early. */
   register(sessionId: string, target: SessionTarget): void
   /**

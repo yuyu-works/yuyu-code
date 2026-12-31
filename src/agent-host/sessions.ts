@@ -2617,7 +2617,7 @@ export class SessionManager {
       stopSubagent: (child) => void this.convergeStoppedSubagent(child),
       blocking: (live) => this.blockingWaitingCount(live),
       reconcileRequests: (live) => void this.reconcileSettledPermissions(live),
-      dropLive: (live) => this.dropLive(live),
+      dropLive: (live, unload) => this.dropLive(live, unload ? { unload } : undefined),
       forget: (sessionId) => this.forget(sessionId),
     })
     this.libraryChanges = new LibraryChanges({
@@ -12609,6 +12609,7 @@ export class SessionManager {
     const seq = this.seqs.get(record.id) ?? 0
     const target: SessionTarget = {
       isOwnerDirect: () => this.isOwnerDirectSession(live.id),
+      isClosing: () => live.closing || this.teardownOver(live.id) !== null,
       isOwnerDelegatedFullAccess: () =>
         live.record.origin === 'user' &&
         !live.channelTurn &&
@@ -28596,6 +28597,8 @@ export class SessionManager {
 
   private enterTeardown(sessionId: string): () => void {
     this.teardownPending.set(sessionId, (this.teardownPending.get(sessionId) ?? 0) + 1)
+    const live = this.live.get(sessionId)
+    live?.connection?.rejectWaiting?.(live.record.acpSessionId)
     void this.replays.stop([sessionId])
     let released = false
     return () => {
@@ -48198,31 +48201,23 @@ export class SessionManager {
     options?: { preserveOutsideTail?: boolean; keepQueueState?: boolean },
   ): Promise<void> {
     if (!options?.keepQueueState) this.releasedQueues.forgetAll(records)
-    this.sideQuestions.endSide(
-      records.map((record) => record.id),
-      false,
-    )
+    const ids = records.map((record) => record.id)
+    this.sideQuestions.endSide(ids, false)
     const prev = new Map<string, Promise<void>>()
-    let finish!: () => void
-    const done = new Promise<void>((resolve) => {
-      finish = resolve
-    })
-    const tracked: string[] = []
+    const { promise: done, resolve: finish } = Promise.withResolvers<void>()
     for (const record of records) {
       const existing = this.closing.get(record.id)
       if (existing) prev.set(record.id, existing)
       const live = this.live.get(record.id)
       if (live) {
         live.closing = true
+        live.connection?.rejectWaiting?.(record.acpSessionId)
         if (!kept) live.removing = true
       }
-      if (existing || live) {
-        this.closing.set(record.id, done)
-        tracked.push(record.id)
-      }
+      if (existing || live) this.closing.set(record.id, done)
     }
     try {
-      const replays = this.replays.stop(records.map((record) => record.id))
+      const replays = this.replays.stop(ids)
       if (replays) await replays
       for (const record of records) {
         const prior = prev.get(record.id)
@@ -48230,9 +48225,7 @@ export class SessionManager {
         await this.closeOne(record.id, kept, options)
       }
     } finally {
-      for (const id of tracked) {
-        if (this.closing.get(id) === done) this.closing.delete(id)
-      }
+      for (const id of ids) if (this.closing.get(id) === done) this.closing.delete(id)
       finish()
     }
   }
