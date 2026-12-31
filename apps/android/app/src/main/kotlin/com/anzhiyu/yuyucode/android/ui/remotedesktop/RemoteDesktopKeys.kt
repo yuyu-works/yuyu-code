@@ -27,6 +27,9 @@ private val SymbolCodes = listOf(
     "Semicolon", "Quote", "Comma", "Period", "Slash",
 )
 
+internal fun RemoteKey.shiftedSymbol(): Char? =
+    if (RemoteDesktopModifier.SHIFT in modifiers) SHIFTED_SYMBOLS.getOrNull(SymbolCodes.indexOf(code)) else null
+
 internal fun keyOf(typed: Char): RemoteKey? = when (typed) {
     // A capital may be the keyboard's own idea at the start of a sentence, so it adds no Shift.
     in 'a'..'z', in 'A'..'Z' -> RemoteKey("Key${typed.uppercaseChar()}")

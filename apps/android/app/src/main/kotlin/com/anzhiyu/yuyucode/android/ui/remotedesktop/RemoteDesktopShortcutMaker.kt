@@ -37,9 +37,13 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -179,10 +183,15 @@ private fun ShortcutPreview(draft: ShortcutDraft, mac: Boolean, onChange: (Short
         }
         val prompt = YuyuStrings.t("Press a key")
         val face = draft.code?.let { RemoteShortcutKey(it).symbol(mac, YuyuStrings.t("Space")) }.orEmpty()
+        // Show Shift separately, but keep '?' in the editor so typing '/' counts as a replacement.
+        val text = draft.key?.shiftedSymbol()?.toString() ?: face
         // Keep the selection on the current key so the next keystroke replaces it.
         BasicTextField(
-            value = TextFieldValue(face, selection = TextRange(0, face.length)),
-            onValueChange = { if (it.text != face) onChange(draft.type(it.text)) },
+            value = TextFieldValue(text, selection = TextRange(0, text.length)),
+            onValueChange = { if (it.text != text) onChange(draft.type(it.text)) },
+            visualTransformation = if (text == face) VisualTransformation.None else VisualTransformation { value ->
+                TransformedText(if (value.text == text) AnnotatedString(face) else value, OffsetMapping.Identity)
+            },
             modifier = cap.width(IntrinsicSize.Min).focusRequester(focus)
                 .then(if (face.isEmpty()) Modifier.dashedShortcutBorder() else Modifier.background(fill))
                 .semantics { contentDescription = prompt },
