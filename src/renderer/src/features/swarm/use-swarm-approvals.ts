@@ -222,25 +222,6 @@ function extractEntryApproval(
   }
 }
 
-// A dismissed replica may lag behind a replacement on the same host entry.
-function swarmWaitingEntries(
-  bucket: ReturnType<typeof useInboxRequestsStore.getState>['bySession'][string] | undefined,
-  state: Parameters<typeof reconcileWaitingEntries>[1],
-  fresh: boolean,
-  version: number,
-  unverified: Parameters<typeof reconcileWaitingEntries>[4],
-) {
-  const entries = reconcileWaitingEntries(bucket, state, fresh, version, unverified)
-  if (!bucket?.dismissed?.size || !isHostRequestsBucketFresh(bucket, version)) return entries
-  return entries.map((entry) => {
-    if (!isDismissed(entry, bucket.dismissed)) return entry
-    const replacement = bucket.entries.find((item) => item.id === entry.id)
-    return replacement && isEntryWaiting(replacement) && !isDismissed(replacement, bucket.dismissed)
-      ? replacement
-      : entry
-  })
-}
-
 function memberBindings(
   coordinatorId: string,
   snapshot: SwarmSnapshot | null | undefined,
@@ -378,7 +359,7 @@ export function useSwarmApprovals(
     for (let i = 0; i < waitingBindings.length; i++) {
       const binding = waitingBindings[i]!
       const bucket = buckets[i]
-      const entries = swarmWaitingEntries(
+      const entries = reconcileWaitingEntries(
         bucket,
         threadReplicaStates[i],
         threadReplicaFresh[i] ?? false,
@@ -467,7 +448,7 @@ function currentApproval(
   const replica = replicas[sessionId]
   const inbox = useInboxRequestsStore.getState()
   const bucket = inbox.bySession[sessionId]
-  const entry = swarmWaitingEntries(
+  const entry = reconcileWaitingEntries(
     bucket,
     replica?.state,
     isReplicaFresh(replica),

@@ -24,6 +24,8 @@ import {
   entryToInboxItem,
   hasOwnTaskNeed,
   isEntryWaiting,
+  isDismissed,
+  permissionKey,
   isHostRequestsBucketFresh,
   isReplicaFresh,
   pickFresherRequestEntry,
@@ -34,6 +36,8 @@ import {
   type InboxEntryItem,
   type InboxRequestItem,
 } from './requests-model'
+
+export { isDismissed } from './requests-model'
 
 interface SessionRequestsBucket {
   dismissed?: ReadonlySet<string>
@@ -617,7 +621,7 @@ function requestSnapshot({ sessionId, entryId, entry }: InboxEntryItem) {
   const bucketEntry = bucket?.entries.find((candidate) => candidate.id === entryId)
   const version = inbox.versions[sessionId] ?? 0
   const live = bucketEntry
-    ? pickFresherRequestEntry(bucketEntry, replicaEntry)
+    ? pickFresherRequestEntry(bucketEntry, replicaEntry, bucket, version)
     : shouldIncludeReplicaOnlyEntry(
           bucket,
           isReplicaFresh(current),
@@ -723,18 +727,6 @@ export function dismissStaleRequest(
     return { bySession: { ...state.bySession, [sessionId]: { ...current, entries, dismissed } } }
   })
   store.invalidateSession(sessionId, { clearBucket: false, bumpVersion: true })
-}
-
-// A tool can replace its permission in place, and a Bot can post the same request on a new card.
-function permissionKey(entryId: string, requestId: string, version?: number): string {
-  return JSON.stringify([entryId, requestId, version])
-}
-
-export function isDismissed(entry: ThreadEntry, dismissed?: ReadonlySet<string>): boolean {
-  if (!dismissed?.size || (entry.kind !== 'tool' && entry.kind !== 'bot_work_request')) return false
-  if (!entry.permission) return false
-  const { requestId, version } = entry.permission
-  return dismissed.has(permissionKey(entry.id, requestId, version))
 }
 
 function hostKeyFor(

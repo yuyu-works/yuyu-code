@@ -19,6 +19,7 @@ import {
   isDismissed,
   useInboxRequests,
   inboxHostOpened,
+  isCurrentRequest,
   markRequestAnsweredOptimistic,
   observeInboxSessionSummary,
   resetInboxRequestsStore,
@@ -1218,6 +1219,71 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
     const { result } = renderHook(() => useSwarmApprovals(COORD_ID, makeSnapshot()))
     expect(result.current.approvals).toEqual([])
   })
+
+  it.each(['request', 'version'])(
+    'shows and rechecks a replacement %s after dismissal and failed detail refresh on reconnect',
+    async (change) => {
+      const old = makeTool({ permission: { ...makeTool({}).permission!, version: 1 } })
+      const next = makeTool({
+        rawInput: 'git diff',
+        permission: {
+          ...old.permission!,
+          ...(change === 'request' ? { requestId: 'req-2' } : { version: 2 }),
+        },
+      })
+      seedSwarm({ [WORKER_ID]: [old] })
+      const summary = useSessionsStore.getState().byId[WORKER_ID]!
+      const read = vi
+        .fn()
+        .mockResolvedValueOnce({ entries: [old] })
+        .mockResolvedValue({ entries: [next] })
+      const request = (method: string) =>
+        method === 'sessions.requests' ? read() : new Promise(() => {})
+      Object.defineProperty(window, 'kettu', {
+        configurable: true,
+        value: new Proxy(kettu, {
+          get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+        }),
+      })
+      const store = useInboxRequestsStore.getState
+      store().invalidateSession(WORKER_ID)
+      const { result } = renderHook(() => useInboxRequests('en', [summary]))
+      await settle()
+      const previous = result.current[0]!
+      if (previous.source !== 'entry') throw new Error('Missing original request')
+      act(() =>
+        dismissStaleRequest(WORKER_ID, old.id, old.permission!.requestId, old.permission!.version),
+      )
+      await settle()
+      act(() => {
+        useThreadsStore.setState((s) => ({
+          replicas: {
+            ...s.replicas,
+            [WORKER_ID]: {
+              ...s.replicas[WORKER_ID]!,
+              status: 'error',
+              error: 'refresh failed',
+              stale: true,
+            },
+          },
+        }))
+        inboxHostOpened(null)
+      })
+      await settle()
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(store().bySession[WORKER_ID]?.entries).toEqual([next])
+      expect(result.current).toMatchObject([{ source: 'entry', entry: next }])
+      const current = result.current[0]!
+      if (current.source !== 'entry') throw new Error('Missing replacement')
+      expect(isCurrentRequest(current)).toBe(true)
+      expect(isCurrentRequest(previous)).toBe(false)
+      const snapshot = makeSnapshot()
+      const swarm = renderHook(() => useSwarmApprovals(COORD_ID, snapshot))
+      expect(swarm.result.current.approvals).toMatchObject([
+        { requestId: next.permission!.requestId, version: next.permission!.version },
+      ])
+    },
+  )
 
   it('rereads the remaining tool when workflow progress cancels the first read', async () => {
     const tool = makeTool({})
