@@ -545,7 +545,7 @@ function RemoteScreenWatch({
 
   const phase = session?.phase ?? 'connecting'
   const showErrorState = phase === 'error' || phase === 'closed'
-  const lockedDark = session?.locked === 'dark'
+  const lockedDark = phase !== 'reconnecting' && session?.locked === 'dark'
   const failure =
     phase === 'live' &&
     (session?.notice?.code === 'no_active_display' ||

@@ -17,7 +17,9 @@ import {
   closeDecoder,
   fitCanvas,
   lockedPicture,
+  reconnectingPicture,
   syncNativeCursor,
+  thumbnail,
   pictureSuspended,
   waitingForPicture,
   remoteDesktopLoss,
@@ -302,11 +304,6 @@ function closeOpenActivity(entry: ManagedSession): void {
   const { recentActivity } = useRemoteDesktopSessionsStore.getState()
   const current = recentActivity.find((item) => item.id === entry.activityId)
   if (current && current.status !== 'closed') upsertActivity(entry, 'closed', 'host_disconnected')
-}
-
-function thumbnail(entry: ManagedSession, provided?: string | null): string | null {
-  if (entry.snapshot.locked === 'dark') return null
-  return provided || entry.sink?.captureThumbnail?.() || entry.snapshot.lastFrameDataUrl
 }
 
 function lastConnectionPatch(
@@ -823,7 +820,7 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   }
 }
 
-/** Opens a picture again whose line broke. Until it is there, the window keeps the last one. */
+/** Keep the last visible picture while reopening a broken line. */
 function comeBack(entry: ManagedSession, immediate = false): void {
   entry.returning = true
   commitSnapshot(entry, {
@@ -831,7 +828,8 @@ function comeBack(entry: ManagedSession, immediate = false): void {
     relayConsent: undefined,
     phase: 'reconnecting',
     ...updatePrivacy(entry, { type: 'reconnecting' }),
-    heldFrame: entry.snapshot.hasFirstFrame || entry.snapshot.heldFrame,
+    ...reconnectingPicture(entry),
+    lockAfterSeq: undefined,
     hasFirstFrame: false,
     fps: 0,
     rttMs: null,

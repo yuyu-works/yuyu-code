@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   RemoteDesktopControllerInfo,
   RemoteDesktopEvent,
@@ -58,9 +58,15 @@ const pane = (
     <ComputerPane panel="running" />
   </TooltipProvider>
 )
-const desktop = (hostId: string | null) => (
+const desktop = (hostId: string | null, onThumbnail?: (url: string) => void) => (
   <TooltipProvider>
-    <RemoteDesktopViewer key={hostId} hostId={hostId} name="Remote" routeKind="lan-direct" />
+    <RemoteDesktopViewer
+      key={hostId}
+      hostId={hostId}
+      name="Remote"
+      routeKind="lan-direct"
+      onThumbnail={onThumbnail}
+    />
   </TooltipProvider>
 )
 const page = desktop('host')
@@ -131,6 +137,7 @@ function mountPane(
     mode: 'view' | 'control',
     activeController: RemoteDesktopControllerInfo | null = null,
     agentOperator?: typeof scout,
+    viewerId = screen.viewerId,
   ) =>
     act(() =>
       emit({
@@ -139,6 +146,7 @@ function mountPane(
           type: 'session.ready',
           mode,
           ...screen,
+          viewerId,
           activeController,
           agentOperator,
           codec: 'jpeg',
@@ -175,7 +183,7 @@ function mountPane(
     )
   const canvas = () => view.container.querySelector('canvas')!
   let seq = 0
-  const live = (timestampUs = 1) =>
+  const live = (timestampUs = 1, announce = true) =>
     act(async () => {
       const packet = {
         kind: 'jpeg' as const,
@@ -190,7 +198,7 @@ function mountPane(
       }
       if (rpc)
         return rpc({ ...packet, type: 'remoteDesktop.frame', viewerId: 'v', data: packet.payload })
-      emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+      if (announce) emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
       emit({ type: 'video', packet })
     })
   return {
@@ -1862,6 +1870,98 @@ it.each([
     }
   },
 )
+
+describe.each(['window', 'web', 'pane'] as const)('reconnecting in the %s', (surface) => {
+  it.each(['legacy lock', 'numbered lock', 'unlocked'] as const)(
+    'shows only the appropriate picture after a drop (%s)',
+    async (state) => {
+      vi.useFakeTimers()
+      try {
+        const hostId = surface === 'web' ? null : 'host'
+        const thumbnail = surface === 'window' ? vi.fn() : undefined
+        const t = mountPane(
+          'you',
+          undefined,
+          surface === 'pane' ? pane : desktop(hostId, thumbnail),
+        )
+        const key = hostId ?? 'self'
+        const current = () => useRemoteDesktopSessionsStore.getState().byKey[key]!
+        t.ready('control', myself)
+        await t.live()
+        const canvas = t.canvas()
+        // Thumbnail generation copies the visible canvas into an offscreen one.
+        const paints = () => t.drawImage.mock.calls.filter(([source]) => source !== canvas)
+        expect(paints()).toHaveLength(1)
+        const original = 'data:image/jpeg;base64,AA=='
+        const blank = 'data:image/jpeg;base64,AQ=='
+        if (thumbnail) {
+          expect(thumbnail).toHaveBeenLastCalledWith(original)
+          vi.mocked(HTMLCanvasElement.prototype.toDataURL).mockImplementation(() =>
+            t.clearRect.mock.calls.length ? blank : original,
+          )
+        }
+        act(() => setRemoteDesktopLastFrame(hostId, 'Remote', original))
+        expect(current().lastFrameDataUrl).toBeTruthy()
+        const locked = state !== 'unlocked'
+        if (locked) {
+          act(() =>
+            t.emit({
+              type: 'control',
+              message: {
+                type: 'notice',
+                code: 'screen_locked',
+                message: '',
+                ...(state === 'numbered lock' ? { afterSeq: t.lastSeq() } : {}),
+              },
+            }),
+          )
+          expect(current().locked).toBe('dark')
+          if (state === 'numbered lock') expect(current().lockAfterSeq).toBe(t.lastSeq())
+        }
+        t.clearRect.mockClear()
+        let clearedAtDrop: boolean | undefined
+        const stop = useRemoteDesktopSessionsStore.subscribe(({ byKey }) => {
+          if (byKey[key]?.phase === 'reconnecting' && clearedAtDrop === undefined)
+            clearedAtDrop = t.clearRect.mock.calls.length > 0
+        })
+        try {
+          act(() => t.emit({ type: 'closed', transportDropped: true }))
+        } finally {
+          stop()
+        }
+        expect(clearedAtDrop).toBe(locked)
+        if (locked) expect(t.clearRect).toHaveBeenCalledWith(0, 0, canvas.width, canvas.height)
+        const waiting = () => {
+          expect(current().lockAfterSeq).toBeUndefined()
+          expect(t.view.queryByText(/Unlock it at the computer itself/)).toBeNull()
+          expect(t.canvas()).toBe(canvas)
+          expect(paints()).toHaveLength(1)
+          expect(t.view.container.querySelector('.k-rd-poster')).toBeNull()
+          expect(current()).toMatchObject({ hasFirstFrame: false, heldFrame: !locked })
+          if (thumbnail) expect(thumbnail).toHaveBeenLastCalledWith(locked ? blank : original)
+          if (locked) expect(current().lastFrameDataUrl).toBeNull()
+          else expect(t.clearRect).not.toHaveBeenCalled()
+        }
+        waiting()
+        act(() => vi.advanceTimersByTime(0))
+        expect(t.opens).toHaveLength(2)
+        waiting()
+        t.ready('control', { ...myself, viewerId: 'again' }, undefined, 'again')
+        waiting()
+        act(() =>
+          t.emit({ type: 'phase', phase: 'live', viewerId: 'again', routeKind: 'lan-direct' }),
+        )
+        expect(current()).toMatchObject({ phase: 'live', locked: null })
+        waiting()
+        await t.live(2, false)
+        expect(paints()).toHaveLength(2)
+        expect(current()).toMatchObject({ hasFirstFrame: true, heldFrame: false, locked: null })
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+})
 
 it('offers to reconnect over the last picture in the computer pane', async () => {
   const t = mountPane('you')
