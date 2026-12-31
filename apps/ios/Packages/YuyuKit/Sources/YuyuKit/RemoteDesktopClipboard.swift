@@ -204,6 +204,7 @@ extension RemoteDesktopClipboardShare {
   isolated deinit { disconnect() }
 
   var connected: Bool { stream != nil }
+  var opening: Bool { reader != nil && stream == nil }
   var handlesKeyboardPaste: Bool { images && enabled }
   private var enabled: Bool {
     active && shares && controls && viewer != nil && session?.clipboardViewer == viewer
@@ -293,7 +294,10 @@ extension RemoteDesktopClipboardShare {
       }
       return true
     }
-    guard images, !share.screenLocked, reader != nil, board.hasImages, !board.isPrivate else { return false }
+    guard images, !share.screenLocked, board.hasImages else { return false }
+    // A failed image lane cannot paste a new local image. A shortcut would paste unrelated remote data.
+    guard opening || canTransfer else { return true }
+    guard !board.isPrivate else { return false }
     cancel()
     let item = Transfer(next, change: change)
     next = (next + 1) & 0xffff_ffff

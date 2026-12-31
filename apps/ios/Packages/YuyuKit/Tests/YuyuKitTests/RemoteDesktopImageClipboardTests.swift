@@ -367,6 +367,45 @@ private let png = Data(
     #expect(host.keyEvents.count == 2)
   }
 
+  @Test(arguments: [true, false])
+  func failedImageStreamConsumesOnlyNewImages(refused: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.refuse = refused
+    try await host.open()
+    if !refused {
+      try await host.sendImage(1)
+      try await eventually { host.board.written == ["public.png"] }
+      try await #require(host.clip).write(Data(repeating: 0, count: 16))
+      try await eventually { host.clip?.isClosed == true }
+    }
+    try await eventually { !host.phone.opening && !host.phone.connected }
+    let shortcut = RemoteDesktopInputEvent.key(code: "KeyV", action: .press, modifiers: [.meta]).json
+    if !refused {
+      host.pasteFromPanel()
+      try await host.flushInput()
+      #expect(host.keyEvents == [shortcut])
+    }
+    let previous = host.keyEvents
+    host.board.changeCount += 1
+    host.pasteFromPanel()
+    host.key(.down, [.meta])
+    host.key(.down, [.meta])
+    host.key(.up, [])
+    try await host.flushInput()
+    #expect(host.keyEvents == previous)
+    #expect(host.board.imageReads == 0 && host.offers.isEmpty)
+    #expect(!host.messages.contains { $0["type"] == "clipboard.target" })
+    host.board.changeCount += 1
+    host.board.text = "still works"
+    host.pasteFromPanel()
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.messages.contains { $0["type"] == "clipboard" && $0["text"] == "still works" })
+    #expect(host.keyEvents == previous + [shortcut])
+    #expect(host.channels.filter { $0 == "rd/clip" }.count == 1)
+  }
+
   @Test func recognizesImageReceipts() throws {
     let message = try #require(
       RemoteDesktopHostToViewerControl(json: [
