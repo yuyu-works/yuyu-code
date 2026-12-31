@@ -129,6 +129,49 @@ import Testing
     }
   }
 
+  @Test(arguments: ["overlay", "background"], ["kept", "taken", "left"])
+  func dictatedWordsWaitOnlyWhileControlIsStillOurs(away: String, control: String) {
+    var scene = RemoteDesktopScene()
+    var claim = RemoteDesktopControlClaim()
+    var own: Set<String> = ["first"]
+    var unlocked = true
+    var lost: Bool { scene.lostControl(unlocked: unlocked, claim: claim) }
+    func show(_ foreground: Bool, visible: Bool = true) {
+      _ = scene.setSceneActive(
+        visible, foreground: foreground, started: true, unlocked: unlocked, generation: 1, canOpen: false)
+    }
+    func controller(_ id: String) -> RemoteDesktopControllerInfo { .init(viewerId: id, deviceId: id, deviceName: id) }
+    show(true)
+    _ = claim.granted(.control, controller: controller("first"), own: own, isReplacing: false)
+    #expect(!lost)
+    show(false, visible: away == "overlay")
+    if away == "background" {
+      claim.left("first")
+      unlocked = false
+      show(true)
+      #expect(!lost)
+      unlocked = true
+    }
+    let other = control == "taken" ? controller("other") : nil
+    func take() { if control != "kept" { claim.granted(.view, controller: other, own: own, isReplacing: false) } }
+    if away == "overlay" {
+      take()
+      #expect(!lost)
+      show(true)
+    } else {
+      show(true)
+      #expect(!lost)
+      own.insert("second")
+      // The computer may still count the viewer that went, and gives control back once asked.
+      let asks = claim.granted(.view, controller: controller("first"), own: own, isReplacing: false)
+      #expect(asks && !lost)
+      take()
+    }
+    #expect(lost == (control != "kept"))
+    claim.asked(for: .control)
+    #expect(!lost)
+  }
+
   @Test(arguments: [true, false], ["new", "resumed", "binary", "exit", "account", "busy", "manual", "lock"])
   func legacyViewerOnConnect(focusFirst: Bool, connection: String) async throws {
     let channel = CallRecorder(["remoteDesktop.open": ["viewerId": "new", "mode": "control"]])
