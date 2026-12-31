@@ -138,6 +138,7 @@ import {
 } from './project-backfill'
 import { openEnvelopes, readProjectKeys } from './envelope-pages'
 import { heldTeamEpochs, ownDeviceBatch } from './own-device-backfill'
+import { noteRotations, removalChecklist } from './removal-checklist'
 import { approvalError, inviteOf, notePendingInvitees, readEnrollment } from './enrollment'
 import {
   TeamHttpClient,
@@ -4114,6 +4115,7 @@ export class TeamManager {
     }
     if (hasPassedAgain(pass, projectId)) delete localState.projectLockStates[projectId]
 
+    noteRotations(localState.postRemovalChecklists, projectId, team.verified, project.verified)
     const { state, effective: inForce } = project
     const memberHexes = [...state.members.keys()].filter((hex) => active(state, team.state, hex))
     const leads = memberHexes.filter((hex) => lead(state, team.state, hex))
@@ -5497,38 +5499,13 @@ export class TeamManager {
         secrets,
       )
 
-      // Build Frame B6 post-removal checklist (external Git & model hosts must be revoked outside Yuyu Code).
-      const detail = this.details.get(params.teamId)
-      const memberName =
-        detail?.members.find((m) => m.accountId === params.accountId)?.displayName ?? null
-      const checklist: TeamPostRemovalChecklist = {
-        memberAccountId: params.accountId,
-        memberName,
-        removedAt: this.now(),
-        revokedDeviceCount: revokedCount,
-        rotatedProjects: (detail?.projects ?? [])
-          .filter((p) => p.members.some((m) => m.accountId === params.accountId))
-          .map((p) => ({
-            projectId: p.projectId,
-            projectName: p.name ?? p.code,
-            status: p.memberCount <= 1 ? 'empty-needs-recovery' : 'pending',
-            recipientCount: Math.max(0, p.memberCount - 1),
-          })),
-        externalItems: [
-          ...(ctx.allowedGitHosts ?? []).map((host, i) => ({
-            id: `git-${i}`,
-            kind: 'git' as const,
-            host,
-            markedDone: false,
-          })),
-          ...(ctx.allowedModelEndpoints ?? []).map((host, i) => ({
-            id: `model-${i}`,
-            kind: 'model' as const,
-            host,
-            markedDone: false,
-          })),
-        ],
-      }
+      const checklist = removalChecklist(
+        ctx,
+        this.details.get(params.teamId),
+        params.accountId,
+        revokedCount,
+        this.now(),
+      )
       localState.postRemovalChecklists = [
         checklist,
         ...localState.postRemovalChecklists.slice(0, 4),
@@ -5541,7 +5518,12 @@ export class TeamManager {
         localState,
       )
       await this.syncTeam(ctx.instanceId, params.teamId)
-      return { ok: true, data: checklist }
+      const updated = this.details
+        .get(params.teamId)
+        ?.postRemovalChecklists.find(
+          (c) => c.memberAccountId === params.accountId && c.removedAt === checklist.removedAt,
+        )
+      return { ok: true, data: updated ?? checklist }
     } catch (err) {
       return mapProtocolError(err)
     } finally {

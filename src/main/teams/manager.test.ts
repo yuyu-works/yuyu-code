@@ -3537,6 +3537,36 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(member.snapshot().byTeamId[teamId]!.summary.myRole).toBe('owner')
   })
 
+  it('keeps removal pending until the project changes and remembers completion offline', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    await addMember(owner, teamId, memberDir, memberId)
+    const made = await owner.createProject({ teamId, name: 'Infra', enableProjectRecovery: false })
+    if (!made.ok) throw new Error(made.code)
+    const { projectId } = made.data
+    const grant = await owner.setProjectMemberRole({
+      teamId,
+      projectId,
+      accountId: memberId,
+      role: 'member',
+    })
+    expect(grant.ok).toBe(true)
+    drop = { path: /\/rekey$/, how: 'network' }
+    expect(
+      (await owner.removeOrSuspendMember({ teamId, accountId: memberId, action: 'remove' })).ok,
+    ).toBe(true)
+    const status = (manager: TeamManager) =>
+      manager.snapshot().byTeamId[teamId]!.postRemovalChecklists[0]!.rotatedProjects[0]!.status
+    expect(status(owner)).toBe('pending')
+    drop = null
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(status(owner)).toBe('rotated')
+    drop = { path: /./, how: 'network' }
+    const restarted = makeManager(ownerDir, ownerId)
+    await restarted.syncAllTeams()
+    expect(status(restarted)).toBe('rotated')
+  })
+
   it('auto-rekeys projects after member removal, raises alarm on unsafe owner rekey, and replays restore history', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const member = makeManager(memberDir, memberId)
@@ -3578,6 +3608,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(afterRemoval.summary.memberCount).toBe(1)
     expect(afterRemoval.members.map((m) => m.accountId)).toEqual([ownerId])
     const ownerProj = afterRemoval.projects[0]!
+    expect(afterRemoval.postRemovalChecklists[0]!.rotatedProjects[0]!.status).toBe('rotated')
+    expect(removed.ok && removed.data?.rotatedProjects[0]?.status).toBe('rotated')
     expect(ownerProj.rekeyPending).toBe(false)
     expect(ownerProj.writesPaused).toBe(false)
     expect(ownerProj.members.map((m) => m.accountId)).toEqual([ownerId])
