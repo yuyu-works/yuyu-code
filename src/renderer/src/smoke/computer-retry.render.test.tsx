@@ -18,12 +18,29 @@ import {
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import type { ScreenHandover, ScreenWindowState } from '@shared/screen-window'
+import { UnsavedGuardHost } from '@renderer/components/unsaved-prompt'
+import {
+  getUnsavedGuardSnapshot,
+  useUnsavedGuard,
+  answerUnsavedGuard,
+} from '@renderer/stores/unsaved-guard'
+import { useViewStore, guardViewChange } from '@renderer/stores/view'
+import { useScreenWindowsStore } from '@renderer/stores/screen-window-list'
+import {
+  initScreenWindows,
+  takeScreenBack,
+  resetScreenWindowsForTest,
+} from '@renderer/stores/screen-windows'
 import { seedStores } from './fixtures'
 
 MotionGlobalConfig.skipAnimations = true
 
-afterEach(() => {
+afterEach(async () => {
+  if (getUnsavedGuardSnapshot().pending) await act(() => answerUnsavedGuard('cancel'))
   cleanup()
+  resetScreenWindowsForTest()
+  Object.defineProperty(window, 'kettu', { configurable: true, value: originalApi })
   resetRemoteDesktopSessionsForTest()
   useThreadsStore.setState({ replicas: {} })
   vi.restoreAllMocks()
@@ -375,6 +392,7 @@ it.each([
       await t.live()
     }
     t.change('view')
+    if (scenario === 'pane') expect(t.modes()).toEqual([])
     if (scenario === 'Done') t.change('view', { ...other, callerKind: 'agent' })
     if (scenario === 'consumed') {
       expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBeUndefined()
@@ -527,5 +545,283 @@ it.each(['failure', 'leave', 'disconnect'] as const)(
     expect(t.canvas()).not.toBe(first)
     expect(t.request).toHaveBeenCalledWith('host', 'remoteDesktop.status', {})
     expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+  },
+)
+const originalApi = window.kettu
+const target: ScreenHandover = {
+  requestId: 'win',
+  hostId: 'host',
+  hostName: 'Remote',
+  mode: 'control',
+  quality: 'auto',
+  routeKind: 'direct',
+  replaces: 'main',
+}
+function windowBridge() {
+  let update!: (list: ScreenWindowState[]) => void
+  let back!: () => void
+  let signal: ((intent: { id: string; cancel: boolean }) => void) | undefined
+  const close = vi.fn()
+  const current = (watchOnly?: ScreenHandover['watchOnly']) =>
+    update([{ ...target, taken: true, watchOnly }])
+  const screenWindows = {
+    list: async () => [],
+    onChanged: (listener: typeof update) => {
+      update = listener
+    },
+    onOpenFailed: vi.fn(),
+    onLastFrame: vi.fn(),
+    close,
+    handBack: async (hostId: string, requestId: string, id: string, cancel: boolean) => {
+      if (hostId === target.hostId && requestId === target.requestId) signal?.({ id, cancel })
+    },
+  }
+  const screen = {
+    taken: current,
+    failed: vi.fn(),
+    saveLastFrame: vi.fn(),
+    giveBack: (value: ScreenHandover) => takeScreenBack({ ...value, requestId: 'win' }),
+    onAskedBack: (listener: () => void) => {
+      back = listener
+      return () => {}
+    },
+    onHandBack: (listener: typeof signal) => {
+      signal = listener
+      return () => {
+        signal = undefined
+      }
+    },
+  }
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: Object.create(originalApi, {
+      screenWindows: { value: screenWindows },
+      screen: { value: screen },
+    }),
+  })
+  initScreenWindows()
+  return { current, close, back: () => back(), closed: () => update([]) }
+}
+
+it.each(['Hand back', 'Done', 'owner', 'failed'] as const)(
+  'keeps the hand-back local to the controlling window: %s',
+  async (kind) => {
+    const t = mountPane(kind === 'Done' ? 'asks' : 'you')
+    t.ready('control', myself)
+    await t.live()
+    const bridge = windowBridge()
+    t.dock()
+    // A second renderer has a separate connection pool, command listeners and UI.
+    vi.resetModules()
+    const second = await import('@renderer/stores/remote-desktop-sessions')
+    expect(second.useRemoteDesktopSessionsStore).not.toBe(useRemoteDesktopSessionsStore)
+    const { ScreenRoot } = await import('@renderer/features/screen-window/screen-root')
+    const { TooltipProvider: WindowTips } = await import('@renderer/components/ui/tooltip')
+    const fixtures = await import('./fixtures')
+    fixtures.seedStores()
+    let emit!: (msg: RemoteDesktopViewerInbound) => void
+    second.resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => ({
+        send() {},
+        close() {},
+        onMessage(cb) {
+          emit = cb
+          return () => {}
+        },
+      }),
+      request: vi.fn().mockResolvedValue(idle),
+    })
+    const separate = render(
+      <WindowTips>
+        <ScreenRoot target={target} />
+      </WindowTips>,
+    )
+    try {
+      act(() => {
+        emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            viewerId: 'second',
+            mode: 'control',
+            activeController: { ...myself, viewerId: 'second' },
+            codec: 'jpeg',
+            hardware: false,
+            width: 300,
+            height: 150,
+            displays: [],
+            activeDisplayIndex: 0,
+          },
+        })
+        emit({ type: 'phase', phase: 'live', routeKind: 'direct', viewerId: 'second' })
+      })
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.viewerId).toBeNull()
+      const demote = () =>
+        emit({
+          type: 'control',
+          message: {
+            type: 'mode.changed',
+            mode: 'view',
+            activeController: null,
+            viewerId: 'second',
+          },
+        })
+      if (kind !== 'owner') {
+        if (kind === 'failed') t.command.mockRejectedValueOnce(new Error('failed'))
+        else
+          t.command.mockImplementationOnce(async () => {
+            demote()
+          })
+        await act(async () => {
+          fireEvent.click(
+            t.view.getByRole('button', { name: kind === 'Done' ? 'Done' : 'Hand back' }),
+          )
+        })
+        expect(t.command).toHaveBeenCalledWith('computer.handBack', { sessionId: 'running' })
+      }
+      if (kind === 'owner' || kind === 'failed') act(demote)
+      const expected = kind === 'owner' || kind === 'failed' ? 'owner' : undefined
+      expect(second.useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe(expected)
+      if (kind === 'Done') {
+        act(() => bridge.back())
+        const attach = useScreenWindowsStore.getState().returning.host
+        expect(attach?.initialMode).toBe('view')
+        t.view.rerender(
+          <TooltipProvider>
+            <RemoteDesktopViewer hostId="host" name="Remote" routeKind="direct" attach={attach} />
+          </TooltipProvider>,
+        )
+        t.ready('view')
+        await t.live()
+        expect(bridge.close).toHaveBeenCalledExactlyOnceWith('host', 'win')
+      }
+      act(() => bridge.closed())
+      t.view.rerender(<></>)
+      disconnectRemoteDesktopSession('host')
+      t.view.rerender(page)
+      expect(t.opens.at(-1)).toBe(expected ? 'view' : 'control')
+    } finally {
+      separate.unmount()
+      second.resetRemoteDesktopSessionsForTest()
+    }
+  },
+)
+
+function ReturnPage({ dirty }: { dirty: boolean }) {
+  useUnsavedGuard({ scope: 'main', dirty, name: 'Workflow', onSave: () => true })
+  const main = useViewStore((s) => s.main)
+  const attach = useScreenWindowsStore((s) => s.returning.host)
+  return (
+    <TooltipProvider>
+      <UnsavedGuardHost />
+      {main.kind === 'remote-desktop' && attach && (
+        <RemoteDesktopViewer hostId="host" name="Remote" routeKind="direct" attach={attach} />
+      )}
+    </TooltipProvider>
+  )
+}
+
+it.each(['cancel', 'replace', 'close', 'choose view', 'owner', 'clear choice'] as const)(
+  'guards window return behind an unsaved editor: %s',
+  async (scenario) => {
+    const t = mountPane('agent')
+    const bridge = windowBridge()
+    const clear = scenario === 'clear choice'
+    t.view.rerender(<ReturnPage dirty />)
+    act(() => bridge.current(clear ? 'user' : undefined))
+    const giveBack = () =>
+      act(() =>
+        takeScreenBack(
+          clear ? { ...target, mode: 'view', watchOnly: 'user', replaces: undefined } : target,
+        ),
+      )
+    const choice = scenario === 'choose view' ? 'user' : scenario === 'owner' ? 'owner' : undefined
+    const press = async (name: string) =>
+      act(async () => {
+        fireEvent.click(t.view.getByRole('button', { name }))
+      })
+    const state = () => useScreenWindowsStore.getState().returning.host
+    giveBack()
+    expect(getUnsavedGuardSnapshot().pending).toBeTruthy()
+    expect(bridge.close).not.toHaveBeenCalled()
+    if (scenario === 'cancel' || scenario === 'replace' || scenario === 'close') {
+      if (scenario === 'replace')
+        act(() => {
+          guardViewChange(() => {})
+        })
+      await press('Cancel')
+      expect(getUnsavedGuardSnapshot().pending).toBeNull()
+      expect(state()).toBeUndefined()
+      if (scenario === 'close') {
+        act(() => {
+          bridge.current('user')
+          bridge.closed()
+        })
+        t.view.rerender(page)
+        expect(t.opens.at(-1)).toBe('view')
+        return
+      }
+      t.view.rerender(<ReturnPage dirty={false} />)
+      giveBack()
+    } else {
+      act(() => bridge.current(choice))
+      await press('Don’t save')
+    }
+    const expected = choice || clear ? 'view' : 'control'
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'remote-desktop', hostId: 'host' })
+    expect(t.opens).toEqual(['view', expected])
+    expect(bridge.close).not.toHaveBeenCalled()
+    t.ready(expected)
+    await t.live()
+    expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe(choice)
+    expect(bridge.close).toHaveBeenCalledExactlyOnceWith('host', 'win')
+    act(() => bridge.closed())
+    t.view.rerender(<></>)
+    disconnectRemoteDesktopSession('host')
+    t.view.rerender(page)
+    expect(t.opens.at(-1)).toBe(choice ? 'view' : 'control')
+  },
+)
+
+it.each(['before attach', 'before ready', 'after ready', 'owner'] as const)(
+  'uses the latest source choice during return: %s',
+  async (when) => {
+    const t = mountPane('agent')
+    const bridge = windowBridge()
+    t.view.rerender(<></>)
+    const choice = when === 'owner' ? 'owner' : 'user'
+    act(() => bridge.current())
+    act(() => takeScreenBack(target))
+    const attach = useScreenWindowsStore.getState().returning.host!
+    if (when === 'before attach') act(() => bridge.current(choice))
+    t.view.rerender(
+      <TooltipProvider>
+        <RemoteDesktopViewer hostId="host" name="Remote" routeKind="direct" attach={attach} />
+      </TooltipProvider>,
+    )
+    if (when === 'before attach') {
+      expect(t.opens.at(-1)).toBe('view')
+      t.ready('view')
+      await t.live()
+    } else {
+      expect(t.opens.at(-1)).toBe('control')
+      if (when === 'after ready') t.ready('control', myself)
+      act(() => bridge.current(choice))
+      await t.live()
+      if (when !== 'after ready') t.ready('control', myself)
+      expect(bridge.close).not.toHaveBeenCalled()
+      expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'view' }])
+      t.change('view')
+    }
+    expect(bridge.close).toHaveBeenCalledExactlyOnceWith('host', 'win')
+    expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+      mode: 'view',
+      watchOnly: choice,
+    })
+    act(() => bridge.closed())
+    t.view.rerender(<></>)
+    disconnectRemoteDesktopSession('host')
+    t.view.rerender(page)
+    expect(t.opens.at(-1)).toBe('view')
   },
 )

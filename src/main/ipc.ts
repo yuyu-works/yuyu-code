@@ -515,6 +515,7 @@ const SCREEN_CHANNELS = new Set<string>([
   'screen-window:failed',
   'screen-window:last-frame',
   'screen-window:give-back',
+  'screen-window:hand-back-marked',
   'screen-window:close-own',
 ])
 

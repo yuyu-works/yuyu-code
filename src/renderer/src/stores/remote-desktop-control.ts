@@ -1,3 +1,4 @@
+import { randomId } from '@shared/random-id'
 import type { RemoteDesktopMode } from '@shared/remote-desktop'
 import { host } from '@renderer/lib/host'
 import {
@@ -106,7 +107,8 @@ export function createViewerControl(
       !entry ||
       !canvas ||
       entry.sink?.canvas !== canvas ||
-      (entry.intent !== 'pane-watch' && entry.intent !== 'watch')
+      // A voluntary release can precede the dock's change from "you" to "agent".
+      (entry.intent !== 'pane-watch' && !(changed && entry.intent === 'watch'))
     )
       return
     const { snapshot } = entry
@@ -125,23 +127,37 @@ export function createViewerControl(
     void changeMode(entry, 'control').catch(() => {})
   }
 
-  async function handBackComputer(sessionId: string, hostId?: string) {
-    const entry = hostId ? managed.get(hostId) : undefined
+  function markHandBack(hostId: string, { id, cancel }: { id: string; cancel: boolean }) {
+    const entry = managed.get(hostId)
+    if (cancel) {
+      if (entry?.handBack?.id === id) entry.handBack.cancel()
+      return
+    }
     const viewerId = entry?.snapshot.viewerId
-    let cancel: (() => void) | undefined
-    if (entry && viewerId && entry.snapshot.mode === 'control') {
-      entry.handBack?.cancel()
-      cancel = () => {
-        clearTimeout(timer)
-        if (entry.handBack?.cancel === cancel) entry.handBack = undefined
-      }
-      const timer = setTimeout(cancel, 5000)
-      entry.handBack = { viewerId, cancel }
+    if (!entry || !viewerId || entry.snapshot.mode !== 'control') return
+    entry.handBack?.cancel()
+    const clear = () => {
+      clearTimeout(timer)
+      if (entry.handBack?.id === id) entry.handBack = undefined
+    }
+    const timer = setTimeout(clear, 5000)
+    entry.handBack = { viewerId, id, cancel: clear }
+  }
+
+  async function handBackComputer(sessionId: string, hostId?: string) {
+    const id = randomId()
+    const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId && w.taken)
+    const mark = (cancel: boolean) => {
+      if (!hostId) return
+      markHandBack(hostId, { id, cancel })
+      if (win?.requestId)
+        return window.kettu.screenWindows?.handBack(hostId, win.requestId, id, cancel)
     }
     try {
+      await mark(false)
       await host('computer.handBack', { sessionId })
     } catch (error) {
-      cancel?.()
+      await mark(true)?.catch(() => {})
       throw error
     }
   }
@@ -222,6 +238,7 @@ export function createViewerControl(
     probe,
     prepareCardWindow,
     alignComputerPane,
+    markHandBack,
     handBackComputer,
     setRemoteDesktopMode,
     takeOverRemoteDesktopSession,

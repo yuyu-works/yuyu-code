@@ -120,7 +120,7 @@ export interface ManagedSession {
    * follow the desktop, or respect a demotion until an explicit grant. */
   intent: 'watch' | 'pane-watch' | 'pane-control' | 'open' | 'desktop' | 'demoted'
   probe?: { modeChanged: boolean }
-  handBack?: { viewerId: string; cancel: () => void }
+  handBack?: { viewerId: string; id: string; cancel: () => void }
   grantedMode?: RemoteDesktopMode
   target: RemoteDesktopPictureTarget
   activityId: string | null
@@ -186,7 +186,11 @@ export interface RemoteDesktopAttachOptions {
   /** The screen continues in another window of this app. */
   handover?: boolean
   /** The main window binds its return to this attachment, never to another live session. */
-  onAttach?: (current: () => boolean, granted: () => RemoteDesktopMode | undefined) => void
+  onAttach?: (
+    current: () => boolean,
+    granted: () => RemoteDesktopMode | undefined,
+    watch: (choice: ScreenHandover['watchOnly']) => void,
+  ) => void
   replaces?: string
   watchOnly?: ScreenHandover['watchOnly']
 }
@@ -321,8 +325,10 @@ export function hostMode(
   entry.grantedMode = mode
   let watchOnly = snapshot.watchOnly
   if (mode === 'control') {
-    if (entry.intent !== 'pane-watch') entry.intent = 'desktop'
-    if (watchOnly === 'owner') watchOnly = undefined
+    if (entry.intent !== 'pane-watch') {
+      entry.intent = 'desktop'
+      if (watchOnly === 'owner') watchOnly = undefined
+    }
   } else if (snapshot.mode === 'control' && entry.intent !== 'pane-watch') {
     // A local hand-back first reports no controller, then the agent on newer hosts.
     if (handBack && handBack.viewerId === viewerId && !activeController) {

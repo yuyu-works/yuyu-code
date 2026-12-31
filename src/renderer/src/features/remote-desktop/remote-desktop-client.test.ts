@@ -312,6 +312,10 @@ vi.mock('@renderer/components/ui/toast', () => ({
 }))
 
 vi.mock('@renderer/stores/view', () => ({
+  guardViewChange: (proceed: () => void) => {
+    proceed()
+    return true
+  },
   openRemoteDesktop: (hostId: string | null, hostName?: string) =>
     openRemoteDesktopMock(hostId, hostName),
   openRemoteDesktopHub: vi.fn(),

@@ -1196,6 +1196,7 @@ describe('mayUse', () => {
       'screen-window:failed',
       'screen-window:last-frame',
       'screen-window:give-back',
+      'screen-window:hand-back-marked',
       'screen-window:close-own',
     ]) {
       expect(mayUse(eventFrom(contents), channel)).toBe(true)
@@ -1211,6 +1212,7 @@ describe('mayUse', () => {
       'tray:open',
       'screen-windows:list',
       'screen-window:open',
+      'screen-window:hand-back',
       'screen-window:close',
     ]) {
       expect(mayUse(eventFrom(contents), channel)).toBe(false)

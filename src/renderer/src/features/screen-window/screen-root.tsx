@@ -5,6 +5,7 @@ import type { ScreenHandover } from '@shared/screen-window'
 import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
 import { hasCaptionButtons, isMac } from '@renderer/lib/platform'
 import {
+  markHandBack,
   remoteDesktopHandover,
   remoteDesktopSessionKey,
   useRemoteDesktopSessionsStore,
@@ -71,6 +72,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
     })
   }, [hostId, hostName, key, target])
   useEffect(() => screenApi.screen.onAskedBack(giveBack), [giveBack])
+  useEffect(() => screenApi.screen.onHandBack((intent) => markHandBack(hostId, intent)), [hostId])
 
   const attach = useMemo(
     () => ({

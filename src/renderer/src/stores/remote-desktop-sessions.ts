@@ -147,6 +147,7 @@ const {
   probe,
   prepareCardWindow,
   alignComputerPane,
+  markHandBack,
   handBackComputer,
   setRemoteDesktopMode,
   takeOverRemoteDesktopSession,
@@ -160,6 +161,7 @@ const {
 export {
   prepareCardWindow,
   alignComputerPane,
+  markHandBack,
   handBackComputer,
   setRemoteDesktopMode,
   takeOverRemoteDesktopSession,
@@ -1450,9 +1452,16 @@ export function attachRemoteDesktopViewer(
       (phase === 'live' || phase === 'paused'))
   const attached = () => {
     const epoch = entry.connectEpoch
+    const current = () => entry.connectEpoch === epoch && entry.sink === sink
     options?.onAttach?.(
-      () => entry.connectEpoch === epoch && entry.sink === sink,
+      current,
       () => entry.grantedMode,
+      (watchOnly) => {
+        if (!current()) return
+        entry.intent = 'pane-watch'
+        commitSnapshot(entry, { watchOnly })
+        applyHandoff(entry)
+      },
     )
   }
   if (reuse && isRemoteDesktopSessionAlive(phase) && entry.connectEpoch > 0) {

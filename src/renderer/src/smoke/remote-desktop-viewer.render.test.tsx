@@ -22,6 +22,7 @@ const standalone = vi.hoisted(() => ({
   failed: vi.fn(),
   giveBack: vi.fn(),
   onAskedBack: () => () => {},
+  onHandBack: () => () => {},
   saveLastFrame: vi.fn(),
 }))
 vi.mock('@renderer/features/screen-window/api', () => ({ screenApi: { screen: standalone } }))

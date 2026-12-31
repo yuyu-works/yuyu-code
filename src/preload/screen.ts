@@ -57,6 +57,11 @@ const api: ScreenWindowApi = {
     saveLastFrame: (dataUrl) => send('screen-window:last-frame', dataUrl),
     giveBack: (handover) => send('screen-window:give-back', handover),
     onAskedBack: (listener) => subscribe('screen-window:asked-back')(() => listener()),
+    onHandBack: (listener) =>
+      subscribe('screen-window:mark-hand-back')((intent) => {
+        listener(intent)
+        if (!intent.cancel) send('screen-window:hand-back-marked', intent.id)
+      }),
     close: () => send('screen-window:close-own'),
   },
 }

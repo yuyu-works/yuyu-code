@@ -17,12 +17,12 @@ import {
   remoteDesktopSessionKey,
   setRemoteDesktopLastFrame,
   useRemoteDesktopSessionsStore,
-  type RemoteDesktopAttachOptions,
   type RemoteDesktopSessionSnapshot,
 } from './remote-desktop-sessions'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
-import { useScreenWindowsStore } from './screen-window-list'
-import { openRemoteDesktop, openRemoteDesktopHub, useViewStore } from './view'
+import { useScreenWindowsStore, type ScreenReturn } from './screen-window-list'
+import { runWithoutUnsavedGuard } from './unsaved-guard'
+import { guardViewChange, openRemoteDesktop, openRemoteDesktopHub, useViewStore } from './view'
 
 /** Whether this client can show a screen in a window of its own. */
 export const hasScreenWindows =
@@ -88,7 +88,6 @@ function cancelMove(hostId: string): PendingWindowOpen | null {
   return pending
 }
 
-const returns = new Map<string, () => void>()
 let keptHosts: ReadonlySet<string> | undefined
 
 // Removing the window while its page is open would mount a new viewer.
@@ -105,7 +104,7 @@ function pruneWindows(kept: ReadonlySet<string>): void {
   const ids = new Set([
     ...pendingOpens.keys(),
     ...takenMeta.keys(),
-    ...returns.keys(),
+    ...Object.keys(useScreenWindowsStore.getState().returning),
     ...windows.map((w) => w.hostId),
   ])
   for (const id of ids) {
@@ -123,8 +122,7 @@ function pruneWindows(kept: ReadonlySet<string>): void {
 }
 
 function endReturn(hostId: string): void {
-  returns.get(hostId)?.()
-  returns.delete(hostId)
+  useScreenWindowsStore.getState().returning[hostId]?.stop()
   useScreenWindowsStore.setState((s) => {
     const returning = { ...s.returning }
     delete returning[hostId]
@@ -154,6 +152,12 @@ function receive(list: readonly ScreenWindowState[]): void {
   const taken = (list: readonly ScreenWindowState[], hostId: string): boolean =>
     list.some((w) => w.hostId === hostId && w.taken)
   for (const w of windows) {
+    const returningScreen = returning[w.hostId]
+    if (returningScreen) {
+      const prev = before.find((other) => other.hostId === w.hostId)
+      if (!w.taken || prev?.requestId !== w.requestId) endReturn(w.hostId)
+      else if (prev?.watchOnly !== w.watchOnly) returningScreen.choose(w.watchOnly)
+    }
     if (taken(windows, w.hostId) && !taken(before, w.hostId)) {
       const prevSession = sessionOf(w.hostId)
       takenMeta.set(w.hostId, {
@@ -351,24 +355,59 @@ export function bringScreenBack(hostId: string): void {
 
 /** Goes on in the main window with the screen a window of its own hands back. */
 export function takeScreenBack(handover: ScreenHandover): void {
-  const { hostId, hostName, mode, quality, requestId } = handover
-  if (keptHosts && !keptHosts.has(hostId)) return
-  const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
-  if (!win?.taken || (requestId && win.requestId !== requestId) || returns.has(hostId)) return
+  const { hostId, requestId } = handover
+  const source = () => {
+    const { windows, returning } = useScreenWindowsStore.getState()
+    if (returning[hostId] || (keptHosts && !keptHosts.has(hostId))) return
+    return windows.find(
+      (w) => w.hostId === hostId && w.taken && (!requestId || w.requestId === requestId),
+    )
+  }
+  const original = source()
+  if (!original) return
+  // A cancelled or superseded prompt must leave no pending return behind.
+  guardViewChange(() => {
+    const win = source()
+    if (!win || win.requestId !== original.requestId) return
+    startReturn(handover, win, win.watchOnly !== original.watchOnly)
+    runWithoutUnsavedGuard(() => openRemoteDesktop(hostId, handover.hostName))
+  })
+}
+
+function startReturn(handover: ScreenHandover, win: ScreenWindowState, changed: boolean): void {
+  const { hostId, quality } = handover
+  let choice = changed ? win.watchOnly : (win.watchOnly ?? handover.watchOnly)
+  let mode = choice || changed ? ('view' as const) : handover.mode
   let unsubscribe: (() => void) | undefined
-  const stop = () => unsubscribe?.()
-  returns.set(hostId, stop)
-  const attach: RemoteDesktopAttachOptions = {
-    initialMode: mode,
+  let watch: ScreenReturn['choose'] | undefined
+  const active = () => useScreenWindowsStore.getState().returning[hostId] === attach
+  const attach: ScreenReturn = {
+    get initialMode() {
+      return mode
+    },
+    get watchOnly() {
+      return choice
+    },
+    get replaces() {
+      return mode === 'control' ? handover.replaces : undefined
+    },
     quality,
     handover: true,
-    watchOnly: handover.watchOnly,
-    replaces: handover.replaces,
-    onAttach(current, granted) {
-      if (returns.get(hostId) !== stop) return
-      stop()
+    stop() {
+      unsubscribe?.()
+    },
+    choose(next) {
+      // A change invalidates the original grant, even if the source has since cleared read-only.
+      mode = 'view'
+      choice = next
+      watch?.(next)
+    },
+    onAttach(current, granted, update) {
+      if (!active()) return
+      attach.stop()
+      watch = update
       const check = () => {
-        if (returns.get(hostId) !== stop) return
+        if (!active()) return
         const session = sessionOf(hostId)
         if (
           !current() ||
@@ -385,12 +424,12 @@ export function takeScreenBack(handover: ScreenHandover): void {
           return
         }
         if (session.phase !== 'live' || !session.viewerId) return
-        const expected = handover.watchOnly ? 'view' : mode
-        if (granted() !== expected || session.mode !== expected) {
+        if (mode === 'view' && granted() === 'control') return
+        if (granted() !== mode || session.mode !== mode) {
           endReturn(hostId)
           return
         }
-        stop()
+        attach.stop()
         window.kettu.screenWindows?.close(hostId, win.requestId)
       }
       unsubscribe = useRemoteDesktopSessionsStore.subscribe(check)
@@ -398,7 +437,6 @@ export function takeScreenBack(handover: ScreenHandover): void {
     },
   }
   useScreenWindowsStore.setState((s) => ({ returning: { ...s.returning, [hostId]: attach } }))
-  openRemoteDesktop(hostId, hostName)
 }
 
 /** Test-only helper to clear module state cleanly between cases. */
@@ -406,8 +444,7 @@ export function resetScreenWindowsForTest(): void {
   for (const pending of pendingOpens.values()) pending.stopSub?.()
   pendingOpens.clear()
   takenMeta.clear()
-  for (const stop of returns.values()) stop()
-  returns.clear()
+  for (const screen of Object.values(useScreenWindowsStore.getState().returning)) screen.stop()
   keptHosts = undefined
   useScreenWindowsStore.setState({ windows: [], returning: {}, opening: {} })
 }

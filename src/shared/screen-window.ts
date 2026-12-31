@@ -81,12 +81,18 @@ export interface ScreenWindowsApi {
   focus(hostId: string): void
   /** Has the window hand its screen back, which comes as a `show-screen` command. */
   askBack(hostId: string): void
+  /** Mark a voluntary release in the window that actually holds control. */
+  handBack(hostId: string, requestId: string, id: string, cancel: boolean): Promise<void>
   close(hostId: string, requestId?: string): void
 }
 
 /** Their part of the calls a page makes to main. */
 export interface ScreenWindowInvokes {
   'screen-windows:list': { args: []; result: ScreenWindowState[] }
+  'screen-window:hand-back': {
+    args: [hostId: string, requestId: string, id: string, cancel: boolean]
+    result: void
+  }
   /** What the calling window, one that shows a computer's screen, is to show. */
   'screen-window:target': { args: []; result: ScreenHandover | null }
   /** This computer's clipboard, for a page that shows another one's screen. */
@@ -103,6 +109,7 @@ export interface ScreenWindowEvents {
   'screen-window:last-frame': ScreenWindowLastFrame
   /** To such a window: the main window wants its screen. */
   'screen-window:asked-back': null
+  'screen-window:mark-hand-back': { id: string; cancel: boolean }
   'remote-desktop:system-key': { id: number; event: SystemKeyEvent }
 }
 
@@ -119,6 +126,7 @@ export interface ScreenWindowSends {
   'screen-window:failed': [error: ScreenWindowError]
   'screen-window:last-frame': [dataUrl: string]
   'screen-window:give-back': [handover: ScreenHandover]
+  'screen-window:hand-back-marked': [id: string]
   'screen-window:close-own': []
 }
 
@@ -151,6 +159,9 @@ export interface ScreenWindowApi {
     giveBack(handover: ScreenHandover): void
     /** The main window asks for the screen. */
     onAskedBack(listener: () => void): () => void
+    onHandBack(
+      listener: (intent: ScreenWindowEvents['screen-window:mark-hand-back']) => void,
+    ): () => void
     close(): void
   }
 }
