@@ -2173,6 +2173,24 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       },
     )
 
+    it.each([true, false])(
+      'checks whether this code is already in use after a competing save (saved: %s)',
+      async (saved) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const input = { teamId, ...(await newCode(owner)) }
+        const path = `/api/v1/teams/${teamId}/chain`
+        between = async (url, forward) => {
+          if (url !== path) return forward()
+          if (saved) await forward()
+          return Response.json({ error: 'chain_conflict' }, { status: 409 })
+        }
+        const result = await owner.rotateTeamRecoveryCode(input)
+        expect(result).toMatchObject(saved ? { ok: true } : { ok: false, code: 'chain_conflict' })
+        expect(sent.filter((x) => x === 'POST ' + path)).toHaveLength(1)
+      },
+    )
+
     it('asks for a fresh code after fifteen minutes', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const { teamId } = await bootstrapTeam(owner)

@@ -5921,7 +5921,8 @@ export class TeamManager {
           ? await http.appendProjectChain(teamId, projectId, request)
           : await http.appendTeamChain(teamId, request)
         if (!res.ok) {
-          if (uncertainWrite(res)) {
+          // A transport can replay the same POST after losing the first reply.
+          if (uncertainWrite(res) || res.errorCode === 'chain_conflict') {
             const fresh = await refresh()
             if (!fresh) return unknown
             if (fresh === 'accepted') return done()
