@@ -1021,7 +1021,9 @@ function MemoriesSummary({ bot }: { bot: ImportBotCandidate['bot'] }) {
   const { t } = useTranslation('bots')
   if (bot.memories.length === 0) return <span>{t('importDialog.none')}</span>
   const hasIndex = bot.memories.some((m) => m.filename.toUpperCase() === 'MEMORY.MD')
-  const topicCount = hasIndex ? bot.memories.length - 1 : bot.memories.length
+  // A single large file can occupy several items in an offline preview.
+  const files = new Set(bot.memories.map((m) => m.filename))
+  const topicCount = hasIndex ? files.size - 1 : files.size
   if (hasIndex && topicCount > 0) {
     return <span>{t('importDialog.memoriesWithIndex', { count: topicCount })}</span>
   }

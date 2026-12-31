@@ -42,6 +42,7 @@ import type { AppStore } from '../state/AppStore';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import { HostCallError, ownAnswers } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
+import { scaledFont } from '../theme/Typography';
 import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -109,6 +110,7 @@ export struct WorkflowDetailPage {
   @State pickingStep: WorkflowStep | undefined = undefined;
   @State approving: boolean = false;
   @State refreshingSource: boolean = false;
+  @State barHeight: number = 0;
   @State confirmRemove: boolean = false;
   @State removing: boolean = false;
   @State removeUnsupported: boolean = false;
@@ -877,13 +879,14 @@ export struct WorkflowDetailPage {
             Row({ space: 6 }) {
               YuyuIcon({ icon: 'git-compare', iconSize: 14, tint: this.palette.control });
               Text(workflowVersionCopy(this.lang).compareNewVersion)
-                .fontSize(13)
+                .flexShrink(1)
+                .fontSize(scaledFont(13, this.store.textSizeIndex))
                 .fontWeight(600)
                 .fontColor(this.palette.control);
             }
           }
-          .height(34)
-          .padding({ left: 12, right: 12 })
+          .constraintSize({ minHeight: 34 })
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
           .borderRadius(10)
           .backgroundColor(this.palette.card)
           .onClick((): void => {
@@ -1045,18 +1048,20 @@ export struct WorkflowDetailPage {
                       Text(this.hasApprovedDiff()
                         ? workflowCopy(this.lang).workflowViewChanges
                         : workflowCopy(this.lang).workflowViewFile)
-                        .fontSize(13)
+                        .flexShrink(1)
+                        .fontSize(scaledFont(13, this.store.textSizeIndex))
                         .fontWeight(600)
                         .fontColor(this.palette.control);
                       if (this.hasApprovedDiff()) {
                         Text(`+${this.diffStats().added} -${this.diffStats().removed}`)
-                          .fontSize(11.5)
+                          .flexShrink(1)
+                          .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                           .fontColor(this.palette.ink3);
                       }
                     }
                   }
-                  .height(34)
-                  .padding({ left: 12, right: 12 })
+                  .constraintSize({ minHeight: 34 })
+                  .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                   .borderRadius(10)
                   .backgroundColor(this.palette.card)
                   .onClick((): void => {
@@ -1234,7 +1239,7 @@ export struct WorkflowDetailPage {
           }
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 14, bottom: this.bottomInset + 96 })
+        .padding({ left: 16, right: 16, top: 14, bottom: Math.max(this.bottomInset + 96, this.barHeight + 12) })
         .alignItems(HorizontalAlign.Start);
       }
       .align(Alignment.Top)
@@ -1253,12 +1258,12 @@ export struct WorkflowDetailPage {
           if (this.canRemove()) {
             Button({ type: ButtonType.Normal }) {
               Text(workflowCopy(this.lang).workflowDelete)
-                .fontSize(14)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.danger);
             }
-            .height(40)
-            .padding({ left: 16, right: 16 })
+            .constraintSize({ minHeight: 40, maxWidth: '42%' })
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
             .borderRadius(12)
             .backgroundColor(this.palette.dangerTint)
             .onClick((): void => { this.openRemoveConfirm(); });
@@ -1273,12 +1278,14 @@ export struct WorkflowDetailPage {
                   YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.onFill });
                 }
                 Text(this.approving ? workflowCopy(this.lang).workflowApproving : workflowCopy(this.lang).workflowApprove)
-                  .fontSize(14)
+                  .flexShrink(1)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontWeight(600)
                   .fontColor(this.palette.onFill);
               }
             }
-            .height(40)
+            .constraintSize({ minHeight: 40 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .layoutWeight(1)
             .borderRadius(12)
             .backgroundColor(this.hostOnline() ? this.palette.control : this.palette.disabled)
@@ -1289,12 +1296,14 @@ export struct WorkflowDetailPage {
               Row({ space: 6 }) {
                 YuyuIcon({ icon: 'play', iconSize: 14, tint: this.hostOnline() ? this.palette.onFill : '#FFFFFF' });
                 Text(workflowCopy(this.lang).workflowRunNow)
-                  .fontSize(14)
+                  .flexShrink(1)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontWeight(600)
                   .fontColor(this.hostOnline() ? this.palette.onFill : '#FFFFFF');
               }
             }
-            .height(40)
+            .constraintSize({ minHeight: 40 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .layoutWeight(1)
             .borderRadius(12)
             .backgroundColor(this.hostOnline() ? this.palette.control : this.palette.disabled)
@@ -1318,7 +1327,8 @@ export struct WorkflowDetailPage {
         .clip(true);
       }
       .width('100%')
-      .padding({ left: 14, right: 14, bottom: this.bottomInset + 10 });
+      .padding({ left: 14, right: 14, bottom: this.bottomInset + 10 })
+      .onAreaChange((_old: Area, area: Area): void => { this.barHeight = Number(area.height); });
     }
   }
 
@@ -1892,6 +1902,7 @@ export struct WorkflowDetailPage {
           }
           .width('100%')
           .constraintSize({ maxHeight: 460 })
+          .flexShrink(1)
           .scrollBar(BarState.Auto);
 
           if (this.versionEditNote().length > 0) {
@@ -1905,12 +1916,12 @@ export struct WorkflowDetailPage {
           Row({ space: 10 }) {
             Button({ type: ButtonType.Normal }) {
               Text(workflowVersionCopy(this.lang).later)
-                .fontSize(14)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink);
             }
-            .height(40)
-            .padding({ left: 16, right: 16 })
+            .constraintSize({ minHeight: 40, maxWidth: '42%' })
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
             .borderRadius(12)
             .backgroundColor(this.palette.subtle)
             .onClick((): void => { this.closeFileModal(); });
@@ -1927,12 +1938,14 @@ export struct WorkflowDetailPage {
                   : (this.versionDecision().choosesVersion
                     ? workflowVersionCopy(this.lang).useNew
                     : workflowVersionCopy(this.lang).approveNew))
-                  .fontSize(14)
+                  .flexShrink(1)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontWeight(600)
                   .fontColor(this.palette.onFill);
               }
             }
-            .height(40)
+            .constraintSize({ minHeight: 40 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .layoutWeight(1)
             .borderRadius(12)
             .backgroundColor(this.versionDecision().canApprove ? this.palette.control : this.palette.disabled)
@@ -2036,6 +2049,7 @@ export struct WorkflowDetailPage {
           }
           .width('100%')
           .constraintSize({ maxHeight: 440 })
+          .flexShrink(1)
           .borderRadius(12)
           .backgroundColor(this.palette.codeBlock)
           .border({ width: 0.75, color: this.palette.lineSubtle })
@@ -2050,12 +2064,14 @@ export struct WorkflowDetailPage {
                   YuyuIcon({ icon: 'check', iconSize: 15, tint: this.palette.onFill });
                 }
                 Text(this.approving ? workflowCopy(this.lang).workflowApproving : workflowCopy(this.lang).workflowApprove)
-                  .fontSize(14)
+                  .flexShrink(1)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontWeight(600)
                   .fontColor(this.palette.onFill);
               }
             }
-            .height(40)
+            .constraintSize({ minHeight: 40 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .width('100%')
             .borderRadius(12)
             .backgroundColor(this.hostOnline() ? this.palette.control : this.palette.disabled)
@@ -2078,42 +2094,48 @@ export struct WorkflowDetailPage {
     Stack({ alignContent: Alignment.Center }) {
       Scrim({ tint: this.palette.scrim, onBack: (): void => { this.cancelRemove(); } });
 
-      Column({ space: 12 }) {
-        Text(workflowCopy(this.lang).workflowDelete)
-          .fontSize(16)
-          .fontWeight(600)
-          .fontColor(this.palette.ink);
-        Text(workflowCopy(this.lang).workflowDeleteConfirm)
-          .fontSize(13.5)
-          .lineHeight(19)
-          .fontColor(this.palette.ink2);
-        Row({ space: 10 }) {
-          Button({ type: ButtonType.Normal }) {
-            Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);
-          }
-          .height(38)
-          .layoutWeight(1)
-          .borderRadius(10)
-          .backgroundColor(this.palette.subtle)
-          .onClick((): void => { this.cancelRemove(); });
+      Scroll() {
+        Column({ space: 12 }) {
+          Text(workflowCopy(this.lang).workflowDelete)
+            .fontSize(scaledFont(16, this.store.textSizeIndex))
+            .fontWeight(600)
+            .fontColor(this.palette.ink);
+          Text(workflowCopy(this.lang).workflowDeleteConfirm)
+            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+            .lineHeight(scaledFont(19, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2);
+          Row({ space: 10 }) {
+            Button({ type: ButtonType.Normal }) {
+              Text(workflowCopy(this.lang).cancel).fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+            }
+            .constraintSize({ minHeight: 38 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .layoutWeight(1)
+            .borderRadius(10)
+            .backgroundColor(this.palette.subtle)
+            .onClick((): void => { this.cancelRemove(); });
 
-          Button({ type: ButtonType.Normal }) {
-            Text(workflowCopy(this.lang).workflowDelete).fontSize(14).fontWeight(600).fontColor('#FFFFFF');
+            Button({ type: ButtonType.Normal }) {
+              Text(workflowCopy(this.lang).workflowDelete).fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600).fontColor('#FFFFFF');
+            }
+            .constraintSize({ minHeight: 38 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .layoutWeight(1)
+            .borderRadius(10)
+            .backgroundColor(this.palette.danger)
+            .enabled(!this.removing)
+            .onClick((): void => { void this.handleRemove(); });
           }
-          .height(38)
-          .layoutWeight(1)
-          .borderRadius(10)
-          .backgroundColor(this.palette.danger)
-          .enabled(!this.removing)
-          .onClick((): void => { void this.handleRemove(); });
+          .width('100%');
         }
-        .width('100%');
+        .width('100%')
+        .padding(18)
+        .alignItems(HorizontalAlign.Start);
       }
       .width('86%')
-      .padding(18)
+      .constraintSize({ maxHeight: '85%' })
       .borderRadius(16)
-      .backgroundColor(this.palette.card)
-      .alignItems(HorizontalAlign.Start);
+      .backgroundColor(this.palette.card);
     }
     .width('100%')
     .height('100%');

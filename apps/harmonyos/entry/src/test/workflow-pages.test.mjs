@@ -943,3 +943,33 @@ test('removing a broken workflow from detail re-reads first and stops on changes
     }
   }
 });
+
+test('returning from an edited task refreshes the retained overview draft once, including a deletion', () => {
+  const { page, store, note, sent } = handedOver([]);
+  const other = newNote();
+  other.write('Separate draft');
+  store.workflowNote = (host, task) => host === 'a' && task === 'one' ? note : other;
+  note.write('First');
+  let shown = note.text();
+  let revision = store.workflowNoteRevision;
+  const back = () => {
+    page.aboutToDisappear();
+    if (revision !== store.workflowNoteRevision) shown = note.text();
+    revision = store.workflowNoteRevision;
+  };
+  page.editDraft('First');
+  back();
+  assert.equal(revision, 0);
+  for (const text of ['Second', '']) {
+    const before = revision;
+    page.editDraft('S');
+    page.editDraft(text);
+    assert.equal(store.workflowNoteRevision, before);
+    back();
+    assert.equal(shown, text);
+    back();
+    assert.equal(revision, before + 1);
+  }
+  assert.equal(other.text(), 'Separate draft');
+  assert.deepEqual(sent, []);
+});

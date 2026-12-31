@@ -1341,6 +1341,7 @@ struct Index {
   /** Takes a page whose work is done off the stack. Says whether it was in front, so what it made may open. */
   private finishPage(route: NavRoute): boolean {
     const front = this.topRoute()?.id === route.id;
+    if (!front && !this.navStack.some((r: NavRoute): boolean => r.id === route.id)) return false;
     this.navStack = this.navStack.filter((r: NavRoute): boolean => r.id !== route.id);
     return front;
   }
@@ -2364,6 +2365,37 @@ struct Index {
       } catch { /* fall through to hub */ }
     }
     this.openBot(hostId, botId);
+  }
+
+  private childCreated(route: NavRoute): (id: string) => void {
+    const owner = this.shellKey();
+    return (id: string): void => {
+      if (owner !== this.shellKey() || this.security.locked || securityLock.isLocked) return;
+      this.sessionCreated(route, id);
+    };
+  }
+
+  private botRemoved(route: NavRoute): () => void {
+    const owner = this.shellKey();
+    return (): void => {
+      if (owner !== this.shellKey()) return;
+      const kept = this.navStack.filter((r: NavRoute): boolean =>
+        r.hostId !== route.hostId || r.botId !== route.botId);
+      if (kept.length !== this.navStack.length) this.navStack = kept;
+      if (this.activeBotHostId !== route.hostId || this.activeBotId !== route.botId) return;
+      this.activeBotId = '';
+      this.activeBotHostId = '';
+      const top = this.topRoute();
+      if ((top?.kind === 'session' || top?.kind === 'subSessions') && top.sessionId) {
+        void this.store.openSession(top.sessionId);
+      } else {
+        this.store.closeSession();
+        if (top && (top.kind === 'bot_chat' || top.kind === 'bot_hub' || top.kind === 'bot')) {
+          this.activeBotHostId = top.hostId ?? '';
+          this.activeBotId = top.botId ?? '';
+        }
+      }
+    };
   }
 
   private openSubSessionPage(sessionId: string, kind: 'subSessions' | 'newSubSession'): void {
@@ -4328,10 +4360,7 @@ struct Index {
         store: this.store, parentId: route.sessionId!, palette: this.palette(),
         strings: this.strings(), isDark: this.isDark(), topInset: 0,
         onBack: (): void => { this.closePage(route); },
-        onCreated: (id: string): void => {
-          this.closePage(route);
-          this.openSessionInStack(id);
-        },
+        onCreated: this.childCreated(route),
       });
     } else if (route.kind === 'create') {
       NewSessionPage({
@@ -4980,6 +5009,7 @@ struct Index {
         topInset: 0,
         onBack: (): void => { this.closePage(route); },
         onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
+        onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onOpenRoutine: (hId: string, rId: string): void => this.openRoutine(hId, rId),
         onOpenTask: (hId: string, tId: string): void => this.openTask(hId, tId),
         onOpenTaskDocument: (hId: string, artId: string, ver: number, title: string): void =>
@@ -5040,18 +5070,7 @@ struct Index {
         isDark: this.isDark(),
         topInset: 0,
         onBack: (): void => { this.closePage(route); },
-        onDeleted: (): void => {
-          // Pop back past the deleted Bot's routes
-          const bid = route.botId;
-          this.navStack = this.navStack.filter((r: NavRoute): boolean => r.botId !== bid);
-          // Only its own chat closes. A conversation under it, or one opened since, stays.
-          if (this.activeBotId !== bid) return;
-          this.activeBotId = '';
-          this.activeBotHostId = '';
-          const top = this.topRoute();
-          if (top?.kind === 'session' && top.sessionId) void this.store.openSession(top.sessionId);
-          else this.store.closeSession();
-        },
+        onDeleted: this.botRemoved(route),
         onOpenChannel: (hId: string, bId: string, cKey: string): void => this.openBotChannelEntry(hId, bId, cKey),
         onOpenWebhook: (hId: string, bId: string, wId: string): void => this.openBotWebhook(hId, bId, wId),
         onOpenPanel: (hId: string, bId: string, tab: BotPanelTab): void => this.openBotPanel(hId, bId, tab),
