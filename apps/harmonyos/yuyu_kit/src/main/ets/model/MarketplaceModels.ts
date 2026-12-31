@@ -329,6 +329,7 @@ export interface MarketplaceInstalledRawSources {
   communityInstalled?: Object | null;
   connections?: Object | null;
   mcpChecks?: Object | null;
+  mcpKeys?: Object | null;
   mcpDiscovery?: Object | null;
   mcpToolChanges?: Object | null;
   themes?: Object | null;
@@ -1523,12 +1524,27 @@ export function mergeInstalledSources(
     themes: read('theme', Array.isArray(next.themes) || Array.isArray(themes?.['installed'] ?? themes?.['themes']),
       next.themes, last?.themes),
     mcpChecks: next.mcpChecks ?? last?.mcpChecks,
+    mcpKeys: next.mcpKeys,
     connections: next.connections ?? last?.connections,
     mcpToolChanges: next.mcpToolChanges ?? last?.mcpToolChanges,
     communityInstalled: standings ?? last?.communityInstalled,
     skillUpdates: updates ?? last?.skillUpdates,
   };
   return { sources, failed };
+}
+
+// An unreadable list cannot prove that a required header or environment input has a value.
+export function missingMcpInputs(server: Object | undefined, saved: string[] | undefined): boolean | undefined {
+  const spec = asRecord(asRecord(server)?.['spec']);
+  if (!spec) return false;
+  const fields = asArray(spec[spec['type'] === 'http' ? 'headers' : 'env']);
+  for (const field of fields) {
+    const input = asRecord(field);
+    if (input?.['input'] !== true || input['required'] !== true) continue;
+    if (saved === undefined) return undefined;
+    if (!saved.includes(asTrimmedString(input['name']))) return true;
+  }
+  return false;
 }
 
 export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): MarketplaceInstalledSummary {
@@ -1553,6 +1569,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
 
   const connectionsMap = asRecord(sources.connections);
   const checksMap = asRecord(sources.mcpChecks);
+  const keyNames = asRecord(sources.mcpKeys);
   const toolChangesByServer = new Map<string, number>();
   const rawChanges = asArray(sources.mcpToolChanges);
   for (let i = 0; i < rawChanges.length; i++) {
@@ -1658,6 +1675,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       const check = checksMap !== null ? asRecord(checksMap[itemId]) : null;
       const checkState = check !== null ? asTrimmedString(check['state']) : '';
       const changedTools = toolChangesByServer.get(itemId) ?? 0;
+      const missing = missingMcpInputs(srv, keyNames ? asStringArray(keyNames[itemId]) : undefined);
 
       let status: MarketplaceInstalledStatus = enabled ? 'ready' : 'off';
       let statusDetail: string | null = null;
@@ -1674,6 +1692,10 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
           attentionReason = 'Keys not confirmed';
           attentionKind = 'keys_held';
           attention.mcpKeys++;
+        } else if (missing !== false) {
+          status = 'needs_setup';
+          needsAttention = true;
+          if (missing) attentionKind = 'needs_setup';
         } else if (connState === 'needs-reconnect' || checkState === 'needs-sign-in') {
           status = 'needs_sign_in';
           statusDetail = conn !== null ? asOptionalString(conn['reason']) : null;

@@ -10,6 +10,7 @@ import {
   displayBuiltinSkillName,
   formatMemoryLayerList,
   groupPluginAllowances,
+  isHostVersionKnownOlderThan,
   listPluginPermissions,
   pickMemoryBackendText,
 } from '@yuyu/kit';
@@ -1103,6 +1104,10 @@ export struct MarketplaceAddFolderSheet {
         }
         this.pluginPlan = plan;
       } else {
+        const version = this.store.hostDetailsByHost?.[host]?.version?.trim() || this.store.hostById(host)?.version;
+        if (isHostVersionKnownOlderThan(version, '0.2.19')) {
+          throw new Error(formatRpcFailure('unknown_method', undefined, undefined, this.strings.language, undefined, this.hostName));
+        }
         this.bundleGuard = this.store.hostWriteGuard(host);
         const plan = await this.store.prepareLocalBundle(host, trimmed);
         if (host !== this.hostId || generation !== this.folderGeneration) {

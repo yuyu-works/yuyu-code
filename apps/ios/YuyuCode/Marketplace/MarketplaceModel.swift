@@ -163,7 +163,7 @@ final class MarketplaceModel {
   private(set) var skills: MarketSkills?
   private(set) var skillsError: String?
   private(set) var kept: MarketSettings?
-  var keys: [String: [String]] = [:]
+  var keys: [String: [String]]?
   /// The keys the computer holds until they are confirmed there, by server; not in `keys`.
   private(set) var heldKeys: [String: [String]] = [:]
   private(set) var connections: [String: MarketConnection] = [:]
@@ -405,12 +405,12 @@ final class MarketplaceModel {
   }
 
   func loadKeys() async {
-    if let read = try? await host.client.marketKeys() { keys = read }
+    keys = try? await host.client.marketKeys()
     if let read = try? await host.client.marketHeldKeys() { heldKeys = read }
   }
 
   /// The inputs of a kept server the computer has a value for, used or not.
-  func savedInputs(_ serverId: String) -> [String] { (keys[serverId] ?? []) + (heldKeys[serverId] ?? []) }
+  func savedInputs(_ serverId: String) -> [String] { (keys?[serverId] ?? []) + (heldKeys[serverId] ?? []) }
 
   private func loadConnections() async {
     let revision = accountRevision
@@ -942,6 +942,12 @@ final class MarketplaceModel {
       do {
         keys = try await host.client.setMarketKeys(serverId: server.id, values: filled)
       } catch {
+        keys = nil
+        if server.source == "manual", let onFailure {
+          let retry = String(localized: "Try again")
+          onFailure(String(localized: "\(server.title) is installed, but its keys weren't saved: \(retry)"), false)
+          return false
+        }
         show(
           String(localized: "\(server.title) is installed, but its keys weren't saved: \(error.localizedDescription)"),
           ok: false)

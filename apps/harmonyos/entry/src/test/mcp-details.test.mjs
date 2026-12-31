@@ -863,3 +863,16 @@ test('MCP details use the saved address and its key target version together', as
   assert.equal(page.server.spec.url, 'https://second.example');
   assert.equal(page.server.keyTargetVersion, 'b'.repeat(64));
 });
+
+test('a local MCP with missing or unreadable keys is never ready after reopening', async () => {
+  const { page, store, server } = detail({ id: 'local-mcpb:echo', source: 'manual',
+    spec: { type: 'stdio', command: 'example', env: [{ name: 'KEY', input: true, required: true }] } });
+  await page.loadAll();
+  assert.equal(page.summaryStatusLabel(page.server), page.mks().installedStatusNeedsSetup);
+  store.fetchMcpKeys = async () => ({ [server.id]: ['KEY'] });
+  await page.refreshKeys();
+  assert.equal(page.summaryStatusLabel(page.server), page.mks().installedStatusReady);
+  store.fetchMcpKeys = async () => { throw new Error('offline'); };
+  await page.refreshKeys();
+  assert.equal(page.summaryStatusLabel(page.server), 'Not checked yet');
+});

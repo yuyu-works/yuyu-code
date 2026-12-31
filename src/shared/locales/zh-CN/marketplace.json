@@ -4090,6 +4090,7 @@
       "done": "已卸载 {{name}}",
       "doneNote": "{{what}} 10 分钟内都能恢复",
       "doneSettings": "设置",
+      "reinstallFromFile": "如需重新安装，请打开原来的 .mcpb 文件。",
       "doneNoteHeld": "10 分钟内能撤销，原样恢复",
       "restored": "已恢复 {{name}}",
       "restoreFailed": "没能恢复 {{name}}：{{error}}",

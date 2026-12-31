@@ -86,6 +86,7 @@ export interface MarketControls {
   installFailed: string;
   installRetry: string;
   installUnconfirmed: string;
+  notCheckedYet: string;
   installCheck: string;
   selectComputer: string;
   replaceServer: string;
@@ -161,6 +162,7 @@ const CONTROLS_EN: MarketControls = {
   installFailed: "Couldn’t install the plugin",
   installRetry: "Check again and retry",
   installUnconfirmed: "Installation not confirmed",
+  notCheckedYet: "Not checked yet",
   installCheck: "Check installation status",
   selectComputer: "Select a computer",
   replaceServer: "Replace the existing MCP server “{name}” on {host} with “{new}”?",
@@ -236,6 +238,7 @@ const CONTROLS_ZH: MarketControls = {
   installFailed: "未能安装插件",
   installRetry: "重新检查并重试",
   installUnconfirmed: "结果待确认",
+  notCheckedYet: "待检查",
   installCheck: "检查安装结果",
   selectComputer: "请选择电脑",
   replaceServer: "要将「{host}」上已有的 MCP 服务「{name}」替换为「{new}」吗？",

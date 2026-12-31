@@ -936,6 +936,7 @@ fun MarketplaceScreen(
                                 installedPlugins = installedPlugins,
                                 ownPlugins = ownPlugins,
                                 settings = settings,
+                                keyNames = marketState.keyNames,
                                 connections = connections,
                                 mcpStatus = mcpStatus,
                                 mcpChecks = mcpChecks,

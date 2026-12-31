@@ -833,9 +833,7 @@ internal fun BundleConfigSheet(
     fun current() = open && !app.lock.locked.value && host.state.value.marketRoutes === routes
     val values = remember(install) {
         mutableStateMapOf<String, String>().apply {
-            plan.inputs.forEach { inp ->
-                put(inp.key, plan.previous?.get(inp.key) ?: inp.default.orEmpty())
-            }
+            putAll(plan.initialValues())
         }
     }
     var busy by remember(install) { mutableStateOf(false) }

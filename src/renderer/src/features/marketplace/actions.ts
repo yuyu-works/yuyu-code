@@ -350,6 +350,14 @@ export async function uninstallServer(
   const giveBack = await takeFromBots(scope, 'mcp', server)
   if (options?.quiet) return
   const name = () => serverTitle(scope, server)
+  if (isLocalBundleId(id)) {
+    // Cleanup may already have removed the files, so restoring the settings alone is unsafe.
+    toast(t('market.get.gone', { name: name() }), undefined, {
+      tone: 'success',
+      description: t('get.uninstall.reinstallFromFile'),
+    })
+    return
+  }
   toast(
     // Nothing of a remote one was ever installed.
     t(server.spec.type === 'http' ? 'market.get.removed' : 'market.get.gone', {

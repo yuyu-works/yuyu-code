@@ -13,6 +13,7 @@ import {
   formatTerminalNameList,
   isMcpServerAlsoInTerminal,
   isUnsupportedTerminalSettingError,
+  missingMcpInputs,
   mcpCheckFailure,
   mcpCheckSteps,
   mcpToolChangesCount,
@@ -201,6 +202,7 @@ export struct McpServerPage {
   @State private stopping: boolean = false;
   @State private toolChanges: McpToolChangesFull | null = null;
   @State private configuredKeys: string[] = [];
+  @State private keysKnown: boolean = false;
   /** Saved keys the computer asks about before it uses them; not in configuredKeys. */
   @State private heldKeys: string[] = [];
   @State private terminalRows: McpTerminalRow[] = [];
@@ -494,7 +496,7 @@ export struct McpServerPage {
         this.store.fetchMcpInsights(this.hostId, this.serverId).catch((): McpServerInsight[] => []),
         this.store.fetchMcpInstances(this.hostId, this.serverId).catch((): McpInstanceInfo[] | null => null),
         this.store.fetchMcpToolChanges(this.hostId).catch((): McpToolChangesFull[] => []),
-        this.store.fetchMcpKeys(this.hostId).catch((): Record<string, string[]> => ({})),
+        this.store.fetchMcpKeys(this.hostId).catch((): Record<string, string[]> | null => null),
         this.store.fetchMcpTerminalRows(this.hostId).catch((): McpTerminalRow[] => []),
         this.store.fetchMcpCalls(this.hostId, this.serverId, false, Date.now() - 7 * 24 * 3600 * 1000, '')
           .catch((): McpCallRecord[] => []),
@@ -524,7 +526,8 @@ export struct McpServerPage {
       if (this.toolChanges === previousTools) {
         this.toolChanges = results[5].find((c: McpToolChangesFull): boolean => c.serverId === this.serverId) ?? null;
       }
-      this.configuredKeys = results[6][this.serverId] ?? [];
+      this.keysKnown = results[6] !== null;
+      this.configuredKeys = results[6]?.[this.serverId] ?? [];
       this.terminalRows = results[7];
       const recentCalls = results[8];
       let latest = 0;
@@ -559,8 +562,10 @@ export struct McpServerPage {
 
   private async refreshKeys(): Promise<void> {
     try {
-      const map = await this.store.fetchMcpKeys(this.hostId);
-      if (this.alive) this.configuredKeys = map[this.serverId] ?? [];
+      const map = await this.store.fetchMcpKeys(this.hostId).catch((): Record<string, string[]> | null => null);
+      if (!this.alive) return;
+      this.keysKnown = map !== null;
+      this.configuredKeys = map?.[this.serverId] ?? [];
       const held = await this.store.fetchMcpHeldKeys(this.hostId);
       if (this.alive) this.heldKeys = held[this.serverId] ?? [];
     } catch {
@@ -1315,11 +1320,18 @@ export struct McpServerPage {
     }
   }
 
+  private missingInputs(srv: McpLibraryServer): boolean | undefined {
+    return missingMcpInputs(srv.raw, this.keysKnown ? this.configuredKeys : undefined);
+  }
+
   private summaryStatusLabel(srv: McpLibraryServer): string {
     const mks = this.mks();
     if (!srv.on) return mks.installedStatusOff;
     if (this.checking) return this.ms().checking;
     if (this.waitsForKeys()) return yuyuUiCopy(this.strings.language).mcpKeysHeld;
+    const missing = this.missingInputs(srv);
+    if (missing === undefined) return marketControls(this.strings.language).notCheckedYet;
+    if (missing) return mks.installedStatusNeedsSetup;
     if (mcpToolChangesHeld(this.toolChanges)) return mks.installedStatusNeedsReview;
     const c = this.effectiveCheck();
     if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') {
@@ -1334,7 +1346,7 @@ export struct McpServerPage {
 
   private summaryStatusFg(srv: McpLibraryServer): string {
     if (!srv.on) return this.palette.ink3;
-    if (this.waitsForKeys()) return this.palette.warning;
+    if (this.waitsForKeys() || this.missingInputs(srv) !== false) return this.palette.warning;
     if (mcpToolChangesHeld(this.toolChanges)) return this.palette.att;
     const c = this.effectiveCheck();
     if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.warning;
@@ -1344,7 +1356,7 @@ export struct McpServerPage {
 
   private summaryStatusBg(srv: McpLibraryServer): string {
     if (!srv.on) return this.palette.subtle;
-    if (this.waitsForKeys()) return this.palette.warningTint;
+    if (this.waitsForKeys() || this.missingInputs(srv) !== false) return this.palette.warningTint;
     if (mcpToolChangesHeld(this.toolChanges)) return this.palette.attTint;
     const c = this.effectiveCheck();
     if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.warningTint;

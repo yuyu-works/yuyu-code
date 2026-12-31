@@ -244,6 +244,12 @@ extension HostClient {
     try await call("market.bundlePrepare", ["id": .string(id)])
   }
 
+  /// Older hosts can stage a file but cannot register the resulting server.
+  public func bundlePrepareLocal(path: String, hostVersion: String?) async throws -> BundlePlan? {
+    guard !ModelPickerNoModelsNotice.isKnownOlderThan(hostVersion, "0.2.19") else { return nil }
+    return try await bundlePrepareLocal(path: path)
+  }
+
   /// Unpacks, checks and stages a local `.mcpb` file on the host; nothing of it runs.
   public func bundlePrepareLocal(path: String) async throws -> BundlePlan {
     try await call("market.bundlePrepareLocal", ["path": .string(path)])

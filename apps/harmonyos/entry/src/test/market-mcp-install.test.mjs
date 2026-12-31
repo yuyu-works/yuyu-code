@@ -1077,9 +1077,10 @@ test('an expired browser login cannot finish while its replacement is starting',
   assert.equal(s.page.earlyResults.size, 0);
 });
 
-async function localBundle() {
+async function localBundle(version = '0.2.19') {
   const s = install([]);
   const { store } = s.page;
+  store.hosts[1].version = version;
   const { MarketplaceAddFolderSheet } = load('components/MarketplaceAddSheets.ets', {
     ...kit, ...mcp, ...market, ...copy, ...sessions, ...strings, formatRpcFailure, yuyuUiCopy, DARK_PALETTE: {},
   });
@@ -1099,6 +1100,7 @@ async function localBundle() {
   store.requestHost = async (host, method, params) => {
     assert.equal(host, 'B');
     if (method === 'market.bundlePrepareLocal') {
+      s.prepared = true;
       return { token: 'once', name: 'Echo', version: server.version, type: 'node', inputs: [
         { key: 'channel', args: true }, { key: 'key', env: 'ECHO_KEY', secret: true, required: true },
       ] };
@@ -1112,6 +1114,7 @@ async function localBundle() {
     return result;
   };
   await sheet.handleContinue();
+  if (version !== '0.2.19') return { s, sheet, calls };
   assert.equal(sheet.bundlePlan?.token, 'once', sheet.errorText);
   sheet.bundleValues = { channel: ' room ', key: 'sample-secret' };
   return { s, sheet, server, calls };
@@ -1211,4 +1214,14 @@ test('a local reinstall preserves the latest restrictions and unknown settings o
   await installing;
   assert.deepEqual(s.done, ['added'], sheet.errorText);
   assert.deepEqual(s.B, [{ ...previous, ...server }]);
+});
+
+test('old computers are stopped before even staging a local file', async () => {
+  for (let patch = 14; patch <= 18; patch++) {
+    const { sheet, s, calls } = await localBundle('0.2.' + patch);
+    assert.match(sheet.errorText, /update/i);
+    assert.ok(!s.prepared);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(s.writes, []);
+  }
 });

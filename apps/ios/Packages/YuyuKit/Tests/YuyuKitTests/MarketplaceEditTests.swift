@@ -224,6 +224,38 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
   ])
 }
 
+@Test func requiredBundleInputsDependOnReadableKeyNamesAfterReopening() throws {
+  let raw: JSONValue = [
+    "id": "local-mcpb:echo", "title": "Echo", "name": "echo", "source": "manual",
+    "version": "1", "on": true, "agents": "all",
+    "spec": ["type": "stdio", "command": "node", "env": [
+      ["name": "API_KEY", "input": true, "required": true],
+      ["name": "OPTIONAL", "input": true, "required": false],
+    ]],
+  ]
+  let server: MarketServer = try raw.decode()
+  #expect(server.missingRequiredInputs(in: nil) == nil)
+  #expect(server.missingRequiredInputs(in: [:]) == true)
+  #expect(server.missingRequiredInputs(in: ["other": ["API_KEY"]]) == true)
+  #expect(server.missingRequiredInputs(in: [server.id: ["API_KEY"]]) == false)
+  #expect(makeServer(id: "test", name: "Test").missingRequiredInputs(in: nil) == false)
+}
+
+@Test func oldComputersDoNotStageLocalFilesButStillPrepareMarketplaceBundles() async throws {
+  let channel = MarketplaceEditChannel { _, _ in
+    ["token": "stage", "name": "Echo", "version": "1", "type": "node", "runs": "node", "inputs": []]
+  }
+  let client = HostClient(channel: channel)
+  for patch in 14...18 {
+    let plan = try await client.bundlePrepareLocal(path: "/echo.mcpb", hostVersion: "0.2.\(patch)")
+    #expect(plan == nil)
+  }
+  #expect(channel.recorded.isEmpty)
+  _ = try await client.bundlePrepare("abcdefghij")
+  _ = try await client.bundlePrepareLocal(path: "/echo.mcpb", hostVersion: "0.2.19")
+  #expect(channel.recorded.map(\.method) == ["market.bundlePrepare", "market.bundlePrepareLocal"])
+}
+
 @Test func localFileHasNoSingleOrMultiHostUpdateAction() async throws {
   let local = makeServer(id: "local-mcpb:echo-1234abcd", name: "echo")
   let registry = makeServer(id: "io.example/echo", name: "echo")

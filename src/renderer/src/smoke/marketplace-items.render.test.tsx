@@ -5,7 +5,8 @@ import type { CatalogServer, CatalogSkill } from '@shared/marketplace'
 import { Root } from '@renderer/app/root'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { emptyGetQueue } from '@shared/marketplace-get'
-import { installServer } from '@renderer/features/marketplace/actions'
+import * as notifications from '@renderer/components/ui/toast'
+import { installServer, uninstallServer } from '@renderer/features/marketplace/actions'
 import { checkInstalledMcpUpdate } from '@renderer/features/marketplace/detail-update-check'
 import { ListedSkillPage } from '@renderer/features/marketplace/listed-skill'
 import { McpProjectsChoice } from '@renderer/features/marketplace/mcp-server-tabs'
@@ -247,5 +248,41 @@ it('registers a local bundle as manual and never looks it up in the registry', a
     vi.unstubAllGlobals()
     update.mockRestore()
     catalog.mockRestore()
+  }
+})
+
+it('offers file reinstall instead of undo after removing a local bundle', async () => {
+  applyLanguage('en')
+  seedStores()
+  const state = useSettingsStore.getState()
+  const local = {
+    ...SERVER,
+    id: 'local-mcpb:notes',
+    source: 'manual' as const,
+    name: 'notes',
+    on: true,
+    agents: 'all' as const,
+    spec: { type: 'stdio' as const, command: 'node', args: ['notes.js'], env: [] },
+  }
+  const registry = { ...local, id: SERVER.id, source: 'registry' as const }
+  const update = vi.fn().mockResolvedValue(undefined)
+  useSettingsStore.setState({
+    settings: {
+      ...state.settings,
+      marketplace: { ...state.settings.marketplace, mcp: [local, registry] },
+    },
+    update,
+  })
+  const notice = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+  try {
+    await uninstallServer(LOCAL_SCOPE, local.id)
+    expect(update).toHaveBeenCalledWith({ marketplace: { mcpEdit: { remove: [local.id] } } })
+    expect(notice.mock.calls[0]![1]).toBeUndefined()
+    expect(notice.mock.calls[0]![2]?.description).toMatch(/\.mcpb/)
+    await uninstallServer(LOCAL_SCOPE, registry.id)
+    expect(notice.mock.calls[1]![1]?.onClick).toBeTypeOf('function')
+  } finally {
+    useSettingsStore.setState(state)
+    notice.mockRestore()
   }
 })

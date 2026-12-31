@@ -274,6 +274,15 @@ public enum MarketOAuthBrowserState {
 
 /// A server Kettu keeps, in the host settings' `marketplace.mcp`.
 public struct MarketServer: Hashable, Sendable, Codable, Identifiable {
+  /// A missing read cannot establish whether a required input has been supplied.
+  public func missingRequiredInputs(in saved: [String: [String]]?) -> Bool? {
+    let required = spec.inputs.filter(\.required)
+    if required.isEmpty { return false }
+    guard let saved else { return nil }
+    let names = saved[id] ?? []
+    return required.contains { input in !names.contains(input.name) }
+  }
+
   public var canCheckForUpdates: Bool { !id.hasPrefix("local-mcpb:") }
 
   /// The registry's name, or `manual:<uuid>`.

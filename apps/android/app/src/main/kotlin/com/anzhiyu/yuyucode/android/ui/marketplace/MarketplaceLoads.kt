@@ -79,7 +79,7 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
     val prev = state.value
     val nextSettings = runCatchingActive { host.client.marketplace() }.getOrDefault(prev.settings)
     val nextConnections = runCatchingActive { host.client.marketConnections() }.getOrDefault(prev.connections)
-    val nextKeyNames = runCatchingActive { host.client.marketKeys() }.getOrDefault(prev.keyNames)
+    val nextKeyNames = runCatchingActive { host.client.marketKeys() }.getOrNull()
     val nextPlugins = runCatchingActive { host.client.plugins() }.getOrDefault(prev.installedPlugins)
     val nextOwnPlugins = runCatchingActive { host.client.ownPlugins(refresh = false) }.getOrDefault(prev.ownPlugins)
     val nextWorkflows = runCatchingActive { host.client.workflows() }.getOrDefault(prev.workflowList)
@@ -105,7 +105,7 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
         cur.copy(
             settings = if (settingsChanged) cur.settings else nextSettings,
             connections = nextConnections,
-            keyNames = nextKeyNames,
+            keyNames = if (settingsChanged) null else nextKeyNames,
             installedPlugins = nextPlugins,
             ownPlugins = nextOwnPlugins,
             workflowList = nextWorkflows,
@@ -142,7 +142,7 @@ internal suspend fun MarketplaceStateHolder.loadAll(
             val prev = state.value
             val nextSettings = runCatchingActive { host.client.marketplace() }.getOrDefault(prev.settings)
             val nextConnections = runCatchingActive { host.client.marketConnections() }.getOrDefault(prev.connections)
-            val nextKeyNames = runCatchingActive { host.client.marketKeys() }.getOrDefault(prev.keyNames)
+            val nextKeyNames = runCatchingActive { host.client.marketKeys() }.getOrNull()
             val nextPlugins = runCatchingActive { host.client.plugins() }.getOrDefault(emptyList())
             val nextOwnPlugins = runCatchingActive { host.client.ownPlugins(refresh = refreshRemote) }.getOrNull()
             val nextWorkflows = runCatchingActive { host.client.workflows() }.getOrDefault(emptyList())
@@ -191,7 +191,7 @@ internal suspend fun MarketplaceStateHolder.loadAll(
                 cur.copy(
                     settings = if (settingsChanged) cur.settings else nextSettings,
                     connections = nextConnections,
-                    keyNames = nextKeyNames,
+                    keyNames = if (settingsChanged) null else nextKeyNames,
                     installedPlugins = nextPlugins,
                     ownPlugins = nextOwnPlugins,
                     workflowList = nextWorkflows,

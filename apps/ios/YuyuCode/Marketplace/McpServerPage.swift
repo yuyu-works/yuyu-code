@@ -529,7 +529,9 @@ struct McpServerPage: View {
   // MARK: Toolbar & actions
 
   private func handlePrimaryFix(server: MarketServer, check: McpCheck?, toolChanges: McpToolChanges?) {
-    if case .needsSignIn? = check {
+    if server.missingRequiredInputs(in: model.keys) == true && check != .keysHeld {
+      sheet = model.keysSheet(server)
+    } else if case .needsSignIn? = check {
       sheet = .connect(nil, server)
     } else if toolChanges != nil {
       sheet = .toolReview(serverId: server.id, title: server.title)
@@ -608,6 +610,13 @@ private struct McpInstalledHero: View {
     if !server.on {
       return (String(localized: "Off"), .neutral, nil)
     }
+    if check != .keysHeld {
+      switch server.missingRequiredInputs(in: model.keys) {
+      case true?: return (String(localized: "Needs setup"), .warn, .alert)
+      case nil: return (String(localized: "Not checked yet"), .neutral, nil)
+      case false?: break
+      }
+    }
     switch check {
     case .needsSignIn?:
       return (String(localized: "Sign in expired"), .warn, .alert)
@@ -642,6 +651,9 @@ private struct McpInstalledHero: View {
   }
 
   private var fixCTA: (title: LocalizedStringKey, note: String?)? {
+    if server.missingRequiredInputs(in: model.keys) == true && check != .keysHeld {
+      return ("Change keys…", nil)
+    }
     if case .needsSignIn? = check {
       let note =
         server.spec.oauthFlow == "device"

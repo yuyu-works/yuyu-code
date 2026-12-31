@@ -644,7 +644,7 @@ struct McpSettingsTab: View {
       return []
     }()
     if !entries.isEmpty {
-      let kept = model.keys[server.id] ?? []
+      let kept = model.keys?[server.id] ?? []
       let held = model.heldKeys[server.id] ?? []
       Section {
         ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in

@@ -147,7 +147,7 @@ fun McpServerDetailScreen(
 
     var settings by remember(host.id) { mutableStateOf(MarketSettings()) }
     var connection by remember(host.id, serverId) { mutableStateOf<MarketConnection?>(null) }
-    var keyNames by remember(host.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var keyNames by remember(host.id) { mutableStateOf<Map<String, List<String>>?>(null) }
     // Saved keys the computer asks about before it uses them; not in keyNames.
     var heldKeys by remember(host.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var check by remember(host.id, serverId) { mutableStateOf<McpCheck?>(null) }
@@ -179,7 +179,7 @@ fun McpServerDetailScreen(
     val server = remember(settings.mcp, serverId) { settings.mcp.firstOrNull { it.id == serverId } }
 
     suspend fun reloadKeys() {
-        keyNames = runCatching { host.client.marketKeys() }.getOrDefault(keyNames)
+        keyNames = runCatching { host.client.marketKeys() }.getOrNull()
         heldKeys = runCatching { host.client.marketHeldKeys() }.getOrDefault(heldKeys)
     }
 
@@ -360,7 +360,7 @@ fun McpServerDetailScreen(
                                 showSettingsSheet = true
                             },
                         )
-                        if (server?.spec?.inputs.orEmpty().isNotEmpty() || keyNames[serverId].orEmpty().isNotEmpty()) {
+                        if (server?.spec?.inputs.orEmpty().isNotEmpty() || keyNames?.get(serverId).orEmpty().isNotEmpty()) {
                             DropdownMenuItem(
                                 text = { Text(YuyuStrings.t("Keys & secrets"), color = colors.ink) },
                                 onClick = {
@@ -484,8 +484,7 @@ fun McpServerDetailScreen(
             val needsSignIn = server.on && hasOAuth && connection !is MarketConnection.Connected
             val changeCount = toolChanges?.count ?: 0
             val shownCheck = McpCheck.shown(check = check, oauth = hasOAuth, connection = connection)
-            val savedKeys = keyNames[server.id].orEmpty() + heldKeys[server.id].orEmpty()
-            val missingKeys = server.spec.inputs.filter { it.required && it.name !in savedKeys }
+            val missingKeys = server.missingRequiredInputs(keyNames)
             val keysHeld = server.on && shownCheck is McpCheck.KeysHeld
 
             // 1. Hero + status pill + primary fix CTA (matching m-and-gh)
@@ -547,7 +546,8 @@ fun McpServerDetailScreen(
                         changeCount > 0 -> (
                             YuyuStrings.tf("%lld tools changed", changeCount)
                         ) to "warn"
-                        missingKeys.isNotEmpty() -> YuyuStrings.t("Needs keys") to "warn"
+                        missingKeys == null -> YuyuStrings.t("Not checked yet") to "muted"
+                        missingKeys -> YuyuStrings.t("Needs keys") to "warn"
                         shownCheck is McpCheck.Error -> YuyuStrings.t("Could not reach") to "danger"
                         else -> YuyuStrings.t("Ready") to "ok"
                     }
@@ -625,7 +625,7 @@ fun McpServerDetailScreen(
                                 onClick = { showDiffSheet = true },
                             )
                         }
-                        missingKeys.isNotEmpty() -> {
+                        missingKeys == true -> {
                             MarketPillButton(
                                 text = YuyuStrings.t("Set up keys"),
                                 variant = MarketPillButtonVariant.Primary,
@@ -1391,7 +1391,7 @@ fun McpServerDetailScreen(
             host = host,
             server = target,
             expectedTargetVersion = opened.mcpKeyTargetVersions[serverId],
-            setKeys = keyNames[serverId].orEmpty().toSet(),
+            setKeys = keyNames?.get(serverId).orEmpty().toSet(),
             heldKeys = heldKeys[serverId].orEmpty().toSet(),
             onDismiss = { keyForm = null },
             onTargetChanged = { latest ->

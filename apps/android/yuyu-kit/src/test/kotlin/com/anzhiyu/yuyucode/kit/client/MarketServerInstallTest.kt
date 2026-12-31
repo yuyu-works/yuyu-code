@@ -28,6 +28,61 @@ class MarketServerInstallTest {
     private val registered = """{"marketplace":{},"mcpKeyTargetVersions":{"demo/github":"v2"}}"""
 
     @Test
+    fun `a reopened local server needs all required inputs on this computer`() {
+        val local = server.copy(id = "local-mcpb:echo", source = "manual", spec = McpSpec(
+            kotlinx.serialization.json.Json.parseToJsonElement("""{"type":"stdio","env":[
+                {"name":"KEY","input":true,"required":true},{"name":"EXTRA","input":true,"required":false}
+            ]}"""),
+        ))
+        assertEquals(null, local.missingRequiredInputs(null))
+        assertEquals(true, local.missingRequiredInputs(emptyMap()))
+        assertEquals(true, local.missingRequiredInputs(mapOf("elsewhere" to listOf("KEY"))))
+        assertEquals(false, local.missingRequiredInputs(mapOf(local.id to listOf("KEY"))))
+        assertEquals(false, server.missingRequiredInputs(null))
+    }
+
+    @Test
+    fun `old computers never stage local bundles and marketplace preparation still works`() = runTest {
+        val channel = FixtureChannel()
+            .respondJson("market.bundlePrepareLocal", """{"name":"Echo","token":"local"}""")
+            .respondJson("market.bundlePrepare", """{"name":"Echo","token":"market"}""")
+        val client = HostClient(channel)
+        for (patch in 14..18) {
+            assertEquals(null, client.bundlePrepareLocal("/echo.mcpb", "0.2.$patch"))
+        }
+        assertTrue(channel.recorded.isEmpty())
+        assertEquals("market", client.bundlePrepare("abcdefghij").token)
+        assertEquals("local", client.bundlePrepareLocal("/echo.mcpb", "0.2.19")?.token)
+    }
+
+    @Test
+    fun `untouched required switches submit false in both arguments and environment`() = runTest {
+        val plan = BundlePlan(token = "once", name = "Echo", inputs = listOf(
+            BundleInput("flag", "Flag", type = "boolean", required = true, args = true),
+            BundleInput("env", "Env", type = "boolean", required = true, env = "ENABLED"),
+            BundleInput("on", "On", type = "boolean", required = true, default = "true", args = true),
+            BundleInput("off", "Off", type = "boolean", required = true, default = "false", args = true),
+            BundleInput("prev", "Prev", type = "boolean", required = true, default = "false", args = true),
+        ), previous = mapOf("prev" to "true"))
+        val channel = FixtureChannel()
+            .respondJson("market.bundleCommit", """{"id":"kettu:abcdefghij","title":"Echo","publisher":"Demo",
+                "version":"1","spec":{"type":"stdio","command":"node","env":[{"name":"ENABLED","input":true,"required":true}]}}""")
+            .respondJson("settings.update", registered)
+            .respondJson("marketplace.setKeys", "{}")
+        val install = MarketBundleInstall(HostClient(channel), plan)
+        assertTrue(install.install(plan.initialValues(), emptyList(), {}))
+        val args = channel.recorded.first().params["values"]!!.jsonObject
+        assertEquals("false", args.str("flag"))
+        assertEquals("true", args.str("on"))
+        assertEquals("false", args.str("off"))
+        assertEquals("true", args.str("prev"))
+        val env = channel.recorded.last().params["patch"]!!.jsonObject["values"]!!.jsonObject
+        assertEquals("false", env.str("ENABLED"))
+        val text = plan.copy(inputs = listOf(BundleInput("text", "Text", type = "string", required = true)))
+        assertEquals("", text.initialValues()["text"])
+    }
+
+    @Test
     fun `same local bundle metadata does not rewrite settings or lose the key target`() = runTest {
         val id = "local-mcpb:echo-1234abcd"
         val channel = FixtureChannel()

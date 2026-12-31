@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentOwnPlugins
 import com.anzhiyu.yuyucode.kit.model.BuiltinSkillsResult
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
+import com.anzhiyu.yuyucode.kit.model.isHostVersionKnownOlderThan
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CommandsAndRolesResult
 import com.anzhiyu.yuyucode.kit.model.CommunityDirectory
@@ -451,6 +452,12 @@ suspend fun HostClient.reportCommunity(id: String, message: String) {
 
 suspend fun HostClient.bundlePrepare(id: String): BundlePlan =
     call("market.bundlePrepare", buildJsonObject { put("id", id) })
+
+/** Known old releases can stage files but cannot register the resulting server. */
+suspend fun HostClient.bundlePrepareLocal(path: String, hostVersion: String?): BundlePlan? {
+    if (isHostVersionKnownOlderThan(hostVersion, "0.2.19")) return null
+    return bundlePrepareLocal(path)
+}
 
 /** Stages and validates a local `.mcpb` bundle file on the host without running it. */
 suspend fun HostClient.bundlePrepareLocal(path: String): BundlePlan =
