@@ -61,7 +61,10 @@ function fixture(enabled = kit.IOS_PARITY_UI, initialPath = '/app') {
   const { PopEntry, PopMenu, popSections } = load('components/PopMenu.ets', parts);
   const { Drawer } = load('components/Drawer.ets', parts);
   const view = {};
-  Object.assign(parts, { PopEntry, popSections, Drawer: props => { view.drawer = props; },
+  Object.assign(parts, { PopEntry, popSections, Drawer: props => {
+    view.drawer = props;
+    if (props.open) view.openDrawer = props;
+  },
     PopMenu: props => { view.menu = props; }, YuyuProjectPage: props => { view.project = props; },
     EditProjectSheet: props => { view.editor = props; }, sessionWorktreeQuestion: (_, id) => ({ id }),
     askWorktreeRemoval: question => calls.push(['inspect', question.id]),
@@ -1675,7 +1678,7 @@ test('project Stop checks the live turn, project and lock again before dispatch'
 });
 
 test('project titles offer search above six choices and keep the selected project and host', () => {
-  const { store, page, render } = fixture();
+  const { store, page, render, view, Drawer } = fixture();
   const projects = store.hostProjectsByHost.a;
   for (let i = 0; i < 3; i++) projects.push({ name: 'Test ' + i, path: '/test' + i });
   const screen = render();
@@ -1687,15 +1690,19 @@ test('project titles offer search above six choices and keep the selected projec
   assert.equal(screen.pickingProject, true);
   assert.equal(screen.menuOpen, false);
   assert.equal(screen.entries.find(row => row.on).name, 'App');
-  screen.projectQuery = ' oThEr ';
-  assert.deepEqual(screen.filteredProjects().map(index => screen.entries[index].name), ['Other']);
-  const old = screen.entries[screen.filteredProjects()[0]];
-  screen.projectQuery = 'missing';
-  assert.equal(screen.filteredProjects().length, 0);
-  screen.selectProject(old);
+  textOn(screen);
+  const drawer = open(Drawer, { ...view.openDrawer, getUIContext: () => ui });
+  const type = text => all(drawer, 'TextInput')[0].onChange[0](text);
+  type(' oThEr ');
+  assert.doesNotMatch(textOn(drawer), /App|More|Test 1/);
+  const old = button(drawer, 'Other');
+  type('missing');
+  assert.match(textOn(drawer), /No results for/);
+  old.press();
   assert.equal(page.activePath, '/app');
-  screen.projectQuery = 'Other';
-  screen.selectProject(old);
+  type('Other');
+  button(drawer, 'Other').press();
+  drawer.aboutToDisappear();
   assert.equal(page.activePath, '/other');
   assert.equal(screen.pickingProject, false);
   const next = render();
