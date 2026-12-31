@@ -96,6 +96,30 @@ async function received(device: TestDevice, message: unknown): Promise<void> {
   await vi.waitFor(() => expect(device.messages).toContainEqual(message), { interval: 5 })
 }
 
+it.each(['ios', 'android', 'harmonyos', 'web', 'unknown'])(
+  'advertises media on native data routes according to the paired %s identity',
+  async (kind) => {
+    const env = await setup({ remoteDesktopMedia: true })
+    const key = await generateKeyPair()
+    await env.server.options.devices.add({
+      publicKey: Buffer.from(key.publicKey).toString('base64'),
+      name: 'Viewer',
+      kind,
+      platform: 'Mobile',
+      model: 'Test',
+      account: env.account,
+    })
+    for (const via of ['direct', 'lan-direct', 'p2p', 'own-relay'] as const) {
+      const lane = await env.connect(false, { role: 'data' }, key, { via })
+      const welcome = (await lane.first) as Welcome
+      expect(welcome.features.includes('remote-desktop-media'), via).toBe(
+        kind !== 'web' && kind !== 'unknown' && via !== 'own-relay',
+      )
+      lane.close()
+    }
+  },
+)
+
 describe('Paired Remote Desktop relay admission', () => {
   const media: MediaConnection = {
     peers: {} as MediaConnection['peers'],

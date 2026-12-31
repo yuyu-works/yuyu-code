@@ -20,7 +20,7 @@ import type { RemoteDesktopLanePortMessage } from '../main/remote-desktop/host-s
 import { PictureWrites } from './rd-picture-writes'
 import { MediaHost } from './rd-media/host'
 import { MEDIA_CHANNEL, type MediaConnection } from './rd-media/line'
-import { mediaRoute } from './rd-media-route'
+import { mediaDevice, mediaRoute } from './rd-media-route'
 import type { DataLaneRouter, IncomingLaneRequest } from './data-lane'
 
 const MAX_WAITING = 1024
@@ -310,7 +310,7 @@ export function bridgeRemoteDesktopDataLane(
     : connection
   const keyOf = (request: IncomingLaneRequest): string | undefined => {
     const id = request.meta?.viewerId
-    if (request.device.kind !== 'desktop' || typeof id !== 'string' || !id || id !== id.trim())
+    if (!mediaDevice(request.device.kind) || typeof id !== 'string' || !id || id !== id.trim())
       return
     if (dedicated) {
       if (
@@ -393,7 +393,7 @@ export function bridgeRemoteDesktopDataLane(
       return
     }
     const key = request.meta?.media === true && mediaConnection?.() ? keyOf(request) : undefined
-    // An untrusted client cannot opt a phone or an ordinary relay into the capture controls.
+    // An opt-in cannot override the paired device kind or the route policy.
     const meta =
       !key && request.meta?.media === true ? { ...request.meta, media: false } : request.meta
     log('info', `${stage} opening`)

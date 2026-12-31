@@ -1,34 +1,43 @@
 import { hostRequestLimit } from '../host-request-limits'
+import type { HostLink } from './link'
 
-/** The request's answer, or `timeout` once the limit a window gives its host passes. */
+/** With a link, give the host a full reply window each time it connects. */
 export function limited(
   method: string,
   start: (progress: () => void) => Promise<unknown>,
+  link?: Pick<HostLink, 'state' | 'onState'>,
 ): Promise<unknown> {
   const ms = hostRequestLimit(method)
   if (ms === null) return start(() => {})
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let unsubscribe: (() => void) | undefined
+  let settled = false
   return new Promise((resolve, reject) => {
     // The host may still receive this send. Stop waiting without cancelling delivery.
-    let settled = false
     const expire = () => {
-      settled = true
       reject({
         name: 'PortRequestError',
         code: 'timeout',
         message: `The host did not answer ${method} in ${ms / 1000} s`,
       })
     }
-    let timer = setTimeout(expire, ms)
+    let connected = !link || link.state.kind === 'connected'
     const progress = () => {
       if (settled) return
       clearTimeout(timer)
-      timer = setTimeout(expire, ms)
+      timer = connected ? setTimeout(expire, ms) : undefined
     }
-    start(progress)
-      .then(resolve, reject)
-      .finally(() => {
-        settled = true
-        clearTimeout(timer)
-      })
+    progress()
+    unsubscribe = link?.onState(({ kind }) => {
+      const up = kind === 'connected'
+      if (up === connected) return
+      connected = up
+      progress()
+    })
+    start(progress).then(resolve, reject)
+  }).finally(() => {
+    settled = true
+    clearTimeout(timer)
+    unsubscribe?.()
   })
 }

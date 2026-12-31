@@ -162,6 +162,7 @@ struct AcknowledgementsView: View {
         license("OpenSSL", "Apache-2.0", "https://github.com/openssl/openssl")
         license("JetBrains Mono", "OFL-1.1", "https://github.com/JetBrains/JetBrainsMono")
         license("Frost UI Serif", "OFL-1.1", "https://github.com/adobe-fonts/source-serif")
+        license("Lobe Icons", "MIT", "https://github.com/lobehub/lobe-icons")
         license("Simple Icons", "CC0-1.0", "https://simpleicons.org")
         SetRow(Text("Agent marks"), value: Text("Their owners'"))
         if let url = Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "txt") {

@@ -1294,7 +1294,6 @@ export class RemoteDesktopHostService {
       port.close()
       return
     }
-
     const fullCaller: RemoteDesktopCaller = { ...caller, kind: 'remote' }
     const route = caller.rdSessionId !== undefined ? 'rd-relay' : caller.via
     connectLanePort(
@@ -1338,6 +1337,7 @@ export class RemoteDesktopHostService {
         }
       },
       toPortError,
+      meta?.maxBitrateBps,
     )
   }
 

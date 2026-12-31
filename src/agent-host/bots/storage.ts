@@ -326,6 +326,8 @@ export type BotMainTurnSlot =
 /** A group chat's reply kept for the owner to send, with where it goes once sent. */
 export interface BotStoredChannelReply {
   id: string
+  /** The card this edit replaced, in case the thread had not saved the new copy yet. */
+  previousId?: string
   /** The Bot chat it waits in, its session and its card there. */
   chatId: string
   sessionId: string
@@ -467,6 +469,7 @@ function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
   const files = parseHeldReplyFiles(raw.files)
   return {
     id,
+    ...(text(raw.previousId) ? { previousId: text(raw.previousId)! } : {}),
     chatId,
     sessionId,
     entryId,
