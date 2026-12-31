@@ -4935,7 +4935,7 @@ export class SessionManager {
     let plan = false
     let activity = false
     let becameNonEmpty = false
-    if (live.replaying) this.replays.note(live, patches)
+    if (live.replaying) patches = this.replays.note(live, patches)
     for (const rawPatch of patches) {
       let patch = endThinking(live.thread.session, rawPatch)
       if (patch.op === 'entry.add') {

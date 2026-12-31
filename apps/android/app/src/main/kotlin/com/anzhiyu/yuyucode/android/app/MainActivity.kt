@@ -74,6 +74,7 @@ class MainActivity : AppCompatActivity() {
         /** Deep-link extras used by Glance widgets and shortcuts. */
         const val EXTRA_TASK_ID = "task_id"
         const val EXTRA_USAGE_QUOTA = "usage_quota"
+        const val EXTRA_OPEN_LIMIT_SESSION = "open_limit_session"
         const val EXTRA_OPEN_USAGE_HOST_ID = "open_usage_host_id"
         const val EXTRA_OPEN_ROUTINES_HOST_ID = "open_routines_host_id"
         const val EXTRA_OPEN_NEW_SESSION = "open_new_session"
@@ -354,7 +355,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!hostId.isNullOrBlank() && !sessionId.isNullOrBlank()) {
-            appModel.openSessionNotice(hostId, sessionId)
+            if (intent.getBooleanExtra(EXTRA_OPEN_LIMIT_SESSION, false)) {
+                appModel.openLimitSession(hostId, sessionId)
+            } else {
+                appModel.openSessionNotice(hostId, sessionId)
+            }
         }
     }
 }
