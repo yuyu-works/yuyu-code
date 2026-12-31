@@ -16,7 +16,6 @@ struct RemoteDesktopView: View {
   @AppStorage(RemoteDesktopMouseKeysPreference.touchKey) private var showsTouchMouseKeys = false
   @AppStorage("remoteDesktop.latency") private var showsLatency = true
   @State private var stream: RemoteDesktopStream
-  @State private var viewport = RemoteDesktopViewport()
   /// Until the window tells, both sides stay clear of a camera cutout.
   @State private var cutoutOnRight = true
   @State private var panelOpen = false
@@ -83,9 +82,8 @@ struct RemoteDesktopView: View {
     .onChange(of: host.app?.account.account?.profile.id) { _, _ in
       if stream.nodePrompt != nil { disconnectAndClose() }
     }
-    .onChange(of: stream.fitGeneration) { _, _ in
+    .onChange(of: stream.activeDisplayIndex) { _, _ in
       stream.stopScrollGlide()
-      viewport.reset()
     }
     .onChange(of: stream.canControl) { if !stream.canControl { stream.stopScrollGlide() } }
     .onChange(of: stream.canKeepKeyboard) { if !stream.canKeepKeyboard { typing = false } }
@@ -134,6 +132,10 @@ struct RemoteDesktopView: View {
   }
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
+    let video = RemoteDesktopViewport.Size(width: layout.video.width, height: layout.video.height)
+    let container = RemoteDesktopViewport.Size(width: layout.size.width, height: layout.size.height)
+    let position = stream.hasRenderedFrame ? stream.position : .init()
+    let viewport = position.viewport(video: video, container: container, covers: layout.covers)
     let sideways = layout.form == .sideways
     let showsToolbar = !typing && !dictating
     let safe = layout.safe
@@ -162,7 +164,10 @@ struct RemoteDesktopView: View {
           toolbar: showsToolbar ? layout.toolbar : nil, floating: layout.form == .roomy),
         keyboardTop: keyboardTop,
         covers: layout.covers,
-        viewport: $viewport
+        viewport: Binding(get: { viewport }, set: { next in
+          guard stream.hasRenderedFrame, !stream.isSwitchingDisplay, container.width > 0, container.height > 0 else { return }
+          stream.position = RemoteDesktopPosition(next, video: video, container: container)
+        })
       )
 
       if showsState { wakeSurface(stateOverlay(layout)) }
@@ -176,7 +181,7 @@ struct RemoteDesktopView: View {
 
       if showsLatency, !showsRouteCard {
         RemoteDesktopLatencyLabel(
-          stream: stream, layout: layout, picture: pictureUnderLatency(layout), onTap: toggleDiagnostics
+          stream: stream, layout: layout, picture: pictureUnderLatency(layout, viewport), onTap: toggleDiagnostics
         )
         .disabled(dictating)
         .offset(x: layout.latency.minX, y: layout.latency.minY)
@@ -197,7 +202,7 @@ struct RemoteDesktopView: View {
           RemoteDesktopPanel(
             host: host, layout: layout, stream: stream, touchMode: $touchMode, pointerSpeed: $pointerSpeed,
             showsMouseKeys: showsMouseKeysBinding, showsLatency: $showsLatency, showsDiagnostics: $showsDiagnostics,
-            onFit: viewport.scale > 1.01 ? { viewport.reset() } : nil, onRotate: rotate, onVoice: dictate,
+            onFit: viewport.scale > 1.01 ? { stream.position = .init() } : nil, onRotate: rotate, onVoice: dictate,
             onDisconnect: disconnectAndClose, onClose: closePanel
           )
           .transition(reduceMotion ? .opacity : .move(edge: layout.form == .upright ? .bottom : .trailing))
@@ -216,7 +221,7 @@ struct RemoteDesktopView: View {
 
   /// Where a finger around the delay is the computer's, from where the delay stands: nowhere while it is
   /// in the toolbar.
-  private func pictureUnderLatency(_ layout: RemoteDesktopLayout) -> CGRect? {
+  private func pictureUnderLatency(_ layout: RemoteDesktopLayout, _ viewport: RemoteDesktopViewport) -> CGRect? {
     var picture = layout.picture(in: viewport)
     if layout.form == .sideways {
       guard typing || dictating else { return nil }

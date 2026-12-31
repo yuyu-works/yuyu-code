@@ -123,7 +123,6 @@ final class RemoteDesktopStream {
   private(set) var codec: RemoteDesktopCodec = .h264
   var displays: [RemoteDesktopDisplay] { displaySwitch.displays }
   var activeDisplayIndex: Int { displaySwitch.activeIndex }
-  var fitGeneration: Int { displaySwitch.fitGeneration }
   private(set) var activeController: RemoteDesktopControllerInfo?
   private(set) var agentOperator: RemoteDesktopAgentOperator?
   private(set) var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
@@ -197,6 +196,9 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var resumingConnection = false
   @ObservationIgnored private var generation = 0
   private var displaySwitch = RemoteDesktopDisplaySwitch()
+  private static let recent = RemoteDesktopReturn()
+  private let page = UUID()
+  var position = RemoteDesktopPosition()
   private var displayGeneration: Int { displaySwitch.generation }
   /// The way the last picture came by, which the next one tries first.
   @ObservationIgnored private var lastRoute: RemoteDesktopBinarySession.Route?
@@ -422,6 +424,13 @@ final class RemoteDesktopStream {
       }
     #endif
     connectionState = host.state
+    if let account = host.app?.account {
+      let saved = Self.recent.enter(
+        page, account: account.signedInId.value, owner: account.pairingAccount, pairing: host, host: host.id)
+      displaySwitch.shown = saved?.display
+      position = saved?.position ?? .init()
+      quality = saved?.quality ?? .auto
+    }
     let messages = host.remoteDesktopMessages()
     messagesTask = Task { [weak self] in
       for await message in messages {
@@ -480,6 +489,9 @@ final class RemoteDesktopStream {
   func stop() {
     stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
+    if hasRenderedFrame, let display = displaySwitch.shown {
+      Self.recent.leave(page, (display, position, quality))
+    }
     started = false
     stopSound()
     privacy.end()
@@ -2030,7 +2042,9 @@ final class RemoteDesktopStream {
   private func pictureCame() {
     guard displaySwitch.needsPicture else { return }
     let first = !displaySwitch.gotPicture
+    let fit = displaySwitch.fitGeneration
     displaySwitch.rendered()
+    if fit != displaySwitch.fitGeneration { position = .init() }
     firstFrameWatchdog.markFirstFrameReceived()
     guard first else { return }
     hasRenderedFrame = true
