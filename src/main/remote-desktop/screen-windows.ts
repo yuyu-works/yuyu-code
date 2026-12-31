@@ -58,7 +58,8 @@ export class ScreenWindows {
   display(sender: WebContents, value: unknown): void {
     if (!value || typeof value !== 'object') return
     const message = value as DisplayAction
-    const origin = this.targetOf(sender)
+    const source = this.entryOf(sender)
+    const origin = source?.target
     if (message.type === 'open') {
       const target = parseScreenHandover(message.target)
       if (
@@ -79,21 +80,30 @@ export class ScreenWindows {
         requestId: randomUUID(),
         additional: true,
         mode: 'view',
+        watchOnly: target.watchOnly === 'owner' ? 'owner' : undefined,
         replaces: undefined,
         deferShow: false,
       })
       return
     }
-    if (
-      !screenHostId(message.viewerId) ||
-      !screenHostId(message.hostId) ||
-      (origin && message.hostId !== origin.hostId)
-    )
+    if (!screenHostId(message.hostId) || (origin && message.hostId !== origin.hostId)) return
+    if (message.type === 'owner') {
+      if (!Number.isFinite(message.choiceAt)) return
+      // Publish to the main page even if the sender disconnects before its next render.
+      if (source?.taken) this.setTaken(sender, 'owner', message.choiceAt)
+      // A disconnected display has no viewer id. Its window still owns the retry.
+      for (const { window, target } of this.byHost.values()) {
+        const peer = liveContents(window)
+        if (target.hostId === message.hostId && peer !== sender)
+          sendEvent(peer, 'screen-window:owner', message.choiceAt)
+      }
       return
+    }
+    if (!screenHostId(message.viewerId)) return
     if (message.type === 'state') {
-      if (!Number.isSafeInteger(message.index) || message.index < 0) return
-      const entry = this.entryOf(sender)
-      if (entry?.target.additional) entry.target.displayIndex = message.index
+      if (message.index !== null && (!Number.isSafeInteger(message.index) || message.index < 0))
+        return
+      if (origin?.additional) origin.displayIndex = message.index ?? undefined
       if (!this.watched.has(sender)) {
         this.watched.add(sender)
         sender.once('destroyed', () => this.displays.forget(sender))

@@ -6,6 +6,7 @@ import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-de
 import { hasCaptionButtons, isMac } from '@renderer/lib/platform'
 import {
   markHandBack,
+  mergeWindowChoice,
   remoteDesktopHandover,
   remoteDesktopSessionKey,
   useRemoteDesktopSessionsStore,
@@ -81,6 +82,13 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
     })
   }, [hostId, hostName, key, target])
   useEffect(() => screenApi.screen.onAskedBack(small?.restore ?? giveBack), [small, giveBack])
+  useEffect(
+    () =>
+      screenApi.screen.onOwner((choiceAt) =>
+        mergeWindowChoice(hostId, { watchOnly: 'owner', choiceAt }),
+      ),
+    [hostId],
+  )
   useEffect(() => screenApi.screen.onHandBack((intent) => markHandBack(hostId, intent)), [hostId])
 
   const attach = useMemo(

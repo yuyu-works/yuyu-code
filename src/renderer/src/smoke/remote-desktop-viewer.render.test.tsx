@@ -22,6 +22,7 @@ const standalone = vi.hoisted(() => ({
   failed: vi.fn(),
   giveBack: vi.fn(),
   onAskedBack: () => () => {},
+  onOwner: () => () => {},
   onHandBack: () => () => {},
   saveLastFrame: vi.fn(),
 }))

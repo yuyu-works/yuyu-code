@@ -11,6 +11,7 @@ const fake = await vi.hoisted(async () => ({
   create: vi.fn(),
   send: vi.fn(),
   open: vi.fn(),
+  show: vi.fn(),
   screen: Object.assign(new (await import('node:events')).EventEmitter(), {
     getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 800 } }),
     getDisplayMatching: vi.fn(),
@@ -35,7 +36,11 @@ vi.mock('../events', () => ({
   limitBroadcasts: vi.fn(),
   sendEvent: fake.event,
 }))
-vi.mock('../window', () => ({ createScreenWindow: fake.create, currentWindow: () => null }))
+vi.mock('../window', () => ({
+  createScreenWindow: fake.create,
+  currentWindow: () => null,
+  showMainWindow: fake.show,
+}))
 vi.mock('../log', () => ({ createLogger: () => ({ error: vi.fn() }) }))
 vi.mock('../renderer', () => ({ loadRenderer: async () => {} }))
 vi.mock('../../preload/ipc', () => ({ send: fake.send, subscribe: () => vi.fn() }))
@@ -364,7 +369,7 @@ it('opens a second display without moving the first and closes only the requeste
   const open = (hostId: string) =>
     handlers.get('screen-window:display')?.({ sender } as IpcMainEvent, {
       type: 'open',
-      target: { ...target, hostId, displayIndex: 1 },
+      target: { ...target, hostId, displayIndex: 1, watchOnly: 'user' },
     })
   const extra = make()
   open('different')
@@ -379,8 +384,9 @@ it('opens a second display without moving the first and closes only the requeste
     additional: true,
   })
   expect(windows.targetOf(peer)?.requestId).not.toBe('primary')
+  expect(windows.targetOf(peer)?.watchOnly).toBeUndefined()
   windows.setTaken(peer)
-  const join = (sender: IpcMainEvent['sender'], viewerId: string, index: number) =>
+  const join = (sender: IpcMainEvent['sender'], viewerId: string, index: number | null) =>
     handlers.get('screen-window:display')?.({ sender } as IpcMainEvent, {
       type: 'state',
       hostId: 'a',
@@ -403,13 +409,49 @@ it('opens a second display without moving the first and closes only the requeste
   expect(extra.focus).toHaveBeenCalledOnce()
   expect(windows.list().filter((w) => w.taken)).toHaveLength(2)
   fake.event.mockClear()
+  windows.setTaken(peer, 'user', 3)
+  expect(fake.event).not.toHaveBeenCalled()
+  handlers.get('screen-window:display')?.({ sender: peer } as IpcMainEvent, {
+    type: 'owner',
+    hostId: 'other',
+    choiceAt: 4,
+  })
+  expect(fake.event).not.toHaveBeenCalled()
+  handlers.get('screen-window:display')?.({ sender: peer } as IpcMainEvent, {
+    type: 'owner',
+    hostId: 'a',
+    choiceAt: 5,
+  })
+  expect(fake.event).toHaveBeenCalledExactlyOnceWith(sender, 'screen-window:owner', 5)
+  expect(windows.targetOf(peer)).toMatchObject({ watchOnly: 'owner', choiceAt: 5 })
+  fake.event.mockClear()
   windows.closeOf(sender)
   peers([])
   expect(extra.close).not.toHaveBeenCalled()
   expect(windows.list()).toHaveLength(1)
   expect(windows.targetOf(peer)?.displayIndex).toBe(1)
+  const main = new EventEmitter() as unknown as IpcMainEvent['sender']
+  const openFirst = () =>
+    handlers.get('screen-window:display')?.({ sender: peer } as IpcMainEvent, {
+      type: 'open',
+      target: { ...target, displayIndex: 0 },
+    })
+  join(main, 'page', 0)
+  openFirst()
+  expect(fake.show).toHaveBeenCalledOnce()
+  expect(fake.create).toHaveBeenCalledTimes(2)
+  fake.event.mockClear()
+  join(main, 'page', null)
   const reopened = make()
-  windows.open(target)
+  openFirst()
+  expect(fake.show).toHaveBeenCalledOnce()
+  expect(fake.create).toHaveBeenCalledTimes(3)
+  peers(['page'])
+  expect(
+    windows.targetOf(reopened.webContents as unknown as IpcMainEvent['sender'])?.displayIndex,
+  ).toBe(0)
+  openFirst()
+  expect(reopened.focus).toHaveBeenCalledOnce()
   windows.closeAll()
   expect(reopened.close).toHaveBeenCalledOnce()
   expect(extra.close).toHaveBeenCalledOnce()

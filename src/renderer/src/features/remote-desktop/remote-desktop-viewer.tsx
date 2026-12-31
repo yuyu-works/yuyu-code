@@ -292,7 +292,7 @@ export function RemoteDesktopViewer({
   const composingRef = useRef(false)
   const hasDrawnLiveFrameRef = useRef(false)
 
-  const siblings = useDisplayWindows(session, attach?.additional)
+  const siblings = useDisplayWindows(session, attach?.additional, pageNode?.ownerDocument)
   const phase = session?.phase ?? 'connecting'
   const reconnecting = phase === 'reconnecting' || phase === 'reconnecting-p2p'
   const mode = session?.mode ?? 'control'
@@ -301,7 +301,7 @@ export function RemoteDesktopViewer({
   const displays = session?.displays ?? []
   const activeDisplayIndex = session?.activeDisplayIndex ?? 0
   const activeController = session?.activeController ?? null
-  const agentOperator = session?.agentOperator ?? null
+  const agentOperator = siblings.peer ? null : (session?.agentOperator ?? null)
   const hasFirstFrame = session?.hasFirstFrame ?? false
   const heldFrame = session?.heldFrame ?? false
   const cursorIncluded = session?.cursorIncluded ?? true
@@ -763,7 +763,7 @@ export function RemoteDesktopViewer({
     mode === 'view' &&
     activeController &&
     activeController.viewerId !== viewerId &&
-    !siblings.local
+    !siblings.peer
       ? activeController
       : null
 
@@ -959,7 +959,7 @@ export function RemoteDesktopViewer({
     hasFirstFrame &&
     !cursorIncluded &&
     mode === 'view' &&
-    !siblings.local &&
+    !siblings.automatic &&
     cursor.visible
   const isRestrictedError =
     phase === 'error' &&
@@ -988,7 +988,7 @@ export function RemoteDesktopViewer({
 
   const confirmingPrivacy = !!confirmCover && confirmCover === privacy && !privacyControl?.disabled
   const showReadOnlyTag =
-    !siblings.local &&
+    !siblings.automatic &&
     mode === 'view' &&
     phase === 'live' &&
     hasFirstFrame &&
@@ -1219,7 +1219,9 @@ export function RemoteDesktopViewer({
                     className="k-rd-t k-rd-i k-rd-bar-readonly"
                     aria-pressed={mode === 'view'}
                     aria-label={readOnlyTooltip}
-                    disabled={phase !== 'live' || switching || !!otherController || siblings.local}
+                    disabled={
+                      phase !== 'live' || switching || !!otherController || siblings.automatic
+                    }
                     onClick={() => void handleToggleReadOnly()}
                   />
                 }
@@ -1315,7 +1317,7 @@ export function RemoteDesktopViewer({
                       <DropdownMenuCheckboxItem
                         checked={mode === 'view'}
                         disabled={
-                          phase !== 'live' || switching || !!otherController || siblings.local
+                          phase !== 'live' || switching || !!otherController || siblings.automatic
                         }
                         title={readOnlyTooltip}
                         onCheckedChange={() => void handleToggleReadOnly()}
@@ -1596,7 +1598,7 @@ export function RemoteDesktopViewer({
             <ReadOnlyTag
               key={sessionKey}
               canvas={canvasRef}
-              watching={mode === 'view' && !siblings.local}
+              watching={mode === 'view' && !siblings.automatic}
               visible={showReadOnlyTag}
               blocked={anyMenuOpen || confirmingPrivacy || !!consent}
               unavailable={!!otherController || notice?.code === 'permission_lost'}

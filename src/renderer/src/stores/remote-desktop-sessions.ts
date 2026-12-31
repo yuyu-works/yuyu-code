@@ -219,7 +219,8 @@ function commitSnapshot(
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
   }
   entry.snapshot = { ...entry.snapshot, ...patch }
-  if (patch.phase || patch.viewerId || patch.activeDisplayIndex !== undefined) syncDisplay(entry)
+  if (patch.phase || patch.viewerId || patch.activeDisplayIndex !== undefined || patch.watchOnly)
+    syncDisplay(entry, patch)
   if (reset && (wasPainted || restored || changedDisplay)) recoverDisplay(entry)
   else if (options?.confirmingSelection) recoverDisplay(entry, false)
   syncNativeCursor(entry)

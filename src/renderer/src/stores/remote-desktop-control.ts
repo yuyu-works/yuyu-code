@@ -48,7 +48,6 @@ export function displayController(session: Snapshot | null) {
   const holder = session?.activeController
   if (
     session?.mode !== 'view' ||
-    session.watchOnly ||
     !holder ||
     holder.callerKind === 'agent' ||
     !session.capabilities.includes(REMOTE_DESKTOP_CONTROL_FROM)
@@ -67,7 +66,7 @@ export class ViewerAccess {
   handBack?: { viewerId: string; id: string; cancel: () => void }
   display?: {
     viewerId: string
-    index: number
+    index: number | null
     leave: (replacing?: boolean) => void
     requested?: string
   }
@@ -616,10 +615,34 @@ export function createViewerControl(
     acceptRpcMode(entry, id, res)
   }
 
+  function switchDisplayControl(hostId: string | null, explicit = false) {
+    const entry = hostId && managed.get(hostId)
+    if (!entry || !entry.binary || !entry.access.display) return
+    const { snapshot, access } = entry
+    const from = displayController(snapshot)
+    if (
+      !from ||
+      snapshot.phase !== 'live' ||
+      !snapshot.hasFirstFrame ||
+      snapshot.locked ||
+      snapshot.notice?.code === 'permission_lost' ||
+      entry.access.display.requested === from ||
+      (!explicit && (snapshot.watchOnly || entry.sink?.small || entry.documentHidden))
+    )
+      return
+    if (explicit && snapshot.watchOnly) {
+      access.intent = 'desktop'
+      commitSnapshot(entry, choice())
+    }
+    entry.access.display.requested = from
+    entry.binary.send({ type: 'session.setMode', mode: 'control', from })
+  }
+
   async function toggleRemoteDesktopReadOnly(hostId: string | null): Promise<void> {
     const entry = managed.get(remoteDesktopSessionKey(hostId))
     if (!entry || entry.snapshot.phase !== 'live') return
     const { mode, activeController, viewerId } = entry.snapshot
+    if (displayController(entry.snapshot)) return switchDisplayControl(hostId, true)
     if (mode === 'view' && activeController && activeController.viewerId !== viewerId) return
     entry.access.cancelRequest()
     entry.access.intent = 'desktop'
@@ -630,16 +653,26 @@ export function createViewerControl(
   return {
     applyHandoff,
     probe,
-    syncDisplay(entry: ManagedSession) {
-      const { snapshot, access } = entry
-      const { hostId, activeDisplayIndex: index, phase } = snapshot
+    syncDisplay(entry: ManagedSession, patch: Partial<Snapshot>) {
+      const { snapshot, access, hostId } = entry
+      if (!hostId || typeof window === 'undefined') return
+      if (
+        snapshot.viewerId &&
+        patch.mode === 'view' &&
+        patch.watchOnly === 'owner' &&
+        patch.choiceAt
+      )
+        window.kettu?.displayWindows?.send({ type: 'owner', hostId, choiceAt: patch.choiceAt })
+      if (!patch.phase && !patch.viewerId && patch.activeDisplayIndex === undefined) return
+      const { phase } = snapshot
+      const index = phase === 'paused' ? null : snapshot.activeDisplayIndex
       const viewerId = entry.comeback.params().replaces ?? snapshot.viewerId
       const live = entry.binary && snapshot.viewerId && (phase === 'live' || phase === 'paused')
       if (live && access.display?.viewerId === viewerId && access.display?.index === index) return
       access.display?.leave(!!live)
       access.display = undefined
       snapshot.displayPeers = undefined
-      if (!live || !hostId || !viewerId || typeof window === 'undefined') return
+      if (!live || !viewerId) return
       const api = window.kettu?.displayWindows
       if (!api) return
       snapshot.displayPeers = null
@@ -657,24 +690,7 @@ export function createViewerControl(
       }
       api.send({ type: 'state', hostId, viewerId, index })
     },
-    switchDisplayControl(hostId: string | null) {
-      const entry = hostId && managed.get(hostId)
-      if (!entry || !entry.binary || !entry.access.display) return
-      const { snapshot } = entry
-      const from = displayController(snapshot)
-      if (
-        !from ||
-        snapshot.phase !== 'live' ||
-        !snapshot.hasFirstFrame ||
-        snapshot.locked ||
-        snapshot.agentOperator ||
-        snapshot.notice?.code === 'permission_lost' ||
-        entry.access.display.requested === from
-      )
-        return
-      entry.access.display.requested = from
-      entry.binary.send({ type: 'session.setMode', mode: 'control', from })
-    },
+    switchDisplayControl,
     prepareCardWindow,
     remoteDesktopHandover,
     mergeWindowChoice(hostId: string, selection: ScreenChoice) {

@@ -738,6 +738,7 @@ const target: ScreenHandover = {
 function windowBridge(standalone = false, smallScreen = async () => 'app-small') {
   let update!: (list: ScreenWindowState[]) => void
   let back!: () => void
+  let receiveOwner: ((at: number) => void) | undefined
   let signal: ((intent: { id: string; cancel: boolean }) => void) | undefined
   const close = vi.fn()
   const current = (watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number) =>
@@ -757,6 +758,12 @@ function windowBridge(standalone = false, smallScreen = async () => 'app-small')
     },
   }
   const screen = {
+    onOwner: (fn: (at: number) => void) => {
+      receiveOwner = fn
+      return () => {
+        receiveOwner = undefined
+      }
+    },
     taken: standalone ? vi.fn() : current,
     failed: vi.fn(),
     saveLastFrame: vi.fn(),
@@ -782,8 +789,17 @@ function windowBridge(standalone = false, smallScreen = async () => 'app-small')
     }),
   })
   initScreenWindows()
-  const extra = () => update([{ ...target, requestId: 'extra', taken: true, additional: true }])
-  return { current, extra, close, back: () => back(), closed: () => update([]) }
+  const extra = (watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number) =>
+    update([{ ...target, requestId: 'extra', taken: true, additional: true, watchOnly, choiceAt }])
+  return {
+    current,
+    extra,
+    screen,
+    owner: (at: number) => receiveOwner?.(at),
+    close,
+    back: () => back(),
+    closed: () => update([]),
+  }
 }
 
 it.each(['Hand back', 'Done', 'owner', 'failed', 'close', 'return', 'resume', 'retry'] as const)(
@@ -1565,10 +1581,21 @@ const twoDisplays = ['Built-in Display', 'Studio Display'].map((name, index) => 
 
 const sharedControl = ['session.controlFrom']
 
-it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
+const displayChanges = [
+  'resume owner',
+  'reconnect owner',
+  'return A first',
+  'return B first',
+  'hidden',
+  'agent',
+  'owner watch',
+  'user watch',
+  'small watch',
+]
+it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges])(
   'follows clicks between two real viewers: %s',
   async (kind) => {
-    windowBridge(true)
+    const bridge = windowBridge(true)
     const { DisplayWindows } = await import('@shared/screen-window')
     const updates = new Map<string, (update: DisplayUpdate) => void>()
     let delayed: DisplayUpdate | undefined
@@ -1578,7 +1605,10 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
     })
     const connect = (win: string) => {
       const api = {
-        send: (action: DisplayAction) => group.receive(win, action),
+        send: (action: DisplayAction) => {
+          if (action.type === 'owner' && win === 'main') bridge.owner(action.choiceAt)
+          else group.receive(win, action)
+        },
         subscribe: (next: (update: DisplayUpdate) => void) => {
           updates.set(win, next)
           return () => {
@@ -1593,22 +1623,42 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
     Object.defineProperty(window.kettu, 'remoteDesktop', {
       value: Object.create(originalApi.remoteDesktop, { clipboard: { value: { read, write } } }),
     })
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    let focus = 'main'
+    const quick = kind.startsWith('return ') || kind === 'hidden'
+    const otherWindow =
+      quick || kind === 'clicks'
+        ? (new TestWindow() as unknown as Window & typeof globalThis)
+        : null
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => focus === 'main')
+    if (otherWindow) {
+      vi.spyOn(otherWindow.document, 'hasFocus').mockImplementation(() => focus === 'window')
+      vi.spyOn(otherWindow.HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        drawImage: vi.fn(),
+      } as never)
+    }
+    const small = kind.startsWith('small')
+    const agent = kind === 'agent' ? { ...other, callerKind: 'agent' as const } : undefined
     connect('main')
     const stand = (
       <TooltipProvider>
         <ScreenRoot target={target} />
       </TooltipProvider>
     )
-    const t = mountPane('you', undefined, kind === 'small' ? stand : page)
-    t.ready('control', myself, undefined, true, sharedControl, twoDisplays)
-    await t.live()
+    const t = mountPane('you', undefined, small ? stand : page)
+    t.ready(
+      agent ? 'view' : 'control',
+      agent ?? myself,
+      agent && scout,
+      true,
+      sharedControl,
+      twoDisplays,
+    )
+    await t.live('v')
     await act(async () => {
       fireEvent(window, new Event('focus'))
     })
     const first = t.view.container.querySelector('.k-rd-stage')!
-    const child =
-      kind === 'small' ? (new TestWindow() as unknown as Window & typeof globalThis) : null
+    const child = small ? (new TestWindow() as unknown as Window & typeof globalThis) : null
     if (child) {
       vi.spyOn(window, 'open').mockReturnValue(child)
       vi.spyOn(child, 'close').mockImplementation(() => {})
@@ -1620,7 +1670,7 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
       })
       await t.live()
       expect(child.document.querySelector('canvas')).toBeTruthy()
-    } else if (kind === 'paused') {
+    } else if (kind === 'paused' || kind === 'resume owner') {
       t.view.rerender(<></>)
       expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('paused')
     }
@@ -1630,6 +1680,8 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
     const { TooltipProvider: Tips } = await import('@renderer/components/ui/tooltip')
     const fixtures = await import('./fixtures')
     fixtures.seedStores()
+    focus = kind.endsWith('watch') ? 'none' : 'window'
+    if (!small) bridge.screen.taken = bridge.extra
     connect('window')
     const { open, send, ready, live, change: changed, modes } = viewerLane('second', 1)
     otherSessions.resetRemoteDesktopSessionsForTest({
@@ -1648,14 +1700,23 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
           }}
         />
       </Tips>,
+      otherWindow
+        ? {
+            container: otherWindow.document.body.appendChild(
+              otherWindow.document.createElement('div'),
+            ),
+          }
+        : undefined,
     )
     const second = view.container.querySelector('.k-rd-stage')!
     const peer = { ...myself, viewerId: 'new-line' }
     const click = (stage: Element) => fireEvent.pointerDown(stage, { button: 0, pointerId: 1 })
     const noWarning = () => {
-      expect(document.querySelector('.k-rd-tag')).toBeNull()
-      expect(document.body.textContent).not.toContain('Other is controlling')
-      expect(document.body.textContent).not.toContain('Take over')
+      for (const el of [t.view.container, view.container]) {
+        expect(el.querySelector('.k-rd-tag')).toBeNull()
+        expect(el.textContent).not.toContain('Other is controlling')
+        expect(el.textContent).not.toContain('Take over')
+      }
     }
     const request = (from: string) => ({ type: 'session.setMode', mode: 'control', from })
     try {
@@ -1663,7 +1724,14 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
         'host',
         expect.objectContaining({ displayIndex: 1, mode: 'view' }),
       )
-      ready('view', myself, undefined, true, kind === 'old host' ? [] : sharedControl, twoDisplays)
+      ready(
+        'view',
+        agent ?? myself,
+        agent && scout,
+        true,
+        kind === 'old host' ? [] : sharedControl,
+        twoDisplays,
+      )
       await live('new-line')
       if (delayed) {
         noWarning()
@@ -1676,6 +1744,59 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
       expect(otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.hasFirstFrame).toBe(
         true,
       )
+      const toggle = async (stage: Element) =>
+        act(async () => {
+          fireEvent.click(stage.closest('.k-rd-page')!.querySelector('.k-rd-bar-readonly')!)
+        })
+      if (agent) {
+        click(second)
+        expect(modes()).toEqual([])
+        await act(async () => {
+          fireEvent.click(within(t.view.container).getByRole('button', { name: 'Take over' }))
+        })
+        t.change('control', myself)
+        changed('view', myself)
+        click(second)
+        click(second)
+        expect(modes()).toEqual([request('v')])
+        return
+      }
+      if (kind.endsWith('watch')) {
+        connect('main')
+        if (kind === 'user watch') await toggle(first)
+        t.change('view')
+        connect('window')
+        changed('view')
+        expect(otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe(
+          kind === 'user watch' ? undefined : 'owner',
+        )
+        await toggle(second)
+        expect(modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+        changed('control', peer)
+        t.change('view', peer)
+        focus = 'main'
+        fireEvent(window, new Event('focus'))
+        const surface = child?.document.body ?? t.view.container
+        expect(surface.textContent).not.toContain('Another device is in control')
+        expect(surface.textContent).not.toContain('Take over')
+        expect(surface.textContent).toContain('Read-only')
+        expect(t.modes()).toEqual(
+          kind === 'user watch' ? [{ type: 'session.setMode', mode: 'view' }] : [],
+        )
+        const before = t.modes().length
+        if (child) fireEvent.click(within(surface).getByRole('button', { name: 'Control here' }))
+        else {
+          click(first)
+          expect(t.modes()).toHaveLength(before)
+          await toggle(first)
+        }
+        expect(t.modes().slice(before)).toEqual([request('new-line')])
+        t.change('view', other)
+        changed('view', other)
+        expect(surface.textContent).toContain(child ? 'Another device is in control' : 'Take over')
+        expect(view.container.textContent).toContain('Take over')
+        return
+      }
       click(second)
       expect(t.modes()).toEqual([])
       if (kind === 'declined') changed('view', myself)
@@ -1687,10 +1808,68 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
       }
       noWarning()
       expect(modes()).toEqual([request('v')])
+      if (kind === 'resume owner' || kind === 'reconnect owner') {
+        const dropped = kind === 'reconnect owner'
+        if (dropped) {
+          vi.useFakeTimers()
+          act(() => t.emit({ type: 'closed', transportDropped: true }))
+        } else t.change('view', peer)
+        changed('control', peer)
+        changed('view')
+        if (dropped) {
+          await act(async () => vi.advanceTimersByTimeAsync(1))
+          vi.useRealTimers()
+          expect(t.opens).toEqual(['control', 'view'])
+          t.ready('view', null, undefined, true, sharedControl, twoDisplays)
+          await t.live('again')
+        } else {
+          t.change('view')
+          await act(async () => t.view.rerender(page))
+          await t.live('v')
+        }
+        expect(t.modes()).toEqual([])
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe('owner')
+        await toggle(t.view.container.querySelector('.k-rd-stage')!)
+        expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+        return
+      }
+      if (quick) {
+        if (otherWindow) fireEvent(otherWindow, new otherWindow.Event('blur'))
+        focus = 'main'
+        fireEvent(window, new Event('focus'))
+        click(first)
+        expect(t.modes()).toEqual([])
+        if (kind === 'hidden') setRemoteDesktopDocumentHidden('host', true)
+        if (kind === 'return B first') changed('control', peer)
+        t.change('view', peer)
+        if (kind !== 'return B first') changed('control', peer)
+        if (kind === 'hidden') {
+          expect(t.modes()).toEqual([])
+          return
+        }
+        expect(t.modes()).toEqual([request('new-line')])
+        t.change('control', myself)
+        changed('view', myself)
+        for (const el of [first, second])
+          fireEvent.keyDown(el, { key: 'ArrowRight', code: 'ArrowRight' })
+        const pressed = expect.objectContaining({
+          type: 'input',
+          event: expect.objectContaining({ code: 'ArrowRight' }),
+        })
+        expect(t.send).toHaveBeenCalledWith(pressed)
+        expect(send).not.toHaveBeenCalledWith(pressed)
+        expect(modes()).toEqual([request('v')])
+        return
+      }
       if (kind !== 'clicks') {
+        expect(group.find('host', 0)).toBe(kind === 'paused' ? undefined : 'main')
+        expect(
+          otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.displayPeers,
+        ).toContain('v')
         t.change('view', peer)
         changed('control', peer)
         noWarning()
+        expect(t.modes()).toEqual([])
         if (child) {
           const button = within(child.document.body).getByRole('button', { name: 'Control here' })
           fireEvent.click(button)
@@ -1704,14 +1883,19 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
       for (let i = 0; i < 5; i++) {
         read.mockResolvedValue({ kind: 'text', text: 'other' })
         if (i === 1) act(() => setRemoteDesktopDocumentHidden('host', true))
+        focus = 'window'
         click(second)
-        if (!i) fireEvent(window, new Event('blur'))
+        if (!i) {
+          focus = 'none'
+          fireEvent(window, new Event('blur'))
+        }
         expect(modes()).toEqual(Array(i + 1).fill(request('v')))
         expect(t.modes()).toHaveLength(i)
         t.change('view', peer)
         noWarning()
         changed('control', peer)
         if (!i) {
+          focus = 'window'
           fireEvent(window, new Event('focus'))
           fireEvent.keyDown(second, { key: 'ArrowLeft', code: 'ArrowLeft' })
           expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'input' }))
@@ -1726,6 +1910,8 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
               })
           })
         read.mockResolvedValue({ kind: 'text', text: 'local' })
+        expect(t.modes()).toHaveLength(i)
+        focus = 'main'
         click(first)
         expect(t.modes()).toEqual(Array(i + 1).fill(request('new-line')))
         t.change('control', myself)
@@ -1746,7 +1932,8 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
       expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe('owner')
       t.change('view', other)
       changed('view', other)
-      expect(document.querySelectorAll('.k-rd-tag')).toHaveLength(2)
+      for (const el of [t.view.container, view.container])
+        expect(el.querySelector('.k-rd-tag')).toBeTruthy()
       click(first)
       click(second)
       expect(t.modes()).toHaveLength(5)
@@ -1754,6 +1941,7 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused'])(
       expect(t.opens).toEqual(['control'])
       expect(open).toHaveBeenCalledOnce()
     } finally {
+      vi.useRealTimers()
       view.unmount()
       otherSessions.resetRemoteDesktopSessionsForTest()
     }

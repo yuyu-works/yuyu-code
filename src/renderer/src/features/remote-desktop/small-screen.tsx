@@ -81,6 +81,7 @@ function SmallPicture({
     return null
   }
   const message = status()
+  const label = message ?? (current.watchOnly ? t('viewer.readOnly') : null)
   const active = control && focused && !message && mode === 'control'
   useLayoutEffect(() => {
     const picture = canvas.current!
@@ -223,9 +224,9 @@ function SmallPicture({
           <Icon icon={Cancel01Icon} size={16} />
         </button>
       </header>
-      {message && (
-        <div role="status" title={message}>
-          {message}
+      {label && (
+        <div role="status" title={label}>
+          {label}
         </div>
       )}
       <footer>
@@ -233,7 +234,7 @@ function SmallPicture({
           <button
             type="button"
             onClick={() => {
-              if (!control && mode === 'view') switchDisplayControl(hostId)
+              if (!control && mode === 'view') switchDisplayControl(hostId, true)
               setControl(!control)
             }}
           >

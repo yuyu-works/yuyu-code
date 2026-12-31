@@ -148,6 +148,7 @@ function receive(list: readonly ScreenWindowState[]): void {
   })
   // A second display keeps its own stream; it never retires the main page's viewer.
   additional = current.filter((w) => w.additional)
+  for (const w of additional) if (w.taken && w.watchOnly === 'owner') mergeWindowChoice(w.hostId, w)
   const windows = current
     .filter((w) => !w.additional)
     .filter(

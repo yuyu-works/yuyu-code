@@ -10,6 +10,7 @@ import {
 export function useDisplayWindows(
   session: RemoteDesktopSessionSnapshot | null,
   additional?: boolean,
+  doc = document,
 ) {
   const [api] = useState(() => window.kettu.displayWindows)
   const hostId = session?.hostId
@@ -18,16 +19,24 @@ export function useDisplayWindows(
     if (from && hostId) switchDisplayControl(hostId)
   }, [from, hostId])
   const opening = useRef(!!additional)
+  const controlledHost = useRef<string | null>(null)
   useLayoutEffect(() => {
+    const lostControl = controlledHost.current === hostId && session?.mode === 'view'
+    controlledHost.current = session?.mode === 'control' ? (hostId ?? null) : null
     if (from === null || !session?.hasFirstFrame) return
-    if (opening.current && document.hasFocus()) activate()
+    const onFocus = () => {
+      if (!doc.hidden && doc.hasFocus()) activate()
+    }
+    if (opening.current || lostControl) onFocus()
     opening.current = false
-    if (!from) return
-    window.addEventListener('focus', activate)
-    return () => window.removeEventListener('focus', activate)
-  }, [from, session?.hasFirstFrame, activate])
+    const win = doc.defaultView
+    if (!win || !from) return
+    win.addEventListener('focus', onFocus)
+    return () => win.removeEventListener('focus', onFocus)
+  }, [from, hostId, session?.mode, session?.hasFirstFrame, activate, doc])
   return {
-    local: from !== undefined,
+    peer: from !== undefined,
+    automatic: from !== undefined && !session?.watchOnly,
     activate,
     open:
       api &&

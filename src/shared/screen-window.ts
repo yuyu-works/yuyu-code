@@ -16,9 +16,10 @@ import type { ClipboardText } from './remote-desktop-clipboard'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
 
-type Display = { hostId: string; viewerId: string; index: number }
+type Display = { hostId: string; viewerId: string; index: number | null }
 export type DisplayAction =
   | ({ type: 'state' } & Display)
+  | { type: 'owner'; hostId: string; choiceAt: number }
   | { type: 'leave'; hostId: string; viewerId: string }
   | { type: 'open'; target: ScreenHandover }
 export type DisplayUpdate = { hostId: string; viewerId: string; peers: string[] }
@@ -42,7 +43,7 @@ export class DisplayWindows<T> {
   }
 
   receive(win: T, action: DisplayAction) {
-    if (action.type === 'open') return
+    if (action.type === 'open' || action.type === 'owner') return
     const { hostId, viewerId } = action
     const group = this.groups.get(hostId) ?? new Map<T, Display>()
     if (action.type === 'leave') {
@@ -165,6 +166,7 @@ export interface ScreenWindowInvokes {
 /** Their part of what main tells a page. */
 export interface ScreenWindowEvents {
   'screen-window:displays': DisplayUpdate
+  'screen-window:owner': number
   'screen-windows:changed': ScreenWindowState[]
   'screen-window:open-failed': ScreenWindowFailure
   'screen-window:last-frame': ScreenWindowLastFrame
@@ -222,6 +224,7 @@ export interface ScreenWindowApi {
     saveLastFrame(dataUrl: string): void
     /** Goes on in the main window, which closes this one once it is connected. */
     giveBack(handover: ScreenHandover): void
+    onOwner(listener: (choiceAt: number) => void): () => void
     /** The main window asks for the screen. */
     onAskedBack(listener: () => void): () => void
     onHandBack(
