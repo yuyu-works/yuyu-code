@@ -1005,10 +1005,12 @@ export class SettingsStore {
       }
       target[field] = structuredClone(value)
     }
-    // A startModes patch merges entries. Explicitly clear any left only in the old file.
-    if (isRecord(patch.startModes)) {
-      for (const id of Object.keys(this.current.startModes)) {
-        if (!Object.hasOwn(patch.startModes, id)) patch.startModes[id] = null
+    // Per-agent patches merge entries. Explicitly clear any left only in the old file.
+    for (const key of ['startModes', 'atLimit'] as const) {
+      const entries = patch[key]
+      if (!isRecord(entries)) continue
+      for (const id of Object.keys(this.current[key])) {
+        if (!Object.hasOwn(entries, id)) entries[id] = null
       }
     }
     const remote = patch.remote as
@@ -1147,10 +1149,10 @@ export class SettingsStore {
         if (input === undefined) continue
         edited = true
         const saved = this.recovery[key]
-        // These two settings are patched one entry at a time. Even a choice equal to
+        // These settings are patched one entry at a time. Even a choice equal to
         // the old file is intentional, while its untouched siblings are still stale.
         if (
-          (key === 'startModes' || key === 'notifications.sounds') &&
+          (key === 'startModes' || key === 'atLimit' || key === 'notifications.sounds') &&
           isRecord(input) &&
           isRecord(saved)
         ) {
@@ -1284,10 +1286,12 @@ export class SettingsStore {
 
   removeAgent(agentId: AgentId): SettingsFile {
     const next = withoutAgent(this.current, agentId)
-    if (this.recovery && isRecord(this.recovery.startModes)) {
-      const modes = { ...this.recovery.startModes }
-      delete modes[agentId]
-      this.recovery.startModes = modes
+    for (const key of ['startModes', 'atLimit'] as const) {
+      const saved = this.recovery?.[key]
+      if (!this.recovery || !isRecord(saved)) continue
+      const entries = { ...saved }
+      delete entries[agentId]
+      this.recovery[key] = entries
     }
     return this.replace(next)
   }
