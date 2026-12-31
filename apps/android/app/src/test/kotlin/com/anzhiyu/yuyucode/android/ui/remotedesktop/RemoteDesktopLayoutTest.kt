@@ -68,7 +68,7 @@ class RemoteDesktopLayoutTest {
                 assertFalse(direct.toolbar.deflate(0.01f).overlaps(direct.picture))
             }
             val strip = layout.shortcuts
-            if (layout.sideways && layout.picture.left - input.insetLeft < 66f) {
+            if (layout.sideways && remoteDesktopLayout(base).picture.left - input.insetLeft < 66f) {
                 assertTrue(strip == null) { "$input" }
                 continue
             }
@@ -83,7 +83,7 @@ class RemoteDesktopLayoutTest {
                 assertFalse(strip.overlaps(target.deflate(0.01f))) { "$strip overlaps $target on $input" }
                 assertTrue(target.width >= 44f && target.height >= 44f)
                 assertFalse(targets.drop(i + 1).any { target.deflate(0.01f).overlaps(it) })
-                if (!layout.sideways) assertFalse(target.deflate(0.01f).overlaps(layout.picture)) { "$layout" }
+                assertFalse(target.deflate(0.01f).overlaps(layout.picture)) { "$layout" }
             }
             when {
                 layout.sideways -> {
@@ -104,6 +104,23 @@ class RemoteDesktopLayoutTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun landscapeMouseKeysUseTheOppositeBarWithoutScalingWhenSpaceAllows() {
+        val screen = input(874f, 402f, picture = 1728 to 1117).copy(showShortcuts = true)
+        val layout = remoteDesktopLayout(screen)
+        assertEquals(screen.picture.width, layout.picture.width, 0.01f)
+        assertTrue(checkNotNull(layout.shortcuts).right < layout.picture.left)
+        for (key in roundKeys + RemoteDesktopControl.WHEEL) {
+            val hit = layout.targets.getValue(key)
+            assertTrue(hit.left >= layout.picture.right - 0.01f && hit.right <= layout.toolbar.left)
+        }
+        val direct = remoteDesktopLayout(screen.copy(showMouseKeys = false))
+        assertEquals(screen.picture, direct.picture)
+        val small = remoteDesktopLayout(input(568f, 320f, picture = 1 to 1, bottom = 48f).copy(showShortcuts = true))
+        assertEquals(8, small.targets.size)
+        assertTrue(small.targets.values.none { it.deflate(0.01f).overlaps(small.picture) })
     }
 
     @Test
