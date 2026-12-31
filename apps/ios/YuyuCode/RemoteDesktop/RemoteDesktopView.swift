@@ -99,13 +99,18 @@ struct RemoteDesktopView: View {
     }
   }
 
-  private var showsMouseKeys: Bool {
+  private var preferredMouseKeys: Bool {
     touchMode == .direct ? showsTouchMouseKeys : showsPointerMouseKeys
+  }
+
+  private var showsMouseKeys: Bool {
+    RemoteDesktopHardwarePointer.showsKeys(
+      preferredMouseKeys, connected: stream.mouseConnected, native: stream.nativePointer)
   }
 
   private var showsMouseKeysBinding: Binding<Bool> {
     Binding(
-      get: { showsMouseKeys },
+      get: { preferredMouseKeys },
       set: { shown in
         if touchMode == .direct {
           showsTouchMouseKeys = shown
@@ -149,6 +154,7 @@ struct RemoteDesktopView: View {
         countsClicks: stream.countsClicks,
         hasStickyModifiers: stream.stickyModifiers.hasActiveModifiers,
         showsMouseKeys: showsMouseKeys,
+        pointerEnabled: stream.pointerLive && !showsState && !panelOpen && !dictating,
         keyboardTop: keyboardTop,
         covers: layout.covers,
         viewport: $viewport

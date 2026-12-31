@@ -1,5 +1,6 @@
 import AVFoundation
 import CryptoKit
+import GameController
 import Observation
 import UIKit
 import YuyuKit
@@ -152,7 +153,7 @@ final class RemoteDesktopStream {
   var isSwitchingDisplay: Bool { displaySwitch.awaitingFrame }
   /// The computer takes which click in a row one is, so that none has to wait for the next.
   private(set) var countsClicks = false {
-    didSet { mouseButtons.countsClicks = countsClicks }
+    didSet { pointer.countsClicks = countsClicks }
   }
   /// Local sticky modifiers (`meta`, `ctrl`, `alt`, `shift`) applied to the next click or key.
   var stickyModifiers = RemoteDesktopStickyModifiers()
@@ -215,7 +216,10 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var pendingJpegDecodes = 0
   @ObservationIgnored private var latestJpegSeq = 0
   @ObservationIgnored private var lastRecovery: ContinuousClock.Instant?
-  @ObservationIgnored private var mouseButtons = RemoteDesktopMouseButtons()
+  @ObservationIgnored private(set) var pointer = RemoteDesktopHardwarePointer()
+  var mouseConnected = !GCMouse.mice().isEmpty
+  var nativePointer = UIDevice.current.userInterfaceIdiom != .phone
+  var pointerLive: Bool { foreground && phase == .live && !isAskingHost }
   /// The on-screen mouse buttons a finger is on.
   @ObservationIgnored private var pressedKeys: Set<RemoteDesktopInputEvent.MouseButton> = []
   @ObservationIgnored private var leftKey = RemoteDesktopLeftKey()
@@ -516,6 +520,7 @@ final class RemoteDesktopStream {
   func releaseInput() {
     stopScrollGlide()
     inputs.clear()
+    sendReleases(pointer.release())
     releaseHeldButtons()
     sendReleases(hardwareKeys.releaseAll())
     stickyModifiers.clear()
@@ -882,6 +887,7 @@ final class RemoteDesktopStream {
         at: Self.monotonicSeconds()
       )
     else { return }
+    pointer.fingerMoved()
     cursorReconcileTask?.cancel()
     cursorReconcileTask = nil
     cursor = cursorSync.cursor
@@ -914,12 +920,51 @@ final class RemoteDesktopStream {
     sendWheel(deltaX: deltaX, deltaY: deltaY, x: cursor.x, y: cursor.y)
   }
 
+  func leavePointer() {
+    pointer.leave()
+  }
+
+  /// Keep releases behind the presses in the legacy request queue. Session teardown releases directly.
+  func releasePointer() {
+    for event in pointer.release() { enqueueInput(event) }
+  }
+
+  func sendPointer(
+    _ action: RemoteDesktopHardwarePointer.Action, at point: RemoteDesktopViewport.Point,
+    flags: UIKeyModifierFlags, in context: RemoteDesktopHardwarePointer.Context
+  ) {
+    guard pointerLive, canControl, hasRenderedFrame, !isSwitchingDisplay, context.region != nil else {
+      releasePointer()
+      return
+    }
+    if context.target(at: point) != nil {
+      stopScrollGlide()
+      settleTap()
+      settleLeftKey()
+    }
+    var keys: [RemoteDesktopModifier] = []
+    if flags.contains(.command) { keys.append(.meta) }
+    if flags.contains(.control) { keys.append(.ctrl) }
+    if flags.contains(.alternate) { keys.append(.alt) }
+    if flags.contains(.shift) { keys.append(.shift) }
+    let events = pointer.handle(action, at: point, modifiers: keys, in: context, sticky: &stickyModifiers)
+    guard !events.isEmpty else { return }
+    if let location = pointer.location, let target = context.target(at: location) {
+      cursorReconcileTask?.cancel()
+      cursorReconcileTask = nil
+      cursorSync.applyDirectPosition(x: target.x, y: target.y, at: Self.monotonicSeconds())
+      cursor = cursorSync.cursor
+    }
+    for event in events { enqueueInput(event) }
+  }
+
   /// Moves the host pointer to normalized `[0, 1]` coordinates (used by Direct Touch mode).
   func sendDirectMove(x: Double, y: Double) {
     stopScrollGlide()
     guard canControl else { return }
     settleLeftKey()
     let target = cursorSync.applyDirectPosition(x: x, y: y, at: Self.monotonicSeconds())
+    pointer.fingerMoved()
     cursorReconcileTask?.cancel()
     cursorReconcileTask = nil
     cursor = cursorSync.cursor
@@ -946,7 +991,7 @@ final class RemoteDesktopStream {
     at point: RemoteDesktopViewport.Point?, order: RemoteDesktopMouseButtons.Order, onKey: Bool = false
   ) {
     guard
-      let event = mouseButtons.event(
+      let event = pointer.fingerButton(
         button, action, at: point, order: order, onKey: onKey, modifiers: &stickyModifiers, canControl: canControl)
     else { return }
     let now = Self.monotonicSeconds()
@@ -966,6 +1011,7 @@ final class RemoteDesktopStream {
     guard canControl else { return }
     guard deltaX != 0 || deltaY != 0 else { return }
     settleLeftKey()
+    pointer.fingerMoved()
     enqueueInput(.wheel(deltaX: deltaX, deltaY: deltaY, x: x, y: y))
   }
 
@@ -1138,7 +1184,7 @@ final class RemoteDesktopStream {
   }
 
   private func forgetHeldButtons() {
-    mouseButtons.forget()
+    pointer.fingers.forget()
     pressedKeys.removeAll()
     leftKey = RemoteDesktopLeftKey()
     leftKeyTask?.cancel()
@@ -1147,7 +1193,7 @@ final class RemoteDesktopStream {
 
   /// Lets go of what is still held on the computer (e.g. on backgrounding or touch cancel).
   func releaseHeldButtons() {
-    let events = mouseButtons.releaseAll(at: .init(x: cursor.x, y: cursor.y))
+    let events = pointer.fingers.releaseAll(at: .init(x: cursor.x, y: cursor.y))
     forgetHeldButtons()
     sendReleases(events)
   }
@@ -1419,6 +1465,7 @@ final class RemoteDesktopStream {
       openLegacyRpcStream(routeKind: route, generation: gen)
 
     case .asking:
+      releasePointer()
       sound?.update(session: nil)
       privacyTask?.cancel()
       privacy.reconnecting()
@@ -2333,7 +2380,7 @@ final class RemoteDesktopStream {
     cursorReconcileTask?.cancel()
     cursorReconcileTask = nil
     cursorSync.resetForDisplayChange()
-    mouseButtons.endRow()
+    pointer.fingers.endRow()
     if cursor != cursorSync.cursor {
       cursor = cursorSync.cursor
     }
