@@ -893,6 +893,70 @@ describe('custom skills sync read error isolation (#12438)', () => {
     },
   )
 
+  it.each(['peer first', 'local first', 'local EPERM'])(
+    'clears a custom skill conflict only after both computers uninstall it (%s)',
+    async (order) => {
+      const { a, b, folder, peerFolder, own, vault } = await incomingNotes()
+      const notes = join(folder, 'notes.md')
+      const itemId = `custom:${own.id}`
+      const uninstall = async (device: SyncDevice, dir: string) => {
+        device.settings.update({ marketplace: { skills: [] } })
+        await device.settings.flush()
+        await rm(dir, { recursive: true, force: true })
+        expect((await device.manager.sync()).status).toBe('ok')
+      }
+
+      if (order === 'local first') {
+        // Uninstall before pulling the peer's edit so the conflict holds a local tombstone.
+        await uninstall(a, folder)
+      } else {
+        await writeFile(notes, 'local draft')
+        expect((await a.manager.sync()).status).toBe('ok')
+      }
+      const [conflict] = await a.manager.listConflicts()
+      expect(conflict).toMatchObject({ itemId })
+      if (order === 'local first') expect(conflict!.localChecksum).toBe('deleted')
+
+      await uninstall(b, peerFolder)
+      expect(vaultEntry(vault, 'skills', itemId)?.deleted).toBe(true)
+      const revision = vault.revision
+      if (order !== 'local first') {
+        expect((await a.manager.sync()).status).toBe('ok')
+        const held = await a.manager.listConflicts()
+        expect(held).toMatchObject([{ id: conflict!.id, remoteChecksum: 'deleted' }])
+        if (order === 'local EPERM') {
+          a.setSkillFsOps({
+            readFile: async (path) => {
+              if (path === notes) throw errnoError('EPERM')
+              return readFile(path)
+            },
+          })
+          expect((await a.readHostSnapshot()).unavailableScopes).toContain('skills.custom')
+          expect((await a.manager.sync()).status).toBe('ok')
+          expect(await a.manager.listConflicts()).toEqual(held)
+          expect(await readFile(notes, 'utf8')).toBe('local draft')
+          return
+        }
+        await uninstall(a, folder)
+      }
+
+      for (let round = 0; round < 3; round++) {
+        expect((await a.manager.sync()).status).toBe('ok')
+        expect((await b.manager.sync()).status).toBe('ok')
+        if (round === 0) continue
+        for (const device of [a, b]) {
+          expect(await device.manager.listConflicts()).toEqual([])
+          expect(device.settings.get().marketplace.skills).toEqual([])
+        }
+        for (const dir of [folder, peerFolder]) {
+          expect(await fileExists(join(dir, 'SKILL.md'))).toBe(false)
+          expect(await fileExists(join(dir, 'notes.md'))).toBe(false)
+        }
+        expect(vault.revision).toBe(revision)
+      }
+    },
+  )
+
   it('shields custom skills on EPERM without tombstones and still syncs genuine skill deletion', async () => {
     const { a, b, settle } = await makePair()
     const skillA = await seedCustomSkill(a)
