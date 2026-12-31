@@ -14,6 +14,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuNeedText.ts';
+import * as stopText from '../main/ets/yuyu/YuyuTaskStopText.ts';
 import * as team from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import { homeWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
@@ -57,7 +58,9 @@ for (const path of ['theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStri
 scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
 const { LIGHT_PALETTE, resolveProtectedPalette } = load('theme/Palette.ets', scope);
 Object.assign(scope, { resolveProtectedPalette }, load('components/ReviewItemTitle.ets', scope));
-Object.assign(scope, load('components/TaskDock.ets', { ...scope, ANSWER_WAIT_OPACITY: 0.5, TurnDots: () => {} }));
+const taskDockScope = { ...scope, ...stopText, ANSWER_WAIT_OPACITY: 0.5, TurnDots: () => {} };
+Object.assign(taskDockScope, load('yuyu/YuyuTaskPauseDock.ets', taskDockScope));
+Object.assign(scope, load('components/TaskDock.ets', taskDockScope));
 Object.assign(scope, load('components/RequestSheet.ets', scope));
 const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', scope);
 Object.assign(scope, load('yuyu/parity/YuyuNeedActions.ets', scope));

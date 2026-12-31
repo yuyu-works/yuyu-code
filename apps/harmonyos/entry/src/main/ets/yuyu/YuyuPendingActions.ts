@@ -112,6 +112,7 @@ const SLOW_WATCHED_METHODS: Set<string> = new Set<string>([
   'bots.detachSession',
   'bots.dispatch',
   'tasks.answer',
+  'tasks.extendCircuitBreaker',
   'tasks.retry',
   'tasks.cancel',
 ]);

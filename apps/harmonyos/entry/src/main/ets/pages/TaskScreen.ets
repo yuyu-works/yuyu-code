@@ -10,6 +10,7 @@ import type {
   SessionSummary,
   StepPick,
   TaskDeliverable,
+  TaskExtendLimit,
   TaskKeptWorktree,
   TaskNeedSummary,
   TaskStepSummary,
@@ -1001,6 +1002,7 @@ export struct TaskScreen {
             lang: this.lang,
             isDark: this.isDark,
             arrival: this.dockPlace.entry,
+            agentNameOf: (id: string): string => this.store.agentDisplayName(this.hostId, id),
             onReview: (roundId: string, approve: boolean, note?: string): Promise<boolean> => {
               return this.runAction(async (): Promise<void> => {
                 await this.store.reviewTaskRound(this.hostId, this.taskId, roundId, approve, note);
@@ -1014,6 +1016,11 @@ export struct TaskScreen {
             onRetryStep: (stepId: string, note?: string): void => {
               void this.runAction(async (): Promise<void> => {
                 await this.store.retryTaskStep(this.hostId, this.taskId, stepId, note);
+              });
+            },
+            onExtend: (by: TaskExtendLimit, note?: string): void => {
+              void this.runAction(async (): Promise<void> => {
+                await this.store.extendTaskLimit(this.hostId, this.taskId, by, note);
               });
             },
             onPickAgent: (stepId: string): void => this.pickAgent(stepId),

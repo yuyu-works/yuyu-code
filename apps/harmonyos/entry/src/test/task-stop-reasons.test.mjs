@@ -1,0 +1,521 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { grantsApproval, needsUnlockedApp } from '../main/ets/state/AppLockActions.ts';
+import { parseTaskView } from '../main/ets/state/WorkflowProtocol.ts';
+import { usageLimitsResetTime } from '../main/ets/state/UsageLimitsFormat.ts';
+import { isSlowWatchedMethod } from '../main/ets/yuyu/YuyuPendingActions.ts';
+import {
+  taskBlockedElsewhereText,
+  taskBlockedReasonText,
+  taskPausedLibraryLine,
+  taskPausedText,
+  taskStuckReasonText,
+  taskUnknownNeedText,
+} from '../main/ets/yuyu/YuyuTaskStopText.ts';
+import { canRetryNeed, stoppedNeed } from '../main/ets/yuyu/parity/YuyuLibraryModel.ts';
+import { openApp } from './app-store.mjs';
+import { workflowParts } from './workflow-parts.mjs';
+
+function rawTask(needs, extra = {}) {
+  return {
+    id: 't1',
+    title: 'Ship release',
+    status: 'running',
+    workflowName: 'Ship',
+    projectPath: '/repo',
+    createdAt: 1,
+    updatedAt: 2,
+    steps: [{ id: 'build', name: 'Build', state: 'needs_you' }],
+    workflow: {
+      format: 1,
+      name: 'Ship',
+      description: '',
+      steps: [{ id: 'build', name: 'Build', by: 'agent', prompt: '', outcomes: [] }],
+    },
+    rounds: [],
+    needs,
+    ...extra,
+  };
+}
+
+test('parseTaskView decodes all new blocked reasons, missing-field fallbacks, circuit_breaker, and paths_outside', () => {
+  const valid = parseTaskView(rawTask([
+    { kind: 'blocked', stepId: 's1', reason: { kind: 'tools', missing: ['mcp-git', 'skill-lint'] } },
+    { kind: 'blocked', stepId: 's2', reason: { kind: 'host_offline', host: 'Mini' } },
+    { kind: 'blocked', stepId: 's3', reason: { kind: 'host_unknown', host: 'BuildBox' } },
+    { kind: 'blocked', stepId: 's4', reason: { kind: 'project_unknown', host: 'BuildBox', project: 'api' } },
+    { kind: 'blocked', stepId: 's5', reason: { kind: 'pool_unavailable', empty: true, issues: [] } },
+    {
+      kind: 'blocked',
+      stepId: 's6',
+      reason: {
+        kind: 'pool_unavailable',
+        empty: false,
+        issues: [{ agentId: 'claude', model: 'sonnet', why: 'limit' }],
+      },
+    },
+    { kind: 'blocked', stepId: 's7', reason: { kind: 'pool_conflict', conflict: 'pin', agentId: 'claude', model: 'opus' } },
+    { kind: 'blocked', stepId: 's8', reason: { kind: 'pool_conflict', conflict: 'review', agentId: 'codex', model: null } },
+    { kind: 'circuit_breaker', stepId: 's9', reason: 'max_rounds', rounds: 10, elapsedMs: 120000, limit: 10 },
+    { kind: 'circuit_breaker', stepId: 's10', reason: 'max_duration', rounds: 4, elapsedMs: 1859999, limit: 30 },
+    { kind: 'stuck', stepId: 's11', roundId: 'r1', reason: 'paths_outside', detail: 'README.md\npackage.json' },
+  ]), 'h1', 'Mac');
+
+  assert.equal(valid.needs.length, 11);
+  assert.deepEqual(valid.needs[0].blockedReason, { kind: 'tools', missing: ['mcp-git', 'skill-lint'] });
+  assert.deepEqual(valid.needs[1].blockedReason, { kind: 'host_offline', host: 'Mini' });
+  assert.deepEqual(valid.needs[2].blockedReason, { kind: 'host_unknown', host: 'BuildBox' });
+  assert.deepEqual(valid.needs[3].blockedReason, { kind: 'project_unknown', host: 'BuildBox', project: 'api' });
+  assert.deepEqual(valid.needs[4].blockedReason, { kind: 'pool_unavailable', empty: true, issues: [] });
+  assert.deepEqual(valid.needs[5].blockedReason, {
+    kind: 'pool_unavailable',
+    empty: false,
+    issues: [{ agentId: 'claude', model: 'sonnet', why: 'limit' }],
+  });
+  assert.deepEqual(valid.needs[6].blockedReason, {
+    kind: 'pool_conflict',
+    conflict: 'pin',
+    agentId: 'claude',
+    model: 'opus',
+  });
+  assert.deepEqual(valid.needs[7].blockedReason, {
+    kind: 'pool_conflict',
+    conflict: 'review',
+    agentId: 'codex',
+  });
+  assert.equal(valid.needs[8].kind, 'circuit_breaker');
+  assert.deepEqual(valid.needs[8].pause, { kind: 'max_rounds', rounds: 10, elapsedMs: 120000, limit: 10 });
+  assert.equal(valid.needs[9].kind, 'circuit_breaker');
+  assert.deepEqual(valid.needs[9].pause, { kind: 'max_duration', rounds: 4, elapsedMs: 1859999, limit: 30 });
+  assert.equal(valid.needs[10].stuckReason, 'paths_outside');
+  assert.equal(valid.needs[10].detail, 'README.md\npackage.json');
+
+  // Missing fields degrade to unknown reason / omitted pause without dropping the need.
+  const degraded = parseTaskView(rawTask([
+    { kind: 'blocked', stepId: 'm1', reason: { kind: 'tools', missing: [] } },
+    { kind: 'blocked', stepId: 'm2', reason: { kind: 'host_offline' } },
+    { kind: 'blocked', stepId: 'm3', reason: { kind: 'host_unknown', host: '' } },
+    { kind: 'blocked', stepId: 'm4', reason: { kind: 'project_unknown', host: 'Mini' } },
+    { kind: 'blocked', stepId: 'm5', reason: { kind: 'pool_unavailable', empty: false, issues: [] } },
+    { kind: 'blocked', stepId: 'm6', reason: { kind: 'pool_conflict', agentId: 'claude' } },
+    { kind: 'circuit_breaker', stepId: 'm7', reason: 'max_rounds', rounds: 10 },
+    { kind: 'circuit_breaker', stepId: 'm8', reason: 'other', rounds: 1, elapsedMs: 1, limit: 1 },
+  ]), 'h1', 'Mac');
+
+  assert.equal(degraded.needs.length, 8);
+  for (let i = 0; i < 6; i++) {
+    assert.deepEqual(degraded.needs[i].blockedReason, { kind: 'unknown' }, `missing case ${i}`);
+  }
+  assert.equal(degraded.needs[6].kind, 'circuit_breaker');
+  assert.equal(degraded.needs[6].pause, undefined);
+  assert.equal(degraded.needs[7].kind, 'circuit_breaker');
+  assert.equal(degraded.needs[7].pause, undefined);
+});
+
+test('YuyuTaskStopText formats every blocked, elsewhere, paused, and stuck reason in zh-CN and en', () => {
+  const names = { 'claude-code': 'Claude Code', codex: 'Codex', gemini: 'Gemini' };
+  const nameOf = id => names[id] ?? id;
+  const now = Date.UTC(2026, 4, 10, 8, 0);
+  const future = Date.UTC(2026, 4, 10, 10, 30);
+  const timeZh = usageLimitsResetTime(future, now, 'zh-CN');
+  const timeEn = usageLimitsResetTime(future, now, 'en');
+
+  const blockedCases = [
+    [
+      { kind: 'limit', agentId: 'claude-code', resetsAt: future },
+      true,
+      `Claude Code 的套餐限额用完了。到 ${timeZh} 自动开始，除非你固定别的智能体。`,
+      `Claude Code has reached its plan limit. The step starts at ${timeEn} unless you pin someone else.`,
+    ],
+    [
+      { kind: 'limit', agentId: 'claude-code', resetsAt: future },
+      false,
+      `Claude Code 的套餐限额用完了。这一步会在 ${timeZh} 开始。`,
+      `Claude Code has reached its plan limit. The step starts at ${timeEn}.`,
+    ],
+    [
+      { kind: 'limit', agentId: 'claude-code' },
+      true,
+      'Claude Code 的套餐限额用完了。',
+      'Claude Code has reached its plan limit.',
+    ],
+    [
+      { kind: 'limit', agentId: 'claude-code', resetsAt: now - 1000 },
+      true,
+      'Claude Code 的套餐限额用完了。',
+      'Claude Code has reached its plan limit.',
+    ],
+    [{ kind: 'unusable', agentId: 'claude-code', why: 'disabled' }, true, 'Claude Code 已关闭。', 'Claude Code is turned off.'],
+    [{ kind: 'unusable', agentId: 'claude-code', why: 'removed' }, true, 'Claude Code 已被移除。', 'Claude Code was removed.'],
+    [{ kind: 'unusable', agentId: 'claude-code', why: 'harness' }, true, 'Claude Code 不能执行工作流步骤。', "Claude Code can't run workflow steps."],
+    [{ kind: 'unusable', agentId: 'claude-code', why: 'model' }, true, 'Claude Code 不再列出固定时选的模型。', 'Claude Code no longer lists the model it was pinned with.'],
+    [{ kind: 'unusable', agentId: 'claude-code', why: 'effort' }, true, 'Claude Code 不再提供固定时选的推理强度。', 'Claude Code no longer offers the effort it was pinned with.'],
+    [{ kind: 'unusable', agentId: 'claude-code', why: 'no_kettu' }, true, 'Claude Code 没有鱼鱼 Code 的工具，步骤要用它上报。', "Claude Code doesn't have Yuyu Code's tools, which a step reports with."],
+    [{ kind: 'unusable', agentId: 'claude-code', why: 'not_ready' }, true, 'Claude Code 还没准备好。', "Claude Code isn't ready yet."],
+    [
+      { kind: 'tools', missing: ['figma', 'linear'] },
+      true,
+      '它要用 figma, linear，这台电脑上没装或已关掉。在市场里装好后重试。',
+      "It needs figma, linear, which this computer doesn't have installed and on. Add it in the Marketplace, then retry.",
+    ],
+    [
+      { kind: 'no_agent' },
+      true,
+      '没有允许 Auto 选的智能体。去这台电脑的智能体设置里打开一个，或者选一个。',
+      "No agent is allowed for Auto. Turn one on in the computer's Agents settings, or choose one.",
+    ],
+    [
+      { kind: 'no_picker' },
+      true,
+      '没有步骤交棒给它，需要你选一个智能体。',
+      'No step handed off to it, so it needs someone chosen.',
+    ],
+    [
+      { kind: 'picking', roundId: 'r1' },
+      true,
+      '它在等前一步选人。',
+      'It waits for the step before it to pick who does it.',
+    ],
+    [
+      { kind: 'host_offline', host: 'Mac mini' },
+      true,
+      '主机“Mac mini”当前离线，重新连上后自动开始。',
+      'Host “Mac mini” is offline. The step starts once it reconnects.',
+    ],
+    [
+      { kind: 'host_unknown', host: 'Lab' },
+      true,
+      '主机“Lab”未与这台电脑配对，请先配对或固定到其他主机。',
+      "Host “Lab” isn't paired with this computer. Pair it or pin another host.",
+    ],
+    [
+      { kind: 'project_unknown', host: 'Lab', project: 'web' },
+      true,
+      '主机“Lab”上未找到项目“web”。请核对步骤的远端项目配置，或在该主机上添加该项目后重试。',
+      "Project “web” wasn't found on host “Lab”. Check the step's remote project setting or add it on that host, then retry.",
+    ],
+    [
+      { kind: 'pool_unavailable', empty: true, issues: [] },
+      true,
+      '本次任务的 Auto 候选池为空。请至少添加一个智能体 + 模型组合，或解除本次任务的候选池限制后继续。',
+      "This task's Auto candidate pool is empty. Add at least one Agent + Model or clear the pool restriction to continue.",
+    ],
+    [
+      {
+        kind: 'pool_unavailable',
+        empty: false,
+        issues: [
+          { agentId: 'claude-code', model: 'sonnet', why: 'disabled' },
+          { agentId: 'codex', model: 'gpt-5', why: 'limit' },
+          { agentId: 'gemini', model: 'pro', why: 'tools' },
+          { agentId: 'claude-code', model: 'opus', why: 'removed' },
+        ],
+      },
+      true,
+      '本次任务的 Auto 候选池中当前没有可用组合：Claude Code · sonnet（智能体已停用）; Codex · gpt-5（已达套餐限额）; Gemini · pro（缺少所需工具）。',
+      "No candidate in this task's Auto pool is currently usable: Claude Code · sonnet (agent disabled); Codex · gpt-5 (plan limit reached); Gemini · pro (missing required tools).",
+    ],
+    [
+      {
+        kind: 'pool_unavailable',
+        empty: false,
+        issues: [
+          { agentId: 'claude-code', model: 'a', why: 'removed' },
+          { agentId: 'codex', model: 'b', why: 'harness' },
+          { agentId: 'gemini', model: 'c', why: 'not_allowed' },
+        ],
+      },
+      true,
+      '本次任务的 Auto 候选池中当前没有可用组合：Claude Code · a（智能体已移除）; Codex · b（不支持步骤执行）; Gemini · c（未开启 Auto）。',
+      "No candidate in this task's Auto pool is currently usable: Claude Code · a (agent removed); Codex · b (cannot run steps); Gemini · c (Auto off).",
+    ],
+    [
+      {
+        kind: 'pool_unavailable',
+        empty: false,
+        issues: [
+          { agentId: 'claude-code', model: 'a', why: 'model' },
+          { agentId: 'codex', model: 'b', why: 'custom_why' },
+        ],
+      },
+      true,
+      '本次任务的 Auto 候选池中当前没有可用组合：Claude Code · a（模型不可用）; Codex · b（custom_why）。',
+      "No candidate in this task's Auto pool is currently usable: Claude Code · a (model unavailable); Codex · b (custom_why).",
+    ],
+    [
+      { kind: 'pool_conflict', conflict: 'pin', agentId: 'claude-code', model: 'opus' },
+      true,
+      '该步骤固定了 Claude Code（opus），但不在本次任务锁定的 Auto 候选池中。请调整候选池、改选池内模型或切回 Auto。',
+      "This step is pinned to Claude Code (opus), which is outside this task's locked Auto candidate pool. Adjust the pool, pin an in-pool model, or switch this step back to Auto.",
+    ],
+    [
+      { kind: 'pool_conflict', conflict: 'pin', agentId: 'claude-code' },
+      true,
+      '该步骤固定了 Claude Code（默认模型），但不在本次任务锁定的 Auto 候选池中。请调整候选池、改选池内模型或切回 Auto。',
+      "This step is pinned to Claude Code (default model), which is outside this task's locked Auto candidate pool. Adjust the pool, pin an in-pool model, or switch this step back to Auto.",
+    ],
+    [
+      { kind: 'pool_conflict', conflict: 'review', agentId: 'codex', model: 'gpt-5' },
+      true,
+      '该审查步骤不能复用被审步骤使用的 Codex（gpt-5），且本次任务的 Auto 候选池中没有其他可用组合。',
+      "This review step cannot reuse Codex (gpt-5) from the reviewed step, and no other usable candidate exists in this task's Auto candidate pool.",
+    ],
+    [
+      { kind: 'pool_conflict', conflict: 'review', agentId: 'codex' },
+      true,
+      '该审查步骤不能复用被审步骤使用的 Codex（默认模型），且本次任务的 Auto 候选池中没有其他可用组合。',
+      "This review step cannot reuse Codex (default model) from the reviewed step, and no other usable candidate exists in this task's Auto candidate pool.",
+    ],
+    [{ kind: 'unknown' }, true, '它还不能开始。', "It can't start yet."],
+  ];
+
+  for (const [reason, byAgent, expectedZh, expectedEn] of blockedCases) {
+    const zh = taskBlockedReasonText(reason, 'zh-CN', nameOf, byAgent, now);
+    const en = taskBlockedReasonText(reason, 'en', nameOf, byAgent, now);
+    assert.equal(zh, expectedZh, JSON.stringify(reason));
+    assert.equal(en, expectedEn, JSON.stringify(reason));
+    assert.equal(zh.includes('claude-code'), false, zh);
+    assert.equal(en.includes('claude-code'), false, en);
+    assert.equal(zh.includes('no_kettu'), false, zh);
+    assert.equal(en.includes('no_kettu'), false, en);
+  }
+
+  assert.equal(taskBlockedElsewhereText({ kind: 'limit', agentId: 'claude-code' }, 'zh-CN'), '要忽略限额继续，请到电脑上处理。');
+  assert.equal(taskBlockedElsewhereText({ kind: 'limit', agentId: 'claude-code' }, 'en'), 'To ignore the limit and continue, use your computer.');
+  assert.equal(taskBlockedElsewhereText({ kind: 'host_offline', host: 'Mac' }, 'zh-CN'), '要转到本机续跑，请到电脑上处理。');
+  assert.equal(taskBlockedElsewhereText({ kind: 'host_unknown', host: 'Mac' }, 'en'), 'To run it locally instead, use your computer.');
+  assert.equal(
+    taskBlockedElsewhereText({ kind: 'pool_unavailable', empty: false, issues: [{ agentId: 'c', model: 'm', why: 'limit' }] }, 'zh-CN'),
+    '要调整候选池或忽略限额，请到电脑上处理。',
+  );
+  assert.equal(
+    taskBlockedElsewhereText({ kind: 'pool_unavailable', empty: false, issues: [{ agentId: 'c', model: 'm', why: 'limit' }] }, 'en'),
+    'To change the Auto pool or ignore the limit, use your computer.',
+  );
+  assert.equal(taskBlockedElsewhereText({ kind: 'pool_unavailable', empty: true, issues: [] }, 'zh-CN'), '要调整候选池，请到电脑上处理。');
+  assert.equal(taskBlockedElsewhereText({ kind: 'pool_conflict', conflict: 'pin', agentId: 'c' }, 'en'), 'To change the Auto pool, use your computer.');
+  assert.equal(taskBlockedElsewhereText({ kind: 'pool_conflict', conflict: 'review', agentId: 'c' }, 'zh-CN'), '要允许同模型审查或调整候选池，请到电脑上处理。');
+  assert.equal(taskBlockedElsewhereText({ kind: 'pool_conflict', conflict: 'review', agentId: 'c' }, 'en'), 'To allow the same model or change the Auto pool, use your computer.');
+  for (const none of [
+    { kind: 'unusable', agentId: 'c', why: 'disabled' },
+    { kind: 'tools', missing: ['mcp'] },
+    { kind: 'no_agent' },
+    { kind: 'no_picker' },
+    { kind: 'picking', roundId: 'r' },
+    { kind: 'project_unknown', host: 'h', project: 'p' },
+    { kind: 'unknown' },
+  ]) {
+    assert.equal(taskBlockedElsewhereText(none, 'en'), undefined);
+  }
+
+  assert.equal(
+    taskPausedText({ kind: 'max_rounds', rounds: 8, elapsedMs: 0, limit: 8 }, 'zh-CN'),
+    '已完成 8/8 轮步骤。任务已安全暂停，等你决定是否继续。',
+  );
+  assert.equal(
+    taskPausedText({ kind: 'max_rounds', rounds: 8, elapsedMs: 0, limit: 8 }, 'en'),
+    'Completed 8 of 8 total rounds. Execution is paused safely so you can decide whether to continue.',
+  );
+  assert.equal(
+    taskPausedText({ kind: 'max_duration', rounds: 3, elapsedMs: 1859999, limit: 30 }, 'zh-CN'),
+    '持续运行已达 30 分钟（上限 30 分钟）。任务已安全暂停，等你决定是否继续。',
+  );
+  assert.equal(
+    taskPausedText({ kind: 'max_duration', rounds: 3, elapsedMs: 1859999, limit: 30 }, 'en'),
+    'Active runtime reached 30 min (limit 30 min). Execution is paused safely so you can decide whether to continue.',
+  );
+  assert.equal(taskPausedText(undefined, 'zh-CN'), '请在电脑上继续。');
+  assert.equal(taskPausedText(undefined, 'en'), 'Continue it on your computer.');
+
+  const stuckCases = [
+    ['send_back_limit', 'Build 已经退回了工作流允许的次数。', 'Build was sent back as often as the workflow allows.'],
+    ['no_report', '它的会话没上报就停了。', 'Its session stopped without reporting.'],
+    ['no_pick', '它的会话没给下一步选人就停了。', 'Its session stopped without picking who does the next step.'],
+    ['picks_refused', '连续三次选人都不成立。', 'Three picks in a row didn’t hold.'],
+    ['session_gone', '它的会话被删除了。', 'Its session was deleted.'],
+    ['start_failed', '它的会话启动失败。', 'Its session couldn’t start.'],
+    ['merge_failed', '汇合时合并分支失败。', 'Merging the branches at the join failed.'],
+    ['paths_outside', '它改动了允许路径之外的文件：', 'It changed files outside the paths it may change:'],
+    ['unknown', 'fallback-zh', 'fallback-en'],
+  ];
+  for (const [reason, expectedZh, expectedEn] of stuckCases) {
+    assert.equal(taskStuckReasonText(reason, 'Build', 'zh-CN', 'fallback-zh'), expectedZh, reason);
+    assert.equal(taskStuckReasonText(reason, 'Build', 'en', 'fallback-en'), expectedEn, reason);
+  }
+  assert.equal(taskUnknownNeedText('zh-CN'), '请到电脑上处理这一步。');
+  assert.equal(taskUnknownNeedText('en'), 'Handle this step on your computer.');
+  assert.equal(taskPausedLibraryLine('Build', 'zh-CN'), 'Build 已达工作流上限，暂停中');
+  assert.equal(taskPausedLibraryLine('Build', 'en'), "Build is paused at the workflow's limit");
+});
+
+const workflow = workflowParts({ resolveProtectedPalette: () => ({}) });
+const { TaskDock } = load('components/TaskDock.ets', workflow);
+const { TaskScreen } = load('pages/TaskScreen.ets', { ...workflow, TaskDock });
+
+async function settle() {
+  for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+}
+
+async function screenWithNeeds(needs, { lang = 'en', locked = false, verifyResult = 'success', holdReply = false } = {}) {
+  const securityLock = {
+    lockCount: 0,
+    isLocked: locked,
+    snapshot: () => ({ confirmFullAccess: true }),
+    verifySensitiveAction: async () => verifyResult,
+    mayChooseFullAccess: async () => true,
+  };
+  const { store } = openApp(new Map(), {
+    securityLock,
+    notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: true } }) },
+    writeAppearancePref() {},
+  });
+  const sent = [];
+  const pending = [];
+  store.savedHosts.set('h1', store.hosts[0]);
+  store.connections.clear();
+  store.newLink = () => ({
+    carriesBytes: true,
+    connectionGeneration: 1,
+    setDesktopLocked() {},
+    setForeground() {},
+    async connect() {},
+    async send(raw) {
+      const req = JSON.parse(raw);
+      sent.push(req);
+      const client = store.clients.get('h1');
+      const finish = () => client.receive({
+        type: 'response',
+        id: req.id,
+        result: rawTask([]),
+      });
+      if (holdReply) pending.push(finish);
+      else finish();
+    },
+  });
+  await store.reconnect('h1');
+  store.hostAgentsByHost = { h1: [{ id: 'claude-code', name: 'Claude Code' }] };
+  store.taskViews['h1/t1'] = parseTaskView(rawTask(needs), 'h1', 'Mac');
+  const screen = Object.assign(new TaskScreen.struct(), {
+    store,
+    hostId: 'h1',
+    taskId: 't1',
+    palette: { desk: '#F6F6F7' },
+    lang,
+  });
+  const dock = mountedComponent(screen, TaskDock);
+  return { store, securityLock, screen, dock, sent, pending };
+}
+
+test('TaskDock circuit_breaker extends rounds once with note, extends duration, hides controls without pause, and enforces app lock', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+
+  // 1. max_rounds with note, double tap sends only once.
+  const rounds = await screenWithNeeds([
+    { kind: 'circuit_breaker', stepId: 'build', reason: 'max_rounds', rounds: 10, elapsedMs: 60000, limit: 10 },
+  ], { holdReply: true });
+  assert.ok(textOn(rounds.dock).includes('Completed 10 of 10 total rounds.'));
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  all(rounds.dock, 'TextInput')[0].onChange[0]('  keep going  ');
+  const btn = controls(rounds.dock).find(c => c.label.includes('Add 5 rounds and continue'));
+  assert.ok(btn);
+  btn.press();
+  btn.press();
+  await settle();
+  assert.equal(rounds.sent.length, 1);
+  assert.equal(rounds.sent[0].method, 'tasks.extendCircuitBreaker');
+  assert.deepEqual(rounds.sent[0].params, { taskId: 't1', addRounds: 5, note: 'keep going' });
+  rounds.pending[0]();
+  await settle();
+
+  // 2. max_duration in zh-CN without note sends addDurationMinutes: 30.
+  const duration = await screenWithNeeds([
+    { kind: 'circuit_breaker', stepId: 'build', reason: 'max_duration', rounds: 3, elapsedMs: 1859999, limit: 30 },
+  ], { lang: 'zh-CN' });
+  assert.ok(textOn(duration.dock).includes('持续运行已达 30 分钟（上限 30 分钟）'));
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  const durBtn = controls(duration.dock).find(c => c.label.includes('加时 30 分钟并继续'));
+  assert.ok(durBtn);
+  durBtn.press();
+  await settle();
+  assert.equal(duration.sent.length, 1);
+  assert.equal(duration.sent[0].method, 'tasks.extendCircuitBreaker');
+  assert.deepEqual(duration.sent[0].params, { taskId: 't1', addDurationMinutes: 30 });
+
+  // 3. circuit_breaker without pause renders guidance only, no input or button.
+  const noPause = await screenWithNeeds([
+    { kind: 'circuit_breaker', stepId: 'build', reason: 'max_rounds' },
+  ]);
+  assert.ok(textOn(noPause.dock).includes('Continue it on your computer.'));
+  assert.equal(all(noPause.dock, 'TextInput').length, 0);
+  assert.equal(controls(noPause.dock).length, 0);
+
+  // 4. unknown need does not show end_merge text or Open session button.
+  const unknown = await screenWithNeeds([{ kind: 'future_need' }]);
+  const unknownText = textOn(unknown.dock);
+  assert.ok(unknownText.includes('Handle this step on your computer.'));
+  assert.equal(unknownText.includes('merging'), false);
+  assert.equal(unknownText.includes('Open session'), false);
+  assert.equal(controls(unknown.dock).length, 0);
+
+  // 5. Locked app refuses tasks.extendCircuitBreaker; canceled verification refuses too.
+  assert.equal(needsUnlockedApp('tasks.extendCircuitBreaker'), true);
+  assert.equal(grantsApproval('tasks.extendCircuitBreaker', { taskId: 't1', addRounds: 5 }), true);
+  assert.equal(isSlowWatchedMethod('tasks.extendCircuitBreaker'), true);
+
+  const lockedCase = await screenWithNeeds([
+    { kind: 'circuit_breaker', stepId: 'build', reason: 'max_rounds', rounds: 10, elapsedMs: 60000, limit: 10 },
+  ], { locked: true });
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  controls(lockedCase.dock).find(c => c.label.includes('Add 5 rounds and continue')).press();
+  await settle();
+  assert.equal(lockedCase.sent.length, 0);
+
+  const canceledCase = await screenWithNeeds([
+    { kind: 'circuit_breaker', stepId: 'build', reason: 'max_rounds', rounds: 10, elapsedMs: 60000, limit: 10 },
+  ], { verifyResult: 'canceled' });
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  controls(canceledCase.dock).find(c => c.label.includes('Add 5 rounds and continue')).press();
+  await settle();
+  assert.equal(canceledCase.sent.length, 0);
+});
+
+test('TaskDock shows blocked agent names, elsewhere guidance, and stuck reason plus detail; library and RequestCopy recognize circuit_breaker', async () => {
+  const blocked = await screenWithNeeds([
+    { kind: 'blocked', stepId: 'build', reason: { kind: 'unusable', agentId: 'claude-code', why: 'no_kettu' } },
+  ]);
+  const blockedText = textOn(blocked.dock);
+  assert.ok(blockedText.includes("Claude Code doesn't have Yuyu Code's tools, which a step reports with."));
+  assert.equal(blockedText.includes('no_kettu'), false);
+  assert.equal(blockedText.includes('claude-code'), false);
+
+  const offline = await screenWithNeeds([
+    { kind: 'blocked', stepId: 'build', reason: { kind: 'host_offline', host: 'Mini' } },
+  ]);
+  const offlineText = textOn(offline.dock);
+  assert.ok(offlineText.includes('Host “Mini” is offline. The step starts once it reconnects.'));
+  assert.ok(offlineText.includes('To run it locally instead, use your computer.'));
+
+  const stuck = await screenWithNeeds([
+    { kind: 'stuck', stepId: 'build', roundId: 'r1', reason: 'paths_outside', detail: 'docs/a.md\ndocs/b.md' },
+  ]);
+  const stuckText = textOn(stuck.dock);
+  assert.ok(stuckText.includes('It changed files outside the paths it may change:'));
+  assert.ok(stuckText.includes('docs/a.md\ndocs/b.md'));
+
+  const pausedView = parseTaskView(rawTask([
+    { kind: 'circuit_breaker', stepId: 'build', reason: 'max_rounds', rounds: 5, elapsedMs: 1000, limit: 5 },
+  ]), 'h1', 'Mac');
+  const stop = stoppedNeed(pausedView);
+  assert.equal(stop?.kind, 'circuit_breaker');
+  assert.equal(canRetryNeed(stop, Date.now()), false);
+
+  const copyScope = { ...workflow };
+  for (const file of ['theme/Strings', 'theme/OverviewStrings', 'theme/BotStrings', 'theme/RoutineStrings', 'components/RequestCopy']) {
+    Object.assign(copyScope, load(file + '.ets', copyScope));
+  }
+  const item = { kind: 'task', task: pausedView.summary };
+  assert.equal(copyScope.needItemSummary(item, undefined, pausedView, 'zh-CN'), '已达工作流上限，等你决定');
+  assert.equal(copyScope.needItemSummary(item, undefined, pausedView, 'en'), "Paused at the workflow's limit");
+});
