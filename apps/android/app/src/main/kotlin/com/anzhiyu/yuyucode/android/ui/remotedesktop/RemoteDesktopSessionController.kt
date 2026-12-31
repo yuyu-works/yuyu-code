@@ -145,6 +145,7 @@ internal class RemoteDesktopSessionController(
     private var ackDrainJob: Job? = null
     private var inputFlushJob: Job? = null
     private var briefNoticeJob: Job? = null
+    private var wakeJob: Job? = null
     private var privacyJob: Job? = null
     private var latency = RemoteDesktopLatency()
     private var nextPingId: Int = 1
@@ -529,6 +530,11 @@ internal class RemoteDesktopSessionController(
         if (!_uiState.value.canWake(localTouchLocked)) return
         _uiState.update { it.copy(wakeRequested = true) }
         dispatchSingleInput(movement ?: RemoteDesktopInputEvent.Key("ShiftLeft"))
+        wakeJob?.cancel()
+        wakeJob = scope.launch {
+            delay(5_000L)
+            _uiState.update { it.copy(wakeRequested = false) }
+        }
     }
 
     /** The user pasted. Gives false when the computer is to paste what its own clipboard holds. */
@@ -615,7 +621,8 @@ internal class RemoteDesktopSessionController(
             cur.copy(
                 displays = displays,
                 activeDisplayIndex = displayIndex,
-                wakeRequested = false,
+                wakeRequested = cur.wakeRequested && cur.hostWait.display == "display_asleep" &&
+                    displayIndex == cur.activeDisplayIndex,
                 hasRenderedVideo = false,
                 fallbackBitmap = null,
                 videoWidth = target?.width?.takeIf { it > 0 } ?: cur.videoWidth,
@@ -776,6 +783,8 @@ internal class RemoteDesktopSessionController(
 
     private fun takeNotice(code: String, message: String) {
         val before = _uiState.value
+        if (code == "display_asleep" && before.hostWait.display == code) return
+        if (code == "capture_failed") releaseHeldInputs()
         val effect = before.noticeEffect(code, message)
         _uiState.update { it.withNotice(code, effect, host.state.value.name) }
         val after = _uiState.value
@@ -1062,11 +1071,7 @@ internal class RemoteDesktopSessionController(
                         if (event.error.isOfficialRelayRestricted) {
                             enterRestricted(event.error, openedRoute = session.routeKind)
                         } else {
-                            enterFailed(
-                                event.error.message.takeIf { msg -> msg.isNotBlank() }
-                                    ?.let { msg -> RemoteDesktopFailure.Raw(msg) }
-                                    ?: RemoteDesktopFailure.StartFailed,
-                            )
+                            enterFailed(event.error)
                         }
                         return@launch
                     }
@@ -1459,11 +1464,7 @@ internal class RemoteDesktopSessionController(
                 if (err is HostRpcException && err.isOfficialRelayRestricted) {
                     enterRestricted(err)
                 } else {
-                    enterFailed(
-                        err.message?.takeIf { msg -> msg.isNotBlank() }
-                            ?.let { msg -> RemoteDesktopFailure.Raw(msg) }
-                            ?: RemoteDesktopFailure.StartFailed,
-                    )
+                    enterFailed(err)
                 }
             }
         }
@@ -1802,7 +1803,13 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun enterFailed(failure: RemoteDesktopFailure) {
+    private fun enterFailed(error: Throwable) {
+        val failure = if (error is HostRpcException && error.reason in setOf("rd_permissions_missing", "permissions_missing")) {
+            RemoteDesktopFailure.PermissionsMissing
+        } else {
+            error.message?.takeIf { it.isNotBlank() }?.let { RemoteDesktopFailure.Raw(it) }
+                ?: RemoteDesktopFailure.StartFailed
+        }
         clearLifecycleAndReconnectState()
         if (!tearDownSession(closeRemoteViewer = false, resetPhase = false)) return
         _uiState.update {
@@ -1861,6 +1868,8 @@ internal class RemoteDesktopSessionController(
         reachGuardJob = null
         pingJob?.cancel()
         pingJob = null
+        wakeJob?.cancel()
+        wakeJob = null
         cancelFirstFrameWatchdog()
         ackDrainJob?.cancel()
         ackDrainJob = null

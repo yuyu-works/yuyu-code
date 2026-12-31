@@ -29,9 +29,9 @@ internal data class RemoteDesktopHostWait(
     val active: Boolean get() = display != null || locked || screenSaver
 
     fun after(code: String): RemoteDesktopHostWait = when (code) {
-        "display_asleep", "no_active_display" -> copy(display = code)
-        "display_ready" -> copy(display = null)
-        "screen_locked" -> copy(locked = true)
+        "display_asleep", "no_active_display", "capture_failed" -> copy(display = code)
+        "display_ready", "permission_lost" -> copy(display = null)
+        "screen_locked" -> copy(locked = true, display = display.takeIf { it == "no_active_display" })
         "screen_unlocked" -> copy(locked = false)
         "screen_saver_view_only", "screen_saver_protected", "screen_saver_active" -> copy(screenSaver = true)
         "screen_saver_cleared" -> copy(screenSaver = false)
@@ -63,6 +63,7 @@ internal data class RemoteDesktopSessionUiState(
     val agentOperator: RemoteDesktopAgentOperator? = null,
     val hostWait: RemoteDesktopHostWait = RemoteDesktopHostWait(),
     val wakeRequested: Boolean = false,
+    val coverPicture: Boolean = false,
     val noticeCode: String? = null,
     val noticeMessage: String? = null,
     val cursorShape: String = "arrow",
@@ -131,10 +132,11 @@ internal data class RemoteDesktopSessionUiState(
     fun withPicture(jpeg: Bitmap? = null, included: Boolean = cursorIncluded): RemoteDesktopSessionUiState {
         val ends = remoteDesktopNoticeEndsWithPicture(noticeCode) || noticeCode == "no_active_display"
         if (hasRenderedVideo && fallbackBitmap === jpeg && cursorIncluded == included &&
-            !ends && hostWait.display == null
+            !ends && !coverPicture && hostWait.display == null
         ) return this
         return copy(
             hasRenderedVideo = true,
+            coverPicture = false,
             cursorIncluded = included,
             hostWait = if (hostWait.display == null) hostWait else hostWait.copy(display = null),
             wakeRequested = false,
@@ -153,7 +155,9 @@ internal data class RemoteDesktopSessionUiState(
         val wait = hostWait.after(code)
         val next = if (wait == hostWait) this else copy(
             hostWait = wait,
-            wakeRequested = wakeRequested && wait.display == "display_asleep",
+            coverPicture = coverPicture || wait.display != null || code == "screen_locked",
+            hasRenderedVideo = hasRenderedVideo && code != "capture_failed",
+            wakeRequested = wakeRequested && (wait.display == "display_asleep" || code == "screen_locked"),
         )
         return when (effect) {
             RemoteDesktopNoticeEffect.SHOW, RemoteDesktopNoticeEffect.SHOW_BRIEFLY ->
@@ -203,6 +207,14 @@ internal data class RemoteDesktopSessionUiState(
     val waitingForPicture: Boolean
         get() = phase is Phase.Live && !hasCurrentPicture
 
+    val pictureNotice: String?
+        get() = if (noticeCode == "permission_lost") noticeCode else hostWait.display
+
+    val showPictureCard: Boolean
+        get() = waitingForPicture || (phase is Phase.Live && pictureNotice == "permission_lost")
+
+    val showPictureRetry: Boolean get() = showPictureCard && pictureNotice != "display_asleep"
+
     /** Whether controller timers or transitions may ask the host for a keyframe. */
     val canRequestPicture: Boolean
         get() = phase is Phase.Live && (hasCurrentPicture || !hostWait.active)
@@ -212,7 +224,8 @@ internal data class RemoteDesktopSessionUiState(
         get() = phase is Phase.Live && viewerId != null
 
     val needsFirstFrame: Boolean
-        get() = waitingForPicture && (activeDisplayIndex >= 0 || displays.isNotEmpty()) && !hostWait.active
+        get() = waitingForPicture && (activeDisplayIndex >= 0 || displays.isNotEmpty()) &&
+            !hostWait.active && noticeCode != "permission_lost"
 
     private val controlsSession: Boolean
         get() = viewerId != null && phase is Phase.Live && mode == RemoteDesktopMode.CONTROL

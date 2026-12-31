@@ -205,11 +205,6 @@ const ANDROID_MAC_PERMISSION_TEXT = [
   ['Mac screen permission', MAC_SCREEN.en, MAC_SCREEN.zh],
   ['Accessibility permission', MAC_CONTROL.en, MAC_CONTROL.zh],
   ['Screen recording permission', MAC_SCREEN.en, MAC_SCREEN.zh],
-  [
-    'Screen Recording or Accessibility permission was revoked on the computer.',
-    'Permission to record the screen or control the computer was revoked.',
-    '电脑上的录屏或控制电脑权限已被撤销。',
-  ],
 ]
 
 /** YuyuStrings.kt with Yuyu Code in its tables, and how many strings that changed. */
@@ -786,8 +781,24 @@ function brandTable(source) {
     ['Could not prepare session', '无法准备会话'],
     ["Can't run", '无法运行'],
     ['The turn failed', '本轮对话失败'],
-    ['Host display is asleep and could not be woken.', '电脑显示器处于休眠状态，无法唤醒。'],
-    ['No active display is available on the host computer.', '电脑上没有可用的活动显示器。'],
+    ['Wake', '唤醒'],
+    ['The display is asleep. Tap Wake to continue.', '显示器睡着了，点「唤醒」就能接着看。'],
+    [
+      'The display is asleep. The picture returns when it wakes.',
+      '显示器睡着了，要等那台电脑亮屏。',
+    ],
+    [
+      'No display is on at that computer. Connect one or open the lid, and the picture will appear.',
+      '那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。',
+    ],
+    [
+      'That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.',
+      '那台电脑没有给录屏或辅助功能权限。请在它的系统设置里打开，再重试。',
+    ],
+    [
+      'That computer can’t capture its screen right now. Retrying automatically.',
+      '那台电脑暂时抓不到画面，正在自动重试。',
+    ],
     [
       'Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.',
       '请在 %@ 的“设置 › 远程访问”中开启远程桌面。远程设备无法代为开启。',
@@ -1709,6 +1720,9 @@ function brandTable(source) {
     ...STALE_DEVICE_KEYS,
     ...STALE_ROUTINE_KEYS,
     ...OLD_HEATMAP_GRAY_KEYS,
+    'Screen Recording or Accessibility permission was revoked on the computer.',
+    'Host display is asleep and could not be woken.',
+    'No active display is available on the host computer.',
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
     'Direct chats start at this default permission level; dispatched project work stays within Access.',
     'New chats of your own start at this level. Project work never goes beyond what you granted.',
