@@ -141,6 +141,7 @@ import { noteRotations, removalChecklist } from './removal-checklist'
 import {
   approvalError,
   challengeStarted,
+  withoutRequest,
   lockedChallenge,
   mismatchedGroups,
   inviteOf,
@@ -5042,14 +5043,9 @@ export class TeamManager {
    * - `own-sas` / `admin-sas`: requires all 3 groups of the commitment-reveal safety code (no skip!).
    * - Open-invite claimants are admitted via `POST T/invites/{id}/confirm` with optional project grant.
    */
-  async approveDeviceRequest(params: {
-    teamId: string
-    requestId: string
-    method: 'own-qr' | 'own-sas' | 'invite-link' | 'admin-sas'
-    projectId?: string | null
-    scannedQrPayload?: string
-    confirmedSafetyCodeGroups?: string[]
-  }): Promise<TeamActionResult<void>> {
+  async approveDeviceRequest(
+    params: Parameters<TeamsApi['approveDeviceRequest']>[0],
+  ): Promise<TeamActionResult<void>> {
     const team = await this.openToSign(params.teamId)
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
@@ -5068,8 +5064,18 @@ export class TeamManager {
       }
     }
 
-    // Fetch exact device request detail directly (`GET T/devices/requests/{id}`).
-    const read = await this.readRequest(ctx, http, params.teamId, params.requestId)
+    const readForApproval = async () => {
+      const result = await this.readRequest(ctx, http, params.teamId, params.requestId)
+      if (!result.ok && result.code === 'request_expired') {
+        const detail = this.details.get(params.teamId)
+        if (detail && sameMembership(detail.summary, ctx)) {
+          const updated = withoutRequest(detail, params.requestId)
+          if (updated) this.show(updated)
+        }
+      }
+      return result
+    }
+    const read = await readForApproval()
     if (!read.ok) return read
     const { wire, request: parsedReq } = read
     const rawReqBody = fromBase64(wire.body)
@@ -5232,7 +5238,7 @@ export class TeamManager {
         })
         if (!res.ok) {
           if (res.fromServer && res.status === 409 && res.errorCode === 'team_conflict') {
-            const current = await this.readRequest(ctx, http, params.teamId, params.requestId)
+            const current = await readForApproval()
             if (!current.ok) return current
           }
           return mapDeviceError(res)

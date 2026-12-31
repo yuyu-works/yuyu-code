@@ -4926,6 +4926,42 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect((await submit(right)).ok).toBe(true)
   })
 
+  it('drops just the withdrawn request on submission without reloading the team', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, requestId, approverDeviceId } = await startedCheck(owner, member)
+    const shown = await member.lockAndRevealSas(teamId, approverDeviceId)
+    if (!shown.ok) throw new Error(shown.code)
+    const other = await askingComputer(teamId)
+    const keep = pendingOf(other, teamId)!.requestId
+    await owner.syncTeam(server.instanceId, teamId)
+    const detail = () => owner.snapshot().byTeamId[teamId]!
+    const right = shown.data.safetyCode.split(' ')
+    const wrong = [...right]
+    wrong[0] = right[0] === '11111' ? '22222' : '11111'
+    const submit = (confirmedSafetyCodeGroups: string[]) =>
+      owner.act(teamId, () =>
+        owner.approveDeviceRequest({
+          teamId,
+          requestId,
+          method: 'admin-sas',
+          confirmedSafetyCodeGroups,
+        }),
+      )
+    server.teams.get(teamId)!.requests.delete(requestId)
+    expect(await submit(wrong)).toMatchObject({ ok: false, code: 'sas_mismatch' })
+    expect(detail().enrollmentRequests).toHaveLength(2)
+    drop = { path: new RegExp(requestId + '$'), how: 'network' }
+    expect(await submit(right)).toMatchObject({ ok: false, code: 'network' })
+    expect(detail().enrollmentRequests).toHaveLength(2)
+    drop = null
+    sent.length = 0
+    expect(await submit(right)).toMatchObject({ ok: false, code: 'request_expired' })
+    expect(sent).toEqual(['GET /api/v1/teams/' + teamId + '/devices/requests/' + requestId])
+    expect(detail().enrollmentRequests.map((r) => r.requestId)).toEqual([keep])
+    expect(detail().summary.pendingApprovalsCount).toBe(1)
+  })
+
   it('starts an approval without rereading the team library', { timeout: 120_000 }, async () => {
     const waits: number[] = []
     let remaining = 120

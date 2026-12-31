@@ -198,3 +198,14 @@ export function challengeStarted(
     enrollmentRequests: detail.enrollmentRequests.map((r) => (r === request ? started : r)),
   }
 }
+
+/** A finished check must no longer keep the members page from polling for new requests. */
+export function withoutRequest(detail: TeamDetailSnapshot, requestId: string) {
+  const enrollmentRequests = detail.enrollmentRequests.filter((r) => r.requestId !== requestId)
+  if (enrollmentRequests.length === detail.enrollmentRequests.length) return null
+  return {
+    ...detail,
+    enrollmentRequests,
+    summary: { ...detail.summary, pendingApprovalsCount: enrollmentRequests.length },
+  }
+}
