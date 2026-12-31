@@ -1,4 +1,4 @@
-import type { DesktopEvent } from '../../../../../yuyu_kit/src/main/ets/index';
+import type { DesktopEvent, RemoteDesktopInputEvent } from '../../../../../yuyu_kit/src/main/ets/index';
 
 export function desktopSetup(status: DesktopEvent): 'unsupported' | 'install' | 'enable' | 'permission' | undefined {
   if (status.supported !== true) return 'unsupported';
@@ -8,21 +8,32 @@ export function desktopSetup(status: DesktopEvent): 'unsupported' | 'install' | 
   return undefined;
 }
 
+export function desktopWakePress(event?: RemoteDesktopInputEvent): boolean {
+  return event?.kind === 'key' && event.code === 'ShiftLeft' && event.action === 'press' && !event.modifiers?.length;
+}
+
 // Only the first picture after unlock needs these extra requests. A draw, a new lock
 // or a stopped viewer retires them together with the deadline.
 export class DesktopPictureDeadline {
   private timeout?: ReturnType<typeof setTimeout>;
   private retries: ReturnType<typeof setTimeout>[] = [];
+  requestAfterUnlock?: () => void;
 
   start(ms: number, expired: () => void, retry?: () => void): void {
     this.timeout = setTimeout(expired, ms);
     if (retry) {
-      this.retries = [setTimeout(retry, 1500), setTimeout(retry, 4000)];
-      retry();
+      // A late display confirmation restarts the requests for that screen, never the deadline.
+      this.requestAfterUnlock = (): void => {
+        this.retries.forEach(timer => clearTimeout(timer));
+        this.retries = [setTimeout(retry, 1500), setTimeout(retry, 4000)];
+        retry();
+      };
+      this.requestAfterUnlock();
     }
   }
 
   stop(): void {
+    this.requestAfterUnlock = undefined;
     clearTimeout(this.timeout);
     this.retries.forEach(timer => clearTimeout(timer));
     this.retries = [];
