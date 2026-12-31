@@ -1669,6 +1669,7 @@
     "proxy": {
       "name": "Network proxy",
       "description": "For agents, npx and updates.",
+      "catalogDescription": "For agents, npx and updates. Use \"off\" for no proxy, \"\" to follow the environment and system settings, or a proxy URL without credentials.",
       "keywords": "http https network browser built-in browser system environment",
       "useEnvironment": "Environment & system",
       "off": "No proxy",

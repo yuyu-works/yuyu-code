@@ -205,7 +205,9 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.work
+import com.anzhiyu.yuyucode.kit.push.AgentAttention
 import com.anzhiyu.yuyucode.kit.push.HostAttention
+import com.anzhiyu.yuyucode.kit.push.TaskAttention
 import com.anzhiyu.yuyucode.kit.remote.ACCOUNT_ATTACH_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.AccountComputer
 import com.anzhiyu.yuyucode.kit.remote.AccountHosts
@@ -569,22 +571,25 @@ class AppModel(val context: Context) {
 
     private val botCatchUpJobs = HashMap<String, Job>()
     internal val subscriptionAlerts = if (subscriptionPlansEnabled) SubscriptionAlerts(
-        restored = runCatching { prefs.getStringSet("subscriptionAlertTags", null) }.getOrNull().orEmpty(),
-        restoredShown = runCatching { prefs.getString("subscriptionAlertShown", null) }.getOrNull(),
+        load = {
+            val saved = prefs.all
+            SavedSubscriptionAlerts(
+                (saved["subscriptionAlertTags"] as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty(),
+                saved["subscriptionAlertShown"] as? String,
+                saved["subscriptionAlertReceipts"] as? String,
+            )
+        },
         pairedHostIds = { previous ->
             if (previous.server == activeScope.instance.key) knownHostStore.hostsForAccount(previous.account).map { it.id }
             else emptyList()
         },
-        save = { tags, shown ->
-            prefs.edit()
-                .putStringSet("subscriptionAlertTags", tags)
-                .putString("subscriptionAlertShown", shown)
-                .apply()
+        save = { snapshot ->
+            check(prefs.edit()
+                .putStringSet("subscriptionAlertTags", snapshot.tags)
+                .putString("subscriptionAlertShown", snapshot.shown)
+                .putString("subscriptionAlertReceipts", snapshot.receipts)
+                .commit())
         },
-        // Only a replacement needs a disk barrier before the system notification changes.
-        saveBeforeReplace = { _, shown -> prefs.edit().putString("subscriptionAlertShown", shown).commit() },
-        restoredSeen = runCatching { prefs.getString("subscriptionAlertReceipts", null) }.getOrNull(),
-        saveSeen = { prefs.edit().putString("subscriptionAlertReceipts", it).apply() },
         update = notifications::updateSubscription,
     ) else null
     val liveUpdates = LiveUpdatesController(
@@ -1002,6 +1007,30 @@ class AppModel(val context: Context) {
         }
     }
 
+    internal fun onAgentAttention(host: HostModel, attention: AgentAttention) {
+        if (!notifications.enabled || !notifications.hasPermission()) return
+        scope.launch {
+            val choices = host.notificationChoices()
+            if (hostModels[host.id] !== host || host.isDeviceForgotten) return@launch
+            notifications.showAgentNotification(host.id, host.state.value.name, attention, choices)
+        }
+    }
+
+    internal fun onTaskAttention(host: HostModel, attention: TaskAttention) {
+        scope.launch {
+            notifications.tasks.receive(
+                hostId = host.id,
+                hostName = host.state.value.name,
+                attention = attention,
+                currentTask = { host.tasksById()[attention.taskId] },
+                inForeground = { foregroundState.isInForeground() },
+                viewing = { viewing(host, AppRoute.Task(it)) },
+            ) {
+                host.knownNotificationChoices()?.takeIf { hostModels[host.id] === host && !host.isDeviceForgotten }
+            }
+        }
+    }
+
     /**
      * Shows what a computer says needs the user, as its own window would, while this process
      * lives: by this device's choices for that computer, never for the session on screen, and a
@@ -1278,6 +1307,11 @@ class AppModel(val context: Context) {
     private var pendingSessionNotice: (() -> Unit)? = null
     private var restoredTypedAnswerToken: String? = null
     internal val waitingForSessionNotice: Boolean get() = pendingSessionNotice != null
+
+    // A limit opens the affected session even when a separate request is waiting in its inbox.
+    internal fun openLimitSession(hostId: String, sessionId: String) = whenSessionReady {
+        openExternalSession(hostId, sessionId)
+    }
 
     // The session screen remembers its first host lookup, including a missing computer.
     fun openSessionNotice(hostId: String, sessionId: String) {
@@ -1844,7 +1878,7 @@ class AppModel(val context: Context) {
         // Disconnect and purge every in-memory host, request, notification digest, and avatar from the previous instance.
         botCatchUpJobs.values.forEach { it.cancel() }
         botCatchUpJobs.clear()
-        subscriptionAlerts?.clear()
+        subscriptionAlerts?.clear(hostModels.keys)
         pendingExpiry = null
         pendingSessionNotice = null
         visibleHostsInitialized = false
@@ -1853,6 +1887,7 @@ class AppModel(val context: Context) {
             pairingRequests.onHostDropped(id)
             agentInbox.removeHost(id)
             clearLiveUpdateStateForHost(id)
+            notifications.tasks.removeHost(id)
             taskScreenState.clearInMemoryForHost(id)
             hostModels.remove(id)?.stop()
         }
@@ -2022,6 +2057,7 @@ class AppModel(val context: Context) {
             pairingRequests.onHostDropped(id)
             agentInbox.removeHost(id)
             clearLiveUpdateStateForHost(id)
+            notifications.tasks.removeHost(id)
             taskScreenState.clearInMemoryForHost(id)
             // Locked down or signed out, a computer is out of reach but still paired, and so is what waits for it.
             botCatchUpJobs.remove(id)?.cancel()
@@ -3434,6 +3470,7 @@ class AppModel(val context: Context) {
 
     /** Clears pending shares and inbox state when a host forgets this device. */
     fun onHostForgotten(hostId: String) {
+        notifications.tasks.removeHost(hostId)
         activeScope.resetUsage(hostId)
         agentInbox.removeHost(hostId)
         subscriptionAlerts?.removeHost(hostId)
@@ -4290,6 +4327,7 @@ class AppModel(val context: Context) {
                     publishingPairing = false
                 }
                 committed = true
+                notifications.tasks.removeHost(id)
                 subscriptionAlerts?.removeHost(id)
                 request.abort = null
                 request.deviceName?.takeIf { it != _state.value.chosenDeviceName }?.let(::setChosenDeviceName)
@@ -4487,6 +4525,7 @@ class AppModel(val context: Context) {
         genUiDrafts.removeHost(hostId)
         newSessionWorkspaces.removeHost(hostId)
         clearLiveUpdateStateForHost(hostId)
+        notifications.tasks.removeHost(hostId)
         hostModels.remove(hostId)?.let {
             it.stopSavingCache()
             it.stopSavingDrafts()

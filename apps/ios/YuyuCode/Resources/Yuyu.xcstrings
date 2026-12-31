@@ -10080,6 +10080,18 @@
         }
       }
     },
+    "Get an API key from %@": {
+      "comment": "The console name includes any spaces needed in Chinese.",
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去%@获取 API 密钥"
+          }
+        }
+      }
+    },
     "Get it in person, by phone or in a ticket, not from this page.": {
       "extractionState": "manual",
       "localizations": {
@@ -11454,6 +11466,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "最低版本"
+          }
+        }
+      }
+    },
+    "Mixed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不一致"
           }
         }
       }
@@ -15921,6 +15944,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "点按开始语音输入"
+          }
+        }
+      }
+    },
+    "You’ll see shared skills and prompts once %@ checks your device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@核对你的设备以后，才看得到共享的技能和提示词"
           }
         }
       }
@@ -21505,13 +21539,13 @@
         }
       }
     },
-    "Your running tasks here will stop. Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first.": {
+    "Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你在这里运行的任务会停止。电脑上的代码和未交付的改动都会保留。要先检查或交付，请取消退出，去电脑上处理。"
+            "value": "电脑上的代码和未交付的改动都会保留。要先检查或交付，请取消退出，去电脑上处理。"
           }
         }
       }

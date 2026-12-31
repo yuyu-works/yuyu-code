@@ -1033,6 +1033,43 @@ class InstanceManagerTest {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun `hosted teams know the phone is offline before the first refresh`() = runTest {
+        var online = false
+        val reads = mutableListOf<Boolean>()
+        val teams = TeamReads { reads.add(it) }
+        val monitor = CompanyServerMonitor(
+            scope = backgroundScope,
+            isDeviceOnline = { online },
+            discover = { error("Hosted teams need no company discovery") },
+            probe = { error("No company certificate") },
+            record = { _, _ -> },
+            onCertificateChanged = {},
+            renewSignIn = {},
+            onAnswered = { null },
+            teams = teams,
+        )
+        backgroundScope.launch { teams.poll(60_000) }
+        monitor.follow(null)
+        monitor.setInFront(true)
+        runCurrent()
+        assertEquals(ServerReach.DeviceOffline, monitor.watch.value.reach)
+        assertTrue(reads.isEmpty())
+
+        online = true
+        monitor.checkNow()
+        runCurrent()
+        assertEquals(ServerReach.Unknown, monitor.watch.value.reach)
+        assertEquals(listOf(false), reads)
+
+        online = false
+        monitor.checkNow()
+        runCurrent()
+        assertEquals(ServerReach.DeviceOffline, monitor.watch.value.reach)
+        assertEquals(listOf(false), reads)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun `a paused team read cannot continue or retry until the app is back online in front`() = runTest {
         val server = company(InstancePolicyDocument())
         for (official in listOf(false, true)) {
