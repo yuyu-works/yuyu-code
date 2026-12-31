@@ -130,7 +130,7 @@ private extension HostClient {
   }
 
   public func openEditor() {
-    guard isCurrent, editor == nil else { return }
+    guard editor == nil else { return }
     editor = Editor()
     reload()
   }

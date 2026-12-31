@@ -655,8 +655,11 @@ import Testing
       return phone
     }
     let unknown = make()
-    unknown.reload()
+    unknown.openEditor()
+    #expect(unknown.editor != nil && unknown.editorPage == .retry)
     #expect(unknown.failure == .read)
+    unknown.reload()
+    #expect(unknown.editorPage == .retry && unknown.failure == .read)
     unknown.replace([])
     await Task.yield()
     #expect(!unknown.isCurrent && !unknown.isReady && host.reads == 0 && host.subscriptions == 0)
