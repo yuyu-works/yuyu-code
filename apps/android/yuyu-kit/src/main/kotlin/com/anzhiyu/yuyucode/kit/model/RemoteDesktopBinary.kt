@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.model
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +59,7 @@ object RemoteDesktopBinaryConstants {
     const val PLUGIN_ID: String = "sh.kettu.remote-desktop"
     const val CONTROL_CHANNEL: String = "rd/control"
     const val VIDEO_CHANNEL: String = "rd/video"
+    const val CLIP_CHANNEL: String = "rd/clip"
     const val AUDIO_CHANNEL: String = "rd/audio"
 
     const val CONTROL_INIT_WINDOW: Int = 262_144
@@ -625,6 +627,9 @@ sealed class RemoteDesktopViewerToHostControl {
     data object SessionTakeOver : RemoteDesktopViewerToHostControl()
     data class SessionPing(val id: Int, val sentAtMs: Long) : RemoteDesktopViewerToHostControl()
     data class Clipboard(val part: RemoteDesktopClipboardPart) : RemoteDesktopViewerToHostControl()
+    internal class ClipboardTarget(val id: Long) : RemoteDesktopViewerToHostControl() {
+        val written = CompletableDeferred<Unit>()
+    }
 
     internal val isSetting: Boolean
         get() = this is SessionSetQuality || this is SessionSetLocalCursor ||
@@ -678,6 +683,10 @@ sealed class RemoteDesktopViewerToHostControl {
             put("sentAtMs", sentAtMs)
         }
         is Clipboard -> part.toJson()
+        is ClipboardTarget -> buildJsonObject {
+            put("type", "clipboard.target")
+            put("id", id)
+        }
     }
 }
 
@@ -740,6 +749,7 @@ sealed class RemoteDesktopHostToViewerControl {
 
     /** Something was copied there that is too long to be carried over. */
     data object ClipboardLong : RemoteDesktopHostToViewerControl()
+    data class ClipboardImage(val status: String, val id: Long?) : RemoteDesktopHostToViewerControl()
 
     data class Unknown(val type: String) : RemoteDesktopHostToViewerControl()
 
@@ -832,6 +842,15 @@ sealed class RemoteDesktopHostToViewerControl {
                 }
                 "clipboard" -> RemoteDesktopClipboardPart.fromJson(obj)?.let(::Clipboard)
                 "clipboard.long" -> ClipboardLong
+                "clipboard.image" -> {
+                    val status = obj.str("status") ?: return null
+                    if (status !in listOf("large", "stored", "pasted")) return null
+                    val id = if ("id" in obj) {
+                        if ((obj["id"] as? JsonPrimitive)?.isString != false) return null
+                        obj.long("id")?.takeIf { it in 0..0xffffffffL } ?: return null
+                    } else null
+                    ClipboardImage(status, id)
+                }
                 else -> Unknown(type = type)
             }
         }
@@ -978,6 +997,24 @@ class RemoteDesktopBinarySession internal constructor(
     private var ownsLane: Boolean = false
     private var controlStream: MuxStream? = null
     private var videoStream: MuxStream? = null
+    private var imagesAllowed = false
+    @Volatile private var clip: RemoteDesktopClipPath? = null
+    val clipPath: RemoteDesktopClipPath?
+        get() = synchronized(lock) { if (_closed || deciding || !imagesAllowed) null else clip }
+
+    private fun openClipLocked() {
+        if (_closed || deciding || clip != null || !imagesAllowed) return
+        val control = controlStream?.takeUnless { it.isClosed || it.isRemoteEnded } ?: return
+        val video = videoStream?.takeUnless { it.isClosed } ?: return
+        val path = lane ?: return
+        val queue = outbound ?: return
+        clip = RemoteDesktopClipPath(rdBinaryScope, path, viewerId, control, video) { marker ->
+            synchronized(lock) {
+                !_closed && !deciding && imagesAllowed && outbound === queue && queue.trySend(marker).isSuccess
+            }
+        }
+    }
+
     private var audioAllowed = false
     private var audio: RemoteDesktopAudioPath? = null
 
@@ -1060,6 +1097,7 @@ class RemoteDesktopBinarySession internal constructor(
             (lane ?: return) to audio
         }
         // The host probe can take longer than a sound retry. Retire the old viewer first.
+        clip?.retire()
         sound?.retire()
         val cause = listOfNotNull(error, controlStream?.finalError, videoStream?.finalError)
             .firstOrNull { it.desktopReason() != null } ?: error
@@ -1083,11 +1121,12 @@ class RemoteDesktopBinarySession internal constructor(
     }
 
     private fun captureTeardownLocked(): Teardown {
-        val info = Teardown(jobs.toList(), controlStream, videoStream, audio, lane, ownsLane)
+        val info = Teardown(jobs.toList(), controlStream, videoStream, audio, clip, lane, ownsLane)
         jobs.clear()
         controlStream = null
         videoStream = null
         audio = null
+        clip = null
         lane = null
         ownsLane = false
         return info
@@ -1096,6 +1135,7 @@ class RemoteDesktopBinarySession internal constructor(
     private fun teardownResources(teardown: Teardown) {
         outbound?.close()
         for (job in teardown.jobs) job.cancel()
+        teardown.clip?.retire()
         teardown.audio?.retire()
         teardown.video?.cancel()
         teardown.control?.cancel()
@@ -1214,6 +1254,7 @@ class RemoteDesktopBinarySession internal constructor(
             replacing = previous != null
             if (viewerToReplace == null) viewerToReplace = viewerId
             lane = path
+            imagesAllowed = false
             audioAllowed = false
             ownsLane = owns
             _routeKind = route
@@ -1260,7 +1301,7 @@ class RemoteDesktopBinarySession internal constructor(
                     ).also { pendingVideo = it }
                 }
                 controlReader = rdBinaryScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    readControlLoop(first, route, waiting)
+                    readControlLoop(first, route, waiting, opening.clipboard)
                 }.also(::registerJob)
                 registerJob(rdBinaryScope.launch { writeControlLoop(first, messages) })
                 try {
@@ -1275,6 +1316,7 @@ class RemoteDesktopBinarySession internal constructor(
                 if (_closed || first.isClosed) return@synchronized false
                 videoStream = video
                 audio = RemoteDesktopAudioPath(path, viewerId)
+                openClipLocked()
                 pendingVideo = null
                 node = path.rdNode
                 viewerToReplace = viewerId
@@ -1332,7 +1374,9 @@ class RemoteDesktopBinarySession internal constructor(
         }
     }
 
-    private suspend fun readControlLoop(stream: MuxStream, routeKind: RemoteDesktopRouteKind, waiting: Job) {
+    private suspend fun readControlLoop(
+        stream: MuxStream, routeKind: RemoteDesktopRouteKind, waiting: Job, clipboard: Boolean,
+    ) {
         val decoder = RemoteDesktopControlDecoder()
         for (event in stream.events) {
             if (isClosed) return
@@ -1363,6 +1407,9 @@ class RemoteDesktopBinarySession internal constructor(
                             if (_closed || controlStream !== stream) return
                             if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.viewerId == viewerId) {
                                 audioAllowed = "audio.listen" in msg.capabilities
+                                imagesAllowed = clipboard && msg.clipboard && json["clipboard"] == JsonPrimitive(true) &&
+                                    "clipboard.image" in msg.capabilities
+                                if (imagesAllowed) openClipLocked() else clip?.retire()
                             }
                             if (msg is RemoteDesktopHostToViewerControl.ModeChanged) pendingMode = msg.mode
                             // An older host may still list our previous viewer as the controller.
@@ -1373,7 +1420,7 @@ class RemoteDesktopBinarySession internal constructor(
                         }
                     }
                 }
-                MuxStreamEvent.End -> continue
+                MuxStreamEvent.End -> clip?.retire()
                 is MuxStreamEvent.Closed -> {
                     val live = synchronized(lock) {
                         if (_closed || controlStream !== stream) return
@@ -1395,6 +1442,7 @@ class RemoteDesktopBinarySession internal constructor(
                 ?: continue
             try {
                 stream.write(encoded)
+                if (message is RemoteDesktopViewerToHostControl.ClipboardTarget) message.written.complete(Unit)
             } catch (_: Throwable) {
                 return
             }
@@ -1423,6 +1471,7 @@ class RemoteDesktopBinarySession internal constructor(
                         )
                         return
                     }
+                    clip?.pace?.picture(event.data.size)
                     stream.consume(event.data.size)
                     for (packet in packets) {
                         emit(RemoteDesktopBinaryInbound.Video(packet))
@@ -1457,6 +1506,7 @@ class RemoteDesktopBinarySession internal constructor(
         val control: MuxStream?,
         val video: MuxStream?,
         val audio: RemoteDesktopAudioPath?,
+        val clip: RemoteDesktopClipPath?,
         val lane: ClientDataLane?,
         val ownsLane: Boolean,
     )

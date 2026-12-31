@@ -1,0 +1,297 @@
+package com.anzhiyu.yuyucode.kit.model
+
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardShare.Notice
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
+
+class ClipImageTooLarge : Exception()
+
+/** One transfer at a time, owned by the same scope as paste and the session controls. */
+internal class RemoteDesktopClipTransfer(
+    private val scope: CoroutineScope,
+    private val phone: RemoteDesktopPhoneClipboard,
+    private val active: () -> Boolean,
+    private val say: (Notice) -> Unit,
+    private val progress: (Int?) -> Unit,
+    private val shared: (Long?) -> Unit,
+) {
+    private class Item(val id: Long, val stamp: Long?) {
+        var image: ClipImage? = null
+        var bytes: ByteArray? = null
+        var offset = 0
+        var offered = stamp == null
+        var requested = false
+        var sent = false
+        var work: Job? = null
+        var timer: Job? = null
+        var percent = 0
+        var showing = false
+    }
+
+    private var path: RemoteDesktopClipPath? = null
+    val available get() = path != null
+    private var reader: Job? = null
+    private var item: Item? = null
+    private var next = 0L
+    private var focus = 0L
+    // A cancelled platform encoder or cache write may still be unwinding.
+    private val storage = Mutex()
+
+    fun attach(link: RemoteDesktopClipPath?) {
+        if (path === link) return
+        clear()
+        reader?.cancel()
+        path = link
+        if (link == null) return
+        reader = scope.launch {
+            try {
+                for (frame in link.frames) {
+                    if (path !== link) break
+                    receive(link, frame)
+                }
+            } finally {
+                if (path === link) {
+                    path = null
+                    clear()
+                }
+            }
+        }
+    }
+
+    fun noteInput(event: RemoteDesktopInputEvent) {
+        if (event is RemoteDesktopInputEvent.Text ||
+            event is RemoteDesktopInputEvent.Key && event.action != RemoteDesktopKeyAction.UP ||
+            event is RemoteDesktopInputEvent.MouseButton && event.action != RemoteDesktopMouseAction.UP
+        ) focus++
+    }
+
+    private fun start(id: Long, stamp: Long?): Item {
+        val current = Item(id, stamp)
+        item = current
+        current.timer = scope.launch {
+            delay(500)
+            if (item === current && active()) {
+                current.showing = true
+                progress(current.percent)
+            }
+        }
+        return current
+    }
+
+    private fun Item.update(offset: Int, total: Int) {
+        this.offset = offset
+        val nextPercent = (offset * 100L / total).toInt()
+        if (percent == nextPercent) return
+        percent = nextPercent
+        if (showing) progress(percent)
+    }
+
+    private fun current(link: RemoteDesktopClipPath, turn: Item): Boolean =
+        item === turn && path === link && link.connected && active()
+
+    fun pending(stamp: Long) = item?.stamp == stamp
+
+    fun paste(stamp: Long, load: suspend () -> ByteArray?, onUnavailable: () -> Unit): Boolean {
+        val link = path ?: return false
+        if (!active()) return false
+        cancel()
+        val before = focus
+        next = (next + 1) and 0xffffffffL
+        val turn = start(next, stamp)
+        turn.work = scope.launch {
+            try {
+                if (!link.ready.await() || !current(link, turn)) return@launch
+                val bytes = try {
+                    storage.withLock { load() }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (large: ClipImageTooLarge) {
+                    throw large
+                } catch (_: Exception) {
+                    null
+                }
+                if (bytes == null) {
+                    if (current(link, turn) && before == focus && phone.stamp == stamp) onUnavailable()
+                    return@launch
+                }
+                if (bytes.size > CLIP_MAX_BYTES) throw ClipImageTooLarge()
+                val info = withContext(Dispatchers.Default) { clipHeader(bytes) } ?: return@launch
+                if (!info.valid) throw ClipImageTooLarge()
+                if (!current(link, turn) || phone.stamp != stamp) return@launch
+                if (!link.target(turn.id) || !current(link, turn)) return@launch
+                turn.bytes = bytes
+                turn.offered = link.send(ClipFrame.offer(turn.id, info, bytes.size, before == focus))
+            } catch (_: ClipImageTooLarge) {
+                if (current(link, turn)) say(Notice.IMAGE_LARGE)
+            } finally {
+                if (item === turn && !turn.offered) clear()
+            }
+        }
+        return true
+    }
+
+    private suspend fun receive(link: RemoteDesktopClipPath, frame: ClipFrame) {
+        if (!active()) {
+            cancel()
+            if (frame.kind == ClipFrame.OFFER) link.send(ClipFrame(ClipFrame.CANCEL, frame.id))
+            return
+        }
+        if (frame.kind == ClipFrame.OFFER) {
+            cancel()
+            val image = frame.image()
+            if (image == null) {
+                link.send(ClipFrame(ClipFrame.CANCEL, frame.id))
+                if (frame.value > CLIP_MAX_BYTES) say(Notice.IMAGE_LARGE)
+                return
+            }
+            val turn = start(frame.id, null)
+            turn.image = image
+            val data = try {
+                storage.withLock {
+                    if (!current(link, turn)) return
+                    withContext(Dispatchers.Default) { ByteArray(frame.value.toInt()) }
+                }
+            } catch (_: OutOfMemoryError) {
+                if (current(link, turn)) {
+                    cancel()
+                    say(Notice.IMAGE_LARGE)
+                }
+                return
+            }
+            if (!current(link, turn)) return
+            turn.bytes = data
+            link.send(ClipFrame(ClipFrame.WANT, frame.id))
+            return
+        }
+        val turn = item?.takeIf { it.id == frame.id && it.offered } ?: return
+        when (frame.kind) {
+            ClipFrame.CANCEL -> clear()
+            ClipFrame.WANT -> if (turn.stamp != null && !turn.requested) {
+                turn.requested = true
+                turn.work = scope.launch { transmit(link, turn) }
+            }
+            ClipFrame.CONTENT -> if (turn.stamp == null) {
+                val bytes = turn.bytes ?: return
+                if (frame.value != turn.offset.toLong() || frame.data.size > bytes.size - turn.offset) return cancel()
+                frame.data.copyInto(bytes, turn.offset)
+                turn.update(turn.offset + frame.data.size, bytes.size)
+                if (turn.offset == bytes.size) {
+                    turn.bytes = null
+                    turn.work = scope.launch { publish(link, turn, bytes) }
+                }
+            }
+        }
+    }
+
+    private suspend fun publish(link: RemoteDesktopClipPath, turn: Item, bytes: ByteArray) {
+        val image = turn.image ?: return
+        val written = try {
+            storage.withLock {
+                if (withContext(Dispatchers.Default) { clipHeader(bytes) } != image || !current(link, turn)) {
+                    return@withLock null
+                }
+                phone.writeImage(image, bytes) { current(link, turn) }
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        }
+        if (!current(link, turn)) return
+        if (written == null) return cancel()
+        shared(written)
+        clear()
+    }
+
+    private suspend fun transmit(link: RemoteDesktopClipPath, turn: Item) {
+        val bytes = turn.bytes ?: return
+        while (turn.offset < bytes.size) {
+            val start = turn.offset
+            val end = minOf(start + CLIP_PART, bytes.size)
+            do {
+                delay(2)
+                if (!current(link, turn)) return
+            } while (!link.pace.allow(16 + end - start))
+            val done = CompletableDeferred<Unit>()
+            val frame = ClipFrame(ClipFrame.CONTENT, turn.id, start.toLong(), bytes.copyOfRange(start, end))
+            if (!link.send(frame, done)) return
+            turn.sent = end == bytes.size
+            done.await()
+            if (!current(link, turn)) return
+            turn.update(end, bytes.size)
+        }
+        // Only the stamp and transfer ID are needed while waiting for the host's receipt.
+        turn.bytes = null
+    }
+
+    fun status(message: RemoteDesktopHostToViewerControl.ClipboardImage) {
+        val link = path ?: return
+        if (!active() || !link.connected) return
+        if (message.id == null && message.status == "large") {
+            say(Notice.IMAGE_LARGE)
+            return
+        }
+        val turn = item?.takeIf { it.stamp != null && it.offered && it.id == message.id } ?: return
+        if (message.status == "large") {
+            say(Notice.IMAGE_LARGE)
+        } else {
+            if (!turn.sent) return
+            shared(turn.stamp)
+            if (message.status == "stored") say(Notice.IMAGE_STORED)
+        }
+        clear()
+    }
+
+    fun cancel() {
+        val turn = item ?: return
+        clear()
+        if (turn.offered) path?.send(ClipFrame(ClipFrame.CANCEL, turn.id))
+    }
+
+    private fun clear() {
+        val old = item ?: return
+        item = null
+        old.bytes = null
+        old.timer?.cancel()
+        old.work?.cancel()
+        if (old.showing) progress(null)
+    }
+}
+
+/** Check the actual media type and dimensions against the offer before publishing a URI. */
+internal fun clipHeader(bytes: ByteArray): ClipImage? {
+    val data = ByteBuffer.wrap(bytes)
+    if (bytes.size >= 24 && data.getLong(0) == 0x89504e470d0a1a0aUL.toLong() && data.getInt(12) == 0x49484452) {
+        return ClipImage("image/png", data.getInt(16), data.getInt(20))
+    }
+    fun u16(at: Int) = data.getShort(at).toInt() and 0xffff
+    if (bytes.size < 4 || u16(0) != 0xffd8) return null
+    var at = 2
+    while (at + 3 < bytes.size && bytes[at].toInt() == -1) {
+        val marker = bytes[at + 1].toInt() and 0xff
+        when (marker) {
+            0xff -> at++
+            1, in 0xd0..0xd8 -> at += 2
+            0xd9, 0xda -> return null
+            else -> {
+                val length = u16(at + 2)
+                if (length < 2) return null
+                if (marker in 0xc0..0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc) {
+                    if (at + 9 > bytes.size) return null
+                    return ClipImage("image/jpeg", u16(at + 7), u16(at + 5))
+                }
+                at += 2 + length
+            }
+        }
+    }
+    return null
+}

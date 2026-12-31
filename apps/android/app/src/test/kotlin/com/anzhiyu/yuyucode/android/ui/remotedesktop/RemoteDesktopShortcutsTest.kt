@@ -7,10 +7,12 @@ import com.anzhiyu.yuyucode.android.ui.home.VerticalDragItemSlot
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragLayoutSnapshot
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
@@ -256,6 +258,39 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
+    fun presetAndCustomPasteSendThePhoneContentOrOneRemoteCombination() = runTest {
+        val phone = object : RemoteDesktopPhoneClipboard {
+            override var stamp = 1L
+            override fun read() = RemoteDesktopPhoneClipboard.Held("words", false)
+            override fun write(text: String) = true
+        }
+        val h = createHarness(phoneClipboard = phone)
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = h.transport!!.openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(session.viewerId).copy(clipboard = true))
+            renderVideo(session)
+            val input = RemoteDesktopInput(h.controllerScope, { false }, h.controller::sendInput)
+            val paste = RemoteShortcut.defaults.single { it.id == "paste" }
+            val custom = RemoteShortcut.custom(paste.resolve(false), "")
+            fun localPastes() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Clipboard>().size
+            fun keys() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+            assertTrue(h.controller.sendShortcut(input, paste, mac = false, locked = false))
+            assertEquals(1, localPastes())
+            assertTrue(keys().isEmpty())
+            assertTrue(h.controller.sendShortcut(input, custom, mac = false, locked = false))
+            assertEquals(paste.resolve(false).events(), keys())
+            phone.stamp++
+            assertTrue(h.controller.sendShortcut(input, custom, mac = false, locked = false))
+            assertEquals(2, localPastes())
+            assertEquals(paste.resolve(false).events(), keys())
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun shortcutAndTrialRequireControlAndAPictureOnTheCurrentConnection() = runTest {
         val channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(buildJsonObject {}) }
         val h = createHarness(channel = channel)
@@ -283,13 +318,24 @@ class RemoteDesktopShortcutsTest {
             session.emit(RemoteDesktopBinaryInbound.Control(
                 RemoteDesktopHostToViewerControl.ModeChanged(session.viewerId, RemoteDesktopMode.VIEW, null),
             ))
+            assertFalse(press())
             runCurrent()
             assertFalse(press())
             assertFalse(visible())
-            session.emit(RemoteDesktopBinaryInbound.Control(sampleSessionReady(session.viewerId)))
+            session.emit(RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.ModeChanged(
+                session.viewerId, RemoteDesktopMode.CONTROL, RemoteDesktopControllerInfo("other", "device", "name"),
+            )))
             runCurrent()
-            assertTrue(h.controller.uiState.value.canControl)
-            session.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
+            assertFalse(visible())
+            assertFalse(press(combo))
+            session.emit(RemoteDesktopBinaryInbound.Control(
+                RemoteDesktopHostToViewerControl.ModeChanged(session.viewerId, RemoteDesktopMode.CONTROL, null),
+            ))
+            runCurrent()
+            assertTrue(visible())
+            assertTrue(h.controller.canSendShortcut())
+            session.emit(RemoteDesktopBinaryInbound.Closed("rd_owner_disconnected", false, RemoteDesktopRouteKind.DIRECT))
+            assertFalse(press(combo))
             runCurrent()
             assertFalse(visible())
             assertFalse(press(combo))

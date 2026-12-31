@@ -3,21 +3,38 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
+import androidx.core.content.FileProvider
 import com.anzhiyu.yuyucode.android.system.CLIPBOARD_EXTRA_IS_SENSITIVE
+import com.anzhiyu.yuyucode.kit.model.ClipImage
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopImageFiles
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 
-internal class AndroidPhoneClipboard(context: Context) : RemoteDesktopPhoneClipboard {
+internal class AndroidPhoneClipboard(private val context: Context) : RemoteDesktopPhoneClipboard {
     private val manager = context.getSystemService(ClipboardManager::class.java)
+    private val files = RemoteDesktopImageFiles(context.cacheDir)
 
-    override val stamp: Long?
-        get() = manager?.primaryClipDescription?.takeIf { it.hasText() }?.timestamp
+    override val stamp: Long? get() = pasteStamp(images = true)
+
+    override fun pasteStamp(images: Boolean): Long? = runCatching {
+        manager?.primaryClipDescription?.takeIf {
+            it.hasMimeType("text/*") || images && it.hasMimeType("image/*") && !it.sensitive
+        }?.timestamp
+    }.getOrNull()
 
     override fun read(): RemoteDesktopPhoneClipboard.Held? {
-        val clip = manager?.primaryClip ?: return null
-        val text = (0 until clip.itemCount).firstNotNullOfOrNull { clip.getItemAt(it).text } ?: return null
-        val sensitive = clip.description.extras?.getBoolean(CLIPBOARD_EXTRA_IS_SENSITIVE) == true
-        return RemoteDesktopPhoneClipboard.Held(text.toString(), sensitive)
+        val clip = runCatching { manager?.primaryClip }.getOrNull() ?: return null
+        val items = 0 until clip.itemCount
+        val text = items.firstNotNullOfOrNull { clip.getItemAt(it).text?.takeIf { value -> value.isNotEmpty() } }
+        if (text != null) return RemoteDesktopPhoneClipboard.Held(text.toString(), clip.description.sensitive)
+        if (clip.description.sensitive) return null
+        val uri = items.firstNotNullOfOrNull {
+            clip.getItemAt(it).uri?.takeIf { address -> address.scheme == ContentResolver.SCHEME_CONTENT }
+        } ?: return null
+        return RemoteDesktopPhoneClipboard.Held("", false) {
+            files.read(AndroidClipPhotoCodec) { context.contentResolver.openInputStream(uri) }
+        }
     }
 
     // A text goes to the clipboard's service in one transaction, which has a limit of its own.
@@ -25,5 +42,19 @@ internal class AndroidPhoneClipboard(context: Context) : RemoteDesktopPhoneClipb
         manager.setPrimaryClip(ClipData.newPlainText(null, text))
     }.isSuccess
 
-    private fun ClipDescription.hasText(): Boolean = hasMimeType("text/*")
+    override suspend fun writeImage(image: ClipImage, bytes: ByteArray, current: () -> Boolean): Long? {
+        val clipboard = manager ?: return null
+        var written: Long? = null
+        files.write(image, bytes, current) { file ->
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            val description = ClipDescription(null, arrayOf(image.mime))
+            clipboard.setPrimaryClip(ClipData(description, ClipData.Item(uri)))
+            written = stamp
+            true
+        }
+        return written
+    }
+
+    private val ClipDescription.sensitive: Boolean
+        get() = extras?.getBoolean(CLIPBOARD_EXTRA_IS_SENSITIVE) == true
 }

@@ -195,7 +195,7 @@ internal class RdRelayDial(
     }
 }
 
-/** Each paired viewer reserves a desktop pair with optional sound or one bidirectional window stream. */
+/** Each paired viewer reserves a desktop pair with optional sound and images or one bidirectional window stream. */
 internal class RdRelayTransport(
     socket: RelaySocket,
     val binding: RdRelayBinding,
@@ -220,6 +220,7 @@ internal class RdRelayTransport(
                     controlReserved = true
                     return
                 }
+                RemoteDesktopBinaryConstants.CLIP_CHANNEL,
                 RemoteDesktopBinaryConstants.AUDIO_CHANNEL -> if (videoReserved &&
                     meta == jsonObj("viewerId" to binding.viewerId, "v" to 1)
                 ) return

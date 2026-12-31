@@ -65,19 +65,21 @@ internal fun RemoteDesktopSessionController.sendShortcut(
     mac: Boolean,
     locked: Boolean,
 ): Boolean {
-    if (locked || !uiState.value.canControl) return false
-    if (item.id != "paste" || !pasteFromPhone()) {
-        item.resolve(mac).events().forEach(input::send)
-    }
+    if (locked || !canSendShortcut()) return false
+    val key = item.resolve(mac)
+    if (!pasteShortcut(key, mac)) key.events().forEach(input::send)
     return true
 }
+
+internal val RemoteDesktopSessionUiState.allowsShortcuts: Boolean
+    get() = canControl && (activeController == null || activeController.viewerId == viewerId)
 
 internal fun RemoteDesktopSessionUiState.showShortcutStrip(
     locked: Boolean,
     typing: Boolean,
     voice: Boolean,
     panel: Boolean,
-): Boolean = canControl && !locked && !typing && !voice && !panel
+): Boolean = allowsShortcuts && !locked && !typing && !voice && !panel
 
 internal fun RemoteShortcut.symbol(mac: Boolean) = resolve(mac).symbol(mac, YuyuStrings.t("Space"))
 

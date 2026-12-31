@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioPath
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipPath
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
@@ -94,6 +95,7 @@ internal class FakeBinarySession(
     val openParams: RemoteDesktopBinaryOpenParams,
 ) : RemoteDesktopBinarySessionHandle {
     override val audioPath: RemoteDesktopAudioPath? = null
+    override val clipPath: RemoteDesktopClipPath? = null
     private val eventChannel = Channel<RemoteDesktopBinaryInbound>(Channel.UNLIMITED)
     override val events: ReceiveChannel<RemoteDesktopBinaryInbound> get() = eventChannel
 

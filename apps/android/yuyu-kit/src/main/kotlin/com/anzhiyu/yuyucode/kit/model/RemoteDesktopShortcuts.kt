@@ -87,6 +87,7 @@ private val customId = Regex("u-[a-z0-9]{8}")
 private fun JsonElement?.stringOrNull() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 /** Presets carry only their ID. A custom key belongs to one platform list. */
+@ConsistentCopyVisibility
 data class RemoteShortcut private constructor(val id: String, val name: String?, val key: RemoteShortcutKey?) {
     fun resolve(mac: Boolean) = key ?: bindings.getValue(id).let { if (mac) it.first else it.second }
 
