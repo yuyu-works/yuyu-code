@@ -656,7 +656,7 @@ describe.each(['pi', 'codex'] as const)('a stored %s child during parent replay'
     h.sessions.watch(child, PORT)
     h.sessions.watch(h.root, 'window-2')
     const original = await h.sessions.open(child)
-    expect(original.entries).toHaveLength(3)
+    expect(original.entries.map((e) => e.kind)).toEqual(['user', 'tool', 'agent', 'turn_end'])
     expect(h.sessions['live'].has(child)).toBe(false)
     h.watched.length = 0
     h.outsideTail.uuid = 'tail-2'
@@ -684,10 +684,11 @@ describe.each(['pi', 'codex'] as const)('a stored %s child during parent replay'
     const { h, child, original, finish } = await pausedChild()
     try {
       expect((await h.sessions.snapshot(child)).entries).toEqual(original.entries)
+      const before = original.entries.length
       const rest = original.entries.slice(1)
       expect((await h.sessions.snapshot(child, 1)).entries).toEqual(rest)
-      expect(await h.sessions.page(child, 3, 1)).toMatchObject({ entries: rest, older: 1 })
-      expect(await h.sessions.pageWindow(child, 3, { from: 1, alignTurn: false })).toEqual({
+      expect(await h.sessions.page(child, before, 1)).toMatchObject({ entries: rest, older: 1 })
+      expect(await h.sessions.pageWindow(child, before, { from: 1, alignTurn: false })).toEqual({
         entries: rest,
         older: 1,
         newer: null,
