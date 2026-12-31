@@ -528,8 +528,10 @@ export interface CreateProjectInput {
 
 export interface CreateProjectResult {
   projectId: string
-  /** A retry found a project created with earlier text. Keep the current draft. */
+  /** A retry found a project created with earlier text or a different recovery choice. */
   previous?: true
+  /** This recovery code was not used for the project that was found. */
+  unusedCode?: true
 }
 
 export interface UpdateProjectMetadataInput {
@@ -642,6 +644,8 @@ export interface TeamFormScope {
 export interface TeamFormRequest extends TeamFormScope {
   /** Omitted to read. A discard compares against the submitted values before removing them. */
   values?: TeamFormFields
+  /** Merge only these fields when another window has saved a draft. Omit for a full write. */
+  changed?: Array<keyof TeamFormFields>
   discard?: boolean
 }
 

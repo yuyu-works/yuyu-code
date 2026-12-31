@@ -18,6 +18,7 @@ function editorFor(key: string) {
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending: { initial: TeamFormFields; edits: Partial<TeamFormFields> } | undefined
+  let written: Partial<TeamFormFields> = {}
   let writing: Promise<boolean> | undefined
   const send = (write: () => Promise<unknown>) => {
     const previous = writes.get(key)
@@ -42,7 +43,12 @@ function editorFor(key: string) {
     const saved = read()
     return send(async () => {
       const values = { ...((await saved) ?? initial), ...edits }
-      await request({ ...scope, values })
+      // Earlier edits stay visible here, but must not undo a later save in another window.
+      const fields = Object.keys(edits) as Array<keyof TeamFormFields>
+      const changed = fields.filter((key) => edits[key] !== written[key])
+      if (!changed.length) return
+      await request({ ...scope, values, changed })
+      written = edits
     })
   }
   return {

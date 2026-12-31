@@ -1,6 +1,12 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { TeamFormFields, TeamFormRequest, TeamsApi, TeamsSnapshot } from '@shared/teams'
+import type {
+  TeamFormFields,
+  TeamFormRequest,
+  TeamRole,
+  TeamsApi,
+  TeamsSnapshot,
+} from '@shared/teams'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { inboxUndoQueue } from '@renderer/features/inbox/inbox-store'
 import TeamProjectPage from '@renderer/features/team/team-project-page'
@@ -83,20 +89,59 @@ async function openPage(
   )
 }
 
-it.each(['member', 'lead'])(
-  'keeps a shared resource in team scope when edited by an admin from a project (%s)',
-  async (role) => {
+function showSharedResource(myRole: TeamRole, deviceNotAllowed = false) {
+  const snapshot = useTeamsStore.getState().snapshot!
+  const team = snapshot.byTeamId.team!
+  const resource = { ...team.resources[0]!, withdrawn: null, body: 'Original' }
+  const summary = {
+    ...team.summary,
+    myRole,
+    deviceNotAllowed,
+    connection: deviceNotAllowed ? ('partial' as const) : team.summary.connection,
+  }
+  act(() => {
+    useTeamsStore.setState({
+      snapshot: { ...snapshot, byTeamId: { team: { ...team, summary, resources: [resource] } } },
+    })
+  })
+}
+
+it.each(['member', 'lead'])('hides team edits from an ordinary project %s', async (role) => {
+  const view = await openPage({}, 'project', role)
+  showSharedResource('member')
+  expect(view.getByRole('button', { name: 'Preview' })).toBeTruthy()
+  expect(view.queryByRole('button', { name: 'Edit' })).toBeNull()
+  expect(view.queryByRole('button', { name: 'Withdraw…' })).toBeNull()
+})
+
+it('hides resource editing when the server refuses the device', async () => {
+  const view = await openPage({}, 'project', 'lead')
+  showSharedResource('owner', true)
+  expect(view.queryByRole('button', { name: 'Edit' })).toBeNull()
+  expect(view.queryByRole('button', { name: 'Publish…' })).toBeNull()
+})
+
+it('closes a team withdrawal when an admin becomes a regular team member', async () => {
+  const view = await openPage({}, 'project', 'lead')
+  showSharedResource('admin')
+  fireEvent.click(view.getByRole('button', { name: 'Withdraw…' }))
+  expect(view.getByRole('button', { name: 'Withdraw version' })).toBeTruthy()
+  showSharedResource('member')
+  expect(view.queryByRole('button', { name: 'Withdraw version' })).toBeNull()
+})
+
+it.each([
+  ['admin', 'member'],
+  ['admin', 'lead'],
+  ['owner', 'member'],
+  ['owner', 'lead'],
+] as const)(
+  'keeps a shared resource in team scope for a team %s and project %s',
+  async (teamRole, role) => {
     const formDraft = vi.fn<NonNullable<TeamsApi['formDraft']>>().mockResolvedValue(null)
     const publishResourceVersion = vi.fn().mockResolvedValue({ ok: false, code: 'network' })
     const view = await openPage({ formDraft, publishResourceVersion }, 'project', role)
-    const snapshot = useTeamsStore.getState().snapshot!
-    const team = snapshot.byTeamId.team!
-    const resource = { ...team.resources[0]!, withdrawn: null, body: 'Original' }
-    act(() => {
-      useTeamsStore.setState({
-        snapshot: { ...snapshot, byTeamId: { team: { ...team, resources: [resource] } } },
-      })
-    })
+    showSharedResource(teamRole)
     fireEvent.click(view.getByRole('button', { name: 'Edit' }))
     await settle()
     expect(formDraft.mock.calls[0]?.[0].resourceId).toBe('guide')
@@ -125,7 +170,29 @@ it('keeps saved fields when typing before the draft arrives and leaving', async 
   read.resolve(saved)
   await settle()
   expect(formDraft).toHaveBeenLastCalledWith(
-    expect.objectContaining({ values: { ...saved, name: 'New name' } }),
+    expect.objectContaining({ values: { ...saved, name: 'New name' }, changed: ['name'] }),
+  )
+})
+
+it('only sends the fields edited since the previous draft save as changes', async () => {
+  const formDraft = vi.fn<NonNullable<TeamsApi['formDraft']>>().mockResolvedValue(null)
+  const view = await openPage({ formDraft }, null)
+  fireEvent.click(view.getByText('Publish…'))
+  await settle()
+  fireEvent.change(view.getByRole('textbox', { name: 'Content' }), {
+    target: { value: 'My draft' },
+  })
+  window.dispatchEvent(new Event('pagehide'))
+  await settle()
+  expect(formDraft).toHaveBeenLastCalledWith(expect.objectContaining({ changed: ['body'] }))
+  fireEvent.change(view.getByLabelText('Resource name'), { target: { value: 'Revised' } })
+  view.unmount()
+  await settle()
+  expect(formDraft).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      values: expect.objectContaining({ body: 'My draft', name: 'Revised' }),
+      changed: ['name'],
+    }),
   )
 })
 

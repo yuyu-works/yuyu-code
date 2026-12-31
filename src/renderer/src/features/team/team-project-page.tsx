@@ -12,7 +12,7 @@ import {
   Shield01Icon,
   StackStarIcon,
 } from '@hugeicons/core-free-icons'
-import type { LocalRepoBindingRecord, PreparedRecoveryCode } from '@shared/teams'
+import type { CreateProjectResult, LocalRepoBindingRecord, PreparedRecoveryCode, TeamDetailSnapshot } from '@shared/teams'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Switch } from '@renderer/components/ui/switch'
@@ -72,9 +72,14 @@ export interface TeamProjectPageProps {
   projectId: string | null
 }
 
-export default function TeamProjectPage({ teamId, projectId }: TeamProjectPageProps) {
+export default function TeamProjectPage(props: TeamProjectPageProps) {
+  const detail = useTeamDetail(props.teamId)
+  const key = JSON.stringify([props.teamId, props.projectId, detail?.summary.instanceId, detail?.summary.myAccountId])
+  return <Project key={key} {...props} detail={detail} />
+}
+
+function Project({ teamId, projectId, detail }: TeamProjectPageProps & { detail: TeamDetailSnapshot | null }) {
   const loaded = useTeamsStore((s) => s.loaded)
-  const detail = useTeamDetail(teamId)
   const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
@@ -91,6 +96,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
   const { name: projName, description: projDesc = '' } = draft.values
   const [editingInfo, setEditingInfo] = useState(false)
   const [enableRecovery, setEnableRecovery] = useState(true)
+  const [existing, setExisting] = useState<CreateProjectResult | null>(null)
   const [prepared, setPrepared] = useState<PreparedRecoveryCode | null>(null)
   const [answers, setAnswers] = useState<Record<number, string>>({})
   const nameRef = useRef<HTMLInputElement | null>(null)
@@ -251,7 +257,9 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     }
 
     const canSubmitCreate =
+      !existing &&
       !draft.loading &&
+      !detail.summary.deviceNotAllowed &&
       !away &&
       !teamPaused &&
       projName.trim().length > 0 &&
@@ -302,9 +310,11 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           return
         }
         if (res.data.previous) {
-          setPrepared(null)
-          setAnswers({})
-          setError(t('teamWorkspace.project.previousCreated'))
+          if (!res.data.unusedCode) {
+            setPrepared(null)
+            setAnswers({})
+          }
+          setExisting(res.data)
           await syncSingleTeam(detail.summary.instanceId, teamId)
           return
         }
@@ -328,12 +338,25 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           <>
             <TeamConnectionNotice summary={detail.summary} showsSaved={false} />
             <TeamPausedNotice summary={detail.summary} />
+            {existing && (
+              <div className="yy-team-banner" data-tone="warn" role="alert">
+                <TeamIcon icon={Alert02Icon} size={16} />
+                <div className="yy-team-banner__content">
+                  {t(existing.unusedCode ? 'teamWorkspace.project.previousOtherCode' : 'teamWorkspace.project.previousCreated')}
+                </div>
+                <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => setExisting(null)}>
+                  {t('teamWorkspace.project.createAnother')}
+                </Button>
+              </div>
+            )}
           </>
         }
         dock={
           <>
             <span className="yy-team-dock-note" role="status">
-              {!projName.trim()
+              {existing
+                ? t('teamWorkspace.project.previousReady')
+                : !projName.trim()
                 ? t('teamWorkspace.project.nextName')
                 : !enableRecovery || (prepared && recoveryAnswersMatch(prepared, answers))
                   ? t('teamWorkspace.project.nextReady')
@@ -355,13 +378,16 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
               </Button>
               <Button
                 size="md"
-                disabled={!canSubmitCreate}
-                onClick={() => void handleCreateProject()}
+                disabled={existing ? busy !== null : !canSubmitCreate}
+                onClick={() => {
+                  if (existing) openTeamProject(teamId, existing.projectId)
+                  else void handleCreateProject()
+                }}
               >
                 {busy === 'create-project' ? (
                   <Spinner className="size-3.5" />
                 ) : (
-                  t('teamWorkspace.project.createBtn')
+                  t(existing ? 'teamWorkspace.project.openPrevious' : 'teamWorkspace.project.createBtn')
                 )}
               </Button>
             </span>
@@ -376,7 +402,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           >
             <Switch
               aria-label={t('teamWorkspace.project.asideRecoveryTitle')}
-              disabled={busy !== null}
+              disabled={busy !== null || !!existing}
               checked={enableRecovery}
               onCheckedChange={(checked) => {
                 setEnableRecovery(checked)
@@ -387,7 +413,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
               }}
             />
           </TeamLine>
-          {enableRecovery && !prepared && (
+          {enableRecovery && !prepared && !existing && (
             <TeamQuiet text={t('teamWorkspace.project.recoveryCodeOnce')}>
               <Button
                 size="md"

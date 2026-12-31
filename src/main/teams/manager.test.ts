@@ -2149,9 +2149,80 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       },
     )
 
-    it('distinguishes an earlier project from the edited retry after a lost reply', async () => {
+    it.each([false, true])(
+      'distinguishes an earlier project from the edited retry after a lost reply (recovery: %s)',
+      async (enableProjectRecovery) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const input = {
+          teamId,
+          name: 'Studio',
+          description: 'First draft',
+          enableProjectRecovery,
+          ...(enableProjectRecovery ? await newCode(owner, 4) : {}),
+        }
+        drop = { path: /.*/, how: 'lost' }
+        expect((await owner.createProject(input)).ok).toBe(false)
+        drop = null
+        const projects = server.teams.get(teamId)!.projects
+        const [projectId] = projects.keys()
+        const retry = await owner.createProject({ ...input, description: 'Later edits' })
+        expect(retry).toEqual({ ok: true, data: { projectId, previous: true } })
+        expect(projects.size).toBe(1)
+        expect(owner.snapshot().byTeamId[teamId]!.projects).toMatchObject([
+          { projectId, description: 'First draft', hasProjectRecovery: enableProjectRecovery },
+        ])
+        expect(sent.filter((x) => x === `POST /api/v1/teams/${teamId}/projects`)).toHaveLength(1)
+      },
+    )
+
+    it.each([false, true])(
+      'keeps a replacement code unused when the earlier project exists (restart: %s)',
+      async (restart) => {
+        let owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const input = {
+          teamId,
+          name: 'Studio',
+          enableProjectRecovery: true,
+          ...(await newCode(owner, 4)),
+        }
+        drop = { path: /.*/, how: 'lost' }
+        expect((await owner.createProject(input)).ok).toBe(false)
+        drop = null
+        const projects = server.teams.get(teamId)!.projects
+        const [projectId] = projects.keys()
+        if (restart) {
+          owner.stop()
+          owner = makeManager(ownerDir, ownerId)
+          await owner.syncAllTeams()
+        }
+        const next = { ...input, ...(await newCode(owner, 4)) }
+        expect(await owner.createProject(next)).toEqual({
+          ok: true,
+          data: { projectId, previous: true, unusedCode: true },
+        })
+        expect(await owner.createProject(input)).toMatchObject({
+          ok: false,
+          code: 'recovery_expired',
+        })
+        expect(sent.filter((x) => x === `POST /api/v1/teams/${teamId}/projects`)).toHaveLength(1)
+        const made = await owner.createProject({ ...next, name: 'Another' })
+        if (!made.ok) throw new Error(made.code)
+        expect(made.data.projectId).not.toBe(projectId)
+        expect(projects.size).toBe(2)
+      },
+    )
+
+    it('sends the edited draft if the first request did not reach the server', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const { teamId } = await bootstrapTeam(owner)
+      const existing = await owner.createProject({
+        teamId,
+        name: 'Studio',
+        enableProjectRecovery: false,
+      })
+      if (!existing.ok) throw new Error(existing.code)
       const input = {
         teamId,
         name: 'Studio',
@@ -2159,17 +2230,22 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         enableProjectRecovery: true,
         ...(await newCode(owner, 4)),
       }
-      drop = { path: /.*/, how: 'lost' }
-      const first = await owner.createProject(input)
+      drop = { path: /.*/, how: 'network' }
+      expect((await owner.createProject(input)).ok).toBe(false)
       drop = null
-      expect(first.ok).toBe(false)
       const retry = await owner.createProject({ ...input, description: 'Later edits' })
-      const projects = server.teams.get(teamId)!.projects
-      expect(projects.size).toBe(1)
-      expect(retry).toEqual({
-        ok: true,
-        data: { projectId: [...projects.keys()][0], previous: true },
+      if (!retry.ok) throw new Error(retry.code)
+      const { projectId } = retry.data
+      expect(retry.data).toEqual({ projectId })
+      expect(projectId).not.toBe(existing.data.projectId)
+      expect(owner.snapshot().byTeamId[teamId]!.projects).toContainEqual(
+        expect.objectContaining({ projectId, description: 'Later edits', hasProjectRecovery: true }),
+      )
+      expect(await owner.createProject(input)).toMatchObject({
+        ok: false,
+        code: 'recovery_expired',
       })
+      expect(sent.filter((x) => x === `POST /api/v1/teams/${teamId}/projects`)).toHaveLength(3)
     })
 
     it.each([false, true])(
