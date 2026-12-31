@@ -122,15 +122,20 @@ function widget(name) {
 }
 
 const context = { ...loadPage('theme/UsageNumbers.ets'), ...parts, ...stats, ...format, ViewPU: View,
+  YuyuIcon: class extends View {
+    constructor(parent, params, storage, id) { super(parent, storage, id); this.updateStateVars(params); }
+    updateStateVars(params) { Object.assign(this, params); }
+    initialRender() {}
+  },
   SynchedPropertyObjectOneWayPU: Property, SynchedPropertySimpleOneWayPU: Property,
   ObservedPropertyObjectPU: Property, ObservedPropertySimplePU: Property,
   ObservedObject: { GetRawObject: value => value }, scaledFont: value => value,
   RenderingContextSettings: class {}, CanvasRenderingContext2D: CanvasContext };
-for (const name of ['Row', 'Column', 'Blank', 'Text', 'Span', 'Rect', 'GridRow', 'GridCol', 'Divider', 'Button',
+for (const name of ['Row', 'Column', 'Flex', 'Blank', 'Text', 'Span', 'Rect', 'GridRow', 'GridCol', 'Divider', 'Button',
   'Stack', 'Scroll', 'Canvas', 'If', 'ForEach', 'Common', '__Common__', 'Gesture',
   'GestureGroup', 'LongPressGesture', 'PanGesture']) context[name] = widget(name);
-for (const name of ['FontWeight', 'HorizontalAlign', 'VerticalAlign', 'TextOverflow', 'TextAlign', 'ButtonType',
-  'Color', 'HitTestMode', 'ScrollDirection', 'BarState', 'GestureMode', 'GesturePriority', 'PanDirection']) context[name] =
+for (const name of ['AccessibilityRoleType', 'FlexWrap', 'Alignment', 'FontWeight', 'HorizontalAlign', 'VerticalAlign',
+  'TextOverflow', 'TextAlign', 'ButtonType', 'Color', 'HitTestMode', 'ScrollDirection', 'BarState', 'GestureMode', 'GesturePriority', 'PanDirection']) context[name] =
     new Proxy({}, { get: (_target, key) => key });
 
 function load(name, exports) {
@@ -154,8 +159,8 @@ function update() {
     }
   }
 }
-const texts = () => [...elements.values()].filter(element => element.kind === 'Text' || element.kind === 'Button')
-  .map(element => element.kind === 'Text' ? element.attrs.create : element.attrs.createWithLabel);
+const texts = () => [...elements.values()].filter(element => ['Text', 'Span', 'Button'].includes(element.kind))
+  .map(element => element.kind === 'Button' ? element.attrs.createWithLabel : element.attrs.create);
 const rendered = value => assert(texts().includes(value), `Expected rendered text ${JSON.stringify(value)}`);
 const absent = value => assert(!texts().includes(value), `Stale rendered text ${JSON.stringify(value)}`);
 const plot = () => [...views.values()].find(view => view.constructor.name === 'UsageBarChart' && !view.timeOfDay);
@@ -267,9 +272,12 @@ update();
 assert.deepEqual(Array.from(plot().series), ['a', 'b']);
 assert.equal(plot().colors[0], '#3987E5');
 const modelBLabel = [...elements].find(([_id, element]) => element.kind === 'Text' && element.attrs.create === 'model-b')[0];
-const legend = [...views.values()].find(view => view.constructor.name === 'UsageLegendRow' && view.elementId === elements.get(modelBLabel).parent);
+let legendId = elements.get(modelBLabel).parent;
+while (elements.get(legendId)?.kind === 'If') legendId = elements.get(legendId).parent;
+const legend = views.get(legendId);
+assert.equal(legend.constructor.name, 'UsageLegendRow');
 assert.equal(legend.name, 'model-b');
-const rowWrapper = elements.get(elements.get(modelBLabel).parent).parent;
+const rowWrapper = elements.get(legendId).parent;
 const rowAction = [...elements.values()].find(element => element.parent === rowWrapper && element.attrs.onClick);
 rowAction.attrs.onClick();
 update();
