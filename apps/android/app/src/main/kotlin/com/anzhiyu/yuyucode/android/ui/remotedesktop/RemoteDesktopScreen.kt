@@ -499,7 +499,7 @@ fun RemoteDesktopScreen(
                 viewport = it
                 lastTouchEndMs = SystemClock.uptimeMillis()
             },
-            armed = { stickyModifiers.activeModifiers() },
+            sticky = { stickyModifiers },
             consume = { stickyModifiers = stickyModifiers.consumeOneShot() },
         )
         SideEffect { mouseOnPicture = mouse.overPicture }

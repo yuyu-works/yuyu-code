@@ -51,6 +51,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseMove
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
+import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -68,7 +69,7 @@ internal class DesktopMouseSurface(
     private val allowed: () -> Boolean,
     private val viewport: () -> TrackpadViewportState,
     private val show: (TrackpadViewportState) -> Unit,
-    private val armed: () -> List<RemoteDesktopModifier>,
+    private val sticky: () -> StickyModifierState,
     private val consume: () -> Unit,
     private val wake: (MouseMove) -> Unit,
 ) {
@@ -294,8 +295,14 @@ internal class DesktopMouseSurface(
         val before = mouse.revision
         val view = viewport()
         if (!allowed()) return stop()
-        val next = mouse.handle(kind, buttons, x, y, time, view, area, true, input.takesClicks(),
-            (modifiers + armed()).distinct(), wheel, beforeTakeover = input.finishPictureTap, onWheel = consume)
+        val keys = sticky()
+        val active = keys.activeModifiers()
+        val next = mouse.handle(
+            kind, buttons, x, y, time, view, area, true, input.takesClicks(),
+            (modifiers + active).distinct(), wheel,
+            doubleClickModifiers = { (modifiers + active.filter(keys::isLocked)).distinct() },
+            beforeTakeover = input.finishPictureTap, onWheel = consume,
+        )
         overPicture = mouse.overPicture
         if (!overPicture) {
             pan?.cancel()
@@ -346,7 +353,7 @@ internal fun rememberDesktopMouse(
     input: RemoteDesktopInput, scroll: RemoteDesktopScroll, area: DesktopMouseArea,
     enabled: Boolean, viewerId: String?, display: Int, canControl: () -> Boolean,
     viewport: () -> TrackpadViewportState, show: (TrackpadViewportState) -> Unit,
-    armed: () -> List<RemoteDesktopModifier>, consume: () -> Unit,
+    sticky: () -> StickyModifierState, consume: () -> Unit,
     wake: ((MouseMove) -> Unit)? = null,
 ): DesktopMouseSurface {
     val activity = LocalActivity.current as? MainActivity
@@ -361,7 +368,7 @@ internal fun rememberDesktopMouse(
     val surface = remember(input, lifecycle) {
         DesktopMouseSurface(scope, input, scroll, {
             current.value && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && permitted.value()
-        }, viewport, show, armed, consume) { move ->
+        }, viewport, show, sticky, consume) { move ->
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && view.hasWindowFocus()) {
                 wakeNow.value?.invoke(move)
             }

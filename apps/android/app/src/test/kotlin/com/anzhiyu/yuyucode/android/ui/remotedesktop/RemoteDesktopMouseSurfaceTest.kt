@@ -36,6 +36,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.DOWN
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.UP
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.MIDDLE
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.RIGHT
+import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -68,7 +69,8 @@ class RemoteDesktopMouseSurfaceTest {
     }
 
     private val sent = mutableListOf<RemoteDesktopInputEvent>()
-    private var armed = emptyList<RemoteDesktopModifier>()
+    private var sticky = StickyModifierState()
+    private val armed get() = sticky.activeModifiers()
     private var takesClicks = true
     private var onClick: () -> Unit = {}
     private var view = TrackpadViewportState()
@@ -98,7 +100,7 @@ class RemoteDesktopMouseSurfaceTest {
                 val scroll = remember { RemoteDesktopScroll(FloatExponentialDecaySpec()) }
                 surface = rememberDesktopMouse(
                     input, scroll, area.value, allowed.value, "viewer", display.value,
-                    { allowed.value }, { view }, { view = it }, { armed }, { armed = emptyList() },
+                    { allowed.value }, { view }, { view = it }, { sticky }, { sticky = sticky.consumeOneShot() },
                     wake = { wakes += it },
                 )
                 Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }
@@ -205,6 +207,28 @@ class RemoteDesktopMouseSurfaceTest {
         assertTrue(buttons.all { "clicks" !in it.toJson() })
         assertEquals(0.5, requireNotNull(buttons.last().x), 0.0001)
         assertEquals(0.5, requireNotNull(buttons.last().y), 0.0001)
+    }
+
+    @Test
+    fun legacyDoubleClickUsesLockedAndPhysicalModifiersFromTheSecondDownOnly() = scene {
+        takesClicks = false
+        area.value = area.value.copy(mac = true)
+        idle()
+        leftClick()
+        sticky = sticky.onTap(RemoteDesktopModifier.META, isDoubleTap = true)
+            .onTap(RemoteDesktopModifier.ALT, isDoubleTap = true)
+            .onTap(RemoteDesktopModifier.CTRL)
+        // On a Mac, physical Ctrl maps to Meta, which is also locked on screen.
+        dispatch(MotionEvent.ACTION_DOWN, 200f, MotionEvent.BUTTON_PRIMARY, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON)
+        assertFalse(RemoteDesktopModifier.CTRL in armed)
+        sticky = StickyModifierState().onTap(RemoteDesktopModifier.SHIFT)
+        dispatch(MotionEvent.ACTION_UP, 200f)
+        val buttons = sent.filterIsInstance<MouseButton>()
+        val paired = buttons.single { it.action == DOUBLE_CLICK }
+        assertEquals(listOf(RemoteDesktopModifier.META, RemoteDesktopModifier.SHIFT, RemoteDesktopModifier.ALT), paired.modifiers)
+        assertTrue(RemoteDesktopModifier.CTRL in buttons.last { it.action == DOWN }.modifiers)
+        assertNull(paired.clicks)
+        assertEquals(listOf(RemoteDesktopModifier.SHIFT), armed)
     }
 
     @Test
@@ -622,7 +646,7 @@ class RemoteDesktopMouseSurfaceTest {
     @Test
     @Config(shadows = [ClassifiedMotion::class])
     fun aOneShotModifierWaitsForTheFirstWholeWheelUnit() = scene {
-        armed = listOf(RemoteDesktopModifier.SHIFT)
+        sticky = sticky.onTap(RemoteDesktopModifier.SHIFT)
         fun swipe(action: Int, y: Float, dy: Float) =
             dispatch(action, 100f, tool = MotionEvent.TOOL_TYPE_FINGER, touchpad = true, y = y,
                 classification = MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE, distance = Offset(0f, dy))

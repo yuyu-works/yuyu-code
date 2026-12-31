@@ -89,8 +89,9 @@ class RemoteDesktopMouse(
     private var lastModifiers = emptyList<RemoteDesktopModifier>()
     private class Press(
         val button: RemoteDesktopMouseButton, val time: Long, val x: Float, val y: Float, val count: Int,
-        val legacy: Boolean,
+        val doubleClickModifiers: List<RemoteDesktopModifier>?,
     ) {
+        val legacy get() = doubleClickModifiers != null
         var lifted: Long? = null
     }
     private var press: Press? = null
@@ -137,6 +138,7 @@ class RemoteDesktopMouse(
         viewport: TrackpadViewportState, area: DesktopMouseArea,
         enabled: Boolean, takesClicks: Boolean,
         modifiers: List<RemoteDesktopModifier> = emptyList(), wheel: DesktopMouseWheel? = null,
+        doubleClickModifiers: () -> List<RemoteDesktopModifier> = { modifiers },
         beforeTakeover: (() -> Unit)? = null, onWheel: () -> Unit = {},
     ): TrackpadViewportState {
         if (!enabled) {
@@ -158,18 +160,17 @@ class RemoteDesktopMouse(
         if (kind == Kind.BUTTON || kind == Kind.MOVE && pressing) previous = buttons
         for (button in RemoteDesktopMouseButton.entries) {
             if (button in held && buttons and bit(button) == 0) {
-                val legacy = !takesClicks && held[button] == null
                 release(button)
                 press?.takeIf { it.button == button }?.let {
                     if (time - it.time !in 0..420L) {
                         press = null
-                    } else if (legacy && button == left && it.count % 2 == 0) {
+                    } else if (!takesClicks && it.doubleClickModifiers != null && button == left && it.count % 2 == 0) {
                         // Older hosts need the explicit double click after both ordinary pairs.
                         press = null
                         if (kind == Kind.BUTTON && area.contains(atX, atY, viewport)) {
                             val at = area.aim(atX, atY, viewport)
                             send(MouseButton(left, RemoteDesktopMouseAction.DOUBLE_CLICK,
-                                at.cursorX.toDouble(), at.cursorY.toDouble(), modifiers))
+                                at.cursorX.toDouble(), at.cursorY.toDouble(), it.doubleClickModifiers))
                         }
                     } else {
                         it.lifted = time
@@ -209,7 +210,8 @@ class RemoteDesktopMouse(
                 clearWheel()
                 val last = press?.takeIf { it.button == button && it.lifted?.let { up -> time - up in 0L..<350L } == true }
                 val count = ((last?.count ?: 0) + 1).coerceAtMost(REMOTE_DESKTOP_MAX_CLICKS)
-                press = Press(button, time, x, y, count, legacy = !takesClicks)
+                val extra = if (!takesClicks && button == left) doubleClickModifiers() else null
+                press = Press(button, time, x, y, count, extra)
                 val clicks = count.takeIf { takesClicks }
                 held[button] = clicks
                 send(MouseButton(button, RemoteDesktopMouseAction.DOWN, cx, cy, modifiers, clicks))
