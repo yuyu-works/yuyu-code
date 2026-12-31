@@ -20,6 +20,7 @@ import type {
   RoutineSchedule,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { LiveAgent } from '../state/LiveSessions';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -29,6 +30,12 @@ import type { RoutineWhereSelection } from '../components/RoutineForm';
 import { ScheduleEditor } from '../components/ScheduleEditor';
 import { TurnDots } from '../components/TurnDots';
 import { zoneOffset } from '../yuyu/parity/YuyuRoutineTimeSheet';
+
+interface RoutineAgentChoice {
+  id: string;
+  options: RoutineOption[];
+  state: 'ready' | 'waiting' | 'empty';
+}
 
 @Component
 export struct NewRoutinePage {
@@ -118,14 +125,22 @@ export struct NewRoutinePage {
     return routineZone(withScheduleTimeZone(this.schedule, own), this.store.routineZoneByHost[this.hostId]);
   }
 
-  private selectedAgentId(): string {
-    return this.agentId || this.store.hostAgentsByHost[this.hostId]?.[0]?.id || '';
+  private selectedAgent(): RoutineAgentChoice {
+    // A disconnected computer's cached menu cannot invalidate the user's choice.
+    const agents = this.store.isHostConnected(this.hostId) ? this.store.hostAgentsByHost[this.hostId] : undefined;
+    if (this.followingBotName() || agents?.some((agent: LiveAgent): boolean => agent.id === this.agentId)) {
+      return { id: this.agentId, options: this.options, state: 'ready' };
+    }
+    if (!agents?.length) {
+      return { id: this.agentId, options: this.options, state: agents === undefined ? 'waiting' : 'empty' };
+    }
+    return { id: agents[0].id, options: [], state: 'ready' };
   }
 
   private canSubmit(): boolean {
     if (this.saving) return false;
     if (this.hostId.length === 0 || !this.store.isHostConnected(this.hostId)) return false;
-    if (!this.selectedAgentId() || this.prompt.trim().length === 0) return false;
+    if (this.selectedAgent().state !== 'ready' || this.prompt.trim().length === 0) return false;
     if (previewSchedule(this.schedule, Date.now(), zoneOffset(this.zone())).problem !== undefined) return false;
     return true;
   }
@@ -135,15 +150,16 @@ export struct NewRoutinePage {
     this.saving = true;
     this.errorText = '';
     try {
+      const agent = this.selectedAgent();
       const draft: RoutineDraft = resolveNewRoutineSubmitDraft(
         this.copiedDraft,
         this.copiedHostId,
         this.hostId,
         this.name,
         this.prompt,
-        this.selectedAgentId(),
+        agent.id,
         this.projectPath,
-        this.options,
+        agent.options,
         this.schedule,
         this.scope,
         this.timeLimitMinutes,
@@ -292,8 +308,9 @@ export struct NewRoutinePage {
               hostId: this.hostId,
               allowHostChange: true,
               projectPath: this.projectPath,
-              agentId: this.selectedAgentId(),
-              options: this.options,
+              agentId: this.selectedAgent().id,
+              options: this.selectedAgent().options,
+              noAgents: this.selectedAgent().state === 'empty',
               botName: this.followingBotName(),
               botId: this.hostId === this.copiedHostId ? this.copiedDraft?.botId ?? '' : '',
               botGone: this.botGone(),

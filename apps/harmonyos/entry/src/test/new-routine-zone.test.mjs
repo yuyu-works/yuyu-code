@@ -466,8 +466,15 @@ test('an empty agent list blocks Create and explains why only when the copy need
   await page.submit();
   assert.deepEqual(drafts, []);
   assert.match(textOn(page), /No agents are available on this computer\./);
+  assert.doesNotMatch(textOn(page), /Codex|Model GPT-5/);
   page.lang = 'zh-CN';
   assert.match(textOn(page), /这台电脑上没有可用的智能体。/);
+  page.lang = 'en';
+  store.hostAgentsByHost.york = [{ id: 'pi', name: 'Pi' }, { id: 'codex', name: 'Codex' }];
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.match(textOn(page), /Agent Codex/);
+  assert.equal(page.canSubmit(), true);
 });
 
 test('a copy waits for the agent list without discarding the saved agent and model', async () => {
