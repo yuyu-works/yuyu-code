@@ -4,10 +4,14 @@
     "build": "2554",
     "date": "2027-01-01",
     "en": [
-      "You can join a team on your phone, see shared skills and prompts, and approve new devices"
+      "You can join a team on your phone, see shared skills and prompts, and approve new devices",
+      "Usage now has separate tabs for statistics and plan quota",
+      "When you have lots of accounts, a grid shows which ones are running low on quota"
     ],
     "zh": [
-      "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备"
+      "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备",
+      "新版用量页把「用量统计」和「套餐额度」分成了两个标签页",
+      "账号多时，看一眼格子图就知道哪些账号的额度快用完了"
     ]
   },
   {

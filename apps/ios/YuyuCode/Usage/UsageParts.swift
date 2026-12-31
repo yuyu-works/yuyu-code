@@ -191,7 +191,7 @@ struct UsageRead: View {
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
       Text(verbatim: name).font(Typography.facts).foregroundStyle(Palette.ink2)
-      Text(verbatim: value).font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
+      UsageNumber.text(value, 15, relativeTo: .subheadline)
         .foregroundStyle(Palette.ink)
     }
     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)

@@ -1,4 +1,5 @@
 import type { ThemePalette } from '../theme/Palette';
+import { usageNumberFont, usageTracking } from '../theme/UsageNumbers';
 import { scaledFont } from '../theme/Typography';
 import { projectStrings } from '../theme/ProjectStrings';
 import { emptyParts, partsTotal } from '../state/UsageTypes';
@@ -60,6 +61,7 @@ struct UsageStat {
   build() {
     Column({ space: 1 }) {
       Text(this.value).fontSize(scaledFont(this.large ? 22 : 15, this.textSizeIndex)).fontWeight(600)
+        .fontFamily(usageNumberFont(this.value)).letterSpacing(usageTracking(scaledFont(this.large ? 22 : 15, this.textSizeIndex), this.value))
         .fontColor(this.palette.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       Text(this.label).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
@@ -91,10 +93,12 @@ struct UsageLegendRow {
         Text(this.name).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
       }
-      Text(this.value).fontSize(scaledFont(12.5, this.textSizeIndex)).fontWeight(FontWeight.Medium)
+      Text(this.value).fontSize(scaledFont(12.5, this.textSizeIndex)).fontWeight(600)
+        .fontFamily(usageNumberFont(this.value)).letterSpacing(usageTracking(scaledFont(12.5, this.textSizeIndex), this.value))
         .fontColor(this.palette.ink).maxLines(1).flexShrink(0);
       if (this.share !== '') {
         Text(this.share).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3)
+          .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(scaledFont(12, this.textSizeIndex)))
           .width(this.textSizeIndex > 3 ? 48 : 32).textAlign(TextAlign.End).maxLines(1).flexShrink(0);
       }
     }.width('100%').alignItems(VerticalAlign.Center).accessibilityGroup(true);
@@ -340,6 +344,7 @@ export struct UsageDashboard {
       }.width('100%').margin({ top: 14 });
       if (this.facts.parts.currencies !== undefined && this.billed(this.facts.parts.currencies).length > 0) {
         Text(this.billed(this.facts.parts.currencies))
+          .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(scaledFont(13, this.textSizeIndex)))
           .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
           .width('100%').margin({ top: 10 });
       }
@@ -383,8 +388,11 @@ export struct UsageDashboard {
                 ForEach(this.pickedAgentShares(), (item: UsagePickedAgentShare) => {
                   Row({ space: 4 }) {
                     Rect().width(7).height(7).radius(2).fill(item.color);
-                    Text(`${item.name} ${item.share}`)
-                      .fontSize(scaledFont(12, this.textSizeIndex))
+                    Text() {
+                      Span(item.name + ' ');
+                      Span(item.share).fontFamily(usageNumberFont()).fontWeight(600)
+                        .letterSpacing(usageTracking(scaledFont(12, this.textSizeIndex)));
+                    }.fontSize(scaledFont(12, this.textSizeIndex))
                       .fontColor(this.palette.ink2);
                   }
                   .margin({ right: 10, bottom: 2 })
@@ -417,7 +425,7 @@ export struct UsageDashboard {
         .borderRadius(10)
         .border({ width: 0.5, color: this.palette.line });
       }
-      UsageBarChart({ bars: this.trend.bars, series: this.shownSeries(),
+      UsageBarChart({ axisSize: scaledFont(11, this.textSizeIndex), bars: this.trend.bars, series: this.shownSeries(),
         colors: this.shownSeries().map((id: string): string => this.agentColor(id)), palette: this.palette,
         selected: this.selected, kind: this.kind(), dollar: this.dollarSign(), unit: this.trend.unit, language: this.language, now: Date.now(),
         onSelect: (from: number): void => { this.selected = from; } });
@@ -457,6 +465,7 @@ export struct UsageDashboard {
         donutSize: 114, language: this.language, onSelect: (key: string | null): void => { this.selectedSlice = key; } });
       Column({ space: 0 }) {
         Text(this.amount(this.selectedRow()?.value ?? this.breakdownTotal())).fontSize(scaledFont(18, this.textSizeIndex))
+          .fontFamily(usageNumberFont()).letterSpacing(usageTracking(scaledFont(18, this.textSizeIndex)))
           .fontWeight(600).fontColor(this.palette.ink).maxLines(1);
         Text(this.selectedRow() ? this.rowName(this.selectedRow()!) : this.metric === 'cost' ? this.text('est.', '估算') : UsageFormat.metric(this.kind(), this.language))
           .fontSize(scaledFont(11.5, this.textSizeIndex)).fontColor(this.palette.ink3).maxLines(1)
@@ -528,10 +537,13 @@ export struct UsageDashboard {
         palette: this.palette, textSizeIndex: this.textSizeIndex });
       if (usageBusiestHours(this.clockValues)) {
         if (this.selectedHour >= 0) {
-          Text(`${UsageFormat.hourSpan(this.selectedHour, this.language)} · ${this.amount(this.clockValues[this.selectedHour])}`)
-            .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink).width('100%').textAlign(TextAlign.Start);
+          Text() {
+            Span(UsageFormat.hourSpan(this.selectedHour, this.language) + ' · ');
+            Span(this.amount(this.clockValues[this.selectedHour])).fontFamily(usageNumberFont()).fontWeight(600)
+              .letterSpacing(usageTracking(scaledFont(13, this.textSizeIndex)));
+          }.fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink).width('100%').textAlign(TextAlign.Start);
         }
-        UsageBarChart({ bars: this.clockBars, series: ['clock'], colors: [this.palette.attDot], palette: this.palette,
+        UsageBarChart({ axisSize: scaledFont(11, this.textSizeIndex), bars: this.clockBars, series: ['clock'], colors: [this.palette.attDot], palette: this.palette,
           timeOfDay: true, busyFrom: usageBusiestHours(this.clockValues)?.from ?? -1, kind: this.kind(), dollar: this.dollarSign(), language: this.language,
           selected: this.selectedHour, onSelect: (hour: number): void => { this.selectedHour = hour; } });
         Text(this.busyCaption()).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2).width('100%').textAlign(TextAlign.Start);

@@ -31,6 +31,21 @@ function rich(dataStream: string, more: Partial<ICellData> = {}): ICellData {
   return { v: null, p: { id: 'd', documentStyle: {}, body: { dataStream } }, ...more } as ICellData
 }
 
+it('refuses a cell over the workbook limit instead of dropping the last saved value', () => {
+  const width = SHEET_LIMITS.cells / SHEET_LIMITS.rows
+  const row = Object.fromEntries(Array.from({ length: width }, (_, i) => [i, { v: 1 }]))
+  const cellData = Object.fromEntries(Array.from({ length: SHEET_LIMITS.rows }, (_, i) => [i, row]))
+  cellData[0] = { ...row, [width]: { v: 2 } }
+  const data = {
+    id: 'workbook',
+    sheetOrder: ['s'],
+    sheets: { s: { id: 's', name: 'Data', cellData } },
+  } as unknown as IWorkbookData
+  const book = workbookOf(data, {}, FACE, new Map())
+  expect(book.sheets[0]?.cells.T10000).toBe(1)
+  expect(parseWorkbook(workbookText(book))).toHaveProperty('problems')
+})
+
 it('keeps a large named format and the last value when saving an older workbook', () => {
   const sheet = {
     name: 'Data',

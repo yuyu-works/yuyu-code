@@ -29,7 +29,9 @@ export struct NewSubSessionPage {
   @Prop isDark: boolean = false;
   @Prop topInset: number = 0;
   onBack: () => void = () => {};
-  onCreated: (id: string) => void = () => {};
+  onVisit?: () => number;
+  onCreated: (id: string, visit?: number) => void = () => {};
+  private visit?: number;
   @State private prompt: string = '';
   @State private selectedAgent: string = '';
   @State private picks: Map<string, string | boolean> = new Map();
@@ -185,6 +187,7 @@ export struct NewSubSessionPage {
   }
 
   aboutToAppear(): void {
+    this.visit = this.onVisit?.();
     this.visible = true;
     const hostId = this.hostId();
     this.draft = this.store.makeAttachmentDraft(hostId, [], (): void => { this.items = this.draft?.items ?? []; });
@@ -274,6 +277,7 @@ export struct NewSubSessionPage {
     const provider = this.providerArgForStart();
     const prompt = this.prompt;
     const created = this.onCreated;
+    const visit = this.visit;
     try {
       const id = await this.store.sendOnce(
         hostId,
@@ -293,7 +297,7 @@ export struct NewSubSessionPage {
       this.keepRemoteAttachments = false;
       draft.releaseTiles(draft.take());
       // The original route can still be underneath another page.
-      created(id);
+      created(id, visit);
     } catch (error) {
       const err = error instanceof Error ? error : new Error('Host request failed');
       if (mayHaveArrived(err)) this.keepRemoteAttachments = true;
