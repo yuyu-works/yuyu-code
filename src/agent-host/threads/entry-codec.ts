@@ -26,6 +26,8 @@ import { mapRefs, type OutlineRow } from './model'
 export const COMPRESS_ENTRY_MIN_CHARS = 4 * 1024
 export const ENTRY_GZIP_PREFIX = 'KTGZ:'
 export const ENTRY_ZSTD_LEVEL = 3
+/** Bound maintenance reads without limiting normal playback of large messages. */
+export const ENTRY_BACKFILL_MAX_BYTES = 2 * 1024 * 1024
 // A WITHOUT ROWID table can spill a record above a quarter of a 4 KiB page to overflow.
 export const ENTRY_ZSTD_MIN_BYTES = 1024
 /** Compression is adopted only when the encoded size saves at least 15% over plaintext. */
@@ -153,13 +155,17 @@ export function detectStoredEntryFormat(
 /** Decodes a legacy TEXT-only column (`KTGZ:` or plaintext JSON). */
 export function decodeStoredEntryJson(
   value: SQLOutputValue | undefined,
-  maxOutputLength?: number,
+  mode: 'read' | 'backfill' = 'read',
 ): string | null {
   if (typeof value !== 'string') return null
   if (!value.startsWith(ENTRY_GZIP_PREFIX)) return value
   try {
-    const raw = gunzipSync(Buffer.from(value.slice(ENTRY_GZIP_PREFIX.length), 'base64'), {
-      maxOutputLength,
+    const payload = value.slice(ENTRY_GZIP_PREFIX.length)
+    const compressed = Buffer.from(payload, 'base64')
+    // Base64 decoding silently skips invalid characters. Never discard them during backfill.
+    if (mode === 'backfill' && compressed.toString('base64') !== payload) return null
+    const raw = gunzipSync(compressed, {
+      maxOutputLength: mode === 'backfill' ? ENTRY_BACKFILL_MAX_BYTES : undefined,
     })
     // Never rewrite invalid bytes as replacement characters during backfill.
     return isUtf8(raw) ? raw.toString('utf8') : null
@@ -178,17 +184,20 @@ export function decodeStoredEntryJson(
 export function decodeStoredEntryRow(
   json: SQLOutputValue | undefined,
   jsonZstd?: SQLOutputValue | Uint8Array | undefined,
+  mode: 'read' | 'backfill' = 'read',
 ): string | null {
   if (jsonZstd !== null && jsonZstd !== undefined) {
     if (!(jsonZstd instanceof Uint8Array) || jsonZstd.byteLength === 0) return null
     try {
-      const raw = zstdDecompressSync(jsonZstd)
+      const raw = zstdDecompressSync(jsonZstd, {
+        maxOutputLength: mode === 'backfill' ? ENTRY_BACKFILL_MAX_BYTES : undefined,
+      })
       return isUtf8(raw) ? raw.toString('utf8') : null
     } catch {
       return null
     }
   }
-  return decodeStoredEntryJson(json)
+  return decodeStoredEntryJson(json, mode)
 }
 
 /** Returns the stored payload size in bytes for either `json_zstd` or `json`. */

@@ -17,6 +17,7 @@ import {
 } from '@shared/output-speed'
 import type { TurnCacheStep, TurnCacheTotals } from '@shared/prompt-cache'
 import {
+  isThreadEntry,
   stripLegacyBotContextFromEntry,
   type AgentId,
   type ConfigOption,
@@ -758,4 +759,22 @@ export function mapRefs(entry: Json, map: (ref: Json) => Json): Json {
   const list =
     key === 'attachments' ? mapList(entry[key], map) : mapList(entry[key], mapContent(map))
   return list === entry[key] ? entry : { ...entry, [key]: list }
+}
+
+// Stored `audio` and `video` refs carry `blob` instead of inline `data` until `entryOf()`
+// rehydrates them; validate them without mutating `value` so `blob` stays available to `storedBlobs`.
+export function isStoredThreadEntry(value: unknown): value is ThreadEntry {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const checkable = mapRefs(value as Record<string, unknown>, (ref) => {
+    if (
+      (ref.kind === 'audio' || ref.kind === 'video') &&
+      typeof ref.blob === 'string' &&
+      ref.blob !== '' &&
+      ref.data === undefined
+    ) {
+      return { ...ref, data: '' }
+    }
+    return ref
+  })
+  return isThreadEntry(checkable)
 }

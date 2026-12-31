@@ -9,6 +9,7 @@ import {
   unreadableEntry,
 } from './entry-compaction'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, statfsSync } from 'node:fs'
 import path from 'node:path'
@@ -89,6 +90,7 @@ import {
   EMPTY_SESSION,
   INLINE_MEDIA_LIMIT,
   type ImageMode,
+  isStoredThreadEntry,
   mapRefs,
   PAGE_ENTRIES,
   PAGE_LIMIT,
@@ -131,6 +133,7 @@ import {
   detectStoredEntryFormat,
   encodeLegacyEntryJson,
   encodeStoredEntry,
+  ENTRY_BACKFILL_MAX_BYTES,
   ENTRY_QUERY_SQL,
   entryMentionsText,
   isJsonLiteralSafe,
@@ -184,24 +187,6 @@ export function forSearch(entry: ThreadEntry): ThreadEntry {
   if (entry.kind !== 'agent' || !mayHoldReplyCards(entry.markdown)) return entry
   const markdown = withoutReplyCards(entry.markdown.replace(/\r\n?/g, '\n'))
   return { ...entry, markdown }
-}
-
-// Stored `audio` and `video` refs carry `blob` instead of inline `data` until `entryOf()`
-// rehydrates them; validate them without mutating `value` so `blob` stays available to `storedBlobs`.
-function isStoredThreadEntry(value: unknown): value is ThreadEntry {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const checkable = mapRefs(value as Record<string, unknown>, (ref) => {
-    if (
-      (ref.kind === 'audio' || ref.kind === 'video') &&
-      typeof ref.blob === 'string' &&
-      ref.blob !== '' &&
-      ref.data === undefined
-    ) {
-      return { ...ref, data: '' }
-    }
-    return ref
-  })
-  return isThreadEntry(checkable)
 }
 
 function hasValidEntryShape(value: unknown): value is ThreadEntry {
@@ -1173,21 +1158,23 @@ function prepareAll(db: DatabaseSync) {
       INSERT INTO maintenance_state (key, value, updated_at) VALUES (?, ?, ?)
       ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`),
     deleteMaintenance: sql('DELETE FROM maintenance_state WHERE key = ?'),
-    firstSessions: sql('SELECT session_id FROM threads ORDER BY session_id ASC LIMIT ?'),
+    firstSessions: sql('SELECT CAST(session_id AS BLOB) AS id FROM threads ORDER BY session_id'),
     sessionsAfter: sql(
-      'SELECT session_id FROM threads WHERE session_id > ? ORDER BY session_id ASC LIMIT ?',
+      'SELECT CAST(session_id AS BLOB) AS id FROM threads WHERE session_id > ? ORDER BY session_id',
     ),
     largeToolEntries: sql(`
       SELECT pos, json, json_zstd
       FROM entries INDEXED BY entries_by_kind
-      WHERE session_id = ? AND kind = 'tool' AND pos > ?
+      WHERE session_id = ? AND kind = 'tool' AND pos > ? AND pos <= ${Number.MAX_SAFE_INTEGER}
+        AND octet_length(json) <= ${ENTRY_BACKFILL_MAX_BYTES}
+        AND (json_zstd IS NULL OR octet_length(json_zstd) <= ${ENTRY_BACKFILL_MAX_BYTES})
         AND (json_zstd IS NOT NULL OR octet_length(json) > ? OR substr(json, 1, 5) = 'KTGZ:')
       ORDER BY pos ASC
       LIMIT ?`),
     uncompressedEntries: sql(`
       SELECT pos, json
       FROM entries INDEXED BY entries_by_kind
-      WHERE session_id = ? AND kind = ? AND pos > ?
+      WHERE session_id = ? AND kind = ? AND pos > ? AND pos <= ${Number.MAX_SAFE_INTEGER}
         AND json_zstd IS NULL
         AND substr(json, 1, 5) <> 'KTGZ:'
         AND octet_length(json) >= ?
@@ -3997,9 +3984,16 @@ export class ThreadDb {
     return this.guard((sql) => {
       const rows =
         afterSessionId === null
-          ? sql.firstSessions.all(count)
-          : sql.sessionsAfter.all(afterSessionId, count)
-      return rows.map((row) => String(row.session_id))
+          ? sql.firstSessions.iterate()
+          : sql.sessionsAfter.iterate(afterSessionId)
+      // A replacement character can sort before the original bytes and repeat the same session.
+      const ids: string[] = []
+      for (const { id } of rows) {
+        if (!(id instanceof Uint8Array) || !isUtf8(id)) continue
+        ids.push(Buffer.from(id).toString())
+        if (ids.length === count) break
+      }
+      return ids
     }, [])
   }
 
@@ -4041,8 +4035,13 @@ export class ThreadDb {
             lastPos = pos
             const storedBeforeJson = typeof row.json === 'string' ? row.json : null
             const storedBeforeZstd = row.json_zstd instanceof Uint8Array ? row.json_zstd : null
-            if (storedBeforeJson === null) continue
-            const decodedBefore = decodeStoredEntryRow(storedBeforeJson, storedBeforeZstd)
+            // A damaged row can hold two different messages. Never discard either one.
+            if (storedBeforeJson === null || (storedBeforeZstd && storedBeforeJson !== '')) continue
+            const decodedBefore = decodeStoredEntryRow(
+              storedBeforeJson,
+              storedBeforeZstd,
+              'backfill',
+            )
             if (decodedBefore === null) continue
             const decodedAfter = transform(decodedBefore)
             if (decodedAfter === null) continue

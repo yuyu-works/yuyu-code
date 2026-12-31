@@ -1,25 +1,27 @@
 // One bounded sweep of the primary key, including rows that never qualify for compression.
 // Never skip ahead by filtering in WHERE: a long run of small entries must yield too.
+import { isUtf8 } from 'node:buffer'
 import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite'
 import type { ThreadEntry } from '@shared/thread'
 import { transaction } from '../sqlite'
+import { isStoredThreadEntry } from './model'
 import {
   decodeStoredEntryJson,
   decodeStoredEntryRow,
   encodeStoredEntry,
+  ENTRY_BACKFILL_MAX_BYTES,
   ENTRY_COMPRESS_MAX_RATIO,
   ENTRY_ZSTD_MIN_BYTES,
 } from './entry-codec'
 
 export const ENTRY_COMPACTION_KEY = 'entry_zstd_v1'
-const MAX_ROW_BYTES = 2 * 1024 * 1024
 const SLICE_BYTES = 256 * 1024
 const SLICE_MS = 6
 
 interface Cursor {
   status: 'running' | 'vacuuming' | 'done'
-  sessionId: string
-  pos: number
+  sessionId: string | { hex: string }
+  pos: number | string
   scanned: number
   compressed: number
   storedBytesSaved: number
@@ -38,9 +40,11 @@ function cursor(value: unknown): Cursor {
       if (
         ['running', 'vacuuming', 'done'].includes(state.status) &&
         (state.status !== 'vacuuming' || state.compressed > 0) &&
-        typeof state.sessionId === 'string' &&
-        Number.isSafeInteger(state.pos) &&
-        state.pos >= -1 &&
+        (typeof state.sessionId === 'string' ||
+          (typeof state.sessionId?.hex === 'string' &&
+            /^(?:[a-f0-9]{2})+$/.test(state.sessionId.hex))) &&
+        (Number.isSafeInteger(state.pos) ||
+          (typeof state.pos === 'string' && /^-?\d{1,19}$/.test(state.pos))) &&
         [state.scanned, state.compressed, state.storedBytesSaved].every(
           (n) => Number.isSafeInteger(n) && n >= 0,
         )
@@ -64,7 +68,7 @@ function cursor(value: unknown): Cursor {
 function parseEntry(raw: string, id: unknown, kind: unknown): Record<string, unknown> | null {
   try {
     const entry = JSON.parse(raw) as Record<string, unknown>
-    return entry.id === id && entry.kind === kind ? entry : null
+    return entry.id === id && entry.kind === kind && isStoredThreadEntry(entry) ? entry : null
   } catch {
     return null
   }
@@ -77,10 +81,14 @@ interface Rewrite {
   data: Uint8Array
 }
 
-function prepareRewrite(row: Record<string, SQLOutputValue>, updates: Rewrite[]): number {
+function prepareRewrite(
+  row: Record<string, SQLOutputValue>,
+  sessionId: string,
+  updates: Rewrite[],
+): number {
   const source = row.source
   if (typeof source !== 'string') return 0
-  const raw = decodeStoredEntryJson(source, MAX_ROW_BYTES)
+  const raw = decodeStoredEntryJson(source, 'backfill')
   if (!raw) return SLICE_BYTES
   const size = Buffer.byteLength(raw)
   if (size < ENTRY_ZSTD_MIN_BYTES) return size
@@ -89,7 +97,7 @@ function prepareRewrite(row: Record<string, SQLOutputValue>, updates: Rewrite[])
   const { jsonZstd } = encodeStoredEntry(entry, raw, { format: 'zstd' })
   if (jsonZstd && jsonZstd.length <= Buffer.byteLength(source) * ENTRY_COMPRESS_MAX_RATIO) {
     updates.push({
-      sessionId: String(row.session_id),
+      sessionId,
       pos: Number(row.pos),
       source,
       data: jsonZstd,
@@ -110,18 +118,29 @@ export function compactEntryBatch(
     const before = state.scanned
     const start = performance.now()
     const scan = db.prepare(`
-      SELECT session_id, pos, entry_id, kind,
+      SELECT CAST(session_id AS BLOB) AS id, pos, entry_id, kind,
         CASE WHEN kind IN ('tool', 'thought', 'agent') AND json_zstd IS NULL
           AND octet_length(json) BETWEEN 1 AND ? THEN json END AS source
-      FROM entries WHERE (session_id, pos) > (?, ?) ORDER BY session_id, pos LIMIT ?`)
+      FROM entries WHERE (session_id, pos) > (CAST(? AS TEXT), CAST(? AS INTEGER))
+      ORDER BY session_id, pos LIMIT ?`)
+    scan.setReadBigInts(true)
+    const after =
+      typeof state.sessionId === 'string'
+        ? state.sessionId
+        : Buffer.from(state.sessionId.hex, 'hex')
     const updates: Rewrite[] = []
     let bytes = 0
     let exhausted = true
-    for (const row of scan.iterate(MAX_ROW_BYTES, state.sessionId, state.pos, limit)) {
-      state.sessionId = String(row.session_id)
-      state.pos = Number(row.pos)
+    for (const row of scan.iterate(ENTRY_BACKFILL_MAX_BYTES, after, state.pos, limit)) {
+      // Seek past even a damaged primary key exactly, without using it to rewrite a row.
+      const id = Buffer.from(row.id as Uint8Array)
+      state.sessionId = isUtf8(id) ? id.toString() : { hex: id.toString('hex') }
+      const pos = Number(row.pos)
+      state.pos = Number.isSafeInteger(pos) ? pos : String(row.pos)
       state.scanned++
-      bytes += prepareRewrite(row, updates)
+      if (typeof state.sessionId === 'string' && typeof state.pos === 'number' && pos >= 0) {
+        bytes += prepareRewrite(row, state.sessionId, updates)
+      }
       if (bytes >= SLICE_BYTES || performance.now() - start >= SLICE_MS) {
         exhausted = false
         break

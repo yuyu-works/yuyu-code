@@ -6,7 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadDb, ThreadDbError } from './db'
-import { DIFF_COMPACTION_STATE_KEY, DiffCompactor, KTGZ_BACKFILL_STATE_KEY } from './diff-compactor'
+import {
+  compactStoredToolEntry,
+  DIFF_COMPACTION_STATE_KEY,
+  DiffCompactor,
+  KTGZ_BACKFILL_STATE_KEY,
+} from './diff-compactor'
 import { decodeStoredEntryRow } from './entry-codec'
 import { ENTRY_COMPACTION_KEY } from './entry-compaction'
 import type { ThreadHead } from './model'
@@ -37,6 +42,20 @@ afterEach(() => {
 
 function reply(id: string, count = 500, streaming = false): ThreadEntry {
   return { kind: 'agent', id, streaming, markdown: '\u754c'.repeat(count), attachments: [] }
+}
+
+function edit(id: string, text: string): ThreadEntry {
+  return {
+    kind: 'tool',
+    id,
+    title: 'Edit',
+    toolKind: 'edit',
+    status: 'completed',
+    content: [{ type: 'diff', path: 'file', oldText: text, newText: text + 'more\n' }],
+    locations: [],
+    permission: null,
+    permissionResult: null,
+  }
 }
 
 async function runWriter(file: string) {
@@ -158,6 +177,106 @@ describe('lossless entry compaction', () => {
 })
 
 describe('resumable entry rewrites', () => {
+  it('preserves malformed legacy encodings and invalid entry shapes byte for byte', () => {
+    const { legacy, raw, rows } = fixture()
+    const entries = ['a', 'b', 'c', 'd'].map((id, pos) => ({ pos, entry: reply(id, 5000) }))
+    legacy.write('s', { head, entries })
+    raw.exec(`
+      UPDATE entries SET json = json || '!trailing' WHERE pos = 0;
+      UPDATE entries SET json = substr(json, 1, 9) || '%' || substr(json, 10) WHERE pos = 1;
+    `)
+    raw
+      .prepare('UPDATE entries SET json = ? WHERE pos = 2')
+      .run(JSON.stringify({ ...reply('c'), markdown: 42, padding: 'a'.repeat(2048) }))
+    const before = rows()
+    for (let i = 0; i < 4; i++) legacy.compactEntryBatch(1)
+    expect(rows().slice(0, 3)).toEqual(before.slice(0, 3))
+    expect(rows()[3]!.json_zstd).toBeInstanceOf(Uint8Array)
+  })
+
+  it.each([
+    ['a negative position', 'pos = -10'],
+    ['a position outside the safe integer range', 'pos = 9223372036854775807'],
+    ['an invalid UTF-8 session id', "session_id = CAST(x'61ff' AS TEXT)"],
+  ])('resumes past %s without rewriting the damaged row', (_, mutation) => {
+    const { legacy, raw, file } = fixture()
+    for (const id of ['a', 'b']) {
+      legacy.write(id, { head, entries: [{ pos: 0, entry: reply(id) }] })
+    }
+    raw.exec(`PRAGMA foreign_keys = OFF; UPDATE entries SET ${mutation} WHERE entry_id = 'a'`)
+    const damaged = () =>
+      raw.prepare("SELECT json, json_zstd FROM entries WHERE entry_id = 'a'").get()
+    const before = damaged()
+    expect(legacy.compactEntryBatch(1)).toMatchObject({ scanned: 1, compressed: 0 })
+    legacy.close()
+    const db = ThreadDb.open(file, () => {})
+    close.push(() => db.close())
+    expect(db.compactEntryBatch(1)).toMatchObject({ sessionId: 'b', scanned: 2, compressed: 1 })
+    expect(db.compactEntryBatch(1).status).toBe('vacuuming')
+    expect(damaged()).toEqual(before)
+  })
+
+  it('skips a session id that cannot round-trip through UTF-8 in the preceding diff pass', () => {
+    const { legacy, raw } = fixture()
+    for (const id of ['a', 'b']) legacy.write(id, { head, entries: [] })
+    raw.exec("UPDATE threads SET session_id = CAST(x'61ff' AS TEXT) WHERE session_id = 'a'")
+    expect(legacy.nextSessionIds(null, 1)).toEqual(['b'])
+    expect(legacy.nextSessionIds('a', 1)).toEqual(['b'])
+  })
+
+  it('keeps damaged KTGZ data intact when the earlier diff pass runs first', () => {
+    const { legacy, raw, rows } = fixture()
+    const text = 'a long line of text\n'.repeat(2000)
+    const entry = edit('edit', text)
+    legacy.write('s', { head, entries: [{ pos: 0, entry }] })
+    expect(String(rows()[0]!.json)).toMatch(/^KTGZ:/)
+    raw.exec("UPDATE entries SET json = json || '!trailing'")
+    const before = rows()
+    const result = legacy.compactToolDiffBatch('s', -1, 16, 0, compactStoredToolEntry)
+    expect(result.compacted).toBe(0)
+    expect(rows()).toEqual(before)
+  })
+
+  it('does not choose between conflicting text and binary tool payloads during maintenance', () => {
+    const { file, raw, rows } = fixture()
+    const db = ThreadDb.open(file, () => {}, Date.now, null, { entryFormat: 'zstd' })
+    close.push(() => db.close())
+    const entry = edit('edit', 'a long line of text\n'.repeat(2000))
+    db.write('s', { head, entries: [{ pos: 0, entry }] })
+    expect(rows()[0]!.json_zstd).toBeInstanceOf(Uint8Array)
+    raw.prepare('UPDATE entries SET json = ?').run(JSON.stringify(edit('edit', 'other text')))
+    const before = rows()
+    db.compactToolDiffBatch('s', -1, 16, 0, compactStoredToolEntry)
+    db.compactEntryBatch(16)
+    expect(rows()[0]!.json).toBe(before[0]!.json)
+    expect(rows()).toEqual(before)
+  })
+
+  it('allows the diff pass to finish when a tool position exceeds the safe range', () => {
+    const { legacy, raw } = fixture()
+    legacy.write('s', { head, entries: [{ pos: 0, entry: edit('a', 'line') }] })
+    raw.exec('UPDATE entries SET pos = 9223372036854775807')
+    const result = legacy.compactToolDiffBatch('s', -1, 16, 0, compactStoredToolEntry)
+    expect(result.doneSession).toBe(true)
+  })
+
+  it('bounds the earlier diff pass on oversized plain and gzip tool rows', () => {
+    const { legacy, raw, rows } = fixture()
+    const text = 'a'.repeat(1_100_000)
+    const entries = [edit('plain', text), edit('gzip', text), edit('small', 'line')].map(
+      (entry, pos) => ({ pos, entry }),
+    )
+    legacy.write('s', { head, entries })
+    raw.prepare('UPDATE entries SET json = ? WHERE pos = 0').run(JSON.stringify(entries[0]!.entry))
+    expect(String(rows()[1]!.json)).toMatch(/^KTGZ:/)
+    const visited: string[] = []
+    legacy.compactToolDiffBatch('s', -1, 16, 0, (json) => {
+      visited.push((JSON.parse(json) as ThreadEntry).id)
+      return null
+    })
+    expect(visited).toEqual(['small'])
+  })
+
   it('bounds the scan even when no rows qualify and yields after one large entry', () => {
     const { legacy, file } = fixture()
     const messages = [reply('a', 5), reply('b', 10), reply('c', 150_000), reply('d', 120_000)]
