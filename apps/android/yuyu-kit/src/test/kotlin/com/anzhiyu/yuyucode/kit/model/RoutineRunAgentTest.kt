@@ -78,4 +78,27 @@ class RoutineRunAgentTest {
             assertEquals(expected.getValue("options").jsonObject, actualOptions, "options: $name")
         }
     }
+
+    @Test
+    fun `runAgentId follows Bot only when inherited and loaded`() {
+        val bot = BotView(id = "b1", name = "Bot", handle = "bot", agentId = "claude-code")
+        val trigger = RoutineTrigger(schedule = Schedule.STANDARD)
+        val following = Routine(
+            id = "r1",
+            name = "Daily",
+            prompt = "Check",
+            agentId = "codex",
+            botId = "b1",
+            inheritBotAgent = true,
+            trigger = trigger,
+        )
+        assertEquals("claude-code", following.runAgentId(bot))
+        assertEquals("codex", following.runAgentId(null))
+
+        val fixedFalse = following.copy(inheritBotAgent = false)
+        assertEquals("codex", fixedFalse.runAgentId(bot))
+
+        val fixedMissing = following.copy(inheritBotAgent = null)
+        assertEquals("codex", fixedMissing.runAgentId(bot))
+    }
 }
