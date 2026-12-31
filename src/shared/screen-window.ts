@@ -13,7 +13,7 @@ import {
   type SystemKeyEvent,
 } from './remote-desktop'
 import type { PageFileRequest, FileResult } from './remote-desktop-files'
-import type { ClipboardText } from './remote-desktop-clipboard'
+import type { ClipboardText, PageImageRequest } from './remote-desktop-clipboard'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
 
@@ -91,7 +91,8 @@ export interface ScreenWindowInvokes {
     result: FileResult
   }
   'remote-desktop:read-clipboard': { args: []; result: ClipboardText }
-  'remote-desktop:write-clipboard': { args: [text: string | Uint8Array]; result: void }
+  'remote-desktop:clipboard-sequence': { args: []; result: number | null }
+  'remote-desktop:write-clipboard': { args: [value: string | PageImageRequest]; result: void }
   'remote-desktop:system-keys': { args: [id: number, enabled: boolean]; result: void }
   'remote-desktop:open-accessibility': { args: []; result: void }
 }

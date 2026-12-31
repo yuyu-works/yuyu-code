@@ -2,6 +2,7 @@
 // Data Lane streams (`rd/control`, `rd/video`) to the host's `RemoteDesktopHostService` in main.
 
 import { grantFiles } from './clipboard-files'
+import { writeClipFrame } from '@shared/remote-desktop-clip-lane'
 import { CLIP_CHANNEL, CLIP_WINDOW } from '@shared/remote-desktop-clip'
 import { desktopReason } from '@shared/message-templates'
 import { portError } from '@shared/hosts-text'
@@ -429,10 +430,26 @@ export function bridgeRemoteDesktopDataLane(
       let media: MediaHost | undefined
       let revoke: (() => void) | undefined
       let ended = false
+      // One report per short interval, even for a burst of small media packets.
+      let report: ReturnType<typeof setTimeout> | undefined
+      let pictureBytes = 0
+      const picture =
+        request.via === 'relay' && channel === REMOTE_DESKTOP_VIDEO_CHANNEL
+          ? (bytes: number) => {
+              if (ended) return
+              pictureBytes += bytes
+              report ??= setTimeout(() => {
+                report = undefined
+                if (!ended) port.send({ type: 'lane.picture', bytes: pictureBytes })
+                pictureBytes = 0
+              }, 32)
+            }
+          : undefined
       const closeMedia = (): void => {
         revoke?.()
         revoke = undefined
         ended = true
+        clearTimeout(report)
         pictures?.close()
         if (!media) return
         media.close()
@@ -453,8 +470,7 @@ export function bridgeRemoteDesktopDataLane(
       const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
         if (!pictures) {
           if (extra) {
-            void to
-              .write(data)
+            void writeClipFrame(to, data)
               .then(() => {
                 if (!ended) port.send({ type: 'lane.written' })
               })
@@ -469,7 +485,7 @@ export function bridgeRemoteDesktopDataLane(
         }
         pictures.push(data, (part, start) =>
           to
-            .write(part, { signal: dedicated ? leaving.signal : undefined, start })
+            .write(part, { signal: dedicated ? leaving.signal : undefined, start, picture })
             .then(reportBackpressure),
         )
       }
@@ -502,6 +518,7 @@ export function bridgeRemoteDesktopDataLane(
             if (!ended && !to.closed) port.send({ type: 'lane.side', data })
           },
           writeVideo: (bytes) => write(to, bytes),
+          picture,
           target: (next) => {
             port.send(
               next
@@ -578,6 +595,7 @@ export function bridgeRemoteDesktopDataLane(
           })
           stream.onClose((error) => {
             closeMedia()
+            if (extra && dedicated) optional.add(channel)
             port.send({ type: 'lane.close', ...(error ? { error } : {}) })
             port.close()
             if (!extra) dedicated?.release('device')

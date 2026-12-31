@@ -4,6 +4,7 @@ import { afterEach, onTestFinished, beforeEach, describe, expect, it, vi } from 
 import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
+import { clipFrame } from '@shared/remote-desktop-clip'
 import type { Platform } from '@shared/platform'
 import type { HostConnection } from '@shared/remote/hosts'
 import {
@@ -2253,6 +2254,128 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.inputs()).toEqual(kind === 'switch' ? [] : [{ kind: 'text', text: 'A' }, enter])
     },
   )
+  const imageSharing = {
+    type: 'session.ready' as const,
+    viewerId: 'v',
+    mode: 'control' as const,
+    codec: 'jpeg' as const,
+    hardware: false,
+    width: 800,
+    height: 600,
+    displays: screens,
+    activeDisplayIndex: 0,
+    clipboard: true,
+    capabilities: ['clipboard.image'],
+  }
+  it.each(['darwin', 'win32'])(
+    'restores captured V for text or absent paste events and blocks unavailable images on %s',
+    async (platform) => {
+      vi.stubGlobal('window', { kettu: { client: 'desktop', platform } })
+      const t = await paintedSession()
+      t.control(imageSharing)
+      const v = (action: 'up' | 'down') =>
+        sendRemoteDesktopKeyEvent(
+          'pointer',
+          action,
+          {
+            code: 'KeyV',
+            ctrlKey: platform === 'win32',
+            metaKey: platform === 'darwin',
+            altKey: false,
+            shiftKey: false,
+          },
+          { captureShortcuts: true },
+        )
+      expect(v('down')).toBe(false)
+      pasteIntoRemoteDesktop('pointer', '', [
+        new File(['bytes'], 'image.png', { type: 'image/png' }),
+      ])
+      v('up')
+      expect(t.inputs()).toEqual([])
+      expect(t.snapshot().clipboardNotice?.kind).toBe('imageUnavailable')
+      t.fake.emit({ type: 'clip', viewerId: 'v', open: true })
+      expect(v('down')).toBe(false)
+      pasteIntoRemoteDesktop('pointer', 'local')
+      v('up')
+      expect(t.inputs()).toEqual(
+        ['down', 'up'].map((action) => ({
+          kind: 'key',
+          action,
+          code: 'KeyV',
+          modifiers: [platform === 'darwin' ? 'meta' : 'ctrl'],
+        })),
+      )
+      v('down')
+      sendRemoteDesktopKeyEvent(
+        'pointer',
+        'up',
+        {
+          code: platform === 'darwin' ? 'MetaLeft' : 'ControlLeft',
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+        },
+        { captureShortcuts: true },
+      )
+      v('up')
+      v('down')
+      pasteIntoRemoteDesktop('pointer', '')
+      v('up')
+      v('down')
+      releaseRemoteDesktopInputs('pointer')
+      v('up')
+      expect(t.inputs()).toEqual(
+        ['down', 'up', 'down', 'up', 'down', 'up'].map((action) =>
+          expect.objectContaining({ action, code: 'KeyV' }),
+        ),
+      )
+      expect(t.fake.sent.some((m) => m.type === 'clipboard')).toBe(false)
+      t.fake.emit({ type: 'clip', viewerId: 'v', open: false })
+      expect(v('down')).toBe(false)
+      expect(t.inputs()).toHaveLength(6)
+      disconnectRemoteDesktopSession('pointer')
+    },
+  )
+  it('finishes receiving an image across a live display switch', async () => {
+    const t = await paintedSession()
+    const write = vi.fn(async () => {})
+    t.fake.handle.writeClip = write
+    t.control(imageSharing)
+    t.fake.emit({ type: 'clip', viewerId: 'v', open: true })
+    const offer = clipFrame(
+      1,
+      4,
+      256,
+      new TextEncoder().encode(
+        JSON.stringify({ kind: 'image', mime: 'image/png', width: 1, height: 1 }),
+      ),
+    )
+    t.fake.emit({ type: 'clip', viewerId: 'v', data: offer })
+    await vi.advanceTimersByTimeAsync(510)
+    expect(t.snapshot().clipboardNotice?.kind).toBe('progress')
+    await selectRemoteDesktopDisplay('pointer', 1)
+    expect(t.snapshot().clipboardNotice?.kind).toBe('progress')
+    expect(t.fake.sent.filter((m) => m.type === 'session.selectDisplay')).toHaveLength(1)
+    expect(write).toHaveBeenCalledTimes(1)
+    const image = new Uint8Array(256)
+    image.set(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    )
+    t.fake.emit({ type: 'clip', viewerId: 'v', data: clipFrame(3, 4, 0, image) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.snapshot().clipboardNotice?.kind).toBe('imageBlocked')
+    t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+    t.frame(2, false, 1)
+    await flushMicrotasks()
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([enter])
+    disconnectRemoteDesktopSession('pointer')
+  })
+
   it('drops pastes and input queued for a previous picture even after the next draw', async () => {
     const t = await paintedSession()
     const read = createDeferred<{ kind: 'private' }>()
@@ -6024,7 +6147,7 @@ describe('clipboard files on the viewing device', () => {
     const write = vi.fn(async (_id: string, _frame: Uint8Array) => {})
     client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, write)
     const request = async () => {
-      await pasteOnDevice(client, true, '', [], false)
+      await pasteOnDevice(client, true, '', [])
       const n = say.mock.lastCall?.[0]
       expect(n?.kind).toBe('confirmFiles')
       if (n?.kind !== 'confirmFiles') throw new Error('Expected confirmation')
@@ -6064,13 +6187,9 @@ describe('clipboard files on the viewing device', () => {
         'base64',
       ),
     )
-    const task = pasteOnDevice(
-      client,
-      true,
-      '',
-      [new File([png], 'image.png', { type: 'image/png' })],
-      false,
-    )
+    const task = pasteOnDevice(client, true, '', [
+      new File([png], 'image.png', { type: 'image/png' }),
+    ])
     client.noteInput({ kind: 'key', code: 'KeyA', action: 'down' })
     check.resolve(null)
     await task

@@ -41,11 +41,15 @@ export class ViewerFiles {
     private readonly action: (message: FileAction) => void,
     private readonly focus: () => number,
     private readonly active: () => boolean,
+    private readonly aim: (id: number) => void,
+    private readonly synced: () => void,
   ) {}
-  async paste(drop?: unknown[]): Promise<boolean> {
+  get pasting(): boolean {
+    return !!this.batch?.source && !this.batch.drop
+  }
+  async paste(drop?: unknown[], focus = this.focus()): Promise<boolean> {
     this.dismiss()
     const turn = this.turn
-    const focus = this.focus()
     const selection = await this.call({ op: 'inspect', hostId: this.hostId }, drop).catch(
       () => 'failed' as const,
     )
@@ -68,6 +72,7 @@ export class ViewerFiles {
       this.asking = false
       this.link().offerFiles(offer, !drop, (id) => {
         this.batch = { id, offer, source, accepted: true, focus, drop }
+        if (!drop && this.focus() === focus) this.aim(id)
         this.progress()
       })
     }
@@ -126,6 +131,7 @@ export class ViewerFiles {
       }).catch(() => {})
       batch.token = undefined
     }
+    if (status === 'done' || status === 'stored') this.synced()
     if (status === 'dropped') {
       this.say({
         kind: 'dropped',
@@ -210,6 +216,7 @@ export class ViewerFiles {
       action: batch.focus === this.focus() ? 'done' : 'store',
     })
     if (!source) {
+      this.synced()
       this.batch = undefined
       this.say(null)
     }

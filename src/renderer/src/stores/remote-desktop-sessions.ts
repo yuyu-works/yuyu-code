@@ -48,8 +48,7 @@ import {
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
-import { deviceClipboard, pasteOnDevice } from './remote-desktop-clipboard'
-import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
+import { deviceClipboard, DesktopClipboard } from './remote-desktop-clipboard'
 import { PointerMoves, roundedPosition } from '@shared/remote-desktop-moves'
 import {
   attachRemoteWheel,
@@ -131,7 +130,7 @@ interface ManagedSession {
   pointer: DesktopCursor
   keyTracker: RemoteDesktopKeyTracker
   wheel?: ReturnType<typeof attachRemoteWheel>
-  clipboard: ViewerClipboard
+  clipboard: DesktopClipboard
   snapshot: RemoteDesktopSessionSnapshot
 }
 
@@ -243,7 +242,7 @@ function commitSnapshot(
   if (patch.mode === 'view' || (patch.phase && patch.phase !== 'live')) {
     entry.wheel?.stop()
     entry.moves.clear()
-    entry.clipboard.cancelInput()
+    entry.clipboard.cancelInput(true)
     if (patch.mode === 'view') entry.keyTracker.clear()
   }
   if (patch.mode && patch.mode !== entry.snapshot.mode && !patch.cursor) {
@@ -503,8 +502,8 @@ function sendReleaseAllToEntry(entry: ManagedSession): void {
   void transport.request(entry.hostId, 'remoteDesktop.releaseAll', { viewerId: id }).catch(() => {})
 }
 
-function clipboardOf(entry: () => ManagedSession, hostId: string | null): ViewerClipboard {
-  return new ViewerClipboard({
+function clipboardOf(entry: () => ManagedSession, hostId: string | null): DesktopClipboard {
+  return new DesktopClipboard({
     own: deviceClipboard(),
     hostId,
     fileAction: (m) => entry().binary?.send(m),
@@ -512,7 +511,14 @@ function clipboardOf(entry: () => ManagedSession, hostId: string | null): Viewer
     aim: (id) => entry().binary?.send({ type: 'clipboard.target', id }),
     send: (part) => entry().binary?.send(part),
     type: (event) => sendInputNow(entry(), event),
-    say: (clipboardNotice) => commitSnapshot(entry(), { clipboardNotice }),
+    say: (clipboardNotice) => {
+      const session = entry()
+      if (session.snapshot.clipboardNotice === clipboardNotice) return
+      // A display reset already publishes the snapshot that cancels this progress.
+      if (!clipboardNotice && session.target.selecting)
+        session.snapshot = { ...session.snapshot, clipboardNotice }
+      else commitSnapshot(session, { clipboardNotice })
+    },
   })
 }
 
@@ -815,7 +821,7 @@ function processVideoPacket(entry: ManagedSession, packet: RemoteDesktopVideoPac
 }
 
 function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): void {
-  entry.clipboard.cancelInput()
+  entry.clipboard.cancelInput(true)
   clearTimeout(entry.privacyTimer)
   entry.wheel?.stop()
   entry.moves.clear()
@@ -1177,6 +1183,8 @@ function startConnection(
     if (entry.connectEpoch !== epoch) return
     switch (msg.type) {
       case 'session.ready': {
+        entry.clipboard.supportsImages =
+          msg.clipboard === true && !!msg.capabilities?.includes('clipboard.image')
         fitCanvas(entry, msg.width, msg.height)
         applyDisplays(entry, msg, {
           viewerId: msg.viewerId,
@@ -1317,6 +1325,7 @@ function startConnection(
           processVideoPacket(entry, inbound.packet)
           break
         case 'fallback-rpc':
+          entry.clipboard.supportsImages = false
           clearPing(entry)
           clearPictureRetry(entry)
           releaseEntryInputs(entry)
@@ -1795,12 +1804,8 @@ function controlled(
 
 export function canDropRemoteDesktopFiles(hostId: string | null): boolean {
   const entry = controlled(hostId)
-  return (
-    !!entry?.binary &&
-    entry.snapshot.sharesClipboard &&
-    !entry.snapshot.locked &&
-    entry.clipboard.filesConnected
-  )
+  if (!entry?.binary || entry.snapshot.locked) return false
+  return entry.snapshot.sharesClipboard && entry.clipboard.filesConnected
 }
 
 export function pasteIntoRemoteDesktop(
@@ -1812,12 +1817,15 @@ export function pasteIntoRemoteDesktop(
   const entry = controlled(hostId)
   if (!entry) return
   entry.wheel?.finish()
-  const share = !!entry.binary && entry.snapshot.sharesClipboard
-  void pasteOnDevice(entry.clipboard, share, text, files, drop)
+  const shares = !!entry.binary && entry.snapshot.sharesClipboard
+  const events = entry.clipboard.fromEvent(entry.keyTracker, shares, text, files, drop)
+  for (const event of events) sendInputToEntry(entry, event)
 }
 
-export function offerRemoteDesktopClipboard(hostId: string | null): void {
-  const entry = controlled(hostId)
+export function offerRemoteDesktopClipboard(id: string | null, focused?: boolean): void {
+  if (focused != null) managed.get(remoteDesktopSessionKey(id))?.clipboard.windowFocus(focused)
+  if (focused === false) return
+  const entry = controlled(id)
   if (entry?.binary && entry.snapshot.sharesClipboard) void entry.clipboard.offer()
 }
 
@@ -1835,17 +1843,12 @@ export function sendRemoteDesktopKeyEvent(
   hostId: string | null,
   action: 'down' | 'up',
   key: RemoteDesktopKeyboardInputLike,
-  options?: { captureShortcuts?: boolean },
+  options?: { captureShortcuts?: boolean; dom?: boolean },
 ): boolean {
   const entry = controlled(hostId, action)
   if (!entry) return false
   if (action !== 'down' || !repeatedRemoteDesktopModifier(key)) entry.wheel?.finish()
-  const share = entry.clipboard.connected && entry.snapshot.sharesClipboard
-  const plan = entry.keyTracker.plan(action, key, {
-    mode: entry.snapshot.mode,
-    captureShortcuts: options?.captureShortcuts,
-    pasteModifier: share ? (window.kettu.platform === 'darwin' ? 'meta' : 'ctrl') : undefined,
-  })
+  const plan = entry.clipboard.key(entry.keyTracker, action, key, options)
   for (const event of plan.events) sendInputToEntry(entry, event)
   return plan.intercept
 }

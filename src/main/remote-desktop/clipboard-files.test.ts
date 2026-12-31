@@ -561,7 +561,7 @@ describe('desktop clipboard files', () => {
       }
       client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, send)
       if (mode === 'take' || mode === 'changed') {
-        await host.look(wire, true)
+        host.offer(wire, (await host.read())!)
         expect(jobs).toEqual([])
         const take = notices.at(-1)
         expect(take?.kind).toBe('files')

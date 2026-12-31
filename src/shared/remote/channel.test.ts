@@ -441,6 +441,23 @@ describe('Channel', () => {
     ])
   })
 
+  it('checks a withdrawn byte message at the front of the send queue', async () => {
+    const { device, host } = await pair()
+    const first = device.channel.send({ kind: 'json', value: 'before' })
+    let current = true
+    const tail = device.channel.send(
+      { kind: 'bytes', stream: 9, data: bytes(12) },
+      { start: () => current },
+    )
+    current = false
+    const next = device.channel.send({ kind: 'json', value: 'after' })
+    await Promise.all([first, tail, next])
+    await deliver(device, host)
+    expect(host.messages).toEqual([
+      { kind: 'json', value: 'before' },
+      { kind: 'json', value: 'after' },
+    ])
+  })
   it('高优控制消息越过排队等待加密的普通消息发出且不破坏首条进行中消息', async () => {
     const { device, host } = await pair()
     // `side()` 已在 ciphers.send.encrypt 上挂过 spy，这里直接调用原型原始实现避免递归自调用。

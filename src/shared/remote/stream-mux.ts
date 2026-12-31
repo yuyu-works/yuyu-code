@@ -3,7 +3,7 @@
 // 即时取消与可选发送端温和限速钩子。仅使用跨平台运行时原语，不依赖 Node.js。
 
 import { PortRequestError, type PortError } from '../port-rpc'
-import { BYTES_PER_FRAME, type ChannelMessage } from './channel'
+import { BYTES_PER_FRAME, streamFrameBytes, type ChannelMessage } from './channel'
 import {
   DEFAULT_STREAM_WINDOW_BYTES,
   LANE_CREDIT_THRESHOLD,
@@ -36,7 +36,7 @@ const TRANSPORT_HIGH_WATER = BYTES_PER_FRAME * 4
 /** 底层通道适配接口，可对接 `Channel`、`DeviceChannel` 或内存测试管道。 */
 export interface StreamMuxTransport {
   sendJson(message: DataLaneControlMessage): Promise<void>
-  sendBytes(stream: number, data: Uint8Array): Promise<void>
+  sendBytes(stream: number, data: Uint8Array, start?: () => boolean): Promise<void>
   /** 可选：返回底层传输尚未发送出去的缓冲字节数。 */
   buffered?(): number
   /** 可选：等待底层传输缓冲排空。 */
@@ -153,6 +153,10 @@ interface StreamWriteOptions {
   signal?: AbortSignal
   /** After waiting for credit, a producer may withdraw a write before its first byte only. */
   start?(): boolean
+  /** At the transport queue, before the first reserved slice. */
+  dequeue?(): boolean
+  /** Framed bytes of video actually handed to the transport. */
+  picture?(bytes: number): void
 }
 
 /** 一条多路复用的双向加密逻辑流。 */
@@ -444,8 +448,20 @@ class MuxStreamImpl implements MuxStream {
         const sendLen = Math.min(chunkLen, this._sendCredit)
         const slice = data.subarray(offset, offset + sendLen)
         this._sendCredit -= sendLen
+        const dequeue = !offset && options?.dequeue
         offset += sendLen
-        await this.mux.transport.sendBytes(this.id, slice)
+        if (dequeue) {
+          let accepted = true
+          await this.mux.transport.sendBytes(this.id, slice, () => {
+            accepted = !this._closed && dequeue()
+            return accepted
+          })
+          if (!accepted) {
+            this._sendCredit += sendLen
+            return
+          }
+        } else await this.mux.transport.sendBytes(this.id, slice)
+        options?.picture?.(streamFrameBytes(slice.byteLength))
       }
     }
 

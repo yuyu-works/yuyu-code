@@ -156,6 +156,7 @@
       "large": "This image is too large to transfer.",
       "stored": "The image is on the other computer’s clipboard.",
       "progress": "Transferring image · {{percent}}%",
+      "imageUnavailable": "Image transfer is unavailable. The image was not pasted.",
       "imageBlocked": "Click to copy the image from {{host}}.",
       "long": "The text you copied is too long to carry over. The limit is a million characters.",
       "blocked": "Text was copied on {{host}}. Your browser asks for a click before it can be pasted here.",

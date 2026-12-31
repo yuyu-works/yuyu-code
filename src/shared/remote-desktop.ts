@@ -15,7 +15,7 @@ import { parseFileAction, type FileAction, type FileStatus } from './remote-desk
 import {
   parseClipboardPart,
   type RemoteDesktopClipboardPart,
-  type RemoteDesktopOwnClipboard,
+  type PageClipboard,
 } from './remote-desktop-clipboard'
 import { wholeJson } from './whole-text'
 
@@ -466,6 +466,7 @@ export type RemoteDesktopViewerToHostControl =
   | { type: 'session.takeOver' }
   | FileAction
   | { type: 'clipboard.target'; id: number }
+  | { type: 'clipboard.cancel' }
   | { type: 'session.ping'; id: number; sentAtMs: number }
   | RemoteDesktopClipboardPart
 
@@ -874,7 +875,7 @@ export interface RemoteDesktopApi {
     params?: RemoteDesktopBinaryViewerOpenParams,
   ): RemoteDesktopBinaryViewerHandle
   /** This device's clipboard, which a page in a browser may not read by itself. */
-  clipboard?: RemoteDesktopOwnClipboard
+  clipboard?: PageClipboard
   systemKeys?: SystemKeys
 }
 
@@ -1187,6 +1188,8 @@ export function parseRemoteDesktopViewerControl(
         : null
     case 'clipboard.files':
       return parseFileAction(value)
+    case 'clipboard.cancel':
+      return { type: 'clipboard.cancel' }
     case 'clipboard.target':
       return typeof value.id === 'number' &&
         Number.isInteger(value.id) &&

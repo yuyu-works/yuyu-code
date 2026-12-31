@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { Channel } from './remote/channel'
+import { StreamMux, type MuxStream } from './remote/stream-mux'
 import { ViewerClipLane } from './remote-desktop-clip-lane'
-import type { RemoteDesktopHostToViewerControl } from './remote-desktop'
+import {
+  REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
+  type RemoteDesktopHostToViewerControl,
+} from './remote-desktop'
 import vectors from './remote/rd-clip-vectors.json'
 import { ClipDecoder, ClipTransfer, clipFrame, imageInfo, ClipPace } from './remote-desktop-clip'
 import { ViewerClipboard, type ClipboardNotice } from './remote-desktop-viewer-clipboard'
@@ -20,6 +25,476 @@ const offer = (id: number, change = {}) =>
     ),
   )
 describe('rd/clip', () => {
+  it.each(['drain', 'credit', 'partial', 'queue'])(
+    'withdraws a pending last frame at %s',
+    async (stall) => {
+      const chunks: Uint8Array[] = []
+      let blocked = false,
+        released = false
+      const drained = Promise.withResolvers<void>()
+      const waiting = Promise.withResolvers<void>()
+      let server!: MuxStream
+      let opened = 0
+      const client = new StreamMux({
+        role: 'initiator',
+        transport: {
+          sendJson: async (msg) => {
+            queueMicrotask(() => host.handleJson(msg))
+          },
+          sendBytes: async (id, bytes, start) => {
+            if (stall === 'queue' && bytes[1] === 3) {
+              waiting.resolve()
+              await drained.promise
+            }
+            if (start && !start()) return
+            queueMicrotask(() => host.handleBytes(id, bytes.slice()))
+          },
+          buffered: () => (blocked ? 1e7 : 0),
+          drained: () => {
+            waiting.resolve()
+            return drained.promise
+          },
+        },
+      })
+      const host = new StreamMux({
+        role: 'responder',
+        transport: {
+          sendJson: async (msg) => {
+            queueMicrotask(() => client.handleJson(msg))
+          },
+          sendBytes: async (id, bytes) => {
+            queueMicrotask(() => client.handleBytes(id, bytes.slice()))
+          },
+        },
+        onIncoming: (req) => {
+          server = req.accept({ initWindow: stall === 'partial' ? 20 : 32 })
+          const receiver = server
+          server.onData((bytes) => {
+            chunks.push(bytes)
+            if (released) receiver.consume(bytes.length)
+          })
+        },
+      })
+      const lane = new ViewerClipLane(
+        'v',
+        (event) => {
+          if (event.open) opened++
+        },
+        (target, meta, initWindow) => client.openStream(target, { meta, initWindow }),
+      )
+      try {
+        lane.ready({
+          type: 'session.ready',
+          clipboard: true,
+          capabilities: ['clipboard.image'],
+        } as RemoteDesktopHostToViewerControl)
+        lane.video()
+        await vi.waitFor(() => expect(opened).toBe(1))
+        if (stall === 'credit') await lane.write('v', new Uint8Array(32))
+        blocked = stall === 'drain'
+        const last = lane.write('v', clipFrame(3, 7, 0, png))
+        if (blocked || stall === 'queue') await waiting.promise
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        const first = server
+        const stop = lane.write('v', clipFrame(4, 7))
+        released = true
+        blocked = false
+        drained.resolve()
+        if (stall === 'partial' || stall === 'credit') first.consume(stall === 'credit' ? 32 : 20)
+        await Promise.all([last, stop])
+        if (stall === 'partial') {
+          expect(first.closed).toBe(false)
+          expect(opened).toBe(1)
+          const decoder = new ClipDecoder()
+          expect(chunks.flatMap((bytes) => [...decoder.push(bytes)]).map((f) => f.kind)).toEqual([
+            3, 4,
+          ])
+          await lane.write('v', clipFrame(2, 8))
+          expect(chunks.at(-1)?.[1]).toBe(2)
+        } else {
+          expect(chunks.filter((b) => b[1] === 3)).toHaveLength(0)
+          expect(chunks.at(-1)?.[1]).toBe(4)
+          expect(opened).toBe(1)
+        }
+      } finally {
+        lane.close()
+        client.close()
+        host.close()
+      }
+    },
+  )
+  it('does not echo cancellation onto the opposite direction with the same number', async () => {
+    const gate = Promise.withResolvers<void>()
+    const chunks: number[] = []
+    let active = true
+    const host = new ClipTransfer({
+      active: () => active,
+      write: async (bytes) => {
+        chunks.push(bytes[1]!)
+        if (bytes[1] === 3) await gate.promise
+      },
+      image: async () => {},
+    })
+    try {
+      host.offer(png)
+      host.read(clipFrame(2, 1))
+      await vi.waitFor(() => expect(chunks).toEqual([1, 3]))
+      active = false
+      host.read(clipFrame(4, 1))
+      active = true
+      host.read(offer(1))
+      expect(chunks).toEqual([1, 3, 2])
+    } finally {
+      gate.resolve()
+      host.close()
+    }
+  })
+  it('times out after thirty seconds without a complete frame', async () => {
+    vi.useFakeTimers()
+    const chunks: number[] = []
+    const link = new ClipTransfer({
+      image: async () => {},
+      write: async (b) => {
+        chunks.push(b[1]!)
+      },
+    })
+    try {
+      link.read(offer(7))
+      await vi.advanceTimersByTimeAsync(20000)
+      link.read(clipFrame(3, 7, 0, png).subarray(0, 20))
+      await vi.advanceTimersByTimeAsync(10001)
+      expect(chunks).toEqual([2, 4])
+    } finally {
+      link.close()
+      vi.useRealTimers()
+    }
+  })
+  for (const side of ['host', 'viewer'])
+    it.each([7000, 4090, 4089, 100])(
+      `limits ${side} clipboard traffic at the channel outlet for %i video bytes`,
+      async (size) => {
+        vi.useFakeTimers()
+        const pace = new ClipPace()
+        let video = 0,
+          images = 0
+        const channel = (count: (n: number) => void) =>
+          new Channel(
+            {
+              send: { encrypt: async (frame: Uint8Array) => new Uint8Array(frame.length + 16) },
+            } as never,
+            { write: (frame) => count(frame.length), message() {}, end() {} },
+          )
+        const screen = channel((n) => (video += n)),
+          clip = channel((n) => (images += n))
+        const write = async (data: Uint8Array) => {
+          if (data[1] === 3) await clip.send({ kind: 'bytes', stream: 3, data })
+        }
+        const link = new ClipTransfer({ pace, image: async () => {}, write })
+        const viewer = new ViewerClipboard({
+          own: { read: async () => ({ kind: 'none' }), write: async () => {} },
+          send() {},
+          type() {},
+          say() {},
+        })
+        const lane = { type: 'clip', viewerId: 'v' } as const
+        const send = async (_id: string, data: Uint8Array) => write(data)
+        const image = new Uint8Array(500000)
+        image.set(png)
+        try {
+          if (side === 'host') {
+            link.offer(image)
+            link.read(clipFrame(2, 1))
+          } else {
+            viewer.lane({ ...lane, open: true }, send)
+            await viewer.pasteImage(new Blob([image]))
+            viewer.lane({ ...lane, data: clipFrame(2, 1) }, send)
+          }
+          for (let i = 0; i < 100; i++) {
+            const before = video
+            await screen.send({ kind: 'bytes', stream: 2, data: new Uint8Array(size) })
+            if (side === 'host') pace.picture(video - before)
+            else viewer.picture(size - REMOTE_DESKTOP_VIDEO_HEADER_BYTES)
+            await vi.advanceTimersByTimeAsync(size === 100 ? 200 : 100)
+          }
+          expect(images).toBeGreaterThan(0)
+          expect(images / (images + video)).toBeLessThanOrEqual(0.3)
+        } finally {
+          viewer.reset()
+          link.close()
+          vi.useRealTimers()
+        }
+      },
+    )
+  it.each(['request', 'receipt'])(
+    'times out a missing %s and lets the next paste start',
+    async (stage) => {
+      vi.useFakeTimers()
+      try {
+        const frames: Uint8Array[] = []
+        const notices: (ClipboardNotice | null)[] = []
+        const viewer = new ViewerClipboard({
+          own: { read: async () => ({ kind: 'none' }), write: async () => {} },
+          send() {},
+          type() {},
+          say: (n) => notices.push(n),
+        })
+        const write = async (_id: string, data: Uint8Array) => {
+          frames.push(data)
+        }
+        viewer.lane({ type: 'clip', viewerId: 'v', open: true }, write)
+        await viewer.pasteImage(new Blob([png]))
+        if (stage === 'receipt')
+          viewer.lane({ type: 'clip', viewerId: 'v', data: clipFrame(2, 1) }, write)
+        await vi.advanceTimersByTimeAsync(510)
+        expect(notices.at(-1)?.kind).toBe('progress')
+        await vi.advanceTimersByTimeAsync(30000)
+        expect(notices.at(-1)).toBeNull()
+        expect(frames.at(-1)?.[1]).toBe(4)
+        await viewer.pasteImage(new Blob([png]))
+        expect(frames.filter((frame) => frame[1] === 1)).toHaveLength(2)
+        viewer.reset()
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('stops a last chunk cancelled by a synchronous progress listener', async () => {
+    vi.useFakeTimers()
+    try {
+      const writeImage = vi.fn(async () => {})
+      const viewer = new ViewerClipboard({
+        own: { read: async () => ({ kind: 'none' }), write: async () => {}, writeImage },
+        send() {},
+        type() {},
+        say: (notice) => {
+          if (notice?.kind === 'progress' && notice.percent === 100) notice.cancel()
+        },
+      })
+      const lane = { type: 'clip', viewerId: 'v' } as const
+      const write = async () => {}
+      viewer.lane({ ...lane, open: true }, write)
+      viewer.lane({ ...lane, data: offer(1) }, write)
+      await vi.advanceTimersByTimeAsync(510)
+      viewer.lane({ ...lane, data: clipFrame(3, 1, 0, png) }, write)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(writeImage).not.toHaveBeenCalled()
+      viewer.reset()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('offers the same text again after the host acknowledges an image', async () => {
+    const sent: string[] = []
+    let text = 'A'
+    const viewer = new ViewerClipboard({
+      own: {
+        read: async () => (text ? { kind: 'text', text } : { kind: 'none' }),
+        write: async () => {},
+      },
+      send: (part) => sent.push(part.text),
+      type() {},
+      say() {},
+    })
+    viewer.lane({ type: 'clip', viewerId: 'v', open: true }, async () => {})
+    await viewer.offer()
+    text = ''
+    await viewer.pasteImage(new Blob([png]))
+    viewer.imageStatus('pasted', 1)
+    text = 'A'
+    await viewer.offer()
+    expect(sent).toEqual(['A', 'A'])
+    viewer.reset()
+  })
+
+  it.each(['disconnect', 'cancel', 'replace', 'copy', 'normal'])(
+    'checks an image waiting behind text on %s',
+    async (reason) => {
+      let stamp = 1
+      const end = Promise.withResolvers<void>()
+      const writes: string[] = []
+      const viewer = new ViewerClipboard({
+        own: {
+          sequence: async () => stamp,
+          read: async () => ({ kind: 'none' }),
+          write: async () => {
+            await end.promise
+            writes.push('text')
+          },
+          writeImage: async () => {
+            writes.push('image')
+          },
+        },
+        say() {},
+        type() {},
+        send() {},
+      })
+      const lane = { type: 'clip', viewerId: 'v' } as const
+      const write = async () => {}
+      viewer.lane({ ...lane, open: true }, write)
+      const text = viewer.receive({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'text' })
+      const push = (data: Uint8Array) => viewer.lane({ ...lane, data }, write)
+      push(offer(1))
+      await Promise.resolve()
+      push(clipFrame(3, 1, 0, png))
+      if (reason === 'disconnect') viewer.lane({ ...lane, open: false }, write)
+      if (reason === 'cancel') push(clipFrame(4, 1))
+      if (reason === 'replace') push(offer(2))
+      if (reason === 'copy') stamp++
+      expect.soft(writes).toEqual([])
+      end.resolve()
+      await text
+      await new Promise<void>((r) => setImmediate(r))
+      viewer.reset()
+      expect(writes).toEqual(reason === 'normal' ? ['text', 'image'] : ['text'])
+    },
+  )
+  it.each(['before', 'after', 'changed', 'screen'])(
+    'keeps receiving across a viewer focus change %s',
+    async (when) => {
+      let stamp = 1
+      const writes = vi.fn(async () => {})
+      const notices: (ClipboardNotice | null)[] = []
+      const viewer = new ViewerClipboard({
+        own: {
+          sequence: async () => stamp,
+          read: async () => ({ kind: 'none' }),
+          write: async () => {},
+          writeImage: writes,
+        },
+        say: (n) => notices.push(n),
+        type() {},
+        send() {},
+      })
+      const lane = { type: 'clip', viewerId: 'v' } as const
+      const want = Promise.withResolvers<void>()
+      const write = async (_: string, bytes: Uint8Array) => {
+        if (bytes[1] === 2) want.resolve()
+      }
+      const push = (data: Uint8Array) => viewer.lane({ ...lane, data }, write)
+      viewer.lane({ ...lane, open: true }, write)
+      if (when === 'after' || when === 'screen') {
+        push(offer(1))
+        await want.promise
+      }
+      viewer.cancelInput()
+      if (when !== 'screen') viewer.windowFocus(false)
+      if (when === 'changed') stamp++
+      if (when === 'before' || when === 'changed') {
+        push(offer(1))
+        await want.promise
+      }
+      push(clipFrame(3, 1, 0, png))
+      await new Promise((resolve) => setImmediate(resolve))
+      viewer.windowFocus(true)
+      if (when === 'changed') {
+        expect(writes).not.toHaveBeenCalled()
+        const notice = notices.at(-1)
+        expect(notice?.kind).toBe('imageBlocked')
+        if (notice?.kind === 'imageBlocked') await notice.retry()
+      }
+      expect(writes).toHaveBeenCalledOnce()
+      viewer.reset()
+    },
+  )
+  it('does not submit an image converted after cancellation', async () => {
+    const start = Promise.withResolvers<void>()
+    const end = Promise.withResolvers<void>()
+    const commit = vi.fn()
+    const viewer = new ViewerClipboard({
+      own: {
+        sequence: async () => 2,
+        read: async () => ({ kind: 'none' }),
+        write: async () => {},
+        writeImage: async (_, signal) => {
+          start.resolve()
+          await end.promise
+          if (!signal?.aborted) commit()
+        },
+      },
+      say() {},
+      send() {},
+      type() {},
+    })
+    const lane = { type: 'clip', viewerId: 'v' } as const
+    const write = async () => {}
+    viewer.lane({ ...lane, open: true }, write)
+    viewer.lane({ ...lane, data: offer(1) }, write)
+    await Promise.resolve()
+    viewer.lane({ ...lane, data: clipFrame(3, 1, 0, png) }, write)
+    await start.promise
+    viewer.lane({ ...lane, data: clipFrame(4, 1) }, write)
+    end.resolve()
+    await new Promise<void>((r) => setImmediate(r))
+    expect(commit).not.toHaveBeenCalled()
+    viewer.reset()
+  })
+  it('offers a click before the first browser write and retires a stale click', async () => {
+    const writeImage = vi.fn(async () => {})
+    const notices: (ClipboardNotice | null)[] = []
+    const viewer = new ViewerClipboard({
+      own: {
+        sequence: async () => null,
+        read: async () => ({ kind: 'none' }),
+        write: async () => {},
+        writeImage,
+      },
+      say: (n) => notices.push(n),
+      type() {},
+      send() {},
+    })
+    const lane = { type: 'clip', viewerId: 'v' } as const
+    const write = async () => {}
+    viewer.lane({ ...lane, open: true }, write)
+    for (const id of [1, 2]) {
+      viewer.lane({ ...lane, data: offer(id) }, write)
+      await Promise.resolve()
+      viewer.lane({ ...lane, data: clipFrame(3, id, 0, png) }, write)
+      await new Promise<void>((r) => setImmediate(r))
+      expect(writeImage).not.toHaveBeenCalled()
+      const notice = notices.at(-1)
+      expect(notice?.kind).toBe('imageBlocked')
+      if (id === 1) viewer.lane({ ...lane, data: clipFrame(4, 1) }, write)
+      if (notice?.kind === 'imageBlocked') await notice.retry()
+    }
+    expect(writeImage).toHaveBeenCalledOnce()
+    viewer.reset()
+  })
+  it('orders incoming images and text on the same viewer clipboard', async () => {
+    const end = Promise.withResolvers<void>()
+    const written: string[] = []
+    const viewer = new ViewerClipboard({
+      own: {
+        read: async () => ({ kind: 'none' }),
+        sequence: async () => 1,
+        write: async (text) => {
+          written.push(text)
+        },
+        writeImage: async () => {
+          await end.promise
+          written.push('image')
+        },
+      },
+      send() {},
+      type() {},
+      say() {},
+    })
+    const write = async () => {}
+    const lane = { type: 'clip', viewerId: 'v' } as const
+    viewer.lane({ ...lane, open: true }, write)
+    viewer.lane({ ...lane, data: offer(1) }, write)
+    await Promise.resolve()
+    viewer.lane({ ...lane, data: clipFrame(3, 1, 0, png) }, write)
+    await new Promise<void>((r) => setImmediate(r))
+    const text = viewer.receive({ type: 'clipboard', id: 1, part: 0, parts: 1, text: 'last' })
+    expect.soft(written).toEqual([])
+    end.resolve()
+    await text
+    expect(written).toEqual(['image', 'last'])
+    viewer.reset()
+  })
+
   for (const test of vectors)
     it(test.name, () => {
       const decoder = new ClipDecoder()
@@ -123,12 +598,6 @@ describe('rd/clip', () => {
     await reading
     expect(events.filter(Boolean)).toEqual([{ kind: 'large' }])
   })
-  it('accounts for no more than 30% of moving relay traffic', () => {
-    const pace = new ClipPace()
-    pace.picture(70000)
-    expect(pace.allow(30000)).toBe(true)
-    expect(pace.allow(1)).toBe(false)
-  })
   it('gates browser pastes on a negotiated stream, rejects private, text and oversized copies and retries blocked writes on click', async () => {
     const frames: Uint8Array[] = []
     const said: (ClipboardNotice | null)[] = []
@@ -168,7 +637,7 @@ describe('rd/clip', () => {
     expect(frames[0]?.[3]).toBe(1)
     read(offer(5))
     read(clipFrame(3, 5, 0, png))
-    await Promise.resolve()
+    await vi.waitFor(() => expect(said.at(-1)?.kind).toBe('imageBlocked'))
     const notice = said.at(-1)
     expect(notice?.kind).toBe('imageBlocked')
     blocked = false

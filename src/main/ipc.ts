@@ -498,7 +498,6 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:limits-due',
   'tray:host-agents',
 ])
-
 const SCREEN_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
@@ -506,6 +505,7 @@ const SCREEN_CHANNELS = new Set<string>([
   'themes:read-components',
   'remote-desktop:open-viewer',
   'remote-desktop:read-clipboard',
+  'remote-desktop:clipboard-sequence',
   'remote-desktop:write-clipboard',
   'remote-desktop:clip-files',
   'remote-desktop:system-keys',

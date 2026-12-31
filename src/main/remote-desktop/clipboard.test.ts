@@ -1,3 +1,8 @@
+import { randomFillSync } from 'node:crypto'
+import { imageInfo } from '@shared/remote-desktop-clip'
+import { convertToPng } from './clipboard-png'
+import { env } from 'node:process'
+import { encodeBgraToPng } from '../browser/png-codec'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RemoteDesktopInputEvent } from '@shared/remote-desktop'
 import {
@@ -41,6 +46,111 @@ describe('ClipboardShare', () => {
     return { clipboard, share, sent, peer, warn }
   }
 
+  it('keeps the first read private even when an ordinary click beats its reply', async () => {
+    const board = new FakeClipboard()
+    const first = Promise.withResolvers<ClipboardText>()
+    const read = vi.fn(board.read).mockReturnValueOnce(first.promise)
+    const send = vi.fn()
+    const share = new ClipboardShare({ ...board, read }, vi.fn())
+    share.follow({ viewerId: 'a', send })
+    await vi.advanceTimersByTimeAsync(0)
+    share.noteInput({ kind: 'mouseButton', action: 'up', button: 'left' })
+    await vi.advanceTimersByTimeAsync(110)
+    first.resolve(board.held)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(send).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledTimes(5)
+    board.held = { kind: 'text', text: 'after' }
+    share.noteInput(COPY)
+    await vi.advanceTimersByTimeAsync(1700)
+    expect(send).toHaveBeenCalledExactlyOnceWith(clipboardParts(0, 'after')[0])
+  })
+  it('sends the first text copied after an initial clipboard read failed', async () => {
+    const board = new FakeClipboard()
+    const share = new ClipboardShare(
+      { ...board, read: vi.fn(board.read).mockRejectedValueOnce(Error('busy')) },
+      vi.fn(),
+    )
+    const send = vi.fn()
+    share.follow({ viewerId: 'v', send })
+    await vi.advanceTimersByTimeAsync(1)
+    board.held = { kind: 'text', text: 'after' }
+    share.noteInput(COPY)
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(send).toHaveBeenCalledExactlyOnceWith(clipboardParts(0, 'after')[0])
+  })
+  const imageViewer = async (sequence: () => Promise<number | null>) => {
+    const readImage = vi.fn(async () => null)
+    const board = new FakeClipboard()
+    const send = vi.fn()
+    const share = new ClipboardShare(
+      {
+        ...board,
+        sequence,
+        readImage,
+        writeImage: async () => {},
+      },
+      vi.fn(),
+    )
+    const viewer = {
+      viewerId: 'v',
+      clipboard: true,
+      mode: 'control',
+      caller: { via: 'direct' },
+      dataLaneControl: { id: 1 },
+      dataLaneVideo: { controlId: 1 },
+    } as unknown as Parameters<ClipboardShare['attach']>[0]
+    share.followViewer(viewer, send)
+    await vi.advanceTimersByTimeAsync(0)
+    const clip = share.attach(
+      viewer,
+      1,
+      { write: async () => {}, close() {} },
+      () => {},
+      () => true,
+      async () => {},
+    )
+    return { share, viewer, clip, readImage, board, send }
+  }
+  it('uses the first available image change number as a baseline after a timeout', async () => {
+    const sequence = vi.fn(async (): Promise<number | null> => 1).mockResolvedValueOnce(null)
+    const { board, share, clip, readImage } = await imageViewer(sequence)
+    board.held = { kind: 'none' }
+    clip.start()
+    share.noteInput(COPY)
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(readImage).not.toHaveBeenCalled()
+    sequence.mockResolvedValue(2)
+    share.noteInput(COPY)
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(readImage).toHaveBeenCalledOnce()
+    clip.close()
+  })
+  it.each(['before', 'during'])(
+    'keeps the scheduled text copy %s image lane startup',
+    async (when) => {
+      const gate = Promise.withResolvers<number>()
+      const { board, share, send, viewer, clip } = await imageViewer(() => gate.promise)
+      if (when === 'before') share.noteInput(COPY)
+      clip.start()
+      if (when === 'during') share.noteInput(COPY)
+      board.held = { kind: 'text', text: 'just copied' }
+      await vi.advanceTimersByTimeAsync(120)
+      expect.soft(send).toHaveBeenCalledOnce()
+      gate.resolve(2)
+      await vi.advanceTimersByTimeAsync(1600)
+      expect(send).toHaveBeenCalledExactlyOnceWith(viewer, clipboardParts(0, 'just copied')[0])
+      clip.close()
+    },
+  )
+  it('does not probe for screenshots without an image stream', async () => {
+    const { clipboard, share } = await setUp()
+    for (const code of ['KeyS', 'Digit3', 'Digit4', 'PrintScreen']) {
+      share.noteInput({ kind: 'key', code, action: 'down', modifiers: ['meta', 'shift'] })
+      await vi.advanceTimersByTimeAsync(1600)
+    }
+    expect(clipboard.reads).toBe(1)
+  })
   it('sends what is copied after an input, once, and nothing from before', async () => {
     const { clipboard, share, sent } = await setUp()
     share.noteInput(COPY)
@@ -217,22 +327,18 @@ describe('ownClipboard', () => {
     const header = new DataView(bytes.buffer)
     header.setUint32(16, 4000)
     header.setUint32(20, 3000)
-    const blob = new Blob([bytes])
-    const read = vi.fn(
-      async () =>
-        [
-          { types: ['image/png'], getType: async () => blob },
-        ] as unknown as Electron.ClipboardItem[],
-    )
+    const read = vi.fn(async () => bytes)
+    const mainThread = vi.fn(async () => [])
     const own = ownClipboard(
       {
-        read,
+        read: mainThread,
         write: async () => {},
         has: async (type) => (type === 'image/png' ? format : secret),
         readText: async () => text,
         writeText: async () => {},
       },
       'darwin',
+      read,
     )
     expect(await own.readImage!()).toBeNull()
     format = true
@@ -243,15 +349,53 @@ describe('ownClipboard', () => {
     expect(await own.readImage!()).toBeNull()
     expect(read).not.toHaveBeenCalled()
     text = ''
-    const start = performance.now()
-    const scheduled = new Promise<number>((resolve) =>
-      setImmediate(() => resolve(performance.now() - start)),
-    )
     const result = await own.readImage!()
-    expect(await scheduled).toBeLessThan(50)
-    expect(result).toHaveLength(bytes.length)
+    expect(mainThread).not.toHaveBeenCalled()
+    expect(result).toBe(bytes)
     expect(read).toHaveBeenCalledTimes(1)
   })
+  it.runIf(env.YUYU_RD_REAL_MACHINE === '1')(
+    'bounds stalls throughout a full screenshot read',
+    async () => {
+      // A full-size frame with a noisy region goes through the native converter
+      // and the entire reader, without ever touching a user's clipboard.
+      const pixels = new Uint8Array(4000 * 3000 * 4)
+      randomFillSync(pixels.subarray(0, 12 * 1024 * 1024))
+      for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255
+      const bytes = encodeBgraToPng(pixels, 4000, 3000)
+      const own = ownClipboard(
+        {
+          read: async () => [],
+          write: async () => {},
+          has: async (type) => type === 'image/png',
+          readText: async () => '',
+          writeText: async () => {},
+        },
+        process.platform,
+        () => convertToPng(bytes),
+      )
+      let start = performance.now(),
+        max = 0
+      const measure = () => {
+        const now = performance.now()
+        max = Math.max(max, now - start)
+        start = now
+      }
+      const timer = setInterval(measure, 1)
+      try {
+        const value = await own.readImage!()
+        measure()
+        expect(value instanceof Uint8Array && imageInfo(value)).toMatchObject({
+          width: 4000,
+          height: 3000,
+        })
+        expect(max).toBeLessThan(50)
+      } finally {
+        clearInterval(timer)
+      }
+    },
+    20000,
+  )
   const system = (text: string, marks: string[] = []) => {
     const state = { text }
     return {

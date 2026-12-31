@@ -493,10 +493,16 @@ export function RemoteDesktopViewer({
   // proportionally (both down and up) to fill the stage at any quality tier or window size.
   useEffect(() => {
     if (!sharing) return
-    const offer = (): void => offerRemoteDesktopClipboard(hostId)
+    const away = () => offerRemoteDesktopClipboard(hostId, false)
+    const offer = () => offerRemoteDesktopClipboard(hostId, true)
     if (document.hasFocus()) offer()
+    else away()
+    window.addEventListener('blur', away)
     window.addEventListener('focus', offer)
-    return () => window.removeEventListener('focus', offer)
+    return () => {
+      window.removeEventListener('blur', away)
+      window.removeEventListener('focus', offer)
+    }
   }, [hostId, sharing])
 
   useLayoutEffect(() => {

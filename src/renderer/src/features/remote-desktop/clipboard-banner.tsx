@@ -24,9 +24,16 @@ export function ClipboardBanner({
   const { t } = useTranslation(['remoteDesktop', 'common', 'yuyu'])
   useEffect(() => {
     if (
-      !['long', 'large', 'stored', 'folder', 'fileFailed', 'fileStored', 'dropped'].includes(
-        notice.kind,
-      )
+      ![
+        'long',
+        'large',
+        'stored',
+        'imageUnavailable',
+        'folder',
+        'fileFailed',
+        'fileStored',
+        'dropped',
+      ].includes(notice.kind)
     )
       return
     const timer = setTimeout(() => dismissRemoteDesktopClipboardNotice(hostId), LONG_SHOWN_MS)

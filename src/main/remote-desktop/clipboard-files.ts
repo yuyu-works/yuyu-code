@@ -60,7 +60,7 @@ interface FileSystem {
   mark(path: string): Promise<void>
   show(path: string): void
 }
-type Selection = { offer: FileOffer; paths: string[]; versions: FileVersion[]; key: string }
+type Selection = { offer: FileOffer; paths: string[]; versions: FileVersion[] }
 export class FileShelf {
   constructor(readonly system: FileSystem) {}
   private async root(): Promise<string> {
@@ -89,8 +89,7 @@ export class FileShelf {
     if (!paths.length) return null
     if (paths.length > 128) throw new Error('Too many files')
     const versions: FileVersion[] = []
-    const names: string[] = [],
-      keys: string[] = []
+    const names: string[] = []
     let total = 0
     for (const path of paths) {
       const name = sanitizeInboxFilename(basename(path))
@@ -106,12 +105,11 @@ export class FileShelf {
         safe = formatCollisionFilename(name, n)
       names.push(safe)
       versions.push({ size: info.size, mtimeMs: info.mtimeMs })
-      keys.push(JSON.stringify([path, info.size, info.mtimeMs]))
       total += info.size
     }
     const offer = parseFileOffer({ kind: 'files', count: names.length, names, total })
     if (!offer) throw new Error('Invalid file selection')
-    return { paths, offer, versions, key: keys.join('\n') }
+    return { paths, offer, versions }
   }
   async stage(offer: FileOffer): Promise<string[]> {
     const dir = await this.batch()
@@ -192,7 +190,7 @@ interface HostEvents {
   grant(grant?: FileGrant): void
   status(s: FileStatus): void
   paste(current: () => boolean): Promise<void>
-  focused(): boolean
+  focused(id: number): boolean
 }
 interface Batch {
   id: number
@@ -207,8 +205,6 @@ interface Batch {
 
 export class HostClipboardFiles {
   private batch?: Batch
-  private known = ''
-  private reads = 0
   constructor(
     private readonly shelf: FileShelf,
     private readonly events: HostEvents,
@@ -231,29 +227,18 @@ export class HostClipboardFiles {
         ...(token ? { token } : {}),
       })
   }
-  async look(
-    link: ClipTransfer,
-    send: boolean,
-    current: () => boolean = () => true,
-  ): Promise<boolean> {
-    const turn = ++this.reads
-    const selected = await this.shelf.inspect(await this.shelf.system.read())
-    if (!current() || turn !== this.reads || !this.events.active()) return true
-    if (!selected) {
-      this.known = ''
-      return false
-    }
+  async read() {
+    return this.shelf.inspect(await this.shelf.system.read())
+  }
+  offer(link: ClipTransfer, selected: Selection | 'folder'): boolean {
+    if (!this.events.active()) return false
     if (selected === 'folder') {
-      if (send && this.known !== 'folder') this.say(0, 'folder')
-      this.known = 'folder'
+      this.say(0, 'folder')
       return true
     }
-    if (send && selected.key !== this.known) this.offer(link, selected)
-    this.known = selected.key
-    return true
-  }
-  private offer(link: ClipTransfer, selected: Selection): void {
+    let sent = false
     link.offerFiles(selected.offer, false, (id) => {
+      sent = true
       this.batch = {
         id,
         offer: selected.offer,
@@ -265,6 +250,7 @@ export class HostClipboardFiles {
         phase: 'offered',
       }
     })
+    return sent
   }
   private async refresh(batch: Batch, link: ClipTransfer): Promise<void> {
     const next = await this.shelf.inspect(batch.paths)
@@ -341,10 +327,8 @@ export class HostClipboardFiles {
     }
     const selected = await this.shelf.inspect(paths)
     if (!selected || selected === 'folder' || !current()) return
-    this.reads++
     await this.shelf.system.write(paths)
-    this.known = selected.key
-    const focused = () => current() && shouldPaste && this.events.focused()
+    const focused = () => current() && shouldPaste && this.events.focused(batch.id)
     if (focused()) await this.events.paste(focused)
     if (current()) {
       this.say(batch.id, focused() ? 'done' : 'stored')

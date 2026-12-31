@@ -1,3 +1,5 @@
+import { env } from 'node:process'
+import { encodeBgraToPng } from '../browser/png-codec'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import { FileShelf } from './clipboard-files'
@@ -48,6 +50,7 @@ import {
   type RemoteDesktopPluginToHostControl,
   type RemoteDesktopSettings,
   type RemoteDesktopVideoPacket,
+  type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -8674,6 +8677,347 @@ describe('input and cursor copies across the desktop bridge', () => {
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(images).toHaveLength(0)
   })
+  const pasteKeys = (s: Awaited<ReturnType<typeof setup>>) =>
+    s
+      .inputs()
+      .filter((m) => m.type === 'input' && m.event.kind === 'key' && m.event.code === 'KeyV')
+  async function holdChunk(s: Awaited<ReturnType<typeof setup>>, kind = 3) {
+    const stopped = Promise.withResolvers<void>(),
+      resume = Promise.withResolvers<void>()
+    const write = s.clip.viewer.write.bind(s.clip.viewer)
+    // Keep the stream ordered. Only control messages and media copies can pass a held chunk.
+    let tail = Promise.resolve()
+    s.clip.viewer.write = (bytes) =>
+      (tail = tail.then(async () => {
+        if (bytes[1] === kind) {
+          stopped.resolve()
+          await resume.promise
+        }
+        await write(bytes)
+      }))
+    onTestFinished(() => resume.resolve())
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    return { stopped: stopped.promise, resume: () => resume.resolve(), drain: () => tail }
+  }
+
+  it.each([0, 1])('disarms an earlier marker when the host replaces display %i', async (index) => {
+    const s = await setup()
+    const hold = await holdChunk(s, 1)
+    await s.client.pasteImage(new Blob([sample()]))
+    await hold.stopped
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    s.capture.emitControl({
+      type: 'displays.changed',
+      activeDisplayIndex: index,
+      displays: [{ ...TEST_DISPLAYS[0]!, id: 42 }, TEST_DISPLAYS[1]!],
+    })
+    hold.resume()
+    await vi.waitFor(() => expect(s.notices).toContainEqual({ kind: 'stored' }))
+    expect(s.images).toHaveLength(1)
+    expect(pasteKeys(s)).toHaveLength(0)
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
+  })
+  it('stores without pasting when the last display disappears before the offer', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s, 1)
+    const paste = () => s.client.pasteImage(new Blob([sample()]))
+    await paste()
+    await hold.stopped
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    s.capture.emitControl({ type: 'displays.changed', activeDisplayIndex: 0, displays: [] })
+    hold.resume()
+    await vi.waitFor(() => expect(s.images).toHaveLength(1))
+    await paste()
+    await vi.waitFor(() => expect(s.images).toHaveLength(2))
+    expect(pasteKeys(s)).toHaveLength(0)
+    s.capture.emitControl({
+      type: 'displays.changed',
+      activeDisplayIndex: 0,
+      displays: TEST_DISPLAYS,
+    })
+    await paste()
+    await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
+  })
+  it.each([down.event, { kind: 'key', action: 'down', code: 'ControlLeft' } as const])(
+    'replaces a repeat after the target changed via $kind',
+    async (event) => {
+      const s = await setup()
+      const hold = await holdChunk(s)
+      await s.client.pasteImage(new Blob([sample()]))
+      await hold.stopped
+      s.client.noteInput(event)
+      s.viewer.write({ type: 'input', event })
+      await s.client.pasteImage(new Blob([sample()]))
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      hold.resume()
+      await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
+      expect(s.shown).toContainEqual({ type: 'clipboard.image', status: 'pasted', id: 2 })
+    },
+  )
+  it('orders a paste marker before click copies on the media link', async () => {
+    const s = await setup()
+    await s.connect()
+    s.viewer.write({ type: 'input.releaseAll' })
+    const hold = await holdChunk(s, 1)
+    s.stall()
+    await s.client.pasteImage(new Blob([sample()]))
+    await hold.stopped
+    s.viewer.write(down)
+    s.viewer.write(up)
+    s.deliver()
+    expect.soft(s.inputs()).toEqual([])
+    s.resume()
+    hold.resume()
+    await vi.waitFor(() => expect(s.images).toHaveLength(1))
+    expect(s.inputs()).toEqual([down, up])
+    expect(s.notices).toContainEqual({ kind: 'stored' })
+  })
+  it('only stores the picture if the target has not arrived', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    s.stall()
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(s.images).toHaveLength(1))
+    s.resume()
+    await vi.waitFor(() => expect(s.notices).toContainEqual({ kind: 'stored' }))
+    expect(pasteKeys(s)).toHaveLength(0)
+  })
+  it('invalidates a late image when focus leaves before the ordered cancel', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    await s.client.pasteImage(new Blob([sample()]))
+    await hold.stopped
+    s.client.cancelInput()
+    s.viewer.write({ type: 'input.releaseAll' })
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    hold.resume()
+    await hold.drain()
+    await s.service['clipboard']!.enqueue(async () => {})
+    await s.viewer.readUp(1000)
+    expect(pasteKeys(s)).toHaveLength(0)
+  })
+  it('revokes an image on the old control route before its last chunk arrives', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    await s.client.pasteImage(new Blob([sample()]))
+    await hold.stopped
+    s.viewer.write({ type: 'clipboard.cancel' })
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    s.client.lane({ type: 'clip', viewerId: s.viewer.id, open: false }, async () => {})
+    hold.resume()
+    await hold.drain()
+    await s.service['clipboard']!.enqueue(async () => {})
+    expect(s.images).toEqual([])
+    expect(pasteKeys(s)).toHaveLength(0)
+  })
+  it('keeps clip numbers on fallback and pastes only the fresh request', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    const bytes = new Uint8Array(20000)
+    bytes.set(sample())
+    await s.client.pasteImage(new Blob([bytes]))
+    await hold.stopped
+    const lane = (open: boolean) =>
+      s.client.lane({ type: 'clip', viewerId: s.viewer.id, open }, (id, data) =>
+        s.viewer.clip.write(id, data),
+      )
+    lane(false)
+    hold.resume()
+    lane(true)
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(s.images).toEqual([sample()]))
+    expect(pasteKeys(s)).toHaveLength(1)
+  })
+  it('coalesces a repeated paste until its receipt and accepts a later explicit paste', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    const paste = () => s.client.pasteImage(new Blob([sample()]))
+    const started = Promise.withResolvers<void>(),
+      end = Promise.withResolvers<void>()
+    s.held.beforeImage = () => {
+      started.resolve()
+      return end.promise
+    }
+    onTestFinished(() => end.resolve())
+    await paste()
+    await hold.stopped
+    await paste()
+    s.stall()
+    hold.resume()
+    await started.promise
+    await paste()
+    end.resolve()
+    await vi.waitFor(() => expect(s.images.length).toBeGreaterThan(0))
+    await paste()
+    const read = Promise.withResolvers<ArrayBuffer>()
+    const slow = s.client.pasteImage({ size: sample().length, arrayBuffer: () => read.promise })
+    s.resume()
+    await vi.waitFor(() => expect(s.shown.some((m) => m.type === 'clipboard.image')).toBe(true))
+    read.resolve(sample().buffer)
+    await slow
+    expect(s.shown.filter((m) => m.type === 'clipboard.image')).toHaveLength(1)
+    expect(
+      s.outbound.filter((data) => Buffer.from(data).includes('clipboard.target')),
+    ).toHaveLength(1)
+    await s.viewer.readUp(1000)
+    expect(pasteKeys(s)).toHaveLength(1)
+    await paste()
+    await vi.waitFor(() => expect(s.images).toHaveLength(2))
+    expect(pasteKeys(s)).toHaveLength(2)
+  })
+  it('serializes a slow host image with a subsequent text paste', async () => {
+    const s = await setup()
+    const started = Promise.withResolvers<void>(),
+      end = Promise.withResolvers<void>()
+    s.held.beforeImage = () => {
+      started.resolve()
+      return end.promise
+    }
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    await s.client.pasteImage(new Blob([sample()]))
+    await started.promise
+    s.viewer.write(pasteText)
+    s.paste.resolve()
+    await s.viewer.readUp(1000)
+    expect.soft(s.held.last).toBeUndefined()
+    end.resolve()
+    await s.service['clipboardWork']
+    expect(s.held.last).toBe('paste')
+    expect(pasteKeys(s)).toHaveLength(1)
+  })
+  it('samples only changed boards after a screenshot shortcut on a live image stream', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    expect(s.held.read).toHaveBeenCalledTimes(1)
+    const before = s.held.sequence.mock.calls.length
+    s.viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'KeyS' } })
+    await new Promise((resolve) => setTimeout(resolve, 180))
+    expect(s.held.sequence).toHaveBeenCalledTimes(before)
+    s.held.image = sample()
+    s.viewer.write({
+      type: 'input',
+      event: { kind: 'key', action: 'press', code: 'KeyS', modifiers: ['shift', 'meta'] },
+    })
+    await vi.waitFor(() => expect(s.received).toHaveLength(1))
+    s.viewer.write(key)
+    await new Promise((resolve) => setTimeout(resolve, 360))
+    expect(s.held.readImage).toHaveBeenCalledTimes(1)
+  })
+  it('skips its own reencoded image without reading its contents', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    s.held.reencode = true
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
+    s.viewer.write(down)
+    s.viewer.write(up)
+    await new Promise((resolve) => setTimeout(resolve, 450))
+    expect(s.held.readImage).not.toHaveBeenCalled()
+    expect(s.received).toHaveLength(0)
+  })
+  it('does not echo an already committed image if cancellation beats native completion', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    const finish = Promise.withResolvers<void>()
+    s.held.afterImage = () => finish.promise
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(s.images).toHaveLength(1))
+    s.viewer.write({ type: 'clipboard.cancel' })
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    finish.resolve()
+    await s.service['clipboard']!.enqueue(async () => {})
+    s.viewer.write(down)
+    s.viewer.write(up)
+    await new Promise((resolve) => setTimeout(resolve, 450))
+    expect(s.received).toHaveLength(0)
+    expect(pasteKeys(s)).toHaveLength(0)
+  })
+  it('keeps a new copy made after the system commit and before its reply', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    const finish = Promise.withResolvers<void>()
+    s.held.afterImage = () => finish.promise
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(s.images).toHaveLength(1))
+    const other = sample()
+    other[39] = 77
+    s.held.image = other
+    finish.resolve()
+    await s.service['clipboard']!.enqueue(async () => {})
+    expect(pasteKeys(s)).toHaveLength(0)
+    s.viewer.write(key)
+    await vi.waitFor(() => expect(s.received).toEqual([other]))
+  })
+  it('keeps control writes free while waiting for the post-write change number', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    const waiting = Promise.withResolvers<void>(),
+      gate = Promise.withResolvers<number>()
+    s.held.afterImage = async () => {
+      s.held.sequence.mockImplementationOnce(() => {
+        waiting.resolve()
+        return gate.promise
+      })
+    }
+    await s.client.pasteImage(new Blob([sample()]))
+    await waiting.promise
+    try {
+      s.viewer.write(key)
+      s.viewer.write(down)
+      s.viewer.write({ type: 'input.releaseAll' })
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      await vi.waitFor(() => expect(s.inputs()).toContainEqual(down))
+      expect(s.inputs()).toContainEqual(key)
+    } finally {
+      gate.resolve(2)
+    }
+    await s.service['clipboard']!.enqueue(async () => {})
+    expect(pasteKeys(s)).toHaveLength(0)
+  })
+  it('preserves a host copy between request and last chunk', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    await s.client.pasteImage(new Blob([sample()]))
+    await hold.stopped
+    const local = sample()
+    s.held.image = local
+    hold.resume()
+    await hold.drain()
+    await s.service['clipboard']!.enqueue(async () => {})
+    expect(s.held.image).toBe(local)
+    expect(s.images).toHaveLength(0)
+    expect(pasteKeys(s)).toHaveLength(0)
+  })
+  it('does not swallow a screenshot copied 75 ms after a paste', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 75))
+    s.held.image = sample()
+    s.held.image[40] = 42
+    s.viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'PrintScreen' } })
+    await vi.waitFor(() => expect(s.received).toEqual([s.held.image]), { timeout: 1750 })
+  })
+  it('offers a copied image again after the clipboard held text', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    const copy = () =>
+      s.viewer.write({
+        type: 'input',
+        event: { kind: 'key', action: 'press', code: 'PrintScreen' },
+      })
+    s.held.image = sample()
+    copy()
+    await vi.waitFor(() => expect(s.received).toHaveLength(1))
+    s.paste.resolve()
+    s.viewer.write(pasteText)
+    await vi.waitFor(() => expect(s.held.last).toBe('paste'))
+    s.held.image = sample()
+    copy()
+    await vi.waitFor(() => expect(s.received).toEqual([sample(), sample()]))
+  })
   it('never pastes into a target selected while the offer was queued', async () => {
     const { viewer, client, capture, images, clip, notices } = await setup()
     await vi.waitFor(() => expect(client.connected).toBe(true))
@@ -8700,6 +9044,7 @@ describe('input and cursor copies across the desktop bridge', () => {
   })
   it('shares new host screenshots once and does not echo the last paste', async () => {
     const { viewer, client, received, images, held } = await setup()
+    held.reencode = true
     await vi.waitFor(() => expect(client.connected).toBe(true))
     await client.pasteImage(new Blob([sample()]))
     await vi.waitFor(() => expect(images.length).toBe(1))
@@ -8766,34 +9111,111 @@ describe('input and cursor copies across the desktop bridge', () => {
       )
     },
   )
-  it('keeps mouse input under 50 ms during a throttled 10 MiB paste', async () => {
-    const { viewer, client, clip, capture, images } = await setup()
+  it('measures added mouse queue time during a throttled 10 MiB paste', async () => {
+    const { viewer, client, clip, control, video, capture, images, held, service } = await setup()
     await vi.waitFor(() => expect(client.connected).toBe(true))
-    const bytes = new Uint8Array(10 * 1024 * 1024)
-    bytes.set(sample())
-    const send = clip.viewer.write.bind(clip.viewer)
-    let count = 0
-    const times: number[] = []
-    clip.viewer.write = async (data) => {
-      if (data[1] === 3) {
-        if (++count % 200 === 1) {
-          const before = performance.now()
-          const event = { kind: 'mouseMove', x: count / 2000, y: 0.25 } as const
-          viewer.write({ type: 'input', event })
-          await vi.waitFor(
-            () => expect(capture.sentControls).toContainEqual({ type: 'input', event }),
-            { interval: 1 },
-          )
-          times.push(performance.now() - before)
-        }
-        await new Promise((resolve) => setTimeout(resolve, 1))
-      }
-      await send(data)
+    // Incompressible pixels, prepared outside the measured interval.
+    const pixels = new Uint32Array(2048 * 1664)
+    let n = 17
+    for (let i = 0; i < pixels.length; i++) {
+      n ^= n << 13
+      n ^= n >>> 17
+      n ^= n << 5
+      pixels[i] = n | 0xff000000
     }
-    await client.pasteImage(new Blob([bytes]))
-    await vi.waitFor(() => expect(images[0]?.length).toBe(bytes.length), { timeout: 18000 })
-    expect(times.length).toBeGreaterThan(5)
-    expect(Math.max(...times)).toBeLessThan(50)
+    const bytes = new Uint8Array(encodeBgraToPng(new Uint8Array(pixels.buffer), 2048, 1664))
+    expect(bytes.length).toBeGreaterThanOrEqual(10 * 1024 * 1024)
+    type Sample = { due: number; sent: number; queued: number; handled: number; active: boolean }
+    const samples: Sample[] = []
+    const expected = new Map<number, Sample>()
+    const decoder = new RemoteDesktopControlDecoder()
+    let tail = Promise.resolve()
+    let frames = 0
+    let active = false
+    let fragments = 0
+    let queued = 0
+    let highWater = 0
+    for (const lane of [control.viewer, clip.viewer, video.host]) {
+      const write = lane.write.bind(lane)
+      lane.write = (data) => {
+        if (lane === control.viewer) {
+          const at = performance.now()
+          const batch = decoder.push(data)
+          if (batch.ok)
+            for (const msg of batch.messages as RemoteDesktopViewerToHostControl[]) {
+              if (msg.type === 'input' && msg.event.kind === 'mouseMove')
+                expected.get(msg.event.x)!.queued = at
+            }
+        }
+        const content = lane === clip.viewer && data[1] === 3
+        if (content) highWater = Math.max(highWater, ++queued)
+        return (tail = tail.then(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 1))
+          if (lane === video.host) frames++
+          if (content) {
+            queued--
+            fragments++
+          }
+          await write(data)
+        }))
+      }
+    }
+    const send = capture.sendControl.bind(capture)
+    capture.sendControl = (message) => {
+      if (message.type === 'input' && message.event.kind === 'mouseMove') {
+        const sample = expected.get(message.event.x)!
+        sample.handled = performance.now()
+        samples.push(sample)
+        expected.delete(message.event.x)
+      }
+      return send(message)
+    }
+    let seq = 0
+    let due = performance.now() + 30
+    const move = () => {
+      const x = ++seq / 1000
+      expected.set(x, { due, sent: performance.now(), queued: 0, handled: 0, active })
+      viewer.write({ type: 'input', event: { kind: 'mouseMove', x, y: 0.25 } })
+      capture.emitVideo(
+        encodeRemoteDesktopVideoFrame({
+          kind: 'key',
+          seq,
+          displayIndex: 0,
+          width: 640,
+          height: 480,
+          timestampUs: seq * 30000,
+          cursorIncluded: false,
+          hardwareEncoded: true,
+          payload: new Uint8Array(4096),
+        }),
+      )
+      due = performance.now() + 30
+    }
+    // The mouse runs independently, including while the last chunk is being committed.
+    held.beforeImage = () => new Promise<void>((resolve) => setTimeout(resolve, 70))
+    const timer = setInterval(move, 30)
+    try {
+      await vi.waitFor(() => expect(samples.length).toBeGreaterThanOrEqual(24))
+      active = true
+      await client.pasteImage(new Blob([bytes]))
+      await vi.waitFor(() => expect(images[0]?.length).toBe(bytes.length), { timeout: 18000 })
+      await service['clipboard']!.enqueue(async () => {})
+    } finally {
+      clearInterval(timer)
+    }
+    await vi.waitFor(() => expect(expected.size).toBe(0))
+    expect(frames).toBeGreaterThan(5)
+    expect(highWater).toBe(1)
+    expect(fragments).toBeGreaterThan(1000)
+    const loaded = samples.filter((s) => s.active)
+    expect(loaded.length).toBeGreaterThan(24)
+    for (const sample of samples) {
+      expect(sample.queued).toBeGreaterThanOrEqual(sample.sent)
+      expect(sample.handled).toBeGreaterThanOrEqual(sample.queued)
+      expect(sample.handled - sample.sent).toBeLessThanOrEqual(50)
+    }
+    if (env.YUYU_RD_REAL_MACHINE === '1')
+      expect(Math.max(...loaded.map((s) => s.handled - s.due))).toBeLessThan(50)
   }, 20000)
   it('pastes a viewer image over a separate stream, leaving control alive if it closes', async () => {
     const { viewer, client, images, capture, clip } = await setup()
@@ -8824,7 +9246,30 @@ describe('input and cursor copies across the desktop bridge', () => {
     const images: Uint8Array[] = []
     const received: Uint8Array[] = []
     const notices: (ClipboardNotice | null)[] = []
-    const held: { image: Uint8Array | null } = { image: null }
+    let image: Uint8Array | null = null
+    let stamp = 1
+    const held: {
+      image: Uint8Array | null
+      readImage: ReturnType<typeof vi.fn<() => Promise<Uint8Array | null>>>
+      sequence: ReturnType<typeof vi.fn<() => Promise<number>>>
+      read: ReturnType<typeof vi.fn<() => Promise<{ kind: 'none' }>>>
+
+      afterImage?: () => Promise<void>
+      beforeImage?: () => Promise<void>
+      last?: string
+      reencode?: boolean
+    } = {
+      get image() {
+        return image
+      },
+      set image(value) {
+        stamp++
+        image = value
+      },
+      sequence: vi.fn(async () => stamp),
+      readImage: vi.fn(async () => image),
+      read: vi.fn(async () => ({ kind: 'none' as const })),
+    }
     const paste = Promise.withResolvers<void>()
     const writing = Promise.withResolvers<void>()
     const wakeDisplay = vi.fn(async () => true)
@@ -8842,16 +9287,24 @@ describe('input and cursor copies across the desktop bridge', () => {
         autoLockOnDisconnect: false,
       }),
       clipboard: {
-        read: async () => ({ kind: 'none' }),
         ...(files ? { shelf: files.shelf } : {}),
-        readImage: async () => held.image,
-        writeImage: async (bytes) => {
-          held.image = bytes
+        read: held.read,
+        sequence: held.sequence,
+        readImage: held.readImage,
+        writeImage: async (bytes, _signal, _stamp, committed) => {
+          if (held.beforeImage) await held.beforeImage()
+          held.last = 'image'
+          held.image = bytes.slice()
+          if (held.reencode) held.image[39] = 201
           images.push(bytes)
+          committed?.()
+          if (held.afterImage) await held.afterImage()
         },
-        write: () => {
+        write: async (text) => {
           writing.resolve()
-          return paste.promise
+          await paste.promise
+          held.last = text
+          held.image = null
         },
       },
     })
@@ -8929,6 +9382,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       fileAction: (message) => viewer.write(message),
       own: {
         files: files?.call,
+        sequence: async () => 1,
         read: async () => ({ kind: 'none' }),
         write: async () => {},
         writeImage: async (bytes) => {
@@ -9027,6 +9481,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       client,
       clip,
       control,
+      video,
       connect,
       inbound,
       outbound,

@@ -1,3 +1,5 @@
+import type { SafeIpcHandle } from '../native-plugins/ipc'
+import { ownClipboard, registerPageClipboardIpc } from './clipboard'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildWindowsScreenLockScript,
@@ -9,7 +11,130 @@ import {
 } from './host-system'
 import { LOCK_RECHECK_MS, ScreenLockNotices, type ScreenLockViewer } from './screen-lock-notices'
 
-vi.mock('electron', () => ({ clipboard: {}, powerMonitor: {}, powerSaveBlocker: {} }))
+vi.mock('electron', () => ({
+  clipboard: {},
+  ClipboardItem: class {},
+  nativeImage: {},
+  powerMonitor: {},
+  powerSaveBlocker: {},
+}))
+
+function clipboardPage(clipboard: Parameters<typeof registerPageClipboardIpc>[1]) {
+  const handlers = new Map<string, (caller: unknown, value: unknown) => Promise<void>>()
+  registerPageClipboardIpc(
+    ((channel: string, _arity: number, handler: never) => {
+      handlers.set(channel, handler)
+    }) as unknown as SafeIpcHandle,
+    clipboard,
+  )
+  return handlers.get('remote-desktop:write-clipboard')!
+}
+
+it('withdraws an IPC image before the shared clipboard queue releases it', async () => {
+  const gate = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const write = vi.fn(async () => {})
+  const clipboard = {
+    read: async () => [],
+    has: async () => false,
+    readText: async () => '',
+    writeText: async () => {
+      entered.resolve()
+      await gate.promise
+    },
+    write,
+  }
+  const page = clipboardPage(clipboard)
+  const caller = { window: {} }
+  const bytes = Uint8Array.from(
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    ),
+  )
+  const first = ownClipboard(clipboard, 'linux').write('first')
+  await entered.promise
+  const image = page(caller, { bytes, expected: null, token: 'one' })
+  await page(caller, { cancel: 'one' })
+  gate.resolve()
+  await Promise.all([first, image])
+  expect(write).not.toHaveBeenCalled()
+  const next = page(caller, { bytes, expected: null, token: 'two' })
+  await page(caller, { cancel: 'one' })
+  await next
+  expect(write).toHaveBeenCalledOnce()
+})
+
+it('accepts a locally expanded Linux PNG only within its pixel budget', async () => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'linux' } }))
+  try {
+    const write = vi.fn(async () => {})
+    const clipboard = {
+      read: async () => [],
+      write,
+      has: async () => false,
+      readText: async () => '',
+      writeText: async () => {},
+    }
+    const page = clipboardPage(clipboard)
+    const bytes = new Uint8Array(20 * 1024 * 1024 + 1)
+    bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82])
+    const header = new DataView(bytes.buffer)
+    header.setUint32(16, 3600)
+    header.setUint32(20, 2600)
+    const request = { bytes, expected: null, token: 'expanded' }
+    await page({ window: {} }, request)
+    header.setUint32(16, 1)
+    await expect(page({ window: {} }, request)).rejects.toThrow()
+    expect(write).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('orders a slow page image and host text on the same native clipboard', async () => {
+  const started = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const writes: string[] = []
+  const clipboard = {
+    has: async () => false,
+    readText: async () => '',
+    read: async () => [],
+    write: async () => {
+      started.resolve()
+      await finish.promise
+      writes.push('image')
+    },
+    writeText: async (text: string) => {
+      writes.push(text)
+    },
+  }
+  try {
+    const page = clipboardPage(clipboard)
+    const bytes = Uint8Array.from(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    )
+    const image = page(
+      { window: {} },
+      {
+        bytes,
+        expected: null,
+        token: 'test',
+      },
+    )
+    await Promise.race([started.promise, image])
+    const text = ownClipboard(clipboard, 'linux').write('latest')
+    expect.soft(writes).toEqual([])
+    finish.resolve()
+    await Promise.all([image, text])
+    expect(writes).toEqual(['image', 'latest'])
+  } finally {
+    finish.resolve()
+  }
+})
 
 afterEach(() => {
   vi.useRealTimers()
