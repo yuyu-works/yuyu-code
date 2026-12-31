@@ -1690,6 +1690,7 @@ test('HostLink.relayChanged immediately disconnects official bare-IP relays on s
 });
 
 test('turning sponsor nodes off leaves the session and the standby through one at once, and no other path', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
   const crypto = currentCryptoPrimitives();
   const hostKey = await crypto.generateX25519KeyPair();
   const key = await crypto.generateX25519KeyPair();
@@ -1754,6 +1755,11 @@ test('turning sponsor nodes off leaves the session and the standby through one a
       id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: direct ? 'direct' : 'relay',
       addresses: direct ? [{ host: '192.168.1.2', port: 1234 }] : [], relay,
     }, key);
+    // If the sponsor was disabled at hello, advance only the first scheduled retry.
+    if (onHello) {
+      await until(() => f.connected.length > 0 || f.link.timeToDial > 0);
+      if (!f.connected.length) t.mock.timers.tick(f.link.timeToDial);
+    }
     await until(() => f.connected.length >= 1);
     f.turnOff = () => { f.barred = true; f.link.relayChanged(); };
     f.through = path => f.rounds.filter(round => round.path === path);
@@ -1771,10 +1777,12 @@ test('turning sponsor nodes off leaves the session and the standby through one a
 
   const other = await openLink({ first: official });
   other.turnOff();
-  await delay(20);
+  t.mock.timers.tick(20);
+  await until(() => !other.link.comparing);
   assert.equal(other.through(official)[0].closed, false);
 
   const lan = await openLink({ first: sponsor, direct: true });
+  t.mock.timers.tick(0);
   await until(() => lan.link.standby?.isStandby);
   assert.equal(lan.through(sponsor)[0].closed, false);
   lan.turnOff();
@@ -1846,19 +1854,10 @@ test('injecting penaltyMs in comparePaths smoothly moves off penalized low-RTT r
 });
 
 test('two-tier relay keepalive runs non-destructive early compare at 3s+2s and rescues stalled request without drop', async t => {
-  const hk = 'https://hk.yuyu-code-relay.anzhiyu.com';
   const failedOrigins = [];
-  let pingsOnHk = 0;
-  const f = await fixture(t, {
-    available: [hk, RELAY_URL],
-    handshakeDelay: { [hk]: 10, [RELAY_URL]: 60 },
-    onPing: async round => {
-      if (round.path === hk) {
-        pingsOnHk++;
-        return; // Simulate blackholed relay socket
-      }
-      await round.send({ type: 'pong' });
-    },
+  // HK completes the handshake but never answers its pings.
+  const f = await clocked(t, { [HK]: [10, null], [RELAY_URL]: [60] }, {
+    available: [HK, RELAY_URL],
     linkOptions: {
       onRelayFailed: origin => failedOrigins.push(origin),
       keepaliveTimings: {
@@ -1870,16 +1869,21 @@ test('two-tier relay keepalive runs non-destructive early compare at 3s+2s and r
       },
     },
   });
-  assert.equal(f.current.path, hk);
+  assert.equal(f.current.path, HK);
   const hkRound = f.current;
   // Silence hk by dropping incoming request processing (host never reads or answers request 1 on hk).
   f.skipRequest = round => round === hkRound;
   const pending = f.request(101);
-  await until(() => pingsOnHk >= 1);
-  // Early compare fires at ~110ms (well before 1560ms hard drop), smoothly switches to RELAY_URL and replays request.
-  await until(() => f.connected.length === 2 && f.current.path === RELAY_URL && f.read.length === 1);
+  await f.until(() => hkRound.requests.length === 1 && f.pings.some(ping => ping.path === HK));
+  t.mock.timers.tick(60);
+  await f.until(() => f.link.connection.isPingPending);
+  t.mock.timers.tick(49);
+  assert.equal(f.dialed(RELAY_URL), 0);
+  t.mock.timers.tick(1);
+  // The early comparison must replay the request without reaching the hard disconnect deadline.
+  await f.until(() => f.connected.length === 2 && f.current?.path === RELAY_URL && f.read.length === 1);
   assert.equal(f.states.includes('reconnecting'), false);
-  assert.equal(failedOrigins.includes(hk), true);
+  assert.equal(failedOrigins.includes(HK), true);
   await f.publish({ type: 'response', id: f.read[0].id, result: 'rescued' });
   await pending;
   assert.equal(f.received.at(-1).id, 101);
@@ -2239,6 +2243,21 @@ test('a relay that drops after its connection outlived the network change is avo
   assert.deepEqual(f.failed, [region]);
 });
 
+// Hold only this handshake until the test cuts its socket. A retry must be free to finish normally.
+function holdHandshake(t, f, path) {
+  const reply = gate();
+  t.after(reply.resolve);
+  const beforeReply = f.beforeReply;
+  f.beforeReply = async round => {
+    if (round.path === path) {
+      f.beforeReply = beforeReply;
+      round.cut = () => { round.drop(); reply.resolve(); };
+      await reply.promise;
+    }
+    return beforeReply(round);
+  };
+}
+
 test('a relay whose dial or handshake the network change cut stays where it was', async t => {
   for (const cutAt of ['dial', 'handshake']) await t.test(cutAt, async t => {
     const f = await onRegionRelay(t);
@@ -2246,16 +2265,16 @@ test('a relay whose dial or handshake the network change cut stays where it was'
     if (cutAt === 'dial') {
       f.beforeRelayDial = () => new Promise((_resolve, reject) => { cut = () => reject(new Error('Network is down')); });
     } else {
-      f.handshakeDelay = { [RELAY_URL]: 100 };
+      holdHandshake(t, f, RELAY_URL);
     }
     f.link.relayChanged();
-    await until(() => (cut ??= f.rounds[1]?.incoming && f.rounds[1].drop) !== undefined);
+    await until(() => (cut ??= f.rounds[1]?.cut) !== undefined);
     f.pass(1000);
+    const changedAt = Date.now();
     f.link.networkChanged(false);
     f.beforeRelayDial = undefined;
-    f.handshakeDelay = {};
     cut();
-    await f.answered();
+    await f.answered(changedAt);
     // The next comparison dials again once the one that was cut has ended.
     await until(() => f.dials.filter(item => item.origin === RELAY_URL).length === 2);
     // The region's relay fails by itself now, and the main one has no failure to be held back by.
@@ -2269,13 +2288,12 @@ test('a relay whose dial or handshake the network change cut stays where it was'
 test('a direct path whose handshake the network change cut has no failure', async t => {
   const f = await onRegionRelay(t);
   f.direct = true;
-  f.handshakeDelay = { direct: 100 };
+  holdHandshake(t, f, 'direct');
   f.link.relayChanged();
-  await until(() => f.rounds.some(round => round.path === 'direct' && round.incoming));
+  await until(() => f.rounds.some(round => round.cut));
   f.pass(1000);
   f.link.networkChanged(false);
-  f.handshakeDelay = {};
-  f.rounds.find(round => round.path === 'direct').drop();
+  f.rounds.find(round => round.cut).cut();
   await until(() => f.rounds.filter(round => round.path === 'direct' && round.incoming).length === 2);
   assert.equal(f.link.times.recentFailureCount('direct 192.168.1.2:1234'), 0);
 });

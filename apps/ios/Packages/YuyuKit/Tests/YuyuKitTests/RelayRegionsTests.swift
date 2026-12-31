@@ -2041,11 +2041,12 @@ private final class TokenAsk: Sendable {
   }
 
   @Test func relayDialNeverDoubleReportsUnreachableWhenFailureRacesTimeout() async throws {
-    final class FailingOnDelaySocket: RelaySocket {
-      let delay: Duration
-      init(delay: Duration) { self.delay = delay }
+    final class FailingSocket: RelaySocket {
+      let started = AsyncStream<Void>.makeStream()
+      let deadline = AsyncStream<Void>.makeStream()
       func open() async throws {
-        try? await Task.sleep(for: delay)
+        started.continuation.finish()
+        for await _ in deadline.stream {}
         throw URLError(.cannotConnectToHost)
       }
       func send(_ message: RelaySocketMessage) {}
@@ -2058,20 +2059,32 @@ private final class TokenAsk: Sendable {
     let endpoints = [RelayEndpoint(origin: hk)]
     let hostId = Relay.hostId(publicKey: Data(repeating: 9, count: 32))
 
-    // Run repeated tight timeout races where open() throws right around the dial deadline; each
-    // attempt must be reported at most once so a single timeout cannot trigger repeat cooldown.
-    for _ in 0..<20 {
+    // An attempt that has not started must not be reported. Release the failure and the
+    // timeout together once open() has started, so they race over the same attempt.
+    @Sendable func race() async throws {
       let recorded = Mutex<[(String, RelayAttempt)]>([])
+      let socket = FailingSocket()
       let result = try await Relay.dial(
         relays: endpoints, id: hostId, token: { "kr1.1" },
-        timeout: .milliseconds(10), stagger: .seconds(5),
-        open: { _, _ in FailingOnDelaySocket(delay: .milliseconds(10)) },
+        shared: DialToken(timeout: .milliseconds(10), waiting: nil), stagger: .seconds(5), mode: .auto,
+        allowed: { true }, regions: nil,
+        waitForTimeout: { _, _ in
+          for await _ in socket.started.stream {}
+          socket.deadline.continuation.finish()
+        },
+        open: { _, _ in socket },
         attempted: { origin, outcome in recorded.withLock { $0.append((origin, outcome)) } })
       if case .unreachable = result {} else { Issue.record("Expected .unreachable, got \(result)") }
       let attempts = recorded.withLock { $0 }
       #expect(attempts.count == 1)
       #expect(attempts.first?.0 == hk)
       #expect(attempts.first?.1 == .unreachable)
+    }
+
+    for _ in 0..<30 { try await race() }
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      for _ in 0..<10 { group.addTask { try await race() } }
+      try await group.waitForAll()
     }
   }
 

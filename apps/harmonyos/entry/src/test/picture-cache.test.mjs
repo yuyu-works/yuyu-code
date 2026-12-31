@@ -13,7 +13,7 @@ import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/et
 import { draftTileToMediaItem } from '../main/ets/state/AttachmentPreview.ts';
 import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
 import * as layout from '../main/ets/state/MediaViewerLayout.ts';
-import { PictureStore } from '../main/ets/state/PictureCache.ts';
+import { PictureStore, removePictures } from '../main/ets/state/PictureCache.ts';
 import { isSessionPending } from '../main/ets/state/RequestStore.ts';
 import { openApp } from './app-store.mjs';
 
@@ -147,7 +147,8 @@ async function start(root, computers, limitBytes, pictureFiles = files) {
 
 const place = async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'pictures-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  // A blob can already be visible while its disk write is still queued.
+  t.after(() => removePictures(root, files));
   return root;
 };
 
