@@ -49,6 +49,9 @@ function report(hostId = '', online = true, parity = false) {
       if (env.refuseMask) throw new Error('private image error');
       return shot(66);
     },
+    pasteboard: { createData: (_, value) => value, getSystemPasteboard: () => ({
+      setData: async value => { env.copied = value; },
+    }) }, showAppToast() {},
     savePhoneReport: async (_, bytes) => env.save(bytes),
   });
   const store = {
@@ -686,6 +689,28 @@ test('an uncertain phone upload keeps the draft and requires a feedback check be
     assert.equal(page.submitted.id, 'KR-123ABC');
     assert.equal(calls.at(-1)[3], issue === 'missing' ? '' : 'KR-7F3K2Q');
   }
+});
+
+test('computer receipts copy separately before and after the phone succeeds', async () => {
+  const { page, env } = report('host', true, true);
+  await page.buildBundle();
+  const send = env.accountSession.submitReport;
+  env.accountSession.submitReport = async () => { throw new kit.AccountError('network'); };
+  await page.submitBundle();
+  const copy = () => controls(page).find(c => c.label.includes('KR-7F3K2Q')).press();
+  copy();
+  assert.equal(env.copied, 'KR-7F3K2Q');
+  env.accountSession.submitReport = send;
+  await page.submitBundle();
+  assert.equal(page.submitted.id, 'KR-123ABC');
+  env.copied = '';
+  copy();
+  assert.equal(env.copied, 'KR-7F3K2Q');
+  const stale = controls(page).find(c => c.label.includes('KR-7F3K2Q'));
+  env.accountSession.sessionGeneration++;
+  env.copied = '';
+  stale.press();
+  assert.equal(env.copied, '');
 });
 
 test('after computer success a single manual retry sends only the phone ZIP with the receipt', async () => {
