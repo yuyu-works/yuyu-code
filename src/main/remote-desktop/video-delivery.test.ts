@@ -5,6 +5,7 @@ import {
 } from '@shared/remote-desktop'
 import { PictureWrites } from '../../remote-host/rd-picture-writes'
 import type { ViewerRecord } from './host-viewer'
+import { connectLanePort } from './lane-port'
 import { VideoDelivery } from './video-delivery'
 import { deliverDataLaneVideoBytes } from './video-packets'
 
@@ -13,6 +14,89 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+})
+
+it('withdraws queued writes and isolates their completions after a capture pause', async () => {
+  const writes = new PictureWrites(() => 0, vi.fn())
+  const frame = (seq: number) =>
+    encodeRemoteDesktopVideoFrame({
+      kind: 'jpeg',
+      seq,
+      displayIndex: 0,
+      width: 16,
+      height: 16,
+      timestampUs: 0,
+      cursorIncluded: false,
+      hardwareEncoded: false,
+      payload: Uint8Array.of(1, 2),
+    })
+  const credit = Promise.withResolvers<void>()
+  const sent: number[] = []
+  writes.push(frame(1), async (_, start) => {
+    await credit.promise
+    if (start()) sent.push(1)
+  })
+  expect(writes.discard()).toBe(false)
+  writes.push(frame(2), async (_, start) => {
+    if (start()) sent.push(2)
+  })
+  credit.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(sent).toEqual([2])
+  expect(writes.discard()).toBe(false)
+  const complete = frame(3)
+  const drain = Promise.withResolvers<void>()
+  writes.push(complete, async (_, start) => {
+    if (start()) await drain.promise
+  })
+  expect(writes.discard()).toBe(false)
+  expect(writes).toMatchObject({ pending: complete.length })
+  drain.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(writes).toMatchObject({ pending: 0 })
+  writes.push(frame(4).subarray(0, 25), async (_, start) => {
+    start()
+  })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(writes.discard()).toBe(true)
+  writes.close()
+})
+
+it('forgets flight and drain timers on a capture pause', () => {
+  const key = vi.fn()
+  const delivery = new VideoDelivery(key, vi.fn(), true)
+  delivery.accept(1, 1500000, false, true)
+  delivery.pressure(true, 1)
+  delivery.pressure(false)
+  delivery.discard()
+  delivery.ack(1)
+  vi.advanceTimersByTime(25000)
+  expect(key).not.toHaveBeenCalled()
+  expect(delivery.stalled).toBe(false)
+  expect(delivery.accept(2, 128, true)).toBe(true)
+  expect(delivery.accept(3, 1500000, false, true)).toBe(true)
+  delivery.close()
+})
+
+it('withdraws pending media writes on a capture pause before the lane opens', async () => {
+  const messages: unknown[] = []
+  const ready = Promise.withResolvers<void>()
+  connectLanePort(
+    { send: (msg) => messages.push(msg), onMessage() {}, onClose() {}, close() {} },
+    'direct',
+    async (sink) => {
+      await sink.write(Uint8Array.of(1))
+      sink.discardPictures?.()
+      await sink.write(Uint8Array.of(2))
+      return { afterAccept: () => ready.resolve() }
+    },
+    () => ({ code: 'unavailable', message: 'Closed' }),
+  )
+  await ready.promise
+  expect(messages).toEqual([
+    { type: 'lane.ack', ok: true },
+    { type: 'lane.data', data: Uint8Array.of(2) },
+  ])
 })
 
 it.each([
@@ -371,21 +455,22 @@ it('keeps forwarding deltas from a fixed encoder after a three second outage', a
   expect(received.filter((seq) => seq * 67 > 13000)).toHaveLength(900 - Math.floor(13000 / 67))
 })
 
+const restartFrame = (kind: 'config' | 'key', seq: number, size: number) =>
+  encodeRemoteDesktopVideoFrame({
+    kind,
+    seq,
+    displayIndex: 0,
+    width: 2560,
+    height: 1440,
+    timestampUs: 0,
+    cursorIncluded: false,
+    hardwareEncoded: true,
+    payload: new Uint8Array(size),
+  })
+
 it('does not put a large restart back into a loop when its config is still queued', async () => {
   const writes = new PictureWrites(() => 0, vi.fn())
-  const frame = (kind: 'config' | 'key', size: number) =>
-    encodeRemoteDesktopVideoFrame({
-      kind,
-      seq: 1,
-      displayIndex: 0,
-      width: 2560,
-      height: 1440,
-      timestampUs: 0,
-      cursorIncluded: false,
-      hardwareEncoded: true,
-      payload: new Uint8Array(size),
-    })
-  const pair = Buffer.concat([frame('config', 40), frame('key', 4194304)])
+  const pair = Buffer.concat([restartFrame('config', 1, 40), restartFrame('key', 2, 4194304)])
   let sent = 0
   writes.push(pair, async (data, begin) => {
     if (begin()) sent += data.length
@@ -420,6 +505,37 @@ it('allows a burst larger than one payload limit within a single round trip', ()
   receiver.ack(3)
   expect(request).not.toHaveBeenCalled()
   receiver.close()
+})
+
+it('admits a new config and key while a started picture over budget finishes', async () => {
+  const pressure = vi.fn()
+  const writes = new PictureWrites(() => 0, pressure)
+  const drain = Promise.withResolvers<void>()
+  let tail = Promise.resolve()
+  const sequences: number[] = []
+  function send(data: Uint8Array) {
+    writes.push(data, (part, start) => {
+      tail = tail.then(async () => {
+        if (!start()) return
+        sequences.push(new DataView(part.buffer, part.byteOffset).getUint32(4))
+        await drain.promise
+      })
+      return tail
+    })
+  }
+  send(restartFrame('key', 1, REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(writes.discard()).toBe(false)
+  expect(writes.discard()).toBe(false)
+  send(restartFrame('config', 2, 40))
+  send(restartFrame('key', 3, 300000))
+  await vi.advanceTimersByTimeAsync(2000)
+  drain.resolve()
+  await tail
+  expect(sequences).toEqual([1, 2, 3])
+  expect(writes).toMatchObject({ pending: 0 })
+  expect(pressure).not.toHaveBeenCalled()
+  writes.close()
 })
 
 it('does not replace a lone key that has already started writing', async () => {

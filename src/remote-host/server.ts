@@ -139,7 +139,7 @@ import {
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
 import type { MediaConnection } from './rd-media/line'
-import { mediaRoute } from './rd-media-route'
+import { mediaDevice, mediaRoute } from './rd-media-route'
 import {
   REMOTE_DESKTOP_MEDIA_FEATURE,
   REMOTE_DESKTOP_REPLACES_FEATURE,
@@ -1598,7 +1598,7 @@ class DeviceConnection {
     const canUseMedia =
       this.server.options.openRemoteDesktopLanePort &&
       this.server.options.remoteDesktopMedia &&
-      this.device.kind === 'desktop'
+      mediaDevice(this.device.kind)
     const relayMedia =
       canUseMedia && this.rdMedia?.register && hello.rd?.purpose === undefined
         ? this.rdMedia

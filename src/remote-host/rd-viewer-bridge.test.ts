@@ -1,3 +1,5 @@
+import type { ViewerLane } from './rd-viewer-lane'
+import { audioPair } from '@shared/remote/testing/audio-pair'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
@@ -407,6 +409,49 @@ describe('attachRemoteDesktopViewerPort', () => {
         },
       },
     ])
+  })
+
+  it('ends sound quietly on END and clean CANCEL through the desktop mux', async () => {
+    const { host, viewer, taps, ready, streams } = audioPair()
+    const lane = {
+      routeKind: 'lan-direct',
+      closed: false,
+      openStream: ((target, meta, opts) =>
+        viewer.openStream(target, {
+          ...opts,
+          ...(meta ? { meta } : {}),
+        })) satisfies ViewerLane['openStream'],
+      close: () => viewer.close(),
+    }
+    const client = {
+      openRdRelay: noRelay,
+      hostRouteInfo: () => makeRouteInfo(),
+      connectDataLane: async (_id: string, leg: DataLaneLeg) => {
+        if (leg === 'direct') return lane
+        throw new PortRequestError({ code: 'unavailable', message: 'Not connected' })
+      },
+    } as unknown as HostClient
+    const { port, sent, emitInbound, emitClose } = makePort()
+    onTestFinished(() => {
+      emitClose()
+      host.close()
+      viewer.close()
+    })
+    attachRemoteDesktopViewerPort(client, 'host-1', undefined, port, noopLog)
+    await vi.waitFor(() => expect(streams.has('rd/video')).toBe(true))
+    await ready()
+    for (const [i, action] of (['end', 'cancel'] as const).entries()) {
+      emitInbound({ type: 'listen', on: true, requestId: i + 42 })
+      await vi.waitFor(() => expect(taps).toHaveLength(i + 1))
+      await taps[i]![action]()
+      await vi.waitFor(() =>
+        expect(sent.at(-1)).toMatchObject({ type: 'audio-ended', requestId: i + 42 }),
+      )
+      await ready()
+      expect(host.activeCount).toBe(2)
+      expect(taps).toHaveLength(i + 1)
+    }
+    expect(sent.some((m) => m.type === 'audio-error' || m.type === 'closed')).toBe(false)
   })
 
   it('emits live phase with mapped routeKind when binary Data Lane streams open', async () => {

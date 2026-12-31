@@ -2338,7 +2338,7 @@ async function start(): Promise<void> {
     remoteOffers.refresh()
   }
   let computerModel = ''
-  const hostsStatus = (): HostsStatus => ({
+  const hostsStatus = (previous?: ReadonlyMap<string, string> | null): HostsStatus => ({
     self: {
       name: hostName(),
       systemName: hostname(),
@@ -2349,12 +2349,11 @@ async function start(): Promise<void> {
       model: computerModel,
       features: PERSONAL_AGENT_V1 ? [PERSONAL_AGENT_V1_FEATURE] : [],
     },
-    hosts: remoteHost.hosts,
+    ...remoteHost.listStatus(previous),
     ...(remoteHost.hostsReadFailed ? { hostsReadFailed: true } : {}),
     plainTextKey: remoteHost.plainTextDeviceKey,
     keyFailed: remoteHost.deviceKeyFailed,
     keyResettable: remoteHost.deviceKeyResettable,
-    otherAccount: remoteHost.otherAccountHosts,
     ...(remoteHost.relayNodes ? { relayNodes: remoteHost.relayNodes } : {}),
   })
   // What an agent's settings tools read beyond the file: counts, and the account as Settings shows
@@ -2618,7 +2617,8 @@ async function start(): Promise<void> {
   }
   let lastRemoteHostNames: Map<string, string> | null = null
   const hostsChanged = (): void => {
-    const currentHosts = remoteHost.hosts
+    const status = hostsStatus(lastRemoteHostNames)
+    const currentHosts = status.hosts
     hostSessions.connections(currentHosts)
     island.remoteHosts(
       (currentHosts ?? [])
@@ -2643,7 +2643,7 @@ async function start(): Promise<void> {
       }
       lastRemoteHostNames = new Map(currentHosts.map((host) => [host.id, hostDisplayName(host)]))
     }
-    broadcast('hosts:changed', hostsStatus())
+    broadcast('hosts:changed', status)
     relayToken.update()
     configSyncRef?.onOnlinePeersChanged()
     configSyncRef?.localChanged()
@@ -3911,7 +3911,7 @@ async function start(): Promise<void> {
       sender.postMessage('remote-desktop:port', null, [port2])
       closePortWithPage(sender, port1)
     },
-    screenWindows: new ScreenWindows({ systemLocale }),
+    screenWindows: new ScreenWindows({ systemLocale, appState }),
     artifacts,
     resultFiles,
     genUiFrames,

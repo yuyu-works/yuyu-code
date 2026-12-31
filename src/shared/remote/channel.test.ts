@@ -441,6 +441,23 @@ describe('Channel', () => {
     ])
   })
 
+  it('checks a withdrawn byte message at the front of the send queue', async () => {
+    const { device, host } = await pair()
+    const first = device.channel.send({ kind: 'json', value: 'before' })
+    let current = true
+    const tail = device.channel.send(
+      { kind: 'bytes', stream: 9, data: bytes(12) },
+      { start: () => current },
+    )
+    current = false
+    const next = device.channel.send({ kind: 'json', value: 'after' })
+    await Promise.all([first, tail, next])
+    await deliver(device, host)
+    expect(host.messages).toEqual([
+      { kind: 'json', value: 'before' },
+      { kind: 'json', value: 'after' },
+    ])
+  })
   it('高优控制消息越过排队等待加密的普通消息发出且不破坏首条进行中消息', async () => {
     const { device, host } = await pair()
     // `side()` 已在 ciphers.send.encrypt 上挂过 spy，这里直接调用原型原始实现避免递归自调用。
@@ -460,16 +477,26 @@ describe('Channel', () => {
 
     const p1 = device.channel.send({ kind: 'json', value: { tag: 'first-in-flight' } })
     const p2 = device.channel.send({ kind: 'json', value: { tag: 'queued-bulk' } })
+    const ack = device.channel.send(
+      { kind: 'json', value: { tag: 'audio-ack' } },
+      { priority: 'audio' },
+    )
+    const audio = device.channel.send(
+      { kind: 'bytes', stream: 3, data: Uint8Array.of(5) },
+      { priority: 'audio' },
+    )
     const p3 = device.channel.send({ kind: 'json', value: { type: 'pong' } }, { priority: 'high' })
 
     releaseFirst()
-    await Promise.all([p1, p2, p3])
+    await Promise.all([p1, p2, p3, ack, audio])
     await deliver(device, host)
 
     expect(host.errors).toEqual([])
     expect(host.messages).toEqual([
       { kind: 'json', value: { tag: 'first-in-flight' } },
       { kind: 'json', value: { type: 'pong' } },
+      { kind: 'json', value: { tag: 'audio-ack' } },
+      { kind: 'bytes', stream: 3, data: Uint8Array.of(5) },
       { kind: 'json', value: { tag: 'queued-bulk' } },
     ])
   })

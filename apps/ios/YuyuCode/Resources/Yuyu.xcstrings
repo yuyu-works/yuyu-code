@@ -5191,6 +5191,50 @@
         }
       }
     },
+    "Reconnecting…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重新连接"
+          }
+        }
+      }
+    },
+    "Yuyu Code is quitting or restarting on %@. Remote Desktop will reconnect automatically when it’s back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上的鱼鱼 Code 正在退出或重启，回来后会自动接上"
+          }
+        }
+      }
+    },
+    "%@ is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 正在更新鱼鱼 Code，装好后会自动接上"
+          }
+        }
+      }
+    },
+    "%@ is offline. Remote Desktop will reconnect automatically when it’s back online.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 离线了，上线后会自动接上"
+          }
+        }
+      }
+    },
     "%@ is offline. Reassign once it reconnects.": {
       "extractionState": "manual",
       "localizations": {
@@ -18357,6 +18401,83 @@
         }
       }
     },
+    "Sound": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "声音"
+          }
+        }
+      }
+    },
+    "This computer can't share its sound": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那台电脑还听不了声音"
+          }
+        }
+      }
+    },
+    "Allow audio recording in that computer's system settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那台电脑还没允许录制声音，在它的系统设置里打开"
+          }
+        }
+      }
+    },
+    "The image is on the other computer’s clipboard.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图已经在那边的剪贴板里了"
+          }
+        }
+      }
+    },
+    "This image is too large to transfer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这张图太大，没有带过去"
+          }
+        }
+      }
+    },
+    "Transferring image · %lld%%": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在送图片 · %lld%%"
+          }
+        }
+      }
+    },
+    "The sound stopped. Tap to try again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "声音断了，再点一次试试"
+          }
+        }
+      }
+    },
     "Voice input": {
       "extractionState": "manual",
       "localizations": {
@@ -18755,6 +18876,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在等待重新连接。"
+          }
+        }
+      }
+    },
+    "Wake": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "唤醒"
           }
         }
       }

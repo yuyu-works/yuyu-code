@@ -61,10 +61,12 @@ export interface ChannelOptions {
 
 /** 通道发送选项：高优消息（如 ping/pong）可越过尚未开始加密写帧的普通大消息。 */
 export interface ChannelSendOptions {
-  priority?: 'high' | 'normal'
+  priority?: 'high' | 'audio' | 'normal'
+  /** Last check before a queued message starts. Once started, send it whole. */
+  start?(): boolean
 }
 
-interface PendingSend {
+interface PendingSend extends ChannelSendOptions {
   kind: number
   body: Uint8Array
   resolve: () => void
@@ -106,6 +108,10 @@ export function streamBytesWithin(size: number): number {
  * ones. 64 KiB would leave a few bytes for another, which waits its turn at a relay like any other.
  */
 export const STREAM_READ_BYTES = 8 * streamBytesWithin(8 * 1024)
+
+/** Cost of a stream slice after framing, padding and sealing. */
+export const streamFrameBytes = (bytes: number) => paddedSize(HEADER + STREAM_ID + bytes) + TAGLEN
+export const streamBytesForBudget = (budget: number) => streamBytesWithin(budget - TAGLEN)
 
 function checkLength(length: number): void {
   if (length > MAX_MESSAGE) throw new RangeError('Channel message is longer than 32 MiB')
@@ -209,6 +215,7 @@ export class Channel {
   private readonly rekeyInterval: number
   /** 待加密写帧的高优与普通发送队列，当前正在传输的消息始终完整写完不交错。 */
   private readonly highQueue: PendingSend[] = []
+  private readonly audioQueue: PendingSend[] = []
   private readonly normalQueue: PendingSend[] = []
   private flushing = false
   private receiving: Promise<void> = Promise.resolve()
@@ -238,8 +245,13 @@ export class Channel {
     if (this.error) throw this.error
     const { kind, body } = encode(message)
     return new Promise<void>((resolve, reject) => {
-      const queue = options?.priority === 'high' ? this.highQueue : this.normalQueue
-      queue.push({ kind, body, resolve, reject })
+      const queue =
+        options?.priority === 'high'
+          ? this.highQueue
+          : options?.priority === 'audio'
+            ? this.audioQueue
+            : this.normalQueue
+      queue.push({ kind, body, resolve, reject, start: options?.start })
       void this.drainSendQueue()
     })
   }
@@ -250,14 +262,14 @@ export class Channel {
     this.flushing = true
     try {
       for (;;) {
-        const next = this.highQueue.shift() ?? this.normalQueue.shift()
+        const next = this.highQueue.shift() ?? this.audioQueue.shift() ?? this.normalQueue.shift()
         if (!next) break
         if (this.error) {
           next.reject(this.error)
           continue
         }
         try {
-          await this.transmit(next.kind, next.body)
+          if (!next.start || next.start()) await this.transmit(next.kind, next.body)
           next.resolve()
         } catch (error) {
           next.reject(error)

@@ -44,6 +44,22 @@ function harness(t) {
   return f;
 }
 
+test('media uses a separate native peer with the same STUN policy and preserves frame buffers', () => {
+  const create = new Function(...Object.keys(kit), 'createPeer',
+    stripTypeScriptTypes(source) + '\nreturn createMediaPeer;');
+  const picture = { type: 'picture', data: frame(7) };
+  const events = [];
+  const peer = { openMedia() { return true; } };
+  const factory = create(...Object.values(kit), (servers, receive) => {
+    assert.deepEqual(servers, ['stun:example.invalid:3478']);
+    receive(picture);
+    return peer;
+  });
+  assert.equal(factory(['turn:one.invalid', 'stuns:two.invalid', 'stun:example.invalid:3478'],
+    event => events.push(event)), peer);
+  assert.equal(events[0].data, picture.data);
+});
+
 test('snapshot up to three STUN hosts without TURN, credentials or a stuns downgrade', t => {
   const f = harness(t);
   f.servers = ['turn:one.invalid:1', 'two.invalid:2', 'StUnS:three.invalid', 'stun:user@four.invalid',

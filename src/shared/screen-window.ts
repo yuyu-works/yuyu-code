@@ -12,17 +12,26 @@ import {
   type RemoteDesktopRouteKind,
   type SystemKeyEvent,
 } from './remote-desktop'
-import type { ClipboardText } from './remote-desktop-clipboard'
+import type { PageFileRequest, FileResult } from './remote-desktop-files'
+import type { ClipboardText, PageImageRequest } from './remote-desktop-clipboard'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
 
+export interface ScreenChoice {
+  watchOnly?: 'user' | 'owner'
+  /** Local time of an explicit choice. A timestamp alone means the user resumed control. */
+  choiceAt?: number
+}
+
 /** What a window needs to go on where another one is. */
-export interface ScreenHandover {
+export interface ScreenHandover extends ScreenChoice {
   requestId?: string
   hostId: string
   hostName: string
   platform?: Platform
   mode: RemoteDesktopMode
+  /** Continue this app's viewer without taking another device's control. */
+  replaces?: string
   quality: RemoteDesktopQuality
   /** How the computer was reached, to say until the new connection knows. */
   routeKind: RemoteDesktopRouteKind | null
@@ -52,7 +61,7 @@ export interface ScreenWindowLastFrame {
 }
 
 /** One open window, as the main window hears of it. */
-export interface ScreenWindowState {
+export interface ScreenWindowState extends ScreenChoice {
   requestId?: string
   hostId: string
   hostName: string
@@ -67,6 +76,7 @@ export interface ScreenWindowsPart {
 
 /** What the main window does with these windows, as `window.kettu.screenWindows`. */
 export interface ScreenWindowsApi {
+  soundReleased?(hostId: string, requestId?: string): void
   list(): Promise<ScreenWindowState[]>
   onChanged(listener: (windows: ScreenWindowState[]) => void): () => void
   onOpenFailed(listener: (event: ScreenWindowFailure) => void): () => void
@@ -76,17 +86,29 @@ export interface ScreenWindowsApi {
   focus(hostId: string): void
   /** Has the window hand its screen back, which comes as a `show-screen` command. */
   askBack(hostId: string): void
+  /** Mark a voluntary release in the window that actually holds control. */
+  handBack(hostId: string, requestId: string, id: string, cancel: boolean): Promise<void>
   close(hostId: string, requestId?: string): void
 }
 
 /** Their part of the calls a page makes to main. */
 export interface ScreenWindowInvokes {
+  'screen-window:sound': { args: [hostId: string, value: boolean | null]; result: boolean | null }
   'screen-windows:list': { args: []; result: ScreenWindowState[] }
+  'screen-window:hand-back': {
+    args: [hostId: string, requestId: string, id: string, cancel: boolean]
+    result: void
+  }
   /** What the calling window, one that shows a computer's screen, is to show. */
   'screen-window:target': { args: []; result: ScreenHandover | null }
   /** This computer's clipboard, for a page that shows another one's screen. */
+  'remote-desktop:clip-files': {
+    args: [request: PageFileRequest, drop: string[] | undefined]
+    result: FileResult
+  }
   'remote-desktop:read-clipboard': { args: []; result: ClipboardText }
-  'remote-desktop:write-clipboard': { args: [text: string]; result: void }
+  'remote-desktop:clipboard-sequence': { args: []; result: number | null }
+  'remote-desktop:write-clipboard': { args: [value: string | PageImageRequest]; result: void }
   'remote-desktop:system-keys': { args: [id: number, enabled: boolean]; result: void }
   'remote-desktop:open-accessibility': { args: []; result: void }
 }
@@ -98,11 +120,14 @@ export interface ScreenWindowEvents {
   'screen-window:last-frame': ScreenWindowLastFrame
   /** To such a window: the main window wants its screen. */
   'screen-window:asked-back': null
+  'screen-window:mark-hand-back': { id: string; cancel: boolean }
+  'remote-desktop:clip-progress': { token: string; retry: 'connection_lost' | 'unreachable' | null }
   'remote-desktop:system-key': { id: number; event: SystemKeyEvent }
 }
 
 /** Their part of what a page sends main without an answer. */
 export interface ScreenWindowSends {
+  'screen-window:sound-released': [hostId: string, requestId?: string]
   /** Opens a computer's screen in a window of its own, or shows the one it has. */
   'screen-window:open': [handover: ScreenHandover]
   'screen-window:focus': [hostId: string]
@@ -110,10 +135,11 @@ export interface ScreenWindowSends {
   'screen-window:close': [hostId: string, requestId?: string]
   /** From such a window's own page. */
   'screen-window:needs-consent': []
-  'screen-window:taken': []
+  'screen-window:taken': [watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number]
   'screen-window:failed': [error: ScreenWindowError]
   'screen-window:last-frame': [dataUrl: string]
   'screen-window:give-back': [handover: ScreenHandover]
+  'screen-window:hand-back-marked': [id: string]
   'screen-window:close-own': []
 }
 
@@ -133,11 +159,14 @@ export interface ScreenWindowApi {
     readComponents(id: string): Promise<unknown>
   }
   window: { onFullScreen(listener: (fullScreen: boolean) => void): () => void }
-  remoteDesktop: Pick<RemoteDesktopApi, 'openBinaryViewer' | 'clipboard' | 'systemKeys'>
+  remoteDesktop: Pick<
+    RemoteDesktopApi,
+    'openBinaryViewer' | 'clipboard' | 'systemKeys' | 'soundPreference'
+  >
   screen: {
     target(): Promise<ScreenHandover | null>
-    /** Says that the window is connected. */
-    taken(): void
+    /** Says that the window is connected and keeps the main window's read-only state current. */
+    taken(watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number): void
     /** Reports that connecting failed before the window took over. */
     failed(error: ScreenWindowError): void
     /** Sends the last decoded thumbnail in memory so the hub card keeps showing it. */
@@ -146,6 +175,9 @@ export interface ScreenWindowApi {
     giveBack(handover: ScreenHandover): void
     /** The main window asks for the screen. */
     onAskedBack(listener: () => void): () => void
+    onHandBack(
+      listener: (intent: ScreenWindowEvents['screen-window:mark-hand-back']) => void,
+    ): () => void
     close(): void
   }
 }
@@ -182,6 +214,7 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     unknown
   >
   const requestId = (value as ScreenHandover).requestId
+  const { watchOnly, choiceAt, replaces } = value as ScreenHandover
   if (requestId !== undefined && !screenHostId(requestId)) return null
   const id = screenHostId(hostId)
   if (id === null || typeof hostName !== 'string') return null
@@ -190,6 +223,9 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     hostId: id,
     ...(requestId ? { requestId } : {}),
     hostName: hostName.slice(0, NAME_LIMIT),
+    ...(watchOnly === 'owner' || watchOnly === 'user' ? { watchOnly } : {}),
+    ...(Number.isFinite(choiceAt) ? { choiceAt } : {}),
+    ...(screenHostId(replaces) ? { replaces } : {}),
     ...(platform === 'darwin' || platform === 'win32' || platform === 'linux' ? { platform } : {}),
     mode,
     quality,

@@ -1,0 +1,179 @@
+import type {
+  RemoteDesktopPluginToHostControl,
+  RemoteDesktopVideoPacket,
+} from '@shared/remote-desktop'
+import { matchesConfig, VideoPackets } from '../../remote-host/rd-media/picture'
+import type { ViewerRecord } from './host-viewer'
+
+type Resume = Extract<RemoteDesktopPluginToHostControl, { type: 'capture.resumed' }>
+type Candidate = { packet: RemoteDesktopVideoPacket; bytes: Uint8Array }
+type Output = (packet: RemoteDesktopVideoPacket, bytes: Uint8Array) => void
+
+// The helper writes a pause before starting a new source. The first complete picture and
+// its resume message can reach different callbacks first. Keep at most one restart pair.
+export class CaptureGate {
+  private readonly packets = new VideoPackets()
+  private config?: Candidate
+  private first?: Candidate
+  private resume?: Resume
+  private newest = 0
+  private retired = 0
+  private source?: boolean
+  private awaiting = false
+  private expected?: boolean
+  private readonly sent = new Set<number>()
+  private acknowledged = false
+  private paired = false
+
+  constructor(
+    private readonly viewer: ViewerRecord,
+    private readonly locked: () => boolean | null,
+    private readonly output: Output,
+    private readonly requestKey: () => void,
+  ) {}
+
+  get live(): boolean {
+    return this.source !== undefined && this.source === this.locked() && !this.viewer.closing
+  }
+
+  /** The pause fixes the boundary even when the next restart pair is already here. */
+  get afterSeq(): number {
+    return this.retired
+  }
+
+  get canInput(): boolean {
+    return this.live && this.acknowledged
+  }
+
+  resetInput(): void {
+    this.viewer.dataLaneVideo?.delivery?.cancelMediaRetry()
+    this.paired = false
+    this.sent.clear()
+    this.acknowledged = false
+    this.viewer.dataLaneControl?.input.discardPending()
+  }
+
+  // Clear the sender and every cache that can independently start a new decoding chain.
+  pause(reason?: string): void {
+    this.awaiting = reason !== undefined
+    this.expected = reason === 'locked' ? true : reason === 'unlocked' ? false : undefined
+    this.newest = Math.max(this.newest, this.resume?.seq ?? 0)
+    this.source = this.config = this.first = this.resume = undefined
+    this.retired = this.newest
+    this.packets.discardPartial()
+    this.discard()
+  }
+
+  // Renumbering invalidates delivery, but the helper may already have resumed on the new index.
+  discard(): void {
+    this.resetInput()
+    const viewer = this.viewer
+    viewer.lastConfigPacket = viewer.dataLaneConfigPending = null
+    viewer.needsConfigReplay = viewer.dataLaneNeedsConfig = true
+    viewer.dataLaneWaitingForKeyframe = viewer.waitingForKeyframe = true
+    viewer.lastDeliveredWasConfig = false
+    viewer.inFlightSeqs = []
+    viewer.dataLaneVideo?.delivery?.discard()
+    viewer.dataLaneVideo?.discardPictures?.()
+    if (viewer.caller.kind === 'remote') {
+      viewer.portEntry?.port.send({
+        type: 'remoteDesktop.discardPictures',
+        viewerId: viewer.viewerId,
+      })
+    }
+  }
+
+  get changed(): boolean {
+    const phase = this.source ?? this.expected ?? this.resume?.locked
+    return phase !== undefined && phase !== this.locked()
+  }
+
+  resumed(message: Resume): void {
+    if (
+      !this.awaiting ||
+      (this.expected !== undefined && message.locked !== this.expected) ||
+      !Number.isInteger(message.seq) ||
+      message.seq <= this.retired ||
+      message.seq > 0xffffffff ||
+      typeof message.locked !== 'boolean'
+    )
+      return
+    this.resume = message
+    this.open()
+  }
+
+  open(): void {
+    const { resume, first, config } = this
+    if (
+      !resume ||
+      !first ||
+      first.packet.seq !== resume.seq ||
+      first.packet.displayIndex !== this.viewer.displayIndex ||
+      resume.locked !== this.locked() ||
+      this.viewer.closing ||
+      (resume.locked && this.viewer.caller.kind === 'agent')
+    )
+      return
+    if (first.packet.kind === 'key') {
+      if (
+        !config ||
+        config.packet.seq + 1 !== resume.seq ||
+        !matchesConfig(config.packet, first.packet)
+      )
+        return
+    }
+    this.awaiting = false
+    this.source = resume.locked
+    this.first = this.config = this.resume = undefined
+    if (first.packet.kind === 'key' && config) this.output(config.packet, config.bytes)
+    if (this.live) this.output(first.packet, first.bytes)
+    if (this.live && this.newest > resume.seq) this.requestKey()
+  }
+
+  receive(chunk: Uint8Array): boolean {
+    return this.packets.push(chunk, (bytes, packet) => {
+      if (
+        this.viewer.closing ||
+        (!this.awaiting && packet.displayIndex !== this.viewer.displayIndex) ||
+        !packet.seq ||
+        !packet.payload.length ||
+        !packet.width ||
+        !packet.height
+      )
+        return
+      const { seq, kind } = packet
+      if ((!this.awaiting && !this.live) || seq <= this.retired) return
+      if (this.live) {
+        if (seq <= this.newest) return
+        this.newest = seq
+        this.output(packet, bytes)
+        return
+      }
+      this.newest = Math.max(seq, this.newest)
+      if (kind === 'delta') return
+      if (this.resume && seq !== this.resume.seq - Number(kind === 'config')) return
+      if (kind === 'config') {
+        if (!this.config || seq > this.config.packet.seq) this.config = { packet, bytes }
+      } else if (!this.first || seq > this.first.packet.seq) {
+        this.first = { packet, bytes }
+      }
+      this.open()
+    })
+  }
+
+  delivered(packet: RemoteDesktopVideoPacket): void {
+    if (!this.live || packet.kind === 'config') return
+    if (packet.kind !== 'delta') this.paired = true
+    if (!this.paired || this.viewer.mode !== 'control' || this.viewer.paused) return
+    // Mobile viewers can acknowledge a batch with its last sequence.
+    if (!this.sent.size) this.viewer.dataLaneVideo?.delivery?.waitForMediaAck()
+    this.sent.add(packet.seq)
+    if (this.sent.size > 1024) this.sent.delete(this.sent.values().next().value!)
+  }
+
+  ack(seq: number): void {
+    if (!this.live || !this.sent.has(seq)) return
+    this.acknowledged = true
+    this.viewer.dataLaneVideo?.delivery?.cancelMediaRetry()
+  }
+}

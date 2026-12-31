@@ -43,6 +43,8 @@ import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize
 import { useAppIcon } from '@renderer/features/session/app-icon'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { useRemotePointer } from '@renderer/features/remote-desktop/remote-pointer'
+import { ClipboardBanner } from '@renderer/features/remote-desktop/clipboard-banner'
+import { useFileConfirmation } from '@renderer/features/remote-desktop/use-file-confirmation'
 import { formatRemoteDesktopViewerError } from '@renderer/features/remote-desktop/viewer-error'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -58,8 +60,14 @@ import {
   setRemoteDesktopCanvasInteractive,
   setRemoteDesktopDocumentHidden,
   setRemoteDesktopMode,
+  alignComputerPane,
+  paneMode,
+  canControlPane,
+  takeOverComputer,
+  handBackComputer,
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openRemoteDesktop, panelSession } from '@renderer/stores/view'
 import './computer-pane.css'
@@ -255,6 +263,7 @@ function RemoteScreenWatch({
   readOnly,
   act,
   pointer,
+  turn,
   onNudge,
   onOpenFull,
 }: {
@@ -264,6 +273,7 @@ function RemoteScreenWatch({
   readOnly: boolean
   act: ComputerAct | null
   pointer: { id: string; name: string }
+  turn?: number | null
   onNudge: () => void
   onOpenFull: () => void
 }) {
@@ -281,12 +291,14 @@ function RemoteScreenWatch({
   const [box, setBox] = useState<{ width: number; height: number; radius: number } | null>(null)
   const [intrinsicSize, setIntrinsicSize] = useState<{ width: number; height: number } | null>(null)
 
+  const askId = control.kind === 'asks' ? control.ask.id : undefined
   const interactive =
     !readOnly &&
     (control.kind === 'you' || control.kind === 'asks') &&
     session?.phase === 'live' &&
     session.mode === 'control' &&
-    session.hasFirstFrame
+    session.hasFirstFrame &&
+    canControlPane(hostId, pointer.id, turn, askId)
   const interactiveRef = useRef(interactive)
   const bindCanvas = useCallback(
     (canvas: HTMLCanvasElement | null) => {
@@ -305,13 +317,11 @@ function RemoteScreenWatch({
 
   const { handlers, onPointerDown, blur } = useRemotePointer(hostId, interactive, canvasRef)
 
-  const initialModeRef = useRef<RemoteDesktopMode>(
-    !readOnly && (control.kind === 'you' || control.kind === 'asks') ? 'control' : 'view',
-  )
-  useEffect(() => {
-    initialModeRef.current =
-      !readOnly && (control.kind === 'you' || control.kind === 'asks') ? 'control' : 'view'
-  }, [control.kind, readOnly])
+  const initialModeRef = useRef<RemoteDesktopMode>('view')
+  useLayoutEffect(() => {
+    const mode = paneMode(hostId, pointer.id, turn, askId)
+    initialModeRef.current = readOnly || control.kind === 'agent' ? 'view' : mode
+  }, [askId, control.kind, hostId, pointer.id, readOnly, session, turn])
 
   const drawFrameToCanvas = useCallback(
     (source: VideoFrame | ImageBitmap, width: number, height: number) => {
@@ -360,6 +370,8 @@ function RemoteScreenWatch({
     const img = new Image()
     img.onload = () => {
       if (cancelled || drawnCanvasRef.current) return
+      const current = useRemoteDesktopSessionsStore.getState().byKey[sessionKey]
+      if (current?.locked || current?.lastFrameDataUrl !== dataUrl) return
       const canvas = canvasRef.current
       if (!canvas) return
       const width = existing.resolution?.width || img.naturalWidth
@@ -387,6 +399,13 @@ function RemoteScreenWatch({
       get canvas() {
         return canvasRef.current
       },
+      cover() {
+        drawnCanvasRef.current = null
+        const canvas = canvasRef.current
+        if (!canvas) return
+        const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
+        ctx?.clearRect(0, 0, canvas.width, canvas.height)
+      },
       interactive: interactiveRef.current,
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
@@ -407,22 +426,16 @@ function RemoteScreenWatch({
 
   // Keep viewer mode aligned with take-over / asks / hand-back transitions (including composer dock Done).
   const prevControlKindRef = useRef<ActiveControl['kind']>(control.kind)
-  // Once the host gave it, the control only goes because somebody took it or the user let it go.
-  // Asking again is then up to the user, or a "Read-only" pressed at the host would never hold.
-  const hadControlRef = useRef(false)
   useEffect(() => {
     const prev = prevControlKindRef.current
     prevControlKindRef.current = control.kind
-    if (prev !== control.kind) hadControlRef.current = false
     if (!session || session.phase !== 'live') return
     if (!readOnly && (control.kind === 'you' || control.kind === 'asks')) {
-      if (session.mode !== 'control') {
-        if (!hadControlRef.current) void setRemoteDesktopMode(hostId, 'control')
-      } else if (session.viewerId) hadControlRef.current = true
-    } else if (control.kind === 'agent' && prev !== 'agent' && session.mode === 'control') {
+      alignComputerPane(hostId, canvasRef.current, pointer.id, turn, askId)
+    } else if (control.kind === 'agent' && prev !== 'agent') {
       void setRemoteDesktopMode(hostId, 'view')
     }
-  }, [control.kind, hostId, readOnly, session])
+  }, [askId, control, hostId, pointer.id, readOnly, session, turn])
 
   const resolutionWidth = session?.resolution?.width ?? intrinsicSize?.width ?? 1600
   const resolutionHeight = session?.resolution?.height ?? intrinsicSize?.height ?? 1000
@@ -461,12 +474,14 @@ function RemoteScreenWatch({
     }
   }, [resolutionWidth, resolutionHeight])
 
-  const handleKeyDown = useCallback(
+  const confirmation = useFileConfirmation(imeRef)
+  const handleKey = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      if (!interactiveRef.current) return
+      const down = event.type === 'keydown'
+      if (!interactiveRef.current || confirmation.local(event)) return
       const intercept = sendRemoteDesktopKeyEvent(
         hostId,
-        'down',
+        down ? 'down' : 'up',
         {
           code: event.code,
           repeat: event.repeat,
@@ -479,33 +494,12 @@ function RemoteScreenWatch({
         },
         { captureShortcuts: false },
       )
-      if (intercept) {
+      if (down && intercept) {
         event.preventDefault()
         event.stopPropagation()
       }
     },
-    [hostId],
-  )
-
-  const handleKeyUp = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      if (!interactiveRef.current) return
-      sendRemoteDesktopKeyEvent(
-        hostId,
-        'up',
-        {
-          code: event.code,
-          metaKey: event.metaKey,
-          ctrlKey: event.ctrlKey,
-          altKey: event.altKey,
-          shiftKey: event.shiftKey,
-          isComposing: event.nativeEvent.isComposing,
-          keyCode: event.keyCode,
-        },
-        { captureShortcuts: false },
-      )
-    },
-    [hostId],
+    [confirmation, hostId],
   )
 
   const handleStageBlur = useCallback(
@@ -548,7 +542,8 @@ function RemoteScreenWatch({
 
   const phase = session?.phase ?? 'connecting'
   const showErrorState = phase === 'error' || phase === 'closed'
-  const awaitsFrame = !showErrorState && !session?.hasFirstFrame
+  const lockedDark = session?.locked === 'dark'
+  const awaitsFrame = !showErrorState && !lockedDark && !session?.hasFirstFrame
   const waitingMessage =
     phase === 'live' && !session?.locked && session?.notice?.code === 'display_waiting'
       ? trd('yuyu:remoteDesktop.displayWaiting')
@@ -565,10 +560,18 @@ function RemoteScreenWatch({
     <div
       ref={stageRef}
       className="kp-cframe"
-      onKeyDown={handleKeyDown}
-      onKeyUp={handleKeyUp}
+      onKeyDown={handleKey}
+      onKeyUp={handleKey}
       onBlur={handleStageBlur}
     >
+      {interactive && (
+        <ClipboardBanner
+          confirmationRef={confirmation.bind}
+          canvas={canvasRef}
+          hostId={hostId}
+          host={hostName}
+        />
+      )}
       <textarea
         ref={imeRef}
         className="kp-cwin-ime"
@@ -627,6 +630,20 @@ function RemoteScreenWatch({
               if (interactiveRef.current) event.preventDefault()
             }}
           />
+          {lockedDark && (
+            <div className="k-rd-overlay" data-locked role="status">
+              <div className="k-rd-empty">
+                <h2>{trd('viewer.locked.title')}</h2>
+                <p>
+                  {trd(
+                    session?.lockAfterSeq === undefined
+                      ? 'viewer.locked.summary'
+                      : 'viewer.locked.waiting',
+                  )}
+                </p>
+              </div>
+            </div>
+          )}
           {showStatus && (
             <p className="kp-cwin-line" role="status">
               {waitingMessage ?? trd('viewer.reconnecting')}
@@ -651,7 +668,7 @@ function RemoteScreenWatch({
               />
             )}
           </AnimatePresence>
-          {!showConnecting && control.kind === 'agent' && at && (
+          {!lockedDark && !showConnecting && control.kind === 'agent' && at && (
             <ControlPointer
               id={pointer.id}
               name={pointer.name}
@@ -697,18 +714,27 @@ export default function ComputerPane({ panel }: { panel: string }) {
   const control = (method: 'computer.takeOver' | 'computer.handBack') => {
     if (!sessionId || readOnly) return
     setShowError(null)
-    host(method, { sessionId }).catch((error: unknown) => setShowError(errorMessage(error)))
+    const computer = hostId === null ? remoteHost?.hostId : undefined
+    const result =
+      method === 'computer.handBack'
+        ? handBackComputer(sessionId, computer)
+        : takeOverComputer(
+            sessionId,
+            computer,
+            session?.turnStartedAt,
+            'pane',
+            () => useThreadsStore.getState().replicas[sessionId]?.state?.session,
+          )
+    result.catch((error: unknown) => setShowError(errorMessage(error)))
   }
 
   const takeOver = () => {
     if (!sessionId || readOnly) return
     control('computer.takeOver')
-    if (remoteHost) void setRemoteDesktopMode(remoteHost.hostId, 'control')
   }
 
   const handBack = () => {
     if (!sessionId || readOnly) return
-    if (remoteHost) void setRemoteDesktopMode(remoteHost.hostId, 'view')
     control('computer.handBack')
   }
 
@@ -753,6 +779,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
         readOnly={readOnly}
         act={view.act ?? null}
         pointer={{ id: sessionId ?? '', name: agent }}
+        turn={session?.turnStartedAt}
         onNudge={() => setNudge((n) => n + 1)}
         onOpenFull={() => openRemoteDesktop(remoteHost.hostId, remoteHost.hostName)}
       />

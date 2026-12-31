@@ -196,6 +196,11 @@ final class HostModel: Identifiable {
   var star: GitHubStarState?
   /// Latest remote desktop capability and runtime status reported by this host; nil until probed.
   private(set) var remoteDesktopStatus: RemoteDesktopHostStatus?
+  private(set) var desktopStopping = false
+  private var desktopStatusGeneration: Int?
+  var currentDesktopDisplays: [RemoteDesktopDisplay] {
+    desktopStatusGeneration == welcomeGeneration ? remoteDesktopStatus?.displays ?? [] : []
+  }
   /// True when the host responded that remote desktop is unsupported (older host or headless daemon).
   private(set) var remoteDesktopUnsupported = false
   /// The other clients that have a session this device watches in front, by session, as the host
@@ -393,8 +398,11 @@ final class HostModel: Identifiable {
   /// Refreshes remote desktop capability and permission status from the host when connected.
   func refreshRemoteDesktopStatus() async {
     guard state.isConnected else { return }
+    let generation = welcomeGeneration
     do {
       let status = try await RemoteDesktopClient(channel: client.channel).status()
+      guard generation == welcomeGeneration else { return }
+      desktopStatusGeneration = generation
       remoteDesktopStatus = status
       remoteDesktopUnsupported = !status.supported
     } catch let error as HostRequestError where error.isUnsupportedMethod || error.code == "forbidden" {
@@ -2694,6 +2702,7 @@ final class HostModel: Identifiable {
       // Trying again after the computer closed the connection: why it did may be settled by now.
       if state == .connecting { closing = nil }
       if state == .connected {
+        desktopStopping = false
         closing = nil
         nextTry = nil
         clock.reconnected()
@@ -2784,6 +2793,8 @@ final class HostModel: Identifiable {
       connectionRecovery.resetSidebarPins()
       self.features = features
       if state.isConnected {
+        desktopStopping = false
+        remoteDesktopFeeds.values.forEach { $0.yield(.features(features)) }
         refreshSidebarPins()
         refreshBotsAfterWelcome()
         readLaterClock()
@@ -2804,6 +2815,7 @@ final class HostModel: Identifiable {
       terminalFeed?.yield(.answered(mark))
     case .closing(let reason):
       closing = reason
+      if reason == .stopping { desktopStopping = true }
       if !BotHomeHost.isPairedBotHomeHost(closing: reason) {
         pairedDeviceHostIds = [:]
       }
@@ -2851,6 +2863,7 @@ final class HostModel: Identifiable {
         if type == "remoteDesktop.status",
           case .status(let status)? = try? RemoteDesktopEvent(json: json)
         {
+          desktopStatusGeneration = welcomeGeneration
           remoteDesktopStatus = status
           remoteDesktopUnsupported = !status.supported
         }

@@ -1,10 +1,13 @@
+import { audioMeta, audioTarget } from '@shared/remote/rd-audio-lane'
 // One viewer the host has for a Remote Desktop window here: its control and picture streams on one
 // connection. A window that moves to a better connection has a second one for a moment.
 
+import { ViewerClipLane, type ClipEvent } from '@shared/remote-desktop-clip-lane'
 import type { PortError } from '@shared/port-rpc'
 import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_MEDIA_FEATURE,
+  MEDIA_ACK_INTERVAL_MS,
   REMOTE_DESKTOP_ID,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   RemoteDesktopControlDecoder,
@@ -31,6 +34,7 @@ export type ViewerLane = Pick<ClientDataLane, 'routeKind' | 'closed' | 'openStre
 }
 
 export interface HostViewerEvents {
+  clip?(event: ClipEvent): void
   control(message: RemoteDesktopHostToViewerControl): void
   packet(packet: RemoteDesktopVideoPacket): void
   /** Either stream ended, with the connection or for no reason the host named. */
@@ -43,6 +47,7 @@ const FIRST_BARRIER = -1
 const MAX_UNSENT = 128
 
 export class HostViewer {
+  readonly clip: ViewerClipLane
   private readonly moves = new MoveWriter()
   private control: MuxStream | null = null
   private video: MuxStream | null = null
@@ -55,10 +60,12 @@ export class HostViewer {
   private switched?: (path: 'direct' | 'node') => void
   private back?: (reason: BackReason) => void
   private lastAck?: number
+  private readonly keyAcks = new Set<number>()
   /** What was said before the control stream was there. */
   private readonly unsent: RemoteDesktopViewerToHostControl[] = []
+  private grant?: (granted: boolean) => void
   private barrier = FIRST_BARRIER
-  private readonly barriers = new Map<number, () => void>()
+  private readonly barriers = new Map<number, (answered: boolean) => void>()
 
   constructor(
     readonly id: string,
@@ -66,6 +73,12 @@ export class HostViewer {
     private readonly events: HostViewerEvents,
     private readonly connection?: MediaConnection | null,
   ) {
+    this.clip = new ViewerClipLane(
+      id,
+      (event) => events.clip?.(event),
+      (target, meta, initWindow) =>
+        lane.openStream(target, meta, { signal: this.signal, initWindow }),
+    )
     if (
       connection &&
       (mediaRoute(lane.routeKind) || lane.routeKind === 'rd-relay') &&
@@ -85,6 +98,11 @@ export class HostViewer {
             this.lastAck = -Infinity
             this.switched(this.media?.viaNode ? 'node' : 'direct')
             this.switched = undefined
+          }
+          if (packet.kind === 'key' && this.lastAck !== undefined) {
+            this.keyAcks.add(packet.seq)
+            if (this.keyAcks.size > MAX_UNSENT)
+              this.keyAcks.delete(this.keyAcks.values().next().value!)
           }
           this.events.packet(packet)
         },
@@ -124,6 +142,7 @@ export class HostViewer {
           this.switched = undefined
           this.back = undefined
           this.lastAck = undefined
+          this.keyAcks.clear()
           resolve(reason)
         }
         media.connect(stream, connection)
@@ -137,18 +156,20 @@ export class HostViewer {
     return this.over || this.lane.closed
   }
 
-  /** `replaces` is the window's viewer whose line broke. */
-  async openControl(
-    params: RemoteDesktopOpenParams & { replaces?: string },
-    signal: AbortSignal,
-  ): Promise<void> {
+  /** A trial names the viewer it may replace but opens in view mode to leave control there. */
+  async openControl(params: RemoteDesktopOpenParams, signal: AbortSignal): Promise<void> {
     const stream = await this.lane.openStream(
       {
         kind: 'plugin',
         pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       },
-      { viewerId: this.id, ...params, ...(this.media ? { media: true } : {}) },
+      {
+        viewerId: this.id,
+        ...params,
+        ...(params.clipboard ? { clipboardFiles: true } : {}),
+        ...(this.media ? { media: true } : {}),
+      },
       { signal, initWindow: 262_144 },
     )
     if (this.over) return void stream.cancel().catch(() => {})
@@ -168,6 +189,10 @@ export class HostViewer {
     for (const message of this.unsent.splice(0)) this.write(message)
   }
 
+  openAudio(signal: AbortSignal): Promise<MuxStream> {
+    return this.lane.openStream(audioTarget, audioMeta(this.id), { signal })
+  }
+
   async openVideo(signal: AbortSignal): Promise<void> {
     const stream = await this.lane.openStream(
       {
@@ -180,6 +205,7 @@ export class HostViewer {
     )
     if (this.over) return void stream.cancel().catch(() => {})
     this.video = stream
+    this.clip.video()
     const decoder = new RemoteDesktopVideoStreamDecoder()
     stream.onData((chunk) => {
       stream.consume(chunk.byteLength)
@@ -201,10 +227,15 @@ export class HostViewer {
   }
 
   write(message: RemoteDesktopViewerToHostControl): void {
+    if (message.type === 'session.setMode' && message.mode === 'view') this.grant?.(false)
     if (message.type === 'video.pause') this.media?.setHidden(message.paused)
     if (message.type === 'video.ack' && this.lastAck !== undefined) {
       const now = performance.now()
-      if (message.decodeMs === undefined || now - this.lastAck < 500) return
+      if (
+        !this.keyAcks.delete(message.seq) &&
+        (message.decodeMs === undefined || now - this.lastAck < MEDIA_ACK_INTERVAL_MS)
+      )
+        return
       this.lastAck = now
     }
     if (!this.control) {
@@ -213,6 +244,20 @@ export class HostViewer {
     }
     if (this.control.closed) return
     this.moves.control(this.control, this.inputs?.take(message) ?? message)
+  }
+
+  /** Move control once, while both routes are live. */
+  requestControl(within: number): Promise<boolean> {
+    if (this.closed) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => this.grant?.(false), within)
+      this.grant = (granted) => {
+        clearTimeout(timer)
+        this.grant = undefined
+        resolve(granted)
+      }
+      this.write({ type: 'session.takeOver' })
+    })
   }
 
   /** Whether the host has read all that was written here before, asked `within` milliseconds. */
@@ -226,7 +271,7 @@ export class HostViewer {
         resolve(answered)
       }
       const timer = setTimeout(() => done(false), within)
-      this.barriers.set(id, () => done(true))
+      this.barriers.set(id, done)
       this.write({ type: 'session.ping', id, sentAtMs: 0 })
     })
   }
@@ -235,6 +280,9 @@ export class HostViewer {
     if (this.over) return
     this.over = true
     this.ending.abort()
+    this.grant?.(false)
+    for (const done of this.barriers.values()) done(false)
+    this.clip.close()
     this.inputs?.setOpen(false)
     this.media?.close()
     this.back?.('closed')
@@ -247,13 +295,15 @@ export class HostViewer {
   private receive(message: RemoteDesktopHostToViewerControl): void {
     if (this.over) return
     if (message.type === 'session.pong' && message.id <= FIRST_BARRIER) {
-      return this.barriers.get(message.id)?.()
+      return this.barriers.get(message.id)?.(true)
     }
+    if (message.type === 'mode.changed' && message.mode === 'control') this.grant?.(true)
     if (message.type === 'cursor.image') this.cursors?.image(message.id)
     if (message.type === 'cursor.state' && this.cursors) {
       if (this.cursors.reliable(message)) this.showCursor(message)
       return
     }
+    if (this.events.clip) this.clip.ready(message)
     this.events.control(message)
   }
 

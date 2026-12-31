@@ -3,7 +3,12 @@
 // 即时取消与可选发送端温和限速钩子。仅使用跨平台运行时原语，不依赖 Node.js。
 
 import { PortRequestError, type PortError } from '../port-rpc'
-import { BYTES_PER_FRAME, type ChannelMessage } from './channel'
+import {
+  BYTES_PER_FRAME,
+  streamBytesWithin,
+  streamFrameBytes,
+  type ChannelMessage,
+} from './channel'
 import {
   DEFAULT_STREAM_WINDOW_BYTES,
   LANE_CREDIT_THRESHOLD,
@@ -25,6 +30,8 @@ import {
   type LaneTarget,
 } from './data-lane'
 import type { StreamCancel, StreamEnd } from './streams'
+import { REMOTE_DESKTOP_ID } from '../remote-desktop'
+import { AUDIO_DISCONTINUITY, AUDIO_HEADER_BYTES } from '../remote-desktop-audio'
 import { PRODUCT_NAME } from '../yuyu/brand-text'
 
 const MAX_STREAM_ID = 0xffffffff
@@ -32,11 +39,16 @@ const MAX_STREAM_ID = 0xffffffff
 const DEFAULT_OPEN_TIMEOUT_MS = 15_000
 /** 底层传输缓冲超过该字节数时等待 drain，避免写满内存缓冲区。 */
 const TRANSPORT_HIGH_WATER = BYTES_PER_FRAME * 4
+// Keep video fragments short while a listener shares an otherwise quiet connection.
+const VIDEO_WATER = 8192
+const VIDEO_FRAGMENT = streamBytesWithin(VIDEO_WATER)
+const BULK_BYTES = 16 * 1024
+const BULK_WINDOW_MS = 500
 
 /** 底层通道适配接口，可对接 `Channel`、`DeviceChannel` 或内存测试管道。 */
 export interface StreamMuxTransport {
   sendJson(message: DataLaneControlMessage): Promise<void>
-  sendBytes(stream: number, data: Uint8Array): Promise<void>
+  sendBytes(stream: number, data: Uint8Array, start?: () => boolean): Promise<void>
   /** 可选：返回底层传输尚未发送出去的缓冲字节数。 */
   buffered?(): number
   /** 可选：等待底层传输缓冲排空。 */
@@ -153,6 +165,10 @@ interface StreamWriteOptions {
   signal?: AbortSignal
   /** After waiting for credit, a producer may withdraw a write before its first byte only. */
   start?(): boolean
+  /** At the transport queue, before the first reserved slice. */
+  dequeue?(): boolean
+  /** Framed bytes of video actually handed to the transport. */
+  picture?(bytes: number): void
 }
 
 /** 一条多路复用的双向加密逻辑流。 */
@@ -306,6 +322,8 @@ class MuxStreamImpl implements MuxStream {
   readonly target: LaneTarget
   readonly meta?: Record<string, unknown>
 
+  private audioGap = false
+  clipInFlight?: number
   private _sendCredit: number
   private _receiveWindow: number
   private _localEnded = false
@@ -391,7 +409,19 @@ class MuxStreamImpl implements MuxStream {
     if (signal?.aborted) return Promise.reject(abortError(signal.reason))
     if (data.length === 0) return Promise.resolve()
 
+    const desktop =
+      this.target.kind === 'plugin' && this.target.pluginId === REMOTE_DESKTOP_ID
+        ? this.target.channel
+        : undefined
+    // The host writes one complete encoded packet at a time. Never skip a
+    // fragment or abandon a packet after its first byte has been committed.
+    const packet =
+      desktop === 'rd/audio' &&
+      data.length > AUDIO_HEADER_BYTES &&
+      data.length === AUDIO_HEADER_BYTES + (data[2]! << 8) + data[3]!
     const task = async (): Promise<void> => {
+      // A listener joining mid-write gets small fragments from the next picture.
+      let listening = desktop === 'rd/video'
       let offset = 0
       while (offset < data.length) {
         if (this._closed) {
@@ -412,7 +442,16 @@ class MuxStreamImpl implements MuxStream {
           continue
         }
 
+        listening &&= this.mux.hasDesktopAudio()
+        const splitVideo = listening && !this.mux.recentBulk
+        if (splitVideo && (this.mux.transport.buffered?.() ?? 0) > VIDEO_WATER) {
+          // Transport drain can resolve at 64 KiB or wait for zero. Neither
+          // watermark lets the picture progress alongside continuous sound.
+          await new Promise((resolve) => setTimeout(resolve, 3))
+          continue
+        }
         let chunkLen = Math.min(data.length - offset, this._sendCredit, this.mux.maxFrameBytes)
+        if (splitVideo) chunkLen = Math.min(chunkLen, VIDEO_FRAGMENT)
         if (this.mux.rateLimiter) {
           const allowed = await this.mux.rateLimiter.acquire(chunkLen, signal, this.target)
           if (allowed) chunkLen = Math.min(chunkLen, allowed)
@@ -429,7 +468,9 @@ class MuxStreamImpl implements MuxStream {
         if (
           this.mux.transport.buffered &&
           this.mux.transport.drained &&
-          this.mux.transport.buffered() > TRANSPORT_HIGH_WATER
+          !splitVideo &&
+          this.mux.transport.buffered() > TRANSPORT_HIGH_WATER &&
+          !packet
         ) {
           await this.waitForDrain(signal)
           if (this._closed) {
@@ -441,11 +482,39 @@ class MuxStreamImpl implements MuxStream {
         }
 
         if (!offset && options?.start && !options.start()) return
+        if (!offset && packet) {
+          if (!this.mux.admitAudio()) {
+            this.audioGap = true
+            return
+          }
+          if (this.audioGap) {
+            data = new Uint8Array(data)
+            data[1] = data[1]! | AUDIO_DISCONTINUITY
+            this.audioGap = false
+          }
+        }
         const sendLen = Math.min(chunkLen, this._sendCredit)
         const slice = data.subarray(offset, offset + sendLen)
+        // Credit can arrive before sendBytes resolves. Discard excess credit only between writes.
+        if (desktop === 'rd/clip') this.clipInFlight = Math.max(0, this.clipInFlight ?? 0)
         this._sendCredit -= sendLen
+        const dequeue = !offset && options?.dequeue
         offset += sendLen
-        await this.mux.transport.sendBytes(this.id, slice)
+        if (dequeue) {
+          let accepted = true
+          await this.mux.transport.sendBytes(this.id, slice, () => {
+            accepted = !this._closed && dequeue()
+            return accepted
+          })
+          if (!accepted) {
+            this._sendCredit += sendLen
+            return
+          }
+        } else await this.mux.transport.sendBytes(this.id, slice)
+        options?.picture?.(streamFrameBytes(slice.byteLength))
+        if (splitVideo) this.mux.videoSent()
+        if (desktop === undefined) this.mux.ordinarySent(sendLen)
+        else if (this.clipInFlight !== undefined) this.clipInFlight += sendLen
       }
     }
 
@@ -596,6 +665,7 @@ class MuxStreamImpl implements MuxStream {
       return
     }
     this._sendCredit += addBytes
+    if (this.clipInFlight !== undefined) this.clipInFlight -= addBytes
     for (const waiter of [...this.creditWaiters]) {
       waiter.cleanup()
       waiter.resolve()
@@ -795,6 +865,60 @@ export class StreamMux {
   /** 当前活跃逻辑流数量（含已打开及正在等待 `lane.ack` / 入站审批的流）。 */
   get activeCount(): number {
     return this.streams.size + this.pendingOpens.size + this.incomingPending.size
+  }
+
+  // Large transfers refill the socket at 64 KiB. During a transfer, let video
+  // wait on that same drain and accept audio despite the shared backlog.
+  private lastBulkAt = -Infinity
+  private readonly ordinaryWrites: { at: number; bytes: number }[] = []
+  private ordinaryBytes = 0
+  private audioAllowance = 0
+
+  ordinarySent(bytes: number): void {
+    const now = performance.now()
+    const writes = this.ordinaryWrites
+    this.ordinaryBytes += bytes
+    // Keep only the newest writes needed to reach the threshold. Any older
+    // ones expire first, so they cannot affect a future window.
+    while (writes.length) {
+      const oldest = writes[0]!
+      if (now - oldest.at < BULK_WINDOW_MS && this.ordinaryBytes - oldest.bytes < BULK_BYTES) break
+      this.ordinaryBytes -= oldest.bytes
+      writes.shift()
+    }
+    writes.push({ at: now, bytes })
+    if (this.ordinaryBytes >= BULK_BYTES) this.lastBulkAt = now
+  }
+
+  get recentBulk(): boolean {
+    for (const stream of this.streams.values())
+      if ((stream.clipInFlight ?? 0) >= BULK_BYTES) return true
+    return performance.now() - this.lastBulkAt < BULK_WINDOW_MS
+  }
+
+  hasDesktopAudio(): boolean {
+    for (const { target } of this.streams.values()) {
+      if (
+        target.kind === 'plugin' &&
+        target.pluginId === REMOTE_DESKTOP_ID &&
+        target.channel === 'rd/audio'
+      )
+        return true
+    }
+    return false
+  }
+
+  videoSent(): void {
+    this.audioAllowance = 4
+  }
+
+  admitAudio(): boolean {
+    if (this.recentBulk) return true
+    const queued = this.transport.buffered?.() ?? 0
+    if (queued <= VIDEO_WATER / 2) return true
+    if (!this.audioAllowance || queued > 20 * 1024) return false
+    this.audioAllowance--
+    return true
   }
 
   /** Whether every stream open or opening here belongs to `service`, and there is one. */
