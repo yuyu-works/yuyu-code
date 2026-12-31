@@ -1109,8 +1109,12 @@ struct DesktopStage {
     this.retryWake = false;
   }
 
+  private showsWake(): boolean {
+    return this.info.notice === 'display_asleep' && this.info.control && this.info.awaitingWake;
+  }
+
   private wakeDisplay(): void {
-    if (this.wakeTimer !== -1 || this.info.notice !== 'display_asleep' || !this.mouseAvailable(true)) return;
+    if (this.wakeTimer !== -1 || !this.showsWake() || !this.mouseAvailable(true)) return;
     this.wakeTimer = setTimeout((): void => {
       this.wakeTimer = -1;
       this.retryWake = true;
@@ -1273,7 +1277,7 @@ struct DesktopStage {
             .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
         }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
       }
-      if (!this.info.lockCover && (this.reconnecting || this.info.askingHost)) {
+      if (this.reconnecting || this.info.askingHost) {
         if (!this.showsLatency || this.waitReason) {
           Column({ space: 4 }) {
             if (!this.showsLatency) {
@@ -1292,9 +1296,9 @@ struct DesktopStage {
       } else if (this.notice()) {
         Column({ space: 8 }) {
           Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3).textAlign(TextAlign.Center);
-          if (this.info.awaitingWake || this.retryPicture()) {
+          if (this.showsWake() || this.retryPicture()) {
             Row({ space: 8 }) {
-              if (this.info.notice === 'display_asleep' && this.info.control && this.info.awaitingWake) {
+              if (this.showsWake()) {
                 Button(this.copy().wake).height(44).enabled(this.wakeTimer === -1)
                   .onClick((): void => this.wakeDisplay());
               }

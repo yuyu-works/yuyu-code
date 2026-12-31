@@ -212,6 +212,19 @@ test('a screen lock covers the canvas until the next draw, including across a qu
   assert.doesNotMatch(textOn(stage), /Locked/);
 });
 
+test('reconnecting takes priority over the lock notice without uncovering the canvas', () => {
+  for (const desktopLatency of [false, true]) {
+    const { stage, live } = desktop({ desktopLatency });
+    live({ screenLocked: true, lockCover: true });
+    stage.reconnecting = true;
+    assert.equal(textNodes(stage).filter(node => node.text === 'Reconnecting…').length, 1);
+    assert.doesNotMatch(textOn(stage), /Locked/);
+    assert.ok(all(stage, 'Column').some(t => t.backgroundColor?.[0] === 'Color.Black' &&
+      t.width?.[0] === '100%' && t.height?.[0] === '100%'));
+    assert.equal(stage.canSendInput(), false);
+  }
+});
+
 test('an automatic retry keeps the canvas, zoom and video surface', () => {
   const f = desktop();
   const before = f.see().canvas;
@@ -1653,7 +1666,11 @@ test('only the controller can tap Wake, once per five seconds, including over a 
   assert.match(textOn(f.stage), /显示器睡着了，要等那台电脑亮屏。/);
   f.live(asleep);
   assert.ok(controls(f.stage).some(c => c.label === '唤醒'));
-  f.live({ notice: 'screen_locked', screenLocked: true, lockCover: true, hasPicture: false });
+  f.live({ notice: 'screen_locked', screenLocked: true, lockCover: true, hasPicture: false, awaitingWake: true });
+  assert.equal(f.see().canvas.acceptsMouse(true), true);
+  assert.ok(!controls(f.stage).some(c => c.label === '唤醒'));
+  tap();
+  assert.equal(f.sent.length, 2, 'a stale Wake tap cannot send a key through a lock notice');
   assert.ok(covered());
   f.live({ screenLocked: false, hasPicture: false });
   assert.ok(covered(), 'unlock can precede the first new picture');

@@ -862,7 +862,7 @@ export class RemoteDesktopViewer {
       this.earlyBytes = this.earlyVideo.reduce((bytes, packet) => bytes + packet.payload.length, 0);
     }
     this.pictureQueued = false;
-    if (this.state.hasPicture || this.state.awaitingWake) this.release();
+    if (this.state.hasPicture || this.waitingForWake()) this.release();
     this.awaitPicture(undefined, true);
     this.cancelPaste();
     this.resetClipboard();
@@ -988,7 +988,7 @@ export class RemoteDesktopViewer {
 
   private waitingForWake(): boolean {
     return this.ready && !this.missingDisplay && this.selecting === undefined &&
-      this.state.notice === 'display_asleep' && this.interruption?.asleep === true && !this.interruption.awaitingDraw;
+      this.interruption?.asleep === true && !this.interruption.awaitingDraw;
   }
 
   // The page needs live controls to wake a computer that opened asleep. Only a
@@ -1111,7 +1111,7 @@ export class RemoteDesktopViewer {
         this.output.watching?.() === false) return;
     } else if (!this.canRecover()) return;
     if (reason === 'startup' && (this.streaming() || this.pictureQueued)) return;
-    if ((this.state.screenLocked && (!this.state.lockCover || reason === 'startup')) || this.screenSaver) {
+    if ((this.state.screenLocked && this.afterSeq < 0 && (!this.state.lockCover || reason === 'startup')) || this.screenSaver) {
       this.pendingRecovery = reason;
       return;
     }
@@ -1259,9 +1259,10 @@ export class RemoteDesktopViewer {
     const waking = this.waitingForWake();
     if (waking && event?.kind === 'mouseMove') return true;
     if (!this.streaming()) return false;
-    // Keep the previous desktop covered. Only a wake gesture or the Wake button can pass.
+    // A lock notice can replace the sleep prompt. Only mouse movement can still wake the host then.
     if (this.state.lockCover) return waking && (event?.kind === 'mouseMoveRel' ||
-      (event?.kind === 'key' && event.code === 'ShiftLeft' && event.action === 'press' && !event.modifiers?.length));
+      (this.state.notice === 'display_asleep' && event?.kind === 'key' && event.code === 'ShiftLeft' &&
+        event.action === 'press' && !event.modifiers?.length));
     if (!this.interruption) return !this.presentation;
     if ((event?.kind === 'key' || event?.kind === 'mouseButton') && event.action === 'up') return true;
     if (!waking) return false;
@@ -1271,7 +1272,7 @@ export class RemoteDesktopViewer {
 
   // Start the read in the button tap, even if another paste still has parts to send.
   paste(platform: string, read: DesktopPasteReader): void {
-    if (this.state.screenLocked || !this.canInput()) return;
+    if (!this.canInput()) return;
     this.previousDisplayRead?.clear();
     this.previousDisplayRead = undefined;
     const queue = this.pasting ?? new RemoteDesktopPasteQueue();

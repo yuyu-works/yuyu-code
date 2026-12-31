@@ -1,6 +1,13 @@
 // Compile the private wire helpers into this test alone. They do not need to
 // become part of the native interface or cross the ArkTS boundary.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsubobject-linkage"
+#endif
 #include "../../main/cpp/MediaReceiver.cpp"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #include "../../main/cpp/MediaRtp.h"
 
 #include <iomanip>
