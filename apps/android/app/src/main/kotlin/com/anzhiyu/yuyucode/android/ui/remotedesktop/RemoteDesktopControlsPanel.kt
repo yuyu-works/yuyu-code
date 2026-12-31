@@ -780,7 +780,7 @@ internal fun connectionSummary(session: RemoteDesktopSessionUiState): String {
             RemoteDesktopRouteKind.RD_RELAY -> videoRouteLabel(session.rdNodeName)
             else -> routeDisplayName(session.routeKind)
         },
-        (session.displayRttMs ?: session.displayDecodeMs)?.let { "${max(1, it.roundToInt())} ms" },
+        session.displayRttMs?.let { "${max(1, it.roundToInt())} ms" },
         session.displayFps?.takeIf { it > 0.0 }?.let { "${it.roundToInt()} fps" },
         "JPEG".takeIf { session.usingJpegFallback },
     ).joinToString(" · ").ifEmpty { YuyuStrings.t("Active") }

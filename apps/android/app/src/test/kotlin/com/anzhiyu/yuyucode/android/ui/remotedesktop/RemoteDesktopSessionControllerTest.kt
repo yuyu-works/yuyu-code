@@ -2313,4 +2313,52 @@ class RemoteDesktopSessionControllerTest {
             h.tearDown()
         }
     }
+
+    @Test
+    fun `connection summary omits latency instead of substituting decode time when round trip is unmeasured`() = runTest {
+        val previousLocale = YuyuStrings.currentLocale
+        val h = createHarness()
+        try {
+            YuyuStrings.currentLocale = "en"
+            h.controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            val ping = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.SessionPing>().single()
+
+            // Host reports decode time and frame rate without a round-trip measurement.
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.SessionStats(
+                        RemoteDesktopSessionStats(fps = 60.0, decodeMs = 6.0),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertNull(h.controller.uiState.value.displayRttMs)
+            assertEquals(6.0, h.controller.uiState.value.displayDecodeMs)
+            assertEquals("Direct · 60 fps", connectionSummary(h.controller.uiState.value))
+
+            // Local decodeMs alone also must not appear as connection latency.
+            assertEquals(
+                "Direct · 60 fps",
+                connectionSummary(h.controller.uiState.value.copy(decodeMs = 6.0, sessionStats = null, localFps = 60.0)),
+            )
+
+            // Once a real round-trip reply arrives, connectionSummary shows the measured RTT.
+            advanceTimeBy(42L)
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.SessionPong(ping.id, sentAtMs = 0L, hostTimeMs = 0L),
+                ),
+            )
+            runCurrent()
+            assertEquals(42.0, h.controller.uiState.value.displayRttMs)
+            assertEquals(6.0, h.controller.uiState.value.displayDecodeMs)
+            assertEquals("Direct · 42 ms · 60 fps", connectionSummary(h.controller.uiState.value))
+        } finally {
+            YuyuStrings.currentLocale = previousLocale
+            h.tearDown()
+        }
+    }
 }
