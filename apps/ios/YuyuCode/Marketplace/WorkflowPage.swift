@@ -61,6 +61,10 @@ struct WorkflowPage: View {
             Button("Try again") { Task { await library.load() } }
               .disabled(!host.state.isConnected || removalTask != nil)
           }
+        } else if entry.workflow == nil && entry.problems.isEmpty {
+          Section {
+            Text("This workflow couldn’t be read.", tableName: "Yuyu").foregroundStyle(Palette.danger)
+          }
         }
         if WorkflowRemoval.availability(entry, supportsBrokenRemoval: unsupportedRemovalHost != host.id) == .onComputer {
           lead(yuyuVersionText("Remove this workflow file on that computer."))
