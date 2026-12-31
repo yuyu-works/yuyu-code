@@ -27,6 +27,7 @@ import {
   openAccountDevices,
   signInAccount,
 } from '../state/AccountState';
+import { ACCOUNT_COMPUTERS_KEY, AccountComputersState, emptyAccountComputers } from '../state/AccountComputers';
 import { instanceStore } from '../state/InstanceStore';
 import { securityLock } from '../state/SecurityLockStore';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
@@ -79,6 +80,7 @@ const GITHUB_URL: string = 'https://github.com/yuyu-works/yuyu-code';
 @Component
 export struct WelcomeView {
   @StorageLink(ACCOUNT_STATE_KEY) @Watch('accountChanged') account: AccountViewState = initialAccountState();
+  @StorageProp(ACCOUNT_COMPUTERS_KEY) devices: AccountComputersState = emptyAccountComputers();
   @StorageLink(NOTIFICATION_STATE_KEY) notifState: NotificationSnapshot = emptyNotificationSnapshot();
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
@@ -206,11 +208,16 @@ export struct WelcomeView {
     this.scanBannerError = '';
   }
 
+  private selectedAccount: string | undefined;
+
   private accountChanged(): void {
+    // AppStore discovers computers on account changes. Discovery failures also publish account state.
+    const id = this.account.status === 'signedIn' ? this.account.reading?.account.id ?? '' : undefined;
+    if (id !== undefined && id === this.selectedAccount) return;
+    this.selectedAccount = id;
     const step = this.currentStep();
     if (this.account.status === 'signedIn') {
       this.chosenWay = 'account';
-      void this.store.refreshDevices();
       if (step === 'signIn' || step === 'deviceLimit') {
         const filtered = this.stepStack.filter(
           (s: WelcomeStageStep): boolean => s !== 'signIn' && s !== 'deviceLimit',
@@ -404,7 +411,12 @@ export struct WelcomeView {
 
   @Builder
   private WelcomeFields() {
-    if (this.currentStep() === 'signIn') {
+    if (this.currentStep() === 'welcome') {
+      if (this.account.status === 'signedIn' && this.devices.status === 'unavailable' &&
+        this.devices.owner === this.account.reading?.account.id) {
+        Text(this.strings.acctUnreachable).fontSize(this.ts(14)).fontColor(this.palette.ink2);
+      }
+    } else if (this.currentStep() === 'signIn') {
       this.SignInStatus();
     } else if (this.currentStep() === 'deviceLimit') {
       this.DeviceLimitInfo();
@@ -729,6 +741,7 @@ export struct WelcomeView {
           }
           .width('100%')
           .margin({ top: 18 });
+          this.WelcomeFields();
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start);
