@@ -1003,6 +1003,25 @@ test('plan limits remain absent or retain their opt-in when switching a computer
   }
 });
 
+test('plan limits cannot be enabled by another computer when there is no saved switch list', async () => {
+  const phone = notifications(new Map(), {
+    h1: { permission: false, planLimits: false }, peer: { permission: true, planLimits: true },
+  });
+  await phone.read();
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  assert.deepEqual(phone.sent, [{ hostId: 'h1', params: { choices: { permission: true, planLimits: false } } }]);
+});
+
+test('plan limits stay off after an explicit opt-out overrides an earlier master switch restore', async () => {
+  const phone = notifications(new Map(), { h1: { permission: false, planLimits: true } });
+  await phone.read();
+  await phone.store.setHostNotificationsEnabled('h1', false);
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  await phone.store.updateHostNotifications('h1', { planLimits: false });
+  await phone.store.setHostNotificationsEnabled('h1', true);
+  assert.deepEqual(phone.sent.at(-1).params.choices, { permission: true, planLimits: false });
+});
+
 test('notification choices survive off and restart without touching another computer or delivery preferences', async () => {
   const disk = new Map();
   const off = { permission: false, turnEnded: false, errors: false, routines: false };

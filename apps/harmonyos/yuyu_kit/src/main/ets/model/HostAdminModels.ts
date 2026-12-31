@@ -1647,7 +1647,7 @@ export function notificationKindsPatch(
   let active = offered.filter((kind: NotificationKindKey): boolean => restore.includes(kind));
   if (active.length === 0) {
     active = offered.filter((kind: NotificationKindKey): boolean =>
-      peers.some((other: HostNotificationChoices): boolean => isNotificationKindEnabled(other, kind)));
+      kind !== 'planLimits' && peers.some((other: HostNotificationChoices): boolean => isNotificationKindEnabled(other, kind)));
   }
   if (active.length === 0) {
     active = offered.filter((kind: NotificationKindKey): boolean =>

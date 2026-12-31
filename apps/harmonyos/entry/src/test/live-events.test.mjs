@@ -605,6 +605,9 @@ test('a workflow that ended is told as a finished turn is, and one that waits is
   } finally {
     kit.setShownLanguage(previous);
   }
+  choices.details = false;
+  send('task-ended');
+  assert.deepEqual([told[3].taskId, told[3].sessionTitle, told[3].summaryText], ['t1', '', '']);
 });
 
 test('routine board uses its own connected host, ready thread and separate summary', async () => {

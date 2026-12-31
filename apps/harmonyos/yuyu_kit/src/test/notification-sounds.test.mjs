@@ -310,6 +310,7 @@ function subscriptionPhone(notificationController = {}, system = {}) {
   sessionCardFeed.observe('local', { status: 'signedOut' });
   const { page, ability, messages } = launch({
     sessionCardFeed, SUBSCRIPTION_DATES: system.SUBSCRIPTION_DATES ?? true, showComputers() {}, notificationController,
+    resolveLanguage: () => 'en',
     themeStore: { attachUIContext() {}, initialize() {}, handleHostWireEvent() {}, refresh() {} },
   }, { sessionCardFeed });
   const { store } = openApp(new Map(), {
@@ -352,6 +353,49 @@ function agentPhone() {
   return { ...phone, app, page, store, send, tap };
 }
 
+test('workflow alerts wait for this computer’s settings without waiting for its task list', async () => {
+  for (const response of ['off', 'failed', 'private', 'on', 'reconnected']) {
+    const { store, notices, published, played, app } = agentPhone();
+    app.prefs.showDetails = true;
+    Object.assign(store.hosts[0], { name: 'Mac', signal: 'connected', connection: 'direct', pushSupported: true });
+    const connection = { pushSupported: true, connectionGeneration: 1 };
+    store.connections.set('one', connection);
+    const requests = [];
+    const client = new HostSessions('one', 'Mac', async raw => { requests.push(JSON.parse(raw)); },
+      update => store.receiveUpdate('one', update));
+    store.clients.set('one', client);
+    const read = store.refreshHostNotifications('one', true);
+    const event = { type: 'attention', attention: {
+      kind: 'task-ended', taskId: 't1', title: 'Secret project', body: 'Private step',
+    } };
+    client.receive({ type: 'event', event });
+    await tick();
+    assert.deepEqual([notices, played], [[], []], response);
+    assert.deepEqual(requests.map(r => r.method), ['notifications.get']);
+    const id = requests[0].id;
+    if (response === 'reconnected') connection.connectionGeneration++;
+    const choices = { turnEnded: response !== 'off', details: response !== 'private', permission: true };
+    client.receive(response === 'failed'
+      ? { type: 'error', id, error: { code: 'offline', message: 'Unavailable' } }
+      : { type: 'response', id, result: { choices } });
+    await read;
+    await tick();
+    assert.deepEqual(played, []);
+    if (response !== 'private' && response !== 'on') {
+      assert.deepEqual(published, [], response);
+      continue;
+    }
+    assert.deepEqual(published, ['yuyu_sound_glass.wav']);
+    const content = notices[0].content.normal;
+    if (response === 'private') {
+      assert.doesNotMatch(JSON.stringify(content), /Secret|Private/);
+      assert.match(content.text, /Workflow ended/);
+    } else {
+      assert.deepEqual([content.title, content.text], ['Secret project', 'Private step']);
+    }
+  }
+});
+
 test('plan limits require an explicit opt-in for both the alert and sound, including legacy events', async () => {
   const { store, page, send, tap, notices, published, played, app } = agentPhone();
   const limit = { kind: 'plan-limit', agentId: 'codex', key: 'week', level: 'near', usedPercent: 91,
@@ -364,6 +408,9 @@ test('plan limits require an explicit opt-in for both the alert and sound, inclu
     await send(limit, true);
   }
   assert.deepEqual([published, played], [[], []]);
+  // A quota warning or reset is not a finished turn. Reaching the limit is not a failed turn either.
+  app.prefs.turnEnded = false;
+  app.prefs.errors = false;
   store.hostNotificationsByHost = { one: { choices: { planLimits: true, details: true } } };
   await send(limit);
   assert.deepEqual(published, ['yuyu_sound_glass.wav']);
@@ -399,7 +446,7 @@ test('plan limits require an explicit opt-in for both the alert and sound, inclu
 });
 
 test('routine pauses follow routines alone, replace by agent and open this computer’s routines', async () => {
-  const { store, page, send, tap, notices, published, played } = agentPhone();
+  const { store, page, send, tap, notices, published, played, app } = agentPhone();
   const pause = { kind: 'routine-paused', agentId: 'codex', title: 'On hold', body: 'Weekly limit reached',
     titleTemplate: { key: 'routines.pausedTitle', params: { agent: 'Studio' } },
     bodyTemplate: { key: 'routines.pausedReachedNoReset', params: { limit: 'seven_day', label: 'Weekly' } } };
@@ -409,6 +456,7 @@ test('routine pauses follow routines alone, replace by agent and open this compu
     await send(pause, true);
   }
   assert.deepEqual([published, played], [[], []]);
+  app.prefs.errors = false;
   store.hostNotificationsByHost.one.choices = { routines: true, details: true, planLimits: false };
   await send(pause);
   assert.deepEqual(published, ['yuyu_sound_basso.wav']);

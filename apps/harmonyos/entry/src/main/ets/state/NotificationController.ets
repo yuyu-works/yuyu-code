@@ -959,19 +959,21 @@ class NotificationController implements SubscriptionDelivery {
     }
     const scenario = parseHostSoundScenario(eventType, raw);
     if (scenario === null) return false;
-    if (scenario === 'approval' && !this.prefs.requests) return false;
-    if (scenario === 'error' && !this.prefs.errors) return false;
-    if ((scenario === 'turnEnded' || scenario === 'subtask' || scenario === 'bot') && !this.prefs.turnEnded) {
-      return false;
-    }
+    // These alerts have their own switches. The turn scenario selects only the tone.
     const alert = raw as AgentAlert | undefined;
     if (eventType === 'host:attention' && (alert?.kind === 'plan-limit' || alert?.kind === 'routine-paused')) {
       if (!source?.hostId || !this.enabled || !canIUse('SystemCapability.Notification.Notification') ||
         typeof alert.agentId !== 'string' || !alert.agentId.trim()) return false;
       if (alert.kind === 'plan-limit' ? source.choices?.planLimits !== true : source.choices?.routines !== true) return false;
       // Publish in arrival order so a slow WantAgent cannot replace a newer notice. The notification plays its own tone.
-      this.agentAlertSync = this.agentAlertSync.then(() => this.publishAgentAlert(alert, source, scenario));
+      this.agentAlertSync = this.agentAlertSync.then(() => this.publishAgentAlert(alert, source, scenario))
+        .catch((): void => { hilog.warn(LOG_DOMAIN, LOG_TAG, 'Could not publish an agent notification'); });
       return true;
+    }
+    if (scenario === 'approval' && !this.prefs.requests) return false;
+    if (scenario === 'error' && !this.prefs.errors) return false;
+    if ((scenario === 'turnEnded' || scenario === 'subtask' || scenario === 'bot') && !this.prefs.turnEnded) {
+      return false;
     }
     this.playSound(scenario);
     return true;
