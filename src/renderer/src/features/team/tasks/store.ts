@@ -863,10 +863,17 @@ export function useSending() {
     async <T>(name: string, call: () => Promise<TeamTaskResult<T>>): Promise<TeamTaskResult<T>> => {
       setSending(name)
       setFailure(null)
-      const result = await call()
-      setSending(null)
-      if (!result.ok) setFailure(result)
-      return result
+      try {
+        const result = await call()
+        if (!result.ok) setFailure(result)
+        return result
+      } catch {
+        const interrupted = { ok: false, code: 'service' } as const
+        setFailure(interrupted)
+        return interrupted
+      } finally {
+        setSending(null)
+      }
     },
     [],
   )

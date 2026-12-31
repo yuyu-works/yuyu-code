@@ -7,7 +7,7 @@ import {
   diffPlainTextLines,
   type DecryptedResourceVersion,
   type TeamActionResult,
-  type TeamErrorCode,
+  type TeamDetailSnapshot,
   type TeamResourceKind,
   type TeamResourceWithdrawalMode,
   type TeamResourceWithdrawalReason,
@@ -21,6 +21,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { useIsWebShrinkOnly, useTeamDetail, useTeamsStore } from '@renderer/stores/teams'
 import { ResourceActions } from './use-resource'
 import { OwnDeviceGate } from './own-device-card'
+import { useTeamDraft } from './use-team-draft'
 import { TeamConnectionNotice } from './team-connection'
 import { TeamPausedNotice } from './team-notices'
 import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
@@ -55,9 +56,23 @@ function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).length
 }
 
-export default function TeamResourcesPage({ teamId, initialProjectId }: TeamResourcesPageProps) {
+export default function TeamResourcesPage(props: TeamResourcesPageProps) {
+  const detail = useTeamDetail(props.teamId)
+  // An open editor, including the version it started from, belongs to this account alone.
+  const key = JSON.stringify([
+    props.teamId,
+    detail?.summary.instanceId,
+    detail?.summary.myAccountId,
+  ])
+  return <Resources key={key} {...props} detail={detail} />
+}
+
+function Resources({
+  teamId,
+  initialProjectId,
+  detail,
+}: TeamResourcesPageProps & { detail: TeamDetailSnapshot | null }) {
   const loaded = useTeamsStore((s) => s.loaded)
-  const detail = useTeamDetail(teamId)
   const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
   const now = useNow()
@@ -65,13 +80,29 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     initialProjectId ?? null,
   )
-  const [kind, setKind] = useState<TeamResourceKind>('skill')
-  const [name, setName] = useState('')
-  const [summary, setSummary] = useState('')
-  const [body, setBody] = useState('')
-  const [composing, setComposing] = useState(false)
-  // The resource that gets a new version; null for a new one.
-  const [editingResourceId, setEditingResourceId] = useState<string | null>(null)
+  // Undefined closes the editor. Null starts a new publication.
+  const [source, setSource] = useState<DecryptedResourceVersion | null>()
+  const composing = source !== undefined
+  const editingResourceId = source?.resourceId
+  const draft = useTeamDraft(
+    composing && !isWebShrinkOnly && detail?.summary.myDeviceStatus === 'approved'
+      ? {
+          form: 'resource',
+          instanceId: detail.summary.instanceId,
+          myAccountId: detail.summary.myAccountId,
+          teamId,
+          projectId: selectedProjectId ?? undefined,
+          resourceId: editingResourceId,
+        }
+      : null,
+    {
+      name: source?.name ?? '',
+      kind: source?.kind ?? 'skill',
+      summary: '',
+      body: source?.body ?? '',
+    },
+  )
+  const { name, summary = '', body = '', kind = 'skill' } = draft.values
   const [editorTab, setEditorTab] = useState<'edit' | 'preview' | 'diff'>('edit')
   const editorId = useId()
   const tabList = useRef<HTMLDivElement>(null)
@@ -213,10 +244,13 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         body,
       })
       if (!res.ok) {
-        setError(formatTeamError(t, res.code))
+        setError(formatTeamError(t, res))
         return
       }
-      setComposing(false)
+      draft.discard()
+      setSource(undefined)
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -258,7 +292,9 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
           },
         ],
       })
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(formatTeamError(t, res))
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -283,7 +319,9 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         projectId: targetProjectId,
         entries: remaining,
       })
-      if (!res.ok) setError(formatTeamError(t, res.code))
+      if (!res.ok) setError(formatTeamError(t, res))
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -309,12 +347,14 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         mode: withdrawMode,
       })
       if (!res.ok) {
-        setError(formatTeamError(t, res.code))
+        setError(formatTeamError(t, res))
         return
       }
       setWithdrawing(null)
       setWithdrawReason('superseded')
       setWithdrawMode('block-new')
+    } catch {
+      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -322,13 +362,8 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
 
   /** Opens the form, for a new version of `resource` or for a new resource. */
   const compose = (resource: DecryptedResourceVersion | null) => {
-    setEditingResourceId(resource?.resourceId ?? null)
-    setKind(resource?.kind ?? 'skill')
-    setName(resource?.name ?? '')
-    setSummary('')
-    setBody(resource?.body ?? '')
     setEditorTab('edit')
-    setComposing(true)
+    setSource(resource)
   }
 
   const tab = editorTab === 'diff' && !previousVersion ? 'edit' : editorTab
@@ -363,6 +398,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
           align="start"
           className="k-select--wide"
           label={t('teamWorkspace.resources.withdrawReasonLabel')}
+          disabled={busy !== null}
           value={withdrawReason}
           options={[
             { value: 'superseded', label: t('teamWorkspace.common.reasonSuperseded') },
@@ -375,9 +411,15 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
       </div>
       <div className="yy-team-radio-group p-0!" role="radiogroup">
         {(['block-new', 'security-stop'] as const).map((mode) => (
-          <label key={mode} className="yy-team-radio-option" data-checked={withdrawMode === mode}>
+          <label
+            key={mode}
+            className="yy-team-radio-option"
+            data-disabled={busy !== null}
+            data-checked={withdrawMode === mode}
+          >
             <input
               type="radio"
+              disabled={busy !== null}
               checked={withdrawMode === mode}
               onChange={() => setWithdrawMode(mode)}
             />
@@ -392,7 +434,12 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         ))}
       </div>
       <div className="yy-team-buttons justify-end">
-        <Button size="sm" variant="secondary" onClick={() => setWithdrawing(null)}>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy !== null}
+          onClick={() => setWithdrawing(null)}
+        >
           {t('teamWorkspace.common.cancel')}
         </Button>
         <Button size="sm" disabled={blocked || busy !== null} onClick={() => void handleWithdraw()}>
@@ -411,6 +458,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
           <SettingSelect
             label={t('teamWorkspace.resources.scopeLabel')}
             value={selectedProjectId ?? ''}
+            disabled={busy !== null}
             options={[
               { value: '', label: t('teamWorkspace.resources.scopeTeam') },
               ...detail.projects.map((p) => ({
@@ -422,7 +470,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
               setSelectedProjectId(value || null)
               setInspecting(null)
               setWithdrawing(null)
-              setComposing(false)
+              setSource(undefined)
             }}
           />
           {canPublishInScope && !composing && (
@@ -497,7 +545,8 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                     { value: 'skill', label: t('teamWorkspace.resources.kindSkill') },
                     { value: 'prompt', label: t('teamWorkspace.resources.kindPrompt') },
                   ]}
-                  onChange={setKind}
+                  disabled={busy === 'publish'}
+                  onChange={(kind: TeamResourceKind) => draft.change({ kind })}
                 />
               )}
             </TeamLine>
@@ -508,7 +557,8 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                 aria-label={t('teamWorkspace.resources.nameLabel')}
                 placeholder={t('teamWorkspace.resources.namePlaceholder')}
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                disabled={busy === 'publish'}
+                onChange={(e) => draft.change({ name: e.target.value })}
               />
             </TeamLine>
             <TeamLine title={t('teamWorkspace.resources.summaryLabel')}>
@@ -517,7 +567,8 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                 aria-label={t('teamWorkspace.resources.summaryLabel')}
                 placeholder={t('teamWorkspace.resources.summaryPlaceholder')}
                 value={summary}
-                onChange={(e) => setSummary(e.target.value)}
+                disabled={busy === 'publish'}
+                onChange={(e) => draft.change({ summary: e.target.value })}
               />
             </TeamLine>
             <TeamLine
@@ -570,7 +621,8 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                 aria-label={t('teamWorkspace.resources.bodyLabel')}
                 placeholder={t('teamWorkspace.resources.bodyPlaceholder')}
                 value={body}
-                onChange={(e) => setBody(e.target.value)}
+                disabled={busy === 'publish'}
+                onChange={(e) => draft.change({ body: e.target.value })}
               />
               {tab === 'preview' &&
                 (body.trim() ? body : t('teamWorkspace.resources.previewEmpty'))}
@@ -598,7 +650,15 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
             )}
 
             <div className="yy-team-buttons justify-end pr-3 pb-3 pl-4">
-              <Button size="sm" variant="secondary" onClick={() => setComposing(false)}>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy === 'publish'}
+                onClick={() => {
+                  draft.discard()
+                  setSource(undefined)
+                }}
+              >
                 {t('teamWorkspace.common.cancel')}
               </Button>
               <Button size="sm" disabled={!canSubmitPublish} onClick={() => void handlePublish()}>
@@ -719,7 +779,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={blocked}
+                        disabled={blocked || busy === 'publish'}
                         onClick={() => compose(res)}
                       >
                         {t('teamWorkspace.resources.editTab')}
@@ -745,7 +805,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={blocked}
+                        disabled={blocked || busy !== null}
                         onClick={() => {
                           setWithdrawing(res)
                           setWithdrawReason('superseded')
@@ -821,12 +881,12 @@ function RestoredListRow({
   setBusy: (key: string | null) => void
 }) {
   const { t } = useTeamWorkspaceText()
-  const [failure, setFailure] = useState<TeamErrorCode | null>(null)
+  const [failure, setFailure] = useState<Extract<TeamActionResult, { ok: false }> | null>(null)
   const [confirming, setConfirming] = useState(false)
   const sending = useRef(false)
   const rebuild = window.kettu?.teams?.rebuildRestoredList
   const offer =
-    failure === 'list_original_needed' &&
+    failure?.code === 'list_original_needed' &&
     rebuild &&
     publishedVersion !== undefined &&
     Number.isSafeInteger(publishedVersion) &&
@@ -846,9 +906,9 @@ function RestoredListRow({
     setConfirming(false)
     try {
       const res = await send()
-      if (!res.ok) setFailure(res.code)
+      if (!res.ok) setFailure(res)
     } catch {
-      setFailure('service')
+      setFailure({ ok: false, code: 'service' })
     } finally {
       sending.current = false
       setBusy(null)

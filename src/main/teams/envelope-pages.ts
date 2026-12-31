@@ -37,6 +37,7 @@ export async function openEnvelopes(
 
 export function limitedUntil(error: TeamHttpError, now: () => number): number | undefined {
   if (error.status !== 429) return
+  if (error.retryAfterMs) return now() + error.retryAfterMs
   const seconds = Number(error.body?.retryAfter)
   return now() + (Number.isFinite(seconds) && seconds > 0 ? seconds : 60) * 1000
 }

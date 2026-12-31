@@ -15,7 +15,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
-import { openNewSession, openTeamMembers } from '@renderer/stores/view'
+import { openNewSession, openTeamMembers, useViewStore } from '@renderer/stores/view'
 import { manageCopies } from './tasks/left'
 import { RemoveQuestion } from './tasks/remove-question'
 import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
@@ -97,7 +97,9 @@ export function LeaveMembership({
   const confirm = async () => {
     if (!asked || !target || checking) return
     setChecking(true)
-    onAnswer(await askToLeave(asked.scope, target.confirmedEmptyProjects))
+    const page = useViewStore.getState().main
+    const answer = await askToLeave(asked.scope, target.confirmedEmptyProjects)
+    if (page === useViewStore.getState().main) onAnswer(answer)
     setChecking(false)
   }
 
@@ -118,7 +120,7 @@ export function LeaveMembership({
       case 'project_changed':
         return t('teamWorkspace.leave.changed')
       default:
-        return formatTeamError(t, failure.code)
+        return formatTeamError(t, failure)
     }
   }
 
@@ -134,7 +136,7 @@ export function LeaveMembership({
         {action}
       </Button>
       {asked && sameScope && (
-        <AlertDialog open onOpenChange={(open) => !open && close()}>
+        <AlertDialog open onOpenChange={(open) => !open && !checking && close()}>
           <AlertDialogContent size="form" className="yy-team-remove-box wrap-anywhere">
             <AlertDialogHeader>
               <AlertDialogTitle>
