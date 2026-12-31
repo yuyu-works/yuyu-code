@@ -308,6 +308,8 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
         // What this finger does since it left its spot, or null while it stays there.
         var slide: OneFingerSlide? = null
         var longPressTriggered = false
+        // Once this gesture round has acted, adding a second finger cannot become a two-finger tap.
+        var acted = false
         var prevSinglePos = downPosition
 
         // Whether another finger can still make this one half of a slide or a pinch.
@@ -474,7 +476,8 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                     goAhead()
                     val lifted = event.changes[0]
                     if (multiTouchEntered) {
-                        val tapped = time - multiTouchStartTimeMs <= TWO_FINGER_TAP_MS &&
+                        val tapped = !acted &&
+                            time - multiTouchStartTimeMs <= TWO_FINGER_TAP_MS &&
                             twoFingers.intent == TwoFingerIntent.UNDECIDED
                         val clicks = tapClicks(mode, getCanControl(), input.keyHeld, onPicture = twoPlace != null)
                         if (tapped && !canControl) {
@@ -510,6 +513,9 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                     val middle = (first.position + second.position) / 2f
 
                     if (!multiTouchEntered) {
+                        if (longPressTriggered || slide != null || (steers && trackpad.isFollowing)) {
+                            acted = true
+                        }
                         multiTouchEntered = true
                         multiTouchStartTimeMs = time
                         twoTarget = middle.takeIf { direct }
