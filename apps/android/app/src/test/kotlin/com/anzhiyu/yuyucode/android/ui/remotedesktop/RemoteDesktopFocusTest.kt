@@ -27,9 +27,10 @@ import org.junit.jupiter.api.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RemoteDesktopFocusTest {
-    private class Page(c: RemoteDesktopSessionController) : LifecycleOwner {
+    internal class Page(c: RemoteDesktopSessionController) : LifecycleOwner {
         override val lifecycle = LifecycleRegistry.createUnsafe(this)
-        val observer = DesktopSoundLifecycle(lifecycle, AppLockController(FakeAppLockPrefs()),
+        val appLock = AppLockController(FakeAppLockPrefs())
+        val observer = DesktopSoundLifecycle(lifecycle, appLock,
             { false }, c.clipboardAccess, c) {}
 
         init {
