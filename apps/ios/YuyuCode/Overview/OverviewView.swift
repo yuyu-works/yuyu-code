@@ -679,6 +679,10 @@ private struct OverviewTopBarModifier: ViewModifier {
         }
       }
       .sheet(item: $batch) { page in OverviewAnswerPage(batch: page) }
+      .onChange(of: app.hostFilter) {
+        batch?.invalidate()
+        batch = nil
+      }
     }
   }
 

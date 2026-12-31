@@ -7,7 +7,33 @@ enum BatchAnswerScope {
 
 @MainActor @Observable
 public final class OverviewAnswerBatch: Identifiable {
-  public enum State { case current, gone, skipped }
+  public enum State { case current, gone, skipped, disconnected, readFailed, sendFailed }
+  public enum Problem { case changed, connection, read, send }
+
+  /// Overview accepts only unambiguous one-time decisions. Codex also offers cancel-and-stop.
+  public nonisolated static func choices(
+    _ tool: ToolEntry, hostId: String, filter: String?, bot: Bool
+  ) -> (allow: String, deny: String)? {
+    guard !bot, filter == nil || hostId == filter, !tool.id.allSatisfy(\.isWhitespace),
+      let permission = tool.permission, !permission.requestId.allSatisfy(\.isWhitespace),
+      tool.question == nil, permission.questions == nil, tool.elicitation == nil, tool.planVersion == nil,
+      tool.content.isEmpty, tool.description?.isEmpty != false, tool.label?.isEmpty != false,
+      tool.commandInput == nil, permission.commandPreview == nil, permission.reason?.isEmpty != false,
+      permission.risky != true, tool.isBatchSafePermission(),
+      Set(permission.options.map(\.id)).count == permission.options.count
+    else { return nil }
+    let grants = permission.options.filter { $0.kind == .allowOnce }
+    let refusals = permission.options.filter { $0.kind == .rejectOnce && $0.note != true }
+    let continuing = refusals.filter { $0.id != "cancel" }
+    guard grants.count == 1, let grant = grants.first, grant.note != true,
+      let denial = refusals.first(where: { $0.id == "decline" })
+        ?? (continuing.count == 1 ? continuing.first : refusals.count == 1 ? refusals.first : nil)
+    else { return nil }
+    for id in [grant.id, denial.id] {
+      if id.allSatisfy(\.isWhitespace) || id == kettuAllowSessionOptionId || id == kettuAllowBotMcpOptionId { return nil }
+    }
+    return (grant.id, denial.id)
+  }
 
   public struct Row {
     public let hostId: String
@@ -16,13 +42,16 @@ public final class OverviewAnswerBatch: Identifiable {
     public let title: String
     public let folder: String?
     public let tool: ToolEntry
+    let bot: Bool
+    let filter: String?
     let client: HostClient
     let check: @MainActor () -> State
     let refresh: @MainActor () -> Void
 
     public init(
       hostId: String, computer: String, sessionId: String, title: String, folder: String?, tool: ToolEntry,
-      client: HostClient, check: @escaping @MainActor () -> State, refresh: @escaping @MainActor () -> Void
+      bot: Bool = false, filter: String? = nil, client: HostClient,
+      check: @escaping @MainActor () -> State, refresh: @escaping @MainActor () -> Void
     ) {
       self.hostId = hostId
       self.computer = computer
@@ -30,16 +59,11 @@ public final class OverviewAnswerBatch: Identifiable {
       self.title = title
       self.folder = folder
       self.tool = tool
+      self.bot = bot
+      self.filter = filter
       self.client = client
       self.check = check
       self.refresh = refresh
-    }
-
-    func option(allow: Bool) -> PendingPermission.Option? {
-      tool.permission?.options.first {
-        $0.kind == (allow ? .allowOnce : .rejectOnce)
-          && $0.id != kettuAllowSessionOptionId && $0.id != kettuAllowBotMcpOptionId
-      }
     }
   }
 
@@ -56,25 +80,33 @@ public final class OverviewAnswerBatch: Identifiable {
   public private(set) var pending: Bool?
   public private(set) var busy = false
   public private(set) var result: Summary?
+  public private(set) var problems: [Int: Problem] = [:]
+  public private(set) var finished: Set<Int> = []
+  private var closed = false
+
+  public func invalidate() {
+    closed = true
+    selected.removeAll()
+    pending = nil
+  }
 
   private init(_ rows: [Row]) { self.rows = rows }
 
   /// A page owns the exact requests shown when the menu opened. No live list can replace a row.
   public static func open(_ candidates: [Row]) -> OverviewAnswerBatch? {
     let rows = candidates.filter {
-      $0.tool.isBatchSafePermission(folder: $0.folder) && $0.option(allow: true) != nil
-        && $0.check() == .current
+      choices($0.tool, hostId: $0.hostId, filter: $0.filter, bot: $0.bot) != nil
     }
     return rows.count >= 2 ? OverviewAnswerBatch(rows) : nil
   }
 
   public func toggle(_ index: Int) {
-    guard !busy, pending == nil, result == nil, rows.indices.contains(index) else { return }
+    guard !closed, !busy, pending == nil, !finished.contains(index), rows.indices.contains(index) else { return }
     if !selected.insert(index).inserted { selected.remove(index) }
   }
 
   public func ask(allow: Bool) {
-    guard !busy, pending == nil, result == nil, !selected.isEmpty else { return }
+    guard !closed, !busy, pending == nil, !selected.isEmpty else { return }
     pending = allow
   }
 
@@ -88,51 +120,58 @@ public final class OverviewAnswerBatch: Identifiable {
     if allow, !(await authorize()) { return }
     var summary = Summary(allow: allow)
     for index in selected.sorted() {
+      guard !closed else { return }
       let row = rows[index]
-      guard let requestId = row.tool.permission?.requestId, let option = row.option(allow: allow),
-        let finish = inFlight.begin(host: row.hostId, session: row.sessionId, target: .request(requestId))
-      else {
+      let outcome = await submit(row, allow: allow, inFlight: inFlight)
+      problems[index] = nil
+      switch outcome {
+      case .current: summary.sent += 1
+      case .gone: summary.gone += 1
+      case .skipped, .disconnected:
         summary.skipped += 1
+        problems[index] = outcome == .skipped ? .changed : .connection
+      case .readFailed, .sendFailed:
+        summary.failed += 1
+        problems[index] = outcome == .readFailed ? .read : .send
         continue
       }
-      defer {
-        finish()
-        row.refresh()
-      }
-      do {
-        let state = try await BatchAnswerScope.$active.withValue(true) {
-          try await Self.send(row, requestId: requestId, optionId: option.id)
-        }
-        switch state {
-        case .current: summary.sent += 1
-        case .gone: summary.gone += 1
-        case .skipped: summary.skipped += 1
-        }
-      } catch let error as HostRequestError where error.code == "not_found" {
-        summary.gone += 1
-      } catch {
-        summary.failed += 1
-      }
+      selected.remove(index)
+      finished.insert(index)
     }
     result = summary
   }
 
-  private static func send(_ row: Row, requestId: String, optionId: String) async throws -> State {
-    let before = row.check()
-    guard before == .current else { return before }
-    let latest = try await row.client.requests(row.sessionId)
-    let after = row.check()
-    guard after == .current else { return after }
-    let entries = latest.entries.map { ThreadEntry(json: $0) }
-    guard let entry = entries.first(where: { $0.id == row.tool.id }) else { return .gone }
-    let tool: ToolEntry
-    switch entry {
-    case .tool(let value): tool = value
-    case .botWorkRequest(let work) where work.waits && !work.lacksEditChanges: tool = work.syntheticToolEntry
-    default: return .skipped
+  private func submit(_ row: Row, allow: Bool, inFlight: InFlightAnswers) async -> State {
+    guard let requestId = row.tool.permission?.requestId,
+      let finish = inFlight.begin(host: row.hostId, session: row.sessionId, target: .request(requestId))
+    else { return .skipped }
+    defer {
+      finish()
+      row.refresh()
     }
-    guard tool == row.tool, tool.isBatchSafePermission(folder: row.folder) else { return .skipped }
-    try await row.client.respondToPermission(row.sessionId, requestId: requestId, optionId: optionId)
-    return .current
+    return await BatchAnswerScope.$active.withValue(true) {
+      let before = row.check()
+      guard before == .current else { return before }
+      var writing = false
+      do {
+        let latest = try await row.client.requests(row.sessionId)
+        guard !closed else { return .skipped }
+        let after = row.check()
+        guard after == .current else { return after }
+        let entries = latest.entries.map { ThreadEntry(json: $0) }.filter { $0.id == row.tool.id }
+        guard !entries.isEmpty else { return .gone }
+        guard entries.count == 1, case .tool(let tool) = entries[0], tool == row.tool,
+          let choices = Self.choices(tool, hostId: row.hostId, filter: row.filter, bot: row.bot)
+        else { return .skipped }
+        writing = true
+        try await row.client.respondToPermission(
+          row.sessionId, requestId: requestId, optionId: allow ? choices.allow : choices.deny)
+        return .current
+      } catch let error as HostRequestError where error.code == "not_found" {
+        return .gone
+      } catch {
+        return writing ? .sendFailed : .readFailed
+      }
+    }
   }
 }

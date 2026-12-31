@@ -29,33 +29,57 @@ struct OverviewAnswerPage: View {
 
   static func open(in app: AppModel) -> OverviewAnswerBatch? {
     let asks = app.requests.asks
+    let filter = app.hostFilter
     let items = app.requests.standing(in: app)
     guard items.count >= 2 else { return nil }
     return OverviewAnswerBatch.open(items.compactMap { item in
       let host = item.host
-      guard host.state.isConnected, let session = item.sessionId, let entry = item.entryId,
+      guard host.state.isConnected, !host.wasRemoved, let session = item.sessionId, let entry = item.entryId,
         case .permission(let tool)? = item.ask(asks), tool.id == entry
       else { return nil }
       let generation = host.welcomeGeneration
+      let rowId = item.id
       return .init(
         hostId: host.id, computer: host.displayName, sessionId: session, title: item.title, folder: item.folder,
-        tool: tool, client: host.client,
+        tool: tool, bot: botSource(item, asks: asks), filter: filter, client: host.client,
         check: { [weak app, weak host] in
           guard let app, let host, app.host(host.id) === host, host.state.isConnected, !host.wasRemoved,
             host.welcomeGeneration == generation, !app.lock.locked
-          else { return .skipped }
+          else { return .disconnected }
+          guard app.hostFilter == filter else { return .skipped }
           guard let current = asks.ask(host, session, entryId: entry) else { return .gone }
-          return current == .permission(tool) ? .current : .skipped
+          guard current == .permission(tool),
+            let live = app.requests.standing(in: app).first(where: { $0.id == rowId && $0.host === host }),
+            live.sessionId == session, !botSource(live, asks: asks)
+          else { return .skipped }
+          return .current
         },
         refresh: { [weak host] in host?.requestsMayDiffer(session) })
     })
   }
 
+  private static func botSource(_ item: NeedItem, asks: PendingAsks) -> Bool {
+    guard let session = item.sessionId, let entry = item.entryId,
+      !asks.isBotWork(item.host, session, entryId: entry) else { return true }
+    switch item.kind {
+    case .session(let summary): return summary.isBotMain || summary.isBotWork || summary.bot != nil
+    case .run(let need): return need.routine.botId?.isEmpty == false
+    case .task: return true
+    }
+  }
+
   var body: some View {
     NavigationStack {
       List {
-        ForEach(batch.rows.indices, id: \.self) { index in
-          row(batch.rows[index], index: index).plainRow()
+        if !app.lock.locked {
+          if batch.result != nil {
+            Text(verbatim: resultTitle).font(.headline)
+          }
+          ForEach(batch.rows.indices, id: \.self) { index in
+            if !batch.finished.contains(index) || batch.problems[index] != nil {
+              row(batch.rows[index], index: index).plainRow()
+            }
+          }
         }
       }
       .plainList()
@@ -84,10 +108,8 @@ struct OverviewAnswerPage: View {
           Task { await batch.confirm(inFlight: app.requests.inFlight) { await AppLock.mayAllow() } }
         }
       }
-      .alert(resultTitle, isPresented: Binding(get: { batch.result != nil }, set: { _ in })) {
-        Button("OK") { dismiss() }
-      }
     }
+    .yuyuProtectedSurface()
     .interactiveDismissDisabled(batch.busy)
   }
 
@@ -108,8 +130,8 @@ struct OverviewAnswerPage: View {
             Text(verbatim: row.title).font(.headline)
             Text(verbatim: row.computer).font(.footnote).foregroundStyle(Palette.ink2)
             Text(verbatim: line).font(.subheadline)
-            if let reason = subject.primaryReason {
-              Text(verbatim: reason).font(.footnote).foregroundStyle(Palette.ink2)
+            if let problem = batch.problems[index] {
+              problemLabel(problem).font(.footnote).foregroundStyle(Palette.danger).lineLimit(nil)
             }
           }
           .lineLimit(full ? nil : 2)
@@ -118,7 +140,7 @@ struct OverviewAnswerPage: View {
         .contentShape(Rectangle())
       }
       .accessibilityAddTraits(selected ? [.isSelected] : [])
-      .disabled(batch.busy)
+      .disabled(batch.busy || batch.finished.contains(index))
       Button {
         if !expanded.insert(index).inserted { expanded.remove(index) }
       } label: {
@@ -130,6 +152,15 @@ struct OverviewAnswerPage: View {
     .padding(.horizontal, 16)
     .padding(.vertical, 10)
     .background(selected ? Palette.controlTint : Color.clear)
+  }
+
+  private func problemLabel(_ problem: OverviewAnswerBatch.Problem) -> Text {
+    switch problem {
+    case .changed: Text("This request changed. Review it and confirm again.", tableName: "Yuyu")
+    case .connection: Text("This computer is offline.")
+    case .read: Text("Couldn't read the requests")
+    case .send: Text("The answer failed.")
+    }
   }
 
   private func action(allow: Bool) -> some View {

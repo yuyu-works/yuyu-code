@@ -9,11 +9,15 @@ private final class BatchComputer: HostChannel {
   let writes = Mutex<[JSONValue]>([])
   let fail = Mutex(false)
   let connected = Mutex(true)
+  let readFails = Mutex(false)
 
   func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
 
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
-    if method == "sessions.requests" { return ["entries": .array(entries.withLock { $0 })] }
+    if method == "sessions.requests" {
+      if readFails.withLock({ $0 }) { throw HostRequestError(code: "internal", message: "Read failed") }
+      return ["entries": .array(entries.withLock { $0 })]
+    }
     #expect(method == "permissions.respond")
     #expect(BatchAnswerScope.active)
     writes.withLock { $0.append(params) }
@@ -21,14 +25,14 @@ private final class BatchComputer: HostChannel {
     return .null
   }
 
-  static func read(_ request: String = "r", file: String = "notes", mustAsk: Bool = false) -> JSONValue {
+  static func read(_ request: String = "r", file: String = "notes", mustAsk: Bool = false, suffix: String = "") -> JSONValue {
     var permission: JSONObject = [
       "requestId": .string(request),
       "options": [
         ["kind": "allow_always", "id": "always", "name": "Always"],
         ["kind": "reject_always", "id": "never", "name": "Never"],
-        ["kind": "allow_once", "id": "yes", "name": "Allow once"],
-        ["kind": "reject_once", "id": "no", "name": "Deny"],
+        ["kind": "allow_once", "id": .string("yes" + suffix), "name": "Allow once"],
+        ["kind": "reject_once", "id": .string("no" + suffix), "name": "Deny"],
       ],
     ]
     if mustAsk { permission["mustAsk"] = true }
@@ -38,8 +42,8 @@ private final class BatchComputer: HostChannel {
     ]
   }
 
-  @MainActor func row(_ host: String, mustAsk: Bool = false) throws -> OverviewAnswerBatch.Row {
-    let entry = Self.read(mustAsk: mustAsk)
+  @MainActor func row(_ host: String, mustAsk: Bool = false, id: String? = nil) throws -> OverviewAnswerBatch.Row {
+    let entry = Self.read(id ?? host, mustAsk: mustAsk, suffix: host)
     entries.withLock { $0 = [entry] }
     guard case .tool(let tool) = ThreadEntry(json: try #require(entry.objectValue)) else {
       throw CancellationError()
@@ -74,13 +78,13 @@ struct OverviewAnswerBatchTests {
     await page.confirm(inFlight: InFlightAnswers(), authorize: { true })
     #expect(page.result?.gone == 1 && page.result?.sent == 1)
     #expect(a.writes.withLock { $0.isEmpty })
-    #expect(b.writes.withLock { $0 } == [["sessionId": "same", "requestId": "r", "optionId": "yes"]])
+    #expect(b.writes.withLock { $0 } == [["sessionId": "same", "requestId": "B", "optionId": "yesB"]])
 
     let next = try open(a, b)
     next.ask(allow: true)
     await next.confirm(inFlight: InFlightAnswers()) {
       a.entries.withLock { $0 = [BatchComputer.read("later")] }
-      b.entries.withLock { $0 = [BatchComputer.read(file: "changed")] }
+      b.entries.withLock { $0 = [BatchComputer.read("B", file: "changed", suffix: "B")] }
       return true
     }
     #expect(next.result?.sent == 0)
@@ -100,8 +104,8 @@ struct OverviewAnswerBatchTests {
     await page.confirm(inFlight: InFlightAnswers(), authorize: { false })
     await page.confirm(inFlight: InFlightAnswers(), authorize: { true })
     #expect(page.result?.failed == 1 && page.result?.sent == 1)
-    for host in [a, b] {
-      #expect(host.writes.withLock { $0 } == [["sessionId": "same", "requestId": "r", "optionId": "no"]])
+    for (host, id) in [(a, "A"), (b, "B")] {
+      #expect(host.writes.withLock { $0 } == [["sessionId": "same", "requestId": .string(id), "optionId": .string("no" + id)]])
     }
   }
 
@@ -117,6 +121,94 @@ struct OverviewAnswerBatchTests {
     a.connected.withLock { $0 = true }
     #expect(page.result?.skipped == 1 && page.result?.sent == 1)
     #expect(a.writes.withLock { $0.isEmpty } && b.writes.withLock { $0.count } == 1)
+  }
+
+  @Test func onlyPlainPermissionsInTheCurrentScope() throws {
+    let base = try BatchComputer().row("A").tool
+    func eligible(_ edit: (inout ToolEntry) -> Void) -> Bool {
+      var tool = base
+      edit(&tool)
+      return OverviewAnswerBatch.choices(tool, hostId: "A", filter: "A", bot: false) != nil
+    }
+    #expect(!eligible { tool in
+      tool.question = "Pick one"
+      tool.permission?.options = [.init(id: "choice-0", name: "A", kind: .allowOnce),
+                                  .init(id: "choice-1", name: "B", kind: .allowOnce)]
+    })
+    #expect(!eligible { $0.question = "Confirm\\nPublish?" })
+    #expect(!eligible { $0.permission?.options.append(.init(id: "other", name: "B", kind: .allowOnce)) })
+    #expect(!eligible { $0.permission?.options.removeAll { $0.kind == .rejectOnce } })
+    #expect(!eligible { $0.permission?.commandPreview = "ls" })
+    #expect(!eligible { $0.description = "Extra" })
+    #expect(!eligible { $0.commandInput = "{}" })
+    #expect(!eligible { $0.rawInput = String(repeating: "a", count: 61) })
+    #expect(!eligible { $0.rawInput = String(repeating: "宽", count: 31) })
+    #expect(eligible { $0.rawInput = String(repeating: "a", count: 60) })
+    #expect(eligible { $0.toolKind = .execute; $0.rawInput = "ls"; $0.permission?.risky = false })
+    #expect(!eligible { $0.toolKind = .execute; $0.rawInput = "ls && pwd" })
+    #expect(OverviewAnswerBatch.choices(base, hostId: "A", filter: "B", bot: false) == nil)
+    #expect(OverviewAnswerBatch.choices(base, hostId: "A", filter: nil, bot: true) == nil)
+    var raw = try #require(BatchComputer.read().objectValue)
+    raw["content"] = [["type": "diff", "path": "a.ts", "oldText": "a", "newText": "b"]]
+    guard case .tool(let edit) = ThreadEntry(json: raw) else { throw CancellationError() }
+    #expect(edit.content.count == 1)
+    #expect(OverviewAnswerBatch.choices(edit, hostId: "A", filter: nil, bot: false) == nil)
+    var codex = base
+    codex.permission?.options = [.init(id: "cancel", name: "Stop", kind: .rejectOnce),
+                                  .init(id: "once", name: "Once", kind: .allowOnce),
+                                  .init(id: "decline", name: "Continue", kind: .rejectOnce)]
+    #expect(OverviewAnswerBatch.choices(codex, hostId: "A", filter: nil, bot: false)?.deny == "decline")
+  }
+
+  @Test func aRetrySendsOnlyTheFailedOriginal() async throws {
+    let a = BatchComputer(), b = BatchComputer()
+    let page = try open(a, b)
+    a.fail.withLock { $0 = true }
+    page.ask(allow: true)
+    await page.confirm(inFlight: InFlightAnswers(), authorize: { true })
+    #expect(page.problems[0] == .send)
+    #expect(page.selected == Set([0]))
+    page.toggle(1)
+    a.fail.withLock { $0 = false }
+    page.ask(allow: true)
+    await page.confirm(inFlight: InFlightAnswers(), authorize: { true })
+    #expect(a.writes.withLock { $0.count } == 2)
+    #expect(b.writes.withLock { $0.count } == 1)
+    #expect(page.problems.isEmpty)
+  }
+
+  @Test func identicalRequestIdsOnDifferentComputersStayIndependent() async throws {
+    let a = BatchComputer(), b = BatchComputer()
+    let first = try a.row("A", id: "same")
+    let second = try b.row("B", id: "same")
+    let page = try #require(OverviewAnswerBatch.open([first, second]))
+    page.toggle(0)
+    page.toggle(1)
+    a.readFails.withLock { $0 = true }
+    page.ask(allow: false)
+    await page.confirm(inFlight: InFlightAnswers(), authorize: { false })
+    #expect(page.problems[0] == .read)
+    #expect(page.selected == Set([0]))
+    #expect(b.writes.withLock { $0 } == [["sessionId": "same", "requestId": "same", "optionId": "noB"]])
+    a.readFails.withLock { $0 = false }
+    a.entries.withLock { $0 = [BatchComputer.read("same", file: "changed", suffix: "A")] }
+    page.ask(allow: false)
+    await page.confirm(inFlight: InFlightAnswers(), authorize: { false })
+    #expect(page.problems[0] == .changed)
+    #expect(a.writes.withLock { $0.isEmpty })
+    #expect(b.writes.withLock { $0.count } == 1)
+  }
+
+  @Test func switchingScopeDuringVerificationDropsTheSelection() async throws {
+    let a = BatchComputer(), b = BatchComputer()
+    let page = try open(a, b)
+    page.ask(allow: true)
+    await page.confirm(inFlight: InFlightAnswers()) {
+      page.invalidate()
+      return true
+    }
+    #expect(page.selected.isEmpty && page.pending == nil)
+    #expect(a.writes.withLock { $0.isEmpty } && b.writes.withLock { $0.isEmpty })
   }
 
   @Test nonisolated func unreadBatchAnswerIsNotReplayedOnResume() async throws {
