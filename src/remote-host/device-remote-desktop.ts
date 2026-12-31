@@ -365,8 +365,9 @@ export function bridgeRemoteDesktopDataLane(
     setTimeout(() => dedicated.release('here'), FAREWELL_MS).unref?.()
   }
   // A refusal needs the same time as a goodbye, or the device sees a lost line and tries again.
-  const refused = (): void => {
+  const refused = (channel: string): void => {
     if (!dedicated || leaving.signal.aborted) return
+    if (channel === CLIP_CHANNEL) return void optional.add(channel)
     leaving.abort()
     dedicated.leaving()
     setTimeout(() => dedicated.rejected(), FAREWELL_MS).unref?.()
@@ -417,7 +418,7 @@ export function bridgeRemoteDesktopDataLane(
     if (!port) {
       log('info', `${stage} unavailable`)
       request.reject(unavailable())
-      if (!extra) refused()
+      refused(channel)
       return
     }
 
@@ -545,7 +546,7 @@ export function bridgeRemoteDesktopDataLane(
         if (settled) return
         settled = true
         dedicated?.signal.removeEventListener('abort', aborted)
-        if (!extra && !stream && !dedicated?.signal.aborted) refused()
+        if (!stream && !dedicated?.signal.aborted) refused(channel)
         resolve()
       }
       dedicated?.signal.addEventListener('abort', aborted, { once: true })

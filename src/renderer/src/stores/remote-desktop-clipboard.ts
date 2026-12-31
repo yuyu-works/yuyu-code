@@ -62,28 +62,19 @@ export class DesktopClipboard extends ViewerClipboard {
     { captureShortcuts = false, dom = true }: { captureShortcuts?: boolean; dom?: boolean } = {},
   ) {
     const pasteModifier =
-      dom && this.supportsImages
+      dom && this.supportsImages && key.code === 'KeyV' && !key.isComposing && key.keyCode !== 229
         ? window.kettu.platform === 'darwin'
           ? 'meta'
           : 'ctrl'
         : undefined
-    if (this.captured && action === 'up' && key.code === 'KeyV') {
-      const down = tracker.plan('down', this.captured, { mode: 'control', captureShortcuts: true })
-      this.captured = undefined
-      const up = tracker.plan('up', key, { mode: 'control', captureShortcuts: true })
-      return { ...up, events: [...down.events, ...up.events] }
-    }
+    const pending =
+      this.captured && (action === 'down' || key.code === 'KeyV')
+        ? this.fromEvent(tracker, false, '')
+        : undefined
     const plan = tracker.plan(action, key, { mode: 'control', captureShortcuts, pasteModifier })
-    if (action === 'down')
-      this.captured =
-        pasteModifier &&
-        captureShortcuts &&
-        key.code === 'KeyV' &&
-        !plan.intercept &&
-        !key.isComposing &&
-        key.keyCode !== 229
-          ? key
-          : undefined
+    if (pending) plan.events.unshift(...pending)
+    if (action === 'down' && pasteModifier && captureShortcuts && !plan.intercept)
+      this.captured = key
     return plan
   }
   override cancelInput(all = false): void {

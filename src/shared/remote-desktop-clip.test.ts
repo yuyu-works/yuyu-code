@@ -1,13 +1,22 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Channel } from './remote/channel'
 import { StreamMux, type MuxStream } from './remote/stream-mux'
-import { ViewerClipLane } from './remote-desktop-clip-lane'
+import { ViewerClipLane, writeClipFrame } from './remote-desktop-clip-lane'
 import {
+  REMOTE_DESKTOP_ID,
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   type RemoteDesktopHostToViewerControl,
 } from './remote-desktop'
 import vectors from './remote/rd-clip-vectors.json'
-import { ClipDecoder, ClipTransfer, clipFrame, imageInfo, ClipPace } from './remote-desktop-clip'
+import {
+  CLIP_CHANNEL,
+  CLIP_WINDOW,
+  ClipDecoder,
+  ClipTransfer,
+  clipFrame,
+  imageInfo,
+  ClipPace,
+} from './remote-desktop-clip'
 import { ViewerClipboard, type ClipboardNotice } from './remote-desktop-viewer-clipboard'
 const png = Uint8Array.from(
   Buffer.from(
@@ -170,9 +179,15 @@ describe('rd/clip', () => {
     }
   })
   for (const side of ['host', 'viewer'])
-    it.each([7000, 4090, 4089, 100])(
-      `limits ${side} clipboard traffic at the channel outlet for %i video bytes`,
-      async (size) => {
+    it.each([
+      [7000, 0],
+      [7000, 730],
+      [4090, 0],
+      [4089, 0],
+      [100, 0],
+    ])(
+      `limits ${side} clipboard traffic at the channel outlet for %i video bytes and %i ms credit delay`,
+      async (size, delay) => {
         vi.useFakeTimers()
         const pace = new ClipPace()
         let video = 0,
@@ -186,8 +201,44 @@ describe('rd/clip', () => {
           )
         const screen = channel((n) => (video += n)),
           clip = channel((n) => (images += n))
+        const sender = new StreamMux({
+          role: 'initiator',
+          transport: {
+            sendJson: async (msg) => {
+              receiver.handleJson(msg)
+            },
+            sendBytes: async (stream, data, start) => {
+              if (start && !start()) return
+              await clip.send({ kind: 'bytes', stream, data })
+              receiver.handleBytes(stream, data)
+            },
+          },
+        })
+        const receiver = new StreamMux({
+          role: 'responder',
+          transport: {
+            sendJson: async (msg) => {
+              if (delay && msg.type === 'lane.credit')
+                setTimeout(() => sender.handleJson(msg), delay)
+              else sender.handleJson(msg)
+            },
+            sendBytes: async () => {},
+          },
+          onIncoming(req) {
+            const stream = req.accept({ initWindow: CLIP_WINDOW })
+            stream.onData((part) => stream.consume(part.length))
+          },
+        })
+        const stream = await sender.openStream(
+          {
+            kind: 'plugin',
+            pluginId: REMOTE_DESKTOP_ID,
+            channel: CLIP_CHANNEL,
+          },
+          { initWindow: CLIP_WINDOW },
+        )
         const write = async (data: Uint8Array) => {
-          if (data[1] === 3) await clip.send({ kind: 'bytes', stream: 3, data })
+          if (data[1] === 3) await writeClipFrame(stream, data)
         }
         const link = new ClipTransfer({ pace, image: async () => {}, write })
         const viewer = new ViewerClipboard({
@@ -221,6 +272,8 @@ describe('rd/clip', () => {
         } finally {
           viewer.reset()
           link.close()
+          sender.close()
+          receiver.close()
           vi.useRealTimers()
         }
       },
@@ -350,15 +403,16 @@ describe('rd/clip', () => {
       expect(writes).toEqual(reason === 'normal' ? ['text', 'image'] : ['text'])
     },
   )
-  it.each(['before', 'after', 'changed', 'screen'])(
+  it.each(['before', 'after', 'changed', 'pending', 'screen'])(
     'keeps receiving across a viewer focus change %s',
     async (when) => {
       let stamp = 1
+      const sample = Promise.withResolvers<number>()
       const writes = vi.fn(async () => {})
       const notices: (ClipboardNotice | null)[] = []
       const viewer = new ViewerClipboard({
         own: {
-          sequence: async () => stamp,
+          sequence: () => (when === 'pending' ? sample.promise : Promise.resolve(stamp)),
           read: async () => ({ kind: 'none' }),
           write: async () => {},
           writeImage: writes,
@@ -380,15 +434,23 @@ describe('rd/clip', () => {
       }
       viewer.cancelInput()
       if (when !== 'screen') viewer.windowFocus(false)
-      if (when === 'changed') stamp++
-      if (when === 'before' || when === 'changed') {
+      await Promise.resolve()
+      if (when === 'changed' || when === 'pending') stamp++
+      if (when !== 'after' && when !== 'screen') {
         push(offer(1))
+        if (when === 'pending') {
+          const asked = vi.fn()
+          void want.promise.then(asked)
+          await new Promise((resolve) => setImmediate(resolve))
+          expect.soft(asked).toHaveBeenCalledOnce()
+          sample.resolve(stamp)
+        }
         await want.promise
       }
       push(clipFrame(3, 1, 0, png))
       await new Promise((resolve) => setImmediate(resolve))
       viewer.windowFocus(true)
-      if (when === 'changed') {
+      if (when === 'changed' || when === 'pending') {
         expect(writes).not.toHaveBeenCalled()
         const notice = notices.at(-1)
         expect(notice?.kind).toBe('imageBlocked')
