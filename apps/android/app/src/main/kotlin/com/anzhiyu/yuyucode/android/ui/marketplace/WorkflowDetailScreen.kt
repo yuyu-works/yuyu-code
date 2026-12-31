@@ -691,6 +691,16 @@ fun WorkflowDetailScreen(
                                 }
                             }
                         }
+                    } else if (workflow == null && !loading && error.isNullOrBlank() && !snapshot.awaitingMatchingRead) {
+                        item {
+                            YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
+                                Text(
+                                    text = YuyuStrings.t("Couldn't read the file"),
+                                    style = YuyuType.facts,
+                                    color = colors.dangerStrong,
+                                )
+                            }
+                        }
                     }
 
                     // 4. 步骤流程图可视化预览
