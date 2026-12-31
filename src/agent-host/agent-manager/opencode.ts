@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { open } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentProvider } from '@shared/agent-host'
@@ -110,6 +111,34 @@ export async function stopOpenCodeAccounts(
   await Promise.all(children.map(([child, slot]) => stop(slot, child)))
 }
 
+// Match OpenCode's active-first order when it does not expose the stored active flag.
+function usageOwner(provider: AgentProvider): string | null {
+  const selected = provider.accounts.find((account) => account.active) ?? provider.accounts[0]
+  if (!selected?.id || selected.needsAuth) return null
+  return createHash('sha256')
+    .update(JSON.stringify([provider.id, selected.method, selected.id]))
+    .digest('hex')
+}
+
+/** Bind each window to the credential used for that reading, including offline history. */
+export function setOpenCodeLimits(slot: Slot, providers: AgentProvider[]): void {
+  slot.pendingOpenCodeLimits = []
+  slot.openCodeUsageOwners.clear()
+  slot.limits.clear()
+  for (const provider of providers) {
+    const owner = usageOwner(provider)
+    for (const limit of provider.usage?.limits ?? []) {
+      const window = `${provider.id}:${limit.window}`
+      slot.limits.set(window, {
+        ...limit,
+        window,
+        label: `${provider.name} · ${limit.label}`,
+      })
+      if (owner) slot.openCodeUsageOwners.set(window, owner)
+    }
+  }
+}
+
 /** Carry forward only the account state and usage that still belong to this provider. */
 export function mergeOpenCodeProvider(
   slot: Slot,
@@ -135,18 +164,16 @@ export function mergeOpenCodeProvider(
       usage: { ...previous.usage, state: 'error' as const, error: provider.usage.error },
     }
   }
-  // On cold start, `slot.providers` is empty while persisted limits are already restored in
-  // `slot.limits`; preserve matching historical limits on a transient usage read error.
-  if (
-    provider.usage?.state === 'error' &&
-    !previous &&
-    coldStart &&
-    accounts.some((account) => !account.needsAuth)
-  ) {
+  if (provider.usage?.state === 'error' && !previous && coldStart) {
+    const owner = usageOwner(provider)
+    if (!owner) return provider
     const prefix = `${provider.id}:`
     const labelPrefix = `${provider.name} · `
-    const restoredLimits = [...slot.limits.values()]
-      .filter((limit) => limit.window.startsWith(prefix))
+    const restoredLimits = slot.pendingOpenCodeLimits
+      .filter(
+        (limit) =>
+          limit.window.startsWith(prefix) && slot.openCodeUsageOwners.get(limit.window) === owner,
+      )
       .map((limit) => ({
         ...limit,
         window: limit.window.slice(prefix.length),

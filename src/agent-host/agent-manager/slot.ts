@@ -268,6 +268,9 @@ export class Slot {
    */
   credentialExpired = false
   account: AgentAccount | null = null
+  /** Keep restored usage out of status until the CLI confirms the selected credentials. */
+  pendingOpenCodeLimits: PlanLimit[] = []
+  openCodeUsageOwners = new Map<string, string>()
   providers: AgentProvider[] = []
   providersError: string | null = null
   providersRun: Promise<void> | null = null
@@ -631,7 +634,11 @@ export function rememberedEntry(
 ): AgentsFile['agents'][AgentId] | null {
   if (slot.def.external) return null
   const account = slot.account?.kind === 'none' ? null : slot.account
-  const limits = officialDisabled ? [] : [...slot.limits.values()]
+  const limits = officialDisabled
+    ? []
+    : slot.pendingOpenCodeLimits.length > 0
+      ? slot.pendingOpenCodeLimits
+      : [...slot.limits.values()]
   const balances = officialDisabled ? [] : slot.balances
   const init = slot.initRecord
   const signIn = slot.answeredSignIn
@@ -652,6 +659,9 @@ export function rememberedEntry(
     ? {
         account,
         limits,
+        ...(limits.length > 0 && slot.openCodeUsageOwners.size > 0
+          ? { openCodeUsageOwners: Object.fromEntries(slot.openCodeUsageOwners) }
+          : {}),
         ...(balances.length > 0 ? { balances } : {}),
         ...(init ? { init } : {}),
         ...(slot.apiKey ? { apiKey: true } : {}),

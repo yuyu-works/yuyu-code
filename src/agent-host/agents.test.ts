@@ -75,7 +75,7 @@ import { BUNDLED } from './harness-versions'
 import { Diagnostics } from './diagnostics'
 import { CliVersions, type CliVersion } from './installed-cli'
 import { EnvironmentService } from './shell-env'
-import type { AgentsFile, JsonFile } from './storage'
+import { parseAgentsFile, type AgentsFile, type JsonFile } from './storage'
 import type { VendorUsage } from './vendor-usage/common'
 import { cursorTurnOutcome, parseCursorUsage } from './vendor-usage/cursor'
 import type { WindowsNvmProxyFs } from './windows-nvm-proxy'
@@ -4463,7 +4463,9 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
     let usageCalls = 0
     let credentialId = 'cred_oc_1'
 
-    const agents = new AgentManager({
+    const snapshots: AgentsFile[] = []
+    const deps: ConstructorParameters<typeof AgentManager>[0] = {
+      remember: (file) => snapshots.push(file),
       catalog: [OPENCODE],
       platform: process.platform,
       nodeRuntime,
@@ -4558,47 +4560,66 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
       status: () => {},
       processes: () => {},
       authCommands: () => {},
-    })
+    }
 
+    const source = new AgentManager(deps)
+    usageMode = 'ready'
+    try {
+      await source.list()
+      await source.refreshLimits('opencode')
+    } finally {
+      await source.stopAll()
+    }
+    const json = JSON.stringify(snapshots.at(-1))
+    expect(json).not.toContain(credentialId)
+    const saved = parseAgentsFile(JSON.parse(json))
+    if (typeof saved === 'string') throw new Error(saved)
+    const entry = saved.agents.opencode!
+    expect(entry.limits.map((limit) => limit.usedPercent)).toEqual([25, 40])
+    usageMode = 'error'
+
+    for (const changed of [true, false]) {
+      const restarted = new AgentManager(deps)
+      credentialId = changed ? 'cred_oc_2' : 'cred_oc_1'
+      try {
+        await restarted.list()
+        const legacy = { account: entry.account, limits: entry.limits }
+        restarted.restore(changed ? saved : { version: 1, agents: { opencode: legacy } })
+        expect(restarted.status('opencode').limits).toEqual([])
+        await restarted.refreshLimits('opencode')
+        const status = restarted.status('opencode')
+        expect(status.providers?.[0]?.accounts[0]?.id).toBe(credentialId)
+        expect(status.providers?.[0]?.usage).toMatchObject({ state: 'error', limits: [] })
+        expect(status.limits).toEqual([])
+      } finally {
+        await restarted.stopAll()
+      }
+    }
+    integrationCalls = 0
+    usageCalls = 0
+    const agents = new AgentManager(deps)
     try {
       await agents.list()
-      // Restore historical persisted limits from agents.json (cold start: slot.providers is empty).
-      agents.restore({
-        version: 1,
-        agents: {
-          opencode: {
-            account: { kind: 'external', label: 'OpenCode', email: null },
-            limits: [
-              {
-                window: 'opencode:rolling',
-                label: 'OpenCode · Rolling',
-                usedPercent: 18,
-                resetsAt: Date.parse('2026-12-20T12:00:00Z'),
-                state: 'ok',
-                observedAt: 1_700_000_000_000,
-              },
-            ],
-          },
-        },
-      })
+      agents.restore(saved)
+      expect(agents.status('opencode').limits).toEqual([])
 
       // 1. Offline / error on cold start must preserve restored historical limits without double-prefixing.
       await agents.refreshLimits('opencode')
       expect(integrationCalls).toBe(1)
       expect(usageCalls).toBe(1)
       const afterError = agents.status('opencode')
-      expect(afterError.limits).toHaveLength(1)
+      expect(afterError.limits).toHaveLength(2)
       expect(afterError.limits[0]).toMatchObject({
         window: 'opencode:rolling',
         label: 'OpenCode · Rolling',
-        usedPercent: 18,
+        usedPercent: 25,
       })
       expect(afterError.providers?.[0]?.usage?.state).toBe('error')
-      expect(afterError.providers?.[0]?.usage?.limits).toHaveLength(1)
+      expect(afterError.providers?.[0]?.usage?.limits).toHaveLength(2)
       expect(afterError.providers?.[0]?.usage?.limits[0]).toMatchObject({
         window: 'rolling',
         label: 'Rolling',
-        usedPercent: 18,
+        usedPercent: 25,
       })
 
       // 2. Network recovers immediately: non-forced refresh must NOT be blocked by the 60s cooldown.

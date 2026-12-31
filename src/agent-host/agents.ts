@@ -282,6 +282,7 @@ import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-
 import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
 import {
   mergeOpenCodeProvider,
+  setOpenCodeLimits,
   openCodeAccountsBlocked,
   openCodeAccountSignal,
   openCodeClientFor,
@@ -6500,6 +6501,7 @@ export class AgentManager {
     slot.balances = []
     if (slot.def.id === 'deepseek') slot.invalidateBalance()
     if (slot.def.id === 'opencode') {
+      setOpenCodeLimits(slot, [])
       slot.providersReadAt = 0
       slot.providersNextReadAt = 0
       slot.providersError = null
@@ -7540,6 +7542,14 @@ export class AgentManager {
       slot.subscription = entry.subscription ?? null
       if (restoreLimitsOwner(slot, entry.limitsOwner)) pruned = true
       if (slot.limits.size !== kept.length) pruned = true
+      if (slot.def.id === 'opencode') {
+        slot.openCodeUsageOwners = new Map(Object.entries(entry.openCodeUsageOwners ?? {}))
+        slot.pendingOpenCodeLimits = kept.filter((limit) =>
+          slot.openCodeUsageOwners.has(limit.window),
+        )
+        if (slot.pendingOpenCodeLimits.length !== kept.length) pruned = true
+        slot.limits.clear()
+      }
       slot.remembered = rememberedJson(slot, officialDisabled)
       if (slot.def.id === 'antigravity') this.usageLimits.decideSignIn(slot)
       this.emit(slot)
@@ -8092,19 +8102,7 @@ export class AgentManager {
       const hasUsageError =
         !officialDisabled && providers.some((provider) => provider.usage?.state === 'error')
       slot.providersNextReadAt = hasUsageError ? 0 : now + this.timings.limitsMs
-      slot.limits.clear()
-      if (!officialDisabled) {
-        for (const provider of providers) {
-          for (const limit of provider.usage?.limits ?? []) {
-            const window = `${provider.id}:${limit.window}`
-            slot.limits.set(window, {
-              ...limit,
-              window,
-              label: `${provider.name} · ${limit.label}`,
-            })
-          }
-        }
-      }
+      setOpenCodeLimits(slot, slot.providers)
       const connected = providers
         .filter((provider) => provider.accounts.some((a) => !a.needsAuth))
         .sort((a, b) => a.id.localeCompare(b.id))
