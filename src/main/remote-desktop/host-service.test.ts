@@ -8541,6 +8541,92 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(client.connected).toBe(false)
     expect(images).toHaveLength(0)
   })
+  it.each(['normal', 'blur', 'click', 'select', 'read-only', 'takeover', 'write'] as const)(
+    'checks the original paste target for files during %s at final delivery',
+    async (change) => {
+      const dir = await mkdtemp(join(tmpdir(), 'rd-file-finish-'))
+      onTestFinished(() => rm(dir, { recursive: true, force: true }))
+      const entered = Promise.withResolvers<void>(),
+        resume = Promise.withResolvers<void>()
+      const delay = () => {
+        entered.resolve()
+        return resume.promise
+      }
+      const written: string[][] = []
+      const shelf = new FileShelf({
+        data: () => dir,
+        downloads: () => dir,
+        read: async () => [],
+        mark: async () => {
+          if (change !== 'write') await delay()
+        },
+        write: async (paths) => {
+          if (change === 'write') await delay()
+          written.push(paths)
+        },
+        show() {},
+      })
+      const call: PageFileCall = async (r) => {
+        if (r.op === 'inspect')
+          return {
+            source: 'source',
+            offer: { kind: 'files', names: ['note.txt'], count: 1, total: 3 },
+          }
+        if (r.op !== 'transfer') return null
+        const target = resolveFiles('paired', {
+          op: 'push-file',
+          targetDir: 'rd-clip:' + r.token + ':0',
+          filename: 'note.txt',
+        })
+        await writeFile(join(String(target?.targetDir), 'note.txt'), 'one')
+        return 'done'
+      }
+      const s = await setup('control', false, 'win32', true, true, { shelf, call })
+      await vi.waitFor(() => expect(s.client.connected).toBe(true))
+      await s.client.pasteFiles()
+      await entered.promise
+      try {
+        if (change === 'blur' || change === 'write') s.viewer.write({ type: 'input.releaseAll' })
+        if (change === 'click') s.viewer.write(down)
+        if (change === 'select') s.viewer.write({ type: 'session.selectDisplay', displayIndex: 1 })
+        if (change === 'read-only') s.viewer.write({ type: 'session.setMode', mode: 'view' })
+        if (change === 'takeover') {
+          const other = createMemoryPortPair()
+          s.service.connectDataLanePort(
+            { deviceId: 'other', deviceName: 'Other', via: 'p2p', role: 'owner' },
+            'rd/control',
+            { viewerId: 'rd_other', mode: 'control', takeOver: true },
+            other.host,
+          )
+          await vi.waitFor(() =>
+            expect(s.service.getStatus().activeController?.viewerId).toBe('rd_other'),
+          )
+        } else expect(await s.viewer.readUp(1000)).toBe(true)
+      } finally {
+        resume.resolve()
+      }
+      if (change === 'read-only' || change === 'takeover' || change === 'select') {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        expect(written).toEqual([])
+      } else {
+        await vi.waitFor(() =>
+          expect(s.shown.some((m) => m.type === 'clipboard.files' && m.status !== 'ready')).toBe(
+            true,
+          ),
+        )
+        expect(written).toHaveLength(1)
+        expect(s.shown).toContainEqual(
+          expect.objectContaining({
+            type: 'clipboard.files',
+            status: change === 'normal' ? 'done' : 'stored',
+          }),
+        )
+      }
+      expect(
+        s.inputs().filter((m) => m.event.kind === 'key' && m.event.code === 'KeyV'),
+      ).toHaveLength(change === 'normal' ? 1 : 0)
+    },
+  )
   it('binds file grants to the controlling desktop and revokes them on lane close', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'rd-file-lane-'))
     onTestFinished(() => rm(dir, { recursive: true, force: true }))

@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { mkdtemp, readFile, writeFile, mkdir, symlink, readdir, utimes, rm } from 'node:fs/promises'
 import { join, basename } from 'node:path'
 import { tmpdir } from 'node:os'
+import { ClipboardShare } from './clipboard'
 import { FileShelf, HostClipboardFiles, PageFiles } from './clipboard-files'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
 import { ClipTransfer } from '@shared/remote-desktop-clip'
@@ -325,6 +326,116 @@ describe('desktop clipboard files', () => {
     expect(await readFile(join(f.download, 'a'), 'utf8')).toBe('other')
   })
 
+  it('uses the first file read as a baseline and prompts once per new copy of the same item', async () => {
+    const f = await fixture()
+    const path = join(f.root, 'test.txt')
+    await writeFile(path, 'text')
+    f.system.read = async () => [path]
+    let stamp = 1
+    const offered: Uint8Array[] = []
+    const files = new HostClipboardFiles(f.shelf, {
+      active: () => true,
+      focused: () => true,
+      paste: async () => {},
+      grant() {},
+      status() {},
+    })
+    const link = new ClipTransfer({
+      write: async (packet) => {
+        if (packet[1] === 1) offered.push(packet)
+      },
+      files,
+      image: async () => {},
+    })
+    const clip = { link, files, aim() {}, start() {}, close() {}, picture() {}, blur() {} }
+    const board = {
+      read: async () => ({ kind: 'none' as const }),
+      write: async () => {},
+      sequence: async () => stamp,
+    }
+    const share = new ClipboardShare(board, vi.fn())
+    const peer = { viewerId: 'x', clip: () => clip, send: vi.fn() }
+    share.follow(peer)
+    onTestFinished(() => {
+      share.follow(null)
+      link.close()
+    })
+    const poll = () => share['look'](peer, true)
+    await poll()
+    expect.soft(offered).toHaveLength(0)
+    stamp++
+    await poll()
+    link.cancel()
+    await poll()
+    expect.soft(offered).toHaveLength(1)
+    stamp++
+    await poll()
+    await poll()
+    expect(offered).toHaveLength(2)
+  })
+  it('preserves an unconsumed text while file reads race and resends it after a file copy', async () => {
+    const f = await fixture()
+    const path = join(f.root, 'test.txt')
+    await writeFile(path, 'text')
+    const wait = Promise.withResolvers<string[]>()
+    let delayed = false
+    let stamp = 1
+    let text = ''
+    f.system.read = async () => {
+      if (stamp === 2 && !delayed) {
+        delayed = true
+        return wait.promise
+      }
+      return stamp === 3 ? [path] : []
+    }
+    const files = new HostClipboardFiles(f.shelf, {
+      active: () => true,
+      focused: () => true,
+      paste: async () => {},
+      grant() {},
+      status() {},
+    })
+    const link = new ClipTransfer({ write: async () => {}, files, image: async () => {} })
+    const clip = { link, files, aim() {}, start() {}, close() {}, picture() {}, blur() {} }
+    const board = {
+      read: async () => (text ? { kind: 'text' as const, text } : { kind: 'none' as const }),
+      write: async () => {},
+      sequence: async () => stamp,
+    }
+    const share = new ClipboardShare(board, vi.fn())
+    const sent: unknown[] = []
+    const peer = {
+      viewerId: 'x',
+      clip: () => clip,
+      send: (message: unknown) => void sent.push(message),
+    }
+    share.follow(peer)
+    onTestFinished(() => {
+      share.follow(null)
+      link.close()
+    })
+    const poll = () => share['look'](peer, true)
+    await poll()
+    text = 'A'
+    stamp++
+    const first = poll()
+    await new Promise((resolve) => setImmediate(resolve))
+    await poll()
+    wait.resolve([])
+    await first
+    await poll()
+    expect.soft(sent).toHaveLength(1)
+    text = ''
+    stamp++
+    await poll()
+    text = 'A'
+    stamp++
+    await poll()
+    expect(sent).toEqual([
+      expect.objectContaining({ text: 'A' }),
+      expect.objectContaining({ text: 'A' }),
+    ])
+  })
   it('cleans only old owned batches without following links', async () => {
     const { shelf, root } = await fixture()
     const expired = await shelf.batch(),

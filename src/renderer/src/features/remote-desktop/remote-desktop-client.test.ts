@@ -2208,6 +2208,51 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot().viewerError?.code).toBe('frame_timeout')
   })
 
+  it.each(['image', 'file', 'switch'] as const)(
+    'orders a mixed %s paste and following input at the session entry',
+    async (kind) => {
+      const check = Promise.withResolvers<null>()
+      const files = vi.fn(() => check.promise)
+      const clipboard = { read: async () => ({ kind: 'private' }), write: vi.fn(), files }
+      vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
+      const t = await paintedSession()
+      t.fake.handle.writeClip = vi.fn(async () => {})
+      t.control({
+        type: 'session.ready',
+        viewerId: 'v',
+        mode: 'control',
+        codec: 'jpeg',
+        hardware: false,
+        width: 800,
+        height: 600,
+        displays: screens,
+        activeDisplayIndex: 0,
+        clipboard: true,
+        capabilities: ['clipboard.image', 'clipboard.files'],
+      })
+      t.fake.emit({ type: 'clip', viewerId: 'v', open: true, files: true })
+      const image = kind === 'image'
+      pasteIntoRemoteDesktop('pointer', 'A', [
+        new File(['x'], image ? 'p.png' : 'f.txt', { type: image ? 'image/png' : 'text/plain' }),
+      ])
+      sendRemoteDesktopInput('pointer', enter)
+      await vi.advanceTimersByTimeAsync(0)
+      if (image) expect.soft(files).not.toHaveBeenCalled()
+      else {
+        expect.soft(files).toHaveBeenCalledOnce()
+        expect.soft(t.inputs()).toEqual([])
+      }
+      if (kind === 'switch') {
+        await selectRemoteDesktopDisplay('pointer', 1)
+        t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+        t.frame(2, false, 1)
+        await flushMicrotasks()
+      }
+      check.resolve(null)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual(kind === 'switch' ? [] : [{ kind: 'text', text: 'A' }, enter])
+    },
+  )
   it('drops pastes and input queued for a previous picture even after the next draw', async () => {
     const t = await paintedSession()
     const read = createDeferred<{ kind: 'private' }>()
