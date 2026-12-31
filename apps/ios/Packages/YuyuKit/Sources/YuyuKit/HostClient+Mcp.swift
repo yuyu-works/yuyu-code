@@ -71,6 +71,16 @@ extension HostClient {
     try await send("market.mcpStop", ["serverId": .string(serverId), "instance": .string(instance)])
   }
 
+  /// Local installs use the legacy install marker. Saved settings and user edits stay manual.
+  public func registerLocalBundle(
+    _ entry: MarketServer, in current: MarketSettings, canWrite: @MainActor @Sendable () -> Bool = { true }
+  ) async throws -> MarketSettings {
+    if current.mcp.contains(entry) { return current }
+    var wire = entry
+    wire.source = "registry"
+    return try await editMarketServers(put: [wire], canWrite: canWrite)
+  }
+
   /// Changes only the named servers on the computer.
   public func editMarketServers(
     put: [MarketServer] = [], remove: [String] = [], canWrite: @MainActor @Sendable () -> Bool = { true }

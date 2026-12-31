@@ -1,5 +1,5 @@
 // What goes with a worktree's folder that `git status` there does not show: changes git was told to
-// pass over, and repositories in folders it ignores. Every folder is opened to find them,
+// pass over, and repositories anywhere in the tree, even in builds and dependencies,
 // so look only on removal, just before anything is deleted.
 //
 // Whoever could write to the folder, such as an agent in a sandbox, also wrote the configuration of
@@ -7,13 +7,21 @@
 
 import { createHmac, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, readdir, readlink } from 'node:fs/promises'
+import { lstat, readdir, readlink, realpath } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { devNull } from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { commandFailureText, type Exec, type ExecResult } from '../git/exec'
-import { completeIgnoredList, ignoredFiles } from '../git/ignored-files'
+import {
+  completeIgnoredList,
+  gitNameKey,
+  ignoredFileInfo,
+  ignoredPaths,
+} from '../git/ignored-files'
+import { t } from '../i18n'
+import type { RemovalGuard } from './task-removal'
 import { isInside, pathKey, samePath } from '../paths'
 import type { HiddenWork, RemoveWorktreeOptions, WorktreeUnsettled } from './api'
 import { readRefLog } from './ref-log'
@@ -85,6 +93,7 @@ export class HiddenWorkReview {
 
 export interface WorktreeFolder {
   review?: HiddenWorkReview
+  nested?: Set<string>
   exec: Exec
   platform: Platform
   /** The folder that is to go, or null when only its registration remains. */
@@ -96,9 +105,53 @@ export interface WorktreeFolder {
     path: string
     /** Whether git still has an entry for it; without one, each of its files was compared. */
     listed: boolean
+    guard?: RemovalGuard
   }[]
   /** The real path of a folder that git names in `folder`. */
   resolve: (folder: string, named: string) => Promise<string>
+}
+
+/** Keep the nested work separate from the ignored files, which LocalFiles rechecks
+ * against the original copies. A retry must never authorize a new snapshot. */
+export async function inspectHidden(at: WorktreeFolder): Promise<HiddenWork | null> {
+  const scan = async (own: WorktreeFolder['own']) => {
+    const review = at.review ? new HiddenWorkReview(at.root ?? '', 'nested') : undefined
+    const nested = new Set<string>()
+    for (const part of own) part.guard?.configs.clear()
+    const found = await findHiddenWork({ ...at, own, review, nested })
+    return { found, nested, review, token: review?.token() }
+  }
+  const initial = await scan(at.own)
+  if (at.review && initial.review && initial.token) {
+    at.review.record([initial.token])
+    for (const item of initial.review.details) at.review.add(item, initial.review.first?.path)
+  }
+  for (const part of at.own) {
+    if (!part.guard) continue
+    part.guard.retry = async (unlisted) => {
+      const own = []
+      for (const entry of at.own) {
+        if (
+          entry !== part &&
+          !(await lstat(entry.path).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return null
+            throw error
+          }))
+        )
+          continue
+        own.push(entry === part && unlisted ? { ...entry, listed: false } : entry)
+      }
+      const current = await scan(own)
+      if (
+        current.found?.reason === 'unknown' ||
+        (!at.review && current.found) ||
+        current.token !== initial.token ||
+        [...current.nested].some((file) => !initial.nested.has(file))
+      )
+        throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    }
+  }
+  return initial.found
 }
 
 /** Something in the folder that may be saved nowhere else, or null when it can go. */
@@ -106,6 +159,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
   const { platform, root, own, resolve, review, missing = [] } = at
   const p = platform === 'win32' ? path.win32 : path.posix
   const ownKeys = new Set(own.map((item) => pathKey(item.path, platform)))
+  const deepestFirst = [...own].sort((a, b) => b.path.length - a.path.length)
   /** Where git keeps what it has of each worktree that goes: it drops that too, if only later. */
   const doomedGitDirs = new Set(missing)
   /** Those of the worktrees in `own` alone, and not of one that somebody put in there. */
@@ -192,21 +246,29 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       throw new HostError('git_error', 'Its own configuration names a program to run.')
     }
     // The files of a submodule are looked at in its folder, after its configuration.
-    const shown = review ? ['--no-renames', '--untracked-files=all'] : ['--untracked-files=normal']
-    const status = await ask(
+    // Nested checkouts have no independent restore target for ignored local files.
+    const raw = await ask(
       folder,
       'status',
-      '--porcelain',
+      '--porcelain=v1',
       '-z',
+      '--ignored=matching',
+      '--no-renames',
       '--ignore-submodules=dirty',
-      ...shown,
+      review ? '--untracked-files=all' : '--untracked-files=normal',
     )
-    if (status !== '') {
+    const lines = raw.split('\0').filter(Boolean)
+    const status = lines.filter((line) => !line.startsWith('!! '))
+    const ignored = lines.filter((line) => line.startsWith('!! ')).map((line) => line.slice(3))
+    if (status.length) {
       if (!review) return 'uncommitted'
-      review.record([status, await ask(folder, 'ls-files', '--stage', '-z')])
-      for (const entry of status.split('\0')) {
-        if (entry) await review.file(folder, entry.slice(3))
-      }
+      review.record([status.join('\0'), await ask(folder, 'ls-files', '--stage', '-z')])
+      for (const entry of status) await review.file(folder, entry.slice(3))
+    }
+    for await (const file of ignoredPaths(folder, ignored)) {
+      if (!(await ignoredFileInfo(folder, file))) continue
+      if (!review) return 'uncommitted'
+      await review.file(folder, file)
     }
     const { gitDir, commonDir } = await gitDirsOf(folder)
     inspected.add(pathKey(gitDir, platform))
@@ -216,26 +278,6 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     if (entries.includes('locked')) return 'unknown'
     // The repository of a submodule goes along with the worktree.
     if ([...doomedGitDirs].some((doomed) => isInside(commonDir, doomed, platform))) {
-      // The parent status cannot see ignored files in initialized submodules. There is
-      // no independent restore target for them, so refuse an unattended forced removal.
-      const local = await ask(
-        folder,
-        'status',
-        '--porcelain=v1',
-        '-z',
-        '--ignored=matching',
-        '--no-renames',
-        '--untracked-files=normal',
-        '--ignore-submodules=dirty',
-      )
-      const ignored = local
-        .split('\0')
-        .filter((line) => line.startsWith('!! '))
-        .map((line) => line.slice(3))
-      for (const file of await ignoredFiles(folder, ignored)) {
-        if (!review) return 'uncommitted'
-        await review.file(folder, file)
-      }
       if (!(await readableCheckout(gitDir, entries))) return 'unknown'
       const common = samePath(gitDir, commonDir, platform) ? entries : await readdir(commonDir)
       return (await hasOwnCommits(commonDir, common)) ? 'unpushed' : null
@@ -307,45 +349,84 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       // Require an unambiguous value, including for the checkout's origin.
       values.set(key, split < 0 || values.has(key) ? '' : entry.slice(split + 1))
     }
+    let upstream: string | undefined
     const mirror =
       !names.includes('worktrees') &&
       values.get('core.bare') === 'true' &&
       [...values].some(([key, value]) => {
         const remote = /^(remote\..+)\.mirror$/.exec(key)?.[1]
-        return remote && value === 'true' && values.get(`${remote}.fetch`) === '+refs/*:refs/*'
+        if (!remote || value !== 'true' || values.get(remote + '.fetch') !== '+refs/*:refs/*')
+          return false
+        upstream = values.get(remote + '.url')
+        return true
       })
-    return { mirror, origin: values.get('remote.origin.url') }
+    return { mirror, upstream, origin: values.get('remote.origin.url') }
   }
 
-  /** A shared checkout may be pinned to a tag off every branch in its local mirror. */
-  const localMirror = async (folder: string, origin: string): Promise<string | null> => {
+  /** An ambiguous or dependent mirror cannot vouch for the checkout's reflog. */
+  const untrusted = Symbol('untrusted mirror')
+  const localMirror = async (
+    folder: string,
+    origin: string,
+  ): Promise<string | typeof untrusted | null> => {
     if (!root || origin !== origin.trim() || /^[\\/]{2}/.test(origin)) return null
+    if (origin.startsWith('file://')) origin = fileURLToPath(origin)
     if (!p.isAbsolute(origin) && origin.includes(':')) return null
+    // Resolving "link/.." lexically can name a different mirror. Leading parents are
+    // relative to the checkout's real folder and need no such cancellation.
+    const parts = origin.split(platform === 'win32' ? /[\\/]/ : '/').filter((s) => s && s !== '.')
+    if (parts.some((part, i) => part === '..' && i > 0 && parts[i - 1] !== '..')) return untrusted
     if (!isInside(p.resolve(folder, origin), root, platform)) return null
     const dir = await resolve(folder, origin)
-    if (!isInside(dir, root, platform)) return null
-    const names = await readdir(dir).catch(() => null)
-    if (!names || names.includes('commondir')) return null
+    if (!isInside(dir, root, platform)) return untrusted
+    const names = await readdir(dir)
+    if (names.includes('commondir')) return null
     if (!['HEAD', 'objects', 'refs', 'config'].every((name) => names.includes(name))) return null
+    if (!(await cacheConfig(dir, names)).mirror) return null
     for (const file of ['alternates', 'http-alternates']) {
       const target = p.join(dir, 'objects', 'info', file)
-      if (await lstat(target).catch(({ code }) => code !== 'ENOENT')) return null
+      if (await lstat(target).catch(({ code }) => code !== 'ENOENT')) return untrusted
     }
-    return (await cacheConfig(dir, names)).mirror ? dir : null
+    return dir
   }
 
-  /** Check objects in one batch, including detached commits and those left only in a reflog. */
-  const missingFromMirror = async (gitDir: string, source: string): Promise<boolean> => {
+  // A local mirror and its clients can disappear together. Only commits reachable
+  // from independent refs in its upstream will survive a fresh clone.
+  const published = new Map<string, Set<string>>()
+  const missingUpstream = async (
+    gitDir: string,
+    source: string,
+    url?: string,
+  ): Promise<boolean> => {
     const commits = await askGitDir(gitDir, 'rev-list', '--all', '--reflog', '--')
     if (review) review.record([gitDir, commits])
-    const check = '--batch-check=%(objectname) %(objecttype)'
-    const copies = await git(
-      source,
-      ['--git-dir=.', '--work-tree=.', 'cat-file', check, '--buffer'],
-      commits,
-    )
-    // A missing object produces an "<id> missing" line instead of "<id> commit".
-    return copies !== commits.replaceAll('\n', ' commit\n')
+    if (!commits) return false
+    if (!root || !url) return true
+    const local = url.startsWith('file://') ? fileURLToPath(url) : url
+    if (!p.isAbsolute(local) || /^[\\/]{2}/.test(local) || local.split(/[\\/]/).includes('..'))
+      return true
+    let known = published.get(source)
+    if (!known) {
+      const folder = await realpath(local)
+      if (samePath(folder, root, platform) || isInside(folder, root, platform)) return true
+      const dotGit = p.join(folder, '.git')
+      const checkout = await lstat(dotGit).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null
+        throw error
+      })
+      if (checkout && !checkout.isDirectory()) return true
+      const dir = checkout ? dotGit : folder
+      const objects = p.join(dir, 'objects')
+      if (!(await lstat(objects)).isDirectory()) return true
+      for (const file of ['alternates', 'http-alternates']) {
+        if (await lstat(p.join(objects, 'info', file)).catch(({ code }) => code !== 'ENOENT'))
+          return true
+      }
+      const refs = await askGitDir(dir, 'rev-list', '--branches', '--tags', '--')
+      known = new Set(refs.split('\n'))
+      published.set(source, known)
+    }
+    return commits.split('\n').some((oid) => oid && !known.has(oid))
   }
 
   /** Whether a repository that goes along has commits that no remote of it is known to have. */
@@ -354,12 +435,21 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       isInside(gitDir, p.join(dir, 'modules'), platform),
     )
     if (!module && (await isTracked(gitDir))) return false
+    const checkout = isDotGit(p.basename(gitDir))
     if (!module && root && isInside(gitDir, root, platform) && !entries.includes('commondir')) {
-      const { mirror, origin } = await cacheConfig(gitDir, entries)
-      if (mirror) return false
-      if (origin && isDotGit(p.basename(gitDir))) {
+      const { mirror, upstream, origin } = await cacheConfig(gitDir, entries)
+      if (mirror) return missingUpstream(gitDir, gitDir, upstream)
+      if (origin && checkout) {
         const source = await localMirror(p.dirname(gitDir), origin)
-        if (source) return missingFromMirror(gitDir, source)
+        if (source === untrusted) {
+          if (review)
+            review.record([gitDir, await askGitDir(gitDir, 'rev-list', '--all', '--reflog', '--')])
+          return true
+        }
+        if (source) {
+          const config = await cacheConfig(source, await readdir(source))
+          return missingUpstream(gitDir, source, config.upstream)
+        }
       }
     }
     const known = await remoteBranches((...args) => askGitDir(gitDir, ...args))
@@ -373,7 +463,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         ...(review ? [] : ['--count']),
         '--all',
         // A reset may leave the last copy in any linked checkout's HEAD reflog.
-        ...(module ? ['--reflog'] : []),
+        ...(module || checkout ? ['--reflog'] : []),
         '--stdin',
         '--', // The loose refs are also files in this working directory.
       ],
@@ -409,7 +499,8 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       'HEAD:.gitmodules',
       '--list',
     )
-    return keys.split('\0').includes(`submodule.${name}.path`)
+    const wanted = gitNameKey(`submodule.${name}.path`, platform)
+    return keys.split('\0').some((key) => gitNameKey(key, platform) === wanted)
   }
 
   const look = async (folder: string, modules = false): Promise<HiddenWork | null> => {
@@ -419,6 +510,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       const entries = await readdir(folder, { withFileTypes: true })
       const names = entries.map((entry) => entry.name)
       if (names.some(isDotGit) && !ownKeys.has(pathKey(folder, platform))) {
+        at.nested?.add(folder)
         const reason = await lostWith(folder)
         if (reason !== null) {
           if (!review || reason === 'unknown') return { path: folder, reason }
@@ -426,6 +518,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         }
       }
       const isRepository = ['HEAD', 'objects', 'refs'].every((name) => names.includes(name))
+      if (isRepository) at.nested?.add(folder)
       // Between modules/ and a repository there can be path components, never loose files.
       group = modules && !isRepository
       if (group && entries.some((entry) => !entry.isDirectory())) {
@@ -446,6 +539,14 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
           return { path: folder, reason: 'unknown' }
         }
         if (entry.isDirectory()) inside.push(p.join(folder, entry.name))
+        else if (!modules && entry.isFile() && /^\.env(?:\.|$)/.test(entry.name)) {
+          const file = p.join(folder, entry.name)
+          const owner = deepestFirst.find((item) => isInside(file, item.path, platform))
+          if (owner?.guard) {
+            const name = p.relative(owner.path, file).split(p.sep).join('/')
+            if (!name.split('/').includes('node_modules')) owner.guard.configs.add(name)
+          }
+        }
       }
     } catch (error) {
       return { path: folder, reason: 'unknown', cause: messageOf(error) }

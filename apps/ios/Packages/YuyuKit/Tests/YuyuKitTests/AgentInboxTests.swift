@@ -632,7 +632,7 @@ private func sampleInboxItemJSON(
       notice.sessionId = second.sessionId
       #expect(clears(notice))
       notice.inboxItemId = nil
-      #expect(clears(notice))
+      #expect(!clears(notice))
       notice.typed = "Unsent reply"
       #expect(!clears(notice))
       notice.typed = nil
@@ -2204,6 +2204,8 @@ private func sampleInboxItemJSON(
     let page = try source("InboxDetailPage.swift")
     let store = try source("AgentInboxStore.swift")
     #expect(list.contains("thread.inboxRoute(drafts: app.agentInbox.drafts)"))
+    #expect(list.contains("detail.unreadOnReselection(of: selected, in: thread)"))
+    #expect(list.contains("app.agentInbox.markRead(host: host, item: item)"))
     #expect(page.contains("app.agentInbox.detail(for: current)"))
     #expect(page.contains("readTracker.automaticReads("))
     #expect(!page.contains("markSenderRead("))
@@ -2225,7 +2227,8 @@ private func sampleInboxItemJSON(
     #expect(page.contains("perform(.archive, detail: detail, host: host)"))
     #expect(page.contains("draft: app.agentInbox[draft: detail.draftKey]"))
     #expect(page.contains("let disabled = host?.state.isConnected != true || sending"))
-    #expect(store.contains("!unread || pendingItemActions[snapshot.id] == nil"))
+    #expect(page.contains("icon: .mailOpen, disabled: disabled || archiveState == .message"))
+    #expect(store.contains("!unread || !isSending(hostId: host.id, itemId: item.id)"))
     #expect(store.contains("archiveState(previous, on: host).allowsItemActions"))
   }
 

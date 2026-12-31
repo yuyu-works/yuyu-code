@@ -166,7 +166,22 @@ describe('A workflow task that needs the user', () => {
       { sessionId: 'step' },
       { sessionId: 'step2' },
     ])
+    expect(notifier.isJobValid(alerts()[0]!)).toBe(false)
     expect(notifier.isJobValid(alerts()[1]!)).toBe(true)
+  })
+
+  it('checks each device request switch again while a workflow alert retries', () => {
+    const first = phone()
+    const second = { ...phone(), id: 'other' }
+    start({ devices: () => [first, second] })
+    tell(needsYou())
+    pass()
+    first.push.choices.permission = false
+    notifier.deviceChanged()
+    expect(alerts().map((job) => [job.deviceId, notifier.isJobValid(job)])).toEqual([
+      ['phone', false],
+      ['other', true],
+    ])
   })
 
   it('waits until the user leaves the computer, for a device that wants that', () => {

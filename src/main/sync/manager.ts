@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { DEFAULT_BOT_LIMITS, isBotSyncMode } from '@shared/bots'
-import type { SyncUnavailableScope } from '@shared/config-sync-bridge'
+import { customSkillFilesDigest, type SyncUnavailableScope } from '@shared/config-sync-bridge'
 import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_DOMAINS,
@@ -55,6 +55,7 @@ import {
   type MarketKeyValues,
   type PluginVersionCheck,
 } from '../market-keys'
+import { keepSkillChoiceOpen, refreshSkillChoice, settleSkillChange } from './skill-writes'
 import { readJsonFile, UnreadFileError } from '../json-file'
 import { t } from '../i18n'
 import {
@@ -76,7 +77,7 @@ import {
   type Exchanges,
 } from './back-and-forth'
 import { SyncBackendError, type SyncBackendErrorCode } from './cloud-backend'
-import { canCopyConflictValue, syncedCopyIds } from './conflict-copy'
+import { canCopyConflictValue, skillChoiceId, syncedCopyIds } from './conflict-copy'
 import {
   decodeKeyHandoff,
   decodeRecoveryCode,
@@ -90,6 +91,7 @@ import {
   type SyncKeyStore,
 } from './crypto'
 import { isSameRevision, lostPlugins, mayStillExist, unreadGaps, wasUninstalled } from './deletions'
+import { isLocalBundleItem } from './local-bundles'
 import * as projectDeletes from './project-deletions'
 import { RemoteReads } from './remote-reads'
 import {
@@ -292,6 +294,7 @@ export interface SyncApplyBatch {
     approved?: true
     /** The user chose this version over the one here, whose host key or edits then give way. */
     replaces?: boolean
+    expectedSkillDigest?: string
   }>
   expectedPluginSecrets?: MarketKeyValues
   expectedMemories?: ExportedSyncItems['memory']
@@ -1835,6 +1838,7 @@ export class ConfigSyncManager {
       if (optKey !== null && !this.optionalDomains[optKey]) return false
     }
     // What earlier versions uploaded stays as it is: never taken, changed or deleted from here.
+    if (isLocalBundleItem(domain, itemId, value)) return false
     if (domain === 'secrets' && isAddedAgentEnv(itemId)) return false
     return true
   }
@@ -2167,11 +2171,16 @@ export class ConfigSyncManager {
     strategy: ConfigSyncConflictStrategy | 'custom',
     customValue?: unknown,
     pluginChoiceCurrent?: PluginChoiceCheck | null,
+    // The service pins the visible pair. Direct callers pin it before entering the queue.
+    choiceId = skillChoiceId(this.state.conflicts.find((c) => c.id === conflictId)),
   ): Promise<SyncConflictCopy> {
     const resolve = this.conflictResolution(conflictId, strategy, customValue, pluginChoiceCurrent)
     return this.runSerialized(async () => {
       if (!this.disposed) await this.ensureLoaded()
       const asked = this.state.conflicts.find((c) => c.id === conflictId)
+      if (asked?.domain === 'skills' && choiceId && choiceId !== skillChoiceId(asked)) {
+        return this.publicConflictCopy(asked)
+      }
       const twin = asked && twinConflict(this.state.conflicts, asked)
       const resolved = await resolve()
       // The user sees a bookmark once. What was chosen is here now, so the other of its two
@@ -2247,6 +2256,11 @@ export class ConfigSyncManager {
       }
       if (pair && local.gaps.has(pair.provider.domain, pair.provider.itemId)) {
         throw new Error('This item cannot be read on this computer right now')
+      }
+      if (strategy === 'remote' && refreshSkillChoice(conflict, local, this.now)) {
+        delete conflict.pendingChoice
+        await this.saveState()
+        return this.publicConflictCopy(conflict)
       }
       if (!approvedMcp && (strategy === 'remote' || strategy === 'both')) {
         const decision = await this.evaluateRemote(domain, itemId, remoteValue, remoteDeviceId, {
@@ -2501,7 +2515,8 @@ export class ConfigSyncManager {
           ? await this.applyLocally({
               ...batch,
               upserts: batch.upserts.map((item) =>
-                this.withSource(
+                this.withLocalContext(
+                  local,
                   this.withBeside(item, settled.get(itemKey(item.domain, item.itemId))),
                   source,
                   names,
@@ -2509,6 +2524,21 @@ export class ConfigSyncManager {
               ),
             })
           : undefined
+      if (
+        domain === 'skills' &&
+        local.exported.skills[itemId]?.kind === 'custom' &&
+        (await keepSkillChoiceOpen(
+          conflict,
+          batch,
+          applyResult,
+          () => this.readLocal(this.state),
+          this.now,
+        ))
+      ) {
+        delete conflict.pendingChoice
+        await this.saveState()
+        return this.publicConflictCopy(conflict)
+      }
       if (batch.expectedPluginSecrets && (batch.upserts.length || batch.deletes.length)) {
         const outcomes = batch.deletes.length ? applyResult?.deletes : applyResult?.upserts
         if (
@@ -3219,10 +3249,9 @@ export class ConfigSyncManager {
       knownPrefs,
       originals: localOriginals(raw),
       keyTargets: new Map(
-        Object.entries(raw.secretsVault?.mcpTargets ?? {}).map(([id, targets]) => [
-          `mcp-values:${id}`,
-          withoutDigests(targets),
-        ]),
+        Object.entries(raw.secretsVault?.mcpTargets ?? {})
+          .filter(([id]) => exported.secrets[`mcp-values:${id}`])
+          .map(([id, targets]) => [`mcp-values:${id}`, withoutDigests(targets)]),
       ),
       providers: new Map(
         (raw.optional?.modelProviders ?? []).map(
@@ -4397,7 +4426,12 @@ export class ConfigSyncManager {
       expectedRunningSend: before.exported.settings['general.runningSend.choice'],
       upserts: batch.upserts.map((item) => {
         const entry = state.items[itemKey(item.domain, item.itemId)]
-        return this.withSource(this.withBeside(item, entry), entry?.record.deviceId, names)
+        return this.withLocalContext(
+          before,
+          this.withBeside(item, entry),
+          entry?.record.deviceId,
+          names,
+        )
       }),
     })
     const applied = this.recordApplyOutcomes(batch.upserts, result, state)
@@ -4448,8 +4482,11 @@ export class ConfigSyncManager {
         if (write && !this.settleOtherKey(round, after, incoming, writes, write)) continue
       }
       const entry = state.items[itemKey(domain, itemId)]
-      const here = exportedItem(after.exported, domain, itemId)
-      if (entry) this.keepConcurrentChange(round, entry, here)
+      if (!entry) continue
+      const action = settleSkillChange(entry, before, after)
+      if (action === 'retry') round.rerun ||= 'folder'
+      if (action === 'conflict')
+        this.keepConcurrentChange(round, entry, exportedItem(after.exported, domain, itemId))
     }
     this.checkLanded(round, before, after, incoming, applied)
     return after
@@ -5075,12 +5112,17 @@ export class ConfigSyncManager {
     return (await this.options.deviceNames?.()) ?? new Map()
   }
 
-  /** A routine with the computer it comes from, which the host notes when it makes a copy. */
-  private withSource(
+  /** Pulls and explicit choices must check the version seen at the start of that write. */
+  private withLocalContext(
+    local: LocalRead,
     item: SyncUpsert,
     deviceId: string | null | undefined,
     names: ReadonlyMap<string, string>,
   ): SyncUpsert {
+    const skill = item.domain === 'skills' ? local.exported.skills[item.itemId] : undefined
+    if (skill?.kind === 'custom') {
+      return { ...item, expectedSkillDigest: customSkillFilesDigest(skill.files) }
+    }
     if (!isRoutineItem(item) || deviceId === this.options.deviceId) return item
     const known = deviceId && deviceId !== 'remote' ? deviceId : null
     const syncedFrom: RoutineSource = { deviceId: known, name: (known && names.get(known)) || null }

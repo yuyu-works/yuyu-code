@@ -681,6 +681,12 @@ export function botTargetAccessGrantDisplay(
     unchecked,
     isFolderMigration,
     registration,
+    higherProjectLevel:
+      registration !== null && grantLevelRank(registration.targetLevel) > grantLevelRank(level),
+    pathGrant:
+      registration !== null &&
+      !registration.inheritedByComputer &&
+      card.existingFolderGrantLevel === registration.targetLevel,
     effectiveLevel: project && registration ? registration.targetLevel : level,
     inheritedByComputer: project && registration?.inheritedByComputer === true,
   }

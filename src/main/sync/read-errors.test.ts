@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeSyncItemId } from '@shared/config-sync'
 import type { HostSyncSnapshot, SyncUnavailableItem } from '@shared/config-sync-bridge'
 import type { Platform } from '@shared/platform'
@@ -328,6 +328,43 @@ describe('custom skills sync read error isolation (#12438)', () => {
     return added
   }
 
+  it.each(['alpha.zip', 'kit.ZIP/alpha'])(
+    'keeps the peer version after a phone imports an offline folder (%s)',
+    async (relative) => {
+      const { a, b, settle, restartA } = await makePair()
+      const path = join(a.dataDir, relative)
+      const drive = join(a.dataDir, relative.split('/')[0]!)
+      const main = '---\nname: alpha\ndescription: Alpha.\n---\nVersion 1.\n'
+      await mkdir(path, { recursive: true })
+      await writeFile(join(path, 'SKILL.md'), main)
+      const phone = await a.skills.add({ kind: 'local', path })
+      const marketplace = relative.includes('/')
+        ? { skills: [phone] }
+        : { skillsEdit: { put: [phone] } }
+      a.settings.update({ marketplace })
+      await a.settings.flush()
+      await settle()
+      await rename(drive, drive + '-away')
+      await writeFile(drive, 'placeholder')
+      const peer = b.skills.managedSkillDir(b.settings.get().marketplace.skills[0]!)
+      await writeFile(join(peer, 'SKILL.md'), main.replace('Version 1.', 'Peer 2.'))
+      await writeFile(join(peer, 'only.md'), 'New file')
+      await b.manager.sync()
+      await a.manager.sync()
+      await a.skills.reloadSkill(phone.id, saveSkill(a))
+      await a.settings.flush()
+      await rm(drive)
+      await rename(drive + '-away', drive)
+      const next = await restartA()
+      expect
+        .soft(await next.skills.syncLocalSkills([{ id: phone.id }], saveSkill(next)))
+        .toEqual([{ id: phone.id, status: 'same' }])
+      const folder = next.skills.managedSkillDir(next.settings.get().marketplace.skills[0]!)
+      expect.soft(await readFile(join(folder, 'SKILL.md'), 'utf8')).toContain('Peer 2.')
+      expect(await readFile(join(folder, 'only.md'), 'utf8')).toBe('New file')
+    },
+  )
+
   it('keeps a local skill linked to its source across a pull and a restore', async () => {
     const { a, b, settle } = await makePair()
     const own = await seedCustomSkill(a)
@@ -344,6 +381,278 @@ describe('custom skills sync read error isolation (#12438)', () => {
     expect(await readFile(notes, 'utf8')).toBe('keep me')
     expect(local()?.origin).toBe(own.origin)
   })
+
+  it.each(['edited', 'unchanged'])(
+    'checks the managed skill after a slow source read (%s)',
+    async (change) => {
+      const { a, b, settle } = await makePair()
+      const own = await seedCustomSkill(a)
+      const folder = a.skills.managedSkillDir(own)
+      // Portable paths are trimmed. Local binary attachments stay outside the comparison.
+      if (change === 'unchanged') await writeFile(join(folder, ' guide.md'), 'local guide')
+      await writeFile(join(folder, 'asset.bin'), 'local attachment')
+      await settle()
+      const peer = b.settings.get().marketplace.skills[0]!
+      const peerNotes = join(b.skills.managedSkillDir(peer), 'notes.md')
+      await writeFile(peerNotes, 'updated elsewhere')
+      expect((await b.manager.sync()).status).toBe('ok')
+
+      const main = join(folder, 'SKILL.md')
+      const before = await readFile(main, 'utf8')
+      const edited = before.replace('Initial body.', 'Changed here.')
+      const entered = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const service = a.skills as unknown as { readSource(skill: typeof own): Promise<unknown> }
+      const read = service.readSource.bind(a.skills)
+      service.readSource = async (skill) => {
+        entered.resolve()
+        await resume.promise
+        return read(skill)
+      }
+      const pull = a.manager.sync()
+      try {
+        await Promise.race([
+          entered.promise,
+          pull.then(() => {
+            throw new Error('No source read')
+          }),
+        ])
+        if (change === 'edited') await writeFile(main, edited)
+      } finally {
+        resume.resolve()
+      }
+      const { conflicts } = await pull
+      expect(await readFile(peerNotes, 'utf8')).toBe('updated elsewhere')
+      expect(await readFile(join(folder, 'asset.bin'), 'utf8')).toBe('local attachment')
+      if (change === 'unchanged') {
+        expect(conflicts).toEqual([])
+        expect(await readFile(join(folder, 'guide.md'), 'utf8')).toBe('local guide')
+        expect(await readFile(join(folder, 'notes.md'), 'utf8')).toBe('updated elsewhere')
+        return
+      }
+      expect.soft(await readFile(main, 'utf8')).toBe(edited)
+      expect.soft(await readFile(join(folder, 'notes.md'), 'utf8')).toBe('keep me')
+      expect(conflicts).toMatchObject([{ domain: 'skills', itemId: `custom:${own.id}` }])
+      const [conflict] = await a.manager.listConflicts()
+      expect(conflict?.localValue).toMatchObject({
+        files: expect.arrayContaining([{ relativePath: 'SKILL.md', content: edited }]),
+      })
+      expect(conflict?.remoteValue).toMatchObject({
+        files: expect.arrayContaining([{ relativePath: 'notes.md', content: 'updated elsewhere' }]),
+      })
+      await a.manager.sync()
+      expect(await readFile(main, 'utf8')).toBe(edited)
+      expect(await a.manager.listConflicts()).toMatchObject([{ id: conflict!.id }])
+      await a.manager.resolveConflict(conflict!.id, 'local')
+      await settle()
+      expect(await readFile(join(b.skills.managedSkillDir(peer), 'SKILL.md'), 'utf8')).toBe(edited)
+    },
+  )
+
+  async function incomingNotes() {
+    const pair = await makePair()
+    const { a, b, settle } = pair
+    const own = await seedCustomSkill(a)
+    await settle()
+    const peer = b.settings.get().marketplace.skills[0]!
+    const folder = a.skills.managedSkillDir(own)
+    const peerFolder = b.skills.managedSkillDir(peer)
+    await writeFile(join(peerFolder, 'notes.md'), 'updated elsewhere')
+    expect((await b.manager.sync()).status).toBe('ok')
+    return { ...pair, folder, peerFolder, own }
+  }
+
+  it('keeps a choice open when only an older remote version matches', async () => {
+    const { a, b, folder, peerFolder } = await incomingNotes()
+    const main = join(folder, 'SKILL.md')
+    const initial = await readFile(main, 'utf8')
+    await writeFile(main, initial.replace('Initial body.', 'Draft.'))
+    await a.manager.sync()
+    const [first] = await a.manager.listConflicts()
+    await writeFile(main, initial)
+    await writeFile(join(folder, 'notes.md'), 'updated elsewhere')
+    await writeFile(join(peerFolder, 'notes.md'), 'a newer remote draft')
+    await b.manager.sync()
+    await a.manager.sync()
+    const [latest] = await a.manager.listConflicts()
+    expect.soft(latest?.id).toBe(first!.id)
+    expect.soft(JSON.stringify(latest?.remoteValue ?? null)).toContain('a newer remote draft')
+    expect(await readFile(join(folder, 'notes.md'), 'utf8')).toBe('updated elsewhere')
+  })
+
+  it('keeps a new draft saved while the remote choice waits to read locally', async () => {
+    const { a, folder } = await incomingNotes()
+    const main = join(folder, 'SKILL.md')
+    const initial = await readFile(main, 'utf8')
+    await writeFile(main, initial.replace('Initial body.', 'First draft.'))
+    await a.manager.sync()
+    const [first] = await a.manager.listConflicts()
+    const latest = initial.replace('Initial body.', 'Second draft.')
+    const read = a.adapter.readLocalInput.bind(a.adapter)
+    let changed = false
+    a.adapter.readLocalInput = async (...args) => {
+      if (!changed) {
+        changed = true
+        await writeFile(main, latest)
+      }
+      return read(...args)
+    }
+    const apply = vi.spyOn(a.adapter, 'applyRemoteChanges')
+    const held = await a.manager.resolveConflict(first!.id, 'remote')
+    expect(changed).toBe(true)
+    expect.soft(apply).not.toHaveBeenCalled()
+    expect.soft(held.resolved).toBe(false)
+    expect.soft(held.localChecksum).not.toBe(first!.localChecksum)
+    expect.soft(JSON.stringify(held.localValue)).toContain('Second draft.')
+    expect(await readFile(main, 'utf8')).toBe(latest)
+    expect((await a.manager.resolveConflict(held.id, 'remote')).resolved).toBe(true)
+    expect(await readFile(main, 'utf8')).toBe(initial)
+  })
+
+  it('ignores a queued skill choice made before the latest save', async () => {
+    const { a, restartA, settle, folder, own } = await incomingNotes()
+    const main = join(folder, 'SKILL.md')
+    const initial = await readFile(main, 'utf8')
+    await writeFile(main, initial.replace('Initial body.', 'First draft.'))
+    await a.manager.sync()
+    const [first] = await a.manager.listConflicts()
+    const service = a.skills as unknown as { readSource(skill: typeof own): Promise<unknown> }
+    const read = service.readSource.bind(service)
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let writes = 0
+    service.readSource = async (skill) => {
+      writes++
+      entered.resolve()
+      await resume.promise
+      return read(skill)
+    }
+    const choice = a.manager.resolveConflict(first!.id, 'remote')
+    await entered.promise
+    const queued = a.manager.resolveConflict(first!.id, 'remote')
+    const latest = initial.replace('Initial body.', 'Second draft.')
+    try {
+      await writeFile(main, latest)
+    } finally {
+      resume.resolve()
+    }
+    const [refreshed, stale] = await Promise.all([choice, queued])
+    expect(refreshed.resolved).toBe(false)
+    expect.soft(stale).toEqual(refreshed)
+    expect.soft(writes).toBe(1)
+    expect.soft(await readFile(main, 'utf8')).toBe(latest)
+    const next = await restartA()
+    await settle(next)
+    expect(await next.manager.listConflicts()).toEqual([refreshed])
+    expect((await next.manager.resolveConflict(first!.id, 'remote')).resolved).toBe(true)
+    await settle(next)
+    expect(await readFile(main, 'utf8')).toBe(initial)
+    expect(await next.manager.listConflicts()).toEqual([])
+  })
+
+  it.each(['local', 'remote'] as const)(
+    'keeps a new save after choosing the other computer until choosing %s again',
+    async (choice) => {
+      const { a, settle, restartA, folder, peerFolder, own } = await incomingNotes()
+      const main = join(folder, 'SKILL.md')
+      const initial = await readFile(main, 'utf8')
+      const draft = initial.replace('Initial body.', 'First draft.')
+      const latest = initial.replace('Initial body.', 'Second draft.')
+      await writeFile(main, draft)
+      await a.manager.sync()
+      const [first] = await a.manager.listConflicts()
+      expect(first).toMatchObject({ itemId: `custom:${own.id}` })
+      const service = a.skills as unknown as { readSource(skill: typeof own): Promise<unknown> }
+      const read = service.readSource.bind(service)
+      service.readSource = async (skill) => {
+        service.readSource = read
+        await writeFile(main, latest)
+        return read(skill)
+      }
+
+      const refreshed = await a.manager.resolveConflict(first!.id, 'remote')
+      expect.soft(await readFile(main, 'utf8')).toBe(latest)
+      expect.soft(await readFile(join(folder, 'notes.md'), 'utf8')).toBe('keep me')
+      expect(refreshed).toMatchObject({
+        id: first!.id,
+        resolved: false,
+        localValue: {
+          files: expect.arrayContaining([{ relativePath: 'SKILL.md', content: latest }]),
+        },
+        remoteValue: first!.remoteValue,
+      })
+      expect(refreshed.localChecksum).not.toBe(first!.localChecksum)
+      const next = await restartA()
+      await settle(next)
+      expect(await next.manager.listConflicts()).toMatchObject([refreshed])
+      expect((await next.manager.resolveConflict(first!.id, choice)).resolved).toBe(true)
+      await settle(next)
+      expect(await next.manager.listConflicts()).toEqual([])
+      for (const dir of [folder, peerFolder]) {
+        expect(await readFile(join(dir, 'SKILL.md'), 'utf8')).toBe(
+          choice === 'local' ? latest : initial,
+        )
+        expect(await readFile(join(dir, 'notes.md'), 'utf8')).toBe(
+          choice === 'local' ? 'keep me' : 'updated elsewhere',
+        )
+      }
+    },
+  )
+
+  it.each(['unavailable', 'reverted', 'identical'])(
+    'avoids a spurious skill conflict on the final read (%s)',
+    async (change) => {
+      const { a, folder, peerFolder, settle, own } = await incomingNotes()
+      const notes = join(folder, 'notes.md')
+      const service = a.skills as unknown as {
+        readSource(skill: typeof own): Promise<unknown>
+        readCustomSkillFiles(dir: string): Promise<unknown>
+      }
+      const source = service.readSource.bind(service)
+      const read = service.readCustomSkillFiles.bind(service)
+      let checked = false
+      service.readSource = async (skill) => {
+        service.readSource = source
+        if (change === 'identical') await writeFile(notes, 'updated elsewhere')
+        service.readCustomSkillFiles = async (dir) => {
+          service.readCustomSkillFiles = read
+          checked = true
+          if (change === 'unavailable') {
+            await rename(dir, dir + '-away')
+            try {
+              return await read(dir)
+            } finally {
+              await rename(dir + '-away', dir)
+            }
+          }
+          if (change === 'reverted') {
+            const file = join(dir, 'notes.md')
+            await writeFile(file, 'Temporary draft')
+            try {
+              return await read(dir)
+            } finally {
+              await writeFile(file, 'keep me')
+            }
+          }
+          return read(dir)
+        }
+        return source(skill)
+      }
+
+      const result = await a.manager.sync()
+      expect(checked).toBe(true)
+      expect.soft(result.conflicts).toEqual([])
+      if (change === 'unavailable') {
+        expect(await readFile(notes, 'utf8')).toBe('keep me')
+        expect((await a.manager.sync()).status).toBe('ok')
+      }
+      expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+      await settle()
+      expect(await a.manager.listConflicts()).toEqual([])
+      expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+      expect(await readFile(join(peerFolder, 'notes.md'), 'utf8')).toBe('updated elsewhere')
+    },
+  )
 
   function saveSkill(device: SyncDevice): SaveSkill {
     return async (skill) => {

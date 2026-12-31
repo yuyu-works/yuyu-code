@@ -57,6 +57,7 @@ export interface OverviewProjection {
   failed: boolean;
   loading: boolean;
   summaries: InboxSenderThread[];
+  permissions: NeedItem[];
   waitingIds: string[];
   awayKey: string;
 }
@@ -64,7 +65,7 @@ export interface OverviewProjection {
 export function emptyOverview(): OverviewProjection {
   return {
     active: [], idle: [], groups: [], quietProjects: 0, offline: [], failed: false, loading: false,
-    summaries: [], waitingIds: [], awayKey: '',
+    summaries: [], permissions: [], waitingIds: [], awayKey: '',
   };
 }
 
@@ -251,6 +252,7 @@ export function projectOverview(store: AppStore, language: AppLanguage, kind: Ov
       if (!needs.has(key)) needs.set(key, row.needItem);
       waiting.push(key);
       const need = row.needItem;
+      if ((need.request?.asks ?? need.request)?.kind === 'permission') view.permissions.push(need);
       if (need.task || need.sessionId) {
         following.push({ hostId: need.hostId, isTask: !!need.task, itemId: need.task?.id ?? rawSessionIdOf(need.sessionId ?? ''),
           waits: true, line: need.title });

@@ -65,6 +65,7 @@ import {
   syncErrorKind,
   YuyuCloudSyncBackend,
 } from './cloud-backend'
+import { conflictChoiceId, skillChoiceId } from './conflict-copy'
 import {
   encodeRecoveryCode,
   masterKeyFingerprint,
@@ -411,15 +412,6 @@ function enabledDomainsFromConfig(config: PersistedSyncConfig): ConfigSyncDomain
     out.push('optional')
   }
   return out
-}
-
-// The opaque local version keeps the remote checksum private. A change on either side
-// makes an earlier choice unusable, even if the masked text is identical.
-function pluginChoiceId(id: string, version: string, remoteChecksum: string): string {
-  const tag = createHash('sha256')
-    .update(JSON.stringify([id, version, remoteChecksum]))
-    .digest('hex')
-  return `${id}.${tag}`
 }
 
 /** The name of an item, the title of a memory, or the alias of an SSH server. */
@@ -1489,13 +1481,14 @@ export class ConfigSyncService {
       return (
         !!preview &&
         !!current?.(pluginId) &&
-        input.id === pluginChoiceId(id, preview.version, remoteChecksum)
+        input.id === conflictChoiceId(id, preview.version, remoteChecksum)
       )
     }
     const acct = await this.current()
     const manager = await this.requireManager(acct)
     try {
-      await manager.resolveConflict(id, input.strategy, undefined, matches)
+      const result = await manager.resolveConflict(id, input.strategy, undefined, matches, input.id)
+      if (result.domain === 'skills' && !result.resolved) return this.emitChanged(acct)
     } catch (error) {
       if (id !== input.id) await this.emitChanged(acct)
       throw error
@@ -2526,7 +2519,9 @@ export class ConfigSyncService {
       }
       return {
         ...hostKeysOf(c),
-        id: plugin ? pluginChoiceId(c.id, plugin.version, c.remoteChecksum) : c.id,
+        id: plugin
+          ? conflictChoiceId(c.id, plugin.version, c.remoteChecksum)
+          : (skillChoiceId(c) ?? c.id),
         domain: c.domain,
         itemId: c.itemId,
         ...(c.entry ? { entry: c.entry } : {}),

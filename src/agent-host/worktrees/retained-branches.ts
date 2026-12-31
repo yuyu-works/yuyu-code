@@ -112,26 +112,35 @@ export async function laneMerged(
   const wanted = new Set(targets)
   const patterns = targets.filter((ref) => !ref.startsWith('refs/remotes/'))
   if (patterns.length !== targets.length) patterns.push('refs/remotes/')
-  const containing = async (commit: string): Promise<Map<string, string>> => {
+  const objectId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
+  const containing = async (commit: string, withTrees = false) => {
+    const treeField = withTrees ? '%(tree)%00' : ''
     const kept = await run(
       'for-each-ref',
       '--contains=' + commit,
-      '--format=%(refname)%00%(objectname)%00%(symref)%00',
+      '--format=%(refname)%00%(objectname)%00%(symref)%00' + treeField,
       ...patterns,
     )
     // Abort the inspection on read errors: a zero unpushed count alone can allow removal.
     if (!ok(kept)) throw gitError('git for-each-ref', kept)
-    const refs = new Map<string, string>()
+    const refs = new Map<string, { oid: string; tree: string }>()
     if (kept.stdout === '') return refs
     const malformed = () => gitError('git for-each-ref', { ...kept, message: 'Invalid ref list' })
     if (!kept.stdout.endsWith('\0\n')) throw malformed()
     for (const line of kept.stdout.slice(0, -1).split('\n')) {
       const fields = line.split('\0')
-      const [ref, oid, symref, end] = fields
+      const [ref, oid, symref, tree = ''] = fields
       if (!ref || !wanted.has(ref)) continue
-      if (line.includes('\uFFFD') || fields.length !== 4 || end !== '') throw malformed()
-      if (!oid || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid)) throw malformed()
-      if (!symref) refs.set(ref, oid)
+      if (
+        line.includes('\uFFFD') ||
+        fields.length !== (withTrees ? 5 : 4) ||
+        fields.at(-1) !== ''
+      ) {
+        throw malformed()
+      }
+      if (!oid || !objectId.test(oid)) throw malformed()
+      if (withTrees && (tree.length !== oid.length || !objectId.test(tree))) throw malformed()
+      if (!symref) refs.set(ref, { oid, tree })
     }
     return refs
   }
@@ -140,32 +149,33 @@ export async function laneMerged(
   // A remote tracking ref may be stale. Keep a recovery ref just as for a content match.
   if (targets.some((ref) => history.has(ref))) return 'content'
 
-  const diff = async (from: string, to: string) =>
-    rawPaths(
-      await run(
-        'diff-tree',
-        '-r',
-        '-z',
-        '--no-renames',
-        '--raw',
-        '--no-abbrev',
-        '--exit-code',
-        '--ignore-submodules=none',
-        from,
-        to,
-        '--',
-      ),
+  const diff = async (from: string, to: string) => {
+    const result = await run(
+      'diff-tree',
+      '-r',
+      '-z',
+      '--no-renames',
+      '--raw',
+      '--no-abbrev',
+      '--exit-code',
+      '--ignore-submodules=none',
+      from,
+      to,
+      '--',
     )
+    const paths = rawPaths(result)
+    if (!paths) throw gitError('git diff-tree', result)
+    return paths
+  }
   const changed = await diff(base, head)
-  if (!changed?.size) return false
-  const candidates = await containing(base)
+  if (!changed.size) return false
+  const candidates = await containing(base, true)
   const seen = new Set<string>()
   for (const ref of targets) {
-    const oid = candidates.get(ref)
-    if (!oid || oid === base || seen.has(oid)) continue
-    seen.add(oid)
-    const different = await diff(head, oid)
-    if (!different) return false
+    const candidate = candidates.get(ref)
+    if (!candidate || candidate.oid === base || seen.has(candidate.tree)) continue
+    seen.add(candidate.tree)
+    const different = await diff(head, candidate.oid)
     if ([...changed].some((path) => different.has(path))) continue
     return 'content'
   }

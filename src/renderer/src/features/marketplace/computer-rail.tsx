@@ -13,10 +13,13 @@ import {
   type ItemFacts,
   type RailRow,
 } from '@shared/marketplace-computers'
+import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { toast } from '@renderer/components/ui/toast'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
+import { workflowRemoval, type WorkflowRemoval } from '@renderer/lib/workflow-removal'
+import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { scopeOfHost } from '@renderer/stores/host-scope'
 import { removeSkill, uninstallServer } from './actions'
 import { describeAttention } from './computer-attention'
@@ -32,7 +35,8 @@ import { oauthFlow } from './model'
 import { useComputerFacts } from './multi-host'
 import { uninstallPlugin } from './plugin-actions'
 import { isPluginItem } from './plugin-model'
-import { retryWorkflows } from './workflow-actions'
+import { removeWorkflow } from './workflow-actions'
+import { listingOrigin } from './workflow-model'
 
 interface ComputerRailProps {
   /** The page's thing, by the key it has on every computer. */
@@ -78,13 +82,32 @@ function removeMenuKey(source: ThingSource): 'removeFrom' | 'uninstallFrom' | 'd
   }
 }
 
-function RailRemoveDialog({
-  target,
-  onClose,
-}: {
-  target: { computer: ComputerFacts; read: ThingRead }
-  onClose: () => void
-}) {
+interface RemovalTarget {
+  computer: ComputerFacts
+  read: ThingRead
+  removal?: WorkflowRemoval
+}
+
+/** Two different files can have the same display state. Choose from the latest library
+ * when opening the confirmation, then keep that exact choice until it closes. */
+function removalTarget(computer: ComputerFacts, read: ThingRead): RemovalTarget | null {
+  const { source } = read
+  if (source.kind !== 'workflow') return { computer, read }
+  // Workflow rails belong to listings. A local file can have the same display key.
+  if (!source.listingId) return null
+  const library = useWorkflowsStore.getState().byHost[workflowsKey(computer.id)]
+  if (!library?.loaded || library.loading || library.error) return null
+  const entry = library.entries.find(
+    (item) =>
+      item.id === source.entryId &&
+      item.source === source.workflowSource &&
+      listingOrigin(item)?.listingId === source.listingId,
+  )
+  if (!entry || entry.source === LEGACY_OFFICIAL || entry.origin?.kind === 'plugin') return null
+  return { computer, read, removal: workflowRemoval(entry) }
+}
+
+function RailRemoveDialog({ target, onClose }: { target: RemovalTarget; onClose: () => void }) {
   const { t } = useTranslation('marketplace')
   const { computer, read } = target
   const { source, thing } = read
@@ -177,6 +200,8 @@ function RailRemoveDialog({
   }
 
   if (source.kind === 'workflow') {
+    const { removal } = target
+    if (!removal) return null
     return (
       <ConfirmDialog
         open
@@ -187,13 +212,21 @@ function RailRemoveDialog({
           name: itemName,
           computer: computerName,
         })}
-        body={t('computers.rail.confirm.workflowBody', { computer: computerName })}
+        body={
+          removal.broken
+            ? t('workflow.remove.brokenFile', { file: removal.broken.file ?? itemName })
+            : t('computers.rail.confirm.workflowBody', { computer: computerName })
+        }
         confirm={t('workflow.remove.confirm')}
         action={async () => {
-          await targetScope.request('workflows.remove', { workflowId: source.entryId })
-          await retryWorkflows(targetScope)
-          void targetScope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-          toast(t('toast.uninstalled', { name: itemName }), undefined, { tone: 'success' })
+          const result = await removeWorkflow(targetScope, removal)
+          toast(
+            result === 'remaining'
+              ? t('workflow.remove.remaining')
+              : t('toast.uninstalled', { name: itemName }),
+            undefined,
+            { tone: 'success' },
+          )
         }}
       />
     )
@@ -219,9 +252,7 @@ export function ComputerRail({
   const { update } = useComputerUpdates(computers, things)
   const whyText = useWhyText()
   const [updating, setUpdating] = useState<string | null>(null)
-  const [removing, setRemoving] = useState<{ computer: ComputerFacts; read: ThingRead } | null>(
-    null,
-  )
+  const [removing, setRemoving] = useState<RemovalTarget | null>(null)
 
   if (computers.length <= 1) return null
 
@@ -271,7 +302,7 @@ export function ComputerRail({
           icon: Delete02Icon,
           danger: true,
           divider: true,
-          onSelect: () => setRemoving({ computer, read }),
+          onSelect: () => setRemoving(removalTarget(computer, read)),
         },
       ]}
     />

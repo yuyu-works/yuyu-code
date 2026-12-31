@@ -2,6 +2,12 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.editExistingMarketServer
+import com.anzhiyu.yuyucode.kit.client.MarketServerInstall
+import com.anzhiyu.yuyucode.kit.model.MarketServer
+import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.McpSpec
+import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
 import java.io.File
@@ -31,12 +37,17 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
 import com.anzhiyu.yuyucode.kit.model.WorkflowSource
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeDefinition
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -55,6 +66,189 @@ class MarketUpdateAllTest {
             calls += method to params
             return handler(method, params)
         }
+    }
+
+    @Test
+    fun `local bundle switches use the latest row and never retry a conflict or revive a removal`() = runTest {
+        val id = "local-mcpb:echo-1234abcd"
+        val first = MarketServer(id, "echo", "Echo", "manual", "1.0.0", McpSpec(
+            Json.parseToJsonElement("""{"type":"stdio","command":"node","args":["/v1/index.js"],"env":[]}"""),
+        ))
+        val rev = "a".repeat(64)
+        fun current(on: Boolean) = """{
+          "id":"$id","name":"private","title":"New Echo","source":"manual","version":"2.0.0",
+          "spec":{"type":"stdio","command":"node","args":["/v2/index.js"],"env":[]},
+          "agents":["codex"],"projects":{"mode":"only","paths":["/repo"]},"toolsOff":["erase"],
+          "terminal":false,"run":{"mode":"folder","idleMinutes":8},"on":$on
+        }"""
+        fun reply(row: String) = Json.parseToJsonElement(
+            """{"marketplace":{"mcp":[$row]},"mcpServerRevisions":{"$id":"$rev"}}""",
+        )
+        var response = reply(current(true))
+        var conflict = false
+        var refreshed: MarketSettings? = null
+        val channel = RecordingChannel { method, _ ->
+            when (method) {
+                "settings.get" -> response
+                "settings.update" -> if (conflict) throw HostRpcException("conflict", "changed") else response
+                else -> error(method)
+            }
+        }
+        val client = HostClient(channel)
+        suspend fun toggle(on: Boolean) = client.editExistingMarketServer(
+            first.copy(on = !on), first.copy(on = on), onRefresh = { refreshed = it },
+        )
+        for (on in listOf(false, true)) {
+            response = reply(current(!on))
+            toggle(on)
+            assertEquals("settings.update", channel.calls.last().first)
+            val patch = channel.calls.last().second["patch"]!!.jsonObject["marketplace"]!!
+            assertEquals(Json.parseToJsonElement(
+                """{"mcpExpectedRevision":"$rev","mcpEdit":{"put":[${current(on)}]}}""",
+            ), patch)
+        }
+        response = reply(current(true))
+        assertTrue(runCatching {
+            client.editExistingMarketServer(first, first.copy(title = "Edited"), onRefresh = { refreshed = it })
+        }.isFailure)
+        conflict = true
+        assertTrue(runCatching { toggle(false) }.isFailure)
+        assertEquals("2.0.0", refreshed?.mcp?.single()?.version)
+        assertEquals(3, channel.calls.count { it.first == "settings.update" })
+        response = Json.parseToJsonElement("""{"marketplace":{"mcp":[${current(true)}]}}""")
+        assertTrue(runCatching { toggle(false) }.isFailure)
+        response = reply("")
+        assertTrue(runCatching { toggle(true) }.isFailure)
+        assertEquals(emptyList<MarketServer>(), refreshed?.mcp)
+        assertEquals(3, channel.calls.count { it.first == "settings.update" })
+    }
+
+    @Test
+    fun `local bundle update action cannot launch a connection check or claim a version`() = runTest {
+        val channel = RecordingChannel { _, _ -> error("No request for a local file") }
+        var reported = false
+        val id = "local-mcpb:echo-1234abcd"
+        assertFalse(canCheckMcpUpdate(id))
+        runMcpUpdateCheck(id) {
+            channel.request("market.checkMcp", JsonObject(emptyMap()))
+            reported = true
+        }
+        assertTrue(channel.calls.isEmpty())
+        assertFalse(reported)
+        for (other in listOf("io.example/echo", "kettu:abcdefghij")) {
+            assertTrue(canCheckMcpUpdate(other))
+            runMcpUpdateCheck(other) { reported = true }
+            assertTrue(reported)
+        }
+    }
+
+    @Test
+    fun `live settings and key events update an open workflow and inspector despite late reads`() = runTest {
+        val id = "local-mcpb:echo"
+        val routes = MarketRouteCache()
+        fun server(key: String, on: Boolean = true) = """{
+            "id":"$id","source":"manual","name":"echo","title":"Echo","on":$on,
+            "spec":{"type":"stdio","command":"node","env":[{"name":"$key","input":true,"required":true}]}
+        }"""
+        fun settings(row: String) = """{"marketplace":{"mcp":[$row]}}"""
+        val late = CompletableDeferred<JsonElement>()
+        val started = CompletableDeferred<Unit>()
+        var names = "{}"
+        val client = HostClient(RecordingChannel { method, _ ->
+            when (method) {
+                "settings.get" -> { started.complete(Unit); late.await() }
+                "market.keys" -> Json.parseToJsonElement(names)
+                else -> error(method)
+            }
+        })
+        fun change(row: String) = routes.marketEvent(HostEvent(
+            "settings.changed", Json.parseToJsonElement("""{"settings":${settings(row)}}"""),
+        ))
+        suspend fun keys() {
+            if (routes.marketEvent(HostEvent("market.keysChanged", null))) routes.reloadKeys(client)
+        }
+        fun status() = workflowMcpUseState("echo", routes.settings.value, emptyMap(), routes.keyNames.value)
+        val read = launch { routes.reloadSettings(client) }
+        started.await()
+        routes.savedKeys(emptyMap())
+        assertTrue(change(server("OLD")))
+        assertTrue(status().unchecked)
+        keys()
+        assertFalse(status().ready)
+        assertFalse(status().unchecked)
+        val oldReceipt = routes.settingsReceipt()
+        val oldSettings = routes.settings.value!!
+        names = """{"$id":["NEW"]}"""
+        keys()
+        assertTrue(change(server("NEW")))
+        routes.reloadKeys(client)
+        late.complete(Json.parseToJsonElement(settings(server("OLD"))))
+        read.join()
+        oldReceipt(oldSettings)
+        assertTrue(status().ready)
+        assertEquals(false, routes.settings.value!!.mcp.single().missingRequiredInputs(routes.keyNames.value))
+        change(server("NEW", false))
+        assertFalse(status().ready)
+        change("")
+        assertTrue(routes.settings.value!!.mcp.isEmpty())
+        assertFalse(status().ready)
+        assertNull(MarketRouteCache().settings.value)
+    }
+
+    @Test
+    fun `quick install and key events keep the workflow and market on the same computer`() = runTest {
+        var names: String? = "{}"
+        val channel = RecordingChannel { method, _ ->
+            Json.parseToJsonElement(when (method) {
+                "settings.update" -> """{"marketplace":{}}"""
+                "marketplace.setKeys" -> """{"demo/echo":["KEY"]}"""
+                "market.keys" -> names ?: error("offline")
+                else -> error(method)
+            })
+        }
+        val client = HostClient(channel)
+        val routes = MarketRouteCache()
+        val srv = MarketServer("demo/echo", "echo", "Echo", "registry", spec = McpSpec(
+            Json.parseToJsonElement("""{"type":"stdio","command":"echo","env":[{"name":"KEY","input":true,"required":true}]}"""),
+        ))
+        routes.reloadKeys(client)
+        assertEquals(true, srv.missingRequiredInputs(routes.keyNames.value))
+        val install = MarketServerInstall(client, srv.id)
+        assertTrue(install.install(mapOf("KEY" to "test"), {}, onKeysSaved = routes::savedKeys) { srv })
+        assertEquals(false, srv.missingRequiredInputs(routes.keyNames.value))
+        val done = McpInstallFlowStage.Ready(srv.id, srv.title, null, "all", "try")
+        fun completion() = done.missingInputs(listOf(srv), routes.keyNames.value)
+        assertEquals(false, completion())
+        assertTrue(workflowMcpUseState(srv.name, null, emptyMap(), null).unchecked)
+        val local = srv.copy(id = "local-mcpb:echo", source = "manual")
+        fun row(server: MarketServer = local) = workflowMcpUseState(
+            server.name, MarketSettings(mcp = listOf(server)), emptyMap(), routes.keyNames.value,
+        )
+        suspend fun change(reply: String?) {
+            names = reply
+            routes.keysChanged(client)
+        }
+        run {
+            val deferred = CompletableDeferred<JsonElement>()
+            val started = CompletableDeferred<Unit>()
+            val slow = HostClient(RecordingChannel { _, _ -> started.complete(Unit); deferred.await() })
+            val load = launch { routes.reloadKeys(slow) }
+            started.await()
+            change("{}")
+            deferred.complete(Json.parseToJsonElement("""{"local-mcpb:echo":["KEY"]}"""))
+            load.join()
+        }
+        assertFalse(row().ready)
+        assertFalse(row().unchecked)
+        assertEquals(true, completion())
+        change("""{"local-mcpb:echo":["KEY"]}""")
+        assertTrue(row().ready)
+        assertFalse(row(local.copy(on = false)).ready)
+        assertNull(MarketRouteCache().keyNames.value)
+        change(null)
+        assertNull(completion())
+        assertFalse(row().ready)
+        assertTrue(row().unchecked)
     }
 
     private fun samplePlugin(
@@ -117,6 +311,249 @@ class MarketUpdateAllTest {
         theme = YuyuThemeDefinition(name = "Slate"),
         marketplace = ThemeMarketplaceSource(listingId = listingId, version = version),
     )
+
+    private val available = PluginAvailableUpdate(version = "1.1.0", revision = "1.1.0")
+    private val held = PluginHeldUpdate(version = "1.1.0", revision = "1.1.0")
+    private val listed = CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0"))
+
+    @Test
+    fun accountSwitchDuringCheckDoesNotPublishOrApplySafeUpdate() = runTest {
+        val routes = MarketRouteCache()
+        var live = routes
+        val plugin = samplePlugin()
+        val calls = mutableListOf<String>()
+        runMarketUpdateAll(
+            candidates = listOf(InstalledUpdateCandidate.PluginUpdate(plugin, "1.1.0")),
+            expectedSession = routes,
+            latestState = {
+                MarketUpdateAllSnapshot(
+                    plugins = listOf(plugin), skills = emptyList(), skillUpdates = emptyList(),
+                    communityInstalled = CommunityInstalled(standings = mapOf("aaaaaaaaaa" to listed)),
+                    workflows = emptyList(), installedThemes = emptyList(), session = live,
+                )
+            },
+            checkPluginUpdates = {
+                calls += "check"
+                live = MarketRouteCache()
+                listOf(plugin.copy(availableUpdate = available))
+            },
+            applyPluginUpdate = { calls += "apply"; plugin },
+            reloadPlugins = { calls += "reload"; emptyList() },
+            onPluginsUpdated = { calls += "publish list" },
+            onPluginUpdated = { calls += "publish item" },
+            addSkill = { error("unexpected") },
+            reloadSkill = { error("unexpected") },
+            addCommunityWorkflow = { error("unexpected") },
+            installTheme = { _, _ -> error("unexpected") },
+        )
+        assertEquals(listOf("check"), calls)
+    }
+
+    private inner class Computer(val name: String, val scope: CoroutineScope) {
+        val store = MarketplaceStateHolder()
+        val routes = MarketRouteCache()
+        var live = routes
+        var selected = true
+        val page = MarketUpdatePage(store, routes) { selected && live === routes }
+        val events = mutableListOf<String>()
+        var plugins = listOf(samplePlugin())
+        var themes = emptyList<InstalledTheme>()
+        var verify: suspend () -> Boolean = { true }
+        var check: suspend (String) -> List<InstalledYuyuPlugin> = { listOf(samplePlugin(availableUpdate = available)) }
+        var applyUpdate: suspend (String) -> InstalledYuyuPlugin = { samplePlugin(version = "1.1.0") }
+        var afterPublish: () -> Unit = {}
+        var reload: suspend () -> List<InstalledYuyuPlugin> = { plugins }
+        val standings = CommunityInstalled(
+            standings = mapOf("aaaaaaaaaa" to listed, "eeeeeeeeee" to listed, "dddddddddd" to listed),
+        )
+
+        init {
+            store.keepFor(routes)
+        }
+
+        fun start() = page.launch(
+            scope = scope,
+            verify = verify,
+            update = { current ->
+                runMarketUpdateAll(
+                    candidates = buildInstalledUpdates(plugins, emptyList(), emptyList(), standings, emptyList(), themes),
+                    expectedSession = routes,
+                    latestState = {
+                        MarketUpdateAllSnapshot(
+                            plugins = plugins, skills = emptyList(), skillUpdates = emptyList(),
+                            communityInstalled = standings, workflows = emptyList(), installedThemes = themes,
+                            session = live.takeIf { current() },
+                        )
+                    },
+                    checkPluginUpdates = { events += "check:$it"; check(it) },
+                    applyPluginUpdate = { events += "apply:$it"; applyUpdate(it) },
+                    reloadPlugins = { events += "reload"; reload() },
+                    onPluginsUpdated = {
+                        events += "publish list"
+                        plugins = mergeUpdatedPlugins(plugins, it)
+                        afterPublish()
+                    },
+                    onPluginUpdated = { events += "publish item"; plugins = mergeUpdatedPlugins(plugins, listOf(it)) },
+                    addSkill = { error("unexpected") },
+                    reloadSkill = { error("unexpected") },
+                    addCommunityWorkflow = { error("unexpected") },
+                    installTheme = { id, _ -> events += "theme:$id"; ThemeInstallResponse(status = "installed") },
+                )
+            },
+            onResult = { result, current ->
+                presentMarketUpdates(result, name, current, { events += it }) { events += "refresh" }
+            },
+        )
+
+        fun leave() {
+            selected = false
+            page.cancel()
+        }
+    }
+
+    @Test
+    fun switchingBackWhileCheckingKeepsTheNewBatchBusyAndDropsTheOldReply() = runTest {
+        val a = Computer("First", this)
+        val b = Computer("Second", this)
+        val shared = sampleTheme()
+        a.themes = listOf(shared)
+        b.themes = listOf(shared)
+        b.plugins = listOf(samplePlugin(id = "p2", listingId = "eeeeeeeeee").copy(contents = a.plugins.single().contents))
+        val oldAnswer = CompletableDeferred<Unit>()
+        a.check = {
+            withContext(NonCancellable) { oldAnswer.await() }
+            listOf(samplePlugin(availableUpdate = available))
+        }
+        val old = a.start()
+        assertEquals(listOf("check:p1"), a.events)
+        a.leave()
+        assertFalse(a.store.state.value.updatingAll)
+        b.check = { listOf(b.plugins.single().copy(availableUpdate = available)) }
+        b.applyUpdate = { b.plugins.single().copy(revision = "1.1.0") }
+        b.start().join()
+        assertEquals(
+            listOf("check:p2", "publish list", "apply:p2", "publish item", "theme:dddddddddd",
+                "Second · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(2, 0, 0)), "refresh"),
+            b.events,
+        )
+        b.leave()
+        a.selected = true
+        a.themes = listOf(shared.copy(marketplace = shared.marketplace!!.copy(version = "1.1.0")))
+        val newAnswer = CompletableDeferred<Unit>()
+        a.check = { newAnswer.await(); listOf(samplePlugin()) }
+        val next = a.start()
+        oldAnswer.complete(Unit)
+        old.join()
+        assertTrue(a.store.state.value.updatingAll)
+        assertEquals(listOf("check:p1", "check:p1"), a.events)
+        newAnswer.complete(Unit)
+        next.join()
+        assertEquals(listOf("check:p1", "check:p1", "publish list", "refresh"), a.events)
+        assertFalse(a.store.state.value.updatingAll)
+    }
+
+    @Test
+    fun switchDuringPermissionPromptSendsNothing() = runTest {
+        val a = Computer("First", this)
+        val answer = CompletableDeferred<Boolean>()
+        a.verify = { withContext(NonCancellable) { answer.await() } }
+        val pending = a.start()
+        assertTrue(a.store.state.value.updatingAll)
+        a.leave()
+        answer.complete(true)
+        pending.join()
+        assertTrue(a.events.isEmpty())
+        assertFalse(a.store.state.value.updatingAll)
+    }
+
+    @Test
+    fun accountSwitchDuringApplyDropsTheReplyAndSkipsConflictRecovery() = runTest {
+        for (conflict in listOf(false, true)) {
+            val a = Computer("First", this)
+            a.themes = listOf(sampleTheme())
+            a.applyUpdate = {
+                a.live = MarketRouteCache()
+                a.store.keepFor(a.live)
+                if (conflict) throw HostRpcException("conflict", "changed")
+                samplePlugin(version = "1.1.0")
+            }
+            a.start().join()
+            assertEquals(listOf("check:p1", "publish list", "apply:p1"), a.events)
+            assertFalse(a.store.state.value.updatingAll)
+        }
+    }
+
+    @Test
+    fun accountChangeAfterPublishingStopsApplyAndLateConflictListsAreIgnored() = runTest {
+        val a = Computer("First", this)
+        a.afterPublish = { a.live = MarketRouteCache() }
+        a.start().join()
+        assertEquals(listOf("check:p1", "publish list"), a.events)
+        assertFalse(a.store.state.value.updatingAll)
+
+        val b = Computer("Second", this)
+        b.applyUpdate = { throw HostRpcException("restricted", "changed") }
+        b.reload = {
+            b.live = MarketRouteCache()
+            listOf(samplePlugin(held = held))
+        }
+        b.start().join()
+        assertEquals(listOf("check:p1", "publish list", "apply:p1", "reload"), b.events)
+        assertNull(b.plugins.single().held)
+        assertFalse(b.store.state.value.updatingAll)
+    }
+
+    @Test
+    fun holdArrivingDuringApplyWinsOverALateSuccess() = runTest {
+        val a = Computer("First", this)
+        a.applyUpdate = {
+            a.plugins = listOf(samplePlugin(held = held))
+            samplePlugin(version = "1.1.0")
+        }
+        a.start().join()
+        assertEquals(
+            listOf("check:p1", "publish list", "apply:p1",
+                "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 1, 0)), "refresh"),
+            a.events,
+        )
+        assertEquals(held, a.plugins.single().held)
+    }
+
+    @Test
+    fun staleListFromFirstCheckCannotClearTheNextPluginsHold() = runTest {
+        val a = Computer("First", this)
+        val second = samplePlugin(id = "p2", listingId = "eeeeeeeeee")
+        a.plugins = listOf(samplePlugin(), second)
+        a.check = {
+            a.plugins = listOf(samplePlugin(), second.copy(held = held))
+            listOf(samplePlugin(), second)
+        }
+        a.start().join()
+        assertEquals(
+            listOf("check:p1", "publish list", "First · " +
+                formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 1, 0)), "refresh"),
+            a.events,
+        )
+        assertEquals(held, a.plugins.last().held)
+    }
+
+    @Test
+    fun heldBeforeStartIsExcludedAndHeldDuringBatchIsReportedByComputer() = runTest {
+        val a = Computer("First", this)
+        val second = samplePlugin(id = "p2", listingId = "eeeeeeeeee")
+        val alreadyHeld = samplePlugin(id = "p3", held = held)
+        a.plugins = listOf(samplePlugin(), second, alreadyHeld)
+        a.check = {
+            a.plugins = a.plugins.map { it.copy(held = held) }
+            listOf(samplePlugin(availableUpdate = available))
+        }
+        a.start().join()
+        assertEquals(
+            listOf("check:p1", "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 2, 0)), "refresh"),
+            a.events,
+        )
+        assertTrue(a.plugins.all { it.held != null })
+    }
 
     @Test
     fun continuesAfterFirstItemFailureAndCountsHeldStagedAndThemeConflictAsNeedsConfirmation() = runTest {

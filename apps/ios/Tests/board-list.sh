@@ -51,6 +51,13 @@ fi
   echo '  }'
   sed -n '/^  func disappear(_ screen:/,/^  }/p' YuyuCode/App/SessionModel.swift
   echo '}'
+  cat Tests/InboxAlertTests.swift
+  echo 'extension AgentInboxStore {'
+  sed -n '/^  func deferRoutinesUntilListed(/,/^  }/p' YuyuCode/Overview/AgentInboxStore.swift
+  echo '}'
+  echo 'extension NotificationsModel {'
+  sed -n '/^  func clearMessageNotifications(/,/^  }/p' YuyuCode/Notifications/NotificationsModel.swift
+  echo '}'
 } > "$work/Board.swift"
 
 swiftc -j 1 -swift-version 6 -default-isolation MainActor -parse-as-library \

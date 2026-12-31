@@ -192,6 +192,9 @@ function waitingOf(
         }
       }
       const unset = unsetInput(server.spec, read.keys?.[server.id])
+      if (server.on && unset === 'unchecked' && !lacksSpecKey(server)) {
+        return { line: t('marketplace:market.installed.neverChecked'), action: view() }
+      }
       if (server.on && (unset || lacksSpecKey(server))) {
         const key = unset === 'key' || lacksSpecKey(server)
         return {

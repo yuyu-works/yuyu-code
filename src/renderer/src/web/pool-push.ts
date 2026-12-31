@@ -30,14 +30,40 @@ export class PoolPush {
   private async sync(hostId: string): Promise<void> {
     const entry = this.pool.connected().find(({ id }) => id === hostId)
     if (!entry) return
+    const { link } = entry
+    const { state } = link
+    if (state.kind !== 'connected') return
+    const expected = entry.host.relay.id
+    const current = () =>
+      this.pool.linkOf(hostId) === link && this.pool.relayIdOf(hostId) === expected
+    // A kept session resumes without another open. Re-read only the interrupted hand-off.
+    const stop = link.onState((next) => {
+      if (next === state || (next.kind === 'reconnecting' && next.kept)) return
+      stop()
+      if (
+        next.kind === 'connected' &&
+        next.welcome.resumed &&
+        next.welcome.account === state.welcome.account &&
+        next.welcome.device.id === state.welcome.device.id &&
+        current()
+      )
+        void this.sync(hostId)
+    })
     try {
-      const synced = await syncPush(entry.link, this.settings(), entry.host.relay.id)
-      if (!synced) return
+      const synced = await syncPush(
+        link,
+        this.settings(),
+        expected,
+        () => link.state === state && current(),
+      )
+      if (!synced || !current() || link.state !== state) return
       if (synced.subscribed) this.subscribed.add(hostId)
       else this.subscribed.delete(hostId)
       await closeNotifications(synced.withdrawn)
     } catch (error) {
       console.warn(`Could not hand ${entry.host.name} this browser's notifications`, error)
+    } finally {
+      if (link.state.kind !== 'reconnecting' || !link.state.kept) stop()
     }
   }
 }

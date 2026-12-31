@@ -1888,3 +1888,11 @@ test('parseBotChannelView decodes strict boolean replyReview and computes defaul
     assert.equal(kit.botChannelDefaultReplyMode(ch), 'review_first');
   }
 });
+
+test('Bot chat level clears with explicit null and stays omitted on unrelated edits', () => {
+  const wire = sampleBotWire({ chatLevel: 'read' });
+  const clear = encodeBotChanges({ chatLevel: null });
+  assert.deepEqual(clear, { chatLevel: null });
+  assert.equal(parseBotView({ ...wire, ...clear }, 'h1').chatLevel, undefined);
+  assert.deepEqual(encodeBotChanges({ name: 'Renamed' }), { name: 'Renamed' });
+});
