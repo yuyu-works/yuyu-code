@@ -811,6 +811,7 @@ fun RemoteDesktopScreen(
                     insetRight = placement.insetRight,
                     mac = isMacHost,
                     modifiers = stickyModifiers,
+                    beforeModifier = { input.beforeModifier { stickyModifiers } },
                     onModifiersChange = { stickyModifiers = it },
                     onKey = { code, held -> sendKey(RemoteKey(code, held)) },
                     onText = { text ->

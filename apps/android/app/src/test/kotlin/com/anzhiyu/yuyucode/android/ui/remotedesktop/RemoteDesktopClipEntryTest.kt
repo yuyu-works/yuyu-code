@@ -134,6 +134,7 @@ class RemoteDesktopClipEntryTest {
     private val notices = mutableListOf<String>()
     private lateinit var controller: RemoteDesktopSessionController
     private lateinit var session: RemoteDesktopBinarySession
+    private lateinit var video: MuxStream
     private lateinit var control: MuxStream
     private val decoder = RemoteDesktopControlDecoder()
 
@@ -163,7 +164,7 @@ class RemoteDesktopClipEntryTest {
                 controller.start()
                 ui.runCurrent()
                 control = incoming.receive().accept()
-                val video = incoming.receive().accept()
+                video = incoming.receive().accept()
                 val capabilities = buildList {
                     if (images) add(JsonPrimitive("clipboard.image"))
                     if (clicks) add(JsonPrimitive("input.clicks"))
@@ -197,7 +198,8 @@ class RemoteDesktopClipEntryTest {
         controller.panelShortcut(RemoteDesktopShortcut.PASTE, mac, ::sendKey)
 
     private var sticky = StickyModifierState()
-    private fun picture() = DesktopClipPicture(controller.screenInput, { sticky }) { sticky = it }
+    private fun picture(mode: RemoteDesktopTouchMode = RemoteDesktopTouchMode.DIRECT) =
+        DesktopClipPicture(controller.screenInput, { sticky }, mode) { sticky = it }
 
     private fun hardware(code: Int, action: Int, repeat: Int = 0, meta: Int = 0, mac: Boolean = false) {
         val key = KeyEvent(1L, 2L, action, code, repeat, meta, 7, 0, 0, InputDevice.SOURCE_KEYBOARD)
@@ -459,7 +461,7 @@ class RemoteDesktopClipEntryTest {
                     expectInput(MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK, point, point))
                     if (words.isEmpty()) {
                         assertEquals("clipboard.target", nextControl().str("type"))
-                        val id = if (touch) 2 else 1
+                        val id = if (touch) 3 else 1
                         assertEquals(1, expect(clip, 1, id).getShort(2).toInt())
                         controller.cancelImage()
                         expect(clip, 4, id)
@@ -505,6 +507,148 @@ class RemoteDesktopClipEntryTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun anInterruptedTapKeepsTheSecondFinger() = secondFinger(clicks = false)
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun anInterruptedCountRestartsAtOneWithoutLosingTheSecondFinger() = secondFinger(clicks = true)
+
+    private fun secondFinger(clicks: Boolean) = desktop(clicks = clicks) { request ->
+        val clip = requireNotNull(request).accept()
+        val input = controller.screenInput
+        val click = MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK, 0.5, 0.5,
+            clicks = if (clicks) 1 else null)
+        picture(RemoteDesktopTouchMode.TRACKPAD).use { picture ->
+            fun secondDown() {
+                picture.tap()
+                picture.advance(50)
+                picture.down()
+                picture.advance(20)
+            }
+
+            secondDown()
+            val shift = RemoteDesktopModifier.SHIFT
+            sticky = input.beforeModifier { sticky }.onTimedTap(shift, 100, null).first
+            picture.up()
+            picture.advance(400)
+            expectInput(click)
+            expectInput(click.copy(modifiers = listOf(shift)))
+            assertTrue(sticky.activeModifiers().isEmpty())
+
+            secondDown()
+            loading = CompletableDeferred()
+            physical()
+            until { opens == 1 }
+            expectInput(click)
+            picture.up()
+            physical(action = KeyEvent.ACTION_UP)
+            if (clicks) expectInput(click)
+            loading!!.complete(Unit)
+            assertEquals("clipboard.target", nextControl().str("type"))
+            assertEquals(0, expect(clip, 1, 1).getShort(2).toInt())
+            picture.advance(400)
+            if (!clicks) expectInput(click)
+
+            secondDown()
+            val ctrl = KeyEvent(1L, 2L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CTRL_LEFT, 0,
+                KeyEvent.META_CTRL_ON, 7, 0, 0, InputDevice.SOURCE_KEYBOARD)
+            assertFalse(controller.externalKeyEvent(ctrl, false, { sticky }) { sticky = it })
+            expectInput(click)
+            for (step in 1..9) picture.move(100f + step * 10f)
+            picture.up(190f)
+            assertTrue(picture.cursorX > 0.5f)
+            sendKey(RemoteKey("KeyC"))
+            assertEquals("mouseMove", (nextControl()["event"] as JsonObject).str("kind"))
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun losingThePictureDropsBothPendingTimers() = losePicture(clicks = false)
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun losingThePictureRestartsBothClickCounts() = losePicture(clicks = true)
+
+    private fun losePicture(clicks: Boolean) = desktop(clicks = clicks) { request ->
+        requireNotNull(request).accept()
+        val left = RemoteDesktopMouseButton.LEFT
+        var seq = 2u
+        suspend fun change(list: JsonArray) {
+            control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+                "type" to "displays.changed", "displays" to list, "activeDisplayIndex" to 0,
+            )))
+        }
+        suspend fun expected(touch: Boolean) {
+            if (touch) {
+                expectInput(MouseButton(left, RemoteDesktopMouseAction.CLICK, 0.5, 0.5, clicks = if (clicks) 1 else null))
+            } else if (clicks) {
+                expectInput(MouseButton(left, RemoteDesktopMouseAction.DOWN, clicks = 1))
+                expectInput(MouseButton(left, RemoteDesktopMouseAction.UP, clicks = 1))
+            } else expectInput(MouseButton(left, RemoteDesktopMouseAction.CLICK))
+        }
+        picture(RemoteDesktopTouchMode.TRACKPAD).use { picture ->
+            for (empty in listOf(true, false)) for (touch in listOf(true, false)) {
+                fun tap() = if (touch) picture.tap() else leftKey()
+                tap()
+                if (clicks) expected(touch)
+                picture.advance(50)
+                ui.testScheduler.advanceTimeBy(50)
+                val taps = controller.screenInput.pictureTaps
+                if (touch) assertTrue(taps?.last != null)
+                if (empty) change(JsonArray(emptyList())) else control.write(RemoteDesktopBinaryCodec.encodeControlMessage(
+                    jsonObj("type" to "notice", "code" to "no_active_display"),
+                ))
+                until { !controller.uiState.value.canControl }
+                assertTrue(controller.screenInput.finishPictureTap == null)
+                assertTrue(taps?.last == null)
+                change(JsonArray(listOf(jsonObj("index" to 0, "id" to 42, "width" to 1920, "height" to 1080))))
+                until { controller.uiState.value.activeDisplay?.id == 42 && !controller.uiState.value.hostWait.active }
+                for (kind in listOf(RemoteDesktopFrameKind.CONFIG, RemoteDesktopFrameKind.KEY)) {
+                    val payload = if (kind == RemoteDesktopFrameKind.CONFIG) buildValidAvcC() else buildAvccAccessUnit(64)
+                    seq++
+                    video.write(RemoteDesktopBinaryCodec.encodeVideoPacket(RemoteDesktopVideoPacket(
+                        kind, 0, false, true, seq, seq.toULong() * 1_000_000_000uL, 1920, 1080, payload,
+                    )))
+                }
+                until { controller.uiState.value.canControl }
+                tap()
+                picture.advance(400)
+                ui.testScheduler.advanceTimeBy(400)
+                ui.runCurrent()
+                expected(touch)
+                sendKey(RemoteKey("KeyC"))
+                expectInput(Key("KeyC"))
+            }
+        }
+    }
+
+    @Test
+    fun onePhysicalPasteSurvivesEitherKeyboardFocusOrderWithoutReadingAgain() = desktop { request ->
+        requireNotNull(request).accept()
+        for (mac in listOf(false, true)) for (modeFirst in listOf(false, true)) {
+            val before = reads
+            text = "first ${++phone.stamp}"
+            physical(mac)
+            showKeyboard(modeFirst)
+            physical(mac, repeat = 1)
+            controller.onKeyboardFocusChanged(false)
+            physical(mac, repeat = 2)
+            physical(mac, action = KeyEvent.ACTION_UP)
+            assertEquals(before + 1, reads)
+            assertEquals(text, nextControl().str("text"))
+            text = "new ${++phone.stamp}"
+            physical(mac)
+            physical(mac, action = KeyEvent.ACTION_UP)
+            assertEquals(before + 2, reads)
+            assertEquals(text, nextControl().str("text"))
+            sendKey(RemoteKey("KeyC"))
+            expectInput(Key("KeyC"))
+        }
+    }
+
+    @Test
     fun newHostSharesOneImageAcrossRepeatedPresses() = desktop { request ->
         val clip = requireNotNull(request).accept()
         physical()
@@ -546,7 +690,7 @@ class RemoteDesktopClipEntryTest {
         panel()
         assertEquals(6, reads)
         loading!!.complete(Unit)
-        expect(clip, 1, 2)
+        expect(clip, 1, 3)
         assertEquals(2, opens)
         assertEquals("clipboard.target", nextControl().str("type"))
     }
@@ -576,7 +720,7 @@ class RemoteDesktopClipEntryTest {
         assertEquals("same stamp", nextControl().str("text"))
         assertEquals("new text", nextControl().str("text"))
         assertEquals("clipboard.target", nextControl().str("type"))
-        expect(clip, 1, 2)
+        expect(clip, 1, 3)
         assertEquals(1, opens)
         assertTrue(clip.events.tryReceive().isFailure)
     }
@@ -657,11 +801,11 @@ class RemoteDesktopClipEntryTest {
         controller.cancelImage()
         expect(clip, 4, 1)
         panel()
-        assertEquals(1, expect(clip, 1, 2).getShort(2).toInt())
+        assertEquals(1, expect(clip, 1, 3).getShort(2).toInt())
         controller.clipboardAccess.onWindowFocusChanged(false)
         controller.clipboardAccess.onWindowFocusChanged(true)
-        expect(clip, 4, 2)
-        assertEquals(0, expect(clip, 1, 3).getShort(2).toInt())
+        expect(clip, 4, 3)
+        assertEquals(0, expect(clip, 1, 5).getShort(2).toInt())
         assertEquals(2, opens)
     }
 
@@ -1139,18 +1283,18 @@ class RemoteDesktopClipEntryTest {
         toggleViewOnly()
         loading!!.complete(Unit)
         panel()
-        expect(clip, 1, 2)
+        expect(clip, 1, 3)
         assertEquals("clipboard.target", nextControl().str("type"))
         toggleViewOnly()
-        expect(clip, 4, 2)
-        hostFrame(clip, 2, 2)
+        expect(clip, 4, 3)
+        hostFrame(clip, 2, 3)
         hostText(11)
         hostFrame(clip, 1, 12)
         expect(clip, 4, 12)
         assertEquals(0, texts)
         assertEquals(2, reads)
         toggleViewOnly()
-        hostFrame(clip, 2, 2)
+        hostFrame(clip, 2, 3)
         storing = CompletableDeferred()
         hostFrame(clip, 1, 13)
         expect(clip, 2, 13)
@@ -1277,18 +1421,18 @@ class RemoteDesktopClipEntryTest {
             assertEquals(0, publications)
 
             panel()
-            expect(clip, 1, 2)
+            expect(clip, 1, 3)
             assertEquals("clipboard.target", nextControl().str("type"))
             systemBlocked = true
             assertFalse(controller.pasteFromPhone())
             observer.lock()
-            expect(clip, 4, 2)
-            hostFrame(clip, 2, 2)
+            expect(clip, 4, 3)
+            hostFrame(clip, 2, 3)
             observer.refresh()
             rejectLateCopy(15)
             systemBlocked = false
             observer.refresh()
-            hostFrame(clip, 2, 2)
+            hostFrame(clip, 2, 3)
             hostFrame(clip, 1, 16)
             expect(clip, 2, 16)
             hostFrame(clip, 3, 16)

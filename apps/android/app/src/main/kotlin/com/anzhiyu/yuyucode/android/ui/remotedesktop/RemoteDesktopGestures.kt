@@ -198,6 +198,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
 
     fun rememberReleasedTap() {
         val pending = taps.last ?: return
+        input.pictureTaps = taps
         if (taps.deadline == null) {
             input.finishPictureTap = {
                 input.finishPictureTap = null
@@ -211,7 +212,8 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
         val modifiers = aim.modifiers
         input.finishPictureTap = finish@{
             input.finishPictureTap = null
-            if (taps.last !== pending || taps.deadline == null || mouseMoved()) return@finish
+            // A second finger-down suspends the timer, but the lifted tap still belongs before the key.
+            if (taps.last !== pending || mouseMoved()) return@finish
             taps.forget()
             if (!getCanControl() || input.keyHeld) return@finish
             input.send(RemoteDesktopInputEvent.MouseButton(
@@ -295,7 +297,7 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
                 if (mouseMoved() || time - (trackpad.deadline ?: break) > STALE_MS) taps.forget()
                 trackpad.tick(time).forEach(::perform)
             }
-            if (taps.deadline == null) input.finishPictureTap = null
+            if (taps.last == null) input.finishPictureTap = null
         }
     }
 

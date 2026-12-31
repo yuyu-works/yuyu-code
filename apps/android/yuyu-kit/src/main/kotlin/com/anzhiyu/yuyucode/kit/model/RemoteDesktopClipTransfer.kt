@@ -44,7 +44,7 @@ internal class RemoteDesktopClipTransfer(
     private var path: RemoteDesktopClipPath? = null
     private var reader: Job? = null
     private var item: Item? = null
-    private var next = 0L
+    private var next = -1L // Phone offers use odd unsigned IDs, including after wraparound.
     // A cancelled platform encoder or cache write may still be unwinding.
     private val storage = Mutex()
 
@@ -123,7 +123,7 @@ internal class RemoteDesktopClipTransfer(
         val link = path?.takeUnless { it.isClosed } ?: return false
         if (!active()) return false
         cancel()
-        next = (next + 1) and 0xffffffffL
+        next = (next + 2) and 0xffffffffL
         val turn = start(next, stamp)
         turn.paste = allowPaste
         turn.work = scope.launch {

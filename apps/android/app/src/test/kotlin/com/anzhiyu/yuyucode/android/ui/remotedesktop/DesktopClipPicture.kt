@@ -26,6 +26,7 @@ import org.robolectric.Shadows.shadowOf
 internal class DesktopClipPicture(
     input: RemoteDesktopInput,
     sticky: () -> StickyModifierState,
+    mode: RemoteDesktopTouchMode = RemoteDesktopTouchMode.DIRECT,
     setSticky: (StickyModifierState) -> Unit,
 ) : AutoCloseable {
     private val owner = Robolectric.buildActivity(FragmentActivity::class.java).setup()
@@ -40,7 +41,7 @@ internal class DesktopClipPicture(
             Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }
                 .pointerInput(input) {
                     detectRemoteDesktopGestures(
-                        scope, input, scroll, { RemoteDesktopTouchMode.DIRECT }, { true }, { 2f },
+                        scope, input, scroll, { mode }, { true }, { 2f },
                         { view }, { view = it }, { VideoCanvasRect(0f, 0f, 200f, 200f) },
                         { null }, { false }, { sticky().activeModifiers() },
                         { used -> setSticky(sticky().consumeOneShot(used)) }, {}, {}, {},
@@ -53,22 +54,35 @@ internal class DesktopClipPicture(
 
     fun advance(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
 
+    val cursorX get() = view.cursorX
+    private var landed = 0L
+
     fun tap() {
-        val down = SystemClock.uptimeMillis()
-        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val point = MotionEvent.PointerCoords().apply { x = origin.x + 100f; y = origin.y + 100f }
-            val finger = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
-            val event = MotionEvent.obtain(
-                down, SystemClock.uptimeMillis(), action, 1, arrayOf(finger), arrayOf(point),
-                0, 0, 1f, 1f, 2, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
-            )
-            try {
-                activity.dispatchTouchEvent(event)
-            } finally {
-                event.recycle()
-            }
-            advance(10)
+        down()
+        up()
+    }
+
+    fun down() {
+        landed = SystemClock.uptimeMillis()
+        touch(MotionEvent.ACTION_DOWN)
+    }
+
+    fun move(x: Float) = touch(MotionEvent.ACTION_MOVE, x)
+    fun up(x: Float = 100f) = touch(MotionEvent.ACTION_UP, x)
+
+    private fun touch(action: Int, at: Float = 100f) {
+        val point = MotionEvent.PointerCoords().apply { x = origin.x + at; y = origin.y + 100f }
+        val finger = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
+        val event = MotionEvent.obtain(
+            landed, SystemClock.uptimeMillis(), action, 1, arrayOf(finger), arrayOf(point),
+            0, 0, 1f, 1f, 2, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        try {
+            activity.dispatchTouchEvent(event)
+        } finally {
+            event.recycle()
         }
+        advance(10)
     }
 
     override fun close() = owner.close()
