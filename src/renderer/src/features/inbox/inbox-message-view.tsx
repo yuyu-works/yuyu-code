@@ -404,17 +404,17 @@ export function InboxSenderTopBar({
           <InboxSenderMark sender={sender} size={17} botSize={22} />
         )}
       </span>
-      <span className="k-ib-top__name" dir="auto">
+      <span className="k-ib-top__name" dir="auto" title={sender.name}>
         {sender.name}
       </span>
       {subtitle && (
-        <span className="k-ib-top__sub" dir="auto">
+        <span className="k-ib-top__sub" dir="auto" title={subtitle}>
           {subtitle}
         </span>
       )}
       {!embedded && timeMeta && <time className="k-ib-top__time">{timeMeta}</time>}
       <span className="flex-1" />
-      <BarGroup>
+      <BarGroup className={embedded ? 'shrink-0' : undefined}>
         {extraEnd}
         {pager && pager.total > 1 && (
           <span className="k-oi-turn" data-kettu-region="inbox-waiting-pager">
@@ -1868,7 +1868,7 @@ export function InboxMessageView({
                       {row.title}
                     </span>
                     {row.detail && (
-                      <span className="k-ib-att__detail" dir="auto">
+                      <span className="k-ib-att__detail" dir="auto" title={row.detail}>
                         {row.detail}
                       </span>
                     )}

@@ -1,12 +1,17 @@
 // @vitest-environment happy-dom
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { hello, HostLink } from '@shared/remote/link'
+import { generateKeyPair } from '@shared/remote/noise'
+import { makeFakeOpened, makeWelcome } from '@shared/remote/testing-link'
 import type { RoutineDelivery } from '@shared/routine-delivery'
 import type { RoutineView, RunView } from '@shared/routines'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { openRoutine, openRoutines, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from '@renderer/smoke/fixtures'
 
@@ -23,7 +28,9 @@ vi.mock('@renderer/lib/host', async (importOriginal) => {
 })
 
 import RoutineDetail from '@renderer/features/routines/routine-detail'
+import RoutinePage from '@renderer/features/routines/routine-page'
 import RoutineRowsPage from '@renderer/features/routines/rows-page'
+import { WebSettings } from '@renderer/web/settings'
 import { getNewRoutineDraft, setNewRoutineDraft } from '@renderer/stores/routines'
 import { newRoutineDraftKey } from '@shared/routine-new-draft'
 
@@ -172,6 +179,100 @@ describe('RoutineDetail delivery, hold text and run delivery', () => {
       routineId: ROUTINE_ID,
       to: { botId: BOT_ID, channelKey: 'telegram', chatId: 'chat-1' },
     })
+  })
+
+  it('keeps Create disabled offline and sends the routine and its delivery once', async () => {
+    vi.stubGlobal('__KETTU_HOSTED__', false)
+    vi.stubGlobal('__KETTU_ACCOUNT_URL__', '')
+    vi.stubGlobal('__KETTU_RELAY_URL__', '')
+    vi.stubGlobal('__KETTU_REGION_KEYS__', '')
+    const { webApi } = await import('@renderer/web/api')
+    const key = await generateKeyPair()
+    const first = makeFakeOpened()
+    const adopt = { opened: first.opened, welcome: makeWelcome(), later: [] }
+    const link = new HostLink({
+      dial: vi.fn(),
+      visible: () => false,
+      hostKey: key.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1', platform: 'linux' }),
+      adopt,
+    })
+    const { loadedHosts } = useBotsStore.getState()
+    useBotsStore.setState({ loadedHosts: { '': true } })
+    const { settings } = useSettingsStore.getState()
+    useSettingsStore.setState({
+      settings: { ...settings, general: { ...settings.general, defaultAgent: 'codex' } },
+    })
+    onTestFinished(() => {
+      useBotsStore.setState({ loadedHosts })
+      useSettingsStore.setState({ settings })
+      link.stop()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    })
+    link.start()
+    hostAtMock.mockResolvedValue({ targets: [TARGET], blocked: [] })
+    render(
+      <TooltipProvider>
+        <RoutinePage example={null} botId={BOT_ID} projectPath="/Users/me/code/app" />
+      </TooltipProvider>,
+    )
+    await settle()
+    fireEvent.change(screen.getByPlaceholderText('What should the agent do each time?'), {
+      target: { value: 'Check status' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'When a run ends, send to' }))
+    await settle()
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Private chat with Alice/ }))
+    await settle()
+
+    first.close()
+    await Promise.resolve()
+    expect(link.state.kind).toBe('reconnecting')
+    const api = webApi(link, new WebSettings(null), {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Studio', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+    hostAtMock.mockImplementation((_host, method, params) => api.agents.request(method, params))
+    hostMock.mockImplementation(api.agents.request)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const create = screen.getByRole<HTMLButtonElement>('button', { name: 'Create routine' })
+    expect(create.disabled).toBe(false)
+    fireEvent.click(create)
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(create.disabled).toBe(true)
+    expect(create.getAttribute('aria-busy')).toBe('true')
+    fireEvent.click(create)
+
+    const routine = { ...useRoutinesStore.getState().byId[ROUTINE_ID]!, botId: BOT_ID }
+    const sent = vi.fn()
+    const next = makeFakeOpened({
+      onSend(value) {
+        const { method, params, id } = value as { method: string; params: unknown; id: number }
+        if (!method) return
+        if (method.startsWith('routines.')) {
+          sent(method, params)
+          next.deliver({ type: 'response', id, result: routine })
+        } else {
+          const result = method === 'themes.get' ? { installed: [], failed: [] } : {}
+          next.deliver({ type: 'response', id, result })
+        }
+      },
+    })
+    adopt.opened = next.opened
+    await act(async () => link.start())
+    expect(sent.mock.calls).toEqual([
+      ['routines.create', expect.objectContaining({ botId: BOT_ID, prompt: 'Check status' })],
+      [
+        'routines.setDelivery',
+        { routineId: ROUTINE_ID, to: { botId: BOT_ID, channelKey: 'telegram', chatId: 'chat-1' } },
+      ],
+    ])
   })
 
   it('keeps an existing new-routine draft when clicking New and resets example drafts via openFilledRoutine', async () => {

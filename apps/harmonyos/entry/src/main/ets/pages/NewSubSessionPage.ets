@@ -273,6 +273,7 @@ export struct NewSubSessionPage {
     const attachments = draft.records();
     const provider = this.providerArgForStart();
     const prompt = this.prompt;
+    const created = this.onCreated;
     try {
       const id = await this.store.sendOnce(
         hostId,
@@ -291,7 +292,8 @@ export struct NewSubSessionPage {
       );
       this.keepRemoteAttachments = false;
       draft.releaseTiles(draft.take());
-      if (this.visible) this.onCreated(id);
+      // The original route can still be underneath another page.
+      created(id);
     } catch (error) {
       const err = error instanceof Error ? error : new Error('Host request failed');
       if (mayHaveArrived(err)) this.keepRemoteAttachments = true;

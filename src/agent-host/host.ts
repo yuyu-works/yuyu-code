@@ -5701,7 +5701,8 @@ export class AgentHost {
       listBots: async () => (await this.bots.list({ includeRequests: false })).bots,
       createBot: (draft) => this.bots.create(draft),
       writeBotWorkspaceFiles: (botId, files) => this.bots.importWorkspaceFiles(botId, files),
-      saveBotMemory: (scope, id, draft, by) => this.memory.save(scope, id, draft, by),
+      saveBotMemory: (scope, id, draft, by, at) =>
+        this.memory.save(scope, id, draft, by, undefined, at),
       createRoutine: (draft) => this.routines.create(draft),
       onProgress: (progress) => this.hub.broadcast({ type: 'migration.progress', progress }),
       log: (level, message) => writeLog(level, 'migration', message),
@@ -8676,7 +8677,7 @@ export class AgentHost {
     keys: ServerKeys,
     project?: string,
   ): Promise<McpCheck> {
-    return this.mcpCheckTracker.run(server.id, () => {
+    return this.mcpCheckTracker.run(server.id, (current) => {
       const previous = this.mcpRouter.state(server)
       const token =
         server.spec.type === 'http' && server.spec.oauth
@@ -8695,7 +8696,9 @@ export class AgentHost {
             publicFetch: this.publicNet,
             declaredLocal: this.plugins.declaresLocal(server),
             log: (level, message) => this.diagnostics.log(level, message),
-            listed: (tools) => this.mcpToolChanges.seen(server.id, tools, 'list'),
+            listed: (tools) => {
+              if (current()) this.mcpToolChanges.seen(server.id, tools, 'list')
+            },
           }).then((check) =>
             check.state === 'connected' && previous.state === 'error'
               ? { ...check, sessionErrorAt: previous.at }
@@ -8717,7 +8720,7 @@ export class AgentHost {
     const last = this.mcpCheckTracker.last(serverId)
     const wasHeld = last?.state === 'error' && last.held === true
     const server = this.settings.marketplace.mcp.find((item) => item.id === serverId)
-    if (!server?.on || wasHeld === this.hasHeldKeys(serverId)) return
+    if (!server?.on || (last && wasHeld === this.hasHeldKeys(serverId))) return
     await this.checkMcpServer(server, this.marketKeys.get(serverId) ?? new Map())
   }
 
@@ -9219,12 +9222,13 @@ export class AgentHost {
     )
     const values = (held: MarketKeys) => JSON.stringify([...held].map(([id, of]) => [id, ...of]))
     if (servers === now && values(before) === values(next)) return
+    const checked = new Set(now.filter((s) => this.mcpCheckTracker.has(s.id)).map((s) => s.id))
     this.marketKeys = next
     this.marketChanged(servers, before)
     for (const server of now) {
       if (!server.on || serverSecretKeys(server).length === 0) continue
       const held = (keys: MarketKeys) => JSON.stringify([...(keys.get(server.id) ?? [])])
-      if (held(before) === held(next) || !this.mcpCheckTracker.has(server.id)) continue
+      if (held(before) === held(next) || !checked.has(server.id)) continue
       const again = () => {
         const current = this.settings.marketplace.mcp.find((item) => item.id === server.id)
         if (current?.on)
