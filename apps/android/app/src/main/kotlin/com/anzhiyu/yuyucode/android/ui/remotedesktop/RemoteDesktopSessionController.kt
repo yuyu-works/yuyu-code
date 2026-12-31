@@ -176,7 +176,7 @@ internal class RemoteDesktopSessionController(
     private var preferredCodec: RemoteDesktopCodec = RemoteDesktopCodec.H264
     private var generation: Int = 0
     private var covered: () -> Boolean = { false }
-    private val canView get() = !stopped && !pausedByLifecycle && !covered()
+    private val canView get() = !stopped && !pausedByLifecycle && !covered() && place.sameAccount
     private var wasActiveOrConnectingBeforePause: Boolean = false
     private var lastRoute: RemoteDesktopRouteKind? = null
     private var lastNode: RdNodeRef? = null
@@ -444,7 +444,7 @@ internal class RemoteDesktopSessionController(
 
     /** Release pending dials, P2P connections and dedicated video slots while the page is covered. */
     fun setLifecyclePaused(paused: Boolean) {
-        if (stopped || pausedByLifecycle == paused || (!paused && covered())) return
+        if (stopped || pausedByLifecycle == paused || (!paused && (covered() || !place.sameAccount))) return
         pausedByLifecycle = paused
         if (paused) clipboard?.interrupt()
         sound?.setActive(!paused)
@@ -839,6 +839,13 @@ internal class RemoteDesktopSessionController(
     fun dismissNotice() {
         briefNoticeJob?.cancel()
         _uiState.update { it.copy(noticeCode = null, noticeMessage = null) }
+    }
+
+    fun checkOwner(owner: DesktopOwner) {
+        if (stopped || owner == place.owner) return
+        place.discard()
+        closeAndRelease()
+        _uiState.value = RemoteDesktopSessionUiState(phase = accountChanged)
     }
 
     /** Stops the session permanently, closes remote viewer/Data Lane, and releases the MediaCodec decoder. */

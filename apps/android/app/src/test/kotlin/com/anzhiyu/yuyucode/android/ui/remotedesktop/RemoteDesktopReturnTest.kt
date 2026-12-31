@@ -145,6 +145,58 @@ class RemoteDesktopReturnTest {
     }
 
     @Test
+    fun changingAccountOnAnOpenPageEndsTheViewerUntilANewPageHasItsOwnSurface() = runTest {
+        for (account in listOf(null, "other")) for (leftFirst in listOf(false, true)) {
+            var current = owner
+            save()
+            val page = RemoteDesktopReturn(owner, { current.account }) { time }
+            val h = createHarness(place = page)
+            val c = h.controller
+            try {
+                c.start()
+                runCurrent()
+                val transport = requireNotNull(h.transport)
+                val stream = transport.openedSessions.single()
+                bringToLive(stream, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(stream.viewerId)
+                    .copy(displays = listOf(side), activeDisplayIndex = 2))
+                renderVideo(stream, display = 2)
+                page.layout()
+                assertEquals(zoom, page.viewport.value)
+                if (leftFirst) c.closeAndRelease()
+                current = owner.copy(account = account)
+                c.reconnect()
+                c.checkOwner(current)
+                c.visibilityChanged(false) { false }
+                transport.sessions.value = 2
+                runCurrent()
+                assertTrue(stream.isClosed)
+                assertEquals(1, transport.openedSessions.size)
+                if (!leftFirst) {
+                    assertEquals(RemoteDesktopSessionUiState.Phase.Closed("account_changed"), c.uiState.value.phase)
+                    assertFalse(c.uiState.value.hasCurrentPicture)
+                    assertNull(page.shown)
+                    assertNull(enter().shown)
+                }
+                val fresh = createHarness(place = enter(current))
+                try {
+                    fresh.controller.start()
+                    runCurrent()
+                    val next = requireNotNull(fresh.transport).openedSessions.single()
+                    bringToLive(next, RemoteDesktopRouteKind.DIRECT)
+                    renderVideo(next)
+                    assertTrue(fresh.controller.uiState.value.hasCurrentPicture)
+                    assertEquals(1f, fresh.controller.place.viewport.value.zoom)
+                    assertTrue(stream.isClosed)
+                } finally {
+                    fresh.tearDown()
+                }
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun returnRequiresTheSamePhoneAccountPairingAndComputerEvenWhenTheScreenIdMatches() {
         for (other in listOf(owner.copy(account = "new"), owner.copy(account = null),
             owner.copy(pairing = Any()), owner.copy(host = "other"))) {

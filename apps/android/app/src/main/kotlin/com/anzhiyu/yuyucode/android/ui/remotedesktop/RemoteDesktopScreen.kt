@@ -209,7 +209,9 @@ fun RemoteDesktopScreen(
 
     val account by app.account.status.collectAsState()
     val owner = DesktopOwner(account.accountOrNull?.profile?.id, host.desktopPairing, host.id)
-    val place = remember(owner) { RemoteDesktopReturn(owner) }
+    val place = remember(host.id) {
+        RemoteDesktopReturn(owner, currentAccount = { app.account.status.value.accountOrNull?.profile?.id })
+    }
     var viewport by place.viewport
     var mouseOnPicture by remember(host.id) { mutableStateOf(false) }
     var isLocalDragging by remember(host.id) { mutableStateOf(false) }
@@ -246,6 +248,10 @@ fun RemoteDesktopScreen(
             },
             phoneClipboard = AndroidPhoneClipboard(context.applicationContext, view::hasWindowFocus),
         )
+    }
+    if (owner != place.owner) SideEffect {
+        panelOpen = false
+        controller.checkOwner(owner)
     }
     WatchDesktopSound(sound, app.lock, controller)
     controller.clipboardAccess.WatchFocus(view)
@@ -485,7 +491,7 @@ fun RemoteDesktopScreen(
         SideEffect { mouseOnPicture = mouse.overPicture }
         val showKeys = mouseKeysVisible(mouseKeysShown, mouse.connected)
 
-        RemoteDesktopPicture(
+        if (owner == place.owner && session.phase != accountChanged) RemoteDesktopPicture(
             session = session,
             controller = controller,
             hostName = hostUi.name,
@@ -1222,7 +1228,7 @@ private fun PhaseOverlay(
                     headline = YuyuStrings.t("Remote desktop disconnected"),
                     detail = localizedClosedReason(phase.reason, hostName),
                     onClose = onClose,
-                    onReconnect = onReconnect,
+                    onReconnect = onReconnect.takeUnless { phase == accountChanged },
                     switchFailure = switchFailure,
                 )
 
@@ -1402,7 +1408,7 @@ private fun OfficialRelayRestrictedCard(
 }
 
 @Composable
-private fun CardButtons(onClose: () -> Unit, action: String, onAction: () -> Unit) {
+private fun CardButtons(onClose: () -> Unit, action: String, onAction: (() -> Unit)?) {
     val target = Modifier.sizeIn(
         minWidth = RemoteDesktopMetrics.MIN_TARGET.dp,
         minHeight = RemoteDesktopMetrics.MIN_TARGET.dp,
@@ -1414,7 +1420,7 @@ private fun CardButtons(onClose: () -> Unit, action: String, onAction: () -> Uni
             modifier = target,
             onClick = onClose,
         )
-        YuyuButton(text = action, icon = YuyuIcon.Refresh, modifier = target, onClick = onAction)
+        if (onAction != null) YuyuButton(text = action, icon = YuyuIcon.Refresh, modifier = target, onClick = onAction)
     }
 }
 
@@ -1445,7 +1451,7 @@ private fun SessionEndedCard(
     headline: String,
     detail: String,
     onClose: () -> Unit,
-    onReconnect: () -> Unit,
+    onReconnect: (() -> Unit)?,
     switchFailure: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {

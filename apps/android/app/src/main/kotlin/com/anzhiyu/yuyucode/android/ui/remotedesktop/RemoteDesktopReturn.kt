@@ -12,13 +12,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 private fun List<RemoteDesktopDisplay>.matching(id: Int?) = singleOrNull { it.id >= 0 && it.id == id }
 
+internal val accountChanged = RemoteDesktopSessionUiState.Phase.Closed("account_changed")
 internal data class DesktopOwner(val account: String?, val pairing: Any, val host: String)
 private data class Saved(val owner: DesktopOwner, val left: Long, val display: RemoteDesktopReturn.Screen,
     val zoom: Float, val x: Float, val y: Float, val quality: RemoteDesktopQuality)
 private var last: Saved? = null
 private var visit = 0L
 
-internal class RemoteDesktopReturn(private val owner: DesktopOwner? = null, private val now: () -> Long = SystemClock::elapsedRealtime) {
+internal class RemoteDesktopReturn(
+    val owner: DesktopOwner? = null,
+    private val currentAccount: () -> String? = { owner?.account },
+    private val now: () -> Long = SystemClock::elapsedRealtime,
+) {
+    val sameAccount get() = owner?.account == currentAccount()
     data class Screen(val id: Int, val index: Int)
     private val page = if (owner == null) 0L else ++visit
     private val saved = last?.takeIf { it.owner == owner && now() - it.left in 0L until 300_000L }
@@ -82,7 +88,15 @@ internal class RemoteDesktopReturn(private val owner: DesktopOwner? = null, priv
         else view.copy(area = area, zoom = restore.zoom, panX = restore.panX, panY = restore.panY).normalized()
     }
 
+    fun discard() {
+        if (page == visit) last = null
+        rendered = false
+        shown = null
+        fit()
+    }
+
     fun leave(quality: RemoteDesktopQuality) {
+        if (!sameAccount) return discard()
         if (owner == null || visit != page || !rendered) return
         val view = pending ?: viewport.value
         last = shown?.let { Saved(owner, now(), it, view.zoom, view.panX, view.panY, quality) }
