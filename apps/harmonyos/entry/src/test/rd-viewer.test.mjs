@@ -3675,3 +3675,24 @@ test('late arrival during a superseded queued write never replays closed viewer 
   assert.deepEqual(board, ['W2:old-W2', 'USER_LOCAL_COPY_2']);
   w3.viewer.close('paused');
 });
+
+test('queued absolute moves keep only the last position before a drag press and release', async t => {
+  const f = await heldPaste(t);
+  f.viewer.input({ kind: 'mouseMove', x: 0.2, y: 0.2 });
+  f.viewer.input({ kind: 'mouseMove', x: 0.4, y: 0.3 });
+  const down = { kind: 'mouseButton', button: 'left', action: 'down', x: 0.4, y: 0.3 };
+  f.viewer.input(down);
+  f.viewer.input({ kind: 'mouseMove', x: 0.6, y: 0.5 });
+  f.viewer.input({ kind: 'mouseMove', x: 0.8, y: 0.7 });
+  const up = { kind: 'mouseButton', button: 'left', action: 'up', x: 0.8, y: 0.7 };
+  f.viewer.input(up);
+  await f.resume();
+  const events = f.actions().slice(5).map(m => m.event);
+  assert.deepEqual(events, [
+    { kind: 'mouseMove', x: 0.4, y: 0.3 },
+    down,
+    { kind: 'mouseMove', x: 0.8, y: 0.7 },
+    up,
+  ]);
+  assert.equal(f.state.phase, 'live');
+});

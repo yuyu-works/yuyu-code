@@ -48,7 +48,7 @@ function distance(a: TrackpadPoint, b: TrackpadPoint): number {
 
 function alike(a: number, b: number): boolean { return Math.abs(a - b) < b / 100; }
 
-// All touch and pointer positions are in local vp. Only relative motion uses desktop pixels.
+// All touch and pointer positions are in local vp.
 export class RemoteDesktopGestures {
   viewport = new TrackpadViewport();
   // Where the picture is without zoom.
@@ -500,10 +500,10 @@ export class RemoteDesktopGestures {
     this.settleButton();
     const result = this.viewport.applyTrackpadDelta(dx, dy, this.width, this.height,
       this.desktopWidth, this.desktopHeight, this.speed, ms);
+    if (result.state === this.viewport) return;
+    this.positioned = true;
     this.push(result.state);
-    if (result.remoteDx || result.remoteDy) {
-      this.sink.input({ kind: 'mouseMoveRel', dx: result.remoteDx, dy: result.remoteDy });
-    }
+    this.sink.input({ kind: 'mouseMove', x: result.state.cursorX, y: result.state.cursorY });
   }
 
   private begin(point: TrackpadPoint, caught: boolean): void {
