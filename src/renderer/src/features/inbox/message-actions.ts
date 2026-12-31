@@ -64,6 +64,8 @@ export function replySource({ latest, hostId, key, dueReminder }: InboxSenderRow
     hostId,
     {
       ...latest,
+      status: undefined,
+      done: undefined,
       createdAt: latest.turnId ? undefined : latest.createdAt,
       updatedAt: undefined,
       unread: undefined,
