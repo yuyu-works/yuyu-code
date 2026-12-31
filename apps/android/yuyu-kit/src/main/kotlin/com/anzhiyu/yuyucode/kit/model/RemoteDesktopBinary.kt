@@ -1015,6 +1015,7 @@ class RemoteDesktopBinarySession internal constructor(
     private val early = mutableListOf<RemoteDesktopViewerToHostControl>()
     private var _routeKind: RemoteDesktopRouteKind? = null
     private var lane: ClientDataLane? = null
+    val supportsMedia: Boolean get() = synchronized(lock) { lane?.supportsDesktopMedia == true }
     private var ownsLane: Boolean = false
     private var controlStream: MuxStream? = null
     private var videoStream: MuxStream? = null
@@ -1082,7 +1083,8 @@ class RemoteDesktopBinarySession internal constructor(
                 checkOwner()
                 revision = optional?.videoRevision
                 capped = optional?.budget() == true
-                optional?.displayWait
+                // An initial open must still reach Live so the viewer can offer the remaining displays.
+                if (previous == null) null else optional?.displayWait
             }
             if (waiting != null) {
                 waiting.await()
@@ -1102,7 +1104,10 @@ class RemoteDesktopBinarySession internal constructor(
                 currentCoroutineContext().ensureActive()
                 synchronized(lock) {
                     checkOwner()
-                    if (optional?.videoRevision != revision || optional != null && capped != optional.budget()) {
+                    val openingWithoutDisplay = previous == null && optional?.displayWait != null
+                    if ((!openingWithoutDisplay && optional?.videoRevision != revision) ||
+                        optional != null && capped != optional.budget()
+                    ) {
                         return@synchronized
                     }
                     optional?.installedVideo()
@@ -1194,7 +1199,9 @@ class RemoteDesktopBinarySession internal constructor(
             val path = media
             val accepted = if (path == null) message else path.take(message) ?: return
             outbound?.trySend(accepted)
-            if (message is RemoteDesktopViewerToHostControl.SessionSetQuality) refreshVideoLocked()
+            if (message is RemoteDesktopViewerToHostControl.SessionSetQuality ||
+                message is RemoteDesktopViewerToHostControl.SessionSelectDisplay
+            ) refreshVideoLocked()
         }
     }
 

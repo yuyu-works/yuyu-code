@@ -190,6 +190,9 @@ data class RemoteDesktopDisplay(
     val primary: Boolean = false,
 ) {
     companion object {
+        fun listed(displays: List<RemoteDesktopDisplay>, index: Int): Boolean =
+            index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX && displays.any { it.index == index }
+
         /** Both the transport and the viewer must retire pictures at the same identity boundary. */
         fun lostIdentity(displays: List<RemoteDesktopDisplay>, index: Int?, next: List<RemoteDesktopDisplay>): Boolean {
             val previous = displays.firstOrNull { it.index == index } ?: return false

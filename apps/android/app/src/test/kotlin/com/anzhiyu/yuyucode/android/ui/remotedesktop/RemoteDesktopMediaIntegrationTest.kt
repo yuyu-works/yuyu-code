@@ -85,10 +85,12 @@ class RemoteDesktopMediaIntegrationTest {
         }
     }
 
-    private suspend fun displays(type: String = "session.ready", id: Long? = 1L, index: Int = 0, dual: Boolean = false) {
+    private suspend fun displays(
+        type: String = "session.ready", id: Long? = 1L, index: Int = 0, dual: Boolean = false, reported: Int = index,
+    ) {
         control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
             "type" to type, "viewerId" to session.viewerId, "codec" to "h264", "mode" to "control",
-            "capabilities" to JsonArray(listOf(JsonPrimitive("video.rate"))), "activeDisplayIndex" to index,
+            "capabilities" to JsonArray(listOf(JsonPrimitive("video.rate"))), "activeDisplayIndex" to reported,
             "displays" to JsonArray(buildList {
                 if (id != null) add(jsonObj("id" to id, "index" to index, "width" to 1920, "height" to 1080))
                 if (dual) add(jsonObj("id" to 2L, "index" to 1, "width" to 1920, "height" to 1080))
@@ -172,7 +174,7 @@ class RemoteDesktopMediaIntegrationTest {
     }
 
     private fun live(
-        ms: Int = 25, startSeq: Int = 0, dual: Boolean = false,
+        ms: Int = 25, startSeq: Int = 0, dual: Boolean = false, missing: Boolean = false,
         route: DataLaneRouteKind = DataLaneRouteKind.P2P, test: suspend () -> Unit,
     ): Unit = runBlocking {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -208,15 +210,17 @@ class RemoteDesktopMediaIntegrationTest {
                 control = first.accept()
                 val second = incoming.receive()
                 assertEquals(4_000_000, second.meta.int("maxBitrateBps"))
-                displays(dual = dual)
+                if (missing) displays(index = 1, reported = 0) else displays(dual = dual)
                 pump { state.viewerId == session.viewerId }
                 video = second.accept()
                 pump { state.phase is RemoteDesktopSessionUiState.Phase.Live }
-                reliable()
-                pump { state.canControl }
-                probe(ms)
-                if (ms >= 25) openTrack()
-                else assertNull(withTimeoutOrNull(100) { incoming.receive() })
+                if (!missing) {
+                    reliable()
+                    pump { state.canControl }
+                    probe(ms)
+                    if (ms >= 25) openTrack()
+                    else assertNull(withTimeoutOrNull(100) { incoming.receive() })
+                }
                 test()
             }
         } finally {
@@ -397,7 +401,7 @@ class RemoteDesktopMediaIntegrationTest {
         controller.selectDisplay(1)
         if (order == Order.BEFORE_LIST) host.deliver()
         displays("displays.changed", 2, index = 1)
-        pump { state.activeDisplay?.id == 2L }
+        pump { state.activeDisplay?.id == 2L && state.displays.size == 1 }
         if (order == Order.AFTER_LIST) host.deliver()
         host.newPicture()
         checkKeys(releasedBySwitch = true)
@@ -409,6 +413,60 @@ class RemoteDesktopMediaIntegrationTest {
     @Test fun fullWindowBeforeTap() = switchWithFullWindow(Order.BEFORE_TAP)
     @Test fun fullWindowBeforeDisplayList() = switchWithFullWindow(Order.BEFORE_LIST)
     @Test fun fullWindowAfterDisplayList() = switchWithFullWindow(Order.AFTER_LIST)
+
+    @Test fun aMissingIndexAtOpenStillReachesTheTimeoutPage() = live(missing = true) {
+        assertTrue(state.canSelectDisplay)
+        assertTrue(controller.isFirstFrameWatchdogActive)
+        reliable()
+        ui.advanceTimeBy(15_000)
+        ui.runCurrent()
+        assertEquals(RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout), state.phase)
+        assertEquals(0L, rendered.get())
+        assertEquals(1, opened)
+    }
+
+    @Test fun advertisedMediaRequiresTheListedIndexEvenOnFastReliableVideo() = live(ms = 24) {
+        displays("displays.changed", 2, index = 1, reported = 0)
+        pump { state.canSelectDisplay }
+        assertFalse(state.canControl)
+        assertTrue(controller.isFirstFrameWatchdogActive)
+        reliable()
+        while (receipts().none { it.int("seq") == sequence }) read(control)
+        assertEquals(1L, rendered.get())
+        ui.advanceTimeBy(10_000)
+        displays("displays.changed", null)
+        pump { state.displays.isEmpty() }
+        assertFalse(controller.isFirstFrameWatchdogActive)
+        ui.advanceTimeBy(20_000)
+        displays("displays.changed", 2, index = 1, reported = 0)
+        pump { state.canSelectDisplay }
+        ui.advanceTimeBy(10_000)
+        displays("displays.changed", 3, index = 1, reported = 0)
+        pump { state.singleOtherDisplay?.id == 3L }
+        ui.advanceTimeBy(4_999)
+        assertFalse(session.isClosed)
+        assertTrue(incoming.tryReceive().isFailure)
+        ui.advanceTimeBy(1)
+        ui.runCurrent()
+        assertEquals(RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout), state.phase)
+    }
+
+    @Test fun aMissingScreenRetiresMediaAndAllowsSelectingTheRemainingOne() = live {
+        holdKey()
+        displays("displays.changed", 2, index = 1, reported = 0)
+        closed.await()
+        pump { state.canSelectDisplay }
+        assertFalse(state.canControl)
+        checkKeys(releasedBySwitch = true)
+        assertTrue(received.none { it.str("type") == "session.selectDisplay" })
+        controller.selectDisplay(requireNotNull(state.singleOtherDisplay).index)
+        assertEquals(1, take("session.selectDisplay").int("displayIndex"))
+        acceptReplacement()
+        reliable(screen = 1)
+        pump { state.canControl }
+        assertEquals(2L, state.activeDisplay?.id)
+        assertEquals(1, opened)
+    }
 
     @Test fun unpluggedDisplayReturnsAtAnotherIndexWithAFreshDeadline() = live {
         holdKey()
@@ -442,6 +500,37 @@ class RemoteDesktopMediaIntegrationTest {
         pump { state.canControl }
         assertFalse(controller.isFirstFrameWatchdogActive)
         assertEquals(3L, rendered.get())
+    }
+
+    @Test fun undatedMediaAfterSleepRequestsOneKeyframeOnControlAfterResume() = live {
+        val page = RemoteDesktopFocusTest.Page(controller)
+        page.resume()
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "notice", "code" to "display_asleep",
+        )))
+        pump { state.hostWait.display == "display_asleep" }
+        page.pause()
+        decoder.blocked = true
+        media(key = true, capturedUs = 0L)
+        pump { controller.decoder.pendingDecodeCount == 1 }
+        decoder.blocked = false
+        suspend fun requests(): Int {
+            session.send(RemoteDesktopViewerToHostControl.SessionPing(99999, 0))
+            while (read(control).int("id") != 99999) Unit
+            return received.count { it.str("type") == "video.requestKeyframe" }
+        }
+        ui.advanceTimeBy(3_001)
+        assertEquals(0, requests())
+        assertFalse(state.canControl)
+        page.resume()
+        ui.runCurrent()
+        assertEquals(1, requests())
+        assertTrue(state.mediaActive)
+        media(key = true)
+        pump { state.canControl }
+        assertEquals(3L, rendered.get())
+        assertEquals(1, opened)
+        assertEquals(0, peerCloses)
     }
 
     @Test fun reliableDeltasAfterSleepReachTheDecoderAndRequestOneKeyframe() = live(ms = 24) {
@@ -509,6 +598,23 @@ class RemoteDesktopMediaIntegrationTest {
         decoder.blocked = false
         assertTrue(state.canControl)
         return gate
+    }
+
+    @Test fun aReliablePictureUnderAnOverlayCompletesMediaRecovery() = live {
+        val page = RemoteDesktopFocusTest.Page(controller)
+        page.resume()
+        page.pause()
+        assertTrue(state.mediaActive)
+        val wait = overflow(30_000)
+        val before = rendered.get()
+        reliable()
+        pump { rendered.get() == before + 1 }
+        page.resume()
+        wait.complete(Unit)
+        openTrack()
+        assertEquals(1, opened)
+        assertFalse(control.isClosed)
+        assertEquals(1, peerCloses)
     }
 
     @Test fun overflowWaitsForBothBackoffAndReliablePresentation() = live {
@@ -582,6 +688,7 @@ class RemoteDesktopMediaIntegrationTest {
         decoder.blocked = true
         media(key = false)
         pump { controller.decoder.pendingDecodeCount == 1 }
+        val cutoff = sequence.toLong()
         displays(type, replacement)
         closed.await()
         pump { !state.canControl }
@@ -601,7 +708,7 @@ class RemoteDesktopMediaIntegrationTest {
         assertEquals(before, rendered.get())
         checkKeys(releasedBySwitch = true)
         video.write(wire(RemoteDesktopFrameKind.KEY))
-        video.write(wire(RemoteDesktopFrameKind.CONFIG) + wire(RemoteDesktopFrameKind.KEY, capturedUs = 1L))
+        video.write(wire(RemoteDesktopFrameKind.CONFIG) + wire(RemoteDesktopFrameKind.KEY, capturedUs = cutoff))
         while (receipts().none { it.int("seq") == sequence }) {
             ui.runCurrent()
             withTimeoutOrNull(10) { read(control) }
@@ -616,7 +723,7 @@ class RemoteDesktopMediaIntegrationTest {
         old.failed()
         // Even the new peer must respect the same capture boundary as rd/video.
         val active = rendered.get()
-        media(key = true, capturedUs = 1L)
+        media(key = true, capturedUs = 0L)
         media(key = true)
         pump { codec.queuedInputs.lastOrNull()?.presentationTimeUs == sequence.toLong() }
         assertEquals(active + 1, rendered.get())

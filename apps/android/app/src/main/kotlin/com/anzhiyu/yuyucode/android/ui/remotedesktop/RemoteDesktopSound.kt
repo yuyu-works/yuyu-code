@@ -52,22 +52,28 @@ internal class DesktopSoundLifecycle(
     private val viewer: RemoteDesktopSessionController? = null,
     private val setLocked: (Boolean) -> Unit,
 ) : LifecycleEventObserver {
-    private fun lockedNow() = !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+    private fun hiddenNow() = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) ||
         appLock.cover != AppLockCover.CLEAR || blocked()
 
-    fun refresh() = update(lockedNow())
-    fun lock() = update(true)
+    private fun lockedNow() = !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || hiddenNow()
 
-    private fun update(locked: Boolean) {
-        setLocked(locked)
-        clipboard?.updateLock(locked, ::lockedNow)
-        viewer?.visibilityChanged(locked, ::lockedNow)
+    fun refresh() {
+        val hidden = hiddenNow()
+        update(hidden || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED), hidden)
+    }
+
+    fun lock() = update(locked = true, hidden = true)
+
+    private fun update(locked: Boolean, hidden: Boolean) {
+        setLocked(hidden)
+        clipboard?.updateLock(locked, ::lockedNow, temporary = !hidden)
+        viewer?.visibilityChanged(locked, hidden, ::lockedNow)
     }
 
     override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
         when (event) {
-            Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> lock()
-            Lifecycle.Event.ON_RESUME -> refresh()
+            Lifecycle.Event.ON_STOP -> lock()
+            Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_RESUME -> refresh()
             else -> Unit
         }
     }

@@ -62,6 +62,7 @@ import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalHiddenImeField
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalImeInputController
@@ -109,6 +110,19 @@ private fun plainKeys(): List<PlainKey> = listOf(
     PlainKey("ArrowRight", KeyFace(YuyuStrings.t("Right arrow"), icon = YuyuIcon.ArrowRight), repeats = true),
 )
 
+/** An overlay can hide the IME and finish composition without the user dismissing the keyboard. */
+internal class DesktopIme(private val access: RemoteDesktopClipboardAccess) {
+    val field = TerminalImeInputController(acceptsEdits = { access.acceptsInput })
+    private var visibleWithFocus = false
+
+    fun dismissed(visible: Boolean): Boolean {
+        val focused = access.acceptsInput
+        val dismissed = focused && visibleWithFocus && !visible
+        visibleWithFocus = focused && visible
+        return dismissed
+    }
+}
+
 /**
  * Types on the computer through this device's keyboard. Its text goes straight over, and the keys it
  * lacks sit in a row right above it: modifiers, which a tap arms for one key and two taps lock, then
@@ -119,6 +133,7 @@ private fun plainKeys(): List<PlainKey> = listOf(
  */
 @Composable
 internal fun RemoteDesktopKeyboard(
+    access: RemoteDesktopClipboardAccess,
     bottom: Float,
     width: Float,
     height: Float,
@@ -134,7 +149,11 @@ internal fun RemoteDesktopKeyboard(
     onHide: () -> Unit,
 ) {
     val haptics = rememberYuyuHaptics()
-    val field = remember { TerminalImeInputController() }
+    val ime = remember(access) { DesktopIme(access) }
+    val field = ime.field
+    val active = access.acceptsInput
+    val visible by rememberImeVisibleState()
+    LaunchedEffect(active, visible) { if (ime.dismissed(visible)) onHide() }
     var timesEmptied by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     val softKeyboard = LocalSoftwareKeyboardController.current
@@ -143,7 +162,7 @@ internal fun RemoteDesktopKeyboard(
     val currentOnText by rememberUpdatedState(onText)
     val currentOnKey by rememberUpdatedState(onKey)
     val view = LocalView.current
-    val typing = remember(window, context, view) {
+    val typing = remember(window, context, view, field) {
         RemoteDesktopTyping(
             collects = context::inputMethodCollectsLetters,
             offer = { keyCode, leftAlone -> window?.offerToInputMethod(keyCode, leftAlone) ?: leftAlone() },
@@ -158,7 +177,8 @@ internal fun RemoteDesktopKeyboard(
     }
     val lastTapMs = remember { mutableStateMapOf<RemoteDesktopModifier, Long>() }
 
-    LaunchedEffect(focus) {
+    LaunchedEffect(focus, active) {
+        if (!active) return@LaunchedEffect
         runCatching { focus.requestFocus() }
         softKeyboard?.show()
     }

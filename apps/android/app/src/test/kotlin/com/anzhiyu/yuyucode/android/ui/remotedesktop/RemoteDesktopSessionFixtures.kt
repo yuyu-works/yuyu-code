@@ -41,6 +41,7 @@ import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.util.ArrayDeque
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -203,7 +204,7 @@ internal class FakeHostChannel : HostChannel {
             val vid = params["viewerId"]?.toString()?.trim('"') ?: ""
             val paused = params["paused"]?.toString() == "true"
             pauseCalls.add(vid to paused)
-            return buildJsonObject { put("paused", paused) }
+            return handlers[method]?.invoke(call, params) ?: buildJsonObject { put("paused", paused) }
         }
         handlers[method]?.let { return it(call, params) }
         return when (method) {
@@ -337,6 +338,43 @@ internal fun legacyOpen(id: String) = buildJsonObject {
     put("hardwareEncoder", true)
     put("width", 1920)
     put("height", 1080)
+}
+
+internal fun TestScope.legacyPacket(
+    channel: FakeHostChannel,
+    kind: RemoteDesktopFrameKind,
+    seq: Int,
+    index: Int,
+    included: Boolean? = null,
+    capturedUs: Long? = null,
+    viewer: String = "rpc",
+) {
+    val data = when (kind) {
+        RemoteDesktopFrameKind.CONFIG -> buildValidAvcC()
+        RemoteDesktopFrameKind.DELTA -> buildAvccAccessUnit(64, nalHeader = 0x41)
+        else -> buildAvccAccessUnit(64)
+    }
+    channel.emit(buildJsonObject {
+        put("type", "remoteDesktop.frame")
+        put("viewerId", viewer)
+        put("kind", kind.rawValue)
+        put("seq", seq)
+        if (capturedUs != null) put("timestampUs", capturedUs)
+        put("displayIndex", index)
+        if (included != null) put("cursorIncluded", included)
+        put("data", Base64.getEncoder().encodeToString(data))
+    })
+    runCurrent()
+}
+
+internal fun displayTable(list: List<RemoteDesktopDisplay>) = buildJsonArray {
+    for (screen in list) add(buildJsonObject {
+        if (screen.id >= 0) put("id", screen.id)
+        put("index", screen.index)
+        put("primary", screen.primary)
+        put("width", screen.width)
+        put("height", screen.height)
+    })
 }
 
 internal fun TestScope.sendVideoPacket(

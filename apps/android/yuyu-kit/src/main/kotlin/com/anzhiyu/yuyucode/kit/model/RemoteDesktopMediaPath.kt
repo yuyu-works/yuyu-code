@@ -26,8 +26,10 @@ import kotlinx.serialization.json.JsonObject
 private val supported = setOf(DataLaneRouteKind.DIRECT, DataLaneRouteKind.LAN_DIRECT, DataLaneRouteKind.P2P)
 private val retryDelays = longArrayOf(30000, 60000, 120000, 300000)
 
+internal val ClientDataLane.supportsDesktopMedia get() = "remote-desktop-media" in welcomeFeatures
+
 internal fun mediaOffered(lane: ClientDataLane, params: RemoteDesktopBinaryOpenParams) =
-    params.media != null && lane.routeKind in supported && "remote-desktop-media" in lane.welcomeFeatures
+    params.media != null && lane.routeKind in supported && lane.supportsDesktopMedia
 
 internal fun mediaBudget(quality: RemoteDesktopQuality?, metered: Boolean) =
     metered && (quality == null || quality == RemoteDesktopQuality.AUTO)
@@ -80,7 +82,7 @@ internal class RemoteDesktopMediaPath(
     private val live get() = scope.isActive && !control.isClosed && !lane.isClosed
 
     fun installedVideo() {
-        installedRevision = videoRevision
+        if (displayWait == null) installedRevision = videoRevision
         display.replaceVideo()
     }
 
@@ -109,16 +111,14 @@ internal class RemoteDesktopMediaPath(
     }
 
     private fun updateScreen(displays: List<RemoteDesktopDisplay>, index: Int) {
-        val available = displays.any { it.index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX }
-        val changed = screen != null && (screen != index || present != available ||
-            RemoteDesktopDisplay.lostIdentity(screens, screen, displays))
+        val available = RemoteDesktopDisplay.listed(displays, index)
+        val changed = if (screen == null) !available else screen != index || present != available ||
+            RemoteDesktopDisplay.lostIdentity(screens, screen, displays)
         if (changed) {
             reset()
             display.restart()
         }
-        // Legacy ready messages may omit the list. Only a previously known
-        // display going missing proves that there is no picture to accept.
-        if (!available && present) {
+        if (!available && displayWait == null) {
             videoRevision++
             displayWait = CompletableDeferred()
         } else if (available) {
@@ -134,7 +134,7 @@ internal class RemoteDesktopMediaPath(
         when (message) {
             is Message.SessionReady -> if (message.viewerId == viewerId) {
                 val capable = json.str("codec") == "h264" && "video.rate" in message.capabilities
-                updateScreen(if (message.displaysKnown) message.displays else screens, message.activeDisplayIndex)
+                if (message.displaysKnown) updateScreen(message.displays, message.activeDisplayIndex)
                 if (ready && (!capable || mode != message.mode ||
                         controller != message.activeController?.viewerId)) reset()
                 controller = message.activeController?.viewerId
@@ -166,9 +166,13 @@ internal class RemoteDesktopMediaPath(
                 reset()
             }
             is Control.SessionSelectDisplay -> {
-                reset()
-                display.restart()
-                screen = message.displayIndex
+                if (displayWait != null && RemoteDesktopDisplay.listed(screens, message.displayIndex)) {
+                    updateScreen(screens, message.displayIndex)
+                } else {
+                    reset()
+                    display.restart()
+                    screen = message.displayIndex
+                }
             }
             is Control.SessionSetQuality -> {
                 quality = message.quality

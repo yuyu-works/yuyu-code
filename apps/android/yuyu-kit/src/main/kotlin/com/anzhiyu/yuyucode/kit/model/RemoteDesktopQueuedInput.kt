@@ -33,9 +33,10 @@ class RemoteDesktopPhysicalKeys {
         held.values.forEach { it.withdrawn = true }
     }
 
-    fun reset() {
+    fun reset(keepPasteRepeat: Boolean = false) {
         withdraw()
-        held.clear()
+        // A held V may repeat without the one-shot modifier consumed before the overlay.
+        if (keepPasteRepeat) held.entries.removeAll { !it.value.paste } else held.clear()
     }
 }
 

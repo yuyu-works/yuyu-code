@@ -8,8 +8,12 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 private fun List<RemoteDesktopDisplay>.matching(id: Long?) = singleOrNull { it.id >= 0 && it.id == id }
 
@@ -34,7 +38,8 @@ internal class RemoteDesktopReturn(
     val viewport = mutableStateOf(TrackpadViewportState())
     private var pending = saved?.let { TrackpadViewportState(zoom = it.zoom, panX = it.x, panY = it.y) }
     private var rendered = false
-    private var enumerated = false
+    // A saved screen proves the host can list displays, but only a fresh list can locate it.
+    private var enumerated = saved != null
     var follow = true
     var shown: Screen? = saved?.display
         private set
@@ -44,25 +49,48 @@ internal class RemoteDesktopReturn(
     lateinit var hint: MutableStateFlow<Int?>
 
     // Each open has its own hint. A late status reply cannot change a later dial.
-    fun open() = MutableStateFlow<Int?>(null).also {
-        hint = it
-        manual = null
-        asked = null
-        follow = shown == null
+    fun open(scope: CoroutineScope, status: suspend () -> List<RemoteDesktopDisplay>) =
+        MutableStateFlow<Int?>(null).also { dial ->
+            hint = dial
+            manual = null
+            asked = null
+            follow = shown == null
+            probe = if (shown == null) null else scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { status() }.onSuccess {
+                    if (!isActive) return@onSuccess
+                    noteDisplays(it)
+                    dial.value = target(it, -1).takeIf { index -> index >= 0 }
+                }
+            }
+        }
+
+    fun noteDisplays(displays: List<RemoteDesktopDisplay>) {
+        if (displays.any { it.index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX }) enumerated = true
     }
 
-    fun target(displays: List<RemoteDesktopDisplay>, active: Int): Int {
+    fun target(displays: List<RemoteDesktopDisplay>, active: Int, playing: Boolean = false): Int {
         val valid = displays.filter { it.index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX }
         val preferred = manual ?: active.takeIf { shown == null }
-        return (if (preferred != null) valid.find { it.index == preferred } else valid.matching(shown?.id))
-            ?.index ?: valid.find { it.primary }?.index ?: valid.firstOrNull()?.index ?: -1
+        val selected = if (preferred != null) valid.find { it.index == preferred } else valid.matching(shown?.id)
+        if (selected != null) return selected.index
+        // Older hosts can keep streaming an index omitted from the list of switch targets.
+        if (manual == null && (playing || shown == null) && active in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX &&
+            valid.isNotEmpty() && valid.none { it.index == active }) return active
+        return valid.find { it.primary }?.index ?: valid.firstOrNull()?.index ?: -1
     }
 
-    fun resolve(displays: List<RemoteDesktopDisplay>, active: Int, known: Boolean): Pair<Int, Boolean> {
+    fun resolve(
+        displays: List<RemoteDesktopDisplay>, active: Int, known: Boolean, playing: Boolean = false,
+        mediaHost: Boolean = false,
+    ): Pair<Int, Boolean> {
         probe?.cancel()
         probe = null
-        if (displays.any { it.index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX }) enumerated = true
-        val index = if (known && enumerated) target(displays, active) else active
+        noteDisplays(displays)
+        val index = when {
+            known && mediaHost && !RemoteDesktopDisplay.listed(displays, active) -> -1
+            known && enumerated -> target(displays, active, playing)
+            else -> active
+        }
         val correction = index.takeIf { it >= 0 && it != active && it != manual }
         val send = correction != null && correction != asked
         asked = correction

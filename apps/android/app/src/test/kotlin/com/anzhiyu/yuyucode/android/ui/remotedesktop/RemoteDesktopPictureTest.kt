@@ -11,7 +11,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.util.Base64
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -306,33 +305,6 @@ class RemoteDesktopPictureTest {
         }
     }
 
-    private fun TestScope.legacyPacket(
-        channel: FakeHostChannel,
-        kind: RemoteDesktopFrameKind,
-        seq: Int,
-        index: Int,
-        included: Boolean? = null,
-        capturedUs: Long? = null,
-        viewer: String = "rpc",
-    ) {
-        val data = when (kind) {
-            RemoteDesktopFrameKind.CONFIG -> buildValidAvcC()
-            RemoteDesktopFrameKind.DELTA -> buildAvccAccessUnit(64, nalHeader = 0x41)
-            else -> buildAvccAccessUnit(64)
-        }
-        channel.emit(buildJsonObject {
-            put("type", "remoteDesktop.frame")
-            put("viewerId", viewer)
-            put("kind", kind.rawValue)
-            put("seq", seq)
-            if (capturedUs != null) put("timestampUs", capturedUs)
-            put("displayIndex", index)
-            if (included != null) put("cursorIncluded", included)
-            put("data", Base64.getEncoder().encodeToString(data))
-        })
-        runCurrent()
-    }
-
     private val main = RemoteDesktopDisplay(10, 1, "Primary", 1920, 1080, primary = true)
     private val side = main.copy(id = 20, index = 2, name = "Side", primary = false)
     private val zero = side.copy(id = 30, index = 0, name = "Other")
@@ -340,18 +312,8 @@ class RemoteDesktopPictureTest {
 
     private fun legacyWithScreens(index: Int = 0) = buildJsonObject {
         legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
-        put("displays", table(screens))
+        put("displays", displayTable(screens))
         put("activeDisplayIndex", index)
-    }
-
-    private fun table(list: List<RemoteDesktopDisplay>) = buildJsonArray {
-        for (screen in list) add(buildJsonObject {
-            if (screen.id >= 0) put("id", screen.id)
-            put("index", screen.index)
-            put("primary", screen.primary)
-            put("width", screen.width)
-            put("height", screen.height)
-        })
     }
 
     @Test
@@ -372,12 +334,12 @@ class RemoteDesktopPictureTest {
             var requested: Int? = null
             val selected = mutableListOf<Int>()
             val channel = FakeHostChannel()
-                .handle("remoteDesktop.status") { _, _ -> buildJsonObject { put("displays", table(available)) } }
+                .handle("remoteDesktop.status") { _, _ -> buildJsonObject { put("displays", displayTable(available)) } }
                 .handle("remoteDesktop.open") { _, params ->
                     requested = params["displayIndex"]?.toString()?.toInt()
                     buildJsonObject {
                         legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
-                        put("displays", table(available))
+                        put("displays", displayTable(available))
                         put("activeDisplayIndex", reported)
                     }
                 }.handle("remoteDesktop.selectDisplay") { _, params ->
@@ -634,7 +596,7 @@ class RemoteDesktopPictureTest {
             assertEquals(listOf(3), second.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.SessionSelectDisplay>()
                 .map { it.displayIndex })
             controller.selectDisplay(1)
-            reply.complete(buildJsonObject { put("displays", table(screens)) })
+            reply.complete(buildJsonObject { put("displays", displayTable(screens)) })
             second.emit(RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.DisplaysChanged(list, 3)))
             renderVideo(second, display = 3)
             assertFalse(controller.uiState.value.canControl)
@@ -935,7 +897,7 @@ class RemoteDesktopPictureTest {
                     put("type", "remoteDesktop.displays")
                     put("viewerId", "rpc")
                     put("activeDisplayIndex", 2)
-                    put("displays", table(next))
+                    put("displays", displayTable(next))
                 })
                 runCurrent()
                 deliver()
@@ -963,7 +925,7 @@ class RemoteDesktopPictureTest {
             val replacement = side.copy(id = 99, index = 0)
             val channel = FakeHostChannel().handle("remoteDesktop.open") { count, _ -> buildJsonObject {
                 legacyOpen(if (count == 1) "rpc" else "fresh").forEach { (key, value) -> put(key, value) }
-                put("displays", table(listOf(if (count == 1) zero else replacement)))
+                put("displays", displayTable(listOf(if (count == 1) zero else replacement)))
             } }
             val h = createHarness(useBinaryTransport = binary, channel = channel)
             try {
@@ -992,6 +954,125 @@ class RemoteDesktopPictureTest {
                 picture(fresh, "fresh")
                 assertTrue(h.controller.uiState.value.canControl)
                 assertEquals(99L, h.controller.place.shown?.id)
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun aRestartedCaptureClockRendersItsFirstPositiveFrameWithoutFurtherRequests() = runTest {
+        // The second restart is below only the rejected timestamp, not the last rendered one.
+        for (binary in listOf(true, false)) for (restart in listOf(1L, 60_100_000L)) {
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> buildJsonObject {
+                legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
+                put("mode", "view")
+            } }
+            val h = createHarness(useBinaryTransport = binary, channel = channel)
+            val c = h.controller
+            try {
+                c.start()
+                runCurrent()
+                val stream = h.transport?.openedSessions?.single()
+                if (stream != null) bringToLive(stream, RemoteDesktopRouteKind.DIRECT,
+                    ready = sampleSessionReady(stream.viewerId, RemoteDesktopMode.VIEW))
+                fun frame(seq: Int, time: Long, cursor: Boolean = false) {
+                    val kind = if (time == 0L) RemoteDesktopFrameKind.CONFIG else RemoteDesktopFrameKind.KEY
+                    if (stream != null) sendVideoPacket(stream, kind, seq.toUInt(), included = cursor, capturedUs = time)
+                    else legacyPacket(channel, kind, seq, 0, included = cursor, capturedUs = time)
+                }
+                fun requests() = stream?.sentMessages?.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                    ?: channel.count("remoteDesktop.requestKeyframe")
+                frame(1, 0)
+                frame(2, 60_000_000)
+                assertTrue(c.uiState.value.hasCurrentPicture)
+                advanceTimeBy(500)
+                if (binary) notify(h, "display_asleep") else channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.notice")
+                    put("viewerId", "rpc")
+                    put("code", "display_asleep")
+                })
+                runCurrent()
+                advanceTimeBy(1_000)
+                frame(3, 0)
+                frame(4, 60_480_000)
+                assertTrue(c.uiState.value.waitingForPicture)
+                assertEquals(1, requests())
+                advanceTimeBy(100)
+                frame(5, restart)
+                assertTrue(c.uiState.value.hasCurrentPicture)
+                assertFalse(c.uiState.value.canControl)
+                advanceTimeBy(300)
+                frame(6, restart + 300_000, cursor = true)
+                assertTrue(c.uiState.value.cursorIncluded)
+                advanceTimeBy(4_000)
+                assertEquals(1, requests())
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun sleepingViewersCoalesceRejectedPicturesAndRecheckTheDisplayBeforeRetrying() = runTest {
+        for (binary in listOf(true, false)) for (end in listOf("still", "gap", "picture", "closed", "paused", "switch")) {
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> buildJsonObject {
+                legacyWithScreens().forEach { (key, value) -> put(key, value) }
+                put("mode", "view")
+            } }.handle("remoteDesktop.selectDisplay") { _, _ -> buildJsonObject { put("activeDisplayIndex", 1) } }
+            val h = createHarness(useBinaryTransport = binary, channel = channel)
+            val c = h.controller
+            try {
+                c.start()
+                runCurrent()
+                val stream = h.transport?.openedSessions?.single()
+                if (stream != null) bringToLive(stream, RemoteDesktopRouteKind.DIRECT,
+                    ready = sampleSessionReady(stream.viewerId, RemoteDesktopMode.VIEW).withSideDisplay())
+                fun video(seq: Int, captured: Long) {
+                    val kind = if (seq == 1 || seq == 3) RemoteDesktopFrameKind.CONFIG else RemoteDesktopFrameKind.KEY
+                    if (stream != null) sendVideoPacket(stream, kind, seq.toUInt(), capturedUs = captured)
+                    else legacyPacket(channel, kind, seq, 0, capturedUs = captured)
+                }
+                fun requests() = stream?.sentMessages?.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                    ?: channel.count("remoteDesktop.requestKeyframe")
+                video(1, 0)
+                video(2, 5_000_000)
+                assertTrue(c.uiState.value.hasCurrentPicture)
+                assertFalse(c.uiState.value.canControl)
+                advanceTimeBy(500)
+                if (binary) notify(h, "display_asleep") else channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.notice")
+                    put("viewerId", "rpc")
+                    put("code", "display_asleep")
+                })
+                runCurrent()
+                video(3, 0)
+                video(4, 0)
+                advanceTimeBy(100)
+                video(5, 0)
+                video(6, 0)
+                assertEquals(1, requests())
+                assertTrue(c.uiState.value.waitingForPicture)
+                when (end) {
+                    "picture" -> video(7, 5_600_000)
+                    "paused" -> c.setLifecyclePaused(true)
+                    "closed" -> c.closeAndRelease()
+                    "switch" -> c.selectDisplay(1)
+                }
+                advanceTimeBy(2800)
+                if (end == "gap") video(7, 5_480_000)
+                val before = if (end == "gap") 2 else 1
+                advanceTimeBy(if (end == "gap") 300L else 100L)
+                assertEquals(before, requests(), end)
+                runCurrent()
+                val waiting = end == "still" || end == "gap"
+                assertEquals(if (waiting) before + 1 else before, requests(), end)
+                if (waiting) {
+                    video(8, 0)
+                    assertTrue(c.uiState.value.hasCurrentPicture)
+                }
+                advanceTimeBy(4000)
+                assertEquals(if (waiting) before + 1 else before, requests(), end)
             } finally {
                 h.tearDown()
             }

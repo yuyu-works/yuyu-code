@@ -212,7 +212,7 @@ internal data class RemoteDesktopSessionUiState(
         get() = phase is Phase.Live && viewerId != null
 
     val needsFirstFrame: Boolean
-        get() = waitingForPicture && activeDisplayIndex >= 0 && !hostWait.active
+        get() = waitingForPicture && (activeDisplayIndex >= 0 || displays.isNotEmpty()) && !hostWait.active
 
     private val controlsSession: Boolean
         get() = viewerId != null && phase is Phase.Live && mode == RemoteDesktopMode.CONTROL
@@ -227,8 +227,11 @@ internal data class RemoteDesktopSessionUiState(
             (activeController == null || activeController.viewerId == viewerId) &&
             hostWait.display == "display_asleep" && !wakeRequested
 
+    val hasOtherDisplay: Boolean get() = displays.any { it.index != activeDisplayIndex }
+    val singleOtherDisplay: RemoteDesktopDisplay? get() = displays.singleOrNull { it.index != activeDisplayIndex }
+
     val canSelectDisplay: Boolean
-        get() = viewerId != null && phase !is Phase.Paused && displays.size > 1 &&
+        get() = viewerId != null && phase !is Phase.Paused && hasOtherDisplay &&
             displays.all { it.index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX }
 
     val takesClicks: Boolean

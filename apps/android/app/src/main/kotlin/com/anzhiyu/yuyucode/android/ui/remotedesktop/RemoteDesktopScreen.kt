@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -126,7 +127,6 @@ import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
-import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.common.rememberScreenRotation
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
@@ -286,7 +286,6 @@ fun RemoteDesktopScreen(
         }
     }
 
-    var voicePreview by remember(session.viewerId, canControl) { mutableStateOf<String?>(null) }
     // Not in a key(): when one changes, Compose 1.8 forgets what the rest of this function remembers
     // (b/383769314), and the content below would go on with the old canControl.
     val playback = LocalDesktopPlayback.current
@@ -294,22 +293,11 @@ fun RemoteDesktopScreen(
         val remove = playback?.register(sound::setSpeaking, sound::awaitQuiet)
         onDispose { remove?.invoke() }
     }
-    val voice = rememberVoiceInput(app, isSample = host.channel is FixtureChannel) { text, _ ->
-        if (canControl && text.isNotBlank()) voicePreview = text
+    val (voice, preview) = rememberDesktopVoice(app, host.channel is FixtureChannel, session.viewerId, canControl) {
+        keyboardOpen = false
     }
+    var voicePreview by preview
     val voiceShown = canControl && (voice.active || voicePreview != null)
-
-    // The system keyboard also closes from its own button or a back gesture.
-    val imeVisible by rememberImeVisibleState()
-    var imeWasVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(imeVisible, keyboardOpen) {
-        if (keyboardOpen && imeWasVisible && !imeVisible) keyboardOpen = false
-        imeWasVisible = keyboardOpen && imeVisible
-    }
-    LaunchedEffect(session.viewerId, canControl) {
-        voice.cancel()
-        if (!canControl) keyboardOpen = false
-    }
 
     val screenFocus = remember { FocusRequester() }
     LaunchedEffect(keyboardOpen, voiceShown) {
@@ -813,6 +801,7 @@ fun RemoteDesktopScreen(
             }
             if (keyboardOpen) {
                 RemoteDesktopKeyboard(
+                    access = controller.clipboardAccess,
                     bottom = keyboardBottom,
                     width = maxWidth.value,
                     height = maxHeight.value,
@@ -999,6 +988,25 @@ private fun ChromeVisibility(visible: Boolean, content: @Composable () -> Unit) 
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = AbsoluteAlignment.TopLeft) { content() }
     }
+}
+
+@Composable
+internal fun rememberDesktopVoice(
+    app: AppModel?,
+    sample: Boolean,
+    viewerId: String?,
+    canControl: Boolean,
+    closeKeyboard: () -> Unit,
+): Pair<VoiceInput, MutableState<String?>> {
+    val preview = remember(viewerId, canControl) { mutableStateOf<String?>(null) }
+    val voice = rememberVoiceInput(app, isSample = sample) { text, _ ->
+        if (canControl && text.isNotBlank()) preview.value = text
+    }
+    LaunchedEffect(viewerId, canControl) {
+        voice.cancel()
+        if (!canControl) closeKeyboard()
+    }
+    return remember(voice, preview) { voice to preview }
 }
 
 @Composable
