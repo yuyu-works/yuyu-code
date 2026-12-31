@@ -1,7 +1,12 @@
 import type { TFunction } from 'i18next'
-import type { QuotaWindowGroup } from '@shared/plan-quota'
+import {
+  classifyQuotaReadError,
+  type QuotaReadErrorKind,
+  type QuotaWindowGroup,
+} from '@shared/plan-quota'
 import { countdown, planReset, planResetShort } from '@renderer/features/sidebar/plan-usage'
 import { clockTime, monthDay, monthDayTime, planAmount } from '@renderer/lib/format'
+import type { UsageCard } from './plan-cards'
 import type { QuotaWindowItem } from './use-plan-quota'
 
 const HOUR = 60 * 60_000
@@ -100,5 +105,69 @@ export function formatRowStatus(
       return { text: planReset(status.resetsAt, now) ?? '', tone: '' }
     default:
       return { text: '', tone: '' }
+  }
+}
+
+const GOOGLE_VERIFY_FALLBACK_URL = 'https://myaccount.google.com/security'
+
+export interface CardFailureSummary {
+  kind: QuotaReadErrorKind | null
+  summary: string
+  title: string | null
+  verifyUrl: string | null
+  verifyFallback: boolean
+  learnMoreUrl: string | null
+}
+
+export function formatCardFailure(card: UsageCard, t: TFunction<'usage'>): CardFailureSummary {
+  const classified = classifyQuotaReadError(card.limitsError ?? card.externalSource?.error, {
+    action: card.limitsErrorAction,
+    harnessId: card.harnessId,
+  })
+  if (!classified) {
+    return {
+      kind: null,
+      summary: t('limits.failedNote'),
+      title: null,
+      verifyUrl: null,
+      verifyFallback: false,
+      learnMoreUrl: null,
+    }
+  }
+  let summary: string
+  switch (classified.kind) {
+    case 'network':
+      summary = classified.host
+        ? t('quota.failure.networkHost', { host: classified.host })
+        : t('quota.failure.network')
+      break
+    case 'verify-account':
+      summary = t('quota.failure.verifyAccount')
+      break
+    case 'auth':
+      summary = t('quota.failure.auth')
+      break
+    default:
+      summary = classified.excerpt
+        ? t('quota.failure.detail', { detail: classified.excerpt })
+        : t('limits.failedNote')
+      break
+  }
+  const isAntigravity = card.harnessId === 'antigravity'
+  const verifyUrl =
+    classified.kind === 'verify-account'
+      ? (classified.verifyUrl ?? (isAntigravity ? GOOGLE_VERIFY_FALLBACK_URL : null))
+      : null
+  const verifyFallback =
+    classified.kind === 'verify-account' &&
+    isAntigravity &&
+    verifyUrl === GOOGLE_VERIFY_FALLBACK_URL
+  return {
+    kind: classified.kind,
+    summary,
+    title: classified.detail,
+    verifyUrl,
+    verifyFallback,
+    learnMoreUrl: classified.learnMoreUrl,
   }
 }
