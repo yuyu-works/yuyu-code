@@ -239,6 +239,7 @@ import {
 import { pendingRestoration, sameMembership, unreadProject, withoutCodes } from './sync-detail'
 import {
   activeScope,
+  canSignFor,
   currentSync,
   outsideSync,
   sameAccount,
@@ -6902,12 +6903,7 @@ export class TeamManager {
     input: PublishResourceInput,
     page?: object,
   ): Promise<TeamActionResult<{ resourceId: string; version: number; digestHex: string }>> {
-    const checkPlain = validatePlainTextResource({
-      kind: input.kind,
-      name: input.name,
-      body: input.body,
-      summary: input.summary,
-    })
+    const checkPlain = validatePlainTextResource(input)
     if (!checkPlain.ok) {
       return { ok: false, code: 'validation', message: checkPlain.reason }
     }
@@ -6923,6 +6919,8 @@ export class TeamManager {
     const detail = this.details.get(input.teamId)
     const resourceId = input.resourceId ?? generateUuidV4()
     const nextVersion = await publicationVersion(this.options, ctx, detail, input, page)
+    if (!canSignFor(this.accountOf(input.teamId), ctx) || this.details.get(input.teamId) !== detail)
+      return { ok: false, code: 'unauthorized' }
     if (!nextVersion) return { ok: false, code: 'validation', message: 'version_conflict' }
     const isNew = nextVersion === 1
 

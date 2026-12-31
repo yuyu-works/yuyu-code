@@ -2900,6 +2900,35 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     if (!ycrsReject.ok) expect(ycrsReject.code).toBe('offline_only')
   })
 
+  it.each([true, false])(
+    'stops signing after logout during the last draft read (queued: %s)',
+    async (queued) => {
+      const cipher = fakeCipher()
+      const owner = makeManager(ownerDir, ownerId, { cipher })
+      const { teamId } = await bootstrapTeam(owner)
+      const { instanceId, myAccountId } = owner.snapshot().byTeamId[teamId]!.summary
+      const scope = { teamId, instanceId, myAccountId, form: 'resource' as const }
+      const values = { name: 'Guide', kind: 'prompt' as const, body: 'Edited' }
+      const page = {}
+      const checkId = generateUuidV4()
+      await owner.formDraft({ ...scope, values }, page)
+      await owner.formDraft({ ...scope, preflight: { id: checkId, values } }, page)
+      const decrypt = cipher.decrypt.bind(cipher)
+      cipher.decrypt = async (bytes) => {
+        const read = await decrypt(bytes)
+        if (read.result === JSON.stringify(values)) access = 'signed-out'
+        return read
+      }
+      const publish = () =>
+        owner.publishResourceVersion({ teamId, ...values, scope: 'team', checkId }, page)
+      const start = sent.length
+      const result = await (queued ? owner.act(teamId, publish) : publish())
+      expect(access).toBe('signed-out')
+      expect(sent.slice(start).some((x) => x.startsWith('POST '))).toBe(false)
+      expect(result).toMatchObject({ ok: false, code: 'unauthorized' })
+    },
+  )
+
   it('publishes new edits to a legacy draft opened with the current body', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)
