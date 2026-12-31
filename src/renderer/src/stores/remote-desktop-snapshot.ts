@@ -20,6 +20,21 @@ export type RemoteDesktopSessionPhase =
 
 export type ViewerCloseReason = RemoteDesktopCloseReason | 'user_disconnected'
 
+export interface RemoteDesktopCanvasSink {
+  canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
+  interactive?: boolean
+  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
+  cover?(): void
+  captureThumbnail?(): string | null
+  resizeCanvas(width: number, height: number): void
+}
+
+export interface DeferredVideoAck {
+  seq: number
+  recvAtUs: number
+  bytes: number
+}
+
 export interface RemoteDesktopSessionSnapshot {
   key: string
   hostId: string | null

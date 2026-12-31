@@ -1941,11 +1941,6 @@ export class RemoteDesktopHostService {
     }
 
     const sink: DataLaneOutputSink = {
-      discardPictures: () => {
-        if (!pictures?.discard()) return
-        notifyClosed()
-        void acceptedStream?.cancel().catch(() => {})
-      },
       write: async (data) => {
         if (closed || !acceptedStream || acceptedStream.closed) return
         const stream = acceptedStream
@@ -1958,6 +1953,11 @@ export class RemoteDesktopHostService {
         closeListeners.clear()
         if (!acceptedStream || acceptedStream.closed) return
         void acceptedStream.cancel(error).catch(() => {})
+      },
+      discardPictures: () => {
+        if (!pictures?.discard()) return
+        notifyClosed()
+        void acceptedStream?.cancel().catch(() => {})
       },
       bufferedBytes: () => request.bufferedBytes?.() ?? 0,
     }
@@ -2242,8 +2242,8 @@ export class RemoteDesktopHostService {
     const afterAccept = (): void => {
       if (laneClosed || targetViewer.closing) return
       accepted = true
-      targetViewer.capture?.resetInput()
       targetViewer.dataLaneControl?.cursors?.setOpen(false)
+      targetViewer.capture?.resetInput()
       if (targetViewer.dataLaneControl && targetViewer.mode === 'control')
         void this.releaseViewerInputs(targetViewer, true)
       // A video lane can precede its control stream, but must never inherit another stream's numbers.
@@ -2315,6 +2315,7 @@ export class RemoteDesktopHostService {
       const wasActiveSink = targetViewer.dataLaneControl === sink
       if (wasActiveSink) {
         targetViewer.dataLaneControl?.cursors?.setOpen(false)
+        targetViewer.capture?.resetInput()
         targetViewer.dataLaneControl = null
         if (!targetViewer.closing && targetViewer.mode === 'control')
           void this.releaseViewerInputs(targetViewer, true)

@@ -426,6 +426,7 @@ export function RemoteDesktopViewer({
     const img = new Image()
     img.onload = () => {
       if (cancelled || hasDrawnLiveFrameRef.current) return
+      if (useRemoteDesktopSessionsStore.getState().byKey[sessionKey]?.lastFrameDataUrl !== dataUrl) return
       const canvas = canvasRef.current
       if (!canvas) return
       const width = existing.resolution?.width || img.naturalWidth
@@ -453,6 +454,16 @@ export function RemoteDesktopViewer({
       hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
     const sink = {
       captureThumbnail,
+      cover() {
+        hasDrawnLiveFrameRef.current = false
+        if (!canvas) return
+        const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
+        ctx?.clearRect(0, 0, canvas.width, canvas.height)
+        if (onThumbnailRef.current) {
+          const blank = captureCanvasThumbnail(canvas)
+          if (blank) onThumbnailRef.current(blank)
+        }
+      },
       canvas,
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
@@ -1641,7 +1652,7 @@ export function RemoteDesktopViewer({
           )}
 
           {lockedDark && (
-            <div className="k-rd-overlay" role="status">
+            <div className="k-rd-overlay" data-locked role="status">
               <div className="k-rd-empty">
                 <span className="k-rd-empty__icon" aria-hidden>
                   <Icon icon={SquareLock02Icon} size={18} />
