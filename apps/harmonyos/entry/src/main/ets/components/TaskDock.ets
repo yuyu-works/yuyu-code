@@ -72,7 +72,6 @@ export struct TaskDock {
   @State noteText: string = '';
   /** The item the note was written for, so it is never sent with the answer to another. */
   private noteNeed: string = '';
-  private noteRevision: number = 0;
   /** Where the item on screen was last, for the next to take its place once it is answered. */
   private shownAt: number = 0;
   /** Newly shown or switched task dock buttons wait a moment before taking taps; see `AnswerPause`. */
@@ -107,8 +106,7 @@ export struct TaskDock {
     if (this.readDraft === undefined) return;
     const item = this.current();
     if (item === undefined) return;
-    const saved = this.readDraft(taskNeedKey(item));
-    if (saved !== this.noteText) this.editNote(saved);
+    this.noteText = this.readDraft(taskNeedKey(item));
   }
 
   onTaskViewChange(): void {
@@ -135,7 +133,7 @@ export struct TaskDock {
     const owner = JSON.stringify([this.hostId, this.taskView.summary?.id, key]);
     if (owner === this.noteNeed) return;
     this.noteNeed = owner;
-    this.editNote(this.readDraft?.(key) ?? '');
+    this.noteText = this.readDraft?.(key) ?? '';
   }
 
   private askedNow(): AskedRequest | undefined {
@@ -297,27 +295,23 @@ export struct TaskDock {
       item !== undefined && this.needIdentity(item) === identity;
   }
 
-  private editNote(text: string): void {
-    this.noteRevision++;
-    this.noteText = text;
-  }
-
   private typeNote(need: string, text: string): void {
     // A field also reports the words it was given, which nobody typed.
     if (text === this.noteText) return;
-    this.editNote(text);
+    this.noteText = text;
     this.onDraftChange?.(need, text);
   }
 
   /** The note goes with an answer. What it returns lets go of the note, unless it was changed meanwhile. */
   private noteGoes(): () => void {
-    const revision = this.noteRevision;
-    const letGo = this.onNoteGoes?.(this.shownNeed, this.noteText);
+    const owner = this.noteNeed;
+    const need = this.shownNeed;
+    const text = this.noteText;
+    const letGo = this.onNoteGoes?.(need, text);
     return (): void => {
       letGo?.();
       // The user can change the note or move to another step while the answer is in flight.
-      if (this.noteRevision === revision) this.editNote('');
-      else this.onNotesChanged();
+      if (this.noteNeed === owner && this.noteText === text) this.noteText = this.readDraft?.(need) ?? '';
     };
   }
 
