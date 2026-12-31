@@ -542,6 +542,37 @@ export function createViewerControl(
   return {
     applyHandoff,
     probe,
+    remoteDesktopHandover(session: Snapshot, fromCard = false) {
+      return handoverMode(session, managed.get(session.key), fromCard)
+    },
+    displayViewerId(session: Snapshot) {
+      return managed.get(session.key)?.comeback.params().replaces ?? session.viewerId
+    },
+    switchDisplayControl(hostId: string, id: string, action: 'release' | 'request') {
+      const entry = managed.get(hostId)
+      if (!entry?.binary) return
+      const { snapshot, access } = entry
+      const viewer = entry.comeback.params().replaces ?? snapshot.viewerId
+      if (
+        viewer !== id ||
+        !snapshot.viewerId ||
+        snapshot.phase !== 'live' ||
+        snapshot.watchOnly ||
+        snapshot.notice?.code === 'permission_lost'
+      )
+        return
+      if (action === 'release') {
+        if (snapshot.mode !== 'control') return
+        releaseEntryInputs(entry)
+        markHandBack(hostId, { id: randomId(), cancel: false })
+        entry.binary.send({ type: 'session.setMode', mode: 'view' })
+      } else if (snapshot.mode === 'view' && snapshot.hasFirstFrame && mayControl(snapshot)) {
+        access.cancelRequest()
+        access.intent = 'desktop'
+        // The ordinary request cannot displace a controller on another device.
+        void changeMode(entry, 'control').catch(() => {})
+      }
+    },
     prepareCardWindow,
     mergeWindowChoice(hostId: string, selection: ScreenChoice) {
       const entry = managed.get(hostId)

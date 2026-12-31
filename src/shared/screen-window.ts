@@ -1,6 +1,7 @@
 // A computer's screen in a window of its own, beside the app's main window. The window connects for
 // itself and takes the control over, so the main window lets go only once the new one shows it.
 
+import type { DisplayAction, DisplayUpdate, DisplayWindowsApi } from './screen-display-focus'
 import type { Locale } from './locale'
 import type { Platform } from './platform'
 import {
@@ -16,6 +17,8 @@ import type { ClipboardText } from './remote-desktop-clipboard'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
 
+export { DisplayFocus, type DisplayAction, type DisplayUpdate } from './screen-display-focus'
+
 export interface ScreenChoice {
   watchOnly?: 'user' | 'owner'
   /** Local time of an explicit choice. A timestamp alone means the user resumed control. */
@@ -24,6 +27,9 @@ export interface ScreenChoice {
 
 /** What a window needs to go on where another one is. */
 export interface ScreenHandover extends ScreenChoice {
+  displayIndex?: number
+  /** A parallel display never takes the place of the main page. */
+  additional?: boolean
   requestId?: string
   hostId: string
   hostName: string
@@ -66,10 +72,12 @@ export interface ScreenWindowState extends ScreenChoice {
   hostName: string
   /** Whether it has connected, so the main window lets go of the computer. */
   taken: boolean
+  additional?: boolean
   small?: boolean
 }
 
 export interface ScreenWindowsPart {
+  displayWindows?: DisplayWindowsApi
   /** Prepare one same-renderer window for the current picture. */
   smallScreen?(ratio: number): Promise<string | null>
   /** Computers' screens in windows of their own, which only the desktop app has. */
@@ -112,6 +120,7 @@ export interface ScreenWindowInvokes {
 
 /** Their part of what main tells a page. */
 export interface ScreenWindowEvents {
+  'screen-window:displays': DisplayUpdate
   'screen-windows:changed': ScreenWindowState[]
   'screen-window:open-failed': ScreenWindowFailure
   'screen-window:last-frame': ScreenWindowLastFrame
@@ -123,6 +132,7 @@ export interface ScreenWindowEvents {
 
 /** Their part of what a page sends main without an answer. */
 export interface ScreenWindowSends {
+  'screen-window:display': [action: DisplayAction]
   'screen-window:show-main': []
   /** Opens a computer's screen in a window of its own, or shows the one it has. */
   'screen-window:open': [handover: ScreenHandover]
@@ -141,6 +151,7 @@ export interface ScreenWindowSends {
 
 /** What the preload of such a window exposes as `window.kettu`. */
 export interface ScreenWindowApi {
+  displayWindows: DisplayWindowsApi
   smallScreen(ratio: number): Promise<string | null>
   platform: NodeJS.Platform
   client: 'desktop'
@@ -208,7 +219,9 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     unknown
   >
   const requestId = (value as ScreenHandover).requestId
-  const { watchOnly, choiceAt, replaces } = value as ScreenHandover
+  const { watchOnly, choiceAt, replaces, displayIndex } = value as ScreenHandover
+  if (displayIndex !== undefined && (!Number.isSafeInteger(displayIndex) || displayIndex < 0))
+    return null
   if (requestId !== undefined && !screenHostId(requestId)) return null
   const id = screenHostId(hostId)
   if (id === null || typeof hostName !== 'string') return null
@@ -217,6 +230,7 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     hostId: id,
     ...(requestId ? { requestId } : {}),
     hostName: hostName.slice(0, NAME_LIMIT),
+    ...(displayIndex !== undefined ? { displayIndex } : {}),
     ...(watchOnly === 'owner' || watchOnly === 'user' ? { watchOnly } : {}),
     ...(Number.isFinite(choiceAt) ? { choiceAt } : {}),
     ...(screenHostId(replaces) ? { replaces } : {}),

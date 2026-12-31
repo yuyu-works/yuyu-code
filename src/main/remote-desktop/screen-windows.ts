@@ -1,6 +1,7 @@
 // The windows that each show one computer's screen, apart from the main window. Their page may only
 // read the look and the language, connect to a computer and speak to this module.
 
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {
   BrowserWindow,
@@ -12,6 +13,8 @@ import {
 import type { IpcInvokeChannel, IpcInvokeResult, IpcSendContract } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
 import {
+  DisplayFocus,
+  type DisplayAction,
   parseScreenHandover,
   parseScreenLastFrameDataUrl,
   parseScreenWindowError,
@@ -35,6 +38,7 @@ const MIN_SIZE = { width: 480, height: 320 }
 const STEP = 28
 
 interface Entry {
+  key: string | symbol
   window: BrowserWindow
   target: ScreenHandover
   taken: boolean
@@ -45,13 +49,72 @@ interface Entry {
 }
 
 export class ScreenWindows {
-  private readonly byHost = new Map<string, Entry>()
+  private readonly byHost = new Map<string | symbol, Entry>()
+  private readonly displays = new DisplayFocus<WebContents>((win, update) => {
+    sendEvent(win, 'screen-window:displays', update)
+  })
+  private readonly watched = new WeakSet<WebContents>()
+
+  display(sender: WebContents, value: unknown): void {
+    if (!value || typeof value !== 'object') return
+    const message = value as DisplayAction
+    const origin = this.targetOf(sender)
+    if (message.type === 'open') {
+      const target = parseScreenHandover(message.target)
+      if (
+        !target ||
+        target.displayIndex === undefined ||
+        (origin && origin.hostId !== target.hostId)
+      )
+        return
+      const showing = this.displays.find(target.hostId, target.displayIndex)
+      if (showing) {
+        const entry = this.entryOf(showing)
+        if (entry) this.show(entry)
+        else if (showing !== sender) showMainWindow()
+        return
+      }
+      this.open({
+        ...target,
+        requestId: randomUUID(),
+        additional: true,
+        mode: 'view',
+        replaces: undefined,
+        deferShow: false,
+      })
+      return
+    }
+    if (!screenHostId(message.viewerId)) return
+    if (message.type === 'state') {
+      if (
+        !screenHostId(message.hostId) ||
+        (origin && message.hostId !== origin.hostId) ||
+        !Number.isSafeInteger(message.index) ||
+        message.index < 0 ||
+        (message.controller !== null && !screenHostId(message.controller)) ||
+        typeof message.enabled !== 'boolean' ||
+        typeof message.control !== 'boolean'
+      )
+        return
+      const entry = this.entryOf(sender)
+      if (entry?.target.additional) entry.target.displayIndex = message.index
+      if (!this.watched.has(sender)) {
+        this.watched.add(sender)
+        sender.once('destroyed', () => this.displays.forget(sender))
+        sender.on('did-start-navigation', (event) => {
+          if (event.isMainFrame && !event.isSameDocument) this.displays.forget(sender)
+        })
+      }
+    } else if (message.type !== 'activate' && message.type !== 'leave') return
+    this.displays.receive(sender, message)
+  }
 
   constructor(private readonly deps: { systemLocale: Locale }) {}
 
   list(): ScreenWindowState[] {
     return [...this.byHost.values()].map(({ target, taken, small }) => ({
       ...(small ? { small: true } : {}),
+      ...(target.additional ? { additional: true } : {}),
       hostId: target.hostId,
       requestId: target.requestId,
       hostName: target.hostName,
@@ -61,14 +124,20 @@ export class ScreenWindows {
     }))
   }
 
-  /** Shows the computer's window, which there is only one of. */
+  /** A handover uses its computer's slot. Other displays have independent lifetimes. */
   open(target: ScreenHandover): void {
-    const open = this.byHost.get(target.hostId)
+    const open = target.additional
+      ? [...this.byHost.values()].find(
+          ({ target: t }) =>
+            t.additional && t.hostId === target.hostId && t.displayIndex === target.displayIndex,
+        )
+      : this.byHost.get(target.hostId)
     if (open) {
-      if (!open.deferred) this.focus(target.hostId)
+      if (!open.deferred) this.show(open)
       return
     }
     const entry: Entry = {
+      key: target.additional ? Symbol(target.hostId) : target.hostId,
       window: null as unknown as BrowserWindow,
       target,
       taken: false,
@@ -77,11 +146,13 @@ export class ScreenWindows {
     }
     const window = this.create(target, entry)
     entry.window = window
-    this.byHost.set(target.hostId, entry)
+    const contents = window.webContents
+    this.byHost.set(entry.key, entry)
     window.once('closed', () => {
       entry.pendingMark?.done()
-      if (this.byHost.get(target.hostId)?.window !== window) return
-      this.byHost.delete(target.hostId)
+      this.displays.forget(contents)
+      if (this.byHost.get(entry.key)?.window !== window) return
+      this.byHost.delete(entry.key)
       this.changed()
     })
     void loadRenderer(window, 'screen').catch((error: unknown) =>
@@ -92,7 +163,11 @@ export class ScreenWindows {
 
   focus(hostId: string): void {
     const entry = this.byHost.get(hostId)
-    const window = entry?.small ?? entry?.window
+    if (entry) this.show(entry)
+  }
+
+  private show(entry: Entry): void {
+    const window = entry.small ?? entry.window
     if (!window || window.isDestroyed()) return
     if (window.isMinimized()) window.restore()
     window.show()
@@ -100,19 +175,23 @@ export class ScreenWindows {
   }
 
   close(hostId: string, requestId?: string): void {
-    const entry = this.byHost.get(hostId)
-    if (!entry || (requestId && entry.target.requestId !== requestId)) return
+    const entry = requestId
+      ? [...this.byHost.values()].find(
+          ({ target: t }) => t.hostId === hostId && t.requestId === requestId,
+        )
+      : this.byHost.get(hostId)
+    if (!entry) return
     entry.pendingMark?.done()
     if (requestId) {
       // Retire the sender before its asynchronous close, allowing an immediate retry.
-      this.byHost.delete(hostId)
+      this.byHost.delete(entry.key)
       this.changed()
     }
     if (!entry.window.isDestroyed()) entry.window.close()
   }
 
   closeAll(): void {
-    for (const hostId of [...this.byHost.keys()]) this.close(hostId)
+    for (const { target } of [...this.byHost.values()]) this.close(target.hostId, target.requestId)
   }
 
   /** What the page of `contents` is to show. */
@@ -154,7 +233,8 @@ export class ScreenWindows {
     const entry = this.entryOf(contents)
     if (!entry || entry.taken) return
     const hostId = entry.target.hostId
-    broadcast('screen-window:open-failed', { hostId, requestId: entry.target.requestId, error })
+    if (!entry.target.additional)
+      broadcast('screen-window:open-failed', { hostId, requestId: entry.target.requestId, error })
     this.close(hostId, entry.target.requestId)
   }
 
@@ -162,6 +242,7 @@ export class ScreenWindows {
   saveLastFrame(contents: WebContents, dataUrl: string): void {
     const entry = this.entryOf(contents)
     if (!entry) return
+    if (entry.target.additional) return
     const { hostId, requestId } = entry.target
     broadcast('screen-window:last-frame', { hostId, requestId, dataUrl })
   }
@@ -204,7 +285,7 @@ export class ScreenWindows {
   /** Has the main window go on with it. This one stays until that one is connected. */
   giveBack(contents: WebContents, handover: ScreenHandover): void {
     const entry = this.entryOf(contents)
-    if (!entry || handover.hostId !== entry.target.hostId) return
+    if (!entry || entry.target.additional || handover.hostId !== entry.target.hostId) return
     sendCommand({
       kind: 'show-screen',
       handover: { ...handover, requestId: entry.target.requestId },
@@ -258,7 +339,7 @@ export class ScreenWindows {
     contents.setWindowOpenHandler(
       (details) =>
         openSmallWindow(window, details, createScreenWindow, (child) => {
-          if (window.isDestroyed() || this.byHost.get(target.hostId) !== entry) return
+          if (window.isDestroyed() || this.byHost.get(entry.key) !== entry) return
           entry.small = child ?? undefined
           if (child) window.hide()
           else window.show()
@@ -272,7 +353,7 @@ export class ScreenWindows {
     contents.on('render-process-gone', () => window.destroy())
     window.once('ready-to-show', () => {
       entry.readyToShow = true
-      if (this.byHost.get(target.hostId) === entry && !entry.deferred) window.show()
+      if (this.byHost.get(entry.key) === entry && !entry.deferred) window.show()
     })
     return window
   }
@@ -298,6 +379,7 @@ export function registerScreenWindowIpc(
   on: ScreenIpcOn,
   screenWindows: ScreenWindows,
 ): void {
+  on('screen-window:display', (event, value) => screenWindows.display(event.sender, value))
   handle('screen-windows:list', 0, () => screenWindows.list())
   on('screen-window:show-main', () => {
     showMainWindow()

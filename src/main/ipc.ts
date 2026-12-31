@@ -510,6 +510,7 @@ const SCREEN_CHANNELS = new Set<string>([
   'remote-desktop:open-accessibility',
   'screen-window:target',
   'screen-window:small',
+  'screen-window:display',
   'screen-window:needs-consent',
   'screen-window:taken',
   'screen-window:failed',
@@ -523,7 +524,6 @@ const SCREEN_CHANNELS = new Set<string>([
 const fromPanel = (event: IpcMainInvokeEvent | IpcMainEvent): boolean =>
   isPanel(event.sender) || rendererPage(event.senderFrame?.url) === 'tray'
 
-/** Whether the sender may use `channel`: any for the window's page, the panel's few for its own. */
 export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string): boolean {
   // The overlays' pages talk only to their own channels, which each checks itself.
   const page = rendererPage(event.senderFrame?.url)

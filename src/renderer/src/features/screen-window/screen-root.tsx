@@ -75,6 +75,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
       ...(session
         ? remoteDesktopHandover(session)
         : { mode: target.mode, watchOnly: target.watchOnly, choiceAt: target.choiceAt }),
+      displayIndex: session?.activeDisplayIndex,
       quality: session?.quality ?? target.quality,
       routeKind: session?.routeKind ?? target.routeKind,
     })
@@ -85,6 +86,8 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
   const attach = useMemo(
     () => ({
       initialMode: target.mode,
+      displayIndex: target.displayIndex,
+      additional: target.additional,
       quality: target.quality,
       handover: true,
       watchOnly: target.watchOnly,
@@ -117,7 +120,11 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
             <span aria-hidden data-caption-space="" className="w-(--caption-room) shrink-0" />
           )
         }
-        move={{ icon: PictureInPictureExitIcon, label: t('viewer.ownWindow.back'), run: giveBack }}
+        move={
+          target.additional
+            ? undefined
+            : { icon: PictureInPictureExitIcon, label: t('viewer.ownWindow.back'), run: giveBack }
+        }
       />
     </div>
   )

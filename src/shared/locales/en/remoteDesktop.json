@@ -64,6 +64,7 @@
       "summary": "{{host}} stays connected there. Closing that window disconnects."
     },
     "display": "Display",
+    "newWindow": "New window",
     "displayIndex": "Display {{index}}",
     "quality": {
       "label": "Quality",

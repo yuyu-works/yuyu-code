@@ -1058,6 +1058,10 @@ const api: YuyuApi = {
     systemKeys,
   } as YuyuApi['remoteDesktop'],
   smallScreen: (ratio) => invoke('screen-window:small', ratio),
+  displayWindows: {
+    send: (action) => send('screen-window:display', action),
+    subscribe: subscribe('screen-window:displays'),
+  },
   screenWindows: {
     showMain: () => send('screen-window:show-main'),
     list: () => invoke('screen-windows:list'),

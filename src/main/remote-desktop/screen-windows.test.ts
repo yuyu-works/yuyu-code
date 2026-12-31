@@ -287,3 +287,66 @@ it('keeps a small window on screen and restores the original standalone window',
   expect(child.destroy).toHaveBeenCalledOnce()
   child.emit('closed')
 })
+
+it('opens a second display without moving the first and closes only the requested window', () => {
+  fake.create.mockClear()
+  const make = () => {
+    const win = Object.assign(new EventEmitter(), {
+      webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() }),
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      focus: vi.fn(),
+      show: vi.fn(),
+      close: vi.fn(() => {
+        win.emit('closed')
+      }),
+    })
+    fake.create.mockReturnValueOnce(win)
+    return win
+  }
+  const windows = new ScreenWindows({ systemLocale: 'en' })
+  const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
+  registerScreenWindowIpc(vi.fn(), (name, handler) => handlers.set(name, handler), windows)
+  const original = make()
+  const target = {
+    hostId: 'a',
+    hostName: 'Studio',
+    mode: 'control',
+    quality: 'native',
+    routeKind: 'p2p',
+    requestId: 'primary',
+  } as const
+  windows.open(target)
+  const sender = original.webContents as unknown as IpcMainEvent['sender']
+  windows.setTaken(sender)
+  const open = (hostId: string) =>
+    handlers.get('screen-window:display')?.({ sender } as IpcMainEvent, {
+      type: 'open',
+      target: { ...target, hostId, displayIndex: 1 },
+    })
+  const extra = make()
+  open('different')
+  expect(fake.create).toHaveBeenCalledTimes(1)
+  open('a')
+  expect(fake.create).toHaveBeenCalledTimes(2)
+  const peer = extra.webContents as unknown as IpcMainEvent['sender']
+  expect(windows.targetOf(peer)).toMatchObject({
+    hostId: 'a',
+    displayIndex: 1,
+    mode: 'view',
+    additional: true,
+  })
+  expect(windows.targetOf(peer)?.requestId).not.toBe('primary')
+  windows.setTaken(peer)
+  open('a')
+  expect(fake.create).toHaveBeenCalledTimes(2)
+  expect(extra.focus).toHaveBeenCalledOnce()
+  expect(windows.list().filter((w) => w.taken)).toHaveLength(2)
+  windows.closeOf(sender)
+  expect(extra.close).not.toHaveBeenCalled()
+  expect(windows.list()).toHaveLength(1)
+  expect(windows.targetOf(peer)?.displayIndex).toBe(1)
+  windows.closeAll()
+  expect(extra.close).toHaveBeenCalledOnce()
+  expect(windows.list()).toHaveLength(0)
+})

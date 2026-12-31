@@ -66,6 +66,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
@@ -97,6 +98,7 @@ import {
 import { ClipboardBanner } from './clipboard-banner'
 import { ViewerCursor } from './watched-cursor'
 import { ReadOnlyTag } from './read-only-tag'
+import { useDisplayWindows } from './use-display-windows'
 import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
 import { ShortcutAccess } from './shortcut-access'
@@ -290,6 +292,7 @@ export function RemoteDesktopViewer({
   const composingRef = useRef(false)
   const hasDrawnLiveFrameRef = useRef(false)
 
+  const siblings = useDisplayWindows(session, attach?.additional)
   const phase = session?.phase ?? 'connecting'
   const reconnecting = phase === 'reconnecting' || phase === 'reconnecting-p2p'
   const mode = session?.mode ?? 'control'
@@ -759,7 +762,8 @@ export function RemoteDesktopViewer({
     phase === 'live' &&
     mode === 'view' &&
     activeController &&
-    activeController.viewerId !== viewerId
+    activeController.viewerId !== viewerId &&
+    !siblings.local
       ? activeController
       : null
 
@@ -851,7 +855,7 @@ export function RemoteDesktopViewer({
 
   const displayOptions = displays.map((d) => ({
     value: String(d.index),
-    label: t('viewer.displayIndex', { index: d.index + 1 }),
+    label: (siblings.open && d.name.trim()) || t('viewer.displayIndex', { index: d.index + 1 }),
   }))
   const qualityOptions: { value: RemoteDesktopQuality; label: string }[] = [
     { value: 'smooth', label: t('viewer.quality.smooth') },
@@ -863,9 +867,29 @@ export function RemoteDesktopViewer({
     qualityOptions.find((o) => o.value === quality)?.label ?? t('viewer.quality.auto')
   const currentDisplayLabel = t('viewer.displayIndex', { index: activeDisplayIndex + 1 })
 
+  const displayLabel =
+    displayOptions.find((o) => o.value === String(activeDisplayIndex))?.label ?? currentDisplayLabel
+  const title =
+    displays.length > 1 && siblings.open ? displayName + '　' + displayLabel : displayName
+  const displayItems = displayOptions.map((o) => (
+    <div key={o.value} className="flex items-center gap-1">
+      <DropdownMenuRadioItem className="min-w-0 flex-1" value={o.value}>
+        <span className="max-w-52 truncate">{o.label}</span>
+      </DropdownMenuRadioItem>
+      {siblings.open && Number(o.value) !== activeDisplayIndex && (
+        <DropdownMenuItem
+          className="text-secondary"
+          aria-label={t('viewer.newWindow') + ' · ' + o.label}
+          onClick={() => siblings.open?.(Number(o.value), hostPlatform)}
+        >
+          {t('viewer.newWindow')}
+        </DropdownMenuItem>
+      )}
+    </div>
+  ))
   const { barRef, folded } = useViewerBarFold(
     [
-      displayName,
+      title,
       statsLabel,
       currentQualityLabel,
       currentDisplayLabel,
@@ -931,7 +955,12 @@ export function RemoteDesktopViewer({
     if (!fromKeyboard) focusInputSink()
   }
   const showWatchedCursor =
-    phase === 'live' && hasFirstFrame && !cursorIncluded && mode === 'view' && cursor.visible
+    phase === 'live' &&
+    hasFirstFrame &&
+    !cursorIncluded &&
+    mode === 'view' &&
+    !siblings.local &&
+    cursor.visible
   const isRestrictedError =
     phase === 'error' &&
     (viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted')
@@ -958,6 +987,7 @@ export function RemoteDesktopViewer({
 
   const confirmingPrivacy = !!confirmCover && confirmCover === privacy && !privacyControl?.disabled
   const showReadOnlyTag =
+    !siblings.local &&
     mode === 'view' &&
     phase === 'live' &&
     hasFirstFrame &&
@@ -1012,8 +1042,8 @@ export function RemoteDesktopViewer({
         >
           {!fullscreen.active && barStart}
           <div className="k-rd-header__left">
-            <strong className="k-rd-host-name" title={displayName}>
-              {displayName}
+            <strong className="k-rd-host-name" title={title}>
+              {title}
             </strong>
             <div ref={hudWrapRef} className="k-rd-stats-wrap app-region-no-drag">
               <button
@@ -1129,11 +1159,7 @@ export function RemoteDesktopViewer({
                       if (Number(val) !== activeDisplayIndex) void handleSelectDisplay(Number(val))
                     }}
                   >
-                    {displayOptions.map((o) => (
-                      <DropdownMenuRadioItem key={o.value} value={o.value}>
-                        {o.label}
-                      </DropdownMenuRadioItem>
-                    ))}
+                    {displayItems}
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -1192,7 +1218,7 @@ export function RemoteDesktopViewer({
                     className="k-rd-t k-rd-i k-rd-bar-readonly"
                     aria-pressed={mode === 'view'}
                     aria-label={readOnlyTooltip}
-                    disabled={phase !== 'live' || switching || !!otherController}
+                    disabled={phase !== 'live' || switching || !!otherController || siblings.local}
                     onClick={() => void handleToggleReadOnly()}
                   />
                 }
@@ -1245,11 +1271,7 @@ export function RemoteDesktopViewer({
                             void handleSelectDisplay(Number(val))
                         }}
                       >
-                        {displayOptions.map((o) => (
-                          <DropdownMenuRadioItem key={o.value} value={o.value}>
-                            {o.label}
-                          </DropdownMenuRadioItem>
-                        ))}
+                        {displayItems}
                       </DropdownMenuRadioGroup>
                     </DropdownMenuGroup>
                     <DropdownMenuSeparator />
@@ -1291,7 +1313,9 @@ export function RemoteDesktopViewer({
                     {folded.includes('readOnly') && (
                       <DropdownMenuCheckboxItem
                         checked={mode === 'view'}
-                        disabled={phase !== 'live' || switching || !!otherController}
+                        disabled={
+                          phase !== 'live' || switching || !!otherController || siblings.local
+                        }
                         title={readOnlyTooltip}
                         onCheckedChange={() => void handleToggleReadOnly()}
                       >
@@ -1534,6 +1558,7 @@ export function RemoteDesktopViewer({
         <div
           ref={stageRef}
           className="k-rd-stage"
+          onPointerDownCapture={siblings.activate}
           tabIndex={-1}
           data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
           onKeyDown={handleKeyDown}
@@ -1570,7 +1595,7 @@ export function RemoteDesktopViewer({
             <ReadOnlyTag
               key={sessionKey}
               canvas={canvasRef}
-              watching={mode === 'view'}
+              watching={mode === 'view' && !siblings.local}
               visible={showReadOnlyTag}
               blocked={anyMenuOpen || confirmingPrivacy || !!consent}
               unavailable={!!otherController || notice?.code === 'permission_lost'}

@@ -178,6 +178,8 @@ export interface RemoteDesktopSessionsState {
 }
 
 export interface RemoteDesktopAttachOptions extends ScreenChoice {
+  displayIndex?: number
+  additional?: boolean
   initialMode?: RemoteDesktopMode
   quality?: RemoteDesktopQuality
   /** The screen continues in another window of this app. */

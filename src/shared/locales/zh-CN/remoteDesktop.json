@@ -63,6 +63,7 @@
       "summary": "{{host}} 在那个窗口里保持连接，关闭窗口就会断开。"
     },
     "display": "显示器",
+    "newWindow": "新窗口",
     "displayIndex": "显示器 {{index}}",
     "quality": {
       "label": "画质",

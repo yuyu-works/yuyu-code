@@ -1192,6 +1192,7 @@ describe('mayUse', () => {
       'remote-desktop:open-accessibility',
       'screen-window:target',
       'screen-window:small',
+      'screen-window:display',
       'screen-window:needs-consent',
       'screen-window:taken',
       'screen-window:failed',

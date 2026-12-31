@@ -1,15 +1,10 @@
 // Viewer transports and decoders outlive the canvas. Detached sessions pause until idle expiry.
 
 import { create } from 'zustand'
-import {
-  createViewerControl,
-  ViewerAccess,
-  handoverMode,
-  latestChoice,
-} from './remote-desktop-control'
+import { createViewerControl, ViewerAccess, latestChoice } from './remote-desktop-control'
 import { useScreenWindowsStore } from './screen-window-list'
 import type { HostConnection } from '@shared/remote/hosts'
-import type { ScreenChoice, ScreenHandover } from '@shared/screen-window'
+import type { ScreenChoice } from '@shared/screen-window'
 import {
   isLostRemoteDesktopHost,
   isRemoteDesktopSessionAlive as isAlive,
@@ -145,6 +140,9 @@ export const useRemoteDesktopSessionsStore = create<RemoteDesktopSessionsState>(
 const {
   applyHandoff,
   probe,
+  remoteDesktopHandover,
+  displayViewerId,
+  switchDisplayControl,
   prepareCardWindow,
   alignComputerPane,
   takeOverComputer,
@@ -163,6 +161,9 @@ const {
   releaseEntryInputs,
 )
 export {
+  remoteDesktopHandover,
+  displayViewerId,
+  switchDisplayControl,
   prepareCardWindow,
   alignComputerPane,
   takeOverComputer,
@@ -985,6 +986,11 @@ function startConnection(
 ): void {
   const { mode: requestedMode, ...selection } = entry.access.open(entry.snapshot, options)
   const continuing = !!(options?.automatic || options?.replaces)
+  const displayIndex =
+    options?.displayIndex ??
+    (options?.automatic || options?.bypassP2pBackoff
+      ? entry.snapshot.activeDisplayIndex
+      : undefined)
   const lastFrameDataUrl = thumbnail(entry)
   const previous = options?.automatic ? {} : lastConnectionPatch(entry)
   teardownTransport(entry, true)
@@ -1130,6 +1136,7 @@ function startConnection(
     void transport
       .request(entry.hostId, 'remoteDesktop.open', {
         mode: requestedMode,
+        ...(displayIndex !== undefined ? { displayIndex } : {}),
         quality: entry.snapshot.quality,
         ...(options?.replaces ? { replaces: options.replaces } : {}),
         codec: requestedCodec,
@@ -1239,10 +1246,11 @@ function startConnection(
         sessionClosed(entry, msg.reason)
         break
       case 'clipboard':
-        void entry.clipboard.receive(msg)
+        if (entry.snapshot.mode === 'control') void entry.clipboard.receive(msg)
         break
       case 'clipboard.long':
-        commitSnapshot(entry, { clipboardNotice: { kind: 'long' } })
+        if (entry.snapshot.mode === 'control')
+          commitSnapshot(entry, { clipboardNotice: { kind: 'long' } })
         break
       case 'session.pong': {
         const rtt = Math.max(1, Math.round(transport.monotonicMs() - msg.sentAtMs))
@@ -1261,9 +1269,8 @@ function startConnection(
     clipboard: true,
     ...(options?.replaces ? { replaces: options.replaces } : {}),
     ...(options?.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
-    ...(options?.automatic
-      ? { displayIndex: entry.snapshot.activeDisplayIndex, ...entry.comeback.params() }
-      : {}),
+    ...(displayIndex !== undefined ? { displayIndex } : {}),
+    ...(options?.automatic ? entry.comeback.params() : {}),
   })
 
   if (binary) {
@@ -1632,14 +1639,6 @@ export function setRemoteDesktopLastFrame(
   const entry = getOrCreateEntry(hostId, hostName)
   if (entry.snapshot.lastFrameDataUrl === dataUrl) return
   commitSnapshot(entry, { lastFrameDataUrl: dataUrl })
-}
-
-/** Only replace our own controller. An ordinary open must never steal another device's. */
-export function remoteDesktopHandover(
-  session: RemoteDesktopSessionSnapshot,
-  fromCard = false,
-): Pick<ScreenHandover, 'mode' | 'watchOnly' | 'choiceAt' | 'replaces'> {
-  return handoverMode(session, managed.get(session.key), fromCard)
 }
 
 /** Records that a screen window session ended, updating the card's last-connection summary. */

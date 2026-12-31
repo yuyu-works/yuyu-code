@@ -1177,3 +1177,52 @@ it('hides the stationary pointer again after focus returns over the picture', ()
     vi.useRealTimers()
   }
 })
+
+it.each(['toolbar', 'more'])(
+  'opens another display from the %s without switching the current picture',
+  async (where) => {
+    const saved = window.kettu
+    const send = vi.fn()
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: Object.create(saved, {
+        displayWindows: { value: { send, subscribe: () => () => {} } },
+      }),
+    })
+    try {
+      const select = vi.spyOn(sessions, 'selectRemoteDesktopDisplay').mockResolvedValue()
+      mount({
+        ownLane: true,
+        displays: ['Built-in Display', 'DELL U2723QE', ''].map((name, index) => ({
+          name,
+          index,
+          id: index,
+          width: 1280,
+          height: 800,
+          scaleFactor: 1,
+          primary: !index,
+        })),
+      })
+      expect(document.querySelector('.k-rd-host-name')?.textContent).toContain('Built-in Display')
+      if (where === 'more') await narrow()
+      else {
+        fireEvent.keyDown(button('Display'), { key: 'ArrowDown' })
+        await settle()
+      }
+      const menu = within(screen.getByRole('menu'))
+      expect(menu.getAllByText('New window')).toHaveLength(2)
+      expect(menu.getByText('Display 3')).toBeTruthy()
+      fireEvent.click(menu.getByRole('menuitem', { name: 'New window · DELL U2723QE' }))
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'open',
+          target: expect.objectContaining({ hostId: 'studio', displayIndex: 1, mode: 'view' }),
+        }),
+      )
+      expect(select).not.toHaveBeenCalled()
+      expect(store.getState().byKey[key]?.activeDisplayIndex).toBe(0)
+    } finally {
+      Object.defineProperty(window, 'kettu', { configurable: true, value: saved })
+    }
+  },
+)

@@ -91,6 +91,7 @@ function cancelMove(hostId: string): PendingWindowOpen | null {
 }
 
 let keptHosts: ReadonlySet<string> | undefined
+let additional: readonly ScreenWindowState[] = []
 
 // Removing the window while its page is open would mount a new viewer.
 function leaveWindowPage(hostId: string): void {
@@ -102,6 +103,8 @@ function leaveWindowPage(hostId: string): void {
 
 function pruneWindows(kept: ReadonlySet<string>): void {
   keptHosts = kept
+  for (const win of additional)
+    if (!kept.has(win.hostId)) window.kettu.screenWindows?.close(win.hostId, win.requestId)
   const { windows } = useScreenWindowsStore.getState()
   const ids = new Set([
     ...pendingOpens.keys(),
@@ -143,13 +146,17 @@ function receive(list: readonly ScreenWindowState[]): void {
     window.kettu.screenWindows?.close(w.hostId, w.requestId)
     return false
   })
-  const windows = current.filter(
-    (w) =>
-      !prefix ||
-      !w.requestId?.startsWith(prefix) ||
-      pendingOpens.get(w.hostId)?.requestId === w.requestId ||
-      before.some((prev) => prev.requestId === w.requestId),
-  )
+  // A second display keeps its own stream; it never retires the main page's viewer.
+  additional = current.filter((w) => w.additional)
+  const windows = current
+    .filter((w) => !w.additional)
+    .filter(
+      (w) =>
+        !prefix ||
+        !w.requestId?.startsWith(prefix) ||
+        pendingOpens.get(w.hostId)?.requestId === w.requestId ||
+        before.some((prev) => prev.requestId === w.requestId),
+    )
   useScreenWindowsStore.setState({ windows })
   const taken = (list: readonly ScreenWindowState[], hostId: string): boolean =>
     list.some((w) => w.hostId === hostId && w.taken)
@@ -306,6 +313,7 @@ export function openScreenInOwnWindow(
         hostName: session.hostName || hostName,
         platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
         ...remoteDesktopHandover(session, upgrade),
+        ...(session.displays.length > 1 ? { displayIndex: session.activeDisplayIndex } : {}),
         quality: session.quality,
         routeKind: session.routeKind ?? fallbackRouteKind,
         deferShow: true,
@@ -400,6 +408,7 @@ function startReturn(handover: ScreenHandover, win: ScreenWindowState, changed: 
   let watch: ScreenReturn['choose'] | undefined
   const active = () => useScreenWindowsStore.getState().returning[hostId] === attach
   const attach: ScreenReturn = {
+    displayIndex: handover.displayIndex,
     get initialMode() {
       return mode
     },
@@ -467,5 +476,6 @@ export function resetScreenWindowsForTest(): void {
   takenMeta.clear()
   for (const screen of Object.values(useScreenWindowsStore.getState().returning)) screen.stop()
   keptHosts = undefined
+  additional = []
   useScreenWindowsStore.setState({ windows: [], returning: {}, opening: {} })
 }
