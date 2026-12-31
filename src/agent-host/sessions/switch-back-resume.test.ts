@@ -334,7 +334,11 @@ async function createSwitchBackHarness(params?: {
   const rolloutPathFor = (sessionId: string): string =>
     path.join(rolloutDayDir, 'rollout-2026-12-20T10-00-00-' + sessionId + '.jsonl')
   const codexInjected: { sessionId: string; messages: readonly HistoryMessage[] }[] = []
-  const select = (id: 'model' | 'mode', value: string, choices: string[]): ConfigOption => ({
+  const select = (
+    id: 'model' | 'mode' | 'thought_level',
+    value: string,
+    choices: string[],
+  ): ConfigOption => ({
     id,
     name: id,
     category: id,
@@ -370,6 +374,7 @@ async function createSwitchBackHarness(params?: {
     let autoApprove = true
     const configFor = (mode: string, model: string): ConfigOption[] => {
       const config = [select('mode', mode, modes), select('model', model, models)]
+      if (agent === 'codex') config.push(select('thought_level', 'low', ['low', 'high']))
       if (agent === 'cline') {
         config.push({
           id: 'auto_approve',
@@ -872,6 +877,60 @@ describe('takeover context before dispatch', () => {
     expect(h.codexPrompts[1]!.text).not.toContain('first question')
     expect(h.codexPrompts[1]!.text).not.toContain('Remember the map')
   })
+
+  it.each(['effort', 'effort with a receipt before the next prompt', 'close', 'rejected close'])(
+    'settles stopped history across %s',
+    async (step) => {
+      const sharedThreads = createMemoryThreadStore()
+      const h = await createSwitchBackHarness({ sharedThreads })
+      const id = await h.start('codex', providerA)
+      await h.change(id, claude)
+      const started = Promise.withResolvers<void>()
+      const finish = Promise.withResolvers<boolean>()
+      const inject = vi.fn(async () => {
+        started.resolve()
+        return finish.promise
+      })
+      h.codexConnection.injectHistory = inject
+      await h.sessions.switchAgent(
+        { ...codex, sessionId: id, content: message('never sent') },
+        'win',
+      )
+      await started.promise
+      await h.sessions.cancel(id)
+      if (step.startsWith('effort')) {
+        await h.sessions.setConfigOption(id, 'thought_level', 'high')
+        if (step === 'effort with a receipt before the next prompt') {
+          finish.resolve(true)
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          await h.prompt(id)
+        } else {
+          const sending = h.prompt(id)
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          finish.resolve(true)
+          await sending
+        }
+        await h.prompt(id, 'again')
+        expect(inject).toHaveBeenCalledTimes(1)
+        expect(h.codexPrompts.at(-2)?.text).not.toContain('middle question')
+        return
+      }
+      const accepted = step === 'close'
+      h.codexConnection.closeSession = async () => {
+        finish.resolve(accepted)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+      await h.sessions.close(id)
+      expect(Boolean((await h.saved(id))?.carry)).toBe(!accepted)
+      const back = await createSwitchBackHarness({ reopenDir: h.dir, sharedThreads })
+      await back.sessions.open(id)
+      await back.prompt(id)
+      expect(back.codexPrompts[0]?.sessionId).toBe(h.codexNewCalls[0]?.sessionId)
+      if (!accepted) expect(back.history()).toContain('middle question')
+      expect(back.codexInjected).toHaveLength(accepted ? 0 : 1)
+      expect(back.codexPrompts[0]?.text).not.toContain('never sent')
+    },
+  )
 
   it('keeps only memory pending after the agent accepted native history', async () => {
     const h = await createSwitchBackHarness({ memoryText: 'Remember the map' })

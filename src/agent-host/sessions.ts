@@ -974,6 +974,8 @@ import {
   type SilentStallState,
   type ProactiveCompactRun,
   elapsedCancelMs,
+  pendingCarry,
+  closeHistory,
   injectOnce,
   waitForPiStop,
   resetWaitSegment,
@@ -28651,10 +28653,10 @@ export class SessionManager {
   }
 
   /** Whether `live` is still the registered, non-closing, non-removing instance for `sessionId`. */
-  private isLiveCurrent(sessionId: string, live: Live): boolean {
+  private isLiveCurrent(sessionId: string, live: Live, settling = false): boolean {
     return (
       !this.stopped &&
-      !live.closing &&
+      (settling || !live.closing) &&
       !live.removing &&
       this.live.get(sessionId) === live &&
       (!live.saved || this.records.has(sessionId))
@@ -29543,19 +29545,16 @@ export class SessionManager {
     carry: PendingCarry,
     turn: Turn,
   ): Promise<{ prefix?: PromptBlock; consume?: () => void }> {
-    const { record, handoffGeneration } = live
+    const { record } = live
     const { acpSessionId } = record
-    const current = () =>
-      this.isLiveCurrent(live.id, live) &&
-      live.record === record &&
-      live.handoffGeneration === handoffGeneration &&
-      record.acpSessionId === acpSessionId &&
-      record.carry === carry
+    const current = pendingCarry(live, carry)
     await this.ensureWhole(live)
-    if (!current() || live.turn !== turn || turn.ended || turn.cancelRequested) return {}
+    if (!this.isLiveCurrent(live.id, live) || !current()) return {}
+    if (live.turn !== turn || turn.ended || turn.cancelRequested) return {}
     const carried = this.carriedFor(live, carry, turn.entryId)
     const consume = (): void => {
-      if (!current()) return
+      const pending = current()
+      if (!pending || !this.isLiveCurrent(live.id, live, true)) return
       if (carried && live.thread.byId[carry.entryId]?.kind === 'takeover') {
         this.emit(live, [
           {
@@ -29565,10 +29564,10 @@ export class SessionManager {
           },
         ])
       }
-      this.rememberTakeover(live, carry)
+      this.rememberTakeover(live, pending)
       delete record.carry
       // Editing the first message gives the history to the agent again.
-      if (turn.entryId) record.carried = { entryId: turn.entryId, carry }
+      if (turn.entryId) record.carried = { entryId: turn.entryId, carry: pending }
       else delete record.carried
       if (record.earlier) {
         record.earlier = clearEarlierEntries(record.earlier, record.agentId, acpSessionId)
@@ -29585,7 +29584,7 @@ export class SessionManager {
           )
           return false
         })
-      if (await injectOnce(live, carry, send, consume)) return {}
+      if (await injectOnce(live, carry, carried.messages, send, consume)) return {}
     }
     return { prefix: { type: 'text', text: `${carried.text}\n\n` }, consume }
   }
@@ -48227,7 +48226,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (!live) return
     await this.botTargets.drainCommits(sessionId)
-    live.handoffGeneration = (live.handoffGeneration ?? 0) + 1
+    const history = closeHistory(live, kept)
     const attachAbort = live.attachAbort
     live.attachAbort = null
     if (attachAbort && !attachAbort.signal.aborted) attachAbort.abort(new Error('Session closed'))
@@ -48265,6 +48264,7 @@ export class SessionManager {
     }
     this.endCallsRunningOn(live)
     if (kept) {
+      if (history) await history
       // Refresh the JSONL tail baseline after closing a connected Codex/Pi session so Kettu's own
       // writes are never mistaken for external appends, unless closing to resync outside writes.
       const closeHarness = harnessOf(live.record.agentId)

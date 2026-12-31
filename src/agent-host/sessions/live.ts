@@ -43,6 +43,7 @@ import type { BotTargetAccessAnswer } from '../bots/tools'
 import type {
   AgentConnection,
   AgentRequestError,
+  HistoryMessage,
   PermissionAnswer,
   SessionTarget,
 } from '../connection'
@@ -641,8 +642,9 @@ export interface Live {
   /** Stop can end the turn before the agent answers the history write. */
   injecting?: {
     record: SessionRecord
-    carry: PendingCarry
+    payload: string
     generation: number
+    closingGeneration?: number
     sessionId: string
     result: Promise<boolean>
   }
@@ -1200,17 +1202,67 @@ export function localCardTime(live: Live, id: string, at?: number): number | und
   return !live.replaying && position !== undefined && position >= live.historyTo ? at : undefined
 }
 
+// Configuration changes replace the pending object without changing the history it names.
+export function pendingCarry(live: Live, carry: PendingCarry) {
+  const { record, handoffGeneration: generation, historyGeneration: history } = live
+  const sessionId = record.acpSessionId
+  return (): PendingCarry | undefined => {
+    const pending = record.carry
+    const write = live.injecting
+    if (
+      live.record !== record ||
+      record.acpSessionId !== sessionId ||
+      (live.handoffGeneration !== generation &&
+        !(
+          live.closing &&
+          write?.generation === generation &&
+          write.closingGeneration === live.handoffGeneration
+        )) ||
+      live.historyGeneration !== history ||
+      pending?.entryId !== carry.entryId ||
+      pending.fromTurn !== carry.fromTurn ||
+      !!pending.summarize !== !!carry.summarize
+    )
+      return
+    return pending
+  }
+}
+
+/** Only a write already in flight for this session may settle across the close boundary. */
+export function closeHistory(live: Live, kept: boolean): Promise<boolean> | undefined {
+  const { injecting, handoffGeneration } = live
+  live.handoffGeneration = (handoffGeneration ?? 0) + 1
+  if (
+    !kept ||
+    !injecting ||
+    injecting.generation !== handoffGeneration ||
+    injecting.record !== live.record ||
+    injecting.sessionId !== live.record.acpSessionId
+  )
+    return
+  injecting.closingGeneration = live.handoffGeneration
+  return injecting.result
+}
+
 /** A second prompt for the same takeover must wait for the first write's actual result. */
 export function injectOnce(
   live: Live,
   carry: PendingCarry,
+  messages: readonly HistoryMessage[],
   send: () => Promise<boolean>,
   consume: () => void,
 ): Promise<boolean> {
   const { injecting, record, handoffGeneration: generation } = live
   const sessionId = record.acpSessionId
+  const payload = JSON.stringify([
+    live.historyGeneration,
+    carry.entryId,
+    carry.fromTurn,
+    !!carry.summarize,
+    messages,
+  ])
   if (
-    injecting?.carry === carry &&
+    injecting?.payload === payload &&
     injecting.record === record &&
     injecting.generation === generation &&
     injecting.sessionId === sessionId
@@ -1219,12 +1271,12 @@ export function injectOnce(
   }
   const result = send()
     .then((accepted) => {
-      if (accepted) consume()
+      if (accepted && live.injecting?.result === result) consume()
       return accepted
     })
     .finally(() => {
       if (live.injecting?.result === result) delete live.injecting
     })
-  live.injecting = { record, carry, generation, sessionId, result }
+  live.injecting = { record, payload, generation, sessionId, result }
   return result
 }
