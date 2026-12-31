@@ -522,7 +522,7 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
         reason,
       })
       const changed = command('ship', 'local_change')
-      const partial = (failed: typeof changed[]) =>
+      const partial = (failed: (typeof changed)[]) =>
         new SyncRollbackError({
           status: 'partial',
           appliedCount: 1,
@@ -541,9 +541,9 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
         )
         .mockRejectedValueOnce(partial([changed]))
       const state = () => buildHarness(host).invoke<ConfigSyncState>('config-sync:get-state')
-      await expect(
-        buildHarness(host).invoke('config-sync:restore-snapshot', id),
-      ).rejects.toThrow(/sync_rollback_partial/)
+      await expect(buildHarness(host).invoke('config-sync:restore-snapshot', id)).rejects.toThrow(
+        /sync_rollback_partial/,
+      )
       const first = (await state()).snapshotRetries?.[0]
       expect(first?.kept).toEqual([
         { reason: 'local_change', names: ['ship', 'a', 'b'], total: 4 },
