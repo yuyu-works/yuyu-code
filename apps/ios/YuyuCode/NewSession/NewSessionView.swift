@@ -95,7 +95,6 @@ struct NewSessionView: View {
   @State private var pluginMentions = PluginMentionSearch()
   /// The workflow chosen per project; a task starts through it instead of a session.
   @State private var workflowChoice = WorkflowChoice()
-  @State private var pace = Pace.balanced
   /// Who does steps of the task being written, for this task only, by step id.
   @State private var taskPins: [String: StepPick] = [:]
   /// Where the project's checkout is: its branch, or a detached commit; nil outside Git.
@@ -1187,16 +1186,13 @@ struct NewSessionView: View {
     }
   }
 
-  /// What the workflow chip opens: another workflow, how thorough it is, its page, or no workflow.
+  /// What the workflow chip opens: another workflow, its page, or no workflow.
   private var workflowItems: [PopItem] {
     guard let workflow, let host else { return [] }
     return [
       .row(String(localized: "No workflow"), icon: .chat) { chooseWorkflow(nil) },
       .more(String(localized: "Other workflows"), icon: .flow, workflowRows),
       .line,
-      .more(
-        String(localized: "Pace"), icon: .speed, value: pace.name,
-        Pace.allCases.map { option in .row(option.name, on: option == pace) { pace = option } }),
       .row(String(localized: "Open workflow"), icon: .settings) {
         app.open(.workflow(hostId: host.id, workflowId: workflow.entry.id))
       },
@@ -1924,7 +1920,7 @@ struct NewSessionView: View {
   private var taskNotes: [String] {
     var notes: [String] = []
     if firstOff {
-      notes.append(String(localized: "Only Claude Code and Codex agents work on workflow steps: choose one of them."))
+      notes.append(String(localized: "Choose an enabled agent to run workflow steps."))
     }
     if attachments.map({ !$0.isEmpty }) ?? false {
       notes.append(String(localized: "A task takes text only: remove the attachments to send it."))
@@ -1992,7 +1988,7 @@ struct NewSessionView: View {
     starting = true
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let start = TaskStart(
-      projectPath: project, workflowId: entry.id, text: text, pace: pace, agentId: agent,
+      projectPath: project, workflowId: entry.id, text: text, agentId: agent,
       options: options.filter { $0.category != .mode }.startValues(picks: values),
       pins: taskPins.isEmpty ? nil : taskPins, worktree: gitBase.map { TaskStart.Worktree(base: $0, branch: nil) })
     let waiting = optionSyncTail
@@ -2006,7 +2002,6 @@ struct NewSessionView: View {
         guard finishSubmittedDraft(submittedPrompt, unchanged: unchanged(), store: store, revision: revision)
         else { return }
         prompt = ""
-        pace = .balanced
         taskPins = [:]
         app.openStarted(TaskRef(hostId: host.id, taskId: view.id))
       } catch {

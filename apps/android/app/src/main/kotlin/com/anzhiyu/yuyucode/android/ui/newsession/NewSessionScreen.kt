@@ -216,7 +216,6 @@ import com.anzhiyu.yuyucode.kit.model.YuyuRole
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
-import com.anzhiyu.yuyucode.kit.model.Pace
 import com.anzhiyu.yuyucode.kit.model.PathFilter
 import com.anzhiyu.yuyucode.kit.model.PluginMentionItem
 import com.anzhiyu.yuyucode.kit.model.PluginMentionRef
@@ -308,7 +307,6 @@ private class NewSessionFormState(
     var workflowList by mutableStateOf<List<WorkflowEntry>>(emptyList())
     var loadingWorkflows by mutableStateOf(false)
     var selectedWorkflowId by mutableStateOf<String?>(null)
-    var selectedPace by mutableStateOf(Pace.BALANCED)
     var stepPinsExpanded by mutableStateOf(false)
     val stepPins = mutableStateMapOf<String, StepPick>()
 
@@ -1268,7 +1266,6 @@ private fun submitNewSession(
     val effectiveProjectPath = form.effectiveProjectPath
     val composeKind = form.composeKind
     val worktreeSnapshot = form.worktree
-    val paceSnapshot = form.selectedPace
     val pinsSnapshot = form.stepPins.toMap().takeIf { it.isNotEmpty() }
     val pluginRefsSnapshot = form.pendingPluginMentions
     val roleRef = form.activeRole?.ref
@@ -1324,7 +1321,6 @@ private fun submitNewSession(
                 projectPath = effectiveProjectPath,
                 workflowId = selectedWorkflow.id,
                 text = promptText,
-                pace = paceSnapshot,
                 agentId = agentId,
                 options = workflowOpts,
                 pins = pinsSnapshot,
@@ -1748,8 +1744,6 @@ private fun NewSessionBodyList(
                         loading = form.loadingWorkflows,
                         selectedWorkflowId = form.selectedWorkflowId,
                         onSelectWorkflow = { form.selectedWorkflowId = it },
-                        pace = form.selectedPace,
-                        onSelectPace = { form.selectedPace = it },
                         agents = usableAgents,
                         pinsExpanded = form.stepPinsExpanded,
                         onTogglePins = { form.stepPinsExpanded = !form.stepPinsExpanded },
@@ -2745,8 +2739,6 @@ private fun WorkflowTaskConfigSection(
     loading: Boolean,
     selectedWorkflowId: String?,
     onSelectWorkflow: (String) -> Unit,
-    pace: Pace,
-    onSelectPace: (Pace) -> Unit,
     agents: List<AgentStatus>,
     pinsExpanded: Boolean,
     onTogglePins: () -> Unit,
@@ -2844,25 +2836,6 @@ private fun WorkflowTaskConfigSection(
                         }
                     }
                 }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = YuyuStrings.t("Pace"),
-                    style = YuyuType.section.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.ink3,
-                    modifier = Modifier.padding(horizontal = 2.dp),
-                )
-                YuyuSegmentedControl(
-                    options = listOf(
-                        Pace.QUICK to YuyuStrings.t("Quick"),
-                        Pace.BALANCED to YuyuStrings.t("Balanced"),
-                        Pace.THOROUGH to YuyuStrings.t("Thorough"),
-                    ),
-                    selected = pace,
-                    onSelect = onSelectPace,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
 
             if (agentSteps.isNotEmpty() && agents.isNotEmpty()) {

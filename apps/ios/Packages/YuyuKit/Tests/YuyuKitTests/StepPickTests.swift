@@ -200,7 +200,7 @@ private func sampleWorkflowEntry(pins: JSONValue) -> JSONValue {
     let newTaskPin = try #require(phoneStepPick(chosen, own: nil, workflow: wfPin))
     _ = try await client.startTask(
       TaskStart(
-        projectPath: "/srv/wf", workflowId: "ship", text: "Go", pace: .balanced, agentId: "claude-code",
+        projectPath: "/srv/wf", workflowId: "ship", text: "Go", agentId: "claude-code",
         pins: ["build": newTaskPin]))
 
     #expect(channel.requests[0].params["pick"] == [

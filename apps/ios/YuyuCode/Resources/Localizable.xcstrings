@@ -120489,6 +120489,56 @@
           }
         }
       }
+    },
+    "%@ can't run workflow steps.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 不能执行工作流步骤。"
+          }
+        }
+      }
+    },
+    "Choose an enabled agent to run workflow steps.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择一个已启用的智能体来执行工作流步骤。"
+          }
+        }
+      }
+    },
+    "No agent on %@ can do steps.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上没有能做步骤的智能体。"
+          }
+        }
+      }
+    },
+    "No enabled agent available": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可用的智能体"
+          }
+        }
+      }
+    },
+    "Turn on or add an agent to let Auto pick it.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用或添加一个智能体，自动才会选到它。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

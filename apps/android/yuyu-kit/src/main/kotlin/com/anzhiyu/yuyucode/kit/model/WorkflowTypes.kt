@@ -39,14 +39,14 @@ enum class Pace(val rawValue: String) {
     THOROUGH("thorough");
 
     companion object {
-        fun fromRaw(raw: String?): Pace = entries.firstOrNull { it.rawValue == raw } ?: BALANCED
+        fun fromRaw(raw: String?): Pace? = entries.firstOrNull { it.rawValue == raw }
     }
 }
 
 private object PaceSerializer : KSerializer<Pace> {
     override val descriptor = PrimitiveSerialDescriptor("Pace", PrimitiveKind.STRING)
     override fun serialize(encoder: Encoder, value: Pace) = encoder.encodeString(value.rawValue)
-    override fun deserialize(decoder: Decoder): Pace = Pace.fromRaw(decoder.decodeString())
+    override fun deserialize(decoder: Decoder): Pace = Pace.fromRaw(decoder.decodeString()) ?: Pace.BALANCED
 }
 
 /** 步骤执行者类型。 */
@@ -1566,7 +1566,7 @@ fun formatWorkflowQuestionPreview(question: String): String =
 data class TaskView(
     val summary: TaskSummary,
     val text: String,
-    val pace: Pace,
+    val pace: Pace?,
     val paceReason: String? = null,
     val workflow: Workflow,
     val workflowHash: String,
@@ -1602,7 +1602,7 @@ private object TaskViewSerializer : KSerializer<TaskView> {
         val base = ModelJson.encodeToJsonElement(value.summary) as JsonObject
         val merged = LinkedHashMap(base)
         merged["text"] = kotlinx.serialization.json.JsonPrimitive(value.text)
-        merged["pace"] = kotlinx.serialization.json.JsonPrimitive(value.pace.rawValue)
+        value.pace?.let { merged["pace"] = kotlinx.serialization.json.JsonPrimitive(it.rawValue) }
         value.paceReason?.let { merged["paceReason"] = kotlinx.serialization.json.JsonPrimitive(it) }
         merged["workflow"] = ModelJson.encodeToJsonElement(value.workflow)
         merged["workflowHash"] = kotlinx.serialization.json.JsonPrimitive(value.workflowHash)
@@ -1668,7 +1668,7 @@ data class TaskStart(
     val workflowId: String,
     val text: String,
     val title: String? = null,
-    val pace: Pace = Pace.BALANCED,
+    val pace: Pace? = null,
     val paceReason: String? = null,
     val agentId: String,
     val options: Map<String, ConfigValue> = emptyMap(),
@@ -1687,7 +1687,7 @@ data class TaskStart(
         put("workflowId", workflowId)
         put("text", text)
         title?.let { put("title", it) }
-        put("pace", pace.rawValue)
+        pace?.let { put("pace", it.rawValue) }
         paceReason?.let { put("paceReason", it) }
         put("agentId", agentId)
         put("options", JsonObject(options.mapValues { it.value.toJsonElement() }))
@@ -1760,7 +1760,7 @@ data class WorkflowSuggestion(
     val approves: Boolean = false,
     val task: String = "",
     val title: String? = null,
-    val pace: Pace = Pace.BALANCED,
+    val pace: Pace? = null,
     val paceReason: String? = null,
     val agentId: String = "",
     val tools: List<Tool> = emptyList(),

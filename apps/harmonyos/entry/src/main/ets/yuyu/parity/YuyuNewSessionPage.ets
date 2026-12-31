@@ -1,6 +1,6 @@
 // The route owns the draft, all pickers and the composer in both layouts.
 import { waitingOnBackgroundText } from '@yuyu/kit';
-import type { ArtifactSummary, PendingSystemShare, SessionSummary, StepPick, WorkflowEntry, WorkflowPace,
+import type { ArtifactSummary, PendingSystemShare, SessionSummary, StepPick, WorkflowEntry,
   WorkflowStep } from '@yuyu/kit';
 import { AgentGuide } from '../../components/AgentGuide';
 import { AgentBubble } from '../../components/AgentMark';
@@ -79,7 +79,6 @@ export struct YuyuNewSessionPage {
   @Prop hasWorkflowProject: boolean = false;
   @Prop workflowMode: boolean = false;
   @Prop @Watch('resume') workflow: WorkflowEntry | undefined = undefined;
-  @Prop pace: WorkflowPace = 'balanced';
   @Prop pins: Record<string, StepPick> = {};
   @Prop sharing: boolean = false;
   @Prop inbox: PendingSystemShare[] = [];
@@ -101,7 +100,6 @@ export struct YuyuNewSessionPage {
   onAgent: () => void = () => {};
   onAgentsChanged: () => void = () => {};
   onWorkflow: () => void = () => {};
-  onPace: (pace: WorkflowPace) => void = () => {};
   onStep: (step: WorkflowStep) => void = () => {};
   onClearWorkflow: () => void = () => {};
   onStar: () => void = () => {};
@@ -370,8 +368,7 @@ export struct YuyuNewSessionPage {
     if (this.workflow !== undefined) {
       TaskStepsCard({
         store: this.store, hostId: this.hostId, workflow: this.workflow!,
-        pace: this.pace, pins: this.pins, palette: this.palette, lang: this.strings.language,
-        onChangePace: (value: WorkflowPace): void => this.onPace(value),
+        pins: this.pins, palette: this.palette, lang: this.strings.language,
         onTapStep: (step: WorkflowStep): void => this.onStep(step),
         onClearWorkflow: (): void => this.onClearWorkflow(),
       });
