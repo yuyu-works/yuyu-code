@@ -24,6 +24,7 @@ interface GateOptions {
   changed: (access: HostedAccess | null, list?: Record<string, unknown>) => void
   read: (id: string) => boolean | undefined
   write: (id: string, value: boolean | undefined) => void
+  retry?: () => void
   now?: () => number
 }
 
@@ -43,6 +44,9 @@ export class HostedTeamGate {
   private id: string | null = null
   private generation = 0
   private next = 0
+  private backoff = 0
+  private retryTimer?: ReturnType<typeof setTimeout>
+  private refocused = false
   private pending?: Promise<void>
   access: HostedAccess | null = null
   updateRequired = false
@@ -59,6 +63,7 @@ export class HostedTeamGate {
     if (id === this.id) return this.pending ?? Promise.resolve()
     this.generation++
     this.id = id
+    this.cancelRetry()
     this.next = 0
     this.updateRequired = false
     this.pending = undefined
@@ -71,15 +76,44 @@ export class HostedTeamGate {
 
   focus(): Promise<void> {
     const now = (this.options.now ?? Date.now)()
-    if (!this.id || this.updateRequired || now < this.next || this.pending) {
-      return this.pending ?? Promise.resolve()
+    if (!this.id || this.updateRequired) return Promise.resolve()
+    if (this.pending) {
+      this.refocused = true
+      return this.pending
     }
-    this.next = now + 30 * 60 * 1000
+    if (now < this.next) {
+      this.deferRetry()
+      return Promise.resolve()
+    }
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
     const generation = this.generation
     this.pending = this.check(this.id, generation).finally(() => {
-      if (generation === this.generation) this.pending = undefined
+      if (generation !== this.generation) return
+      this.pending = undefined
+      if (this.refocused) this.deferRetry()
+      this.refocused = false
     })
     return this.pending
+  }
+
+  // Keep one recovery signal received during a failed request or its backoff. Never poll.
+  private deferRetry(): void {
+    if (!this.backoff || this.updateRequired || this.retryTimer || !this.options.retry) return
+    this.retryTimer = setTimeout(
+      () => {
+        this.retryTimer = undefined
+        this.options.retry?.()
+      },
+      this.next - (this.options.now ?? Date.now)(),
+    )
+  }
+
+  private cancelRetry(): void {
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+    this.refocused = false
+    this.backoff = 0
   }
 
   joined(id: string): void {
@@ -87,6 +121,7 @@ export class HostedTeamGate {
     // A preview can have started before the server knew about the membership.
     this.generation++
     this.pending = undefined
+    this.cancelRetry()
     this.apply(id, false)
   }
 
@@ -111,7 +146,13 @@ export class HostedTeamGate {
       } else if (response.status !== 404) {
         throw new Error('Team list unavailable')
       }
+      if (generation !== this.generation) return
+      this.backoff = 0
+      this.next = (this.options.now ?? Date.now)() + 30 * 60 * 1000
     } catch {
+      if (generation !== this.generation) return
+      this.backoff = Math.min(5 * 60_000, this.backoff * 2 || 5000)
+      this.next = (this.options.now ?? Date.now)() + this.backoff
       // Neither an unavailable service nor an unreadable reply revokes access.
       value = this.access?.accountId === id ? this.access.canCreate : this.options.read(id)
     }

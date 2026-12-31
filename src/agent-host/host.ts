@@ -329,7 +329,7 @@ import { withLocalProvider } from './team-isolation/local-provider'
 import { HtmlPreviews } from './html-preview'
 import { LiveActivityReport } from './live-activity'
 import { MediaService } from './media'
-import { MemoryService } from './memory/service'
+import { MemoryService, verifyMemoryEdit } from './memory/service'
 import { isMemoryToolName } from './memory/tools'
 import { catalogFile, MarketCatalogService } from './marketplace/catalog'
 import { bundlesFile, MarketBundlesService } from './marketplace/bundles'
@@ -14498,8 +14498,11 @@ export class AgentHost {
       'memory.query': ({ scope, query, offset, limit }) =>
         memoryCall(() => memory.listPage(scope, { query, offset, limit })),
       'memory.get': ({ scope, id }) => memoryCall(() => memory.get(scope, id)),
-      'memory.save': ({ scope, id, draft }) =>
-        memoryCall(async () => (await memory.save(scope, id, draft, BY_USER)).entry),
+      'memory.save': ({ scope, id, draft, expectedFingerprint }) =>
+        memoryCall(async () => {
+          const verify = verifyMemoryEdit(expectedFingerprint)
+          return (await memory.save(scope, id, draft, BY_USER, verify)).entry
+        }),
       'memory.remove': ({ scope, id }) =>
         memoryCall(async () => {
           await memory.remove(scope, id, BY_USER)
