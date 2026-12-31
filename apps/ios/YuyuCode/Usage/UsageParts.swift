@@ -71,22 +71,58 @@ struct UsageChip<Label: View>: View {
   }
 }
 
+/// Keep the standard segmented control's gestures and motion, sizing it to its labels.
+struct UsageSegments<Value: Hashable, Label: View>: View {
+  @Binding var selection: Value
+  let options: [Value]
+  let height: CGFloat
+  let inset: CGFloat
+  @ViewBuilder let label: (Value) -> Label
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      control(columns: nil).fixedSize(horizontal: true, vertical: false)
+      control(columns: 1)
+    }
+  }
+
+  private func control(columns: Int?) -> some View {
+    Segmented(
+      selection: $selection, options: options, small: true, track: UsageStyle.track(),
+      height: height - 4, columns: columns, radius: 7, thumb: UsageStyle.pair(0xffffff, 0x4b4b50)
+    ) { option in
+      label(option).lineLimit(nil).minimumScaleFactor(1)
+        .padding(.horizontal, inset - 6)
+    }
+  }
+}
+
 /// A statistics card: its title and what it is of, or the values under the finger.
 struct UsageCard<Head: View, Content: View>: View {
   let title: Text
+  var inlineHead = false
   @ViewBuilder var head: Head
   @ViewBuilder var content: Content
 
+  private var heading: some View {
+    title.font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
+      .foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HStack(alignment: .firstTextBaseline, spacing: 10) {
-        title.font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
-          .foregroundStyle(Palette.ink).lineLimit(1).layoutPriority(1)
-          .accessibilityAddTraits(.isHeader)
-        Spacer(minLength: 0)
-        head
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) {
+          heading
+          if !inlineHead { Spacer(minLength: 0) }
+          head
+        }
+        VStack(alignment: .leading, spacing: 8) {
+          heading
+          HStack(spacing: 10) { head }
+        }
       }
-      .frame(minHeight: 22)
+      .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
       content
     }
     .padding(.horizontal, 18).padding(.vertical, 15)
@@ -116,7 +152,7 @@ struct UsageRead: View {
       UsageNumber.text(value, 15)
         .foregroundStyle(Palette.ink)
     }
-    .lineLimit(1).minimumScaleFactor(0.7)
+    .fixedSize(horizontal: false, vertical: true)
   }
 }
 

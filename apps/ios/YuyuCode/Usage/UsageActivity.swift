@@ -38,10 +38,10 @@ struct UsageActivityCard: View {
   // MARK: The days
 
   @State private var available: CGFloat = 324
-  private var pitch: CGFloat { max(9, (available - 4) / 27) }
-  private var cell: CGFloat { pitch - 2.4 }
-  private let head: CGFloat = 18
-  private let edge: CGFloat = 2
+  private let gap: CGFloat = 2.6
+  private let head: CGFloat = 16
+  private var pitch: CGFloat { max(gap + 1, (available + gap) / 26) }
+  private var cell: CGFloat { pitch - gap }
 
   /// The place of the first day in its week, from the calendar's first weekday.
   private var lead: Int {
@@ -51,37 +51,27 @@ struct UsageActivityCard: View {
   }
 
   private var grid: some View {
-    HStack(alignment: .top, spacing: 8) {
-      weekdays
-      ScrollView(.horizontal) {
-        Canvas { context, _ in draw(context) }
-          .frame(width: edge * 2 + CGFloat((lead + activity.days.count + 6) / 7) * pitch, height: head + 7 * pitch)
-          .contentShape(Rectangle())
-          .onTapGesture(coordinateSpace: .local) { point in
-            let row = Int((point.y - head) / pitch)
-            let index = Int((point.x - edge) / pitch) * 7 + row - lead
-            guard point.x >= edge, point.y >= head, (0..<7).contains(row), activity.days.indices.contains(index) else {
-              return
-            }
-            picked = picked == index ? nil : index
+    let weeks = (lead + activity.days.count + 6) / 7
+    return ScrollView(.horizontal) {
+      Canvas { context, size in draw(context, size) }
+        .frame(width: max(0, CGFloat(weeks) * pitch - gap), height: head + 7 * pitch - gap)
+        .contentShape(Rectangle())
+        .onTapGesture(coordinateSpace: .local) { point in
+          let row = Int((point.y - head) / pitch)
+          let index = Int(point.x / pitch) * 7 + row - lead
+          guard point.x >= 0, point.y >= head, (0..<7).contains(row), activity.days.indices.contains(index) else {
+            return
           }
-          .padding(.trailing, 14).padding(.vertical, 1)
-      }
-      .onGeometryChange(for: CGFloat.self) {
-        $0.size.width
-      } action: {
-        available = $0
-      }
-      .scrollIndicators(.hidden)
-      .defaultScrollAnchor(.trailing)
-      .mask {
-        HStack(spacing: 0) {
-          LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: 22)
-          Color.black
+          picked = picked == index ? nil : index
         }
-      }
     }
-    .padding(.trailing, -14)
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.width
+    } action: {
+      available = $0
+    }
+    .scrollIndicators(.hidden)
+    .defaultScrollAnchor(.trailing)
     .accessibilityElement()
     .accessibilityLabel(Text("Activity"))
     .accessibilityValue(Text(verbatim: spoken))
@@ -103,74 +93,30 @@ struct UsageActivityCard: View {
       "\(UsageFormat.weekdayDay(activity.days[picked])), \(UsageFormat.tokenFigure(Double(activity.tokens[picked])))"
   }
 
-  private var weekdays: some View {
-    let symbols = ShownLanguage.calendar(board.calendar.calendar).shortStandaloneWeekdaySymbols
-    let first = board.calendar.firstWeekday
-    return VStack(alignment: .leading, spacing: 0) {
-      ForEach([0, 2, 4], id: \.self) { row in
-        Text(verbatim: symbols[(first + row) % 7]).lineLimit(1).minimumScaleFactor(0.6)
-          .frame(width: 26, height: pitch, alignment: .leading)
-          .padding(.bottom, pitch)
-      }
-    }
-    .font(.system(size: 11)).foregroundStyle(Palette.ink3)
-    .padding(.top, head)
-  }
-
-  private func draw(_ context: GraphicsContext) {
-    var month = -1
-    let calendar = board.calendar.calendar
-    var todayShape: Path?
-    var pickedShape: Path?
+  private func draw(_ context: GraphicsContext, _ size: CGSize) {
+    let calendar = ShownLanguage.calendar(board.calendar.calendar)
+    let first = lead
     for (index, day) in activity.days.enumerated() {
-      let place = lead + index
+      let place = first + index
       let (column, row) = (place / 7, place % 7)
+      let x = CGFloat(column) * pitch
       if row == 0 {
-        let parts = calendar.dateComponents([.month, .day], from: UsageFormat.date(day))
-        if let its = parts.month, its != month, (parts.day ?? 32) <= 7 {
-          month = its
-          context.draw(
-            Text(verbatim: UsageFormat.date(day).formatted(.dateTime.month(.abbreviated))).font(.system(size: 11))
-              .foregroundStyle(Palette.ink3),
-            at: CGPoint(x: edge + CGFloat(column) * pitch, y: 0), anchor: .topLeading)
+        let date = UsageFormat.date(day)
+        if calendar.component(.day, from: date) <= 7 {
+          let month = date.formatted(.dateTime.month(.abbreviated).locale(ShownLanguage.locale))
+          let label = context.resolve(Text(verbatim: month).font(.system(size: 11.5)).foregroundStyle(Palette.ink3))
+          if x + label.measure(in: size).width <= size.width {
+            context.draw(label, at: CGPoint(x: x, y: 0), anchor: .topLeading)
+          }
         }
       }
-      let rect = CGRect(x: edge + CGFloat(column) * pitch, y: head + CGFloat(row) * pitch, width: cell, height: cell)
+      let rect = CGRect(x: x, y: head + CGFloat(row) * pitch, width: cell, height: cell)
       let shape = Path(roundedRect: rect, cornerRadius: 3)
       context.fill(shape, with: .color(Palette.usageHeat(activity.levels[index])))
       if index == picked {
-        pickedShape = shape
-      } else if day == board.today {
-        todayShape = shape
+        let border = Path(roundedRect: rect.insetBy(dx: 1, dy: 1), cornerRadius: 2)
+        context.stroke(border, with: .color(Palette.control), lineWidth: 2)
       }
-    }
-    let loops = UsageHeatmapOutline.rings(
-      days: activity.days, lead: lead, inside: activity.inside, today: board.today)
-    if !loops.isEmpty {
-      let halfGap = (pitch - cell) / 2
-      let originX = edge - halfGap
-      let originY = head - halfGap
-      var outline = Path()
-      for ring in loops {
-        let points = ring.map {
-          CGPoint(x: originX + CGFloat($0.col) * pitch, y: originY + CGFloat($0.row) * pitch)
-        }
-        guard let last = points.last, let first = points.first else { continue }
-        outline.move(to: CGPoint(x: (last.x + first.x) / 2, y: (last.y + first.y) / 2))
-        for i in points.indices {
-          outline.addArc(tangent1End: points[i], tangent2End: points[(i + 1) % points.count], radius: 3.5)
-        }
-        outline.closeSubpath()
-      }
-      context.stroke(
-        outline, with: .color(Palette.ink.opacity(0.55)),
-        style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
-    }
-    if let todayShape {
-      context.stroke(todayShape, with: .color(Palette.ink), lineWidth: 1.5)
-    }
-    if let pickedShape {
-      context.stroke(pickedShape, with: .color(Palette.control), lineWidth: 2.2)
     }
   }
 
@@ -180,44 +126,47 @@ struct UsageActivityCard: View {
     let columns = Array(
       repeating: GridItem(.flexible(), spacing: 8, alignment: .topLeading), count: typeSize.isAccessibilitySize ? 1 : 3)
     let streaks = activity.streaks
+    let current = Text("Current streak")
+    let short =
+      ShownLanguage.locale.language.languageCode == "zh"
+      ? Text(verbatim: "当前连续").accessibilityLabel(current) : current
     return LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
-      fact(
-        Text("Active days"), "\(activity.active)",
-        Text("of \(UsageBoard.activityDays)"))
-      fact(Text("Daily average"), UsageFormat.tokenFigure(activity.average), nil)
+      fact(Text("Daily average"), UsageFormat.tokenFigure(activity.average))
+      fact(short, String(localized: "\(streaks.current) days"))
       if let weekday = activity.weekday {
         fact(
           Text("Busiest weekday"),
-          ShownLanguage.calendar(board.calendar.calendar).shortStandaloneWeekdaySymbols[weekday.index],
-          Text(verbatim: UsageFormat.share(weekday.share)), numeric: false)
-      } else {
-        fact(Text("Busiest weekday"), "–", nil, numeric: false)
-      }
-      fact(Text("Current streak"), String(localized: "\(streaks.current) days"), nil)
-      if let longest = streaks.longest {
-        fact(
-          Text("Longest streak"), String(localized: "\(longest.days) days"),
-          Text("since \(UsageFormat.day(longest.from))")
+          ShownLanguage.calendar(board.calendar.calendar).shortStandaloneWeekdaySymbols[weekday.index], numeric: false
         )
+        .accessibilityValue(Text(verbatim: UsageFormat.share(weekday.share)))
       } else {
-        fact(Text("Longest streak"), "–", nil, numeric: false)
+        fact(Text("Busiest weekday"), "–", numeric: false)
+      }
+      fact(Text("Active days"), String(activity.active), total: UsageBoard.activityDays)
+      if let longest = streaks.longest {
+        fact(Text("Longest streak"), String(localized: "\(longest.days) days"))
+          .accessibilityValue(Text("since \(UsageFormat.day(longest.from))"))
+      } else {
+        fact(Text("Longest streak"), "–", numeric: false)
       }
     }
   }
 
-  private func fact(_ name: Text, _ value: String, _ more: Text?, numeric: Bool = true) -> some View {
+  private func fact(_ name: Text, _ value: String, numeric: Bool = true, total: Int? = nil) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      name.font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
-      HStack(alignment: .firstTextBaseline, spacing: 5) {
+      name.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+      HStack(alignment: .firstTextBaseline, spacing: 4) {
         (numeric
           ? UsageNumber.text(value, 17)
           : Text(verbatim: value).font(Typography.scaled(17, .semibold, relativeTo: .body)))
           .foregroundStyle(Palette.ink)
-        if let more { more.font(Typography.facts).tracking(-0.13).foregroundStyle(Palette.ink3) }
+        if let total {
+          UsageNumber.text("/ \(total)", 13, regular: true).foregroundStyle(Palette.ink3)
+            .accessibilityLabel(Text("of \(total)"))
+        }
       }
-
     }
-    .lineLimit(1).minimumScaleFactor(0.8)
+    .fixedSize(horizontal: false, vertical: true)
     .accessibilityElement(children: .combine)
   }
 }
@@ -230,18 +179,22 @@ struct UsageHoursCard: View {
   @State private var width: CGFloat = 0
 
   var body: some View {
-    UsageCard(title: Text("Time of day")) {
+    let title =
+      ShownLanguage.locale.language.languageCode == "zh"
+      ? Text(verbatim: "一天里什么时候用").accessibilityLabel(Text("Time of day")) : Text("Time of day")
+    UsageCard(title: title) {
       if let picked {
         UsageRead(
-          name: span(picked, 1),
+          name: span(picked),
           value: UsageWords.value(
             hours.values[picked], board.kind, currency: board.currency, symbols: board.currencySymbols))
       } else {
-        UsageMeta(text: Text("Busiest \(span(hours.peak, 1))", tableName: "Yuyu"))
+        Text("Busiest \(span(hours.peak))", tableName: "Yuyu")
+          .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
       }
     } content: {
       Canvas { context, size in draw(context, size) }
-        .frame(height: 118)
+        .frame(height: 64)
         .onGeometryChange(for: CGFloat.self) {
           $0.size.width
         } action: {
@@ -249,16 +202,18 @@ struct UsageHoursCard: View {
         }
         .usageScrub { point, tapped in
           guard width > 0 else { return }
-          let hour = min(23, max(0, Int(point.x / width * 24)))
+          let hour = min(23, max(0, Int((point.x + 1.5) / (width + 3) * 24)))
           picked = tapped && picked == hour ? nil : hour
         }
-        .padding(.top, 12)
+        .padding(.top, 14)
         .accessibilityElement()
         .accessibilityLabel(Text("Time of day"))
         .accessibilityValue(
           Text(
             verbatim: picked.map {
-              "\(span($0, 1)), \(UsageWords.value(hours.values[$0], board.kind, currency: board.currency, symbols: board.currencySymbols))"
+              let value = UsageWords.value(
+                hours.values[$0], board.kind, currency: board.currency, symbols: board.currencySymbols)
+              return "\(UsageFormat.axisHour($0)) – \(UsageFormat.axisHour($0 + 1)), \(value)"
             } ?? String(localized: "Busiest \(UsageFormat.axisHour(hours.peak))"))
         )
         .accessibilityAdjustableAction { direction in
@@ -268,45 +223,47 @@ struct UsageHoursCard: View {
           @unknown default: break
           }
         }
-      HStack(spacing: 0) {
-        ForEach([0, 6, 12, 18, 24], id: \.self) { hour in
-          if hour > 0 { Spacer(minLength: 0) }
-          Text(verbatim: hour == 24 ? Self.endOfDay : UsageFormat.axisHour(hour))
-        }
+      ViewThatFits(in: .horizontal) {
+        ticks([0, 6, 12, 18, 24])
+        ticks([0, 12, 24])
+        ticks([0, 24])
       }
-      .font(Typography.scaled(11, relativeTo: .caption2)).foregroundStyle(Palette.ink3)
-      .lineLimit(1).minimumScaleFactor(0.6)
-      .padding(.top, 5)
+      .font(Typography.scaled(11.5, relativeTo: .caption2)).foregroundStyle(Palette.ink3)
+      .padding(.top, 6)
       .accessibilityHidden(true)
     }
     .sensoryFeedback(.selection, trigger: picked)
     .onChange(of: hours.values) { picked = nil }
   }
 
-  /// Midnight at the end of the day: 24:00 where the clock counts to 24.
-  private static var endOfDay: String {
-    UsageFormat.halfDays ? UsageFormat.axisHour(0) : "24:00"
+  private func ticks(_ hours: [Int]) -> some View {
+    HStack(spacing: 0) {
+      ForEach(hours, id: \.self) { hour in
+        if hour > 0 { Spacer(minLength: 4) }
+        Text(verbatim: "\(hour):00")
+      }
+    }
   }
 
-  private func span(_ hour: Int, _ length: Int) -> String {
-    "\(UsageFormat.axisHour(hour)) – \(UsageFormat.axisHour(hour + length))"
+  private func span(_ hour: Int) -> String {
+    "\(hour):00–\(hour + 1):00"
   }
 
   private func draw(_ context: GraphicsContext, _ size: CGSize) {
     let most = max(hours.values.max() ?? 0, .leastNonzeroMagnitude)
-    let step = size.width / 24
+    let step = (size.width + 3) / 24
     for (hour, value) in hours.values.enumerated() where value > 0 {
       let height = size.height * max(0.03, value / most)
       let rect = CGRect(
-        x: CGFloat(hour) * step + 1.5, y: size.height - height, width: max(1, step - 3), height: height)
+        x: CGFloat(hour) * step, y: size.height - height, width: max(1, step - 3), height: height)
       let strong = picked.map { $0 == hour } ?? (hour == hours.peak)
       var its = context
       if picked != nil, !strong { its.opacity = 0.5 }
       its.fill(
         Path(
           roundedRect: rect,
-          cornerRadii: RectangleCornerRadii(topLeading: 2.5, bottomLeading: 1, bottomTrailing: 1, topTrailing: 2.5)),
-        with: .color(strong ? UsageStyle.blue : UsageStyle.quiet))
+          cornerRadii: RectangleCornerRadii(topLeading: 2.5, topTrailing: 2.5)),
+        with: .color(strong ? Palette.series[0] : Palette.ink.opacity(0.17)))
     }
   }
 }
