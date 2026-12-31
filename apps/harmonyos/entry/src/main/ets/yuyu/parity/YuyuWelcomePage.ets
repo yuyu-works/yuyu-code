@@ -14,6 +14,10 @@ import { yuyuInstanceCopy } from '../YuyuInstanceText';
 import { accountWelcomeSteps, welcomeOffersNotifications, welcomeWay } from './YuyuWelcomeSteps';
 import type { WelcomeStageStep, WelcomeWay } from './YuyuWelcomeSteps';
 
+const PICTURE_TOP: number = 14;
+const PICTURE_GAP: number = 26;
+const PICTURE_BORDER: number = 0.5;
+
 @Component
 struct WelcomeAction {
   @Prop palette: ThemePalette;
@@ -58,6 +62,8 @@ export struct YuyuWelcomePage {
   @Prop heightVp: number = 840;
   @Prop pictureLimit: number = 340;
   @State private pictureWidth: number = 0;
+  private scrollHeight: number = 0;
+  private headingHeight: number = 0;
   onPictureLimit: (limit: number) => void = () => {};
   @BuilderParam languageButton: () => void;
   @BuilderParam welcomeArt: () => void;
@@ -163,8 +169,20 @@ export struct YuyuWelcomePage {
     }
   }
 
+  private fitPicture(): void {
+    if (this.scrollHeight <= 0 || this.headingHeight <= 0) return;
+    // Measure the progress row and wrapped title together. Keep one line of the lead above the actions.
+    const lead = this.lead().length > 0 ? 9 + this.font(23) : 0;
+    const remaining = this.scrollHeight - this.headingHeight - lead - PICTURE_TOP - PICTURE_GAP - 2 * PICTURE_BORDER - 4;
+    this.onPictureLimit(remaining >= 84 ? Math.floor(remaining) : 0);
+  }
+
   private pictureHeight(): number {
-    if (this.heightVp < COMPACT_HEIGHT_MAX_VP) return Math.min(110, this.pictureLimit);
+    return Math.min(this.pictureLimit, this.preferredHeight());
+  }
+
+  private preferredHeight(): number {
+    if (this.heightVp < COMPACT_HEIGHT_MAX_VP) return 110;
     switch (this.step()) {
       case 'choose': return TEAM_INSTANCES ? Math.min(165, Math.max(90, this.heightVp - 684)) : 165;
       case 'signIn': return 250;
@@ -207,10 +225,10 @@ export struct YuyuWelcomePage {
         }
       }
     }
-    .width('100%').borderRadius(28).clip(true).border({ width: 0.5, color: this.palette.line })
+    .width('100%').borderRadius(28).clip(true).border({ width: PICTURE_BORDER, color: this.palette.line })
     .shadow({ radius: 18, color: this.isDark ? '#24000000' : '#101E325A', offsetY: 10 })
-    .margin({ bottom: 26 })
-    .onAreaChange((_old: Area, area: Area): void => { this.pictureWidth = Number(area.width) - 1; });
+    .margin({ bottom: PICTURE_GAP })
+    .onAreaChange((_old: Area, area: Area): void => { this.pictureWidth = Number(area.width) - 2 * PICTURE_BORDER; });
   }
 
   private positionInWay(): number {
@@ -277,12 +295,21 @@ export struct YuyuWelcomePage {
   @Builder
   private Contents() {
     Column() {
-      this.Picture();
-      if (this.step() !== 'welcome') {
-        this.Progress();
+      if (this.pictureLimit > 0) {
+        this.Picture();
       }
-      Text(this.title()).fontFamily(SERIF_FONT_FAMILY).fontSize(this.font(31))
-        .fontColor(this.palette.ink).wordBreak(WordBreak.BREAK_WORD).width('100%');
+      Column() {
+        if (this.step() !== 'welcome') {
+          this.Progress();
+        }
+        Text(this.title()).fontFamily(SERIF_FONT_FAMILY).fontSize(this.font(31))
+          .fontColor(this.palette.ink).wordBreak(WordBreak.BREAK_WORD).width('100%');
+      }
+      .width('100%').alignItems(HorizontalAlign.Start)
+      .onAreaChange((_old: Area, area: Area): void => {
+        this.headingHeight = Number(area.height);
+        this.fitPicture();
+      });
       if (this.lead().length > 0) {
         Text(this.lead()).fontSize(this.font(16)).lineHeight(this.font(23)).fontColor(this.palette.ink2)
           .wordBreak(WordBreak.BREAK_WORD).width('100%').margin({ top: 9 });
@@ -306,7 +333,7 @@ export struct YuyuWelcomePage {
       }.width('100%').alignItems(HorizontalAlign.Start).margin({ top: 18 });
     }
     .width('100%').constraintSize({ maxWidth: 560 }).alignItems(HorizontalAlign.Start)
-    .padding({ left: 24, right: 24, top: 14, bottom: 16 });
+    .padding({ left: 24, right: 24, top: this.pictureLimit > 0 ? PICTURE_TOP : 4, bottom: 16 });
   }
 
   @Builder
@@ -392,8 +419,8 @@ export struct YuyuWelcomePage {
           this.Contents();
         }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
         .onAreaChange((_old: Area, area: Area): void => {
-          // Leave the top padding and a gap above the actions, even when their text wraps.
-          this.onPictureLimit(Math.max(84, Math.floor(Number(area.height)) - 14 - 8));
+          this.scrollHeight = Number(area.height);
+          this.fitPicture();
         });
         Scroll() {
           this.Actions();

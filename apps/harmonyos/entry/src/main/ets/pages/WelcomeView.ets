@@ -235,7 +235,7 @@ export struct WelcomeView {
   ];
 
   private welcomeStageHeight(): number {
-    return this.isCompactHeight() ? Math.min(220, this.pictureLimit) : 340;
+    return Math.min(this.isCompactHeight() ? 220 : 340, this.pictureLimit);
   }
 
   private compactStageHeight(base: number): number {
