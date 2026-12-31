@@ -666,7 +666,11 @@ function QuotaRefreshControl({
       : null
   return (
     <span className="k-u__fresh" inert={away || undefined} data-away={away || undefined}>
-      {state && <span className="k-u-synced">{state}</span>}
+      {state && (
+        <span className="k-u-synced" title={state}>
+          {state}
+        </span>
+      )}
       <Tooltip>
         <TooltipTrigger
           render={
@@ -791,7 +795,7 @@ function UsageSyncControl({ away }: { away: boolean }) {
   return (
     <span className="k-u__fresh" inert={away || undefined} data-away={away || undefined}>
       {state && (
-        <span className="k-u-synced" data-failed={(failed && !scanning) || undefined}>
+        <span className="k-u-synced" title={state} data-failed={(failed && !scanning) || undefined}>
           {state}
         </span>
       )}
