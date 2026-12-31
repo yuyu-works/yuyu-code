@@ -145,4 +145,24 @@ class BotChannelGrantCeilingTest {
             botSettingsChannelSubtitle(sharedCh, "b1", isPrivate = true, connected = false),
         )
     }
+
+    @Test
+    fun `channel entry screen gates review-first immediate-reply note on choosesWhoAsks`() {
+        val entriesFile = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotEntriesAndWebhookScreens.kt")
+            .takeIf { it.exists() }
+            ?: File("app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotEntriesAndWebhookScreens.kt")
+        val text = entriesFile.readText()
+        val expectedKey = "You, and people you set to “Act without asking” on the computer, are answered right away."
+        assertTrue("replyMode == BotChannelReplyModes.REVIEW_FIRST && binding?.choosesWhoAsks == true" in text)
+        assertTrue(expectedKey in text)
+        val prev = YuyuStrings.currentLocale
+        try {
+            YuyuStrings.currentLocale = "en"
+            assertEquals(expectedKey, YuyuStrings.t(expectedKey))
+            YuyuStrings.currentLocale = "zh-CN"
+            assertEquals("你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。", YuyuStrings.t(expectedKey))
+        } finally {
+            YuyuStrings.currentLocale = prev
+        }
+    }
 }

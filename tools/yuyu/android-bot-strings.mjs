@@ -22,6 +22,10 @@ const TEXT = [
     'It only takes your private chats and work from the Bots you list as exceptions. Groups, comments and webhooks are paused.',
     '只接你的私聊和你列为例外的 Bot 交来的活，群、评论和 Webhook 都停着。',
   ],
+  [
+    'You, and people you set to “Act without asking” on the computer, are answered right away.',
+    '你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。',
+  ],
 ]
 
 /** Each key with its English and its Chinese. */

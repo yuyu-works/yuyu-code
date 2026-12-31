@@ -1653,4 +1653,47 @@ class BotTypesV2Test {
         assertFalse(directOneToOne.copy(connections = emptyList()).takesPrivateChats("b1"))
         assertFalse(directOneToOne.copy(mode = BotChannelMode.SHARED).takesPrivateChats("b1"))
     }
+
+    @Test
+    fun `BotChannelBinding decodes access tolerantly and preserves it across round-trip`() {
+        val withAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":{"owner":"act","member":"ask"}}""",
+        )
+        assertTrue(withAccess.enabled)
+        assertEquals("review_first", withAccess.replyMode)
+        assertTrue(withAccess.access is JsonObject)
+        assertTrue(withAccess.choosesWhoAsks)
+
+        val roundTripped = ModelJson.decodeFromString<BotChannelBinding>(ModelJson.encodeToString(withAccess))
+        assertEquals(withAccess, roundTripped)
+        assertTrue(roundTripped.choosesWhoAsks)
+        assertEquals(withAccess.access, roundTripped.access)
+
+        val withoutAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first"}""",
+        )
+        assertNull(withoutAccess.access)
+        assertFalse(withoutAccess.choosesWhoAsks)
+        assertNotEquals(withAccess, withoutAccess)
+        assertEquals(withAccess, withoutAccess.copy(access = withAccess.access))
+
+        val numberAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":42}""",
+        )
+        assertTrue(numberAccess.enabled)
+        assertEquals("review_first", numberAccess.replyMode)
+        assertFalse(numberAccess.choosesWhoAsks)
+
+        val stringAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":"broken"}""",
+        )
+        assertTrue(stringAccess.enabled)
+        assertFalse(stringAccess.choosesWhoAsks)
+
+        val arrayAccess = ModelJson.decodeFromString<BotChannelBinding>(
+            """{"enabled":true,"replyMode":"review_first","access":["owner"]}""",
+        )
+        assertTrue(arrayAccess.enabled)
+        assertFalse(arrayAccess.choosesWhoAsks)
+    }
 }

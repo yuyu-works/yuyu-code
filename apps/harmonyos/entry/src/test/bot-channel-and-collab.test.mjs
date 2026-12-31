@@ -5,7 +5,8 @@ import { all, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/e
 import { botActionFailedLead, botPauseActionKey } from '../main/ets/state/BotActionFeedback.ts';
 import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import * as botHelpers from '../main/ets/state/BotHelpers.ts';
-import { parseBotChannelView } from '../main/ets/state/BotProtocol.ts';
+import { parseBotChannelView, parseBotView } from '../main/ets/state/BotProtocol.ts';
+import { botDispatchWords } from '../main/ets/yuyu/YuyuBotDispatchText.ts';
 import { formatBotCount } from '../main/ets/state/BotCountText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { movedBotChatsText } from '../main/ets/yuyu/YuyuBotMoveText.ts';
@@ -41,6 +42,7 @@ test('BotChannelEntryPage reply mode order, labels, defaults by replyReview, and
     ...botStringsMod,
     ...botV2StringsMod,
     botActionFailedLead,
+    botDispatchWords,
     friendlyErrorWords,
     scaledFont: (s) => s,
     MONO_FONT_FAMILY: 'mono',
@@ -401,4 +403,118 @@ test('BotSettingsPage privateModeActiveNote and channel status reflect private-c
   assert.equal(pubEn.currentChannelStatus(chNoDirect), 'org/repo');
   assert.equal(pubEn.currentChannelStatus(chSharedOn), 'Connected');
   pubEn.aboutToDisappear?.();
+});
+
+
+test('BotChannelEntryPage shows review-first immediate-reply note only with valid access object under review_first', () => {
+  const enNote = 'You, and people you set to “Act without asking” on the computer, are answered right away.';
+  const zhNote = '你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。';
+
+  const { BotChannelEntryPage } = load('pages/BotChannelEntryPage.ets', {
+    ...kit,
+    ...botStringsMod,
+    ...botV2StringsMod,
+    botActionFailedLead,
+    botDispatchWords,
+    friendlyErrorWords,
+    scaledFont: (s) => s,
+    MONO_FONT_FAMILY: 'mono',
+    BOTTOM_INSET_KEY: 'bottom',
+    SYSTEM_FONT_SCALE_KEY: 'scale',
+    copyPlainText: () => {},
+    BotOptionPicker: () => {},
+  });
+
+  function renderWithRawBinding(rawBinding, { replyReview, lang = 'en' } = {}) {
+    const channel = parseBotChannelView({
+      channelKey: 'plugin:tg:bot',
+      pluginId: 'tg',
+      pluginTitle: 'Telegram',
+      channelId: 'bot',
+      shortLabel: 'TG',
+      capabilities: { direct: true, group: true, pairing: true },
+      mode: 'connections',
+      state: 'connected',
+      connections: [{ id: 'c1', botId: 'b1', state: 'connected', groups: [], owners: [] }],
+      ...(replyReview !== undefined ? { replyReview } : {}),
+    }, 'h1');
+    const bot = parseBotView({
+      id: 'b1',
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'codex',
+      channels: { 'plugin:tg:bot': rawBinding },
+    }, 'h1');
+    assert.ok(bot, 'parseBotView should succeed even when access is malformed');
+    const store = {
+      textSizeIndex: 2,
+      reduceMotion: true,
+      botTargetsByHost: {},
+      isHostConnected: () => true,
+      isBotActionBusy: () => false,
+      hostConnectionGeneration: () => 1,
+      runBotAction: async (_k, _l, _lang, fn) => { await fn(); return true; },
+      runQueuedBotAction: async (_q, _k, _l, _lang, fn) => { await fn(); return true; },
+      botById: () => bot,
+      botChannels: [channel],
+      hostById: () => ({ id: 'h1', name: 'Mac' }),
+      discoveredTargetsForHost: () => [],
+      refreshBotTargets: async () => {},
+      bindBotChannel: async () => bot,
+      showToast: () => {},
+    };
+    const page = open(BotChannelEntryPage, {
+      store, hostId: 'h1', botId: 'b1', channelKey: 'plugin:tg:bot', palette,
+      strings: { language: lang },
+    });
+    return { bot, text: textOn(page) };
+  }
+
+  // Valid access object + explicit review_first -> shown in both EN and ZH
+  const withAccessEn = renderWithRawBinding(
+    { enabled: true, replyMode: 'review_first', access: { owner: 'act', member: 'ask' } },
+    { lang: 'en' },
+  );
+  assert.equal(withAccessEn.bot.channels['plugin:tg:bot'].choosesWhoAsks, true);
+  assert.ok(withAccessEn.text.includes(enNote), 'EN note missing under review_first with access');
+
+  const withAccessZh = renderWithRawBinding(
+    { enabled: true, replyMode: 'review_first', access: { owner: 'act', member: 'ask' } },
+    { lang: 'zh-CN' },
+  );
+  assert.ok(withAccessZh.text.includes(zhNote), 'ZH note missing under review_first with access');
+
+  // Default review_first (replyMode omitted, replyReview true) + access object -> shown
+  const defaultReviewFirst = renderWithRawBinding(
+    { enabled: true, access: { owner: 'act' } },
+    { replyReview: true, lang: 'en' },
+  );
+  assert.ok(defaultReviewFirst.text.includes(enNote), 'note should show when effective default is review_first');
+
+  // Missing access -> hidden
+  const noAccess = renderWithRawBinding({ enabled: true, replyMode: 'review_first' }, { lang: 'en' });
+  assert.equal(noAccess.bot.channels['plugin:tg:bot'].choosesWhoAsks, undefined);
+  assert.ok(!noAccess.text.includes(enNote));
+
+  // Malformed access (number, string, array, null) -> binding still parses, choosesWhoAsks false/absent, note hidden
+  for (const bad of [42, 'act', ['owner'], null]) {
+    const res = renderWithRawBinding({ enabled: true, replyMode: 'review_first', access: bad }, { lang: 'en' });
+    assert.equal(res.bot.channels['plugin:tg:bot'].enabled, true);
+    assert.equal(res.bot.channels['plugin:tg:bot'].choosesWhoAsks, undefined);
+    assert.ok(!res.text.includes(enNote), `note should stay hidden for malformed access ${JSON.stringify(bad)}`);
+  }
+
+  // Other reply modes (auto, kettu_only, default replyReview:false) even with valid access -> hidden
+  for (const mode of ['auto', 'kettu_only']) {
+    const res = renderWithRawBinding(
+      { enabled: true, replyMode: mode, access: { owner: 'act', member: 'ask' } },
+      { lang: 'en' },
+    );
+    assert.ok(!res.text.includes(enNote), `note should stay hidden under ${mode}`);
+  }
+  const defaultAuto = renderWithRawBinding(
+    { enabled: true, access: { owner: 'act' } },
+    { replyReview: false, lang: 'en' },
+  );
+  assert.ok(!defaultAuto.text.includes(enNote), 'note should stay hidden when effective default is auto');
 });

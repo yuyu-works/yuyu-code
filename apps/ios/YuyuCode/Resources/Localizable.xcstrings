@@ -120479,6 +120479,16 @@
           }
         }
       }
+    },
+    "You, and people you set to “Act without asking” on the computer, are answered right away.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

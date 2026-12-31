@@ -345,6 +345,7 @@ export interface BotChannelBinding {
   maxLevel?: BotGrantLevel;
   start?: BotChatStart;
   project?: BotChannelProject;
+  choosesWhoAsks?: boolean;
 }
 
 export type BotChannelsConfig = Record<string, BotChannelBinding>;

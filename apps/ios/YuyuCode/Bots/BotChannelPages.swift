@@ -386,7 +386,7 @@ struct BotChannelPage: View {
 
   private var replies: some View {
     let mode = binding.replyMode ?? channel?.defaultReplyMode ?? "review_first"
-    return Section("Replies in groups") {
+    return Section {
       reply("Show me first", "Waits under Needs you until you send it", "review_first", mode)
       reply("Reply on its own", nil, "auto", mode)
       reply("Keep in Kettu", nil, "kettu_only", mode)
@@ -402,6 +402,14 @@ struct BotChannelPage: View {
             bind(BotChannelBindingPatch(replyLength: "full"))
           },
         ]
+      }
+    } header: {
+      Text("Replies in groups")
+    } footer: {
+      if mode == "review_first", binding.access != nil {
+        FormFootnoteMark {
+          Text("You, and people you set to “Act without asking” on the computer, are answered right away.")
+        }
       }
     }
     .disabled(!online)

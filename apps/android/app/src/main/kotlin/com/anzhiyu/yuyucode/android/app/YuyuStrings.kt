@@ -1336,7 +1336,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(28872).apply {
+        HashMap<String, String>(28874).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -15866,6 +15866,7 @@ object YuyuStrings {
         m["You were away for more than 5 minutes. The shells kept running on %@."] = "你离开了超过 5 分钟。Shell 一直在 %@ 上运行。"
         m["You will need to sign in again before starting new sessions with it."] = "再次使用它开始新会话前需要重新登录。"
         m["You wrote it"] = "你写的"
+        m["You, and people you set to “Act without asking” on the computer, are answered right away."] = "你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。"
         m["You: “%@”"] = "你：“%@”"
         m["You: %@"] = "你：%@"
         m["You: your account, your computers and this iPhone's settings, behind your picture"] = "“你”：账号、电脑和这台 iPhone 的设置，点头像打开"
