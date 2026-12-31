@@ -602,6 +602,7 @@ export function reconnect(t: ReturnType<typeof open>) {
     readsReplaces: () => true,
   })
   back.host.controlHost = t.host.controlHost
+  onTestFinished(() => back.session.close())
   return back
 }
 
@@ -681,4 +682,153 @@ export async function moving(relay = RTT / 2, direct = relay) {
   t.line('relay')!.delay = relay
   t.line('direct')!.delay = direct
   return t
+}
+
+/** Start a transfer with a delivered key and a copy and key still waiting for the new route. */
+export async function pendingHandover(relay: number, direct: number) {
+  const t = await moving(relay, direct)
+  const old = t.viewers()[0]!
+  const next = t.viewers()[1]!
+  const holder = () => t.service.getStatus().activeController?.viewerId
+  const start = performance.now()
+  const at = (ms: number) => passed(start + ms - performance.now())
+  const grantAt = 2 * relay + direct
+  expect(next.asked).toBe('view')
+  expect(holder()).toBe(old.id)
+  t.type('KeyA')
+  t.type('ControlLeft', 'up')
+  await at(5)
+  await t.offer('new')
+  t.type('KeyB', 'down')
+  t.type('KeyB', 'up')
+
+  const drop = async (way: 'relay' | 'direct') => {
+    t.line(way)!.drop()
+    await passed(2)
+    expect(t.of('closed').map(({ message }) => message)).toEqual([
+      { type: 'closed', transportDropped: true, routeKind: ROUTES[way] },
+    ])
+    expect(t.ended()).toBe(1)
+  }
+  // Cut the request on the way to the host, or its reply on the way back.
+  const interrupt = async (
+    holding: 'relay' | 'direct',
+    broken: 'relay' | 'direct',
+    action: string,
+  ) => {
+    const granted = holding === 'direct'
+    const controller = granted ? next : old
+    const sentAt = granted ? grantAt : 2 * relay
+    await at(sentAt + Math.min(5, direct - 2))
+    expect(holder()).toBe(controller.id)
+    const close =
+      action === 'owner later' || action === 'held' ? controller.control.separateClose() : null
+    if (action === 'owner') await t.service.demoteActiveControllerToReadOnly()
+    await at(sentAt + Math.min(10, direct - 1))
+    await drop(broken)
+    expect(next.read.filter((m) => m.type === 'session.takeOver')).toHaveLength(granted ? 1 : 0)
+    return close
+  }
+  const reopen = () => {
+    expect(t.writes).toEqual([])
+    expect(t.keys).toEqual(['ControlLeft', 'KeyA', 'ControlLeft'])
+    return reconnect(t)
+  }
+  const check = async (
+    back: ReturnType<typeof reconnect>,
+    expected: 'control' | 'view' | 'other',
+  ) => {
+    await at(4000)
+    back.type('KeyC')
+    await passed(500)
+    const fresh = back.viewers()[0]!
+    if (expected === 'other')
+      expect(t.service.getStatus().activeController?.deviceName).toBe('Other')
+    else expect(holder()).toBe(expected === 'view' ? undefined : fresh.id)
+    const lastMode = back
+      .of('control')
+      .findLast(
+        ({ message: { message } }) =>
+          message.type === 'session.ready' || message.type === 'mode.changed',
+      )
+    expect(lastMode?.message.message).toMatchObject({
+      mode: expected === 'control' ? 'control' : 'view',
+    })
+    expect(t.writes).toEqual([])
+    const keys = ['ControlLeft', 'KeyA', 'ControlLeft']
+    if (expected === 'control') keys.push('KeyC')
+    expect(t.keys).toEqual(keys)
+    expect(t.of('closed')).toHaveLength(1)
+    expect(t.ended()).toBe(1)
+    for (const viewer of [old, fresh])
+      expect(
+        viewer.read.some((m) => m.type === 'session.takeOver' || m.type === 'session.setMode'),
+      ).toBe(false)
+    expect(next.replaces).toBe(old.id)
+    expect(fresh.replaces).toBe(old.id)
+    expect(t.lives()).toHaveLength(1)
+  }
+  return { ...t, old, next, holder, at, grantAt, drop, interrupt, reopen, check }
+}
+
+/** Keep sending frames and input across both round trips, then break the confirmed route. */
+export async function completeHandover(relay: number, direct: number) {
+  const t = await moving(relay, direct)
+  const old = t.viewers()[0]!
+  const next = t.viewers()[1]!
+  const start = performance.now()
+  const at = (ms: number) => passed(start + ms - performance.now())
+  const move = (x: number) =>
+    t.session.control({ type: 'input', event: { kind: 'mouseMove', x, y: 0.6 } })
+  const moves = (v: Viewer) =>
+    v.read.flatMap((m) => (m.type === 'input' && m.event.kind === 'mouseMove' ? [m.event.x] : []))
+  move(0.1)
+  t.type('KeyA')
+  t.type('ControlLeft', 'up')
+  await at(2)
+  move(0.2)
+  t.click('down')
+  t.click('up')
+  t.type('KeyB', 'down')
+  t.type('KeyB', 'up')
+  const confirmed = 2 * (relay + direct)
+  for (let ms = 5; ms < confirmed; ms += 10) {
+    await at(ms)
+    t.host.frame(old.id)
+    t.host.frame(next.id)
+  }
+  await at(confirmed + direct - 1)
+  expect(t.keys).not.toContain('KeyB')
+  await at(confirmed + direct + 1)
+  expect(t.keys.slice(-2)).toEqual(['KeyB', 'KeyB'])
+  t.host.frame(next.id)
+  move(0.3)
+  t.click('down')
+  t.click('up')
+  t.type('KeyD')
+  await passed(RTT)
+  expect(t.of('closed')).toEqual([])
+  expect(t.service.getStatus().activeController?.viewerId).toBe(next.id)
+  expect(t.actions).toEqual(['down', 'press', 'up', 'down', 'up', 'press'])
+  expect(t.of('phase').at(-1)).toMatchObject({
+    at: start + confirmed,
+    message: { viewerId: next.id },
+  })
+  expect(moves(old)).toEqual([0.1])
+  expect(moves(next)).toEqual([0.2, 0.3])
+  const frames = t.of('video').map(({ message }) => message.packet.seq)
+  // The original relay's config and key frame, followed by every frame on direct.
+  expect(frames).toHaveLength(2 + next.sent)
+  expect(frames).toEqual(frames.map((_, i) => i + 1))
+  t.line('direct')!.drop()
+  await passed(1)
+  expect(t.of('closed')[0]?.message).toMatchObject({
+    transportDropped: true,
+    routeKind: 'lan-direct',
+  })
+  const back = reconnect(t)
+  await passed(500)
+  back.type('KeyE')
+  await passed(200)
+  return { t, next, back }
 }

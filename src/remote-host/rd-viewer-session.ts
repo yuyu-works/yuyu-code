@@ -452,7 +452,7 @@ export class ViewerSession {
       this.show(carrier)
       for (const message of this.early.splice(0)) this.control(message)
       try {
-        const params = { ...this.openParams(this.mode), ...(replaces ? { replaces } : {}) }
+        const params = this.openParams(this.mode, replaces)
         if (this.mode === 'control' && this.options.params.takeOver === true) params.takeOver = true
         await carrier.viewer.openControl(params, this.ending.signal)
         await carrier.viewer.openVideo(this.ending.signal)
@@ -475,10 +475,11 @@ export class ViewerSession {
   }
 
   /** What a viewer opens with at the host, as the window has it by now. */
-  private openParams(mode: RemoteDesktopMode): RemoteDesktopOpenParams {
+  private openParams(mode: RemoteDesktopMode, replaces?: string): RemoteDesktopOpenParams {
     const { quality, codec, displayIndex, mapPrimaryModifier, localCursor } = this.settings
     return {
       mode,
+      ...(replaces ? { replaces } : {}),
       ...(quality ? { quality } : {}),
       ...(codec ? { codec } : {}),
       ...(typeof displayIndex === 'number' ? { displayIndex } : {}),
@@ -828,7 +829,7 @@ export class ViewerSession {
     const beganAt = performance.now()
     this.next = to
     try {
-      await to.viewer.openControl(this.openParams('view'), to.viewer.signal)
+      await to.viewer.openControl(this.openParams('view', from.viewer.id), to.viewer.signal)
       if (!to.viewer.closed) await to.viewer.openVideo(to.viewer.signal)
       await Promise.race([to.picture, sleep(TRIAL_PICTURE_MS, to.viewer.signal)])
     } catch {
@@ -912,8 +913,7 @@ export class ViewerSession {
     const granted = requested && (await to.viewer.requestControl(TAKE_OVER_MS))
     if (this.over || this.next !== to || from.viewer.closed) return false
     if (requested && (!granted || to.viewer.closed) && this.mode === 'control') {
-      // A lost reply can mean the host already moved control. Name that viewer on reconnect.
-      this.announce(to)
+      // Report the failed route, but keep the last confirmed id for both viewers' owner decisions.
       this.drop(to)
       return false
     }
