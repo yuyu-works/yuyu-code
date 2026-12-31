@@ -188,6 +188,50 @@ describe("the clipboard of the app's own pages", () => {
 })
 
 describe('ownClipboard', () => {
+  it('checks formats and private marks before requesting a 4000 x 3000 screenshot asynchronously', async () => {
+    let format = false,
+      secret = false,
+      text = ''
+    const bytes = new Uint8Array(12 * 1024 * 1024)
+    bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82])
+    const header = new DataView(bytes.buffer)
+    header.setUint32(16, 4000)
+    header.setUint32(20, 3000)
+    const blob = new Blob([bytes])
+    const read = vi.fn(
+      async () =>
+        [
+          { types: ['image/png'], getType: async () => blob },
+        ] as unknown as Electron.ClipboardItem[],
+    )
+    const own = ownClipboard(
+      {
+        read,
+        write: async () => {},
+        has: async (type) => (type === 'image/png' ? format : secret),
+        readText: async () => text,
+        writeText: async () => {},
+      },
+      'darwin',
+    )
+    expect(await own.readImage!()).toBeNull()
+    format = true
+    secret = true
+    expect(await own.readImage!()).toBeNull()
+    secret = false
+    text = 'label'
+    expect(await own.readImage!()).toBeNull()
+    expect(read).not.toHaveBeenCalled()
+    text = ''
+    const start = performance.now()
+    const scheduled = new Promise<number>((resolve) =>
+      setImmediate(() => resolve(performance.now() - start)),
+    )
+    const result = await own.readImage!()
+    expect(await scheduled).toBeLessThan(50)
+    expect(result).toHaveLength(bytes.length)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
   const system = (text: string, marks: string[] = []) => {
     const state = { text }
     return {

@@ -1,5 +1,7 @@
 // The clipboard's text between this device and the computer whose screen it shows and controls.
 
+import { ClipPace, ClipTransfer, MAX_IMAGE_BYTES } from './remote-desktop-clip'
+import type { ClipEvent, ClipWrite } from './remote-desktop-clip-lane'
 import type { RemoteDesktopInputEvent } from './remote-desktop'
 import {
   ClipboardAssembler,
@@ -13,17 +15,138 @@ import {
 } from './remote-desktop-clipboard'
 
 /** What the viewer has to say about it: a text too long, or one a browser lets nobody write yet. */
-export type ClipboardNotice = { kind: 'long' } | { kind: 'blocked'; text: string }
+export type ClipboardNotice =
+  | { kind: 'long' | 'large' | 'stored' }
+  | { kind: 'blocked'; text: string }
+  | { kind: 'imageBlocked'; retry(): Promise<void> }
+  | { kind: 'progress'; percent: number; cancel(): void }
 
 export interface ViewerClipboardDeps {
   /** This device's; a page in a browser has nothing to read from it. */
   own: RemoteDesktopOwnClipboard
+  active?(): boolean
+  aim?(id: number): void
   send(part: RemoteDesktopClipboardPart): void
   type(event: RemoteDesktopInputEvent): void
   say(notice: ClipboardNotice | null): void
 }
 
 export class ViewerClipboard {
+  private link?: ClipTransfer
+  private laneId?: string
+  private readonly pace = new ClipPace()
+  private focus = 0
+  private reading = 0
+  private offered?: number
+  private progressTimer?: ReturnType<typeof setTimeout>
+  private percent = 0
+  private shown = false
+
+  get connected(): boolean {
+    return !!this.link
+  }
+  picture(bytes: number): void {
+    this.pace.picture(bytes)
+  }
+  noteInput(event: RemoteDesktopInputEvent): void {
+    if (
+      event.kind === 'text' ||
+      ((event.kind === 'key' || event.kind === 'mouseButton') && event.action !== 'up')
+    )
+      this.focus++
+  }
+  lane(event: ClipEvent, write: ClipWrite): void {
+    if (event.open === true) {
+      this.disconnect()
+      this.laneId = event.viewerId
+      this.link = new ClipTransfer({
+        pace: this.pace,
+        aim: this.deps.aim,
+        active: this.deps.active,
+        waitForReceipt: true,
+        offered: () => {
+          this.reading++
+        },
+        write: async (bytes) => write(event.viewerId, bytes),
+        progress: (part) => this.progress(part),
+        large: () => this.deps.say({ kind: 'large' }),
+        failed: () => this.disconnect(),
+        image: async (bytes) => {
+          this.progress(null)
+          const turn = ++this.writes
+          const put = async () => {
+            if (turn !== this.writes || !this.deps.own.writeImage) return
+            try {
+              await this.deps.own.writeImage(bytes)
+              if (turn === this.writes) {
+                this.both = null
+                this.deps.say(null)
+              }
+            } catch {
+              if (turn === this.writes) this.deps.say({ kind: 'imageBlocked', retry: put })
+            }
+          }
+          this.writing = put()
+          await this.writing
+        },
+      })
+    } else if (this.laneId === event.viewerId) {
+      if (event.open === false) this.disconnect()
+      else if (event.data) this.link?.read(event.data)
+    }
+  }
+  private disconnect(): void {
+    if (this.link) this.deps.say(null)
+    this.link?.close()
+    this.link = undefined
+    this.laneId = undefined
+    this.offered = undefined
+    this.reading++
+    this.writes++
+  }
+  imageStatus(status: 'large' | 'stored' | 'pasted', id?: number): void {
+    if (status === 'large') this.deps.say({ kind: 'large' })
+    else if (id !== undefined && id === this.offered) {
+      this.link?.receipt(id)
+      this.offered = undefined
+      this.progress(null)
+      if (status === 'stored') this.deps.say({ kind: 'stored' })
+    }
+  }
+  private progress(part: number | null): void {
+    if (part === null) {
+      clearTimeout(this.progressTimer)
+      this.progressTimer = undefined
+      if (this.shown) this.deps.say(null)
+      this.shown = false
+      return
+    }
+    const show = () => {
+      this.shown = true
+      this.deps.say({ kind: 'progress', percent: this.percent, cancel: () => this.link?.cancel() })
+    }
+    const percent = Math.floor(part * 100)
+    if (this.progressTimer === undefined) this.progressTimer = setTimeout(show, 500)
+    const changed = this.percent !== percent
+    this.percent = percent
+    if (this.shown && changed) show()
+  }
+
+  async pasteImage(blob: { size: number; arrayBuffer(): Promise<ArrayBuffer> }): Promise<void> {
+    const link = this.link
+    if (!link) return
+    const focus = this.focus
+    const turn = ++this.reading
+    if ((await this.held()).kind !== 'none' || turn !== this.reading) return
+    if (blob.size > MAX_IMAGE_BYTES) return this.deps.say({ kind: 'large' })
+    try {
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      if (turn !== this.reading || link !== this.link) return
+      this.offered = link.offer(bytes, focus === this.focus)
+    } catch {
+      // An item the browser withdrew is not available to share.
+    }
+  }
   private readonly assembler = new ClipboardAssembler()
   private nextId = 0
   /** The text both sides have, which does not go over again. */
@@ -44,11 +167,15 @@ export class ViewerClipboard {
 
   /** A new connection, whose computer may hold something else by now. */
   reset(): void {
+    this.disconnect()
     this.both = null
   }
 
   /** Stop pending reads and let the next display start its own queue. */
   cancelInput(): void {
+    this.link?.cancel()
+    this.reading++
+    this.offered = undefined
     this.revision++
     this.pasting = null
   }
@@ -60,6 +187,8 @@ export class ViewerClipboard {
 
   /** The user pasted `text`. The computer gets it on its clipboard and pastes it, if it `shares`. */
   async paste(text: string, shares: boolean): Promise<void> {
+    this.link?.cancel()
+    this.reading++
     const generation = this.generation
     const before = this.pasting
     const pasting = (async () => {
@@ -99,6 +228,8 @@ export class ViewerClipboard {
   async receive(part: RemoteDesktopClipboardPart): Promise<void> {
     const text = this.assembler.push(part)
     if (text === null) return
+    this.link?.cancel()
+    this.reading++
     this.both = text
     this.writing = this.write(text)
     await this.writing

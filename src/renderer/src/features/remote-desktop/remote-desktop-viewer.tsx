@@ -705,9 +705,14 @@ export function RemoteDesktopViewer({
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       if (modeRef.current !== 'control') return
       const text = event.clipboardData.getData('text/plain')
-      if (!text) return
+      const image = text
+        ? undefined
+        : Array.from(event.clipboardData.files).find(
+            (file) => file.type === 'image/png' || file.type === 'image/jpeg',
+          )
+      if (!text && !image) return
       event.preventDefault()
-      pasteIntoRemoteDesktop(hostId, text)
+      pasteIntoRemoteDesktop(hostId, text, image)
     },
     [hostId],
   )

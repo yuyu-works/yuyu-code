@@ -28,6 +28,8 @@ export type ClipboardText = { kind: 'text'; text: string } | { kind: 'none' | 'p
 /** This device's own clipboard, as a page that shows another computer's screen may use it. */
 export interface RemoteDesktopOwnClipboard {
   read(): Promise<ClipboardText>
+  readImage?(): Promise<Uint8Array | 'large' | null>
+  writeImage?(bytes: Uint8Array): Promise<void>
   /**
    * Rejects when the clipboard does not get the text. A write that waits for its turn, or for
    * another program, gives up once `signal` is aborted.
@@ -162,5 +164,13 @@ export function mayCopy(event: RemoteDesktopInputEvent): boolean {
   if (event.kind !== 'key' || event.action === 'up') return false
   if (event.code === 'Enter' || event.code === 'NumpadEnter') return true
   // Not asked for its modifier, which may have come as a key of its own.
-  return event.code === 'KeyC' || event.code === 'KeyX' || event.code === 'Insert'
+  return (
+    event.code === 'PrintScreen' ||
+    event.code === 'Digit4' ||
+    event.code === 'Digit3' ||
+    event.code === 'KeyS' ||
+    event.code === 'KeyC' ||
+    event.code === 'KeyX' ||
+    event.code === 'Insert'
+  )
 }

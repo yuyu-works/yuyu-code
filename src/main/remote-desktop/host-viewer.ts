@@ -39,6 +39,7 @@ export interface ViewerRecord {
   readonly cursorImages: boolean
   /** Whether it can take part in sharing the clipboard. */
   clipboard: boolean
+  clip?: import('./clipboard').HostClip
   paused: boolean
   width: number
   height: number

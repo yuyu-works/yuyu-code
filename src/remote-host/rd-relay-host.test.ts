@@ -352,13 +352,14 @@ describe('Paired Remote Desktop relay admission', () => {
       target: LaneTarget,
       ok: boolean,
       viewerId = binding.viewerId,
+      v = 1,
     ) => {
       await lane.send({
         type: 'lane.open',
         target,
         stream,
         initWindow: 262_144,
-        meta: { viewerId, rdSessionId: 'forged' },
+        meta: { viewerId, v, rdSessionId: 'forged' },
       })
       await received(lane, expect.objectContaining({ type: 'lane.ack', stream, ok }))
     }
@@ -367,14 +368,22 @@ describe('Paired Remote Desktop relay admission', () => {
     await open(3, { kind: 'plugin', pluginId: 'other', channel: 'rd/control' }, false)
     await open(5, videoTarget, false)
     await open(7, controlTarget, false, 'another')
+    const clip = { ...controlTarget, channel: 'rd/clip' }
     await open(9, controlTarget, true)
+    await open(19, clip, false)
     await open(11, controlTarget, false)
     await open(13, videoTarget, false, 'another')
     await open(15, videoTarget, true)
     await open(17, videoTarget, false)
+    await open(21, clip, false, 'another')
+    await open(23, clip, false, binding.viewerId, 2)
+    await open(25, clip, true)
+    await open(27, clip, false)
+    await lane.send({ type: 'stream.cancel', stream: 25 })
+    await open(29, { ...clip, channel: 'rd/other' }, false)
     expect(rpc).not.toHaveBeenCalled()
     expect(wildcard).not.toHaveBeenCalled()
-    expect(env.opens.map((p) => p.channel)).toEqual(['rd/control', 'rd/video'])
+    expect(env.opens.map((p) => p.channel)).toEqual(['rd/control', 'rd/video', 'rd/clip'])
     expect(env.opens[0]!.rdSessionId).toBeTruthy()
     expect(env.opens[0]!.rdSessionId).not.toBe('forged')
     expect(env.opens[0]!.rdSessionId).toBe(env.opens[1]!.rdSessionId)

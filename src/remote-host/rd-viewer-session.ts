@@ -279,6 +279,12 @@ export class ViewerSession {
     }
   }
 
+  async writeClip(id: string, bytes: Uint8Array): Promise<void> {
+    if (this.over || !this.hands || this.hands !== this.shown || this.hands.viewer.id !== id)
+      throw new Error('Clipboard route changed')
+    await this.hands.viewer.clip.write(id, bytes)
+  }
+
   /** What the window says to the host. */
   control(message: RemoteDesktopViewerToHostControl): void {
     if (this.over) return
@@ -394,7 +400,6 @@ export class ViewerSession {
       try {
         const params = { ...this.openParams(this.mode), ...(replaces ? { replaces } : {}) }
         if (this.options.params.takeOver === true) params.takeOver = true
-        if (this.options.params.clipboard === true) params.clipboard = true
         await carrier.viewer.openControl(params, this.ending.signal)
         await carrier.viewer.openVideo(this.ending.signal)
         if (carrier.viewer.closed) throw new PortRequestError(LINE_BROKE)
@@ -420,6 +425,7 @@ export class ViewerSession {
     const { quality, codec, displayIndex, mapPrimaryModifier, localCursor } = this.settings
     return {
       mode,
+      ...(this.options.params.clipboard === true ? { clipboard: true } : {}),
       ...(quality ? { quality } : {}),
       ...(codec ? { codec } : {}),
       ...(typeof displayIndex === 'number' ? { displayIndex } : {}),
@@ -438,6 +444,9 @@ export class ViewerSession {
         attempt.viewerId,
         attempt.path!.lane,
         {
+          clip: (event) => {
+            if (this.shown === carrier && this.hands === carrier) this.options.send(event)
+          },
           control: (message) => this.fromHost(carrier, message),
           packet: (packet) => this.fromPicture(carrier, packet),
           closed: () => this.dropped(carrier),
@@ -744,6 +753,7 @@ export class ViewerSession {
     if (!sameDisplay(from.display, to.display)) return this.stay(from, to, 'different display')
     const before = this.route()
     const picturedAt = performance.now()
+    from.viewer.clip.close()
     this.show(to)
     if (!(await this.handOver(from, to))) {
       if (this.over) return 'over'
@@ -811,7 +821,11 @@ export class ViewerSession {
         sleep(TAKE_OVER_MS, this.ending.signal).then(() => false),
       ])
     }
-    if (moved) this.hands = to
+    if (moved) {
+      this.hands = to
+      if (to.viewer.clip.connected)
+        this.options.send({ type: 'clip', viewerId: to.viewer.id, open: true })
+    }
     const waited = this.waiting
     this.waiting = null
     for (const { message, target } of waited) this.writeControl(message, target)

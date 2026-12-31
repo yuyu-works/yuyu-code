@@ -1,5 +1,12 @@
 // The clipboard's text between this computer and the device that controls it.
 
+import { PortRequestError } from '@shared/port-rpc'
+import { createHash } from 'node:crypto'
+import { Worker } from 'node:worker_threads'
+import workerPath from './clipboard-worker?modulePath'
+import { ClipPace, ClipTransfer, imageInfo, MAX_IMAGE_BYTES } from '@shared/remote-desktop-clip'
+import type { ViewerRecord } from './host-viewer'
+import type { DataLaneOutputSink } from './lane-port'
 import type { RemoteDesktopInputEvent } from '@shared/remote-desktop'
 import {
   ClipboardAssembler,
@@ -24,10 +31,44 @@ export const PASTE_MS = 200
 
 /** This computer's clipboard. Lines end in a line feed on the way, and as Windows has them there. */
 export function ownClipboard(
-  clipboard: TextClipboard,
+  clipboard: TextClipboard & Partial<Pick<Electron.Clipboard, 'read' | 'write'>>,
   platform: NodeJS.Platform = process.platform,
 ): RemoteDesktopOwnClipboard {
+  const images: Partial<RemoteDesktopOwnClipboard> =
+    clipboard.read && clipboard.write
+      ? {
+          async readImage() {
+            if (
+              !(await clipboard.has('image/png')) ||
+              (await readOpenText(platform, clipboard)) !== ''
+            )
+              return null
+            const item = (await clipboard.read!()).find((item) => item.types.includes('image/png'))
+            if (!item) return null
+            const blob = await item.getType('image/png')
+            if ((await readOpenText(platform, clipboard)) !== '') return null
+            return blob.size > MAX_IMAGE_BYTES ? 'large' : imageBytes(blob)
+          },
+          async writeImage(bytes) {
+            const info = imageInfo(bytes)
+            if (!info || info === 'large') throw new Error('Invalid clipboard image')
+            const { ClipboardItem, nativeImage } = await import('electron')
+            const png =
+              info.mime === 'image/png'
+                ? bytes
+                : await (
+                    await import('../browser/png-encoder')
+                  ).encodeNativeImageToPng(nativeImage.createFromBuffer(Buffer.from(bytes)))
+            await clipboard.write!([
+              new ClipboardItem({
+                'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }),
+              }),
+            ])
+          },
+        }
+      : {}
   return {
+    ...images,
     async read(): Promise<ClipboardText> {
       const held = await readOpenText(platform, clipboard)
       if (held === null) return { kind: 'private' }
@@ -51,6 +92,7 @@ export function registerPageClipboardIpc(handle: SafeIpcHandle, clipboard: TextC
   const write = writesNewest(own.write)
   handle('remote-desktop:read-clipboard', 0, () => own.read())
   handle('remote-desktop:write-clipboard', 1, async (_, text) => {
+    if (text instanceof Uint8Array && own.writeImage) return own.writeImage(text)
     if (typeof text !== 'string' || text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {
       throw new Error('Not a text for the clipboard')
     }
@@ -59,9 +101,22 @@ export function registerPageClipboardIpc(handle: SafeIpcHandle, clipboard: TextC
 }
 
 /** The device that controls this computer. */
+export interface HostClip {
+  link: ClipTransfer
+  aim(id: number): void
+  start(): void
+  close(): void
+  picture(bytes: number): void
+}
 export interface ClipboardPeer {
+  clip?(): HostClip | undefined
   readonly viewerId: string
-  send(message: RemoteDesktopClipboardPart | { type: 'clipboard.long' }): void
+  send(
+    message:
+      | RemoteDesktopClipboardPart
+      | { type: 'clipboard.long' }
+      | { type: 'clipboard.image'; status: 'large' | 'stored' | 'pasted'; id?: number },
+  ): void
 }
 
 /** A text that came from it whole. */
@@ -88,6 +143,102 @@ export class ClipboardShare {
   private answered = 0
   private writing: Promise<void> | null = null
   private pasteUntil = 0
+  private focus = 0
+  private imageKey = ''
+  private imageTurn = 0
+  get images(): boolean {
+    return !!(this.clipboard.readImage && this.clipboard.writeImage)
+  }
+
+  attach(
+    viewer: ViewerRecord,
+    version: unknown,
+    sink: DataLaneOutputSink,
+    onData: (listen: (data: Uint8Array) => void) => void,
+    enabled: () => boolean,
+    paste: (current: () => boolean) => Promise<void>,
+  ): HostClip {
+    if (
+      !this.images ||
+      version !== 1 ||
+      !viewer.clipboard ||
+      !viewer.dataLaneControl ||
+      viewer.dataLaneVideo?.controlId !== viewer.dataLaneControl.id ||
+      viewer.clip
+    )
+      throw new PortRequestError({ code: 'forbidden', message: 'Invalid clipboard stream' })
+    const pace = viewer.caller.via === 'relay' ? new ClipPace() : undefined
+    let focus = 0
+    let target: { id: number; focus: number } | undefined
+    let started = false
+    const active = () =>
+      started &&
+      viewer.clip === clip &&
+      this.peer?.viewerId === viewer.viewerId &&
+      !viewer.closing &&
+      viewer.mode === 'control' &&
+      !viewer.paused &&
+      enabled()
+    const link = new ClipTransfer({
+      active,
+      pace,
+      write: async (bytes) => sink.write(bytes),
+      offered: (id) => {
+        // Input may overtake the binary offer. Its marker travels with input, in order.
+        focus = target?.id === id ? target.focus : this.focus
+        target = undefined
+      },
+      failed: () => clip.close(),
+      large: () => this.peer?.send({ type: 'clipboard.image', status: 'large' }),
+      image: async (bytes, offer) => {
+        await this.free()
+        if (!offer.current()) return
+        this.writes++
+        const writing = this.clipboard.writeImage!(bytes)
+        this.writing = writing
+        try {
+          await writing
+        } finally {
+          if (this.writing === writing) this.writing = null
+        }
+        if (!offer.current()) return
+        this.known = { kind: 'none' }
+        this.imageKey = fingerprint(bytes)
+        this.leaveForPaste()
+        const current = () => offer.current() && focus === this.focus
+        if (offer.paste && current()) await paste(current)
+        if (offer.current())
+          this.peer?.send({
+            type: 'clipboard.image',
+            id: offer.id,
+            status: offer.paste && current() ? 'pasted' : 'stored',
+          })
+        // The OS may re-encode a PNG on write.
+        const peer = this.peer
+        if (peer) void this.look(peer, false)
+      },
+    })
+    const clip: HostClip = {
+      link,
+      aim: (id) => {
+        target = { id, focus: this.focus }
+      },
+      picture: (bytes) => pace?.picture(bytes),
+      start: () => {
+        started = true
+        if (active() && this.peer) void this.look(this.peer, false)
+      },
+      close: () => {
+        if (viewer.clip !== clip) return
+        viewer.clip = undefined
+        link.close()
+        sink.close()
+      },
+    }
+    viewer.clip = clip
+    onData((bytes) => link.read(bytes))
+    return clip
+  }
 
   constructor(
     private readonly clipboard: RemoteDesktopOwnClipboard,
@@ -97,6 +248,8 @@ export class ClipboardShare {
   /** Goes on with another device, or with none. What was copied before that stays here. */
   follow(peer: ClipboardPeer | null): void {
     if (peer?.viewerId === this.peer?.viewerId) return
+    this.peer?.clip?.()?.link.cancel()
+    this.imageTurn++
     this.peer = peer
     this.assembler = new ClipboardAssembler()
     this.stopLooking()
@@ -105,6 +258,8 @@ export class ClipboardShare {
 
   /** Never finish a paste with pieces from another screen or control stream. */
   cancelInput(): void {
+    this.peer?.clip?.()?.link.cancel()
+    this.imageTurn++
     this.assembler = new ClipboardAssembler()
     this.newest?.abort()
   }
@@ -112,6 +267,12 @@ export class ClipboardShare {
   /** The device clicked or typed: something may be copied now. */
   noteInput(event: RemoteDesktopInputEvent): void {
     const peer = this.peer
+    if (
+      (event.kind === 'key' && event.action !== 'up') ||
+      event.kind === 'text' ||
+      (event.kind === 'mouseButton' && event.action !== 'up')
+    )
+      this.focus++
     if (mayPaste(event)) this.leaveForPaste()
     if (!peer || !mayCopy(event)) return
     this.stopLooking()
@@ -127,6 +288,7 @@ export class ClipboardShare {
   receive(part: RemoteDesktopClipboardPart): CameText | null {
     const text = this.assembler.push(part)
     if (text === null) return null
+    this.peer?.clip?.()?.link.cancel()
     this.newest?.abort()
     this.newest = part.paste ? null : new AbortController()
     return { text, paste: part.paste === true, signal: this.newest?.signal }
@@ -193,6 +355,29 @@ export class ClipboardShare {
     this.answered = turn
     const before = this.known
     this.known = now
+    const clip = peer.clip?.()
+    const check = ++this.imageTurn
+    if (now.kind === 'none' && clip && this.clipboard.readImage) {
+      const bytes = await this.clipboard.readImage().catch(() => undefined)
+      if (bytes === undefined) return
+      if (
+        check !== this.imageTurn ||
+        this.peer !== peer ||
+        peer.clip?.() !== clip ||
+        this.writes !== writes
+      )
+        return
+      const key = bytes instanceof Uint8Array ? fingerprint(bytes) : (bytes ?? '')
+      if (this.imageKey === key) return
+      this.imageKey = key
+      if (send && bytes) {
+        if (bytes === 'large') peer.send({ type: 'clipboard.image', status: 'large' })
+        else clip.link.offer(bytes)
+      }
+      return
+    }
+    this.imageKey = ''
+    if (send && now.kind === 'text' && textOf(before) !== now.text) clip?.link.cancel()
     if (!send || (now.kind === before.kind && textOf(now) === textOf(before))) return
     if (now.kind === 'long') peer.send({ type: 'clipboard.long' })
     if (now.kind !== 'text') return
@@ -206,3 +391,22 @@ const mayPaste = (event: RemoteDesktopInputEvent): boolean =>
   (event.code === 'KeyV' || event.code === 'Insert')
 
 const textOf = (held: ClipboardText): string | null => (held.kind === 'text' ? held.text : null)
+
+const keys = new WeakMap<Uint8Array, string>()
+const fingerprint = (bytes: Uint8Array): string =>
+  keys.get(bytes) ?? createHash('sha256').update(bytes).digest('hex')
+
+async function imageBytes(blob: Blob): Promise<Uint8Array> {
+  if (blob.size < 1024 * 1024) return new Uint8Array(await blob.arrayBuffer())
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(workerPath || new URL('./clipboard-worker.ts', import.meta.url), {
+      workerData: blob,
+    })
+    worker.once('message', ({ bytes, key }: { bytes: Uint8Array; key: string }) => {
+      keys.set(bytes, key)
+      resolve(bytes)
+    })
+    worker.once('error', reject)
+    worker.once('exit', () => reject(new Error('Could not read clipboard image')))
+  })
+}

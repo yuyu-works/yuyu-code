@@ -1,6 +1,7 @@
 // One viewer the host has for a Remote Desktop window here: its control and picture streams on one
 // connection. A window that moves to a better connection has a second one for a moment.
 
+import { ViewerClipLane, type ClipEvent } from '@shared/remote-desktop-clip-lane'
 import type { PortError } from '@shared/port-rpc'
 import {
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -31,6 +32,7 @@ export type ViewerLane = Pick<ClientDataLane, 'routeKind' | 'closed' | 'openStre
 }
 
 export interface HostViewerEvents {
+  clip?(event: ClipEvent): void
   control(message: RemoteDesktopHostToViewerControl): void
   packet(packet: RemoteDesktopVideoPacket): void
   /** Either stream ended, with the connection or for no reason the host named. */
@@ -43,6 +45,7 @@ const FIRST_BARRIER = -1
 const MAX_UNSENT = 128
 
 export class HostViewer {
+  readonly clip: ViewerClipLane
   private readonly moves = new MoveWriter()
   private control: MuxStream | null = null
   private video: MuxStream | null = null
@@ -66,6 +69,12 @@ export class HostViewer {
     private readonly events: HostViewerEvents,
     private readonly connection?: MediaConnection | null,
   ) {
+    this.clip = new ViewerClipLane(
+      id,
+      (event) => events.clip?.(event),
+      (target, meta, initWindow) =>
+        lane.openStream(target, meta, { signal: this.signal, initWindow }),
+    )
     if (
       connection &&
       (mediaRoute(lane.routeKind) || lane.routeKind === 'rd-relay') &&
@@ -180,6 +189,7 @@ export class HostViewer {
     )
     if (this.over) return void stream.cancel().catch(() => {})
     this.video = stream
+    this.clip.video()
     const decoder = new RemoteDesktopVideoStreamDecoder()
     stream.onData((chunk) => {
       stream.consume(chunk.byteLength)
@@ -235,6 +245,7 @@ export class HostViewer {
     if (this.over) return
     this.over = true
     this.ending.abort()
+    this.clip.close()
     this.inputs?.setOpen(false)
     this.media?.close()
     this.back?.('closed')
@@ -254,6 +265,7 @@ export class HostViewer {
       if (this.cursors.reliable(message)) this.showCursor(message)
       return
     }
+    if (this.events.clip) this.clip.ready(message)
     this.events.control(message)
   }
 

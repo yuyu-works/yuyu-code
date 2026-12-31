@@ -1,6 +1,7 @@
 // Bridges a paired remote device's `remoteDesktop.*` RPC requests and `sh.kettu.remote-desktop`
 // Data Lane streams (`rd/control`, `rd/video`) to the host's `RemoteDesktopHostService` in main.
 
+import { CLIP_CHANNEL, CLIP_WINDOW } from '@shared/remote-desktop-clip'
 import { desktopReason } from '@shared/message-templates'
 import { portError } from '@shared/hosts-text'
 import type { PortChannel } from '@shared/port-channel'
@@ -348,6 +349,7 @@ export function bridgeRemoteDesktopDataLane(
     video.started = undefined
     video.host.connect(stream, options)
   }
+  const optional = new Set<string>()
   let expected: string | null = REMOTE_DESKTOP_CONTROL_CHANNEL
   dedicated?.signal.addEventListener('abort', () => leaving.abort(), { once: true })
   // Main says goodbye on rd/control and closes both streams at once, on ports with no order between
@@ -370,6 +372,7 @@ export function bridgeRemoteDesktopDataLane(
   }
   const handle = async (request: IncomingLaneRequest, channel: string): Promise<void> => {
     const stage = `Data lane: ${request.acceptVia ?? request.via} ${channel}`
+    const extra = channel === CLIP_CHANNEL
     if (dedicated) {
       if (
         request.acceptVia !== 'rd-relay' ||
@@ -379,14 +382,15 @@ export function bridgeRemoteDesktopDataLane(
         request.target.pluginId !== REMOTE_DESKTOP_ID ||
         request.target.channel !== channel ||
         request.meta?.viewerId !== dedicated.viewerId ||
-        channel !== expected
+        (extra ? !optional.has(channel) || request.meta?.v !== 1 : channel !== expected)
       ) {
         log('info', `${stage} rejected`)
         request.reject({ code: 'forbidden', message: 'Invalid Remote Desktop stream' })
         return
       }
       // Reserve before crossing the process boundary, including while waiting for lane.ack.
-      expected = null
+      if (extra) optional.delete(channel)
+      else expected = null
     } else if (isBlockedRemoteDesktopLane(request)) {
       log('info', `${stage} blocked by relay policy`)
       request.reject(officialRelayRestricted())
@@ -412,7 +416,7 @@ export function bridgeRemoteDesktopDataLane(
     if (!port) {
       log('info', `${stage} unavailable`)
       request.reject(unavailable())
-      refused()
+      if (!extra) refused()
       return
     }
 
@@ -442,6 +446,15 @@ export function bridgeRemoteDesktopDataLane(
           : undefined
       const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
         if (!pictures) {
+          if (extra) {
+            void to
+              .write(data)
+              .then(() => {
+                if (!ended) port.send({ type: 'lane.written' })
+              })
+              .catch(() => endHere(unavailable()))
+            return
+          }
           void to
             .write(data)
             .then(reportBackpressure)
@@ -456,7 +469,7 @@ export function bridgeRemoteDesktopDataLane(
       }
       const endHere = (error?: PortError): void => {
         closeMedia()
-        if (dedicated) leave()
+        if (dedicated && !extra) leave()
         else void stream?.cancel(error).catch(() => {})
       }
       const pendingFromMain: Uint8Array[] = []
@@ -515,7 +528,7 @@ export function bridgeRemoteDesktopDataLane(
         if (settled) return
         settled = true
         dedicated?.signal.removeEventListener('abort', aborted)
-        if (!stream && !dedicated?.signal.aborted) refused()
+        if (!extra && !stream && !dedicated?.signal.aborted) refused()
         resolve()
       }
       dedicated?.signal.addEventListener('abort', aborted, { once: true })
@@ -534,11 +547,15 @@ export function bridgeRemoteDesktopDataLane(
           }
           log('info', `${stage} accepted`)
           stream = request.accept({
-            initWindow: channel === REMOTE_DESKTOP_VIDEO_CHANNEL ? 1_048_576 : 262_144,
+            initWindow:
+              channel === REMOTE_DESKTOP_VIDEO_CHANNEL ? 1_048_576 : extra ? CLIP_WINDOW : 262_144,
           })
           if (dedicated) {
             if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) expected = REMOTE_DESKTOP_VIDEO_CHANNEL
-            else dedicated.active()
+            else if (!extra) {
+              optional.add(CLIP_CHANNEL)
+              dedicated.active()
+            }
           }
           done()
           for (const chunk of pendingFromMain.splice(0)) write(stream, chunk)
@@ -551,13 +568,13 @@ export function bridgeRemoteDesktopDataLane(
             // The peer only closed its sending half. Main can still have replies in transit.
             if (media) closeMedia()
             port.send({ type: 'lane.end' })
-            dedicated?.release('device')
+            if (!extra) dedicated?.release('device')
           })
           stream.onClose((error) => {
             closeMedia()
             port.send({ type: 'lane.close', ...(error ? { error } : {}) })
             port.close()
-            dedicated?.release('device')
+            if (!extra) dedicated?.release('device')
           })
           return
         }
@@ -620,6 +637,9 @@ export function bridgeRemoteDesktopDataLane(
     REMOTE_DESKTOP_CONTROL_CHANNEL,
     (req) => handle(req, REMOTE_DESKTOP_CONTROL_CHANNEL),
   )
+  const offClip = router.registerPlugin(REMOTE_DESKTOP_ID, CLIP_CHANNEL, (req) =>
+    handle(req, CLIP_CHANNEL),
+  )
   const offVideo = router.registerPlugin(REMOTE_DESKTOP_ID, REMOTE_DESKTOP_VIDEO_CHANNEL, (req) =>
     handle(req, REMOTE_DESKTOP_VIDEO_CHANNEL),
   )
@@ -634,6 +654,7 @@ export function bridgeRemoteDesktopDataLane(
     videos.clear()
     attempts.clear()
     offControl()
+    offClip()
     offVideo()
   }
 }

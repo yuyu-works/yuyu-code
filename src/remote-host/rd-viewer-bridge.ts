@@ -83,7 +83,14 @@ export function attachRemoteDesktopViewerPort(
     const msg = raw as RemoteDesktopViewerOutbound
     if (msg.type === 'close') cleanup()
     else if (msg.type === 'rd-consent') answerConsent?.(msg.allow === true)
-    else if (msg.type === 'control' && msg.message && typeof msg.message === 'object') {
+    else if (msg.type === 'clip' && session) {
+      const reply = (ok: boolean) =>
+        sendToRenderer({ type: 'clip.written', serial: msg.serial, ok })
+      void session.writeClip(msg.viewerId, msg.data).then(
+        () => reply(true),
+        () => reply(false),
+      )
+    } else if (msg.type === 'control' && msg.message && typeof msg.message === 'object') {
       session?.control(msg.message)
     }
   })

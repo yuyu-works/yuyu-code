@@ -20,9 +20,9 @@ export function ClipboardBanner({
   host: string
   notice: ClipboardNotice
 }) {
-  const { t } = useTranslation('remoteDesktop')
+  const { t } = useTranslation(['remoteDesktop', 'common'])
   useEffect(() => {
-    if (notice.kind !== 'long') return
+    if (!['long', 'large', 'stored'].includes(notice.kind)) return
     const timer = setTimeout(() => dismissRemoteDesktopClipboardNotice(hostId), LONG_SHOWN_MS)
     return () => clearTimeout(timer)
   }, [hostId, notice])
@@ -32,17 +32,26 @@ export function ClipboardBanner({
       <span className="k-rd-banner__lead">
         <Icon icon={InformationCircleIcon} size={15} />
         <span>
-          {notice.kind === 'long'
-            ? t('viewer.clipboard.long')
-            : t('viewer.clipboard.blocked', { host })}
+          {notice.kind === 'progress'
+            ? t('viewer.clipboard.progress', { percent: notice.percent })
+            : t(`viewer.clipboard.${notice.kind}`, { host })}
         </span>
       </span>
-      {notice.kind === 'blocked' && (
+      {notice.kind === 'progress' && (
+        <button type="button" className="k-rd-btn" onClick={notice.cancel}>
+          {t('common:actions.cancel')}
+        </button>
+      )}
+      {(notice.kind === 'blocked' || notice.kind === 'imageBlocked') && (
         <button
           type="button"
           className="k-rd-btn"
           data-v="primary"
-          onClick={() => copyRemoteDesktopText(hostId, notice.text)}
+          onClick={() =>
+            notice.kind === 'blocked'
+              ? copyRemoteDesktopText(hostId, notice.text)
+              : void notice.retry()
+          }
         >
           {t('viewer.clipboard.copy')}
         </button>

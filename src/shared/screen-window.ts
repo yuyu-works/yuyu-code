@@ -86,7 +86,7 @@ export interface ScreenWindowInvokes {
   'screen-window:target': { args: []; result: ScreenHandover | null }
   /** This computer's clipboard, for a page that shows another one's screen. */
   'remote-desktop:read-clipboard': { args: []; result: ClipboardText }
-  'remote-desktop:write-clipboard': { args: [text: string]; result: void }
+  'remote-desktop:write-clipboard': { args: [text: string | Uint8Array]; result: void }
   'remote-desktop:system-keys': { args: [id: number, enabled: boolean]; result: void }
   'remote-desktop:open-accessibility': { args: []; result: void }
 }

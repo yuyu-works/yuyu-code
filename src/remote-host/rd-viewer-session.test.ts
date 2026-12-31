@@ -207,6 +207,7 @@ class Host {
   rate = false
   privacy = false
   /** Newer hosts give a viewer the control of the one it names, by the owner's leave. */
+  readonly shared: boolean[] = []
   handsOver = false
   /** What it answers every viewer with. */
   refusal: PortError | null = null
@@ -214,7 +215,13 @@ class Host {
   open(
     stream: Stream,
     channel: string,
-    meta: { viewerId: string; mode: RemoteDesktopMode; replaces?: string; displayIndex?: number },
+    meta: {
+      viewerId: string
+      clipboard?: boolean
+      mode: RemoteDesktopMode
+      replaces?: string
+      displayIndex?: number
+    },
   ): void {
     const id = meta.viewerId
     if (channel !== REMOTE_DESKTOP_CONTROL_CHANNEL) {
@@ -224,6 +231,7 @@ class Host {
       if (!stream.line.dark) for (const kind of ['config', 'key'] as const) this.frame(id, kind)
       return
     }
+    this.shared.push(meta.clipboard === true)
     const viewer: Viewer = {
       id,
       mode: 'view',
@@ -748,6 +756,12 @@ describe('moving a picture from a relay to a better way', () => {
   const frames = (t: Awaited<ReturnType<typeof relayed>>) =>
     t.of('video').map(({ message }) => message.packet)
 
+  it('keeps clipboard negotiation on the replacement control route', async () => {
+    const t = await relayed(6000, { clipboard: true })
+    await passed(6000)
+    expect(t.host.shared).toEqual([true, true])
+    expect(t.of('clip').every(({ message }) => !message.open)).toBe(true)
+  })
   it('waits until it answers steadily, and never leaves a gap in the picture', async () => {
     const t = await relayed(6_000)
     const [node] = t.viewers()

@@ -46,7 +46,7 @@ import {
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
-import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import { deviceClipboard } from './remote-desktop-clipboard'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { PointerMoves, roundedPosition } from '@shared/remote-desktop-moves'
 import {
@@ -470,6 +470,7 @@ function sendPause(entry: ManagedSession, paused: boolean): void {
 /** Sends input in the order it was given, a paste that is not on its way yet included. */
 function sendInputToEntry(entry: ManagedSession, event: RemoteDesktopInputEvent): void {
   const epoch = entry.connectEpoch
+  entry.clipboard.noteInput(event)
   const generation = entry.clipboard.generation
   const send = () => {
     if (
@@ -513,23 +514,11 @@ function sendReleaseAllToEntry(entry: ManagedSession): void {
   void transport.request(entry.hostId, 'remoteDesktop.releaseAll', { viewerId: id }).catch(() => {})
 }
 
-/** A page in a browser may not look at the clipboard, and write only when the browser lets it. */
-const PAGE_CLIPBOARD: RemoteDesktopOwnClipboard = {
-  read: async () => ({ kind: 'none' }),
-  write: async (text) => navigator.clipboard.writeText(text),
-}
-
-function deviceClipboard(): RemoteDesktopOwnClipboard {
-  const own = window.kettu.remoteDesktop.clipboard
-  return own ? { read: own.read, write: writesElsewhere(own.write) } : PAGE_CLIPBOARD
-}
-
 function clipboardOf(entry: () => ManagedSession): ViewerClipboard {
   return new ViewerClipboard({
-    own: {
-      read: async () => deviceClipboard().read(),
-      write: async (text, signal) => deviceClipboard().write(text, signal),
-    },
+    own: deviceClipboard(),
+    active: () => entry().snapshot.mode === 'control' && entry().snapshot.sharesClipboard,
+    aim: (id) => entry().binary?.send({ type: 'clipboard.target', id }),
     send: (part) => entry().binary?.send(part),
     type: (event) => sendInputNow(entry(), event),
     say: (clipboardNotice) => {
@@ -1249,6 +1238,8 @@ function startConnection(
       case 'clipboard':
         void entry.clipboard.receive(msg)
         break
+      case 'clipboard.image':
+        return entry.clipboard.imageStatus(msg.status, msg.id)
       case 'clipboard.long':
         commitSnapshot(entry, { clipboardNotice: { kind: 'long' } })
         break
@@ -1281,6 +1272,9 @@ function startConnection(
     entry.binaryUnsub = binary.onMessage((inbound) => {
       if (entry.connectEpoch !== epoch || entry.binary !== binary) return
       switch (inbound.type) {
+        case 'clip':
+          if (binary.writeClip) entry.clipboard.lane(inbound, binary.writeClip)
+          break
         case 'rd-consent': {
           if (!entry.snapshot.attached || !binary.answerConsent) {
             disconnectRemoteDesktopSession(entry.hostId, 'cancelled')
@@ -1328,6 +1322,8 @@ function startConnection(
           applyBinaryControl(inbound.message)
           break
         case 'video':
+          if (entry.snapshot.routeKind?.includes('relay'))
+            entry.clipboard.picture(inbound.packet.payload.length)
           processVideoPacket(entry, inbound.packet)
           break
         case 'fallback-rpc':
@@ -1808,9 +1804,11 @@ function controlled(
 }
 
 /** The user pasted `text` on the computer's screen. */
-export function pasteIntoRemoteDesktop(hostId: string | null, text: string): void {
+export function pasteIntoRemoteDesktop(hostId: string | null, text: string, image?: File): void {
   const entry = controlled(hostId)
   entry?.wheel?.finish()
+  if (!text && image && entry?.snapshot.sharesClipboard)
+    return void entry.clipboard.pasteImage(image)
   void entry?.clipboard.paste(text, entry.binary !== null && entry.snapshot.sharesClipboard)
 }
 
@@ -1830,10 +1828,7 @@ export function dismissRemoteDesktopClipboardNotice(hostId: string | null): void
   if (entry) commitSnapshot(entry, { clipboardNotice: null })
 }
 
-/**
- * Plans and transmits a viewer keyboard event with per-session pressed-key tracking and stale
- * modifier reconciliation. Returns whether the DOM event should be prevented/stopped locally.
- */
+/** Returns whether the DOM event should be intercepted. */
 export function sendRemoteDesktopKeyEvent(
   hostId: string | null,
   action: 'down' | 'up',
@@ -1843,13 +1838,13 @@ export function sendRemoteDesktopKeyEvent(
   const entry = controlled(hostId, action)
   if (!entry) return false
   if (action !== 'down' || !repeatedRemoteDesktopModifier(key)) entry.wheel?.finish()
+  const share = entry.clipboard.connected && entry.snapshot.sharesClipboard
   const plan = entry.keyTracker.plan(action, key, {
     mode: entry.snapshot.mode,
     captureShortcuts: options?.captureShortcuts,
+    pasteModifier: share ? (window.kettu.platform === 'darwin' ? 'meta' : 'ctrl') : undefined,
   })
-  for (const event of plan.events) {
-    sendInputToEntry(entry, event)
-  }
+  for (const event of plan.events) sendInputToEntry(entry, event)
   return plan.intercept
 }
 
