@@ -2801,7 +2801,10 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       action: 'remove',
     })
     expect(removed.ok).toBe(true)
-    const ownerProj = owner.snapshot().byTeamId[teamId]!.projects[0]!
+    const afterRemoval = owner.snapshot().byTeamId[teamId]!
+    expect(afterRemoval.summary.memberCount).toBe(1)
+    expect(afterRemoval.members.map((m) => m.accountId)).toEqual([ownerId])
+    const ownerProj = afterRemoval.projects[0]!
     expect(ownerProj.rekeyPending).toBe(false)
     expect(ownerProj.writesPaused).toBe(false)
     expect(ownerProj.members.map((m) => m.accountId)).toEqual([ownerId])
