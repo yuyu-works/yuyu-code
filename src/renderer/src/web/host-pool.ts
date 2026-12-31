@@ -112,7 +112,11 @@ function failure(code: PortErrorCode, message: string): LinkError {
   return { name: 'PortRequestError', code, message }
 }
 
-const offline = (): LinkError => failure('host_offline', 'The host is not connected')
+// Only the checks before link.request can say the computer never received a write.
+const offline = (): LinkError => ({
+  ...failure('host_offline', 'The host is not connected'),
+  data: 'not_sent',
+})
 
 function base64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))

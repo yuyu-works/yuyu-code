@@ -34,7 +34,6 @@ import {
   resolveNewRoutineTargetHost,
   validateNewRoutineSubmission,
   type AgentAvailability,
-  type NewRoutineFormDraft,
 } from '@shared/routine-new-draft'
 import {
   keptRunFields,
@@ -110,7 +109,7 @@ import {
   windowHost,
 } from '@renderer/stores/window-host'
 import { DeliveryField } from './delivery-field'
-import { useRoutineCreation } from './use-routine-creation'
+import { useRoutineCreation, useRoutineDraft, type CreationDraft } from './use-routine-creation'
 import { routineExample, type RoutineExampleId } from './examples'
 import { Head, Notice, Row, Select, SettingsStyles } from './kit'
 import {
@@ -185,9 +184,11 @@ function NewRoutine({
     botId: bot,
     projectPath: initialProjectPath,
   })
+  const page = useRoutineDraft(draftKey)
   return (
     <NewRoutineForm
-      key={draftKey}
+      key={`${page.key}:${draftKey}`}
+      page={page}
       fixedHost={fixedHost}
       draftKey={draftKey}
       example={example}
@@ -199,6 +200,7 @@ function NewRoutine({
 }
 
 function NewRoutineForm({
+  page,
   fixedHost,
   draftKey,
   example,
@@ -206,6 +208,7 @@ function NewRoutineForm({
   bot,
   initialProjectPath,
 }: {
+  page: ReturnType<typeof useRoutineDraft>
   fixedHost: string | null | undefined
   draftKey: string
   example: RoutineExampleId | null
@@ -329,37 +332,10 @@ function NewRoutineForm({
     dirtyRef.current = true
   }
 
-  const currentDraft: NewRoutineFormDraft = {
-    key: draftKey,
-    hostScope,
-    hostId,
-    name,
-    prompt,
-    projectPath,
-    projectChosen,
-    agentId,
-    userPickedAgent,
-    values,
-    timeLimit,
-    kept,
-    scope,
-    botFullAccess,
-    readRoots,
-    permissionMode,
-    allowSubsessions,
-    botId,
-    ...(botId !== null && inheritBotAgent ? { inheritBotAgent: true } : {}),
-    ...(botId !== null && reportPolicy !== undefined ? { reportPolicy } : {}),
-    deliverTo,
-    schedule,
-  }
-  const creation = useRoutineCreation({ draft: currentDraft, discarding: discardingRef, setError })
-  const { creating, retry } = creation
-
-  // 持续同步未提交的新建例程表单草稿，按主机作用域隔离存储，切去其他会话或主机再返回时恢复。
-  useEffect(() => {
-    if (discardingRef.current || !dirtyRef.current || projectHostMismatch || !hostKnown) return
-    setNewRoutineDraft({
+  const creation = page.draftFor(draftKey, hostId)
+  const currentDraft = useMemo<CreationDraft>(
+    () => ({
+      ...(creation.id !== undefined ? { draftId: creation.id } : {}),
       key: draftKey,
       hostScope,
       hostId,
@@ -382,33 +358,44 @@ function NewRoutineForm({
       ...(botId !== null && reportPolicy !== undefined ? { reportPolicy } : {}),
       deliverTo,
       schedule,
-    })
-  }, [
-    draftKey,
-    hostScope,
-    hostId,
-    projectHostMismatch,
-    hostKnown,
-    name,
-    prompt,
-    projectPath,
-    projectChosen,
-    agentId,
-    userPickedAgent,
-    values,
-    timeLimit,
-    kept,
-    scope,
-    botFullAccess,
-    readRoots,
-    permissionMode,
-    allowSubsessions,
-    botId,
-    inheritBotAgent,
-    reportPolicy,
-    deliverTo,
-    schedule,
-  ])
+    }),
+    [
+      creation.id,
+      draftKey,
+      hostScope,
+      hostId,
+      name,
+      prompt,
+      projectPath,
+      projectChosen,
+      agentId,
+      userPickedAgent,
+      values,
+      timeLimit,
+      kept,
+      scope,
+      botFullAccess,
+      readRoots,
+      permissionMode,
+      allowSubsessions,
+      botId,
+      inheritBotAgent,
+      reportPolicy,
+      deliverTo,
+      schedule,
+    ],
+  )
+
+  const { creating, noReply } = useRoutineCreation(creation, {
+    draft: currentDraft,
+    discarding: discardingRef,
+    setError,
+  })
+
+  useEffect(() => {
+    if (discardingRef.current || !dirtyRef.current || projectHostMismatch || !hostKnown) return
+    setNewRoutineDraft(currentDraft)
+  }, [currentDraft, projectHostMismatch, hostKnown])
 
   useBackOnEscape()
   useEffect(() => {
@@ -482,10 +469,11 @@ function NewRoutineForm({
     const targetHostId = validation.hostId
     const submittedDraft = currentDraft
     if (!creation.begin()) return
+    if (creation.id !== undefined) setNewRoutineDraft(submittedDraft)
     setError(null)
     try {
       const entry = optionsOn(useAgentOptionsStore.getState(), targetHostId)[agentId]
-      const routine = await creation.create(
+      const routine = await useRoutinesStore.getState().create(
         {
           name: name.trim(),
           prompt,
@@ -518,7 +506,7 @@ function NewRoutineForm({
         mounted: form !== null && !form.discarding.current,
         submitted: submittedDraft,
         current: form?.draft ?? submittedDraft,
-        storedDraft: readFormDraft<NewRoutineFormDraft>(draftKey),
+        storedDraft: readFormDraft<CreationDraft>(draftKey),
       })
       if (completion.navigate && form) {
         form.discarding.current = true
@@ -538,15 +526,17 @@ function NewRoutineForm({
         )
       }
     } catch (failure) {
+      if (creation.lostReply(failure)) return
       const form = creation.current()
       if (form) form.setError(errorMessage(failure))
       else toast(errorMessage(failure), undefined, { tone: 'warning' })
     } finally {
-      creation.finish()
+      creation.progress.setState({ creating: false })
     }
   }
 
   const cancelNew = () => {
+    page.cancel()
     discardingRef.current = true
     clearNewRoutineDraft(draftKey)
     openRoutines({ toList: true, restoreScroll: true })
@@ -662,14 +652,19 @@ function NewRoutineForm({
       }
     >
       {away && <WindowHostAway read />}
-      {(retry || error) && (
+      {(noReply || error) && (
         <Notice
           tone="red"
           mark={<Icon icon={Alert02Icon} size={16} />}
-          title={retry ? t('page.loadFailed') : undefined}
-          action={retry && <Button onClick={retry.check}>{t('page.retry')}</Button>}
+          action={
+            noReply && (
+              <Button onClick={() => openRoutines({ toList: true })}>
+                {t('routine.openList')}
+              </Button>
+            )
+          }
         >
-          {retry?.message ?? error}
+          {noReply ? t('routine.createNoReply') : error}
         </Notice>
       )}
       <AwayContent away={away}>
