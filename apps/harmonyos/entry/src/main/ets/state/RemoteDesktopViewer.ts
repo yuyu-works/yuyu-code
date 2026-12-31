@@ -737,8 +737,8 @@ export class RemoteDesktopViewer {
     if (type === 'session.ready' || type === 'displays.changed') {
       if (!display(e.activeDisplayIndex)) { this.close('disconnected'); return; }
       if (type === 'displays.changed') this.reportsDisplays = true;
-      const screens = Array.isArray(e.displays) ? this.listDisplays(e.displays) : [];
-      const restored = this.restoreMissingDisplay(screens, e.activeDisplayIndex);
+      const screens = Array.isArray(e.displays) ? this.listDisplays(e.displays, e.activeDisplayIndex) : [];
+      const restored = this.restoreMissingDisplay(e.activeDisplayIndex);
       this.reportedScreen = e.activeDisplayIndex;
       this.reportedId = displayId(this.displays.get(this.reportedScreen));
       const requested = this.rollingBack ? undefined : this.locateDisplay(screens, this.selecting, this.selectedId);
@@ -746,8 +746,10 @@ export class RemoteDesktopViewer {
       const pending = requested !== undefined && requested !== e.activeDisplayIndex &&
         (!screens.length || screens.includes(requested));
       this.state.screens = screens.length ? screens : Array.from(this.displays.keys());
-      if (!this.state.screens.includes(e.activeDisplayIndex)) this.state.screens.push(e.activeDisplayIndex);
-      // Either report can confirm the selection. An empty list does not prove an unplug.
+      if (!this.missingDisplay && !this.state.screens.includes(e.activeDisplayIndex)) {
+        this.state.screens.push(e.activeDisplayIndex);
+      }
+      // Either report can confirm the selection.
       if (pending) {
         this.waitForReport(requested);
       } else {
@@ -843,18 +845,7 @@ export class RemoteDesktopViewer {
       if ((e.code === 'screen_unlocked' || e.code === 'screen_saver_cleared') && this.pendingRecovery) {
         this.recoverPicture(this.pendingRecovery);
       }
-      if (e.code === 'no_active_display') {
-        this.missingDisplay = true;
-        // Packets queued before ready belong to the removed display, even
-        // if ready later reports a new display at the same index.
-        this.earlyVideo = [];
-        this.earlyBytes = 0;
-        this.interruptDisplay(false);
-        this.clearDecodeRetry();
-        this.pendingRecovery = undefined;
-        this.leaveDisplay();
-        this.release();
-      }
+      if (e.code === 'no_active_display') this.loseDisplay();
       if (e.code === 'permission_lost') { this.close('permission'); return; }
     }
     this.publish();
@@ -1500,8 +1491,30 @@ export class RemoteDesktopViewer {
     else if (this.legacy) this.send(this.client!.setQuality(this.id, quality));
   }
 
-  // An empty or malformed list cannot establish that a monitor was unplugged.
-  private listDisplays(rows: DesktopEvent[]): number[] {
+  // The host may delay the notice across a short unplug. Stop input at the
+  // first signal and keep that capture cutoff when the notice follows.
+  private loseDisplay(): void {
+    if (this.missingDisplay && !this.displays.size) return;
+    this.missingDisplay = true;
+    // A late selection receipt or rollback can use only a list received after this loss.
+    this.displays.clear();
+    this.state.screens = [];
+    // Packets queued before ready belong to the removed display, even
+    // if ready later reports a new display at the same index.
+    this.earlyVideo = [];
+    this.earlyBytes = 0;
+    this.interruptDisplay(false);
+    this.clearDecodeRetry();
+    this.pendingRecovery = undefined;
+    this.leaveDisplay();
+    this.release();
+  }
+
+  private listDisplays(rows: DesktopEvent[], active?: number): number[] {
+    // Some hosts never list screens, or acknowledge a switch by index alone.
+    if (!rows.length && this.displays.size && (active === undefined || active !== this.selecting)) {
+      this.loseDisplay();
+    }
     const screens: number[] = [];
     for (const item of rows) {
       const row = record(item);
@@ -1522,16 +1535,20 @@ export class RemoteDesktopViewer {
 
   // Lock and screen saver notices can replace the message without bringing
   // the display back. Only a fresh list can start a new presentation.
-  private restoreMissingDisplay(screens: number[], index: number): boolean {
-    if (!this.missingDisplay || !screens.includes(index)) return false;
+  private restoreMissingDisplay(index: number): boolean {
+    if (!this.missingDisplay || !this.displays.has(index)) return false;
     this.missingDisplay = false;
+    this.state.screens = Array.from(this.displays.keys());
     if (this.state.notice === 'no_active_display') this.state.notice = '';
     return true;
   }
 
   private displayStatus(rows: DesktopEvent[]): void {
     const screens = this.listDisplays(rows);
-    if (!screens.length) return;
+    if (!screens.length) {
+      if (this.missingDisplay) this.publish();
+      return;
+    }
     if (this.rollingBack) {
       this.restoreDisplay();
       this.publish();
@@ -1553,7 +1570,7 @@ export class RemoteDesktopViewer {
     }
     if (this.selecting !== undefined) return;
     this.binary?.displayStatus(rows);
-    const restored = this.restoreMissingDisplay(screens, this.state.screen);
+    const restored = this.restoreMissingDisplay(this.state.screen);
     if (this.display.replaced(rows) || restored) {
       this.displayRevision++;
       this.release();
@@ -1574,8 +1591,9 @@ export class RemoteDesktopViewer {
       this.waitForReport(this.reportedScreen);
       return;
     }
+    const restored = this.restoreMissingDisplay(index);
     const changed = this.display.report(index, Array.from(this.displays.values()));
-    if (this.selecting === undefined && !changed) return;
+    if (this.selecting === undefined && !changed && !restored) return;
     if (this.streaming()) {
       this.displayRevision++;
       this.release();
@@ -1696,6 +1714,7 @@ export class RemoteDesktopViewer {
         const receiptId = this.selectedId ?? id;
         const target: DesktopEvent = { index, id: receiptId };
         this.display.report(index, [target]);
+        this.restoreMissingDisplay(index);
         this.changeDisplay(index, receiptId);
       } else {
         this.rollingBack = true;

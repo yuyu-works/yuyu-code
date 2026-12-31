@@ -234,12 +234,13 @@ test('the keyboard returns the side strip but keeps its key row, safe insets and
 });
 
 // Keep the mounted stage and canvas, but let a real viewer publish readiness
-// and send input over the legacy connection. The test controls presentation.
-async function connected(t) {
+// and send input. The test controls presentation.
+async function connected(t, binary = false) {
   const f = desktop(t);
   const viewerId = 'mouse';
+  f.now = 1000;
   const viewer = new RemoteDesktopViewer({
-    ...f.output, nowMs: () => 1000, log() {}, depth: () => 0, video() {},
+    ...f.output, nowMs: () => f.now, log() {}, depth: () => 0, video() {},
     resetDisplay(draw) { f.present = draw; },
   }, '1.1.1');
   f.stage.viewer = viewer;
@@ -247,7 +248,7 @@ async function connected(t) {
   f.notice = code => f.emit('notice', { code });
   f.frame = (seq, displayIndex = 0) => f.emit('frame', { seq, displayIndex, kind: 'jpeg', data: Uint8Array.of(seq),
     timestampUs: seq * 1000, width: 1600, height: 900, cursorIncluded: false, hardwareEncoded: false });
-  await viewer.start({
+  const binding = {
     allowed: () => true, dispose() {}, options: { host: { id: 'mac' } },
     link: { hostId: 'mac', route: 'direct', features: [], async request(method, params) {
       if (method === 'remoteDesktop.status') return { supported: true, installed: true, enabled: true, permissionsReady: true };
@@ -256,8 +257,46 @@ async function connected(t) {
       if (method === 'remoteDesktop.input') f.sent.push(params.event);
       return { ok: true };
     } },
-  }, new DesktopChoices(), false);
+  };
+  if (binary) await connectStreams(t, f, viewer, binding);
+  else await viewer.start(binding, new DesktopChoices(), false);
   return f;
+}
+
+async function connectStreams(t, f, viewer, binding) {
+  const decoder = new kit.RemoteDesktopControlDecoder();
+  const phone = new kit.StreamMux({ role: 'initiator', transport: { async send(frame) { host.receive(frame); } } });
+  const host = new kit.StreamMux({
+    role: 'responder', transport: { async send(frame) { phone.receive(frame); } },
+    onIncoming({ open, accept }) {
+      const stream = accept();
+      if (open.target.channel === 'rd/control') {
+        stream.onData(bytes => {
+          for (const m of decoder.push(bytes).messages) if (m.type === 'input') f.sent.push(m.event);
+          stream.consume(bytes.length);
+        });
+        f.control = (type, data) => stream.write(kit.encodeRemoteDesktopControlMessage({
+          type, viewerId: open.meta.viewerId, ...data,
+        }));
+      } else {
+        assert.equal(open.target.channel, 'rd/video');
+        f.frame = seq => stream.write(kit.encodeRemoteDesktopVideoFrame({
+          seq, displayIndex: 0, kind: 'jpeg', timestampUs: seq * 1000, width: 1600, height: 900,
+          cursorIncluded: false, hardwareEncoded: false, payload: Uint8Array.of(seq),
+        }));
+      }
+    },
+  });
+  t.after(() => { phone.close(); host.close(); });
+  const dial = t.mock.method(kit.ClientDataLane, 'dial', async (options, request) => {
+    options.onStage('direct');
+    await request.attach(phone);
+    return phone;
+  });
+  binding.link.features = [kit.DATA_LANE_FEATURE];
+  await viewer.start(binding, new DesktopChoices(), false);
+  dial.mock.restore();
+  await f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0 }] });
 }
 
 function tap(f, x, y) {
@@ -365,6 +404,51 @@ for (const pad of [false, true]) {
     assert.equal(f.sent.filter(e => e.kind === 'key').length, 2);
     assert.deepEqual(f.sent[0].modifiers, ['shift']);
     assert.ok(f.sent.slice(1).every(e => !e.modifiers?.includes('shift')));
+  });
+}
+
+for (const binary of [false, true]) {
+  test('empty display list blocks the canvas until a fresh draw without a notice on ' +
+    (binary ? 'paired streams' : 'legacy events'), async t => {
+    const f = await connected(t, binary);
+    const display = { index: 0, id: 10 };
+    const report = displays => {
+      const data = { activeDisplayIndex: 0, displays };
+      return binary ? f.control('displays.changed', data) : f.emit('displays', data);
+    };
+    const attempt = async blocked => {
+      f.click();
+      f.wheel();
+      await setImmediate();
+      if (blocked) assert.deepEqual(f.sent, []);
+      assert.equal(f.canvas().mouseReady, !blocked);
+    };
+    await report([display]);
+    await f.frame(5000);
+    f.present();
+    assert.equal(f.canvas().mouseReady, true);
+    const old = f.present;
+    f.now += 500;
+    await report([]);
+    assert.equal(f.stage.info.notice, '');
+    await attempt(true);
+    await report([display]);
+    old();
+    await attempt(true);
+    for (const time of [5480, 5500]) {
+      await f.frame(time);
+      f.present();
+      await attempt(true);
+    }
+    const stale = f.present;
+    f.now += 100;
+    await f.frame(5600);
+    stale();
+    await attempt(true);
+    f.present();
+    await attempt(false);
+    assert.deepEqual(f.buttons(), ['left down', 'left up']);
+    assert.equal(f.sent.filter(e => e.kind === 'wheel').length, 1);
   });
 }
 

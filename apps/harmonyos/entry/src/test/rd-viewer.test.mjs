@@ -225,6 +225,110 @@ test('mouse readiness requires a presented picture from the current display, eve
   assert.equal(f.state.hasPicture, true);
 });
 
+for (const source of ['status', 'displays.changed', 'session.ready']) {
+  test('empty display list from ' + source + ' retires held and queued input without inventing a notice', async t => {
+    const f = await binary(t);
+    const report = rows => {
+      if (source === 'status') f.emit('status', { status: { ...ready, displays: rows } });
+      else f.control(source, { activeDisplayIndex: 0, mode: 'control', displays: rows });
+    };
+    const inputs = () => f.messages.filter(m => m.type === 'input').map(m => m.event);
+    f.ready();
+    f.video(5000);
+    f.presented();
+    const down = buttonEvent('down');
+    f.viewer.input(down);
+    const read = Promise.withResolvers();
+    f.viewer.paste('darwin', () => read.promise);
+    f.viewer.input({ kind: 'wheel', deltaX: 0, deltaY: 40 });
+    f.now += 500;
+    report([]);
+    assert.equal(f.state.notice, '');
+    assert.deepEqual(f.state.screens, []);
+    assert.equal(f.state.hasPicture, false);
+    assert.equal(f.state.awaitingWake, false);
+    f.viewer.input(move);
+    f.video(5501);
+    f.presented();
+    assert.equal(f.state.hasPicture, false);
+    assert.deepEqual(f.packets.map(p => p.seq), [5000]);
+    await setImmediate();
+    assert.equal(f.messages.filter(m => m.type === 'input.releaseAll').length, 1);
+    f.now += 100; // The delayed banner must not move the original capture cutoff.
+    f.control('notice', { code: 'no_active_display' });
+    assert.equal(f.state.notice, 'no_active_display');
+    assert.equal(f.messages.filter(m => m.type === 'input.releaseAll').length, 1);
+    f.control('notice', { code: 'screen_locked' });
+    f.control('notice', { code: 'screen_unlocked' });
+    f.viewer.input(enterKey);
+    report(displays);
+    f.video(5502);
+    f.viewer.input(enterKey);
+    f.presented();
+    read.resolve({ text: 'too late', shareable: false });
+    await setImmediate();
+    assert.equal(f.state.hasPicture, true);
+    assert.deepEqual(f.state.screens, [0, 1]);
+    assert.deepEqual(inputs(), [down]);
+    f.viewer.input(enterKey);
+    await setImmediate();
+    assert.deepEqual(inputs(), [down, enterKey]);
+  });
+}
+
+for (const accepted of [true, false]) {
+  test('empty display list followed by a fresh status before a legacy selection ' +
+    (accepted ? 'receipt' : 'failure'), async t => {
+    const f = fixture(t);
+    const reply = Promise.withResolvers();
+    f.answers.selectDisplay = () => reply.promise;
+    await f.start();
+    f.frame(5000);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    f.now += 500;
+    f.emit('status', { status: { ...ready, displays: [] } });
+    f.emit('status', { status: { ...ready, displays } });
+    const target = accepted ? 1 : 0;
+    f.frame(5501, target);
+    assert.deepEqual(f.packets.map(p => p.seq), [5000]);
+    if (accepted) reply.resolve({ activeDisplayIndex: 1 });
+    else reply.reject(new Error('selection failed'));
+    await setImmediate();
+    f.frame(5500, target);
+    f.presented();
+    assert.equal(f.state.hasPicture, false);
+    f.frame(5600, target);
+    assert.equal(f.state.hasPicture, false);
+    f.presented();
+    assert.equal(f.state.hasPicture, true);
+    assert.equal(f.state.screen, target);
+    assert.deepEqual(f.packets.map(p => p.seq), [5000, 5600]);
+  });
+}
+
+test('empty display list is harmless before enumeration and as an index-only selection receipt', async t => {
+  const f = await binary(t);
+  f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [] });
+  f.control('displays.changed', { activeDisplayIndex: 0, displays: [] });
+  f.video(1);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  f.control('displays.changed', { activeDisplayIndex: 0, displays });
+  for (const data of [{}, { displays: null }, { displays: [{ index: -1 }] }]) {
+    f.control('displays.changed', { activeDisplayIndex: 0, ...data });
+    assert.equal(f.state.hasPicture, true);
+  }
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: [] });
+  f.video(2, 1);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: [] });
+  assert.equal(f.state.hasPicture, false);
+});
+
 for (const clock of ['continuous', 'restarted', 'untimed']) {
   test(`restoring the same display ignores pre-removal JPEGs until a fresh draw (${clock})`, async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -1191,7 +1295,9 @@ for (const source of ['empty list', 'full list', 'index-only receipt']) {
 }
 
 for (const when of ['before failure', 'during decode', 'moved', 'ambiguous', 'empty list']) {
-  test('legacy rollback follows the last available display: ' + when, async t => {
+  const title = when === 'empty list' ? 'empty display list keeps a legacy rollback waiting for the same screen' :
+    'legacy rollback follows the last available display: ' + when;
+  test(title, async t => {
     const f = fixture(t);
     const a = { index: 0, id: 10 };
     const b = { index: 1, id: 11 };
@@ -1225,6 +1331,13 @@ for (const when of ['before failure', 'during decode', 'moved', 'ambiguous', 'em
       f.frame(5, 1);
       assert.equal(f.packets.length, 2);
       f.emit('displays', { activeDisplayIndex: 0, displays: next });
+    }
+    if (when === 'empty list') {
+      // The failed selection resolves the index, but cannot restore a removed screen.
+      f.frame(5, active);
+      f.presented();
+      assert.equal(f.state.hasPicture, false);
+      f.emit('status', { status: { ...ready, displays: [a, b] } });
     }
     f.viewer.input(move);
     assert.equal(f.sent('input').length, 0);
