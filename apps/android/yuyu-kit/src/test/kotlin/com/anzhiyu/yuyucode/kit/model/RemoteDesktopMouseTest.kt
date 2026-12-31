@@ -179,6 +179,36 @@ class RemoteDesktopMouseTest {
     }
 
     @Test
+    fun keyboardBoundsKeepTheStationaryPointerAtBothVisibleEdges() {
+        for (zoom in listOf(2f, 1.05f)) {
+            viewport = TrackpadViewportState(zoom = zoom)
+            area = DesktopMouseArea(0f, 0f, 800f, 450f, 0f, 0f, 800f, 450f)
+            point(Kind.MOVE, x = 400f, y = 100f)
+            area = area.copy(clearBottom = 250f)
+            viewport = mouse.relayout(400f, 100f, viewport, area)
+            fun project(y: Float) = area.top + area.height * viewport.desktopToViewportNormalized(0.5f, y).second
+            fun pan(pointer: Float, desktop: Float, edge: Float) {
+                point(Kind.MOVE, x = 400f, y = pointer)
+                repeat(120) {
+                    viewport = mouse.step(viewport, area, 0.016f)
+                    assertEquals(pointer, project(viewport.cursorY), 0.001f)
+                }
+                assertEquals(edge, project(desktop), 0.001f)
+                val count = sent.size
+                repeat(10) { assertEquals(viewport, mouse.step(viewport, area, 0.016f)) }
+                assertEquals(count, sent.size)
+            }
+            pan(245f, 1f, 250f)
+            pan(5f, 0f, 0f)
+            pan(245f, 1f, 250f)
+            area = area.copy(clearBottom = 450f)
+            viewport = mouse.relayout(400f, 245f, viewport, area)
+            assertEquals(245f, project(viewport.cursorY), 0.001f)
+            pan(445f, 1f, 450f)
+        }
+    }
+
+    @Test
     fun relayoutReaimsThePointerWithoutChangingButtonOwnershipOrWakingAnOldMouse() {
         point(Kind.BUTTON, 2)
         val active = mouse.revision

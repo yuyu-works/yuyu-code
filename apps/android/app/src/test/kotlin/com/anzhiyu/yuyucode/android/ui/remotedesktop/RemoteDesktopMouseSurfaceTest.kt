@@ -245,15 +245,27 @@ class RemoteDesktopMouseSurfaceTest {
         dispatch(MotionEvent.ACTION_HOVER_ENTER, 200f, y = 295f)
         val before = view.panY
         area.value = area.value.copy(top = -23f)
-        idle(1000)
-        assertTrue(surface.overPicture)
+        fun atLimit(pointerY: Float, desktopY: Float, edgeY: Float) {
+            idle(1500)
+            assertTrue(surface.overPicture)
+            fun project(y: Float) = area.value.top + area.value.height *
+                view.desktopToViewportNormalized(view.cursorX, y).second
+            assertEquals(edgeY, project(desktopY), 0.001f)
+            assertEquals(pointerY, project(view.cursorY), 0.001f)
+            assertEquals(view.cursorY.toDouble(), sent.filterIsInstance<MouseMove>().last().y, 0.0001)
+            val count = sent.size
+            idle(200)
+            assertEquals(count, sent.size)
+        }
+        atLimit(295f, 1f, 300f)
         assertTrue(view.panY > before)
-        assertEquals(0.75f, view.panY, 0.0001f)
-        val y = view.desktopToViewportNormalized(view.cursorX, view.cursorY).second
-        assertEquals(295f, area.value.top + area.value.height * y, 0.001f)
-        val count = sent.size
-        idle(100)
-        assertEquals(count, sent.size)
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 200f, y = 5f)
+        atLimit(5f, 0f, 0f)
+
+        area.value = area.value.copy(top = 0f, clearBottom = 400f)
+        atLimit(5f, 0f, 0f)
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 200f, y = 395f)
+        atLimit(395f, 1f, 400f)
     }
 
     @Test

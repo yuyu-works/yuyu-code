@@ -111,6 +111,8 @@ data class TrackpadViewportArea(
     val top: Float = 0f,
     val right: Float = 1f,
     val bottom: Float = 1f,
+    /** An absolute mouse must reach the visible edge even just above fit zoom. */
+    val exactVerticalBounds: Boolean = false,
 )
 
 /**
@@ -156,11 +158,12 @@ data class TrackpadViewportState(
     /** At its smallest the picture stays in its place, whatever covers it there. */
     private fun areaAt(zoom: Float): TrackpadViewportArea {
         val part = ((zoom - MIN_ZOOM) / FULL_AREA_ZOOM_STEP).coerceIn(0f, 1f)
+        val vertical = if (area.exactVerticalBounds && zoom > MIN_ZOOM) 1f else part
         return TrackpadViewportArea(
             left = sanitize(area.left, 0f) * part,
-            top = sanitize(area.top, 0f) * part,
+            top = sanitize(area.top, 0f) * vertical,
             right = 1f + (sanitize(area.right, 1f) - 1f) * part,
-            bottom = 1f + (sanitize(area.bottom, 1f) - 1f) * part,
+            bottom = 1f + (sanitize(area.bottom, 1f) - 1f) * vertical,
         )
     }
 

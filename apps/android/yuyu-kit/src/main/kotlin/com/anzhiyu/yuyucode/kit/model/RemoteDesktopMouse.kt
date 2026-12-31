@@ -23,9 +23,21 @@ data class DesktopMouseArea(
             y >= top + height * start.second && y < top + height * end.second
     }
 
+    // The keyboard both shifts the fitted picture and shortens the visible window.
+    internal fun bounded(view: TrackpadViewportState): TrackpadViewportState {
+        if (view.zoom <= 1f || height <= 0f || clearBottom <= clearTop) return view
+        val bounds = view.area.copy(
+            top = (clearTop - top) / height,
+            bottom = (clearBottom - top) / height,
+            exactVerticalBounds = true,
+        )
+        return if (bounds == view.area) view else view.copy(area = bounds).normalized()
+    }
+
     fun aim(x: Float, y: Float, view: TrackpadViewportState): TrackpadViewportState {
-        val (cx, cy) = view.screenToDesktopNormalized(x, y, left, top, width, height)
-        return view.withRemoteCursor(cx, cy, edgeFollow = false)
+        val visible = bounded(view)
+        val (cx, cy) = visible.screenToDesktopNormalized(x, y, left, top, width, height)
+        return visible.withRemoteCursor(cx, cy, edgeFollow = false)
     }
 }
 
@@ -164,10 +176,13 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
     fun relayout(atX: Float, atY: Float, view: TrackpadViewportState, area: DesktopMouseArea): TrackpadViewportState {
         x = atX
         y = atY
-        if (!area.contains(x, y, view)) leave()
+        val visible = if (pointing) area.bounded(view) else view
+        if (!area.contains(x, y, visible)) leave()
         if (!pointing) return view
-        val aimed = area.aim(x, y, view)
-        if (aimed != view) send(MouseMove(aimed.cursorX.toDouble(), aimed.cursorY.toDouble()))
+        val aimed = area.aim(x, y, visible)
+        if (aimed.cursorX != view.cursorX || aimed.cursorY != view.cursorY) {
+            send(MouseMove(aimed.cursorX.toDouble(), aimed.cursorY.toDouble()))
+        }
         return aimed
     }
 
@@ -178,7 +193,7 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
         val dx = edge(x, area.clearLeft, area.clearRight) * dt
         val dy = edge(y, area.clearTop, area.clearBottom) * dt
         if (dx == 0f && dy == 0f) return view
-        val moved = view.applyDirectPan(-dx / area.width, -dy / area.height)
+        val moved = area.bounded(view).applyDirectPan(-dx / area.width, -dy / area.height)
         if (moved == view) return view
         val aimed = area.aim(x, y, moved)
         send(MouseMove(aimed.cursorX.toDouble(), aimed.cursorY.toDouble()))

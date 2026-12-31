@@ -448,7 +448,9 @@ fun RemoteDesktopScreen(
             )
         }
         SideEffect {
-            val area = layout.viewportArea
+            val fitted = layout.viewportArea
+            // The mouse owns the vertical limits until touch takes over again.
+            val area = if (input.mouse.pointing) viewport.area.copy(left = fitted.left, right = fitted.right) else fitted
             if (viewport.area != area) {
                 viewport = viewport.copy(area = area).withRemoteCursor(
                     x = viewport.cursorX,
