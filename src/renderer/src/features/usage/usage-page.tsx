@@ -534,12 +534,8 @@ function Page() {
   const headTools = (
     <div className="k-u__top-end">
       <ComputerPicker />
-      {view === 'usage' && !usageBare && (
-        <>
-          <AgentFilterControl cards={quota.cards} agents={agents} />
-          <SourcePicker />
-        </>
-      )}
+      {view === 'usage' && !usageBare && <AgentFilterControl cards={quota.cards} agents={agents} />}
+      {view === 'usage' && (!usageBare || (away && !page)) && <SourcePicker />}
       {view === 'quota' ? (
         <QuotaRefreshControl
           balance={wallets.only}
