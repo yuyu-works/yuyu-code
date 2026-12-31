@@ -336,6 +336,66 @@ test('a screen saver behind the no-display card still defers recovery after reat
   assert.equal(f.state.screenLocked, true);
 });
 
+for (const report of ['status', 'displays.changed']) {
+  for (const codec of ['jpeg', 'h264']) {
+    for (const early of [true, false]) {
+      const order = early ? 'before' : 'after';
+      test('picture recovery: static ' + codec + ' wakes ' + order + ' ' + report, async t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const f = await binary(t);
+        const step = (ms = 1600) => { f.now += ms; t.mock.timers.tick(ms); };
+        const list = rows => {
+          if (report === 'status') f.emit('status', { status: { ...ready, displays: rows } });
+          else f.control('displays.changed', { activeDisplayIndex: 0, displays: rows });
+        };
+        const picture = seq => {
+          if (codec === 'h264') f.video(seq - 1, 0, 'config');
+          f.video(seq, 0, codec === 'jpeg' ? 'jpeg' : 'key');
+        };
+        const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+        f.ready();
+        picture(2);
+        f.presented();
+        const old = f.presented;
+        step();
+        list([]);
+        f.control('notice', { code: 'display_asleep' });
+        const wake = keyEvent('ShiftLeft', 'press');
+        f.viewer.input(wake);
+        const before = f.packets.length;
+        step();
+        if (early) picture(4000);
+        assert.equal(f.packets.length, before);
+        assert.equal(requests(), 0);
+        step();
+        list(displays);
+        list(displays);
+        assert.equal(requests(), 1);
+        assert.equal(f.state.notice, 'display_asleep');
+        assert.equal(f.state.awaitingWake, true);
+        step(21000);
+        assert.equal(f.state.phase, 'opening');
+        assert.equal(requests(), 1);
+        assert.ok(!f.messages.some(m => m.type === 'video.pause'));
+        // A static desktop only repeats the lost picture in response to the request.
+        if (!early || requests()) picture(30000);
+        old();
+        f.viewer.input(enterKey);
+        assert.equal(f.state.hasPicture, false);
+        assert.equal(f.state.notice, 'display_asleep');
+        assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [wake]);
+        f.presented();
+        assert.equal(f.state.notice, '');
+        assert.equal(f.state.hasPicture, true);
+        assert.equal(f.state.awaitingWake, false);
+        step(21000);
+        assert.equal(f.state.phase, 'live');
+        assert.equal(requests(), 1);
+      });
+    }
+  }
+}
+
 for (const source of ['status', 'displays.changed', 'session.ready']) {
   test('empty display list from ' + source + ' retires held and queued input without inventing a notice', async t => {
     const f = await binary(t);
@@ -664,6 +724,8 @@ test('rd/control permission: recording revoked after the first draw, no main-lin
   assert.equal(f.requests(), 0);
   assert.equal(f.disposed, 1);
 
+  // Restore the previous dial before installing the replacement viewer's mock.
+  t.mock.restoreAll();
   f.choices.openedByUser();
   const restored = await binary(t, f.choices);
   restored.ready();

@@ -427,6 +427,27 @@ for (const first of ['replacement', 'lock']) {
   });
 }
 
+test('a sleeping display with a replacement video port waits for that port without an extra request', async t => {
+  const f = await desktop(t, [original]);
+  f.report('displays.changed', original, []);
+  f.send({ type: 'notice', code: 'display_asleep' });
+  f.status([original]);
+  await setImmediate();
+  assert.equal(f.videos.length, 1);
+  f.report('displays.changed', original, [original]);
+  await setImmediate();
+  assert.equal(f.videos.length, 2);
+  assert.equal(f.state.notice, 'display_asleep');
+  assert.ok(!f.messages.some(m => m.type === 'video.requestKeyframe'));
+  f.videos[1].ack.resolve();
+  await setImmediate();
+  f.videos[1].picture(10);
+  assert.equal(f.state.hasPicture, false);
+  f.draws.at(-1)();
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.state.notice, '');
+});
+
 test('a static media viewer gets one fresh picture after two untimed wake frames', async t => {
   const f = await desktop(t, [original], 'view');
   const peer = await startMedia(f);

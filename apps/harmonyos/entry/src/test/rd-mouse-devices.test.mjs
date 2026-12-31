@@ -9,7 +9,7 @@ import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
-import { DesktopChoices, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { DesktopChoices, DesktopReconnect, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
 
 const parts = { ...kit, ...gestures, ...layout, ...pointer, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true };
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', {
@@ -235,7 +235,7 @@ test('the keyboard returns the side strip but keeps its key row, safe insets and
 
 // Keep the mounted stage and canvas, but let a real viewer publish readiness
 // and send input. The test controls presentation.
-async function connected(t, binary = false, capabilities) {
+async function connected(t, binary = false, capabilities, resume = false) {
   const f = desktop(t);
   const viewerId = 'mouse';
   f.now = 1000;
@@ -260,12 +260,21 @@ async function connected(t, binary = false, capabilities) {
       return { ok: true };
     } },
   };
-  if (binary) await connectStreams(t, f, viewer, binding);
+  if (resume) {
+    const opened = Promise.withResolvers();
+    f.stage.reconnect = new DesktopReconnect(() => true, () => {
+      f.stage.streamed = false;
+      opened.resolve(connectStreams(t, f, viewer, binding, true));
+    }, active => { f.stage.reconnecting = active; }, () => f.now);
+    f.stage.reconnect.resume();
+    t.mock.timers.tick(0);
+    await opened.promise;
+  } else if (binary) await connectStreams(t, f, viewer, binding);
   else await viewer.start(binding, new DesktopChoices(), false);
   return f;
 }
 
-async function connectStreams(t, f, viewer, binding) {
+async function connectStreams(t, f, viewer, binding, resume = false) {
   const decoder = new kit.RemoteDesktopControlDecoder();
   const phone = new kit.StreamMux({ role: 'initiator', transport: { async send(frame) { host.receive(frame); } } });
   const host = new kit.StreamMux({
@@ -296,9 +305,10 @@ async function connectStreams(t, f, viewer, binding) {
     return phone;
   });
   binding.link.features = [kit.DATA_LANE_FEATURE];
-  await viewer.start(binding, new DesktopChoices(), false);
+  await viewer.start(binding, f.stage.choices, resume);
   dial.mock.restore();
-  await f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0 }] });
+  f.ready = mode => f.control('session.ready', { mode, activeDisplayIndex: 0, displays: [{ index: 0 }] });
+  if (!resume) await f.ready('control');
 }
 
 function tap(f, x, y, stack) {
@@ -534,6 +544,110 @@ test('a lock and unlock cannot restore a missing monitor before a new draw at th
   assert.deepEqual(f.buttons(), ['left down', 'left up']);
   assert.equal(f.sent.filter(e => e.kind === 'wheel').length, 1);
 });
+
+test('a lock received before the resumed session is ready still shows Reconnecting', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const f = await connected(t, true, undefined, true);
+  await f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+  assert.match(textOn(f.stage), /Reconnecting/);
+  assert.doesNotMatch(textOn(f.stage), /is locked/);
+  assert.equal(f.stage.mouseAvailable(true), false);
+  await f.ready('control');
+  assert.match(textOn(f.stage), /is locked/);
+  assert.doesNotMatch(textOn(f.stage), /Reconnecting/);
+});
+
+async function reconnectingDesktop(t, mode, latency, empty = true) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const f = await connected(t, true, undefined, true);
+  f.stage.showsLatency = latency;
+  f.button = label => controls(f.stage).find(c => c.label === label);
+  f.tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+  f.displays = displays => f.control('displays.changed', { activeDisplayIndex: 0, displays });
+  assert.match(textOn(f.stage), /Reconnecting/);
+  assert.equal(f.button('Wake'), undefined);
+  await f.ready(mode);
+  if (empty) await f.displays([]);
+  assert.match(textOn(f.stage), /Reconnecting/);
+  return f;
+}
+
+for (const [mode, lock] of [['control', 'none'], ['control', 'legacy'], ['control', 'numbered'], ['view', 'legacy']]) {
+  test('picture recovery: reconnected before the first draw, asleep, ' + mode + ' ' + lock, async t => {
+    const f = await reconnectingDesktop(t, mode, lock === 'numbered');
+    if (lock === 'numbered') await f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+    await f.control('notice', { code: 'display_asleep' });
+    if (lock === 'legacy') await f.control('notice', { code: 'screen_locked' });
+    f.tick(21000);
+    assert.equal(f.stage.reconnect.isActive, true);
+    assert.equal(f.stage.info.hasPicture, false);
+    assert.doesNotMatch(textOn(f.stage), /Reconnecting/);
+    assert.match(textOn(f.stage), /display is asleep/);
+    assert.equal(f.stage.mouseAvailable(), false);
+    assert.equal(f.stage.mouseAvailable(true), mode === 'control');
+    if (mode === 'control') {
+      const wake = f.button('Wake').press;
+      f.stage.inactive = true;
+      wake();
+      await setImmediate();
+      assert.deepEqual(f.sent, []);
+      f.stage.inactive = false;
+      wake();
+      f.tick(4999);
+      wake();
+      await setImmediate();
+      const key = { kind: 'key', action: 'press', code: 'ShiftLeft' };
+      assert.deepEqual(f.sent, [key]);
+      f.tick(1);
+      f.button('Wake').press();
+      await setImmediate();
+      assert.deepEqual(f.sent, [key, key]);
+    } else {
+      assert.equal(f.button('Wake'), undefined);
+      f.stage.wakeDisplay();
+      await setImmediate();
+      assert.deepEqual(f.sent, []);
+    }
+    await f.displays([{ index: 0 }]);
+    await f.frame(30000);
+    f.present();
+    assert.equal(f.stage.info.hasPicture, true);
+    assert.equal(f.stage.reconnect.isActive, false);
+    assert.doesNotMatch(textOn(f.stage), /Reconnecting|display is asleep/);
+    assert.equal(f.button('Wake'), undefined);
+  });
+}
+
+for (const [code, message, empty = true] of [
+  ['no_active_display', /Connect one or open the lid/],
+  ['capture_failed', /can’t capture its screen/],
+  ['capture_failed', /can’t capture its screen/, false],
+  ['screen_locked', /is locked/],
+]) {
+  test('picture recovery: a reconnected host reports ' + code + (empty ? ' after an empty list' : ' directly'), async t => {
+    const f = await reconnectingDesktop(t, 'control', code !== 'capture_failed', empty);
+    await f.control('notice', { code, afterSeq: 1 });
+    assert.doesNotMatch(textOn(f.stage), /Reconnecting/);
+    assert.match(textOn(f.stage), message);
+    if (code === 'screen_locked') {
+      assert.equal(f.button('Retry'), undefined);
+      await f.control('notice', { code: 'screen_unlocked' });
+      assert.match(textOn(f.stage), /Waiting for a picture/);
+    }
+    assert.equal(f.button('Wake'), undefined);
+    let retries = 0;
+    f.stage.onRetry = () => { retries++; };
+    f.button('Retry').press();
+    assert.equal(retries, 1);
+    await f.displays([{ index: 0 }]);
+    await f.frame(2);
+    f.present();
+    assert.equal(f.stage.info.hasPicture, true);
+    assert.doesNotMatch(textOn(f.stage), /Reconnecting|Waiting for a picture/);
+    assert.doesNotMatch(textOn(f.stage), message);
+    assert.equal(f.button('Retry'), undefined);
+  });
+}
 
 test('Wake on an empty screen list reaches the computer until it confirms there is no display', async t => {
   const f = await connected(t, true);

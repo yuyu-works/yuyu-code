@@ -650,7 +650,8 @@ struct DesktopStage {
 
   private mouseAvailable(wake: boolean = false): boolean {
     const ready = wake ? this.info.control && this.info.awaitingWake : this.info.phase === 'live' && this.info.hasPicture;
-    return ready && this.visible && !this.reconnecting && !this.info.askingHost &&
+    const connected = wake ? !this.showsReconnect() : !this.reconnecting && !this.info.askingHost;
+    return ready && this.visible && connected &&
       !this.info.approval && !this.panel && !this.switchPrompt && !this.voiceStep &&
       !this.security.locked && this.foreground && !this.inactive;
   }
@@ -1000,8 +1001,18 @@ struct DesktopStage {
     ];
   }
 
+  // A resumed session can already explain the missing picture before its first draw.
+  private showsReconnect(): boolean {
+    if (this.info.askingHost) return true;
+    if (!this.reconnecting) return false;
+    if (!this.info.sessionReady || this.info.hasPicture) return true;
+    const notice = this.info.notice;
+    return !this.info.lockCover && notice !== 'display_asleep' && notice !== 'no_active_display' && notice !== 'capture_failed';
+  }
+
   private waiting(): string {
-    if (this.reconnecting || this.info.askingHost) return this.copy().reconnecting;
+    if (this.showsReconnect()) return this.copy().reconnecting;
+    if (this.reconnecting) return this.notice();
     return this.info.phase === 'checking' ? this.copy().checking : this.copy().opening;
   }
 
@@ -1257,7 +1268,7 @@ struct DesktopStage {
 
   private latencyWords(): string {
     if (!this.showsLatency) return '';
-    if (this.reconnecting || this.info.askingHost) return this.copy().reconnecting;
+    if (this.showsReconnect()) return this.copy().reconnecting;
     if (this.info.phase !== 'live' || !this.info.rtt) return '';
     const format = this.info.poor ? this.copy().poorNetwork : this.copy().milliseconds;
     const words = format.replace('%s', this.info.rtt.toString());
@@ -1298,7 +1309,7 @@ struct DesktopStage {
             .fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
         }.padding(11).borderRadius(15).backgroundColor(this.dark.warningTint).hitTestBehavior(HitTestMode.None);
       }
-      if (this.reconnecting || this.info.askingHost) {
+      if (this.showsReconnect()) {
         if (!this.showsLatency || this.waitReason) {
           Column({ space: 4 }) {
             if (!this.showsLatency) {
