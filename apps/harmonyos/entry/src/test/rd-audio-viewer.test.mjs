@@ -181,6 +181,7 @@ async function desktop(t, {
       AppStorage: { get: key => ({ foreground: true, inactive: false, security: { locked: false } })[key] },
       HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
       DesktopChoices, DesktopViewState, RemoteDesktopViewer, DesktopSound: system.DesktopSound,
+      desktopChange: () => 1,
       RemoteDesktopVideoController: class {
         submit(packet) { view.video(packet); }
         resetDisplay(presented) { view.resetDisplay(presented); }
@@ -660,10 +661,15 @@ for (const on of [true, false]) {
     const saved = new Map();
     const f = await desktop(t, { choices, saved });
     if (on) await f.tap();
+    const previous = f.sound;
     f.viewer.selectDisplay(1);
     await setImmediate();
     assert.ok(f.controls.some(m => m.type === 'session.selectDisplay' && m.displayIndex === 1));
+    if (on) assert.equal(previous.closed, true);
+    assert.equal(f.playing().length, 0);
+    assert.equal(f.state.listening, on);
     await f.controlMessage({ type: 'displays.changed', activeDisplayIndex: 1, displays });
+    assert.equal(f.playing().length, 0);
     await f.draw(1);
     f.check(on);
     f.viewer.disconnected('cut');
@@ -1266,6 +1272,25 @@ test('a short refusal recovers on focus alone, and no focus change can reopen a 
   assert.equal(system.calls.filter(c => c === 'start').length, 3);
   assert.equal(f.channels().length, 5);
   assert.deepEqual(f.notices, []);
+});
+
+test('switching displays silences the old renderer until the new picture is presented', async t => {
+  const { f, s } = await listening(t);
+  const previous = f.sound;
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  assert.equal(previous.closed, true);
+  assert.equal(s.renderers[0].state, 5);
+  await f.controlMessage({ type: 'displays.changed', activeDisplayIndex: 1, displays });
+  await f.tick(3000);
+  assert.equal(f.opensAudio(), 1);
+  assert.equal(s.renderers.length, 1);
+  await f.draw(1);
+  f.resumed();
+  f.stage.aboutToDisappear();
+  await setImmediate();
+  assert.equal(s.listeners.size, 0);
+  assert.equal(s.intervals.size, 0);
 });
 
 // Drive the real lane and viewer, with a clock only for retry and probe deadlines.

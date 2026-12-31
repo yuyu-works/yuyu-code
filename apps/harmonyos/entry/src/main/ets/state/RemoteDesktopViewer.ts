@@ -100,7 +100,9 @@ export class DesktopViewState {
   canListen = false;
   listening = false;
   canPasteImage = false;
+  imageWritable = false;
   imagePercent?: number;
+  imageRevision?: number;
   cursorIncluded = false;
   /** The computer takes which click in a row one is, so that none has to wait for the next. */
   countsClicks = false;
@@ -149,11 +151,11 @@ export interface DesktopPaste {
   shareable: boolean;
   change?: number;
   image?: DesktopImageRead;
-  shortcut?: boolean;
+  keyboardDenied?: boolean;
 }
 
 export type DesktopPasteReader = (active: () => boolean) => Promise<DesktopPaste | undefined>;
-export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'large' | 'stored' | 'imageFailed';
+export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'pasteButton' | 'large' | 'stored' | 'imageFailed';
 
 interface DisplayInterruption {
   asleep: boolean;
@@ -166,7 +168,9 @@ interface DisplayInterruption {
 export interface DesktopOutput {
   audio?: DesktopAudioOutput;
   writeClipboard(text: string): Promise<void>;
-  writeImage?(bytes: Uint8Array, current: () => boolean): Promise<number | undefined>;
+  clipboardChange?(): number | undefined;
+  watchClipboard?(changed: () => void): () => void;
+  writeImage?(bytes: Uint8Array, current: () => boolean, written: (change: number) => void): Promise<number | undefined>;
   clipboardNotice(notice: DesktopClipboardNotice): void;
   network?: ViewerNetwork;
   log?: (line: string) => void;
@@ -328,11 +332,14 @@ export class RemoteDesktopViewer {
   private audio?: DesktopListening;
   private speaking = false;
   private readonly clipboard = new RemoteDesktopClipboardShare();
+  private supportsImages = false;
+  private remoteCopy?: number;
   private readonly images: DesktopClipboardImage;
   private sharesClipboard = false;
   private clipboardRevision = 0;
   private pendingClipboard?: ClipboardWriteJob;
   private pasting?: RemoteDesktopPasteQueue;
+  private previousDisplayRead?: RemoteDesktopPasteQueue;
   private legacy = false;
   private modern = false;
   private replacing = false;
@@ -385,10 +392,13 @@ export class RemoteDesktopViewer {
   constructor(output: DesktopOutput, pluginVersion?: string) {
     this.output = output;
     this.version = pluginVersion;
+    this.remoteCopy = output.clipboardChange?.();
     this.images = new DesktopClipboardImage({
       active: () => this.canShareClipboard(),
       invalidateText: () => this.resetText(),
-      write: (bytes, current) => this.writeImage(bytes, current),
+      change: output.clipboardChange,
+      watch: output.watchClipboard,
+      write: (bytes, current, written) => this.writeImage(bytes, current, written),
       notice: kind => this.output.clipboardNotice(kind),
       publish: () => { if (!this.closed) this.publish(); },
     });
@@ -400,8 +410,10 @@ export class RemoteDesktopViewer {
     this.state.awaitingWake = this.state.control && this.waitingForWake();
     this.state.canListen = this.audio !== undefined;
     this.state.listening = this.audio?.listening ?? false;
-    this.state.canPasteImage = this.images.enabled;
+    this.state.canPasteImage = this.supportsImages && this.canShareClipboard();
+    this.state.imageWritable = this.images.enabled;
     this.state.imagePercent = this.images.percent;
+    this.state.imageRevision = this.images.percent === undefined ? undefined : this.images.revision;
     this.state.screenWidth = pointsWide(this.displays.get(this.state.screen));
     this.output.update({ ...this.state });
   }
@@ -754,6 +766,8 @@ export class RemoteDesktopViewer {
         this.cancelPaste();
         this.resetClipboard();
         this.sharesClipboard = !this.legacy && e.clipboard === true;
+        this.supportsImages = this.sharesClipboard && !!this.output.writeImage &&
+          Array.isArray(e.capabilities) && e.capabilities.includes('clipboard.image');
         clearTimeout(this.privacyTimer);
         this.state.privacy = this.state.privacy.ready(!this.legacy && Array.isArray(e.capabilities) &&
           e.capabilities.includes('privacy.screen'));
@@ -837,7 +851,8 @@ export class RemoteDesktopViewer {
         this.earlyBytes = 0;
         this.interruptDisplay(false);
         this.clearDecodeRetry();
-        this.cancelPaste();
+        this.pendingRecovery = undefined;
+        this.leaveDisplay();
         this.release();
       }
       if (e.code === 'permission_lost') { this.close('permission'); return; }
@@ -871,7 +886,7 @@ export class RemoteDesktopViewer {
       case 'display_asleep': {
         if (this.missingDisplay) break;
         this.clearDecodeRetry();
-        this.cancelPaste();
+        this.leaveDisplay();
         if (this.streaming()) {
           this.displayRevision++;
           this.release();
@@ -1136,7 +1151,20 @@ export class RemoteDesktopViewer {
     void work.catch((): void => { if (!this.state.askingHost) this.lose(); });
   }
 
+  private leaveDisplay(): void {
+    this.images.blur();
+    // Detach the in-flight read from input. Only a shareable image from it
+    // can survive the switch, and the earlier focus is already invalid.
+    if (this.pasting && this.images.enabled) {
+      this.previousDisplayRead?.clear();
+      this.previousDisplayRead = this.pasting;
+    } else this.pasting?.clear();
+    this.pasting = undefined;
+  }
+
   private cancelPaste(): void {
+    this.previousDisplayRead?.clear();
+    this.previousDisplayRead = undefined;
     this.pasting?.clear();
     this.pasting = undefined;
   }
@@ -1152,10 +1180,12 @@ export class RemoteDesktopViewer {
     return !this.closed && this.sharesClipboard && !this.state.screenLocked && this.state.control && !this.locked;
   }
 
-  cancelImage(): void { this.images.cancel(); }
+  cancelImage(revision?: number): void {
+    if (revision === undefined || this.images.revision === revision) this.images.cancel();
+  }
 
-  private resetClipboard(): void {
-    this.images.reset();
+  private resetClipboard(scope: 'current' | 'all' = 'all'): void {
+    this.images.reset(scope);
     this.resetText();
   }
 
@@ -1166,7 +1196,7 @@ export class RemoteDesktopViewer {
   }
 
   // Images use the same serialized system pasteboard as text, including across viewers.
-  private writeImage(bytes: Uint8Array, current: () => boolean): Promise<number | undefined> {
+  private writeImage(bytes: Uint8Array, current: () => boolean, written: (change: number) => void): Promise<number | undefined> {
     return new Promise((resolve, reject) => {
       const revision = this.clipboardRevision;
       let change: number | undefined;
@@ -1174,7 +1204,14 @@ export class RemoteDesktopViewer {
       const active = (): boolean => !done && current() && revision === this.clipboardRevision;
       const job: ClipboardWriteJob = {
         isActive: active,
-        write: async () => { change = await this.output.writeImage?.(bytes, active); },
+        write: async () => {
+          await this.images.process(async (): Promise<void> => {
+            if (!active()) return;
+            change = await this.output.writeImage?.(bytes, active, value => {
+              if (!done && revision === this.clipboardRevision) written(value);
+            });
+          });
+        },
         onStart: () => { if (this.pendingClipboard === job) this.pendingClipboard = undefined; },
         skipped: () => resolve(undefined),
         onSuccess: () => { done = true; resolve(change); },
@@ -1188,15 +1225,24 @@ export class RemoteDesktopViewer {
   // The system cannot cancel a write. Keep only the newest waiting item.
   private writeClipboard(text: string): void {
     const revision = this.clipboardRevision;
+    let before: number | undefined;
     const isActive = (): boolean => !this.closed && revision === this.clipboardRevision;
     const job: ClipboardWriteJob = {
       isActive,
-      write: (): Promise<void> => this.output.writeClipboard(text),
+      write: (): Promise<void> => {
+        before = this.output.clipboardChange?.();
+        return this.output.writeClipboard(text);
+      },
       onStart: (): void => {
         if (this.pendingClipboard === job) this.pendingClipboard = undefined;
       },
       onSuccess: (): void => {
-        if (isActive()) this.clipboard.took(text);
+        if (!isActive()) return;
+        this.clipboard.took(text);
+        // Our own write also advances the system counter. Do not attribute
+        // a second, concurrent change to the remote computer.
+        const after = this.output.clipboardChange?.();
+        if (before !== undefined && after === before + 1) this.remoteCopy = after;
       },
       onFailure: (): void => {
         if (isActive()) this.output.clipboardNotice('writeFailed');
@@ -1220,11 +1266,13 @@ export class RemoteDesktopViewer {
   // Start the read in the button tap, even if another paste still has parts to send.
   paste(platform: string, read: DesktopPasteReader): void {
     if (!this.canInput()) return;
+    this.previousDisplayRead?.clear();
+    this.previousDisplayRead = undefined;
     const queue = this.pasting ?? new RemoteDesktopPasteQueue();
     // An unlock during the system read must not put a login paste on the computer's clipboard.
     const share = this.canShareClipboard();
     queue.paste(platform, share, read, () => this.output.clipboardNotice('readFailed'),
-      this.images.target, this.images.revision);
+      this.images.nextOrder(), this.images.target, this.state.imageWritable ? this.images.revision : -1);
     if (this.pasting) return;
     this.pasting = queue;
     this.send(this.drainPaste(queue));
@@ -1232,25 +1280,40 @@ export class RemoteDesktopViewer {
 
   private async drainPaste(queue: RemoteDesktopPasteQueue): Promise<void> {
     const current = (): boolean => this.pasting === queue && this.canInput();
+    const live = (): boolean => current() || this.previousDisplayRead === queue;
     try {
-      while (current()) {
+      while (live()) {
         const next = queue.next();
         if (!next) break;
         if (next.kind !== 'paste') {
-          await this.writeInput(next);
+          if (current()) await this.writeInput(next);
           continue;
         }
-        const data = await next.held;
-        if (!data || !current()) continue;
-        if (data.shortcut) {
-          await this.writeInput(toolbarMacro(next.platform, 'KeyV'));
-        } else if (!data.text && data.image && data.shareable) {
-          this.images.paste(data.change, data.image, next.target, next.revision,
-            () => this.send(this.writeInput(toolbarMacro(next.platform, 'KeyV'))));
-        } else await this.sendPaste(next.platform, data, current);
+        const data = next.held instanceof Promise ? await next.held : next.held;
+        if (!data || !live()) continue;
+        const image = !data.text && data.shareable ? data.image : undefined;
+        if (image && this.supportsImages && (next.revision < 0 || !this.images.enabled)) {
+          this.output.clipboardNotice('imageFailed');
+        } else if (image || data.keyboardDenied) {
+          const change = image ? data.change : this.output.clipboardChange?.();
+          const action = this.images.pasteAction(change, next.order);
+          if (action === 'merge') continue;
+          if (action === 'new' && image) this.images.paste(change, image, next.target, next.revision);
+          else if (current() && next.target === this.images.target) {
+            if (action === 'shortcut' || (change !== undefined && change === this.remoteCopy)) {
+              await this.writeInput(toolbarMacro(next.platform, 'KeyV'));
+            } else this.output.clipboardNotice('pasteButton');
+          }
+        } else if (current() && (!this.supportsImages || this.images.focused(next.target))) {
+          await this.sendPaste(next.platform, data, current);
+        }
       }
     } finally {
       if (this.pasting === queue) this.cancelPaste();
+      if (this.previousDisplayRead === queue) {
+        queue.clear();
+        this.previousDisplayRead = undefined;
+      }
     }
   }
 
@@ -1267,7 +1330,7 @@ export class RemoteDesktopViewer {
         await this.writeInput(event);
       }
     } else if (session) {
-      this.resetClipboard();
+      this.resetClipboard('current');
       const revision = this.clipboardRevision;
       for (const part of paste) {
         if (!current()) return;
@@ -1296,16 +1359,18 @@ export class RemoteDesktopViewer {
     }
   }
 
-  input(event: RemoteDesktopInputEvent): void {
+  input(event: RemoteDesktopInputEvent, releaseOnly = false): void {
     if (!this.canInput(event)) return;
-    this.images.note(event);
+    this.images.note(event, !!this.pasting);
     // Release a hold already sent even while the pasteboard is still being read.
     if ((event.kind === 'key' || event.kind === 'mouseButton') && event.action === 'up') {
       const held = event.kind === 'key' ? (this.binary?.keys ?? this.keys).has(event.code) : this.buttons.has(event.button);
       if (held) this.send(this.writeInput(event));
       // A key repeat can also have a down waiting behind the paste.
-      this.pasting?.input(event);
-    } else if (this.pasting) this.pasting.input(event);
+      if (!releaseOnly) this.pasting?.input(event);
+      return;
+    }
+    if (this.pasting) this.pasting.input(event);
     else this.send(this.writeInput(event));
   }
 
@@ -1333,7 +1398,9 @@ export class RemoteDesktopViewer {
     this.buttons.clear();
   }
 
-  release(): void {
+  release(lostFocus = false): void {
+    // Releasing held keys alone keeps the paste destination.
+    if (lostFocus) this.images.blur();
     this.pasting?.release();
     if (this.closed || !this.state.control) return;
     this.releaseButtons();
@@ -1351,11 +1418,15 @@ export class RemoteDesktopViewer {
     const host = this.binding?.link.hostId;
     if (!session?.canListen || !host || !output || !this.binding?.allowed()) { this.stopAudio(); return; }
     if (this.change && (!session.node || !sameRdNode(this.change.target.node, session.node))) return;
-    if (this.audio || !this.streaming() || this.closed) return;
+    if (!this.streaming() || this.closed) return;
+    if (this.audio) {
+      this.audio.suspend(this.speaking);
+      return;
+    }
     try {
       if (!output.supported()) return;
       this.audio = new DesktopListening(session, output, host, () => this.output.nowMs(), () => this.publish());
-      this.audio.voiceActive(this.speaking);
+      this.audio.suspend(this.speaking);
       this.audio.restore();
     } catch {
       // A missing codec service cannot prevent presenting the desktop.
@@ -1374,7 +1445,7 @@ export class RemoteDesktopViewer {
 
   voiceActive(active: boolean): Promise<void> | undefined {
     this.speaking = active;
-    return this.audio?.voiceActive(active);
+    return this.audio?.suspend(active || !this.streaming());
   }
 
   togglePrivacy(): void {
@@ -1508,14 +1579,20 @@ export class RemoteDesktopViewer {
     this.updateNotice('display_ready');
   }
 
+  // Keep the selection and retry budget, but retire the old audio stream until the new display is live.
+  private beginDisplaySwitch(): void {
+    this.state.phase = 'opening';
+    this.audio?.suspend(true);
+  }
+
   // A receipt is provisional. A reordered list can retire its decoder before the first draw.
   private waitForReport(index: number): void {
     const live = this.streaming();
     if (live) {
       this.displayRevision++;
       this.release();
-      this.cancelPaste();
-      this.state.phase = 'opening';
+      this.leaveDisplay();
+      this.beginDisplaySwitch();
       this.deadline(15000);
     }
     this.needsDisplayReport = true;
@@ -1528,7 +1605,7 @@ export class RemoteDesktopViewer {
 
   // A packet is not proof of presentation. Only the new decoder or JPEG surface can resume input.
   private changeDisplay(index: number, receiptId?: number): void {
-    this.cancelPaste();
+    this.leaveDisplay();
     this.initialPicture = false;
     // A pending selection already started its deadline, even if the confirmation arrived late.
     if (this.streaming()) this.deadline(15000);
@@ -1540,7 +1617,7 @@ export class RemoteDesktopViewer {
     this.localFps = 0;
     this.hostFps = 0;
     this.state.fps = 0;
-    this.state.phase = 'opening';
+    this.beginDisplaySwitch();
     this.pictureQueued = false;
     this.clearStartupRecovery();
     this.awaitPicture();
@@ -1578,13 +1655,13 @@ export class RemoteDesktopViewer {
   selectDisplay(index: number): void {
     if (this.closed || !this.ready || !this.streaming() || index === this.state.screen ||
         !this.state.screens.includes(index)) return;
-    this.cancelPaste();
+    this.leaveDisplay();
     if (this.binary) this.releaseButtons();
     this.selecting = index;
     this.rollingBack = false;
     this.selectedId = displayId(this.displays.get(index));
     this.needsDisplayReport = false;
-    this.state.phase = 'opening';
+    this.beginDisplaySwitch();
     this.clearStartupRecovery();
     this.deadline(15000);
     this.publish();

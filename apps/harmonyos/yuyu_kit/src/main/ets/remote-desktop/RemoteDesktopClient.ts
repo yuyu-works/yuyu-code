@@ -545,7 +545,10 @@ export class RemoteDesktopBinarySession {
     const event = sanitizeRemoteDesktopInputEvent(value);
     if (!event) return Promise.reject(new RangeError('Invalid desktop input'));
     this.keys.recordEvent(event);
-    return this.send({ type: 'input', event });
+    const sent = this.send({ type: 'input', event });
+    if (event.kind === 'text' ||
+      ((event.kind === 'key' || event.kind === 'mouseButton') && event.action !== 'up')) this.images?.input(sent);
+    return sent;
   }
 
   async releaseAll(): Promise<void> {
@@ -558,11 +561,15 @@ export class RemoteDesktopBinarySession {
     }
   }
 
-  async selectDisplay(index: number): Promise<void> {
-    if (!displayIndex(index)) throw new RangeError('Invalid display');
-    await this.releaseAll();
-    this.gate.lost(false);
-    await this.send({ type: 'session.selectDisplay', displayIndex: index });
+  selectDisplay(index: number): Promise<void> {
+    if (!displayIndex(index)) return Promise.reject(new RangeError('Invalid display'));
+    const sent = this.releaseAll().then(() => {
+      this.gate.lost(false);
+      return this.send({ type: 'session.selectDisplay', displayIndex: index });
+    });
+    // The host retires older offers on selection, including store-only ones.
+    this.images?.input(sent);
+    return sent;
   }
 
   async setMode(mode: RemoteDesktopMode): Promise<void> {

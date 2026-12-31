@@ -992,7 +992,7 @@ function pastePanel(images = false) {
           if (phone.blocked) throw new Error('unavailable');
           return {
             hasType: type => type === 'text/plain' && !!phone.text,
-            getPrimaryText: () => phone.text,
+            getPrimaryText: () => phone.text, getRecordCount: () => 0,
             getProperty: () => ({ shareOption: phone.shareOption }),
           };
         },
@@ -1037,7 +1037,7 @@ test('both system paste buttons prefer text, respect the private scope and defer
   }
 });
 
-test('external Ctrl or Command V starts one paste per press and falls back when no grant is available', async () => {
+test('external Ctrl or Command V starts one paste per press and reports a missing grant to the viewer', async () => {
   const { f, phone, pastes } = pastePanel(true);
   const pasteKey = f.see().canvas.onPasteKey;
   phone.text = '';
@@ -1050,7 +1050,7 @@ test('external Ctrl or Command V starts one paste per press and falls back when 
     assert.equal(phone.reads, count + 1);
     const data = await pastes.at(-1).held;
     if (!meta) assert.equal(data.change, 12);
-    else assert.equal(data.shortcut, true);
+    else assert.equal(data.keyboardDenied, true);
     phone.blocked = true;
   }
   f.live({ canPasteImage: false });
@@ -1291,4 +1291,94 @@ test('connection details show an em dash instead of 0 ms when latency has not be
   const measured = f.see().panel;
   assert.equal(measured.connection, 'Direct  ·  38 ms  ·  60 FPS');
   assert.deepEqual(measured.facts.find(item => item.label === 'Latency'), { label: 'Latency', value: '38 ms' });
+});
+
+test('losing control, focus or image support releases a held paste key', async () => {
+  const down = { keyCode: 2038, type: 0, metaKey: 1 };
+  for (const change of [{ control: false }, { canPasteImage: false }, { screen: 1 }, { phase: 'opening' }, 'blur']) {
+    const { f, phone } = pastePanel(true);
+    const pasteKey = f.see().canvas.onPasteKey;
+    assert.equal(pasteKey(down), true);
+    if (change === 'blur') f.stage.release();
+    else f.live({ canPasteImage: true, ...change });
+    // The canvas does not forward key-up without control.
+    f.live({ canPasteImage: true });
+    assert.equal(pasteKey(down), true);
+    assert.equal(phone.reads, 2);
+  }
+});
+
+test('both image buttons report a denied grant without reading or typing', () => {
+  const { panel, phone, pastes, notices } = pastePanel(true);
+  for (const button of all(panel, 'PasteButton')) button.onClick[0]({}, 0);
+  assert.equal(phone.reads, 0);
+  assert.equal(pastes.length, 0);
+  assert.equal(notices.length, 2);
+});
+
+test('image progress and its cancel action return after normal toasts unless finished or gone', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const percent of [0, 37, 99]) {
+    const data = new Map();
+    const toast = load('components/ToastOverlay.ets', {
+      AppStorage: { get: k => data.get(k), setOrCreate: (k, v) => data.set(k, v) },
+      friendlyToastErrorWords: text => text,
+    });
+    const visible = () => data.get('kettu.appToast');
+    const f = desktop({}, true, { voiceText, ...toast });
+    let cancelled = 0;
+    f.stage.viewer.cancelImage = () => { cancelled++; f.live(); };
+    f.live({ imagePercent: percent, imageRevision: 1 });
+    assert.equal(visible().actionLabel, 'Cancel');
+    f.stage.chrome = true;
+    f.stage.toggleChrome();
+    assert.equal(visible().actionLabel, '');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().message, 'Transferring image · ' + percent + '%');
+    assert.equal(visible().actionLabel, 'Cancel');
+    t.mock.timers.tick(3600001);
+    toast.runAppToastAction();
+    assert.equal(cancelled, 1);
+    f.live({ imagePercent: 0, imageRevision: 2 });
+    toast.showAppToast('ordinary');
+    f.live({ imagePercent: 36, imageRevision: 2 });
+    assert.equal(visible().message, 'ordinary');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().message, 'Transferring image · 36%');
+    toast.showAppToast('finished');
+    f.live();
+    assert.equal(visible().message, 'finished');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().id, 0);
+    f.live({ imagePercent: 0, imageRevision: 3 });
+    toast.showAppToast('leaving');
+    f.stage.aboutToDisappear();
+    t.mock.timers.tick(4000);
+    assert.equal(visible().id, 0);
+    toast.runAppToastAction();
+    assert.equal(cancelled, 1);
+  }
+});
+
+test('a stale cancel callback cannot cancel the next transfer at the same percentage', () => {
+  const actions = [], calls = [];
+  const f = desktop({}, true, {
+    voiceText, showAppToast(_message, _title, action) { return actions.push(action); }, dismissAppToast() {},
+  });
+  f.stage.viewer.cancelImage = revision => calls.push(revision);
+  f.live({ imagePercent: 0, imageRevision: 1 });
+  f.live({ imagePercent: 0, imageRevision: 2 });
+  actions[0]();
+  assert.deepEqual(calls, []);
+  actions[1]();
+  assert.deepEqual(calls, [2]);
+});
+
+test('a panel image read can finish during a screen switch while its viewer still allows sharing', async () => {
+  const { panel, phone, pastes, tap } = pastePanel(true);
+  phone.text = '';
+  textOn(panel);
+  tap(1);
+  panel.live = false;
+  assert.equal((await pastes[0].held)?.change, 12);
 });

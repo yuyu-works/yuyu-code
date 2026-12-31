@@ -54,7 +54,7 @@ function desktop(t, { devices = [], kept = {}, unavailable, noList, noWatch, lis
   }) } });
   prefs.initializeAppearancePrefs({});
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
-    ...parts, ...prefs, ...load('yuyu/RemoteDesktopStrings.ets'),
+    ...parts, ...prefs, ...load('yuyu/RemoteDesktopStrings.ets'), desktopChange: () => 1,
     ...load('state/DesktopMouseDevices.ets', { canIUse: () => !unavailable, inputDevice }),
     backSteps: new BackSteps(), DesktopChoices, DesktopViewState, RemoteDesktopCanvas,
     emptyRelaySnapshot: () => ({ relayOn: false }), emptySecuritySnapshot: () => ({ locked: false }),

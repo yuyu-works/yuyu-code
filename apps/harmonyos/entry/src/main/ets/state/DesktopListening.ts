@@ -39,7 +39,7 @@ export class DesktopListening {
   private retry?: ReturnType<typeof setTimeout>;
   private retried = false;
   private wanted = false;
-  private voice = false;
+  private suspended = false;
   private silencing?: Promise<void>;
   private interrupted = false;
   private unwatchScreen?: () => void;
@@ -73,8 +73,8 @@ export class DesktopListening {
     this.publish();
   }
 
-  voiceActive(active: boolean): Promise<void> | undefined {
-    this.voice = active;
+  suspend(active: boolean): Promise<void> | undefined {
+    this.suspended = active;
     this.sync();
     return this.silencing;
   }
@@ -86,7 +86,7 @@ export class DesktopListening {
       catch { this.ended('audio_failed'); return; }
     }
     // A silent local probe can be running even when the audio lane is closed.
-    const held = this.voice || !!this.output.screenBlocked?.();
+    const held = this.suspended || !!this.output.screenBlocked?.();
     this.player?.suspend?.(held);
     if (held || this.interrupted) {
       if (this.receiving) {
@@ -130,7 +130,7 @@ export class DesktopListening {
   }
 
   private playbackFailed(): void {
-    if ((this.receiving || this.interrupted) && !this.voice && !this.output.screenBlocked?.()) {
+    if ((this.receiving || this.interrupted) && !this.suspended && !this.output.screenBlocked?.()) {
       this.ended('audio_failed');
     }
   }

@@ -10,7 +10,8 @@ const MAX_DELTA = 10_000;
 interface WaitingPaste {
   kind: 'paste';
   platform: string;
-  held: Promise<DesktopPaste | undefined>;
+  held: Promise<DesktopPaste | undefined> | DesktopPaste | undefined;
+  order: number;
   target: number;
   revision: number;
 }
@@ -32,8 +33,10 @@ export class RemoteDesktopPasteQueue {
     return MAX_WAITING - this.waiting.length - this.downs.size;
   }
 
-  paste(platform: string, share: boolean, read: DesktopPasteReader, failed: () => void, target = 0, revision = 0): void {
+  paste(platform: string, share: boolean, read: DesktopPasteReader, failed: () => void,
+    order: number, target: number, revision: number): void {
     if (this.room() < 1) return;
+    // Every gesture has its own short-lived system grant, even for the same copy.
     const held = new Promise<DesktopPaste | undefined>(resolve => {
       const cancel = (): void => finish(undefined);
       const finish = (data?: DesktopPaste, failure = false): void => {
@@ -51,7 +54,9 @@ export class RemoteDesktopPasteQueue {
         fail();
       }
     });
-    this.waiting.push({ kind: 'paste', platform, held, target, revision });
+    const item: WaitingPaste = { kind: 'paste', platform, held, order, target, revision };
+    void held.then(data => { item.held = data; });
+    this.waiting.push(item);
   }
 
   input(value: RemoteDesktopInputEvent): void {
@@ -114,9 +119,15 @@ export class RemoteDesktopPasteQueue {
   }
 
   release(): void {
+    // Only the unpaired downs (including repeats) after the last up are held.
+    for (let i = this.waiting.length - 1; i >= 0 && this.downs.size; i--) {
+      const event = this.waiting[i];
+      if (event.kind !== 'key' && event.kind !== 'mouseButton') continue;
+      const id = event.kind === 'key' ? 'key:' + event.code : event.button;
+      if (event.action === 'up') this.downs.delete(id);
+      if (event.action === 'down' && this.downs.has(id)) this.waiting.splice(i, 1);
+    }
     this.downs.clear();
-    this.waiting = this.waiting.filter(event => (event.kind !== 'key' && event.kind !== 'mouseButton') ||
-      (event.action !== 'down' && event.action !== 'up'));
   }
 
   clear(): void {

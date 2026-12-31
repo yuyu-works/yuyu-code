@@ -69,8 +69,8 @@ export struct RemoteDesktopCanvas {
   @Prop cursorVisible: boolean = true;
   @Prop @Watch('paintPointer') cursorShape: DesktopCursorShape = 'arrow';
   @Prop @Watch('resetView') resetId: number = 0;
-  onInput: (event: RemoteDesktopInputEvent) => void = (): void => {};
-  onRelease: () => void = (): void => {};
+  onInput: (event: RemoteDesktopInputEvent, releaseOnly: boolean) => void = (): void => {};
+  onRelease: (lostFocus: boolean) => void = (_lostFocus: boolean): void => {};
   onPasteKey?: (event: KeyEvent) => boolean;
   onToggleChrome: () => void = (): void => {};
   onView: (zoom: number, picture: DesktopRect) => void = (): void => {};
@@ -98,8 +98,10 @@ export struct RemoteDesktopCanvas {
   private fingers: Set<number> = new Set<number>();
   private context2d: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private gestures: RemoteDesktopGestures = new RemoteDesktopGestures({
-    input: (event: RemoteDesktopInputEvent): void => { if (this.canControl) this.onInput(event); },
-    release: (): void => this.onRelease(),
+    input: (event: RemoteDesktopInputEvent, releaseOnly: boolean = false): void => {
+      if (this.canControl) this.onInput(event, releaseOnly);
+    },
+    release: (lostFocus: boolean): void => this.onRelease(lostFocus),
     toggleChrome: (): void => this.onToggleChrome(),
     changed: (): void => this.project(),
     held: (): void => desktopHaptic(),
@@ -457,10 +459,10 @@ export struct RemoteDesktopCanvas {
     .onAxisEvent((event: AxisEvent): void => this.axis(event))
     .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKey(event))
     .onBlur((): void => {
-      this.gestures.releaseHardwareKeys();
-      if (this.imeOpen && this.mouseReady && this.gestures.mouseOver) return;
-      this.axes?.reset();
-      this.gestures.cancel();
+      const keepPointer = this.imeOpen && this.mouseReady && this.gestures.mouseOver;
+      this.gestures.releaseHardwareKeys(true);
+      if (!keepPointer) this.axes?.reset();
+      this.gestures.cancel(true, keepPointer);
     })
   }
 }

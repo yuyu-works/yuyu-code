@@ -78,6 +78,7 @@ async function encode(pixels: image.PixelMap, mime: string, active: Active): Pro
 }
 
 async function fromPixels(pixels: image.PixelMap, active: Active): Promise<ImageRead> {
+  let originalOwned = true;
   try {
     if (!active()) return undefined;
     const info = await pixels.getImageInfo();
@@ -89,12 +90,14 @@ async function fromPixels(pixels: image.PixelMap, active: Active): Promise<Image
     // A PixelMap from the pasteboard may be read-only.
     const scaled = await pixels.createScaledPixelMap(size.width / info.size.width, size.height / info.size.height);
     try {
+      originalOwned = false;
+      await pixels.release();
       return await encode(scaled, JPEG, active);
     } finally {
       await scaled.release();
     }
   } finally {
-    await pixels.release();
+    if (originalOwned) await pixels.release();
   }
 }
 
@@ -214,7 +217,7 @@ export async function readDesktopImage(data: pasteboard.PasteData, active: Activ
   return data.hasType(pasteboard.MIMETYPE_PIXELMAP) ? fromPixels(data.getPrimaryPixelMap(), active) : undefined;
 }
 
-export async function writeDesktopImage(bytes: Uint8Array, active: Active): Promise<void> {
+export async function writeDesktopImage(bytes: Uint8Array, active: Active, written?: () => void): Promise<void> {
   if (!active()) return;
   const info = imageInfo(bytes);
   if (!info || info === 'large') throw new Error('Invalid clipboard image');
@@ -233,7 +236,10 @@ export async function writeDesktopImage(bytes: Uint8Array, active: Active): Prom
     try {
       if (!active()) return;
       const data = pasteboard.createData(pasteboard.MIMETYPE_PIXELMAP, pixels);
-      await pasteboard.getSystemPasteboard().setData(data);
+      const board = pasteboard.getSystemPasteboard();
+      if (!active()) return;
+      await board.setData(data);
+      written?.();
     } finally {
       await pixels.release();
     }

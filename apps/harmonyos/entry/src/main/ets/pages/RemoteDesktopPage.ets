@@ -15,7 +15,7 @@ import { RemoteDesktopKeyRow } from '../components/RemoteDesktopKeyRow';
 import { DesktopFact, DesktopNodeRow, RemoteDesktopPanel } from '../components/RemoteDesktopPanel';
 import { RemoteDesktopVideoController } from '../components/RemoteDesktopVideoSurface';
 import { dismissAppToast, showAppToast } from '../components/ToastOverlay';
-import { desktopPaste, desktopWriteImage } from '../state/DesktopPasteboard';
+import { desktopChange, desktopPaste, desktopWriteImage, watchDesktopClipboard } from '../state/DesktopPasteboard';
 import { TurnDots } from '../components/TurnDots';
 import { VoiceRecordingBar } from '../components/VoiceRecordingBar';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -308,11 +308,14 @@ struct DesktopStage {
         const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
         return pasteboard.getSystemPasteboard().setData(data);
       },
-      writeImage: (bytes: Uint8Array, current: () => boolean): Promise<number | undefined> =>
-        desktopWriteImage(bytes, current),
+      clipboardChange: (): number | undefined => desktopChange(),
+      watchClipboard: (changed: () => void): (() => void) => watchDesktopClipboard(changed),
+      writeImage: (bytes: Uint8Array, current: () => boolean, written: (change: number) => void):
+        Promise<number | undefined> => desktopWriteImage(bytes, current, written),
       clipboardNotice: (notice: DesktopClipboardNotice): void => {
         const copy = desktopControlsStrings(this.language);
-        if (notice === 'readFailed') showAppToast(copy.pasteFailed);
+        if (notice === 'pasteButton') showAppToast(copy.pasteButtonHint);
+        else if (notice === 'readFailed') showAppToast(this.info.canPasteImage ? copy.pasteUnavailable : copy.pasteFailed);
         else if (notice === 'large') showAppToast(copy.imageLarge);
         else if (notice === 'stored') showAppToast(copy.imageStored);
         else if (notice === 'imageFailed') showAppToast(copy.imageFailed);
@@ -326,6 +329,8 @@ struct DesktopStage {
           this.info.screen !== state.screen || this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
           this.closeVoice();
         }
+        if (!state.control || state.phase !== 'live' || state.screenLocked || this.info.screen !== state.screen ||
+          this.info.canPasteImage !== state.canPasteImage) this.pasteHeld = false;
         if (this.info.screen !== state.screen || (this.info.control && !state.control) ||
           (this.info.phase === 'live' && state.phase === 'opening')) {
           this.ime = false;
@@ -336,7 +341,9 @@ struct DesktopStage {
           this.cursorShape = 'arrow';
         }
         if (state.phase !== 'live') this.answerSwitch?.(false);
-        if (this.info.imagePercent !== state.imagePercent) this.imageProgress(state.imagePercent);
+        if (this.info.imagePercent !== state.imagePercent || this.info.imageRevision !== state.imageRevision) {
+          this.imageProgress(state.imagePercent, state.imageRevision);
+        }
         // A scheduled edge pan can fire before the canvas receives its new props.
         if (this.info.hasPicture && !state.hasPicture) this.gestures?.mouseGone();
         this.info = state;
@@ -440,7 +447,7 @@ struct DesktopStage {
     else if (this.inactive) {
       // The recording bar distinguishes a microphone permission dialog from an interruption.
       if (this.preview !== null || this.voiceError) this.closeVoice();
-      this.release();
+      this.release(true);
     } else if (this.visible && (this.paused || this.info.previousNode) && this.resumeTimer === -1) {
       // EntryAbility publishes foreground before the relay store and security state are ready.
       this.resumeTimer = setTimeout((): void => {
@@ -499,9 +506,10 @@ struct DesktopStage {
     this.stickyRevision++;
   }
 
-  private release(): void {
+  private release(lostFocus: boolean = false): void {
+    this.pasteHeld = false;
     this.clearModifiers();
-    this.viewer?.release();
+    this.viewer?.release(lostFocus);
   }
 
   // Keep the video and touch geometry stable as the toolbar comes and goes.
@@ -525,17 +533,17 @@ struct DesktopStage {
       this.info.phase === 'live' && this.info.control;
   }
 
-  private input(event: RemoteDesktopInputEvent, canvas: boolean): void {
+  private input(event: RemoteDesktopInputEvent, canvas: boolean, releaseOnly = false): void {
     if (this.voiceStep || !this.canSendInput()) return;
     // Typing ends a glide. The system keyboard does not tell of its touches.
     if (!canvas) this.gestures?.stopGlide();
     if (canvas && this.sticky.attach(event)) this.stickyRevision++;
-    this.viewer?.input(event);
+    this.viewer?.input(event, releaseOnly);
   }
 
   private ready(): boolean { return this.info.phase === 'live' && this.info.control; }
 
-  private imageProgress(percent?: number): void {
+  private imageProgress(percent?: number, revision?: number): void {
     if (percent === undefined) {
       if (this.imageToast !== undefined) dismissAppToast(this.imageToast);
       this.imageToast = undefined;
@@ -543,18 +551,21 @@ struct DesktopStage {
     }
     const copy = desktopControlsStrings(this.language);
     const viewer = this.viewer;
-    this.imageToast = showAppToast(copy.imageProgress.replace('%s', String(percent)),
-      voiceText(this.language).cancel, (): void => viewer?.cancelImage(), '', 3600);
+    const id: number = showAppToast(copy.imageProgress.replace('%s', String(percent)),
+      voiceText(this.language).cancel, (): void => {
+        if (this.viewer === viewer && this.imageToast === id) viewer?.cancelImage(revision);
+      }, '', 0, true);
+    this.imageToast = id;
   }
 
   private pasteKey(event: KeyEvent): boolean {
-    if (!this.info.canPasteImage || this.voiceStep || !this.canSendInput() ||
-      harmonyKeyCodeToW3C(event.keyCode) !== 'KeyV') return false;
+    if (harmonyKeyCodeToW3C(event.keyCode) !== 'KeyV') return false;
     if (event.type !== KeyType.Down) {
       const held = this.pasteHeld;
       this.pasteHeld = false;
       return held;
     }
+    if (!this.info.canPasteImage || this.voiceStep || !this.canSendInput()) return false;
     try {
       if (event.getModifierKeyState?.(['Shift']) || event.getModifierKeyState?.(['Alt']) ||
         (!event.getModifierKeyState?.(['Ctrl']) && event.metaKey !== 1)) return false;
@@ -796,6 +807,7 @@ struct DesktopStage {
   private nextDisplay(): void {
     const screens = this.info.screens;
     this.clearModifiers();
+    this.pasteHeld = false;
     this.viewer?.selectDisplay(screens[(screens.indexOf(this.info.screen) + 1) % screens.length]);
   }
 
@@ -1318,9 +1330,9 @@ struct DesktopStage {
           cursorX: this.cursorX, cursorY: this.cursorY, rtt: this.info.rtt, controlling: this.info.control,
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, cursorShape: this.cursorShape, resetId: this.resetId,
           fullHeight: this.fullHeight, visibleHeight: this.areaHeight, motion: this.motion(),
-          onInput: (event: RemoteDesktopInputEvent): void => this.input(event, true),
+          onInput: (event: RemoteDesktopInputEvent, releaseOnly: boolean): void => this.input(event, true, releaseOnly),
           onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
-          onRelease: (): void => this.release(),
+          onRelease: (lostFocus: boolean): void => this.release(lostFocus),
           onToggleChrome: (): void => this.toggleChrome(),
           onView: (zoom: number, picture: DesktopRect): void => {
             this.zoom = zoom;

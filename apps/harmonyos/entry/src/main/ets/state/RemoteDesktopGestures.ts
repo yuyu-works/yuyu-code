@@ -14,8 +14,8 @@ import { RemoteDesktopScroll, RemoteDesktopTwoFingers, desktopScrollScale } from
 
 export interface DesktopGestureSink {
   // Adds the modifiers that the keys on the screen hold to the event itself.
-  input: (event: RemoteDesktopInputEvent) => void;
-  release: () => void;
+  input: (event: RemoteDesktopInputEvent, releaseOnly?: boolean) => void;
+  release: (lostFocus: boolean) => void;
   toggleChrome: () => void;
   changed: () => void;
   // A long press took hold.
@@ -328,10 +328,11 @@ export class RemoteDesktopGestures {
   // `clicks` tells a computer that counts which click in a row this is. One that follows the first takes
   // over its modifiers, since a key that was tapped once gave them to that one only.
   private button(
-    button: RemoteDesktopMouseButton, action: RemoteDesktopMouseAction, clicks = 0, follows = false,
+    button: RemoteDesktopMouseButton, request: RemoteDesktopMouseAction | 'cancel', clicks = 0, follows = false,
     modifiers?: RemoteDesktopModifier[],
   ): void {
-    // A release belongs to its press.
+    // A release belongs to its press. Cancellation releases only a press already sent.
+    const action = request === 'cancel' ? 'up' : request;
     const count = action === 'up' ? this.buttons.get(button) : clicks;
     if (count === undefined || (action === 'down' && this.buttons.has(button))) return;
     if (action === 'down') this.buttons.set(button, count);
@@ -345,7 +346,7 @@ export class RemoteDesktopGestures {
     const sticky = follows ? this.firstSticky?.filter(key => !held.includes(key)) : undefined;
     if (sticky?.length) event.modifiers = held.concat(sticky);
     else if (held.length) event.modifiers = held;
-    this.sink.input(event);
+    this.sink.input(event, request === 'cancel');
     if (clicks > 0 && !follows) {
       this.first = event;
       // Only the on-screen keys added by the sink carry over to the next click.
@@ -437,7 +438,8 @@ export class RemoteDesktopGestures {
   }
 
   mouseCancelled(device: number): void {
-    if (device === this.mouseDevice || device < 0) this.takeTouch();
+    // A late window exit must not cancel the finger that took over.
+    if ((device === this.mouseDevice || device < 0) && this.lastMouse && !this.ignoreEcho) this.cancel();
   }
 
   // An axis pinch changes only the local view, including while viewing without control.
@@ -628,8 +630,8 @@ export class RemoteDesktopGestures {
     this.flushClick();
   }
 
-  releaseHardwareKeys(): void {
-    for (const up of this.keys.releaseAll()) this.sink.input(this.keyboard.apply(up, this.mac));
+  releaseHardwareKeys(releaseOnly = false): void {
+    for (const up of this.keys.releaseAll()) this.sink.input(this.keyboard.apply(up, this.mac), releaseOnly);
     this.keyboard.clear();
   }
 
@@ -677,13 +679,15 @@ export class RemoteDesktopGestures {
   }
 
   // The session owns the wire key ledger and handles legacy per-key releases.
-  cancel(): void {
-    this.takeTouch();
+  cancel(lostFocus = false, keepPointer = false): void {
+    // Cancel all buttons below. A synthetic up would complete a queued click.
+    this.hardware.clear();
+    if (!keepPointer) this.takeTouch();
     this.cancelTouch();
     this.keys.clear();
     this.keyboard.clear();
-    for (const button of Array.from(this.buttons.keys())) this.button(button, 'up');
-    if (this.control) this.sink.release();
+    for (const button of Array.from(this.buttons.keys())) this.button(button, 'cancel');
+    if (this.control) this.sink.release(lostFocus);
   }
 
   reset(): void {
