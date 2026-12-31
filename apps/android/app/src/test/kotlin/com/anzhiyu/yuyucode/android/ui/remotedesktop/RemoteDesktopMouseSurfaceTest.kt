@@ -314,7 +314,25 @@ class RemoteDesktopMouseSurfaceTest {
     @Test
     fun explicitCancellationAlsoIgnoresStationaryMouseReentry() = mouseToTouch(true)
 
-    private fun mouseToTouch(cancel: Boolean) = scene {
+    @Test
+    fun aStationaryWheelScrollsAtTheFingerUntilTheMouseMoves() = mouseToTouch(cancel = true) {
+        dispatch(MotionEvent.ACTION_SCROLL, 100f)
+        assertEquals(Wheel(-40.0, -40.0, 0.75, 0.5), sent.filterIsInstance<Wheel>().single())
+    }
+
+    @Test
+    fun aFractionalSwipeKeepsTheFingerCursorBeforeAndAfterTheFirstWheelUnit() = mouseToTouch(cancel = false) {
+        val revision = screenInput.mouse.revision
+        fractionalSwipe {
+            assertTrue(sent.none { it is Wheel })
+            assertFalse(screenInput.mousePointing)
+            assertEquals(revision, screenInput.mouse.revision)
+            assertEquals(0.75f, view.cursorX, 0.0001f)
+        }
+        assertEquals(Wheel(0.0, -1.0, 0.75, 0.5), sent.filterIsInstance<Wheel>().single())
+    }
+
+    private fun mouseToTouch(cancel: Boolean, whileStationary: () -> Unit = {}) = scene {
         dispatch(MotionEvent.ACTION_DOWN, 100f, MotionEvent.BUTTON_SECONDARY)
         val revision = screenInput.mouse.revision
         if (cancel) {
@@ -334,6 +352,10 @@ class RemoteDesktopMouseSurfaceTest {
         assertEquals(afterTouch, sent.size)
         assertEquals(0.75f, view.cursorX, 0.0001f)
         assertEquals(listOf(DOWN, UP), sent.filterIsInstance<MouseButton>().filter { it.button == RIGHT }.map { it.action })
+        whileStationary()
+        assertEquals(revision, screenInput.mouse.revision)
+        assertFalse(screenInput.mousePointing)
+        assertEquals(0.75f, view.cursorX, 0.0001f)
         dispatch(MotionEvent.ACTION_HOVER_MOVE, 200f)
         assertEquals(MouseMove(0.5, 0.5), sent.last())
     }
@@ -840,18 +862,24 @@ class RemoteDesktopMouseSurfaceTest {
         assertEquals(0.75, requireNotNull(sent.filterIsInstance<Wheel>().last().y), 0.0001)
     }
 
-    @Test
-    fun aOneShotModifierWaitsForTheFirstWholeWheelUnit() = scene {
-        sticky = sticky.onTap(RemoteDesktopModifier.SHIFT)
+    private fun fractionalSwipe(afterFraction: () -> Unit) {
         fun swipe(action: Int, y: Float, dy: Float) =
             dispatch(action, 100f, tool = MotionEvent.TOOL_TYPE_FINGER, touchpad = true, y = y,
                 classification = MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE, distance = Offset(0f, dy))
         swipe(MotionEvent.ACTION_DOWN, 200f, 0f)
         swipe(MotionEvent.ACTION_MOVE, 200.25f, -0.25f)
-        assertTrue(sent.none { it is Key || it is Wheel })
-        assertEquals(listOf(RemoteDesktopModifier.SHIFT), armed)
+        afterFraction()
         swipe(MotionEvent.ACTION_MOVE, 201f, -0.75f)
         swipe(MotionEvent.ACTION_UP, 201f, 0f)
+    }
+
+    @Test
+    fun aOneShotModifierWaitsForTheFirstWholeWheelUnit() = scene {
+        sticky = sticky.onTap(RemoteDesktopModifier.SHIFT)
+        fractionalSwipe {
+            assertTrue(sent.none { it is Key || it is Wheel })
+            assertEquals(listOf(RemoteDesktopModifier.SHIFT), armed)
+        }
         assertEquals(listOf(
             Key("ShiftLeft", RemoteDesktopKeyAction.DOWN), Wheel(0.0, -1.0, 0.25, 0.5),
             Key("ShiftLeft", RemoteDesktopKeyAction.UP),

@@ -86,6 +86,7 @@ class RemoteDesktopMouse(
         private set
     private var x = Float.NaN
     private var y = Float.NaN
+    private var touchOwnsCursor = false
     private var restX = 0.0
     private var restY = 0.0
     private var lastModifiers = emptyList<RemoteDesktopModifier>()
@@ -99,6 +100,7 @@ class RemoteDesktopMouse(
     private var press: Press? = null
 
     fun touch() {
+        touchOwnsCursor = true
         pointing = false
         pinch()
     }
@@ -132,6 +134,7 @@ class RemoteDesktopMouse(
 
     fun reset() {
         cancel()
+        touchOwnsCursor = false
         x = Float.NaN
         y = Float.NaN
     }
@@ -196,12 +199,19 @@ class RemoteDesktopMouse(
         overPicture = true
         if (!pointing && atX == x && atY == y) {
             if (kind == Kind.ENTER || kind == Kind.MOVE && (!pressing || added == 0)) return viewport
+            // A wheel can follow a finger tap without moving the physical pointer.
+            if (kind == Kind.SCROLL && touchOwnsCursor) {
+                beforeTakeover?.invoke()
+                if (wheel != null && scroll(wheel, area, viewport, modifiers)) onWheel()
+                return viewport
+            }
         }
         // Sending the pending tap can shift the picture to avoid the keyboard.
         val view = area.aim(atX, atY, viewport)
         if (!pointing) beforeTakeover?.invoke()
         x = atX
         y = atY
+        touchOwnsCursor = false
         pointing = true
         revision++
         val cx = view.cursorX.toDouble()
