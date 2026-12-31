@@ -124,6 +124,35 @@ class RemoteDesktopMouseTest {
     }
 
     @Test
+    fun legacyTapToleratesJitterButNeverRejoinsADragOrMovingPicture() {
+        fun down() = point(Kind.BUTTON, 1, clicks = false)
+        fun up() = point(Kind.BUTTON, clicks = false)
+        fun move(dx: Float) = point(Kind.MOVE, 1, x = 300f + dx, clicks = false)
+        down()
+        move(0.5f)
+        up()
+        down()
+        move(1f)
+        up()
+        assertEquals(listOf(DOWN, UP, DOWN, UP, DOUBLE_CLICK), buttons.map { it.action })
+        sent.clear()
+        down()
+        up()
+        down()
+        // Each step is small. The total distance from the press decides if this was a drag.
+        for (x in 1..5) move(x.toFloat())
+        move(0f)
+        up()
+        down()
+        up()
+        down()
+        area = area.copy(top = area.top - 1f)
+        viewport = mouse.relayout(300f, 350f, viewport, area)
+        up()
+        assertTrue(buttons.none { it.action == DOUBLE_CLICK })
+    }
+
+    @Test
     fun legacyPairsRestartAfterAWheelAnotherButtonOrACancel() {
         fun click(mask: Int = 1) {
             point(Kind.BUTTON, mask, clicks = false)

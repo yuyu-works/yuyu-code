@@ -87,7 +87,10 @@ class RemoteDesktopMouse(
     private var restX = 0.0
     private var restY = 0.0
     private var lastModifiers = emptyList<RemoteDesktopModifier>()
-    private class Press(val button: RemoteDesktopMouseButton, val time: Long, val x: Float, val y: Float, val count: Int) {
+    private class Press(
+        val button: RemoteDesktopMouseButton, val time: Long, val x: Float, val y: Float, val count: Int,
+        val legacy: Boolean,
+    ) {
         var lifted: Long? = null
     }
     private var press: Press? = null
@@ -142,8 +145,8 @@ class RemoteDesktopMouse(
         }
         val left = RemoteDesktopMouseButton.LEFT
         val candidate = press
-        if (!takesClicks && candidate?.button == left) {
-            val drag = left in held && (kind == Kind.EXIT || atX != candidate.x || atY != candidate.y)
+        if (candidate != null && candidate.legacy && candidate.button == left) {
+            val drag = left in held && (kind == Kind.EXIT || hypot(atX - candidate.x, atY - candidate.y) > DRAG_SLOP_DP)
             if (drag || kind == Kind.SCROLL || buttons and (RIGHT or MIDDLE) != 0) press = null
         }
         if (kind == Kind.EXIT) {
@@ -206,7 +209,7 @@ class RemoteDesktopMouse(
                 clearWheel()
                 val last = press?.takeIf { it.button == button && it.lifted?.let { up -> time - up in 0L..<350L } == true }
                 val count = ((last?.count ?: 0) + 1).coerceAtMost(REMOTE_DESKTOP_MAX_CLICKS)
-                press = Press(button, time, x, y, count)
+                press = Press(button, time, x, y, count, legacy = !takesClicks)
                 val clicks = count.takeIf { takesClicks }
                 held[button] = clicks
                 send(MouseButton(button, RemoteDesktopMouseAction.DOWN, cx, cy, modifiers, clicks))
@@ -224,6 +227,7 @@ class RemoteDesktopMouse(
         if (!pointing) return view
         val aimed = area.aim(x, y, visible)
         if (aimed.cursorX != view.cursorX || aimed.cursorY != view.cursorY) {
+            if (press?.legacy == true) press = null
             send(MouseMove(aimed.cursorX.toDouble(), aimed.cursorY.toDouble()))
         }
         return aimed
@@ -238,9 +242,8 @@ class RemoteDesktopMouse(
         if (dx == 0f && dy == 0f) return view
         val moved = area.bounded(view, x).applyDirectPan(-dx / area.width, -dy / area.height)
         if (moved == view) return view
-        // Edge panning drags the desktop under a stationary pressed button.
-        val left = RemoteDesktopMouseButton.LEFT
-        if (left in held && held[left] == null) press = null
+        // Edge panning moves the desktop even if the mouse stays still.
+        if (press?.legacy == true) press = null
         val aimed = area.aim(x, y, moved)
         send(MouseMove(aimed.cursorX.toDouble(), aimed.cursorY.toDouble()))
         return aimed
@@ -288,6 +291,7 @@ class RemoteDesktopMouse(
     }
 
     companion object {
+        private const val DRAG_SLOP_DP = 2f
         const val LEFT = 1
         const val RIGHT = 2
         const val MIDDLE = 4
