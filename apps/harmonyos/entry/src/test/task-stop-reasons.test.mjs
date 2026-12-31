@@ -378,7 +378,7 @@ async function settle() {
   for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
 }
 
-async function screenWithNeeds(needs, { lang = 'en', locked = false, verifyResult = 'success', holdReply = false } = {}) {
+async function screenWithNeeds(needs, { lang = 'en', locked = false, verifyResult = 'success', holdReply = false, version } = {}) {
   const securityLock = {
     lockCount: 0,
     isLocked: locked,
@@ -415,6 +415,7 @@ async function screenWithNeeds(needs, { lang = 'en', locked = false, verifyResul
     },
   });
   await store.reconnect('h1');
+  if (version) store.hosts = store.hosts.map(h => ({ ...h, version }));
   store.hostAgentsByHost = { h1: [{ id: 'claude-code', name: 'Claude Code' }] };
   store.taskViews['h1/t1'] = parseTaskView(rawTask(needs), 'h1', 'Mac');
   const screen = Object.assign(new TaskScreen.struct(), {
@@ -436,9 +437,8 @@ test('send-back limits name the extra round only on supported computers and retr
   ]) {
     const f = await screenWithNeeds([
       { kind: 'stuck', stepId: 'build', roundId: 'r1', reason: 'send_back_limit' },
-    ], { lang, holdReply: true });
-    f.store.hosts = f.store.hosts.map(h => ({ ...h, version }));
-    const dock = mountedComponent(f.screen, TaskDock);
+    ], { lang, holdReply: true, version });
+    const dock = f.dock;
     assert.ok(textOn(dock).includes(expected), textOn(dock));
     t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
     const button = controls(dock).find(c => c.label === expected);
