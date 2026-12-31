@@ -152,13 +152,14 @@ export class MediaDisplay {
     if (!this.closed) this.show(frame);
   }
 
-  disconnect(): void {
-    if (this.current === 'media') this.current = undefined;
+  disconnect(discardPictures = false): void {
+    // A fallback keeps the reliable stream and its sequence space, even mid-packet.
+    if (discardPictures) this.config = undefined;
+    if (discardPictures || this.current === 'media') this.current = undefined;
   }
 
   replaceVideo(): void {
-    this.config = undefined;
-    this.current = undefined;
+    this.disconnect(true);
     this.last = undefined;
   }
 

@@ -19,7 +19,8 @@ export interface DecoderStatus {
 }
 
 export interface VideoDecoder {
-  submit(kind: number, width: number, height: number, timestampUs: number, payload: Uint8Array, seq?: number): boolean;
+  submit(kind: number, width: number, height: number, timestampUs: number, payload: Uint8Array): boolean;
+  submit(kind: number, width: number, height: number, timestampUs: number, payload: Uint8Array, seq: number): boolean | 'overflow';
   poll(): DecoderStatus;
   close(): void;
 }

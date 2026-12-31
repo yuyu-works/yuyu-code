@@ -1103,6 +1103,10 @@ export class RemoteDesktopViewer {
     if (this.updateFps(now) || changed) this.publish();
   }
 
+  mediaOverflow(): void {
+    if (this.state.media && !this.closed) this.binary?.mediaOverflow();
+  }
+
   decoded(seq: number, decodeMs: number): void {
     if (this.state.media && !this.closed) this.binary?.decoded(seq, decodeMs);
   }

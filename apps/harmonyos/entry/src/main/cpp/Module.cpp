@@ -62,11 +62,12 @@ napi_value Submit(napi_env env, napi_callback_info info)
 
     // The typed array can be a slice of a larger transport buffer. Its lifetime ends here.
     const auto* bytes = static_cast<const uint8_t*>(data);
-    bool accepted = decoder->Submit({static_cast<FrameKind>(static_cast<int>(kind)),
+    auto accepted = decoder->Submit({static_cast<FrameKind>(static_cast<int>(kind)),
         static_cast<int>(width), static_cast<int>(height), static_cast<int64_t>(timestamp),
         {bytes, bytes + size}, argc == 6 ? std::optional<uint32_t>(static_cast<uint32_t>(seq)) : std::nullopt});
     napi_value result;
-    napi_get_boolean(env, accepted, &result);
+    if (accepted == SubmitResult::Overflow) napi_create_string_utf8(env, "overflow", NAPI_AUTO_LENGTH, &result);
+    else napi_get_boolean(env, accepted == SubmitResult::Accepted, &result);
     return result;
 }
 

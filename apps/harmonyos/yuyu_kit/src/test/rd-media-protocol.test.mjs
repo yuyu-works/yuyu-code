@@ -149,6 +149,24 @@ test('a media picture borrows the frame bytes and pairs a config only with its m
     picture(key, key), bytes.subarray(0, -1)]) assert.equal(decodePicture(bad), null);
 });
 
+test('overflow preserves the serial across wrap while a new port starts from scratch', () => {
+  const shown = [];
+  const display = new MediaDisplay(frame => shown.push(frame.seq));
+  display.video(packet('config', 0xfffffffc));
+  display.video(packet('key', 0xfffffffd));
+  display.media(picture(packet('key', 0xffffffff)));
+  display.disconnect(true);
+  display.video(packet('key', 0xfffffffe));
+  display.video(packet('delta', 0));
+  // A host may resend its cached configuration with a fresh key after fallback.
+  display.video(packet('config', 0xfffffffc));
+  display.video(packet('key', 1));
+  display.replaceVideo();
+  display.video(packet('config', 0));
+  display.video(packet('key', 1));
+  assert.deepEqual(shown, [0xfffffffc, 0xfffffffd, 0xffffffff, 0xfffffffc, 1, 0, 1]);
+});
+
 test('stale frames and deltas from the wrong line cannot switch the display across wrap or fallback', () => {
   const shown = [];
   const display = new MediaDisplay(frame => shown.push(frame.seq));

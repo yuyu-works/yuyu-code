@@ -2,6 +2,8 @@
 #undef NDEBUG
 #endif
 #include "../../main/cpp/MediaReceiver.h"
+#include "../../main/cpp/MediaQueue.h"
+#include "../../main/cpp/VideoDecoderQueue.h"
 
 #include <cassert>
 #include <cstring>
@@ -330,6 +332,43 @@ void TestKeyProgress()
     assert((c.reports.back()[1] & 1) && c.reports.back()[15] == 1);
 }
 
+void TestRepairBurst()
+{
+    MediaQueue dispatch;
+    int wakes = 0;
+    MediaReceiver receiver([](Bytes) {}, [&](Bytes picture) {
+        assert(dispatch.Post({"picture", 1, {}, {}, std::move(picture)}, [&] {
+            ++wakes;
+            return MediaQueue::Wake::Scheduled;
+        }));
+    });
+    auto feed = [&](uint32_t id, double now) {
+        auto picture = Picture(id == 1 ? 2 : 3);
+        Put(picture, 4, id);
+        auto shard = Shard(picture, id, id);
+        if (id == 1) shard[1] |= 2;
+        receiver.Receive(shard.data(), shard.size(), now);
+    };
+    for (uint32_t id = 2; id <= 41; ++id) feed(id, id);
+    receiver.Tick(42);
+    assert(wakes == 0);
+    feed(1, 200);
+    assert(wakes == 41 && !dispatch.Failed());
+    VideoDecoderQueue decoder;
+    DecoderStatus status;
+    for (uint32_t id = 1; id <= 41; ++id) {
+        MediaQueue::Event event;
+        assert(dispatch.Take(event) && event.type == "picture" && event.data[7] == id);
+        assert(decoder.Submit({static_cast<FrameKind>(event.data[1]), 640, 480, id,
+            {event.data.begin() + 24, event.data.end()}, id}, status) == SubmitResult::Accepted);
+    }
+    for (uint32_t id = 1; id <= 41; ++id) {
+        assert(decoder.Take().sampleSeq == id);
+        decoder.Complete(1);
+    }
+    assert(decoder.Empty() && !status.needsKeyframe);
+}
+
 } // namespace
 
 int main()
@@ -344,4 +383,5 @@ int main()
     TestBoundsAndSerials();
     TestReorderedSegments();
     TestKeyProgress();
+    TestRepairBurst();
 }

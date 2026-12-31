@@ -663,6 +663,10 @@ export class RemoteDesktopBinarySession {
     if (this.display.replaced(displays)) this.gate.lost(false);
   }
 
+  mediaOverflow(): void {
+    this.media?.overflow();
+  }
+
   decoded(seq: number, decodeMs: number): void {
     this.decoderDrained();
     if (!this.acks.deferredCount && Number.isFinite(decodeMs) && decodeMs >= 0 &&

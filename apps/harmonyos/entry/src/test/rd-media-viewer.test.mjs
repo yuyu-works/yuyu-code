@@ -11,7 +11,7 @@ const networkCostKey = 'test-network-cost';
 const avcConfig = Uint8Array.of(1, 0x42, 0xe0, 30, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 2, 0x68, 1);
 
 // Keep both the page and the binary viewer real. Only the transport and the phone services are fakes.
-function desktop(t, cost = 'free', beforeActivate) {
+function desktop(t, cost = 'free', { beforeActivate, videoController, createMediaPeer, now } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const clientOpen = t.mock.method(kit.RemoteDesktopClient.prototype, 'open');
   const lines = [];
@@ -21,7 +21,7 @@ function desktop(t, cost = 'free', beforeActivate) {
   const reconnect = new DesktopReconnect(() => true, () => choices.reopen(), () => {}, () => 1234);
   t.mock.method(kit.ClientDataLane, 'dial', async (options, request) => {
     options.onStage('direct');
-    const line = { videos: [] };
+    const line = { videos: [], controls: [] };
     line.phone = new kit.StreamMux({
       role: 'initiator', transport: { async send(frame) { line.host.receive(frame); } },
     });
@@ -32,7 +32,14 @@ function desktop(t, cost = 'free', beforeActivate) {
       onIncoming({ open, accept }) {
         if (open.target.channel === 'rd/control') {
           line.control = accept();
-          line.control.onData(bytes => line.control.consume(bytes.length));
+          const decoder = new kit.RemoteDesktopControlDecoder();
+          line.control.onData(bytes => {
+            line.controls.push(...decoder.push(bytes).messages);
+            line.control.consume(bytes.length);
+          });
+        } else if (open.target.channel === 'rd/media') {
+          line.media = accept();
+          line.media.onData(bytes => line.media.consume(bytes.length));
         } else {
           assert.equal(open.target.channel, 'rd/video');
           line.meta = open.meta;
@@ -52,9 +59,9 @@ function desktop(t, cost = 'free', beforeActivate) {
     ...kit, ...layout, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState, RemoteDesktopViewer,
     HOST_NETWORK_COST_KEY: networkCostKey, AppStorage: { get: key => key === networkCostKey ? network.cost : undefined },
     desktopChange: () => 0,
-    relayRegions: { stunServers: () => [] }, createMediaPeer: assert.fail,
+    relayRegions: { stunServers: () => [] }, createMediaPeer: createMediaPeer ?? assert.fail,
     DesktopSound: class { supported() { return false; } },
-    RemoteDesktopVideoController: class {
+    RemoteDesktopVideoController: videoController ?? class {
       resetDisplay(presented) { this.presented = presented; }
       submit(frame) { if (frame.kind === 'key') this.presented?.(); }
       decoderQueueDepth() { return 0; }
@@ -63,7 +70,7 @@ function desktop(t, cost = 'free', beforeActivate) {
     emptyRelaySnapshot: () => ({ relayOn: false }), emptySecuritySnapshot: () => ({ locked: false, loaded: true }),
     loadStoredBooleanPref: (_, fallback) => fallback, loadStoredNumberPref: (_, fallback) => fallback,
     resolveProtectedPalette: () => ({}), supportsVoiceInput: () => true, hilog: { info() {} },
-    systemDateTime: { getUptime: () => 1234, TimeType: {} }, $r: name => name,
+    systemDateTime: { getUptime: now ?? (() => 1234), TimeType: {} }, $r: name => name,
   });
   const store = {
     overviewResolutionScope: () => 'paired-desktop',
@@ -101,6 +108,7 @@ function desktop(t, cost = 'free', beforeActivate) {
       }));
     }
     await setImmediate();
+    if (videoController) t.mock.timers.tick(16);
     assert.equal(stage.info.phase, 'live');
     return line;
   }
@@ -161,13 +169,13 @@ test('background closes the viewer, foreground opens video first and rechecks th
 });
 
 test('a loss queued before activation retires video until a valid active screen returns', async t => {
-  const f = desktop(t, 'free', async line => {
+  const f = desktop(t, 'free', { beforeActivate: async line => {
     await line.control.write(kit.encodeRemoteDesktopControlMessage({
       type: 'session.ready', viewerId: line.meta.viewerId, mode: 'control', codec: 'h264',
       activeDisplayIndex: 0, displays: [{ index: 0 }], capabilities: ['video.rate'],
     }));
     await line.control.write(kit.encodeRemoteDesktopControlMessage({ type: 'notice', code: 'no_active_display' }));
-  });
+  } });
   await setImmediate();
   const [line] = f.lines;
   assert.equal(line.video.closed, true);
@@ -183,6 +191,91 @@ test('a loss queued before activation retires video until a valid active screen 
   await f.picture();
   assert.equal(line.videos.length, 2);
 });
+
+for (const limit of ['frames', 'bytes']) {
+  test('a stalled media decoder falls back once at the ' + limit + ' limit and keeps the last draw', async t => {
+    const sdp = ['v=0', 'o=- 1 2 IN IP4 192.0.2.1', 's=-', 't=0 0',
+      'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=mid:v', 'a=rtpmap:96 H264/90000', ''].join('\r\n');
+    let now = 1000, receive, closed = 0, stopped = 0, count = 0, bytes = 0;
+    const reliable = [];
+    const { RemoteDesktopVideoController } = load('components/RemoteDesktopVideoSurface.ets', {
+      ...kit, XComponentController: class {},
+      createDecoder: () => ({
+        submit(kind, w, h, time, data, seq) {
+          if (seq === undefined) reliable.push(time);
+          else if (seq > 3) {
+            bytes += data.length;
+            if (++count > 64 || bytes > 8 * 1024 * 1024) return 'overflow';
+          }
+          return true;
+        },
+        poll: () => ({ depth: count, width: 640, height: 480, rendered: 1, completed: 1 }),
+        close() { stopped++; },
+      }),
+    });
+    const f = desktop(t, 'free', {
+      videoController: RemoteDesktopVideoController, now: () => now,
+      createMediaPeer(_, onEvent) {
+        receive = onEvent;
+        return {
+          openMedia: () => true, answer: () => true, sendSide: () => true,
+          offer() { receive({ type: 'offer', text: sdp }); return true; },
+          close() { closed++; },
+        };
+      },
+    });
+    const output = [];
+    const controller = f.stage.video;
+    controller.bindOutput((w, h) => output.push([w, h]));
+    controller.onSurfaceCreated('1');
+    const line = await f.picture();
+    for (let i = 0; i < 3; i++) {
+      if (i) t.mock.timers.tick(200);
+      const ping = line.controls.findLast(m => m.type === 'session.ping' && m.id < 0);
+      now += 25;
+      await line.control.write(kit.encodeRemoteDesktopControlMessage({ type: 'session.pong', id: ping.id }));
+    }
+    await setImmediate();
+    await line.media.write(kit.encodeRemoteDesktopControlMessage({ type: 'media.answer', sdp }));
+    receive({ type: 'mediaOpen' });
+    const frame = (kind, seq, payload = Uint8Array.of(1)) => kit.encodeRemoteDesktopVideoFrame({
+      kind, seq, payload, displayIndex: 0, width: 640, height: 480, timestampUs: seq * 1000,
+      cursorIncluded: false, hardwareEncoded: true,
+    });
+    receive({ type: 'picture', data: frame('key', 3) });
+    t.mock.timers.tick(16);
+    const drawn = output.slice();
+    assert.deepEqual(drawn.at(-1), [640, 480]);
+    const key = { kind: 'key', code: 'ShiftLeft', action: 'down' };
+    f.stage.viewer.input(key);
+    const bound = limit === 'frames' ? 64 : 2;
+    const data = new Uint8Array(limit === 'frames' ? 1 : 4 * 1024 * 1024);
+    for (let i = 0; i < bound; i++) receive({ type: 'picture', data: frame('delta', 4 + i, data) });
+    assert.equal(count, bound);
+    assert.equal(f.stage.info.media, true);
+    receive({ type: 'picture', data: frame('delta', 4 + bound) });
+    assert.equal(f.stage.info.media, false);
+    receive({ type: 'failed', text: 'overflow' });
+    receive({ type: 'picture', data: frame('key', 999) });
+    f.stage.viewer.input({ ...key, action: 'up' });
+    await setImmediate();
+    assert.deepEqual([closed, stopped, controller.decoderQueueDepth()], [1, 1, 0]);
+    assert.equal(f.stage.info.hasPicture, true);
+    assert.deepEqual(output, drawn);
+    assert.equal(line.media.closed, true);
+    assert.equal(line.phone.activeCount, 2);
+    assert.equal(line.control.closed, false);
+    assert.equal(line.video.closed, false);
+    assert.deepEqual(line.controls.filter(m => m.type === 'input').map(m => m.event.action), ['down', 'up']);
+    assert.equal(line.controls.filter(m => m.type === 'video.requestKeyframe').length, 1);
+    await line.video.write(frame('delta', 100));
+    await line.video.write(frame('key', 101));
+    assert.deepEqual(reliable, [1000, 2000]);
+    await line.video.write(frame('config', 102, avcConfig));
+    await line.video.write(frame('key', 103));
+    assert.deepEqual(reliable, [1000, 2000, 102000, 103000]);
+  });
+}
 
 test('a metered quality switch replaces video only when its bitrate ceiling changes', async t => {
   const f = desktop(t, 'metered');

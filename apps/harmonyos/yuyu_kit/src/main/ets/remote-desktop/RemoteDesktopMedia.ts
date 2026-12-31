@@ -148,27 +148,26 @@ export class RemoteDesktopMedia {
         const cursor = this.cursors.copy(bytes);
         if (cursor) this.sink.cursor(cursor);
       },
-      back: overflow => {
-        this.back();
-        if (overflow && !this.closed) {
-          this.display.replaceVideo();
-          this.sink.overflow();
-        }
-      },
+      back: overflow => this.back(overflow),
     });
     this.line = line;
     void line.connect(this.lane, this.viewerId, this.options);
   }
 
-  private back(): void {
+  overflow(): void {
+    if (this.active) this.line?.overflow();
+  }
+
+  private back(overflow: boolean): void {
     this.line = undefined;
     this.inputs.setOpen(false);
-    this.display.disconnect();
+    this.display.disconnect(overflow);
     const ran = this.switched === undefined ? 0 : this.clock.now() - this.switched;
     if (this.active) {
       this.switched = undefined;
       this.sink.changed(false);
     }
+    if (overflow && !this.closed) this.sink.overflow();
     if (!this.testing || this.closed || this.lane.closed) return;
     if (ran >= 60000) {
       this.shortRuns = 0;

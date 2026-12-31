@@ -465,6 +465,7 @@ struct DesktopStage {
     }
     this.video.onResolutionLimit = (): void => viewer.close('resolution');
     this.video.onDecodeFailed = (): void => viewer.decodeFailed();
+    this.video.onMediaOverflow = (): void => viewer.mediaOverflow();
     this.video.onDecoded = undefined;
     this.video.onDecoderDrained = (): void => viewer.drained();
     this.video.onVideoSizeChanged = (width: number, height: number): void => {

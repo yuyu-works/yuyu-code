@@ -136,6 +136,25 @@ async function pair(t, options = {}) {
     signals, get video() { return reliable; }, get media() { return media; }, first, probes, start, advance, tasks };
 }
 
+function originalStreams(p) {
+  assert.equal(p.control.closed, false);
+  assert.equal(p.reliable.closed, false);
+  assert.equal(p.video, p.reliable);
+  assert.deepEqual(p.opens.filter(o => o.target.channel !== 'rd/media').map(o => o.target.channel),
+    ['rd/control', 'rd/video']);
+  assert.deepEqual(p.closed, []);
+}
+
+const shiftDown = { kind: 'key', code: 'ShiftLeft', action: 'down' };
+
+async function releaseShift(p) {
+  assert.deepEqual(p.session.keys.pressedCodes(), ['ShiftLeft']);
+  const up = { ...shiftDown, action: 'up' };
+  await p.session.input(up);
+  assert.deepEqual(p.sent.filter(e => e.type === 'input').map(e => e.event), [shiftDown, up]);
+  assert.equal(p.sent.some(e => e.type === 'input.releaseAll'), false);
+}
+
 test('old data welcome, relays, JPEG, no rate control and a fast path keep the original video', async t => {
   for (const options of [{ supported: false }, { route: 'ownRelay' }, { route: 'rdRelay' },
     { codec: 'jpeg' }, { capabilities: [] }]) {
@@ -174,8 +193,7 @@ test('only metered auto uses the cap, and a new lane reads the network again', a
 test('replacing video survives a host close before its ACK and preserves held keys and control', async t => {
   const p = await pair(t, { metered: true, beforeVideoAck: (_, old) => { if (old) void old.cancel(); } });
   await p.first();
-  const down = { kind: 'key', code: 'ShiftLeft', action: 'down' };
-  await p.session.input(down);
+  await p.session.input(shiftDown);
   await p.session.setQuality('crisp');
   await settle();
   assert.equal(p.session.closed, false);
@@ -186,11 +204,10 @@ test('replacing video survives a host close before its ACK and preserves held ke
   assert.equal(p.opens[2].target.channel, 'rd/video');
   assert.equal(p.opens[2].meta.viewerId, p.session.viewerId);
   assert.ok(!('maxBitrateBps' in p.opens[2].meta));
-  assert.equal(p.sent.some(e => e.type === 'input.releaseAll'), false);
-  assert.deepEqual(p.session.keys.pressedCodes(), ['ShiftLeft']);
-  await p.video.write(video('config', 3));
-  await p.video.write(video('key', 4));
-  assert.deepEqual(p.frames, [1, 2, 3, 4]);
+  await p.video.write(video('config', 0));
+  await p.video.write(video('key', 1));
+  assert.deepEqual(p.frames, [1, 2, 0, 1]);
+  await releaseShift(p);
 });
 
 test('an obsolete metered or quality snapshot is replaced before admitting any early video', async t => {
@@ -241,6 +258,83 @@ test('a native picture backlog retires the track and requires reliable config pl
   await p.reliable.write(video('key', 7));
   assert.deepEqual(p.frames, [1, 2, 3, 6, 7]);
   assert.deepEqual(p.closed, []);
+});
+
+for (const cut of [20, 0]) {
+  test(`overflow rejects a late reliable key after a ${cut ? 'partial' : 'delayed'} config`, async t => {
+    const p = await pair(t);
+    const peer = await p.start();
+    await p.session.input(shiftDown);
+    const old = video('config', 3);
+    if (cut) await p.reliable.write(old.subarray(0, cut));
+    peer.receive({ type: 'picture', data: Buffer.concat([video('config', 6), video('key', 7)]) });
+    peer.receive({ type: 'picture', data: video('delta', 8) });
+    await p.advance(350);
+    peer.receive({ type: 'failed', text: 'overflow' });
+    await settle();
+    assert.equal(peer.closed, 1);
+    assert.equal(p.viewer.activeCount, 2);
+    peer.receive({ type: 'picture', data: video('key', 100) });
+    await p.reliable.write(old.subarray(cut));
+    await p.reliable.write(video('key', 4));
+    await p.reliable.write(video('delta', 5));
+    assert.deepEqual(p.frames, [1, 2, 6, 7, 8]);
+    await p.reliable.write(video('config', 9));
+    await p.reliable.write(video('key', 10));
+    assert.deepEqual(p.frames, [1, 2, 6, 7, 8, 9, 10]);
+    await releaseShift(p);
+    originalStreams(p);
+  });
+}
+
+test('overflow discards a pending reliable config before the next key', async t => {
+  const p = await pair(t);
+  const peer = await p.start();
+  await p.session.input(shiftDown);
+  await p.reliable.write(video('config', 3));
+  peer.receive({ type: 'picture', data: video('key', 4) });
+  peer.receive({ type: 'failed', text: 'overflow' });
+  await p.reliable.write(video('key', 5));
+  await p.reliable.write(video('delta', 6));
+  assert.deepEqual(p.frames, [1, 2, 4]);
+  await p.reliable.write(video('config', 7));
+  await p.reliable.write(video('key', 8));
+  assert.deepEqual(p.frames, [1, 2, 4, 7, 8]);
+  await releaseShift(p);
+  originalStreams(p);
+});
+
+test('reliable pictures after overflow preserve short and stable media retry delays', async t => {
+  const p = await pair(t);
+  let peer = await p.start();
+  await p.session.input(shiftDown);
+  let seq = 2;
+  for (const wait of [30000, 60000, 120000, 300000, 3000]) {
+    const attempts = p.peers.length;
+    peer.receive({ type: 'picture', data: video('key', ++seq) });
+    assert.equal(p.changes.at(-1), true);
+    await p.advance(wait === 3000 ? 60000 : 350);
+    peer.receive({ type: 'failed', text: 'overflow' });
+    await settle();
+    assert.equal(p.changes.at(-1), false);
+    assert.equal(peer.closed, 1);
+    assert.equal(p.viewer.activeCount, 2);
+    await p.reliable.write(video('config', ++seq));
+    await p.reliable.write(video('key', ++seq));
+    assert.equal(p.frames.at(-1), seq);
+    await p.advance(wait - 1);
+    assert.equal(p.peers.length, attempts);
+    assert.equal(p.sent.filter(m => m.type === 'session.ping').length, 3);
+    originalStreams(p);
+    await p.advance(1);
+    assert.equal(p.peers.length, attempts + 1);
+    peer = p.peers.at(-1);
+    await p.media.write(encode({ type: 'media.answer', sdp }));
+    peer.receive({ type: 'mediaOpen' });
+  }
+  await releaseShift(p);
+  assert.deepEqual(p.sent.filter(e => e.type === 'input').map(e => e.n), [1, 2]);
+  originalStreams(p);
 });
 
 test('three correlated probes, including timeouts, open one authorized media stream without delaying video', async t => {
@@ -301,10 +395,20 @@ test('reliable actions retain numbering, copies stop on fallback and late cursor
   peer.receive({ type: 'side', data: new TextEncoder().encode(JSON.stringify(cursor)) });
   await p.control.write(encode(cursor));
   assert.equal(p.received.filter(e => e.type === 'cursor.state').length, 1);
-  await p.media.write(encode({ type: 'media.back', reason: 'closed' }));
-  await p.session.input(first);
+  // The in-memory peer cancels this stream synchronously, before write resolves.
+  const media = p.media;
+  await assert.rejects(media.write(encode({ type: 'media.back', reason: 'closed' })),
+    { name: 'Error', message: 'Peer cancelled stream' });
+  assert.equal(media.closed, true);
+  assert.equal(peer.closed, 1);
+  await p.reliable.write(video('delta', 3));
+  assert.deepEqual(p.frames, [1, 2, 3]);
+  originalStreams(p);
+  const third = { kind: 'mouseMove', x: 0.5, y: 0.25 };
+  await p.session.input(third);
   await p.advance(200);
-  assert.equal(p.sent.at(-1).n, 3);
+  assert.deepEqual(p.sent.filter(m => m.type === 'input').map(m => [m.n, m.event]),
+    [[1, first], [2, second], [3, third]]);
   assert.equal(peer.copies.length, 1);
   assert.equal(p.viewer.activeCount, 2);
 });

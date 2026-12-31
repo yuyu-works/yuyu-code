@@ -161,6 +161,10 @@ export class DesktopMediaLine {
     if (!this.ended) void this.stream?.write(encodeRemoteDesktopControlMessage(message)).catch(() => this.finish());
   }
 
+  overflow(): void {
+    this.finish('failed', true);
+  }
+
   close(): void {
     this.finish('closed');
   }

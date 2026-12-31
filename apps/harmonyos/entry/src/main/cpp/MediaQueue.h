@@ -25,6 +25,12 @@ public:
 
     bool Failed() const { return failed_; }
 
+    // Repairing one gap can release the whole 64-picture reorder window at once.
+    static bool WouldOverflow(size_t pictures, size_t bytes, size_t next)
+    {
+        return pictures >= 64 || next > 8 * 1024 * 1024 - bytes;
+    }
+
     // False means even a terminal event cannot reach the event loop.
     template<class Schedule>
     bool Post(Event event, Schedule schedule)
@@ -34,8 +40,7 @@ public:
         const int id = event.id;
         if (event.type == "failed") {
             Fail(id, std::move(event.text));
-        } else if (event.type == "picture" &&
-            (pictures_ >= 12 || event.data.size() > 8 * 1024 * 1024 - bytes_)) {
+        } else if (event.type == "picture" && WouldOverflow(pictures_, bytes_, event.data.size())) {
             Fail(id, "overflow");
         } else if (events_.size() >= 512) {
             Fail(id, "failed");

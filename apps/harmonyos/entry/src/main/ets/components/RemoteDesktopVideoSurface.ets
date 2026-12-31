@@ -16,6 +16,7 @@ function releasePixels(pixels?: image.PixelMap): void {
 
 export class RemoteDesktopVideoController extends XComponentController {
   onDecodeFailed?: () => void;
+  onMediaOverflow?: () => void;
   onDecoderDrained?: () => void;
   onDecoded?: (seq: number, decodeMs: number) => void;
   onHardwareDecoderUnavailable?: () => void;
@@ -191,7 +192,9 @@ export class RemoteDesktopVideoController extends XComponentController {
       const accepted = this.onDecoded && packet.kind !== 'config' ?
         this.decoder.submit(kind, packet.width, packet.height, packet.timestampUs, packet.payload, packet.seq) :
         this.decoder.submit(kind, packet.width, packet.height, packet.timestampUs, packet.payload);
-      if (accepted) {
+      if (accepted === 'overflow') {
+        this.onMediaOverflow?.();
+      } else if (accepted) {
         this.depth++;
         if (packet.kind !== 'config') this.submittedPictures++;
         if (packet.kind === 'key') this.needsKeyframe = false;

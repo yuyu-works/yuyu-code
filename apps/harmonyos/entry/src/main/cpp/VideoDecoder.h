@@ -32,6 +32,7 @@ struct DecoderStatus {
 };
 
 enum class DecoderInput { DesktopAvcc, DeviceAvc, DeviceHevc };
+enum class SubmitResult { Accepted, Rejected, Overflow };
 
 class VideoDecoder {
 public:
@@ -40,7 +41,7 @@ public:
     VideoDecoder(const VideoDecoder&) = delete;
     VideoDecoder& operator=(const VideoDecoder&) = delete;
 
-    bool Submit(Packet packet);
+    SubmitResult Submit(Packet packet);
     DecoderStatus Poll();
     void Close();
 
