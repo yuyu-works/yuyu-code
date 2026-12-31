@@ -326,7 +326,9 @@ export class Grid {
         () => this.keptOpen,
         (over) => this.events.overlong(over),
       )
-      this.sheetsKept = new Map(book.sheets.map((s, i) => [sheetId(i), keptOfSheet(s)] as const))
+      this.sheetsKept = new Map(
+        book.sheets.map((s, i) => [sheetId(i), keptOfSheet(s, book)] as const),
+      )
       this.showSheet(sheet)
       if (keep?.selection) this.select(keep.selection, false)
       this.notify()
