@@ -1814,6 +1814,14 @@ final class HostModel: Identifiable {
     app?.receiveShares()
   }
 
+  private func refreshBotsAfterWelcome() {
+    guard !readingLists, cache.botListReadDue else { return }
+    Task { [weak self] in
+      guard let self, self.state.isConnected, !self.readingLists, self.cache.botListReadDue else { return }
+      await self.refreshBots()
+    }
+  }
+
   func refreshBots() async {
     let connection = welcomeGeneration
     let askedAt = cache.botChatsTaken
@@ -2760,7 +2768,7 @@ final class HostModel: Identifiable {
       self.features = features
       if state.isConnected {
         refreshSidebarPins()
-        if !connectionRecovery.needsReload || !readingLists { Task { [weak self] in await self?.refreshBots() } }
+        refreshBotsAfterWelcome()
         if !connectionRecovery.needsReload {
           readResumedSettings()
           app?.agentInbox.refreshDeferredReads(on: self)
@@ -3482,6 +3490,7 @@ final class HostModel: Identifiable {
       guard self.connectionRecovery.reloadGeneration == generation else { return }
       self.reloadTask = nil
       self.readingLists = false
+      self.refreshBotsAfterWelcome()
       if self.sessionsRefreshPending, self.state == .connected {
         self.scheduleSessionsRefresh(forceFull: self.sessionsRefreshForceFull)
       } else {
@@ -3495,7 +3504,7 @@ final class HostModel: Identifiable {
   /// the others are taken, and the computer stays connected.
   private func readLists(generation: Int, inPlace: Bool) async {
     defer {
-      if connectionRecovery.isCurrentReload(generation) { botListFailed = !botsLoadedLive }
+      if connectionRecovery.isCurrentReload(generation), !cache.botListReadDue { botListFailed = !botsLoadedLive }
     }
     let syncToken = beginSessionsSync()
     var accountsAt = cache.accountRevision
