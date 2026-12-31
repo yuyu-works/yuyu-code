@@ -75,8 +75,8 @@ export interface QuitDeps {
   restartWhenIdle(initiator?: UpdateInitiator, requestId?: string, busy?: UpdateBusySummary): void
   /** Current ready/available update version, for confirmation payloads. */
   updateVersion?(): string | null
-  /** On dismissal, returns the remaining confirmation time for any requested saves. */
-  onUpdateConfirmation?(confirmation: UpdateConfirmationRequest | null): number | void
+  /** Reports when an update restart enters or leaves the timing confirmation state. */
+  onUpdateConfirmation?(confirmation: UpdateConfirmationRequest | null): void
   /** Reports when a pending update confirmation was cancelled. */
   onUpdateCancelled?(info: {
     requestId: string | null
@@ -111,6 +111,8 @@ export type QuitReason = Exclude<QuitRequest['reason'], 'close'> | 'move'
 export type QuitAnswer = boolean | 'save' | 'background' | 'when-idle'
 
 interface AskResolution {
+  /** The update dialog stays busy until we leave or dismiss it on failure. */
+  savePrompt?: PendingAnswer
   answer: QuitAnswer
   by: 'local' | 'remote' | 'host'
   cancelCode?: UpdateOutcomeCode
@@ -252,6 +254,8 @@ export class QuitFlow {
       const waitableSessions = sessions.filter(restartWaitsFor).length
       const backgroundTerminals = terminals.filter((terminal) => terminal.background).length
       const terminalDetails = summarizeBusyTerminalDetails(terminals)
+      // A page can clear its dirty list before its save receipt reaches us.
+      if (this.fileSaves.size) return null
       const unsavedFiles = this.unsavedFiles().length + this.unsavedGuardCount()
       return {
         sessions: sessions.length,
@@ -370,7 +374,9 @@ export class QuitFlow {
       return
     if (answer === 'background' && !this.pending.request.keepRunning) return
     if (answer === 'when-idle' && !this.pending.request.whenIdle) return
-    this.pending.resolve({ answer, by: 'local' })
+    const savePrompt =
+      answer === 'save' && this.pending.request.reason === 'update' ? this.pending : undefined
+    this.pending.resolve({ answer, by: 'local', savePrompt })
   }
 
   /**
@@ -716,13 +722,12 @@ export class QuitFlow {
   private async saveShownFiles(
     shown: Map<number, UnsavedFile[]>,
     reason: QuitRequest['reason'],
-    timeoutMs = 15_000,
-  ): Promise<boolean> {
+  ): Promise<UnsavedFile[]> {
     const results = await Promise.all(
       [...shown].map(async ([page, files]) => {
         if (!files.length) return []
         const owner = liveContents(this.windowFor(page))
-        if (!owner || timeoutMs <= 0) return files
+        if (!owner) return files
         const id = this.nextId++
         const saved = await new Promise<boolean>((resolve) => {
           const finish = (ok: boolean) => {
@@ -731,7 +736,7 @@ export class QuitFlow {
             leave()
             resolve(ok)
           }
-          const timer = setTimeout(() => finish(false), timeoutMs)
+          const timer = setTimeout(() => finish(false), 15_000)
           const leave = onPageGone(owner, () => finish(false))
           this.fileSaves.set(id, { owner, finish })
           try {
@@ -749,14 +754,20 @@ export class QuitFlow {
             finish(false)
           }
         })
+        if (reason === 'update' && saved) return []
         const requested = new Set(files.map(fileKey))
         const dirty = this.unsaved.get(page)?.filter((file) => requested.has(fileKey(file))) ?? []
         return dirty.length || saved ? dirty : files
       }),
     )
+    return results.flat()
+  }
+
+  private checkSavedFiles(failures: UnsavedFile[], prompt?: PendingAnswer): boolean {
     if (this.systemShuttingDown) return true
-    const failures = results.flat()
+    if (prompt) failures.push(...additions(failures, this.unsavedFiles(), fileKey))
     if (!failures.length) return true
+    if (prompt) this.dismissRendererPrompt(prompt)
     const options: Electron.MessageBoxOptions = {
       type: 'warning',
       message: t('quit.saveFailed'),
@@ -796,6 +807,7 @@ export class QuitFlow {
     const runId = ++this.runSeq
     this.phase = 'asking'
     const isUpdate = reason === 'update' || reason === 'move'
+    let updateSave: PendingAnswer | undefined
     let shownFiles = new Map<number, UnsavedFile[]>()
     const shownGuards = new Map<number, string[]>()
     const initiator = options?.initiator ?? LOCAL_UPDATE_INITIATOR
@@ -845,7 +857,6 @@ export class QuitFlow {
         let activeBusy = buildBusy(unsaved.length + guardCount)
         let activeChoices = emitConfirmation(activeBusy)
         let resolution: AskResolution = { answer: true, by: 'local' }
-        let saveTimeoutMs: number | undefined
         let decidedByRemote = false
         try {
           for (const entry of this.unsavedGuardEntries()) {
@@ -904,18 +915,19 @@ export class QuitFlow {
               )
             }
           }
+          if (resolution.answer === 'save' && !this.systemShuttingDown) {
+            updateSave = resolution.savePrompt
+            const failures = await this.saveShownFiles(
+              shownFiles,
+              reason === 'move' ? 'update' : reason,
+            )
+            resolution.answer = this.checkSavedFiles(failures, updateSave)
+            shownFiles.clear()
+          }
         } finally {
           if (isUpdate && !resolution.silent && runId === this.runSeq) {
-            saveTimeoutMs = this.deps.onUpdateConfirmation?.(null) ?? undefined
+            this.deps.onUpdateConfirmation?.(null)
           }
-        }
-        if (resolution.answer === 'save' && !this.systemShuttingDown) {
-          resolution.answer = await this.saveShownFiles(
-            shownFiles,
-            reason === 'move' ? 'update' : reason,
-            saveTimeoutMs,
-          )
-          shownFiles.clear()
         }
         const { answer } = resolution
         if (!this.systemShuttingDown) {
@@ -1024,12 +1036,6 @@ export class QuitFlow {
       }
     }
     const effectiveReason: QuitReason = this.systemShuttingDown ? 'quit' : reason
-    // Before the hosts stop, so a failed move leaves the app as it was. The move fires before-quit,
-    // which is held while this runs, and opens the copy once this process has exited.
-    if (effectiveReason === 'move' && !(await this.deps.moveApp())) {
-      this.phase = 'idle'
-      return
-    }
     let exitCommitted = false
     const commitExit = (): void => {
       if (exitCommitted) return
@@ -1057,7 +1063,24 @@ export class QuitFlow {
     ) {
       // Update restarts without resume can still be aborted by native host confirmation (UAC).
       await this.deps.clearUpdateResume?.().catch(() => {})
-    } else {
+    }
+    // Recording the resume state can yield to edits in any still-visible window.
+    if (updateSave && !this.checkSavedFiles([], updateSave)) {
+      if (capturedUpdateResume) await this.deps.clearUpdateResume?.().catch(() => {})
+      this.phase = 'idle'
+      this.deps.onUpdateCancelled?.({ requestId, by: 'local', code: 'user_cancelled' })
+      return
+    }
+    // Move before stopping the hosts so a failed move leaves the app as it was.
+    if (effectiveReason === 'move' && !(await this.deps.moveApp())) {
+      if (updateSave) this.dismissRendererPrompt(updateSave)
+      this.phase = 'idle'
+      return
+    }
+    if (
+      !shouldResumeAfterUpdate &&
+      !(effectiveReason === 'update' && this.deps.onUpdateRestarting)
+    ) {
       // Quitting, restarting, moving (already succeeded), or system shutdown is now irreversible:
       // hide windows immediately before disk I/O or host shutdown begins.
       commitExit()
@@ -1072,6 +1095,7 @@ export class QuitFlow {
       })
       if (prepared) prepareResult = prepared
       if (prepareResult === 'aborted') {
+        if (updateSave) this.dismissRendererPrompt(updateSave)
         if (capturedUpdateResume) await this.deps.clearUpdateResume?.().catch(() => {})
         this.phase = 'idle'
         return

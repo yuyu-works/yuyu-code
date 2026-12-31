@@ -1304,67 +1304,175 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     expect(h.updater.getStatus().phase).toBe('cancelled')
   })
 
-  it.each(['saved', 'failed', 'expired'])(
-    'saves every window before an update within the original confirmation deadline (%s)',
-    async (outcome) => {
+  describe('Save and restart across windows', () => {
+    beforeEach(() => {
       vi.useFakeTimers()
-      try {
-        const a = makeFakeWindow({ id: 1 })
-        const b = makeFakeWindow({ id: 2 })
-        const c = makeFakeWindow({ id: 3 })
-        mockState.currentWindow = a
-        mockState.allWindows = [a, b, c]
-        const h = createHarness({ confirmationTimeoutMs: 30_000, confirmationPollMs: 60_000 })
-        const first = [{ projectPath: '/b', path: 'one.md' }]
-        const rest = [
-          { projectPath: '/c', path: 'two.md' },
-          { projectPath: '/c', path: 'three.md' },
-        ]
-        h.quit.setUnsaved(b.webContents as never, first)
-        h.quit.setUnsaved(c.webContents as never, rest)
-        await makeUpdateReady(h.updater)
-        h.updater.restart()
-        await flushMicrotasks()
-        const prompts = () =>
-          mockState.sendEvent.mock.calls.filter(([, channel]) => channel === 'app:confirm-quit')
-        const prompt = prompts()[0]![2] as { id: number }
-        expect(prompt).toMatchObject({ reason: 'update', unsaved: [...first, ...rest] })
-        h.quit.acknowledged(prompt.id, a.webContents as never)
-        await vi.advanceTimersByTimeAsync(8_000)
-        h.quit.respond(prompt.id, 'save', a.webContents as never)
-        await flushMicrotasks()
-        const saves = prompts().slice(1)
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    async function start(action: 'save' | boolean = 'save', move = false) {
+      const a = makeFakeWindow({ id: 1 })
+      const b = makeFakeWindow({ id: 2 })
+      const c = makeFakeWindow({ id: 3 })
+      mockState.currentWindow = a
+      mockState.allWindows = [a, b, c]
+      const h = createHarness()
+      const first = [{ projectPath: '/b', path: 'one.md' }]
+      const rest = [
+        { projectPath: '/c', path: 'two.md' },
+        { projectPath: '/c', path: 'three.md' },
+      ]
+      h.quit.setUnsaved(b.webContents as never, first)
+      h.quit.setUnsaved(c.webContents as never, rest)
+      await makeUpdateReady(h.updater)
+      const moveApp = vi.spyOn(h.updater, 'moveNow').mockResolvedValue(true)
+      if (move) h.quit.request('move')
+      else h.updater.restart()
+      await flushMicrotasks()
+      const prompts = () =>
+        mockState.sendEvent.mock.calls.filter(([, channel]) => channel === 'app:confirm-quit')
+      const prompt = prompts()[0]![2] as { id: number }
+      const requestId = h.updater.getStatus().confirmation!.requestId
+      expect(prompt).toMatchObject({ reason: 'update', unsaved: [...first, ...rest] })
+      h.quit.acknowledged(prompt.id, a.webContents as never)
+      await vi.advanceTimersByTimeAsync(1_000)
+      h.quit.respond(prompt.id, action, a.webContents as never)
+      await flushMicrotasks()
+      const saves = prompts().slice(1)
+      if (action === 'save') {
         expect(saves.map(([page]) => page)).toEqual([b.webContents, c.webContents])
-        const one = saves[0]![2] as { id: number }
-        const two = saves[1]![2] as { id: number }
-        expect(one).toMatchObject({ saveOnly: true, unsaved: first })
-        expect(two).toMatchObject({ saveOnly: true, unsaved: rest })
-        h.quit.setUnsaved(b.webContents as never, [])
-        h.quit.respond(one.id, true, b.webContents as never)
-        h.quit.respond(two.id, true, a.webContents as never)
-        await vi.advanceTimersByTimeAsync(21_999)
-        expect(h.captureUpdateResume).not.toHaveBeenCalled()
-        expect(mockState.showMessageBox).not.toHaveBeenCalled()
-        if (outcome === 'saved') h.quit.setUnsaved(c.webContents as never, [])
-        if (outcome !== 'expired')
-          h.quit.respond(two.id, outcome === 'saved', c.webContents as never)
-        await vi.advanceTimersByTimeAsync(1)
-        if (outcome === 'saved') {
-          expect(h.shutDown).toHaveBeenCalledOnce()
-          expect(h.order).toContain('installUpdate')
-          expect(mockState.showMessageBox).not.toHaveBeenCalled()
-        } else {
-          expect(h.shutDown).not.toHaveBeenCalled()
-          expect(h.order).not.toContain('installUpdate')
-          expect(h.updater.getStatus().phase).toBe('cancelled')
-          const warning = mockState.showMessageBox.mock.lastCall?.[1]
-          expect(warning).toMatchObject({ detail: '/c / two.md\n/c / three.md' })
-        }
-      } finally {
-        vi.useRealTimers()
+        expect(saves[0]![2]).toMatchObject({ saveOnly: true, unsaved: first })
+        expect(saves[1]![2]).toMatchObject({ saveOnly: true, unsaved: rest })
+      } else expect(saves).toHaveLength(0)
+      const reply = (win: typeof b, ok = true, remaining: typeof first = []) => {
+        if (ok) h.quit.setUnsaved(win.webContents as never, remaining)
+        const save = saves.find(([page]) => page === win.webContents)![2]
+        h.quit.respond(save.id, ok, win.webContents as never)
       }
-    },
-  )
+      function expectStopped(detail: string) {
+        expect(h.shutDown).not.toHaveBeenCalled()
+        expect(h.order).not.toContain('installUpdate')
+        expect(moveApp).not.toHaveBeenCalled()
+        expect(h.onExitCommitted).not.toHaveBeenCalled()
+        expect(h.updater.getStatus().phase).toBe('cancelled')
+        expect(mockState.showMessageBox).toHaveBeenCalledOnce()
+        expect(mockState.showMessageBox.mock.lastCall?.[1]).toMatchObject({ detail })
+        const dismissed = mockState.sendEvent.mock.calls.findIndex(
+          ([page, ch, id]) =>
+            page === a.webContents && ch === 'app:confirm-quit-resolved' && id === prompt.id,
+        )
+        expect(dismissed).toBeGreaterThanOrEqual(0)
+        expect(mockState.sendEvent.mock.invocationCallOrder[dismissed]).toBeLessThan(
+          mockState.showMessageBox.mock.invocationCallOrder[0]!,
+        )
+      }
+      return { h, a, b, c, first, reply, requestId, saves, expectStopped }
+    }
+
+    it.each([true, false])('respects discard or cancel (%s)', async (answer) => {
+      const { h } = await start(answer)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.order.includes('installUpdate')).toBe(answer)
+      expect(mockState.showMessageBox).not.toHaveBeenCalled()
+    })
+
+    it('installs only after both owners save', async () => {
+      const { h, a, b, c, saves, reply } = await start()
+      reply(b)
+      h.quit.respond(saves[1]![2].id, true, a.webContents as never)
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(h.captureUpdateResume).not.toHaveBeenCalled()
+      reply(c)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(h.shutDown).toHaveBeenCalledOnce()
+      expect(h.order).toContain('installUpdate')
+      expect(mockState.showMessageBox).not.toHaveBeenCalled()
+    })
+
+    it.each(['same', 'clean', 'extra', 'move'])(
+      'catches edits during another save (%s)',
+      async (mode) => {
+        const { h, a, b, c, first, reply, expectStopped } = await start('save', mode === 'move')
+        reply(b)
+        await flushMicrotasks()
+        const win = mode === 'same' ? b : mode === 'extra' ? c : a
+        const file =
+          mode === 'same'
+            ? first[0]!
+            : mode === 'extra'
+              ? { projectPath: '/c', path: 'added.md' }
+              : { projectPath: '/a', path: 'new.md' }
+        if (win !== c) h.quit.setUnsaved(win.webContents as never, [file])
+        reply(c, true, win === c ? [file] : [])
+        await vi.advanceTimersByTimeAsync(0)
+        expectStopped([file.projectPath, file.path].join(' / '))
+        expect(h.captureUpdateResume).not.toHaveBeenCalled()
+      },
+    )
+
+    it('clears the resume record if a file changes during capture', async () => {
+      const { h, a, b, c, reply, expectStopped } = await start()
+      const prepare = vi.spyOn(h.updater, 'prepareRestartForInstall')
+      h.captureUpdateResume.mockImplementationOnce(async () => {
+        h.quit.setUnsaved(a.webContents as never, [{ projectPath: '/a', path: 'late.md' }])
+      })
+      reply(b)
+      reply(c)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(prepare).not.toHaveBeenCalled()
+      expect(h.clearUpdateResume).toHaveBeenCalledOnce()
+      expectStopped('/a / late.md')
+      expect(h.quit.request('update')).toBe(true)
+    })
+
+    it.each([true, false])(
+      'dismisses and lists unconfirmed files after 15 seconds (first saved %s)',
+      async (ok) => {
+        const { b, reply, expectStopped } = await start()
+        reply(b, ok)
+        await vi.advanceTimersByTimeAsync(14_999)
+        expect(mockState.showMessageBox).not.toHaveBeenCalled()
+        expect(
+          mockState.sendEvent.mock.calls.some(([, ch]) => ch === 'app:confirm-quit-resolved'),
+        ).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        expectStopped((ok ? '' : '/b / one.md\n') + '/c / two.md\n/c / three.md')
+      },
+    )
+
+    it('keeps an unconfirmed file even if its page clears the list and another window edits', async () => {
+      const { h, a, b, c, reply, expectStopped } = await start()
+      h.quit.setUnsaved(b.webContents as never, [])
+      reply(b, false)
+      h.quit.setUnsaved(a.webContents as never, [{ projectPath: '/a', path: 'new.md' }])
+      reply(c)
+      await vi.advanceTimersByTimeAsync(0)
+      expectStopped('/b / one.md\n/a / new.md')
+    })
+
+    it.each([false, true])(
+      'merges a phone restart while saving (clean before receipt %s)',
+      async (clean) => {
+        const { h, b, c, reply, requestId } = await start()
+        reply(b)
+        if (clean) h.quit.setUnsaved(c.webContents as never, [])
+        const again = await h.admin.answer(DEVICE_A, 'updates.restart', undefined)
+        expect(again).toMatchObject({
+          result: { phase: 'awaiting_confirmation', confirmation: { requestId } },
+        })
+        reply(c)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(h.order).toContain('installUpdate')
+        expect(
+          h
+            .updateEvents()
+            .some((s) => s.outcome?.kind === 'failed' && s.outcome.code === 'restart_failed'),
+        ).toBe(false)
+      },
+    )
+  })
 
   it('rejects whenIdle when unsaved desktop files exist and only exposes now/cancel choices', async () => {
     const win = makeFakeWindow()

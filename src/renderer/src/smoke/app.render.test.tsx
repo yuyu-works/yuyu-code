@@ -40,6 +40,7 @@ async function checkWindowSave(reason: 'quit' | 'update') {
   await applyLanguage('en')
   seedStores()
   let ask!: (request: QuitRequest) => void
+  let dismiss!: (id: number) => void
   const app = window.kettu.app
   const respondQuit = vi.fn(async () => {})
   const save = vi.spyOn(files, 'saveFile').mockResolvedValue(false)
@@ -51,7 +52,10 @@ async function checkWindowSave(reason: 'quit' | 'update') {
         ask = listener
         return () => {}
       },
-      onConfirmQuitResolved: () => () => {},
+      onConfirmQuitResolved: (listener: typeof dismiss) => {
+        dismiss = listener
+        return () => {}
+      },
     },
   })
   try {
@@ -79,6 +83,27 @@ async function checkWindowSave(reason: 'quit' | 'update') {
     await act(async () => ask({ ...request, id: 2, saveOnly: true }))
     expect(save).toHaveBeenCalledWith('/b', 'other.ts')
     expect(respondQuit).toHaveBeenCalledWith(2, false)
+    if (reason === 'update') {
+      const [dialog] = queryProtectedOverlayLayers('[role="alertdialog"]')
+      expect(dialog).toBeDefined()
+      const panel = within(dialog as HTMLElement)
+      expect(panel.getByText('Saving…')).toBeTruthy()
+      expect(dialog!.querySelector('[data-slot="spinner"]')).toBeTruthy()
+      const buttons = panel.getAllByRole('button')
+      expect(buttons).toHaveLength(3)
+      for (const button of buttons) expect(button.hasAttribute('disabled')).toBe(true)
+      act(() => dismiss(1))
+      await settle()
+      expect(queryProtectedOverlayLayers('[role="alertdialog"]')).toHaveLength(0)
+      act(() => ask({ ...request, id: 3 }))
+      await settle()
+      const [again] = queryProtectedOverlayLayers('[role="alertdialog"]')
+      expect(
+        within(again as HTMLElement)
+          .getByText('Save and restart')
+          .hasAttribute('disabled'),
+      ).toBe(false)
+    }
   } finally {
     save.mockRestore()
     Object.assign(window.kettu, { app })

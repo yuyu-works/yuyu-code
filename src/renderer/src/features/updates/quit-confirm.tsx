@@ -173,11 +173,13 @@ export function QuitConfirmView({
               </AlertDialogCancel>
               <AlertDialogAction disabled={saving} onClick={onSaveThenAnswer}>
                 {saving && <Spinner />}
-                {restarts
-                  ? t('quit.saveAndRestart')
-                  : reason === 'close'
-                    ? t('quit.saveAndClose')
-                    : t('quit.saveAndQuit')}
+                {saving && reason === 'update'
+                  ? t('common:unsaved.saving')
+                  : restarts
+                    ? t('quit.saveAndRestart')
+                    : reason === 'close'
+                      ? t('quit.saveAndClose')
+                      : t('quit.saveAndQuit')}
               </AlertDialogAction>
             </>
           ) : keepRunning ? (
@@ -292,6 +294,7 @@ export function QuitConfirm() {
         return
       }
       cancelActiveGuardPrompt()
+      setSaving(false)
       setSaveFailed(false)
       setNow(Date.now())
       setRequest(next)
@@ -322,6 +325,11 @@ export function QuitConfirm() {
   }
 
   const saveThenAnswer = async () => {
+    if (request?.reason === 'update') {
+      setSaving(true)
+      void window.kettu.app.respondQuit(request.id, 'save')
+      return
+    }
     if (request?.reason !== 'close') return answer('save')
     setSaving(true)
     const saved = await saveAll()
