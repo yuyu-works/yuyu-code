@@ -254,6 +254,7 @@ final class RemoteDesktopStream {
     self.client = RemoteDesktopClient(channel: host.client.channel)
     clipboard = RemoteDesktopViewerClipboard(board: DesktopPasteboard())
     clipboard.onNotice = { [weak self] in self?.clipboardNotice($0) }
+    clipboard.typeWhileLocked = { [weak self] in self?.enqueueInput(.text($0)) }
   }
 
   isolated deinit {
