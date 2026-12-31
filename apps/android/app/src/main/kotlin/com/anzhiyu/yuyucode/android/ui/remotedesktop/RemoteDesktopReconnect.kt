@@ -10,8 +10,19 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
+
+/** Keep the pending dial through a transient pause. Recheck if the answer arrived while paused. */
+internal suspend fun <T> StateFlow<Boolean>.whenResumed(check: suspend () -> T): T {
+    while (true) {
+        first { it }
+        val answer = check()
+        if (value) return answer
+    }
+}
 
 /** Confined to the controller's main scope. Only a real picture resets the first-frame rule. */
 internal class RemoteDesktopReconnect(

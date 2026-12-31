@@ -174,6 +174,7 @@ internal class RemoteDesktopSessionController(
 
     private var preferredCodec: RemoteDesktopCodec = RemoteDesktopCodec.H264
     private var generation: Int = 0
+    private val resumed = MutableStateFlow(!pausedByLifecycle)
     private var covered: () -> Boolean = { false }
     private val canView get() = !stopped && !pausedByLifecycle && !covered() && place.sameAccount
     private var wasActiveOrConnectingBeforePause: Boolean = false
@@ -198,7 +199,7 @@ internal class RemoteDesktopSessionController(
     private var changes: Job? = null
     private val retry: RemoteDesktopReconnect = RemoteDesktopReconnect(
         scope, elapsedRealtimeMs,
-        readiness = { remoteTransport?.readiness() ?: RemoteChannel.DesktopReadiness.READY },
+        readiness = { resumed.whenResumed { remoteTransport?.readiness() ?: RemoteChannel.DesktopReadiness.READY } },
         allowed = { !stopped && !pausedByLifecycle && remoteTransport?.allowed(lastRoute) != false },
         open = { openSession(bypassBackoff = true, automatic = true) },
         giveUp = { enterClosed("host_disconnected") },
@@ -340,9 +341,12 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    fun visibilityChanged(blocked: Boolean, current: () -> Boolean) {
+    fun visibilityChanged(blocked: Boolean, hidden: Boolean = blocked, current: () -> Boolean) {
         covered = current
-        setLifecyclePaused(blocked)
+        resumed.value = !blocked
+        // A visible but unfocused activity keeps its existing viewer and any open in flight.
+        if (blocked && !hidden) return
+        setLifecyclePaused(hidden)
         if (generation == 0 && canView) start()
     }
 
@@ -584,7 +588,7 @@ internal class RemoteDesktopSessionController(
     }
 
     fun wakeDisplay(localTouchLocked: Boolean, movement: RemoteDesktopInputEvent.MouseMove? = null) {
-        if (stopped || pausedByLifecycle || binarySession?.pendingMode == RemoteDesktopMode.VIEW) return
+        if (stopped || pausedByLifecycle || !clipboardAccess.acceptsInput || binarySession?.pendingMode == RemoteDesktopMode.VIEW) return
         if (!_uiState.value.canWake(localTouchLocked)) return
         _uiState.update { it.copy(wakeRequested = true) }
         dispatchSingleInput(movement ?: RemoteDesktopInputEvent.Key("ShiftLeft"))
@@ -1357,7 +1361,9 @@ internal class RemoteDesktopSessionController(
 
         sessionJob = scope.launch {
             // Stay cancellable until the channel can send open or reject it immediately.
-            remote?.connectionState?.first { it == ConnectionState.Online || it is ConnectionState.Failed }
+            resumed.whenResumed {
+                remote?.connectionState?.first { it == ConnectionState.Online || it is ConnectionState.Failed }
+            }
             if (!canView) return@launch
             val openBuffer = RemoteDesktopOpenEventBuffer()
             var resolvedViewerId: String? = null
