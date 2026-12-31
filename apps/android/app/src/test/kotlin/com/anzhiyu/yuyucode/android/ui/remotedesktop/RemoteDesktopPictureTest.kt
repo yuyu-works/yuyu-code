@@ -333,6 +333,12 @@ class RemoteDesktopPictureTest {
     private val zero = side.copy(id = 30, index = 0, name = "Other")
     private val screens = listOf(zero, main, side)
 
+    private fun legacyWithScreens(index: Int = 0) = buildJsonObject {
+        legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
+        put("displays", table(screens))
+        put("activeDisplayIndex", index)
+    }
+
     private fun table(list: List<RemoteDesktopDisplay>) = buildJsonArray {
         for (screen in list) add(buildJsonObject {
             if (screen.id >= 0) put("id", screen.id)
@@ -521,6 +527,72 @@ class RemoteDesktopPictureTest {
             assertEquals(-1L, RemoteDesktopDisplay.fromJson(buildJsonObject { put("index", 0) }).id)
         } finally {
             h.tearDown()
+        }
+    }
+
+    @Test
+    fun selectingDuringOpenNeverPinsAnUnsentDisplayOnEitherTransport() = runTest {
+        for (binary in listOf(true, false)) {
+            val reply = CompletableDeferred<JsonElement>()
+            val channel = FakeHostChannel()
+                .handle("remoteDesktop.open") { count, _ -> if (count == 1) legacyWithScreens(2) else reply.await() }
+                .handle("remoteDesktop.selectDisplay") { _, _ -> buildJsonObject { put("activeDisplayIndex", 1) } }
+            val page = RemoteDesktopReturn(DesktopOwner("phone", Any(), "mac")) { 0L }
+            val h = createHarness(useBinaryTransport = binary, channel = channel, place = page)
+            val c = h.controller
+            try {
+                fun ready(stream: FakeBinarySession) = sampleSessionReady(stream.viewerId)
+                    .copy(displays = screens, activeDisplayIndex = 2)
+                fun picture(index: Int) {
+                    val stream = h.transport?.openedSessions?.last()
+                    if (stream != null) renderVideo(stream, index) else {
+                        legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, index)
+                        legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, index)
+                    }
+                }
+                fun blocked() {
+                    assertFalse(c.uiState.value.canSelectDisplay)
+                    c.selectDisplay(1)
+                    assertNull(page.manual)
+                }
+                c.start()
+                runCurrent()
+                h.transport?.openedSessions?.single()?.let { bringToLive(it, RemoteDesktopRouteKind.DIRECT, ready = ready(it)) }
+                picture(2)
+                assertTrue(c.uiState.value.canControl)
+                c.reconnect()
+                blocked()
+                runCurrent()
+                val second = h.transport?.openedSessions?.last()
+                if (second != null) {
+                    second.emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE,
+                        RemoteDesktopRouteKind.DIRECT))
+                    runCurrent()
+                } else assertEquals(2, channel.count("remoteDesktop.open"))
+                blocked()
+                fun selections() = second?.sentMessages?.count { it is RemoteDesktopViewerToHostControl.SessionSelectDisplay }
+                    ?: channel.count("remoteDesktop.selectDisplay")
+                assertEquals(0, selections())
+                if (second != null) second.emit(RemoteDesktopBinaryInbound.Control(ready(second)))
+                else reply.complete(legacyWithScreens(2))
+                runCurrent()
+                picture(2)
+                assertTrue(c.uiState.value.canControl)
+                assertEquals(20L, page.shown?.id)
+                assertTrue(c.uiState.value.canSelectDisplay)
+                c.selectDisplay(1)
+                runCurrent()
+                assertEquals(1, selections())
+                picture(1)
+                assertTrue(c.uiState.value.canControl)
+                c.closeAndRelease()
+                val back = RemoteDesktopReturn(requireNotNull(page.owner)) { 1L }
+                assertEquals(10L, back.shown?.id)
+                assertEquals(1, back.target(screens, 2))
+            } finally {
+                reply.complete(legacyWithScreens(2))
+                h.tearDown()
+            }
         }
     }
 
@@ -937,7 +1009,7 @@ class RemoteDesktopPictureTest {
             runCurrent()
             val sessions = requireNotNull(h.transport).openedSessions
             val session = sessions.single()
-            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(session.viewerId).withSideDisplay())
             notify(h, "no_active_display")
             renderVideo(session)
             assertNull(controller.uiState.value.noticeMessage)
@@ -1083,7 +1155,7 @@ class RemoteDesktopPictureTest {
                 runCurrent()
                 val sessions = requireNotNull(h.transport).openedSessions
                 val first = sessions.single()
-                fun ready(session: FakeBinarySession) = sampleSessionReady(session.viewerId).copy(clipboard = true)
+                fun ready(session: FakeBinarySession) = sampleSessionReady(session.viewerId).withSideDisplay().copy(clipboard = true)
                 bringToLive(first, RemoteDesktopRouteKind.DIRECT, ready = ready(first))
                 if (stage != "first") {
                     renderVideo(first)
@@ -1182,7 +1254,7 @@ class RemoteDesktopPictureTest {
             h.controller.start()
             runCurrent()
             val session = requireNotNull(h.transport).openedSessions.single()
-            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(session.viewerId).withSideDisplay())
             fun deliver() {
                 assertTrue(posted.isNotEmpty())
                 val work = posted.toList()
@@ -1462,7 +1534,7 @@ class RemoteDesktopPictureTest {
             for (guard in listOf("closed", "backgrounded", "switched")) {
                 val label = "${if (binary) "binary" else "legacy"}-$guard"
                 val channel = FakeHostChannel()
-                    .handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+                    .handle("remoteDesktop.open") { _, _ -> legacyWithScreens() }
                     .handle("remoteDesktop.selectDisplay") { _, _ ->
                         buildJsonObject { put("activeDisplayIndex", 1) }
                     }
@@ -1473,7 +1545,7 @@ class RemoteDesktopPictureTest {
                     runCurrent()
                     val session = if (binary) {
                         requireNotNull(h.transport).openedSessions.single().also {
-                            bringToLive(it, RemoteDesktopRouteKind.DIRECT)
+                            bringToLive(it, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(it.viewerId).withSideDisplay())
                         }
                     } else {
                         null
@@ -1521,7 +1593,7 @@ class RemoteDesktopPictureTest {
         for (ending in listOf("waiting", "rendered", "closed", "switched", "backgrounded")) {
             val reply = CompletableDeferred<Unit>()
             val channel = FakeHostChannel()
-                .handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+                .handle("remoteDesktop.open") { _, _ -> legacyWithScreens() }
                 .handle("remoteDesktop.selectDisplay") { _, _ ->
                     buildJsonObject { put("activeDisplayIndex", 1) }
                 }

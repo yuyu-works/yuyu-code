@@ -62,7 +62,7 @@ class RemoteDesktopClipboardControllerTest {
                 controller.start()
                 runCurrent()
                 val session = requireNotNull(h.transport).openedSessions.single()
-                val ready = sampleSessionReady(session.viewerId, capabilities = listOf("clipboard.image")).copy(clipboard = true)
+                val ready = sampleSessionReady(session.viewerId, capabilities = listOf("clipboard.image")).withSideDisplay().copy(clipboard = true)
                 bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = ready)
                 renderVideo(session)
                 fun control(message: RemoteDesktopHostToViewerControl) {

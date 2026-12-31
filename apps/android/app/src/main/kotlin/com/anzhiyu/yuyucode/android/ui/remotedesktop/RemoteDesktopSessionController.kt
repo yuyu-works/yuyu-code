@@ -670,8 +670,10 @@ internal class RemoteDesktopSessionController(
     }
 
     fun selectDisplay(displayIndex: Int) {
-        if (stopped) return
-        val previousDisplayIndex = _uiState.value.activeDisplayIndex
+        val state = _uiState.value
+        if (!canView || !state.canSelectDisplay || state.displays.none { it.index == displayIndex } ||
+            (!usingLegacyRpc && binarySession?.isClosed != false)) return
+        val previousDisplayIndex = state.activeDisplayIndex
         if (displayIndex == previousDisplayIndex) return
         place.manual = displayIndex
         beginDisplaySwitch(displayIndex)
@@ -887,6 +889,7 @@ internal class RemoteDesktopSessionController(
             val keepPicture = automatic && cur.hasRenderedVideo
             cur.copy(
                 phase = initialPhase,
+                displays = emptyList(),
                 previousNode = null,
                 viewerId = null,
                 reconnecting = returning || keepPicture,
@@ -1309,6 +1312,7 @@ internal class RemoteDesktopSessionController(
         _uiState.update {
             it.copy(
                 privacy = it.privacy.end(),
+                displays = emptyList(),
                 phase = if (it.reconnecting) RemoteDesktopSessionUiState.Phase.Reconnecting else RemoteDesktopSessionUiState.Phase.Connecting,
                 routeKind = routeKind,
                 viewerId = null,

@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import com.anzhiyu.yuyucode.kit.remote.RdNodeRef
 import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_CLICKS_CAPABILITY
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAgentOperator
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
@@ -224,6 +225,10 @@ internal data class RemoteDesktopSessionUiState(
         viewerId != null && mode == RemoteDesktopMode.CONTROL && !localTouchLocked &&
             (activeController == null || activeController.viewerId == viewerId) &&
             hostWait.display == "display_asleep" && !wakeRequested
+
+    val canSelectDisplay: Boolean
+        get() = viewerId != null && phase !is Phase.Paused && displays.size > 1 &&
+            displays.all { it.index in 0..RemoteDesktopBinaryConstants.MAX_DISPLAY_INDEX }
 
     val takesClicks: Boolean
         get() = REMOTE_DESKTOP_CLICKS_CAPABILITY in capabilities

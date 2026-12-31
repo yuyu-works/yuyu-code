@@ -291,6 +291,9 @@ internal fun sampleSessionReady(
         capabilities = capabilities,
     )
 
+internal fun RemoteDesktopHostToViewerControl.SessionReady.withSideDisplay() =
+    copy(displays = displays + displays.single().copy(id = 2, index = 1, primary = false))
+
 internal fun TestScope.bringToLive(
     session: FakeBinarySession,
     routeKind: RemoteDesktopRouteKind,

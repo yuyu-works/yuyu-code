@@ -358,6 +358,7 @@ private fun PanelContent(
                 PanelTile(
                     icon = YuyuIcon.Computer,
                     label = YuyuStrings.t("Switch display"),
+                    enabled = session.canSelectDisplay,
                     // Two displays need no list to choose from.
                     onClick = {
                         showNodes = false
@@ -400,7 +401,7 @@ private fun PanelContent(
         }
     }
     AnimatedVisibility(
-        visible = showDisplays && session.displays.size > 2,
+        visible = showDisplays && session.canSelectDisplay && session.displays.size > 2,
         modifier = inset,
         enter = expandVertically(tween(200)) + fadeIn(tween(200)),
         exit = shrinkVertically(tween(200)) + fadeOut(tween(200)),
