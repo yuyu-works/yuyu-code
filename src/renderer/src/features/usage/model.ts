@@ -673,8 +673,6 @@ export interface BreakdownRow {
   name: string | null
   /** The folder, for a project's tooltip. */
   path: string | null
-  /** The agents with usage in the row, the most tokens first. */
-  agents: AgentId[]
   /** The row's tokens, which rank rows a metric cannot price. */
   total: number
   /** The row's value in the metric; null for a row no price covers. */
@@ -682,27 +680,19 @@ export interface BreakdownRow {
   parts: TokenParts
 }
 
-interface RowSum extends Omit<BreakdownRow, 'agents'> {
-  byAgent: Map<AgentId, number>
-}
-
-/** The rows with usage, the most of the metric first, then the most tokens. */
-function ranked(rows: Map<string, RowSum>): BreakdownRow[] {
+/** Only exports need the list of agents ranked within every project or model. */
+function ranked(rows: Map<string, BreakdownRow>): BreakdownRow[] {
   return [...rows.values()]
     .filter((row) => row.total > 0)
     .sort((a, b) => (b.value ?? -1) - (a.value ?? -1) || b.total - a.total)
-    .map(({ byAgent, ...row }) => ({
-      ...row,
-      agents: [...byAgent.keys()].sort((a, b) => byAgent.get(b)! - byAgent.get(a)!),
-    }))
 }
 
 function addRow(
-  rows: Map<string, RowSum>,
+  rows: Map<string, BreakdownRow>,
   key: string,
   name: string | null,
   path: string | null,
-  row: TokenParts & { agentId: AgentId },
+  row: TokenParts,
   metric: Metric,
   scope: UsageScope,
 ): void {
@@ -710,7 +700,6 @@ function addRow(
     key,
     name,
     path,
-    byAgent: new Map(),
     total: 0,
     value: metricKind(metric, scope) === 'cost' ? null : 0,
     parts: { ...NO_USAGE },
@@ -718,7 +707,6 @@ function addRow(
   const tokens = partsTotal(row)
   sum.total += tokens
   addTokenParts(sum.parts, row)
-  if (tokens > 0) sum.byAgent.set(row.agentId, (sum.byAgent.get(row.agentId) ?? 0) + tokens)
   if (metricKind(metric, scope) === 'cost') {
     if (row.cost !== null) sum.value = (sum.value ?? 0) + row.cost
   } else {
@@ -733,7 +721,7 @@ export function modelRows(
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
 ): BreakdownRow[] {
-  const rows = new Map<string, RowSum>()
+  const rows = new Map<string, BreakdownRow>()
   for (const row of summary.models) {
     if (!matchesAgentFilter(row.agentId, agent)) continue
     addRow(rows, row.model, row.model || null, null, row, metric, scope)
@@ -751,7 +739,7 @@ export function agentRows(
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
 ): BreakdownRow[] {
-  const rows = new Map<string, RowSum>()
+  const rows = new Map<string, BreakdownRow>()
   for (const row of summary.projects) {
     if (!matchesAgentFilter(row.agentId, agent)) continue
     addRow(rows, row.agentId, null, null, row, metric, scope)
@@ -796,7 +784,7 @@ export function projectRows(
   metric: Metric = 'tokens',
   scope: UsageScope = 'computer',
 ): BreakdownRow[] {
-  const rows = new Map<string, RowSum>()
+  const rows = new Map<string, BreakdownRow>()
   for (const row of summary.projects) {
     if (!matchesAgentFilter(row.agentId, agent)) continue
     const named = row.project !== null && !row.scratch
