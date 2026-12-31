@@ -111,6 +111,9 @@ class WorkflowTaskRecoveryTest {
             notes = listOf(TaskNote(4_000.0, "FYI")),
         )
         assertEquals(SendBackCheck.READY, shown.checkSendBack(need, noted))
+        for (edited in listOf(round.copy(generatedTitle = "New title"), round.copy(note = "FYI"))) {
+            assertEquals(SendBackCheck.READY, shown.checkSendBack(need, shown.copy(rounds = listOf(edited))))
+        }
         for (moved in listOf(
             noted.copy(needs = emptyList()),
             noted.copy(needs = listOf(need.copy(roundId = "r3"))),
@@ -125,7 +128,7 @@ class WorkflowTaskRecoveryTest {
             noted.copy(needs = listOf(need, need)),
             noted.copy(needs = listOf(need.copy(reason = StuckReason.NO_REPORT))),
             noted.copy(rounds = emptyList()),
-            noted.copy(rounds = listOf(round.copy(sessionId = "new"))),
+            noted.copy(rounds = listOf(round.copy(stepId = "other"))),
         )) {
             assertEquals(SendBackCheck.CHANGED, shown.checkSendBack(need, changed))
         }

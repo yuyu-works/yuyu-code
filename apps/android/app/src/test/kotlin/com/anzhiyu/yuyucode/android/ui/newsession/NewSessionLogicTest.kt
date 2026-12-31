@@ -944,7 +944,6 @@ class NewSessionLogicTest {
         initialDraft = draft,
         initialPluginMentions = emptyList(),
         initialDocuments = emptyList(),
-        draftHostId = hostId,
     )
 
     @Test
@@ -952,7 +951,7 @@ class NewSessionLogicTest {
         val codex = agent("codex", "Codex")
         val other = agent("other", "Other")
         val agents = listOf(codex, other)
-        fun automatic() = NewSessionFormState("h", null, true, codex.id, null, "", emptyList(), emptyList(), null)
+        fun automatic() = NewSessionFormState("h", null, true, codex.id, null, "", emptyList(), emptyList())
         val state = HostUiState("h", "Home", agents = agents, settingsReadFinished = true)
         val fixed = automatic()
         assertFalse(fixed.pinModeAgent(state.copy(id = "away"), codex))
@@ -971,26 +970,45 @@ class NewSessionLogicTest {
         assertEquals(role.suggests, following.roleHints)
     }
 
+    private fun emptyForm() = NewSessionFormState(null, "/repo", false, null, null, "", emptyList(), emptyList())
+
     @Test
-    fun onlyAnUntouchedAutomaticFormCanFollowAnotherComputer() {
-        val rig = submitHostRig(listOf(agent("codex", "Codex")))
-        try {
-            val host = rig.host
-            fun form(text: String = "") = NewSessionFormState(
-                host.id, null, true, "codex", null, text, emptyList(), emptyList(), null,
-            )
-            val empty = NewSessionAttachmentsState()
-            val automatic = form()
-            assertTrue(automatic.canFollowAnotherHost(empty))
-            assertFalse(form("draft").canFollowAnotherHost(empty))
-            assertFalse(automatic.canFollowAnotherHost(empty.copy(processing = 1)))
-            val file = SubmitTestAttachmentStorage().stage("1", "one.png")
-            assertFalse(automatic.canFollowAnotherHost(empty.copy(items = listOf(file))))
-            automatic.switchHost(host, host.id, host.state.value, host.state.value)
-            assertFalse(automatic.canFollowAnotherHost(empty))
-        } finally {
-            rig.stop()
-        }
+    fun losingTheFirstComputerKeepsBranchPinsAndRole() {
+        val form = emptyForm()
+        form.settleHost(newSessionHostId(null, setOf("a", "b"), true, "a"))
+        form.worktree = WorktreeChoice(customSlug = "my-branch")
+        val pin = com.anzhiyu.yuyucode.kit.model.StepPick("codex")
+        form.stepPins["review"] = pin
+        val role = com.anzhiyu.yuyucode.kit.model.YuyuRole(
+            "review", "Review", origin = com.anzhiyu.yuyucode.kit.model.CommandOrigin.User,
+        )
+        form.selectRole(role, emptyList(), emptyList())
+        form.settleHost(newSessionHostId(null, setOf("a", "b"), true, "b"))
+        assertEquals("a", form.selectedHostId)
+        assertEquals("my-branch", form.worktree.customSlug)
+        assertEquals(pin, form.stepPins["review"])
+        assertEquals(role, form.activeRole)
+    }
+
+    @Test
+    fun onlyFallBackForARemovedComputerAfterPairingLoads() {
+        val form = emptyForm()
+        form.settleHost(newSessionHostId("a", setOf("b"), false, "b"))
+        assertNull(form.selectedHostId)
+        form.settleHost(newSessionHostId("a", setOf("b"), true, "b"))
+        assertEquals("b", form.selectedHostId)
+        assertEquals("a", newSessionHostId("a", setOf("a", "b"), true, "b"))
+    }
+
+    @Test
+    fun waitForTheFirstConnectionAndKeepIt() {
+        val form = emptyForm()
+        val paired = setOf("a", "b")
+        form.settleHost(newSessionHostId(null, paired, true, null))
+        assertNull(form.selectedHostId)
+        form.settleHost(newSessionHostId(null, paired, true, "b"))
+        form.settleHost(newSessionHostId(null, paired, true, "a"))
+        assertEquals("b", form.selectedHostId)
     }
 
     @Test
@@ -1002,6 +1020,102 @@ class NewSessionLogicTest {
         assertEquals(NewSessionSubmitStop.SelectionChanged, newSessionSubmitStop(
             true, b, b.connectionEpoch, b.id, "a", "a", null, null, codex.id, codex.id, submission,
         ))
+    }
+
+    @Test
+    fun fullReconnectRestoresAcknowledgedReadOnlyForTheSameLogin() = checkModeAfterReconnect(false)
+
+    @Test
+    fun fullReconnectDropsReadOnlyForADifferentLogin() = checkModeAfterReconnect(true)
+
+    private fun checkModeAfterReconnect(changeLogin: Boolean) = runBlocking {
+        val agent = agent("codex", "Work").copy(account = AgentAccount("account", "Work", id = "one"))
+        val rig = submitHostRig(listOf(agent))
+        val host = rig.host
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = NewSessionPreparedSessionController(scope)
+        val settings = CompletableDeferred<Unit>()
+        val mode = "autonomy_level"
+        val readOnly = ConfigValue.Text("read-only")
+        val form = newForm(host.id, agent, "Check this")
+        fun sync(online: Boolean = host.isOnline) {
+            val state = host.state.value
+            val id = form.startAgent(state)
+            val login = state.agents.firstOrNull { it.id == id }?.sessionLoginId()
+            controller.syncTarget(
+                host, id, form.effectiveProjectPath, online, state.connectionEpoch,
+                login, form.accountChoice, state.settingsReadFinished,
+            )
+        }
+        fun prepared(value: ConfigValue) = SessionSummary(
+            id = "prep-${host.state.value.connectionEpoch}", agentId = agent.id,
+            projectPath = "/work/repo", status = SessionStatus.READY,
+            prepared = PreparedInfo(config = listOf(ConfigOption(
+                id = mode, name = "Permissions", type = "select", category = ConfigOption.Category.MODE,
+                value = value, choices = listOf(
+                    ConfigOption.Choice("read-only", "Read only"), ConfigOption.Choice("workspace-write", "Write"),
+                ),
+            )), openedAt = 1_000.0),
+        )
+        try {
+            rig.loadInitial()
+            rig.channel.handle("sessions.prepare") { params ->
+                val picked = params["options"]?.jsonObject?.str(mode) ?: "workspace-write"
+                YuyuJson.encodeToJsonElement(prepared(ConfigValue.Text(picked)))
+            }
+            rig.channel.handle("sessions.setConfigOption") {
+                host.holdPrepared(prepared(readOnly), requireNotNull(controller.state.value.targetKey))
+                JsonNull
+            }
+            sync()
+            controller.pickOption(host, agent.id, mode, readOnly)
+            controller.awaitSettled()
+            assertTrue(controller.state.value.optionPicks.isEmpty())
+            assertEquals(readOnly, controller.state.value.manualPicks[mode])
+            // Let the screen see the disconnect before the prepared-session observer sees eviction.
+            sync(online = false)
+            rig.goOffline()
+            assertTrue(controller.state.value.optionPicks.isEmpty())
+            rig.channel.handle("settings.get") { settings.await(); YuyuJson.parseToJsonElement("{}") }
+            val next = if (changeLogin) agent.copy(account = agent.account!!.copy(id = "two")) else agent
+            rig.channel.respond("agents.list", YuyuJson.encodeToJsonElement(listOf(next)))
+            rig.reconnect()
+            assertFalse(host.state.value.settingsReadFinished)
+            assertNull(form.startAgent(host.state.value))
+            sync()
+            assertEquals(readOnly, controller.state.value.manualPicks[mode])
+            assertEquals(1, rig.channel.recorded.count { it.method == "sessions.prepare" })
+            settings.complete(Unit)
+            rig.loadInitial()
+            assertTrue(host.state.value.settingsReadFinished)
+            sync()
+            if (changeLogin) {
+                assertTrue(controller.state.value.manualPicks.isEmpty())
+                assertTrue(controller.state.value.optionPicks.isEmpty())
+                form.selectAgent(next)
+                sync()
+            }
+            val requests = rig.channel.recorded.filter { it.method == "sessions.prepare" }
+            assertEquals(2, requests.size)
+            val request = requests.last()
+            assertEquals(if (changeLogin) null else "read-only", request.params["options"]?.jsonObject?.str(mode))
+            submitNewSession(
+                scope = this, host = host, selectedAgent = next, isOnline = true, form = form,
+                inWorktree = false, selectedWorkflow = null, customFullBranch = null, branchError = null,
+                preparedController = controller,
+                attachmentsController = NewSessionAttachmentsController(scope, SubmitTestAttachmentStorage()),
+                onSent = {}, onNavigate = {},
+            )
+            coroutineContext.job.children.toList().joinAll()
+            val sent = rig.createCalls.single()
+            assertEquals(if (changeLogin) "workspace-write" else "read-only", sent["options"]?.jsonObject?.str(mode))
+            assertTrue(sent["prompt"].toString().contains("Check this"))
+        } finally {
+            settings.complete(Unit)
+            controller.dispose()
+            scope.cancel()
+            rig.stop()
+        }
     }
 
     @Test

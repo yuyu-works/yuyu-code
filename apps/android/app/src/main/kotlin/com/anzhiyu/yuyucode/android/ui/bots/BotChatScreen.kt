@@ -3501,7 +3501,7 @@ fun BotChatScreen(
     val editing = rename
     if (editing != null && currentChat != null) {
         AlertDialog(
-            onDismissRequest = { if (!editing.saving) rename = null },
+            onDismissRequest = { rename = null },
             containerColor = colors.card,
             title = { Text(YuyuStrings.t("Rename chat"), style = YuyuType.navTitle, color = colors.ink) },
             text = {
@@ -3517,7 +3517,7 @@ fun BotChatScreen(
                 }
             },
             dismissButton = {
-                TextButton(enabled = !editing.saving, onClick = { rename = null }) {
+                TextButton(onClick = { rename = null }) {
                     Text(YuyuStrings.t("Cancel"), color = colors.ink2)
                 }
             },
@@ -3527,7 +3527,11 @@ fun BotChatScreen(
                     onClick = {
                         scope.launch {
                             val saved = editing.save { host.renameBotChat(bot.id, currentChat.id, it) }
-                            if (saved && rename === editing && app.hostById(host.id) === host) rename = null
+                            if (rename !== editing) {
+                                editing.error?.let { app.showToast(it) }
+                            } else if (saved && app.hostById(host.id) === host) {
+                                rename = null
+                            }
                         }
                     },
                 ) {
