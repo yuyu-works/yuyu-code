@@ -42,6 +42,7 @@ type ButtonEvent = Extract<RemoteDesktopInputEvent, { kind: 'mouseButton' }> & T
 interface MouseClickRow {
   button: RemoteDesktopMouseButton;
   at: TrackpadPoint;
+  pressedAt: TrackpadPoint;
   time: number;
   count: number;
 }
@@ -536,9 +537,12 @@ export class RemoteDesktopGestures {
     if (button && !down && (device !== this.mouseDevice || !this.hardware.has(button))) return;
     if (!button && this.ignoreEcho && this.mouseDevice === device && this.lastMouse &&
         distance(this.lastMouse, point) < 0.5) return;
-    // A drag can return to its starting point before the button comes up.
-    if (!this.counts && this.mouseClick && device === this.mouseDevice &&
-      distance(this.mouseClick.at, point) > MOUSE_ROW_DISTANCE) this.mouseClick = undefined;
+    // A drag can return to its starting point. Measure it from this press,
+    // keeping the first click as the anchor between presses.
+    if (!this.counts && this.mouseClick && device === this.mouseDevice) {
+      const origin = this.hardware.has('left') ? this.mouseClick.pressedAt : this.mouseClick.at;
+      if (distance(origin, point) > MOUSE_ROW_DISTANCE) this.mouseClick = undefined;
+    }
     // A second button can change during a drag without another press
     // callback. Never begin a drag from a hover over a new target.
     const snapshot = device === this.mouseDevice && this.hardware.size ? pressed : undefined;
@@ -591,9 +595,11 @@ export class RemoteDesktopGestures {
       now >= prev.time && now - prev.time <= BUTTON_ROW &&
       distance(prev.at, point) <= MOUSE_ROW_DISTANCE;
     const count = follows ? prev.count + 1 : 1;
+    const pressedAt: TrackpadPoint = { x: point.x, y: point.y };
     this.mouseClick = {
       button,
-      at: follows ? prev.at : { x: point.x, y: point.y },
+      at: follows ? prev.at : pressedAt,
+      pressedAt,
       time: now,
       count,
     };

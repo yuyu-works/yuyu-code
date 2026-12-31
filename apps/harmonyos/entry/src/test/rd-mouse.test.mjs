@@ -194,6 +194,82 @@ test('an old Mac ignores slow short drags but keeps quick jitter through the hol
   assert.ok(buttons().every(e => !('clicks' in e)));
 });
 
+function offsetMacPair(t, downX, movedX, duration, counts = false) {
+  const f = fixture(t, false, counts);
+  const { g, wait } = f;
+  g.layout(800, 700, 800, 700);
+  g.mac = true;
+  const first = { x: 300, y: 350 };
+  const second = { x: downX, y: 350 };
+  g.mouse(first, 'left', true);
+  g.mouse(first, 'left', false);
+  wait(100);
+  g.mouse(second, 'left', true);
+  wait(20);
+  g.mouse({ x: movedX, y: 350 });
+  wait(20);
+  g.mouse(second);
+  wait(duration - 40);
+  g.mouse(second, 'left', false);
+  return f;
+}
+
+test('an old Mac measures outward jitter from the second press, not the first click', t => {
+  const { buttons } = offsetMacPair(t, 303, 306, 80);
+  assert.deepEqual(buttons().map(e => e.action), ['down', 'up', 'down', 'up', 'doubleClick']);
+  assert.deepEqual(buttons().at(-1), { ...buttons().at(-2), action: 'doubleClick' });
+  assert.ok(buttons().every(e => !('clicks' in e)));
+});
+
+test('an old Mac rejects a five point drag back across the first click and starts a fresh pair', t => {
+  const { g, wait, buttons } = offsetMacPair(t, 304, 299, 80);
+  const pair = ['down', 'up', 'down', 'up'];
+  assert.deepEqual(buttons().map(e => e.action), pair);
+  // Stay inside the time window. The next pair is close to its own start but not to x=300.
+  for (const x of [304, 308]) {
+    wait(40);
+    g.mouse({ x, y: 350 }, 'left', true);
+    g.mouse({ x, y: 350 }, 'left', false);
+  }
+  assert.deepEqual(buttons().map(e => e.action), [...pair, ...pair, 'doubleClick']);
+  assert.ok(buttons().every(e => !('clicks' in e)));
+});
+
+for (const ms of [420, 421]) {
+  test('an old Mac measures the four point jitter hold from the second press at ' + ms + ' ms', t => {
+    const { buttons } = offsetMacPair(t, 303, 307, ms);
+    const pair = ['down', 'up', 'down', 'up'];
+    assert.deepEqual(buttons().map(e => e.action), ms === 420 ? [...pair, 'doubleClick'] : pair);
+  });
+}
+
+test('an old Mac checks the release position even without an intervening move', t => {
+  const { g, wait, buttons } = fixture(t, false, false);
+  g.layout(800, 700, 800, 700);
+  g.mac = true;
+  for (const x of [308, 299]) {
+    const before = buttons().length;
+    g.mouse({ x: 300, y: 350 }, 'left', true);
+    g.mouse({ x: 300, y: 350 }, 'left', false);
+    wait(100);
+    g.mouse({ x: 304, y: 350 }, 'left', true);
+    wait(80);
+    g.mouse({ x, y: 350 }, 'left', false);
+    const pair = ['down', 'up', 'down', 'up'];
+    assert.deepEqual(buttons().slice(before).map(e => e.action), x === 308 ? [...pair, 'doubleClick'] : pair);
+    wait(501);
+  }
+});
+
+for (const [downX, movedX] of [[303, 306], [304, 299]]) {
+  test('input.clicks keeps the second press count through a move from ' + downX + ' to ' + movedX, t => {
+    const { buttons } = offsetMacPair(t, downX, movedX, 80, true);
+    assert.deepEqual(buttons().map(e => [e.action, e.clicks]), [
+      ['down', 1], ['up', 1], ['down', 2], ['up', 2],
+    ]);
+  });
+}
+
 test('dragging back, changing buttons, scrolling or missing the click window breaks an old Mac pair', t => {
   const { g, wait, buttons } = fixture(t, false, false);
   g.mac = true;
