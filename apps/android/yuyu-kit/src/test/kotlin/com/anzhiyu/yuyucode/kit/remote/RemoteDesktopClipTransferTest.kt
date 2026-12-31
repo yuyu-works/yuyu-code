@@ -455,6 +455,22 @@ class RemoteDesktopClipTransferTest {
     }
 
     @Test
+    fun progressWaitsAtNinetyNineForTheMatchingReceipt() = exercise {
+        startSingleFrame()
+        clip.write(ClipFrame(ClipFrame.WANT, 1).encode())
+        assertArrayEquals(png, next(ClipFrame.CONTENT, 1).data)
+        while (progress == null) delay(5)
+        assertEquals(99, progress)
+        receipt(2, "pasted")
+        receipt(null, "stored")
+        assertEquals(99, progress)
+        assertTrue(notices.isEmpty())
+        receipt(1, "pasted")
+        assertNull(progress)
+        assertFalse(share.paste())
+    }
+
+    @Test
     fun receiptDuringFinalSendWaitsForItsReturn() = exercise {
         startSingleFrame()
         val release = CountDownLatch(1)

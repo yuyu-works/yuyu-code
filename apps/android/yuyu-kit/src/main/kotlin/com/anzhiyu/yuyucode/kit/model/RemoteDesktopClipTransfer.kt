@@ -92,7 +92,7 @@ internal class RemoteDesktopClipTransfer(
 
     private fun Item.update(offset: Int, total: Int) {
         this.offset = offset
-        val nextPercent = (offset * 100L / total).toInt()
+        val nextPercent = (offset * 100L / total).toInt().coerceAtMost(if (stamp == null) 100 else 99)
         if (percent == nextPercent) return
         percent = nextPercent
         if (showing) progress(percent)
