@@ -571,22 +571,25 @@ class AppModel(val context: Context) {
 
     private val botCatchUpJobs = HashMap<String, Job>()
     internal val subscriptionAlerts = if (subscriptionPlansEnabled) SubscriptionAlerts(
-        restored = runCatching { prefs.getStringSet("subscriptionAlertTags", null) }.getOrNull().orEmpty(),
-        restoredShown = runCatching { prefs.getString("subscriptionAlertShown", null) }.getOrNull(),
+        load = {
+            val saved = prefs.all
+            SavedSubscriptionAlerts(
+                (saved["subscriptionAlertTags"] as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty(),
+                saved["subscriptionAlertShown"] as? String,
+                saved["subscriptionAlertReceipts"] as? String,
+            )
+        },
         pairedHostIds = { previous ->
             if (previous.server == activeScope.instance.key) knownHostStore.hostsForAccount(previous.account).map { it.id }
             else emptyList()
         },
-        save = { tags, shown ->
-            prefs.edit()
-                .putStringSet("subscriptionAlertTags", tags)
-                .putString("subscriptionAlertShown", shown)
-                .apply()
+        save = { snapshot ->
+            check(prefs.edit()
+                .putStringSet("subscriptionAlertTags", snapshot.tags)
+                .putString("subscriptionAlertShown", snapshot.shown)
+                .putString("subscriptionAlertReceipts", snapshot.receipts)
+                .commit())
         },
-        // Only a replacement needs a disk barrier before the system notification changes.
-        saveBeforeReplace = { _, shown -> prefs.edit().putString("subscriptionAlertShown", shown).commit() },
-        restoredSeen = runCatching { prefs.getString("subscriptionAlertReceipts", null) }.getOrNull(),
-        saveSeen = { prefs.edit().putString("subscriptionAlertReceipts", it).apply() },
         update = notifications::updateSubscription,
     ) else null
     val liveUpdates = LiveUpdatesController(
@@ -1875,7 +1878,7 @@ class AppModel(val context: Context) {
         // Disconnect and purge every in-memory host, request, notification digest, and avatar from the previous instance.
         botCatchUpJobs.values.forEach { it.cancel() }
         botCatchUpJobs.clear()
-        subscriptionAlerts?.clear()
+        subscriptionAlerts?.clear(hostModels.keys)
         pendingExpiry = null
         pendingSessionNotice = null
         visibleHostsInitialized = false
