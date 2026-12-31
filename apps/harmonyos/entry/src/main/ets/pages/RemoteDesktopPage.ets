@@ -437,7 +437,8 @@ struct DesktopStage {
         }
         // Edge pan and tap timers can fire before the canvas receives its new props.
         if (this.info.hasPicture && !state.hasPicture) this.gestures?.displayLost();
-        if (this.info.notice === 'display_asleep' && (state.notice !== 'display_asleep' || state.hasPicture)) this.resetWake();
+        if (state.hasPicture || state.phase === 'stopped' ||
+          (state.notice !== 'display_asleep' && state.notice !== 'screen_locked')) this.resetWake();
         if (!this.info.hasPicture && state.hasPicture) this.viewId++;
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
@@ -1104,6 +1105,7 @@ struct DesktopStage {
   }
 
   private resetWake(): void {
+    if (this.wakeTimer === -1 && !this.retryWake) return;
     clearTimeout(this.wakeTimer);
     this.wakeTimer = -1;
     this.retryWake = false;
@@ -1124,6 +1126,7 @@ struct DesktopStage {
 
   private retryPicture(): boolean {
     return this.info.notice === 'capture_failed' || this.info.notice === 'no_active_display' ||
+      (this.info.lockCover && !this.info.screenLocked && this.info.notice !== 'display_asleep') ||
       (this.info.notice === 'display_asleep' && this.info.control && this.retryWake);
   }
 
@@ -1132,13 +1135,15 @@ struct DesktopStage {
     if (this.info.notice === 'display_asleep') return this.info.control ? copy.asleep : copy.asleepViewOnly;
     if (this.info.notice === 'capture_failed') return copy.captureFailed;
     if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;
-    if (this.info.lockCover) return desktopControlsStrings(this.language).locked;
+    if (this.info.notice === 'screen_locked') {
+      return (this.info.numberedLock ? copy.numberedLock : copy.screenLocked).replace('%s', () => this.computerName());
+    }
+    if (this.info.lockCover) return this.info.screenLocked ? desktopControlsStrings(this.language).locked : copy.displayWaiting;
     if (this.info.notice === 'display_waiting') {
       return this.reconnecting || this.info.askingHost ? '' : copy.displayWaiting;
     }
     if (this.info.notice === 'encoder_fallback') return copy.compatibility;
     if (this.info.notice === 'uipi_blocked') return copy.limited;
-    if (this.info.notice === 'screen_locked') return copy.screenLocked.replace('%s', () => this.computerName());
     const brand = yuyuShownName(this.language.toLowerCase().startsWith('zh'));
     if (this.info.notice === 'screen_saver_view_only') {
       return copy.screenSaverViewOnly.replace('%1$s', () => this.computerName()).replace('%2$s', () => brand);

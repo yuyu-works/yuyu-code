@@ -197,7 +197,10 @@ test('a screen lock covers the canvas until the next draw, including across a qu
     t.width?.[0] === '100%' && t.height?.[0] === '100%'));
   assert.equal(stage.canSendInput(), false);
   live({ screenLocked: false, lockCover: true });
-  assert.match(textOn(stage), /Locked/);
+  assert.doesNotMatch(textOn(stage), /Locked/);
+  assert.ok(controls(stage).some(c => c.label === 'Retry'));
+  assert.equal(stage.canSendInput(), false);
+  assert.ok(all(stage, 'Column').some(t => t.backgroundColor?.[0] === 'Color.Black'));
   live({ hasPicture: true });
   assert.doesNotMatch(textOn(stage), /Locked/);
   assert.equal(stage.canSendInput(), true);
@@ -1676,6 +1679,56 @@ test('only the controller can tap Wake, once per five seconds, including over a 
   assert.ok(covered(), 'unlock can precede the first new picture');
   f.live({ hasPicture: true });
   assert.ok(!covered());
+  f.stage.aboutToDisappear();
+});
+
+test('a lock and sleep pair two seconds after Wake keeps the original cooldown', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = desktop();
+  const asleep = { notice: 'display_asleep', awaitingWake: true, lockCover: true, screenLocked: true };
+  const button = label => controls(f.stage).find(c => c.label === label);
+  f.live(asleep);
+  button('Wake').press();
+  t.mock.timers.tick(2000);
+  f.live({ notice: 'screen_locked', screenLocked: true, lockCover: true, numberedLock: true });
+  assert.equal(button('Wake'), undefined);
+  f.live(asleep);
+  t.mock.timers.tick(2999);
+  assert.equal(button('Wake'), undefined);
+  assert.equal(button('Retry'), undefined);
+  t.mock.timers.tick(1);
+  assert.ok(button('Retry'));
+  button('Wake').press();
+  assert.equal(f.sent.length, 2);
+  f.stage.aboutToDisappear();
+});
+
+test('numbered and legacy locks name the host, then offer Retry behind the cover after unlock', () => {
+  const f = desktop();
+  f.stage.store = { ...f.stage.store, hostById: () => ({ name: 'Studio', platform: 'darwin' }) };
+  let retries = 0;
+  f.stage.onRetry = () => { retries++; };
+  for (const [language, short, legacy, retry] of [
+    ['en', 'Studio is locked', 'Studio is locked. Unlock it at the computer itself.', 'Retry'],
+    ['zh-CN', 'Studio 已锁屏', 'Studio 已锁屏，请到那台电脑前解锁。', '重试'],
+  ]) {
+    f.stage.language = language;
+    const lock = { screenLocked: true, notice: 'screen_locked', lockCover: true };
+    f.live({ ...lock, numberedLock: true });
+    assert.ok(textNodes(f.stage).some(node => node.text === short));
+    f.live(lock);
+    assert.ok(textNodes(f.stage).some(node => node.text === legacy));
+    f.live({ lockCover: true, screenLocked: false, control: false });
+    assert.ok(!textOn(f.stage).includes(short));
+    const press = controls(f.stage).find(c => c.label === retry).press;
+    f.live({ lockCover: true, screenLocked: false, control: false, phase: 'opening', notice: 'display_waiting' });
+    assert.ok(controls(f.stage).some(c => c.label === retry), 'a late display wait must not hide Retry');
+    press();
+    f.live({ hasPicture: true });
+    press();
+    assert.ok(!controls(f.stage).some(c => c.label === retry));
+  }
+  assert.equal(retries, 2);
   f.stage.aboutToDisappear();
 });
 

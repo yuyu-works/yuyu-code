@@ -8,6 +8,27 @@ export function desktopSetup(status: DesktopEvent): 'unsupported' | 'install' | 
   return undefined;
 }
 
+// Only the first picture after unlock needs these extra requests. A draw, a new lock
+// or a stopped viewer retires them together with the deadline.
+export class DesktopPictureDeadline {
+  private timeout?: ReturnType<typeof setTimeout>;
+  private retries: ReturnType<typeof setTimeout>[] = [];
+
+  start(ms: number, expired: () => void, retry?: () => void): void {
+    this.timeout = setTimeout(expired, ms);
+    if (retry) {
+      this.retries = [setTimeout(retry, 1500), setTimeout(retry, 4000)];
+      retry();
+    }
+  }
+
+  stop(): void {
+    clearTimeout(this.timeout);
+    this.retries.forEach(timer => clearTimeout(timer));
+    this.retries = [];
+  }
+}
+
 // Only a matching recovery can dismiss a notice. An older host may send an unfamiliar code.
 export function desktopNoticeAfter(shown: string, code: string, opening: boolean): string {
   switch (code) {
