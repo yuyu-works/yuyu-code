@@ -77,14 +77,8 @@ struct BoardList: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         if !work.live && work.hasWork {
-          Group {
-            if work.refreshing {
-              Text("Updating…")
-            } else {
-              Text("Reconnect to update the board.", tableName: "Yuyu")
-            }
-          }
-          .foregroundStyle(Palette.ink2).padding()
+          Text(verbatim: work.statusLabel(onBoard: true))
+            .foregroundStyle(Palette.ink2).padding()
         } else if work.live, let label = work.unlistedLabel {
           Text(verbatim: label).foregroundStyle(Palette.ink2).padding()
         } else if live.isEmpty && running.isEmpty && waiting.isEmpty && ended.isEmpty && done.isEmpty
@@ -484,10 +478,8 @@ struct BackgroundTaskPage: View {
     return Group {
       if let task {
         content(task)
-      } else if work.refreshing {
-        Text("Updating…")
       } else if !work.live {
-        Text("Reconnect to update the board.", tableName: "Yuyu")
+        Text(verbatim: work.statusLabel(onBoard: true))
       } else {
         ContentUnavailableView("This command is gone", image: .terminal)
       }

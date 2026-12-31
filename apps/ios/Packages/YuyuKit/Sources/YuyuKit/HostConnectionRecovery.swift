@@ -46,6 +46,20 @@ public struct HostConnectionRecovery: Equatable, Sendable {
 
   public init() {}
 
+  // A dial can outlast the reconnecting timer. Only a round result settles the board,
+  // even when the channel keeps the same failure state across a foreground return.
+  private var awaitingRound: Bool?
+
+  public mutating func returnedToForeground() {
+    if displayedState != .connected { awaitingRound = true }
+  }
+
+  public mutating func roundMissed() { awaitingRound = false }
+
+  public func boardConnecting(signalBusy: Bool, restarting: Bool = false, closed: Bool = false) -> Bool {
+    restarting || (!closed && (awaitingRound ?? signalBusy))
+  }
+
   /// Applies a `.state(...)` message from the underlying channel.
   /// Returns the new reload generation when the caller must start a full reload, or `nil` when no
   /// reload is needed (either disconnected or a clean resume whose initial reload already succeeded).
@@ -53,6 +67,11 @@ public struct HostConnectionRecovery: Equatable, Sendable {
   public mutating func channelStateChanged(_ next: ConnectionState, resuming: Bool) -> Int? {
     resetSidebarPins()
     displayedState = next
+    switch next {
+    case .reconnecting: awaitingRound = true
+    case .connected, .connecting: awaitingRound = nil
+    case .unreachable, .hostOffline: break
+    }
     lacksLists = false
     guard next == .connected else {
       reloadGeneration += 1

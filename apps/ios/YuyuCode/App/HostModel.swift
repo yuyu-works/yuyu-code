@@ -258,6 +258,10 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var sessionsRefreshForceFull = false
   /// Coordinates displayed connection state, monotonic reload generations, and retry recovery.
   private var connectionRecovery = HostConnectionRecovery()
+  var boardConnecting: Bool {
+    connectionRecovery.boardConnecting(
+      signalBusy: signal.isBusy, restarting: isRestartingForUpdate, closed: closing != nil)
+  }
   /// Coalesces deferred off-screen thread release onto the next main-actor turn.
   @ObservationIgnored private var pendingReleaseThreads = false
   /// Background sign-in for a previously paired computer.
@@ -1133,6 +1137,9 @@ final class HostModel: Identifiable {
     references.setForeground(foreground)
     readAhead?.update()
     guard let remote else { return }
+    if foreground && !belongsElsewhere(signedIn: app?.account.account?.profile.id) {
+      connectionRecovery.returnedToForeground()
+    }
     Task { await remote.setForeground(foreground) }
   }
 
@@ -2716,6 +2723,7 @@ final class HostModel: Identifiable {
     case .waiting(let attempt, let until):
       nextTry = (attempt, until)
       arrival.roundMissed()
+      connectionRecovery.roundMissed()
     case .resumed:
       resumed()
       terminalFeed?.yield(.resumed)
@@ -2759,6 +2767,7 @@ final class HostModel: Identifiable {
         pairedDeviceHostIds = [:]
       }
       arrival.roundMissed()
+      connectionRecovery.roundMissed()
       cache.closed(reason)
       if reason == .otherAccount {
         cache.resetSessionsRevision()
@@ -3341,6 +3350,7 @@ final class HostModel: Identifiable {
       let before = cache.summaries
       if cache.finishSessionsSync(syncToken, sync: synced, clearPrepared: false) {
         hasLiveSessionSync = synced.failure == nil
+        if hasLiveSessionSync { cachedAt = nil }
         note(synced.failure == nil ? [:] : [.sessions: .part], of: [.sessions])
         let removed = synced.explicitlyRemovedSessionIds
         discardDrafts(of: removed)
@@ -3546,6 +3556,8 @@ final class HostModel: Identifiable {
     }
     // Sessions that did not come are still the ones saved or last live, with their time.
     if sessionsRead { cachedAt = nil }
+    // Give an open session one follow-up list read when its initial baseline was missing.
+    if gaps[.sessions] != nil && !screens.sessionIds.isEmpty { scheduleSessionsRefresh(forceFull: true) }
     listsDropped = false
     saveLists()
     deleteSavedThreads(of: deletedSessions)
