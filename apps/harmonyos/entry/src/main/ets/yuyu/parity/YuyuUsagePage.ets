@@ -399,6 +399,7 @@ export struct YuyuUsagePage {
   }
 
   private second(): string {
+    if (this.lastBalance && this.providers.page.title.kind === 'keys') return this.t('Key quota', '密钥可用额度');
     return this.lastBalance ? this.words().balance() : this.words().quota;
   }
 

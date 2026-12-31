@@ -15,7 +15,7 @@ function board(copies, language = 'en') {
     providers[host] = [parseHostModelProvider({
       id, name, presetId: preset, endpoints: { chat: endpoint }, key: { set: true, last4: suffix },
       balanceSpec: { reader: 'demo' }, currency: configured,
-      balance: unread ? undefined : { total, currency, limit, error, fetchedAt: at, updatedAt: 100 - at },
+      balance: unread ? undefined : { total, currency, scope: options.scope, limit, error, fetchedAt: at, updatedAt: 100 - at },
     })];
     const config = { bindings: [{ providerId: id }] };
     bindings[host] = { common: config, [host]: config };
@@ -145,4 +145,16 @@ test('different keys may share a wallet regardless of amounts and labels', () =>
     assert.equal(mixed.total, '$10.00');
     assert.deepEqual(mixed.page.title.sums, [{ currency: 'USD', amount: 10 }]);
   }
+});
+
+test('a New API key without a cap stays separate from wallet balances', () => {
+  const key = { total: 8, scope: 'key' };
+  const data = board({ a: key, b: { total: 30, scope: 'account', suffix: '5555' } });
+  assert.equal(data.total, '$30.00');
+  assert.equal(data.cards[0].read.kind, 'quota');
+  assert.equal(data.cards[0].read.left, 8);
+  assert.equal(data.cards[0].read.limit, undefined);
+  assert.equal(board({ a: key }).total, '');
+  assert.equal(board({ a: key }).page.title.kind, 'keys');
+  assert.equal(board({ a: { ...key, error: 'timeout' }, b: { preset: 'other' } }).total, '$10.00');
 });

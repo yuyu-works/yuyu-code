@@ -9,6 +9,7 @@ export interface UsageProvider {
 
 export interface Reading {
   separate?: boolean;
+  keyQuota?: boolean;
   kind: string;
   currency?: string;
   amount?: number;
@@ -32,6 +33,10 @@ export interface BalanceTitle {
 export interface BalanceOrder { cards: string[]; none: string[]; }
 export interface BalancePage { title: BalanceTitle; needs: number; order: BalanceOrder; }
 
+export function keyBalance(b?: ProviderBalance | null): boolean {
+  return b?.scope === 'key' || (!b?.scope && ((b?.limit ?? 0) > 0 || b?.unlimited === true));
+}
+
 export function money(provider: UsageProvider): Reading {
   if (provider.local) return { kind: 'local' };
   const reader = provider.reader;
@@ -44,12 +49,17 @@ export function money(provider: UsageProvider): Reading {
   if (b.error) {
     if (reader === 'auto' && b.error === 'No supported balance endpoint was detected.') return { kind: 'unsupported' };
     if (reader !== 'auto' && reader !== 'custom' && b.error.includes('(HTTP 401)')) return { kind: 'key' };
-    return { kind: 'failed', old: amount, currency, at: b.updatedAt ?? b.fetchedAt };
+    const failed: Reading = { kind: 'failed', old: amount, currency, at: b.updatedAt ?? b.fetchedAt };
+    if (keyBalance(b)) failed.keyQuota = true;
+    return failed;
   }
   if (b.unlimited) return { kind: 'unlimited' };
   if (amount === null) return { kind: 'unknown' };
   const limit = b.limit;
-  if (limit != null && limit > 0) {
+  if (keyBalance(b)) {
+    if (limit == null || limit <= 0) {
+      return { kind: 'quota', left: amount, tone: amount <= 0 ? 'bad' : 'ok', currency };
+    }
     const percent = Math.round(Math.min(Math.max(limit - amount, 0), limit) / limit * 100);
     return { kind: 'quota', left: amount, limit, percent, tone: amount <= 0 ? 'bad' : percent >= 80 ? 'warn' : 'ok', currency };
   }
@@ -68,7 +78,7 @@ export function currencyRank(code: string): number { return code === 'CNY' ? 0 :
 export function balanceSums(readings: Reading[], keys: boolean): BalanceSum[] {
   const totals = new Map<string, number>();
   for (const r of readings) {
-    if (r.separate) continue;
+    if (r.separate || r.keyQuota) continue;
     const value = keys ? r.left : r.kind === 'failed' ? r.old : r.amount;
     if (value != null && value > 0 && r.currency) totals.set(r.currency, (totals.get(r.currency) ?? 0) + value);
   }

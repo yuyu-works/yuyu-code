@@ -610,6 +610,17 @@ test('quota status picks and recovery bars partition accounts without moving dat
   for (const [i, count] of board.dates.entries()) assert.equal(board.rows('date', '', '', i).length, count);
 });
 
+test('a key-only reading is labelled as quota on the tile and provider card', async () => {
+  const store = storeFor([a], await reading([a]));
+  store.usageLimits = { cards: [], unreported: [] };
+  store.usageLimitsPhase = 'empty';
+  store.hostProvidersByHost = { a: [{ id: 'p', enabled: true, name: 'Gateway', balanceReader: 'new-api',
+    balance: { total: 8, currency: 'USD', scope: 'key' } }] };
+  const page = open(usagePage(), { store, openQuota: true, palette: {} });
+  assert.match(textOn(page), /Key quota.*\$8.00.*Gateway.*Key quota.*\$8.00\s+left/);
+  assert.doesNotMatch(textOn(page), /Balance \$8.00|undefined%|Left in account/);
+});
+
 test('API-only, mixed and unavailable balances use provider bindings, not agent cost estimates', async () => {
   const store = storeFor([a], await reading([a]));
   const plan = store.usageLimits;

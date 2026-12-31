@@ -3,7 +3,7 @@ import { emptyParts } from '../../state/UsageTypes';
 import type { UsageHost, UsagePage } from '../../state/UsageTypes';
 import { addUsageParts, usageCurrencies, usageDayTotals } from '../../components/UsageStats';
 import { UsageFormat, usageText } from '../../components/UsageFormat';
-import { balancePage, balanceSums, currencyRank, money } from './UsageBalances';
+import { balancePage, balanceSums, currencyRank, keyBalance, money } from './UsageBalances';
 import type { BalancePage, Reading, UsageProvider } from './UsageBalances';
 
 export interface ProviderRow {
@@ -143,7 +143,7 @@ export class ProviderBoard {
     const names = new Map<string, number>();
     for (const copy of copies) {
       if (!copy.currency) copy.currency = currencies.get(copy.service) ?? '';
-      const account = JSON.stringify([copy.service, copy.currency]);
+      const account = JSON.stringify([copy.service, copy.currency, keyBalance(copy.provider.balance)]);
       const previous = accounts.get(account);
       accounts.set(account, previous ? newer(previous, copy) : copy);
       const name = copy.provider.name;
@@ -176,7 +176,7 @@ export class ProviderBoard {
     for (const copy of Array.from(accounts.values())) {
       const value = money(reading(copy, copy.id));
       totals.push(value);
-      if (value.amount == null && value.old == null) continue;
+      if (value.keyQuota || (value.amount == null && value.old == null)) continue;
       const group = JSON.stringify([copy.vendor, copy.currency]);
       const members: Reading[] = wallets.get(group) ?? [];
       members.push(value);
@@ -192,8 +192,7 @@ export class ProviderBoard {
     this.cards = this.page.order.cards.map(id => rows.get(id)!);
     this.none = this.page.order.none.map(id => rows.get(id)!);
     const values = balanceSums(totals, false);
-    const sums = values.length ? values : balanceSums(totals, true);
-    this.total = sums.map(row => balanceAmount(row.amount, row.currency, language)).join(' + ');
+    this.total = values.map(row => balanceAmount(row.amount, row.currency, language)).join(' + ');
     const count = this.cards.length + this.none.length;
     this.summary = t(count === 1 ? '1 model provider' : count + ' model providers', count + ' 家模型服务商');
     const caution = t('Balances that may share a wallet are not added together', '可能共用一个钱包的余额没有合计');
