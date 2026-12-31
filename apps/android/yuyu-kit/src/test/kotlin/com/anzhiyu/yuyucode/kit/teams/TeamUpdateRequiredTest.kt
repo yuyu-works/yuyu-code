@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.teams
 
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -85,6 +86,23 @@ class TeamUpdateRequiredTest {
         assertEquals(0, askedSince(mark, team.id))
         assertEquals("Round half up.", phone.text(team, view.projects.single().resources.single()))
         assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `an update reply to an earlier login leaves the current team active`() = runTest {
+        phone.app.refresh()
+        world.instead = { path ->
+            if ("/teams/${team.id}/chain/" in path) {
+                phone.signIn.session = YuyuAccount.Session(1)
+                update
+            } else null
+        }
+        phone.app.refresh()
+        assertFalse(view.updateRequired)
+        val mark = world.asked.size
+        world.instead = { null }
+        phone.app.refresh()
+        assertTrue(askedSince(mark, team.id) > 0)
     }
 
     @Test

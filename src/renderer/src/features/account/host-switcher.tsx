@@ -429,8 +429,10 @@ function buildTeamSectionItems(options: {
         onSelect: () => openTeamCreate(activeCompany?.id),
       }
 
-  const listNeedsUpdate =
-    teamsSnapshot?.teamLists?.[activeCompany?.id ?? OFFICIAL_INSTANCE_ID] === 'update-required'
+  const serverId = activeCompany?.id ?? OFFICIAL_INSTANCE_ID
+  const createNeedsUpdate =
+    teamsSnapshot?.teamLists?.[serverId] === 'update-required' ||
+    teamsSnapshot?.creationUpdates?.includes(serverId)
   const updateItem: MenuItem = {
     label: ty('teamInstances.common.checkForUpdates'),
     description: tw('teamWorkspace.errors.client_upgrade_required'),
@@ -456,7 +458,7 @@ function buildTeamSectionItems(options: {
   return [
     ...teamRows,
     ...(TEAM_INSTANCES ? serverItems : []),
-    ...(listNeedsUpdate ? [updateItem] : options.canCreate ? [newTeamItem] : []),
+    ...(createNeedsUpdate ? [updateItem] : options.canCreate ? [newTeamItem] : []),
     {
       label: ty('teamInstances.switcher.joinWithInvite'),
       icon: Link01Icon,
@@ -472,7 +474,8 @@ function teamTopNoteOf(
   tw: TeamWorkspaceTranslate,
   ty: TeamTranslate,
 ): string | undefined {
-  if (team.updateRequired) return ty('teamInstances.home.upgradeTitle')
+  if (team.updateRequired && team.lockState.level === 'none')
+    return ty('teamInstances.home.upgradeTitle')
   switch (teamSwitcherStatusKind(team)) {
     case 'offline':
       return ty('teamInstances.switcher.noteUnreachable')

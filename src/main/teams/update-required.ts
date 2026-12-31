@@ -1,12 +1,16 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { isTeamUpdateBody } from '@shared/hosted-team-gate'
 import type { TeamsSnapshot } from '@shared/teams'
-import type { TeamHttpResult } from './http'
+import type { TeamHttpClient, TeamHttpResult } from './http'
 import type { TeamAccount, TeamAccountContext, TeamManagerOptions } from './manager'
 import { currentSync, sameAccount, type TeamSyncs } from './sync-scope'
 import { sameMembership } from './sync-detail'
 
 export const updateFailure = { ok: false, code: 'client_upgrade_required' } as const
+
+/** The restore probe has no team ID on the wire and shares the creation endpoint. */
+export const restoreProbe = new AsyncLocalStorage<string>()
 
 export function needsUpdate(reply: TeamHttpResult<unknown>): boolean {
   return (
@@ -50,6 +54,39 @@ export class TeamUpdates {
     }
   }
 
+  accountsChanged(accounts: readonly TeamAccount[]): void {
+    for (const [id, pause] of this.pauses) {
+      if (!accounts.some((a) => a.access !== 'signed-out' && sameAccount(a, pause.account))) {
+        this.pauses.delete(id)
+      }
+    }
+  }
+
+  /** A sign-in can reuse the same account, server and directory while a request is pending. */
+  private session(account: TeamAccount): Pause {
+    const previous = this.pauses.get(account.instanceId)
+    if (previous && sameAccount(account, previous.account)) return previous
+    const pause = { account: { ...account }, teams: new Set<string>(), list: false }
+    this.pauses.set(account.instanceId, pause)
+    return pause
+  }
+
+  currentLogin(account: TeamAccount): () => boolean {
+    const login = this.session(account)
+    return () => this.pauses.get(account.instanceId) === login
+  }
+
+  /** Wait for the other read before acting on an update from the list. */
+  listAlongsideHistory(http: TeamHttpClient) {
+    return http.listTeams().then(
+      (res) => (res.ok ? res.data.teams : null),
+      (error: unknown) => {
+        if (error instanceof TeamUpdateRequired) return null
+        throw error
+      },
+    )
+  }
+
   listRequired(instanceId: string): boolean {
     const account = this.syncs.find(instanceId)
     return !!account && this.required(account)
@@ -67,11 +104,7 @@ export class TeamUpdates {
   require(instanceId: string, id?: string): void {
     const account = this.syncs.find(instanceId)
     if (!account || this.required(account, id)) return
-    let pause = this.pauses.get(instanceId)
-    if (!pause || !sameAccount(account, pause.account)) {
-      pause = { account: { ...account }, teams: new Set(), list: false }
-      this.pauses.set(instanceId, pause)
-    }
+    const pause = this.session(account)
     if (id) pause.teams.add(id)
     else pause.list = true
     this.changed(account, id)
@@ -80,9 +113,11 @@ export class TeamUpdates {
   /** Decorate only the IPC snapshot. Never persist a version-specific state or change a lock. */
   snapshot(snapshot: TeamsSnapshot): TeamsSnapshot {
     for (const [instanceId, { account, teams, list }] of this.pauses) {
+      if (!list && !teams.size) continue
       const current = this.syncs.find(instanceId)
       if (!current || !sameAccount(current, account)) continue
       if (list) snapshot.teamLists[instanceId] = 'update-required'
+      if (teams.has('create')) (snapshot.creationUpdates ??= []).push(instanceId)
       snapshot.teams = snapshot.teams.map((summary) => {
         const { teamId } = summary
         if ((!list && !teams.has(teamId)) || !sameMembership(summary, account)) return summary
@@ -102,18 +137,26 @@ export class TeamUpdates {
   /** All clients for this account, including background handoffs and task polling, share the pause. */
   wrap(resolve: TeamManagerOptions['resolveTransport']): TeamManagerOptions['resolveTransport'] {
     return async (instanceId) => {
-      const ctx = await resolve(instanceId)
       const account = this.syncs.find(instanceId)
+      const current = account && this.currentLogin(account)
+      const ctx = await resolve(instanceId)
       if (!ctx || !account || !sameAccount(ctx, account)) return ctx
       const scope = this.syncs.capture(account)
       return {
         ...ctx,
         fetcher: async (url, init) => {
           const path = new URL(url).pathname
-          const id =
-            /^\/api\/v1\/teams\/([^/]+)\//.exec(path)?.[1] ?? invitationId(path, init?.body)
+          const post = path === '/api/v1/teams' && init?.method === 'POST'
+          const id = post
+            ? (restoreProbe.getStore() ?? 'create')
+            : (/^\/api\/v1\/teams\/([^/]+)\//.exec(path)?.[1] ?? invitationId(path, init?.body))
           const list = path === '/api/v1/teams' && init?.method === 'GET'
-          if ((id || path === '/api/v1/teams') && this.required(ctx, id)) {
+          // A one-shot report belongs to an already completed local check.
+          if (
+            (id || path === '/api/v1/teams') &&
+            !path.endsWith('/security-alarms') &&
+            this.required(ctx, id)
+          ) {
             return Response.json({ error: updateFailure.code }, { status: 426 })
           }
           const response = await ctx.fetcher(url, init)
@@ -122,7 +165,7 @@ export class TeamUpdates {
               .clone()
               .json()
               .catch(() => null)
-            if (isTeamUpdateBody(body) && scope.current() && currentSync()) {
+            if (isTeamUpdateBody(body) && current?.() && scope.current() && currentSync()) {
               this.require(instanceId, id)
             }
           }

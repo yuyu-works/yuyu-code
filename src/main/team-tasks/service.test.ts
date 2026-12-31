@@ -1429,6 +1429,22 @@ describe('lists', () => {
     }
   })
 
+  it('asks for the inbox again after signing back in', async () => {
+    let signedIn = true
+    const ann = computer('ann', undefined, {
+      ...online('ann'),
+      listAccounts: () => (signedIn ? [world.account('ann')] : []),
+    })
+    world.network = (path) =>
+      path.endsWith('/inbox') ? refusal(426, 'client_upgrade_required') : 'ok'
+    expect(done(await ann.tasks.inbox()).servers[0]?.updateRequired).toBe(true)
+    signedIn = false
+    ann.tasks.teamsChanged()
+    signedIn = true
+    world.network = () => 'ok'
+    expect(done(await ann.tasks.inbox()).servers[0]?.connection).toBe('online')
+  })
+
   it('does not retry the inbox after a server update request', async () => {
     const ann = computer('ann', undefined, online('ann'))
     let asks = 0

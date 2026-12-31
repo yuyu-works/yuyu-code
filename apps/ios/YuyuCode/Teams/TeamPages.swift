@@ -564,7 +564,7 @@ private struct TeamHoldup: View {
   let team: TeamDetail
 
   var body: some View {
-    if !team.requiresUpdate, let holdup = team.holdup(hosted: app.activeInstance.isOfficial) {
+    if team.standing != .updateRequired, let holdup = team.holdup(hosted: app.activeInstance.isOfficial) {
       Section {
         TeamRemark(icon: team.pause == nil ? .serverStack : .alert, title: holdup.title, text: holdup.text ?? "")
       }

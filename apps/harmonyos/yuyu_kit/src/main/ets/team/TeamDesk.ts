@@ -201,6 +201,7 @@ export class TeamDesk {
     if (seat === null) {
       return Promise.resolve();
     }
+    if (!sameSession) this.retries.get(JSON.stringify([seat.scope, seat.accountId]))?.beginSession();
     this.isSettled = this.isSettled && sameSession;
     this.tell();
     // A policy update just before the app comes to the foreground shares the upcoming foreground read.

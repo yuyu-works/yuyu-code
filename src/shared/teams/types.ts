@@ -460,6 +460,8 @@ export interface TeamsSnapshot {
    * server that has no team in `teams` may still have one.
    */
   teamLists: Record<string, 'read' | 'failed' | 'update-required'>
+  /** Servers that asked the current account to update before creating a team. */
+  creationUpdates?: string[]
   teams: TeamSummary[]
   byTeamId: Record<string, TeamDetailSnapshot>
 }

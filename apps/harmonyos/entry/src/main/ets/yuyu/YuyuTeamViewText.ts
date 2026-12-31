@@ -605,7 +605,7 @@ export function teamStanding(team: TeamSnapshot, server: TeamServerLook): TeamSt
 /** The second line of a team in the switcher. */
 export function teamRowLine(team: TeamSnapshot, server: TeamServerLook, language: string): string {
   const words = yuyuTeamCopy(language);
-  if (team.updateRequired) return words.updateRequired;
+  if (team.updateRequired && team.farewell === null && !team.pauses.has('')) return words.updateRequired;
   const { serverStatusOffline, serverStatusSignInExpired } = yuyuInstanceCopy(language);
   const { content } = team;
   const state = ((): string => {

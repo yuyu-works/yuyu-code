@@ -290,8 +290,10 @@ export abstract class TeamFlow {
   view(): TeamStepView | null {
     if (this.needsUpdate()) {
       const label = yuyuInstanceCopy(this.host.language()).actionCheckUpdates;
+      // Leave a partly entered invite on screen until the user closes the form.
+      const id = this.shownId === 'invite-entry' ? this.shownId : 'update-required';
       return teamStep({
-        id: 'update-required', title: this.words.updateRequired,
+        id, title: this.words.updateRequired,
         buttons: [teamStepButton('open-updates', label, 'primary'), this.notNow()],
       });
     }

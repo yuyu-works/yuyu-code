@@ -87,7 +87,7 @@ export class TeamFlows implements TeamStage {
       this.close();
       return;
     }
-    const stepId = `${view.id} ${view.question?.title ?? ''}`;
+    const stepId = flow.needsUpdate() ? 'update-required' : `${view.id} ${view.question?.title ?? ''}`;
     if (stepId !== this.stepId) {
       this.stepId = stepId;
       this.stepSince = this.host.now();

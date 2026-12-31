@@ -79,11 +79,15 @@ final class TeamInvite {
       return !server.isOfficial ? .signIn(server) : app.canUseOwnComputers ? .elsewhere : .blocked
     }
     guard app.account.isSignedIn, obstacle != .signInNeeded else { return .signIn(server) }
-    if app.teams.listNeedsUpdate { return .stopped(.updateRequired) }
-    if let obstacle { return .stopped(obstacle) }
+    if let stop { return .stopped(stop) }
     guard let preview else { return .loading }
     if !isBusy, let team = app.teams.team(preview.team), team.ending == nil { return .member(team) }
     return .preview(preview)
+  }
+
+  private var stop: TeamObstacle? {
+    if app.teams.listNeedsUpdate, obstacle?.isVerificationFailure != true { return .updateRequired }
+    return obstacle
   }
 
   private func server(of invitation: TeamInvitation) -> ServerInstance? {
@@ -105,8 +109,7 @@ final class TeamInvite {
       case .signIn: return .signIn(app.activeInstance)
       case .unsupported: return .unsupported
       case .load:
-        if app.teams.listNeedsUpdate { return .stopped(.updateRequired) }
-        if let obstacle { return .stopped(obstacle) }
+        if let stop { return .stopped(stop) }
         return .loading
       }
     }
@@ -123,8 +126,7 @@ final class TeamInvite {
       guard app.account.isSignedIn, obstacle != .signInNeeded else {
         return .newServer(origin: nil, official: .signIn)
       }
-      if app.teams.listNeedsUpdate { return .stopped(.updateRequired) }
-      if let obstacle { return .stopped(obstacle) }
+      if let stop { return .stopped(stop) }
       return isOfficials == nil ? .loading : .newServer(origin: nil, official: nil)
     }
   }

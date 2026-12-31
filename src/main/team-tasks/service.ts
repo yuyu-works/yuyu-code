@@ -221,7 +221,7 @@ export class TeamTasks {
   private readonly changeTimers = new Map<number, ReturnType<typeof setTimeout>>()
   private readonly polls = new Map<string, AbortController>()
   /** A response to the combined inbox applies only to that account's inbox. */
-  private readonly pausedInboxes = new Map<string, string>()
+  private readonly inboxSessions = new Map<string, { account: TeamAccount; paused: boolean }>()
   private readonly inboxes = new Map<
     string,
     { accountId: string; rows: InboxRow[]; syncedAt: number }
@@ -242,6 +242,9 @@ export class TeamTasks {
   /** The teams were read again. A key may have come since, or a project closed. */
   teamsChanged(): void {
     const { teams, log } = this.options
+    for (const [id, session] of this.inboxSessions) {
+      if (!this.current(session.account)) this.inboxSessions.delete(id)
+    }
     for (const [projectId, { teamId, knownAccess }] of this.shown) {
       teams
         .openProject(teamId, projectId)
@@ -402,15 +405,19 @@ export class TeamTasks {
 
   private async inboxOf(account: TeamAccount) {
     const { instanceId, accountId, access } = account
+    let session = this.inboxSessions.get(instanceId)
+    if (!session || !sameMember(session.account, account)) {
+      session = { account, paused: false }
+      this.inboxSessions.set(instanceId, session)
+    }
     const paused =
-      this.pausedInboxes.get(instanceId) === accountId ||
-      this.options.teams.snapshot().teamLists?.[instanceId] === 'update-required'
+      session.paused || this.options.teams.snapshot().teamLists?.[instanceId] === 'update-required'
     const ctx =
       !paused && access === 'open' ? await this.options.resolveTransport(instanceId) : null
     const answer = ctx && (await clientOf(ctx).inbox(PAGE_SIZE))
     const refusal = answer && !answer.ok ? failureOf(answer).code : null
     if (refusal === 'unsupported') return null
-    if (refusal === 'client_upgrade_required') this.pausedInboxes.set(instanceId, accountId)
+    if (refusal === 'client_upgrade_required') session.paused = true
     // Teams that shut this computer out are left out, and this says that there is no other.
     const rows = answer?.ok ? answer.data : refusal === 'device_not_allowed' ? [] : null
     if (rows) this.inboxes.set(instanceId, { accountId, rows, syncedAt: this.now() })

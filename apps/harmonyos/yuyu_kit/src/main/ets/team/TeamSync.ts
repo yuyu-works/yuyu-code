@@ -1669,8 +1669,12 @@ export class TeamSync {
         keep: (): Promise<boolean> => this.keep(entry),
       });
       const end = await pass.run();
-      // Do not replace a verified view with the partial results of an interrupted pass.
-      if (this.retry.needsUpdate(teamId)) return null;
+      // Keep completed checks and pending work, but never publish a partial replacement view.
+      if (end.leaves === null && this.retry.needsUpdate(teamId)) {
+        this.show();
+        await this.save(entry);
+        return null;
+      }
       await this.take(entry, end);
       if (look === MOST_LOOKS || !end.isBehind || end.leaves !== null || this.isClosed) {
         await this.sweep(entry);
@@ -1955,7 +1959,7 @@ export class TeamSync {
   private mayRemove(entry: Entry): boolean {
     const { work } = entry;
     return work.saved.farewell !== null || isOver(entry) ||
-      (teamFaultOf(work, '') === TEAM_MISSING && !this.isRestoring(entry));
+      (teamFaultOf(work, '') === TEAM_MISSING && !this.isRestoring(entry) && !this.retry.needsUpdate(work.teamId));
   }
 
   /**

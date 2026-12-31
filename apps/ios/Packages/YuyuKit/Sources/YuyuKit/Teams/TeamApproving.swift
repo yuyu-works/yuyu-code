@@ -437,7 +437,7 @@ extension TeamSync {
   ) async throws(TeamObstacle) -> (held: Held, record: TeamRecord) {
     guard !requiresUpdate(team) else { throw .updateRequired }
     let look = await visit(team, api, try await list(api), isBrief: true)
-    guard !requiresUpdate(team) else { throw .updateRequired }
+    if requiresUpdate(team) { throw look.failed.contains(nil) ? .paused : .updateRequired }
     guard !isOver, let held = teams[team], held.saved.detail.ending == nil else { throw .gone }
     guard !held.isPaused() else { throw .paused }
     guard !held.saved.detail.isRestoring else { throw .restoring }

@@ -313,7 +313,7 @@ export struct TeamHomePage {
   /** Whether the server has no such team, and is not being restored, which may bring it back. */
   private isGoneFromServer(): boolean {
     const team = this.team();
-    return team !== null && !team.isRestoring && team.pauses.get('')?.reason === 'team_missing';
+    return team !== null && !team.updateRequired && !team.isRestoring && team.pauses.get('')?.reason === 'team_missing';
   }
 
   private cardIcon(card: TeamCard): string {

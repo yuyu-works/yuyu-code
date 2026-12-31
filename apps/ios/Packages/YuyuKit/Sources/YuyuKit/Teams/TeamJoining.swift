@@ -215,4 +215,11 @@ public enum TeamObstacle: Error, Hashable, Sendable {
   case notAllowed
   /// A project comes with the request, so it takes somebody who leads that. Names who sent the invite.
   case needsLead(by: String?)
+
+  public var isVerificationFailure: Bool {
+    switch self {
+    case .paused, .differs, .mismatch, .anotherTeam, .badRecord: true
+    default: false
+    }
+  }
 }

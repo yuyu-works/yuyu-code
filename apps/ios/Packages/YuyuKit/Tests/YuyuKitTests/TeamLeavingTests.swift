@@ -892,6 +892,32 @@ struct TeamLeavingTests {
     #expect(s.world.now.asked.isEmpty)
   }
 
+  @MainActor @Test(arguments: ["teams", "members"])
+  func aNewSignInChecksForUpdatesAgainButKeepsRateLimits(_ path: String) async throws {
+    let s = try Setting()
+    let setup = AccountSetup()
+    setup.service.state.withLock { $0.id = s.me.id }
+    let login = await setup.signedIn()
+    let owner = login.pairingAccount
+    let following = s.following()
+    let old = try await s.follow(following, login)
+    _ = try await s.phone.look(old)
+    s.world.change { $0.once["/leave/preview"] = .limited(120) }
+    await #expect(throws: TeamLeaveError.rateLimited) { try await old.reviewLeave(s.world.id) }
+    s.world.change { $0.once[path] = .refusal(426, "client_upgrade_required") }
+    #expect(try await s.phone.look(old).requiresUpdate)
+    await login.signOut()
+    await old.end()
+    _ = await login.signIn { [service = setup.service] url in service.approve(url) }
+    let next = try await s.follow(following, login)
+    following.apply(HostedTeamListing(nil, requiresUpdate: true), for: owner)
+    s.resetRequests()
+    let team = try await s.phone.look(next)
+    #expect(!team.requiresUpdate && !s.world.now.asked.isEmpty)
+    await #expect(throws: TeamLeaveError.rateLimited) { try await next.reviewLeave(s.world.id) }
+    #expect(!s.world.now.asked.contains { $0.hasSuffix("/leave/preview") })
+  }
+
   @MainActor @Test(arguments: [false, true])
   func followKeepsOnlyTheCacheAcrossSignOut(_ switchAccount: Bool) async throws {
     let s = try Setting()

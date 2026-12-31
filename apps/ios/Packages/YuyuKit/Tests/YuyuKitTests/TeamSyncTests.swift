@@ -1223,6 +1223,33 @@ struct TeamSyncTests {
     #expect(await sync.load().map { $0.readAt != nil } == [true, true])
   }
 
+  @Test(arguments: [TeamObstacle.differs, .paused, .mismatch])
+  func anUpdateKeepsTheResultOfACompletedCheck(_ result: TeamObstacle) async throws {
+    let setting = Setting()
+    let phone = try TestPhone(setting.world, setting.tang)
+    let sync = phone.start()
+    let window = sync.requests.window
+    let team = setting.world.id
+    await #expect(throws: result) {
+      try await sync.tryInTurn(team) { () async throws(TeamObstacle) -> Void in
+        window.requireUpdate(for: team)
+        throw result
+      }
+    }
+    #expect(sync.requiresUpdate(team))
+  }
+
+  @Test func anUpdateLeavesTheExistingPauseInPlace() throws {
+    var team = TeamDetail(id: "team")
+    team.reach = .unreached
+    team.pause = TeamPause(.damaged, since: Date(timeIntervalSince1970: 100))
+    let saved = team
+    team.requiresUpdate = true
+    #expect(team.standing == .paused)
+    let data = try JSONEncoder().encode(team)
+    #expect(try JSONDecoder().decode(TeamDetail.self, from: data) == saved)
+  }
+
   @Test(arguments: ["teams", "members", "resources"])
   func anUpdateKeepsCheckedContentAndDoesNotRepeat(_ path: String) async throws {
     let setting = Setting()

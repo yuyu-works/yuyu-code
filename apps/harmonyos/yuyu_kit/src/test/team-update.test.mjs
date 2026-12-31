@@ -68,11 +68,12 @@ test('a waiting-device poll that requires an update stops without reporting the 
   assert.deepEqual(app.asked, []);
 });
 
-test('a write that requires an update is not repeated by the next read', async () => {
+test('a write that requires an update is not repeated by a second tap or the next read', async () => {
   const { world, phone } = await newPhone();
   world.answer = async ({ method, path }) =>
     method === 'POST' && path.endsWith('/devices/requests') ? update() : null;
-  assert.equal(await obstacleOf(phone.ask()), 'update-required');
+  assert.deepEqual(await Promise.all([obstacleOf(phone.ask()), obstacleOf(phone.ask())]),
+    ['update-required', 'update-required']);
   assert.equal(phone.team.updateRequired, true);
   await phone.check();
   await phone.sync.refresh();
@@ -89,4 +90,76 @@ test('an invitation can require an update before the phone knows the team', asyn
   assert.equal(await obstacleOf(phone.sync.preview(invitation)), 'update-required');
   assert.equal(world.count('/preview'), 1);
   assert.deepEqual([phone.sync.teams(), world.alarms], [[], []]);
+});
+
+test('a new sign-in retries the team without resetting the request limits', async () => {
+  const { app, world, chen, tang } = await chensApp();
+  world.answer = async ({ path }) => path.endsWith('/members') ?
+    reply(429, { error: 'rate_limited', retryAfter: 120 }) : null;
+  await app.desk.refresh();
+  world.answer = async ({ path }) => path.endsWith('/devices/requests') ? update() : null;
+  await app.desk.checkWaiting(world.teamId);
+  assert.equal(app.team().updateRequired, true);
+  world.answer = null;
+  await app.use(SHANQUE, tang);
+  assert.ok(!app.desk.needsUpdate(world.teamId));
+  app.asked = [];
+  await app.use(SHANQUE, chen);
+  assert.ok(!app.team().updateRequired);
+  assert.ok(app.asked.some(path => path.endsWith('/devices/requests')));
+  assert.ok(!app.asked.some(path => path.endsWith('/members')));
+});
+
+test('completed project checks survive a refresh interrupted by an update', async () => {
+  const { app, world, chen, settlement, checkout } = await chensApp();
+  await world.refresh(settlement);
+  await app.desk.refresh();
+  await world.replaceLast(settlement);
+  world.answer = async ({ path }) => path.includes(checkout.project) ? update() : null;
+  await app.desk.refresh();
+  assert.equal(app.team().updateRequired, true);
+  const pause = app.team().pauses.get(settlement.project);
+  assert.equal(pause?.reason, 'chain_conflict');
+  await app.desk.close();
+  app.start();
+  await app.use(SHANQUE, chen);
+  assert.deepEqual(app.team().pauses.get(settlement.project), pause);
+});
+
+test('a late list from an earlier sign-in does not stop the new one', async () => {
+  const { app, world } = await chensApp();
+  const pending = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  world.answer = async () => {
+    sent.resolve();
+    return pending.promise;
+  };
+  const old = app.desk.refresh();
+  await sent.promise;
+  world.answer = null;
+  app.seat = { ...app.seat, sessionGeneration: 2 };
+  const current = app.desk.follow(false);
+  pending.resolve(update());
+  await Promise.all([old, current]);
+  assert.ok(!app.desk.state().updateRequired && !app.team().updateRequired);
+  assert.equal(app.team().connection, 'online');
+});
+
+test('a team update on one phone leaves other teams and devices free to refresh', async () => {
+  const { app, world, chen } = await chensApp();
+  const other = '0b6f1c55-7d0e-4a51-9f0a-52a1c6a1d701';
+  app.others = [{ id: other, name: '会员组', role: 'member' }];
+  world.answer = async ({ path }) => path.includes(world.teamId) ? update() : null;
+  await app.desk.refresh();
+  assert.ok(app.desk.needsUpdate(world.teamId) && !app.desk.needsUpdate(other));
+  world.answer = null;
+  app.asked = [];
+  app.desk.networkIsDown();
+  await app.desk.networkIsBack();
+  assert.ok(app.asked.some(path => path.includes(other)));
+  assert.ok(!app.asked.some(path => path.includes(world.teamId)));
+  const second = new Phone(world, chen);
+  await second.sync.refresh();
+  assert.equal(second.team.connection, 'online');
+  assert.ok(!second.team.updateRequired && app.desk.needsUpdate(world.teamId));
 });

@@ -147,6 +147,7 @@ export function teamSwitcherStatusKind(
   | 'pending-device'
   | 'pending-approvals'
   | 'ready' {
+  if (summary.updateRequired && summary.lockState.level !== 'none') return 'locked'
   // Without an answer the rest is only what was so before.
   if (summary.connection === 'offline' || summary.connection === 'signed-out') {
     return summary.connection

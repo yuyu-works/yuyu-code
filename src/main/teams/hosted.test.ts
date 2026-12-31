@@ -121,3 +121,13 @@ it('does not mistake a gateway response for a hosted team update', async () => {
   expect(manager.updates.require).not.toHaveBeenCalled()
   expect(changed.mock.calls[0]?.[0]).not.toHaveProperty('teamUpdateRequired')
 })
+
+it('applies a first-list update to invitations opened after discovery', async () => {
+  const { hosted, send, login, manager } = setup()
+  send.mockResolvedValueOnce(Response.json({ error: 'client_upgrade_required' }, { status: 426 }))
+  await login('A')
+  hosted.require('invite')
+  expect(manager.updates.require).toHaveBeenCalledOnce()
+  expect(hosted.active).toBeUndefined()
+  expect(() => hosted.require('create')).toThrow()
+})

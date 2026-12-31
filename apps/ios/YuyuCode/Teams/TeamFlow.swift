@@ -63,8 +63,8 @@ struct TeamFlowPages: View {
         switch flow {
         case .updateRequired: TeamAppUpdate(close: { go(nil) })
         case .join(let join) where join.obstacle == .updateRequired || app.teams.team(join.team)?.requiresUpdate == true:
-          TeamAppUpdate(close: { go(nil) })
-        case .approve(let approval) where approval.holdup == .updateRequired || approval.detail?.requiresUpdate == true:
+          TeamAppUpdate(close: { go(nil) }, team: app.teams.team(join.team))
+        case .approve(let approval) where approval.needsUpdate:
           TeamAppUpdate(close: { go(nil) })
         case .join(let join): TeamJoinPages(join: join, go: go).id(ObjectIdentifier(join))
         case .approve(let approval): TeamApprovalPages(approval: approval, go: go).id(ObjectIdentifier(approval))

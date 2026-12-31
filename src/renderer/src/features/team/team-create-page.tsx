@@ -112,7 +112,6 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   const [preparing, setPreparing] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [updateServer, setUpdateServer] = useState<string>()
   const [earlier, setEarlier] = useState<CreateTeamResult | null>(null)
   const warningRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -126,7 +125,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   )
   const updateRequired =
     currentServer &&
-    (currentServer.id === updateServer ||
+    (teamsSnap?.creationUpdates?.includes(currentServer.id) ||
       teamsSnap?.teamLists[currentServer.id] === 'update-required')
   const hosted = !TEAM_INSTANCES || currentServer?.id === OFFICIAL_INSTANCE_ID
   const { t } = useTeamWorkspaceText(hosted)
@@ -227,10 +226,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         confirmedGroups: buildConfirmedGroups(prepared, answers),
       })
       if (!res.ok || !res.data) {
-        if (!res.ok && res.code === 'client_upgrade_required') {
-          setUpdateServer(currentServer.id)
-          return
-        }
+        if (!res.ok && res.code === 'client_upgrade_required') return
         setError(
           !res.ok && res.code === 'network'
             ? t('teamWorkspace.create.retryCreate')

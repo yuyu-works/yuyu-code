@@ -110,7 +110,11 @@ export class HostedTeams {
     ) {
       throw new Error('Team action unavailable')
     }
-    return this.getManager()
+    const manager = this.getManager()
+    if (action === 'invite' && this.gate.updateRequired && !this.gate.access) {
+      manager.updates.require(OFFICIAL_INSTANCE_ID)
+    }
+    return manager
   }
 
   joined(manager: TeamManager): void {

@@ -1657,6 +1657,7 @@ export class TeamManager {
     if (draft.kind !== 3) return { ok: false, code: 'invalid_code' }
     if (draft.started && !draft.started.current()) return { ok: false, code: 'unauthorized' }
     if (draft.completed) return { ok: true, data: { teamId: draft.completed } }
+    if (this.updates.required(ctx, 'create')) return updateFailure
     if (!verifyRecoveryGroups(draft.code, input.confirmedGroups))
       return { ok: false, code: 'invalid_code' }
 
@@ -1818,6 +1819,7 @@ export class TeamManager {
       .join('\n')
     if (known === this.knownAccounts) return
     this.knownAccounts = known
+    this.updates.accountsChanged(accounts)
     this.teamLists.clear()
     this.deferredLists.clear()
     // No other server or keyring read should delay taking an old account off screen.
@@ -2006,7 +2008,11 @@ export class TeamManager {
           const local = await this.readLocal(account, teamId, 'saved')
           if (!currentSync()) return { ok: false, code: 'unauthorized' }
           // Creation or enrollment can finish before the first list is available.
-          const known = row || local.localState.teamChain.length || local.secrets?.pendingEnrollment
+          const known =
+            row ||
+            local.localState.teamChain.length ||
+            local.secrets?.pendingEnrollment ||
+            local.localState.lockState.level === 'alarm'
           if (known && !local.localState.leftVoluntarily) {
             const detail = this.savedDetail(account, teamId, local, 'offline')
             if (row && !local.localState.cachedTeamName) detail.summary.name = row.name
@@ -2066,12 +2072,15 @@ export class TeamManager {
 
     const http = this.historyReader(ctx)
     const [teams, pulled] = await Promise.all([
-      listed === undefined
-        ? http.listTeams().then((res) => (res.ok ? res.data.teams : null))
-        : listed,
+      listed === undefined ? this.updates.listAlongsideHistory(http) : listed,
       this.pullChain(localState.teamChain, (seq) => http.getTeamChain(teamId, seq)),
     ])
     if (!currentSync()) return {}
+    if (this.updates.required(ctx, teamId)) {
+      // Finish checking the parallel read without installing a new view.
+      if (pulled.ok) await this.acceptTeamChain(ctx, teamId, localState, pulled)
+      throw new TeamUpdateRequired()
+    }
     const meta = teams?.find((t) => t.id === teamId)
     this.restoreRetryAt.delete(teamId)
     if (localState.leftVoluntarily && !pulled.ok) return {}
@@ -2106,7 +2115,8 @@ export class TeamManager {
         const mayBeRemoved = Boolean(known?.owner && known.owner !== me)
         // A server that went back to a backup knows nobody who came after it, so its word counts
         // for no removal until that is over. Without an answer to that it does not either.
-        const restoring = paused || (await isRestoring(http))
+        const restoring = paused || (await isRestoring(http, teamId))
+        if (this.updates.required(ctx, teamId)) throw new TeamUpdateRequired()
         if (restoring === null) return asSaved('offline', { ok: false, code: 'network' })
         const now = this.now()
         if (restoring || (localState.missingInRestoreAt ?? 0) > now) {
@@ -7532,7 +7542,8 @@ export class TeamManager {
     if (localState.lockState.reasonCode === 'team_missing') {
       // The server may have it again by now, or is being restored and may get it back.
       const synced = await this.syncTeam(account.instanceId, teamId)
-      if (!synced.ok && synced.code === 'restore_replay_mode') return synced
+      if (!synced.ok && ['restore_replay_mode', 'client_upgrade_required'].includes(synced.code))
+        return synced
       localState = (await this.readLocal(account, teamId)).localState
     }
     if (!localState.removedInfo && localState.lockState.reasonCode !== 'team_missing') {

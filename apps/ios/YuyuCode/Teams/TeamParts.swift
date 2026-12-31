@@ -284,10 +284,10 @@ extension TeamDetail {
 
   /// Why nothing of it can be changed for now, for the pages with buttons that would.
   func holdup(hosted: Bool) -> TeamTrouble? {
-    if requiresUpdate { return TeamTrouble(title: TeamAppUpdate.title) }
     if let pause {
       return pause.isDamagedKey ? .damagedKey : TeamObstacle.paused.trouble(in: title, hosted: hosted)
     }
+    if requiresUpdate { return TeamTrouble(title: TeamAppUpdate.title) }
     return isRestoring ? TeamObstacle.restoring.trouble(in: title, hosted: hosted) : nil
   }
 

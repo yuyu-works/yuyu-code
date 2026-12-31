@@ -457,3 +457,22 @@ test('a team that needs an update keeps the verified projects and opens the upda
   press(members, 'Check for updates');
   assert.equal(tapped, 2);
 });
+
+test('an update keeps a paused team visible while its status cannot be refreshed', async () => {
+  const { app, world, pages, page } = await chensHome(SHANQUE, 'lin');
+  world.isMember = () => false;
+  await app.desk.refresh();
+  const row = () => pages.parts.teamRowLine(app.team(), page.server(), 'zh-CN');
+  const before = row();
+  assert.match(before, /已暂停以保安全/);
+  app.broken = () => ({ status: 426, body: '{"error":"client_upgrade_required"}' });
+  await app.desk.remove(world.teamId);
+  assert.equal(app.desk.state().servers.length, 1);
+  assert.equal(app.team().updateRequired, true);
+  assert.equal(row(), before);
+  has(look(pages, page), '团队记录对不上，已经停下');
+  assert.deepEqual(labels(page), ['复制详情', '先看存下的内容']);
+  press(page, '先看存下的内容');
+  has(textOn(page), '检查更新', '复制详情', '结算服务');
+  assert.ok(!labels(page).includes('重新同步'));
+});

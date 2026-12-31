@@ -64,6 +64,7 @@ public final class TeamFollowing {
       team.owner = owner
       team.restoreClock = restoreClock
       team.window = windows[scope] ?? team.window
+      team.window.follow(owner)
       windows[scope] = team.window
       next = makeSync(team)
     }

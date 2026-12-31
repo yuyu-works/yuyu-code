@@ -77,6 +77,13 @@ final class TeamApproval {
   /// The team as it is now.
   var detail: TeamDetail? { team.flatMap(teams.team) }
 
+  var needsUpdate: Bool {
+    switch page {
+    case .over(.differs), .over(.mismatch), .over(.notMine), .over(.trouble(.paused)): return false
+    default: return holdup == .updateRequired || detail?.requiresUpdate == true
+    }
+  }
+
   /// Whether its code shows which device it is. Digits are compared otherwise.
   var isByCode: Bool {
     #if DEBUG

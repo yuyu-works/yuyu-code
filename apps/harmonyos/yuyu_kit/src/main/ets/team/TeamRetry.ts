@@ -43,8 +43,8 @@ function operation(request: TeamScopedRequest, parts: string[], team: string): s
 
 /** One instance per server and account, across foreground changes and manual refreshes. */
 export class TeamRetry {
-  /** Memory only. The next app launch tries again. An empty scope means the list itself needs an update. */
-  private readonly updates = new Set<string>();
+  /** Memory only, for this sign-in. An empty scope means the list itself needs an update. */
+  private updates = new Set<string>();
   private readonly until = new Map<string, number>();
   /** A full pending queue returns the same code as the hourly limit, but it has no server deadline. */
   private readonly pendingOnly = new Set<string>();
@@ -77,6 +77,11 @@ export class TeamRetry {
     return this.updates.has('') || this.updates.has(scope);
   }
 
+  /** Rate limits outlive a sign-in. Late version requirements belong to the previous one. */
+  beginSession(): void {
+    this.updates = new Set<string>();
+  }
+
   async send(
     request: TeamScopedRequest, sender: TeamSender, changed: (scope: string) => void
   ): Promise<AccountResponse> {
@@ -96,8 +101,9 @@ export class TeamRetry {
     const current = request.canSend;
     // The account may renew credentials or wait for a transport before sending.
     request.canSend = (): boolean => (current?.() ?? true) && this.remaining(key) === 0 && !this.needsUpdate(scope);
+    const updates = this.updates;
     const answer = await sender(request);
-    if (teamUpdateRequired(answer) && !this.needsUpdate(scope)) {
+    if (updates === this.updates && teamUpdateRequired(answer) && !this.needsUpdate(scope)) {
       this.updates.add(scope);
       changed(scope);
     }

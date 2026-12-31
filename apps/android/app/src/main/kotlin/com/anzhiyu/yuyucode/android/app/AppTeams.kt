@@ -237,8 +237,12 @@ internal class AppTeams(
         turnTo(directory)
         var prompted = false
         directory?.state?.collect { state ->
-            // One prompt per directory, including when no team is open. The notice stays on its home.
-            if (!prompted && (state.updateRequired || state.teams.any { it.updateRequired })) {
+            // A new login can reuse this directory after its update notice has expired.
+            val needsUpdate = state.updateRequired || state.teams.any { it.updateRequired }
+            if (prompted && !needsUpdate) {
+                prompted = false
+                updatePrompt = false
+            } else if (!prompted && needsUpdate) {
                 prompted = true
                 // The invitation page has its own update action after a claim.
                 val invite = invitation.preview?.team

@@ -9,6 +9,26 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class HostedTeamGateTest {
+    @Test fun anUpdateOnDiscoveryStopsNewPreviewsButKeepsAnOpenInvite() = runTest {
+        val gate = HostedTeamGate()
+        val update = TeamWorld.refusal(426, "client_upgrade_required")
+        val sent = mutableListOf<String>()
+        val normal = AccountHttpResponse(200, "{}".toByteArray())
+        val sync = gate.forSync(AccountHttpFetcher { request -> sent.add(request.url); normal }) { error("Not withdrawn") }
+        val base = "https://example.test/api/v1"
+        val preview = AccountHttpRequest("$base/team-invites/preview", method = "POST")
+        val claim = AccountHttpRequest("$base/team-invites/claim", method = "POST")
+        assertTrue(gate.begin("a", 0, enabled = true))
+        assertSame(normal, sync.fetch(preview))
+        assertNull(gate.read("https://example.test", AccountHttpFetcher { update }) { "sample" })
+        assertSame(normal, sync.fetch(claim))
+        assertSame(update, sync.fetch(preview))
+        assertSame(update, sync.fetch(AccountHttpRequest("$base/teams")))
+        assertEquals(listOf(preview.url, claim.url), sent)
+        assertTrue(gate.begin("b", 1, enabled = true))
+        assertSame(normal, sync.fetch(preview))
+    }
+
     @Test fun anUpdateRequestDoesNotGrantEntryOrRepeatTheProbe() = runTest {
         val gate = HostedTeamGate()
         val update = TeamWorld.refusal(426, "client_upgrade_required")

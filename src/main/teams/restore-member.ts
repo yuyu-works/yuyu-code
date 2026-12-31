@@ -56,6 +56,7 @@ export async function restoreMember(
   const account = instances.teamAccounts().find(matches)
   if (!account) return { ok: false, code: 'unauthorized' }
   const scope = teams.captureSync(account)
+  const currentLogin = teams.updates?.currentLogin(account)
   const ctx = await instances.resolveTeamTransport(instanceId)
   if (!ctx) return { ok: false, code: 'network' }
   if (!scope.current() || !sameAccount(ctx, scope.account)) {
@@ -68,7 +69,9 @@ export async function restoreMember(
   const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
   const result = await http.patchMember(teamId, accountId, { status: 'active' })
   if (!result.ok) {
-    if (needsUpdate(result) && scope.current()) teams.updates?.require(instanceId, teamId)
+    if (needsUpdate(result) && currentLogin?.() && scope.current()) {
+      teams.updates?.require(instanceId, teamId)
+    }
     return mapHttpError(result)
   }
   const saved = result.data

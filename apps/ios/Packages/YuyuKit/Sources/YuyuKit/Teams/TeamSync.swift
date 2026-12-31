@@ -1041,7 +1041,7 @@ public actor TeamSync {
     let result = await inTurn(team) { () async -> Result<Value, TeamObstacle> in
       guard !requiresUpdate(team) else { return .failure(.updateRequired) }
       do throws(TeamObstacle) { return .success(try await work()) } catch {
-        return .failure(requiresUpdate(team) ? .updateRequired : error)
+        return .failure(requiresUpdate(team) && !error.isVerificationFailure ? .updateRequired : error)
       }
     }
     return try result.get()

@@ -146,7 +146,7 @@ private struct TeamHome: View {
 
   @ViewBuilder private var cards: some View {
     Group {
-      if team.requiresUpdate { TeamAppUpdate() }
+      if team.requiresUpdate { TeamAppUpdate(team: team) }
       ForEach(team.notices.filter { !$0.isRead }) { notice in
         TeamCard(icon: notice.icon, tone: .warn, title: notice.title(in: team, hosted: app.activeInstance.isOfficial), text: notice.text(in: team, hosted: app.activeInstance.isOfficial)) {
           WideButton(title: String(localized: "Got it")) { app.teams.dismiss(notice, in: team.id) }

@@ -298,12 +298,13 @@ public struct TeamEnding: Codable, Hashable, Sendable {
 extension TeamDetail {
   /// The one thing to say of a team where there is room for one, the most pressing first.
   public enum Standing: Equatable, Sendable {
-    case unreached, signInNeeded, ended, paused, unapproved
+    case unreached, signInNeeded, ended, paused, unapproved, updateRequired
     case devicesWaiting(Int)
     case normal
   }
 
   public var standing: Standing {
+    if requiresUpdate { return pause == nil ? .updateRequired : .paused }
     switch reach {
     case .unreached: return .unreached
     case .signInNeeded: return .signInNeeded

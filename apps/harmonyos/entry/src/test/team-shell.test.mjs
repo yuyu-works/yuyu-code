@@ -600,3 +600,19 @@ test('onboarding waits for sign-in, allows another attempt and resumes only the 
   assert.equal(previews, 1);
   assert.equal(page.teamFlowAccountId, who.id);
 });
+
+test('a list update leaves a partly entered invitation available until the user closes it', async () => {
+  const { app, page, says } = await mainPage();
+  page.openTeamInvite(null);
+  has(says(), '粘贴团队邀请');
+  const part = 'https://example.org/team/invite#part';
+  all(page, 'TextInput').at(-1).onChange[0](part);
+  app.broken = () => ({ status: 426, body: '{"error":"client_upgrade_required"}' });
+  await app.desk.refresh();
+  page.onTeamsChanged();
+  has(says(), '这个团队用到了新版功能，更新鱼鱼 Code 后再打开', '检查更新');
+  assert.equal(page.teamInviteDraft, part);
+  assert.ok(all(page, 'TextInput').some(input => input.maxLength?.[0] === 2048));
+  page.teamFlows.goBack();
+  assert.equal(page.teamInviteDraft, '');
+});

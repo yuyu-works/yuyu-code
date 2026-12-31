@@ -326,6 +326,31 @@ class ServerTeamsTest {
     }
 
     @Test
+    fun `a new login can refresh the same directory after an update request`() = runTest {
+        settle()
+        val line = line()
+        val following = follow(line)
+        line.account.signInAs(tang)
+        val shown = teams.directory.value!!
+        val update = TeamWorld.refusal(426, "client_upgrade_required")
+        world.instead = { path -> update.takeIf { path == "/teams" } }
+        shown.refresh()
+        assertTrue(shown.state.value.updateRequired)
+        val mark = world.asked.size
+        world.instead = { null }
+        shown.refresh()
+        assertEquals(mark, world.asked.size)
+
+        line.account.signOut()
+        line.account.signInAs(tang)
+        assertSame(shown, teams.directory.value)
+        assertFalse(shown.state.value.updateRequired)
+        assertTrue(shown.state.value.teams.none { it.updateRequired })
+        assertTrue(world.asked.drop(mark).any { team.id in it })
+        following.cancelAndJoin()
+    }
+
+    @Test
     fun `a server is only asked while it is in use`() = runTest {
         settle()
         val first = Server()
