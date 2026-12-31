@@ -556,6 +556,10 @@ export class RemoteDesktopViewer {
         if (this.change && !this.change.sameSession()) { this.close('disconnected'); return; }
         const session = await client.open(options, params, {
           images: this.output.writeImage ? this.images : undefined,
+          onPaired: session => {
+            this.binary = session;
+            if (this.missingDisplay) session.changeDisplay(false);
+          },
           onControl: e => this.control(e), onVideo: packet => this.video(packet),
           media: this.output.media,
           discardPictures: () => this.output.discardPictures?.(),
@@ -587,11 +591,9 @@ export class RemoteDesktopViewer {
           nowUs: () => Math.floor(this.output.nowMs() * 1000), pluginVersion: this.version,
         });
         if (this.closed) { session.close(); return; }
-        this.binary = session;
         this.id = session.viewerId;
-        if (this.selecting !== undefined) this.send(session.selectDisplay(this.selecting));
         choices.replaces = this.id;
-        if (this.ready && !this.presentation) {
+        if (this.ready && !this.presentation && !this.streaming() && !this.missingDisplay) {
           this.live();
           if (this.closed) return;
         } else if (this.interruption?.asleep && this.streaming()) {
@@ -618,7 +620,10 @@ export class RemoteDesktopViewer {
         heartbeat();
         this.ping = setInterval(heartbeat, 1000);
       }
-      if (!this.closed && !this.streaming()) this.deadline(15000);
+      if (!this.closed && !this.streaming()) {
+        if (this.missingDisplay) clearTimeout(this.timeout);
+        else this.deadline(15000);
+      }
     } catch (error) {
       await this.ended(error instanceof Error ? error : undefined);
     }
@@ -777,16 +782,18 @@ export class RemoteDesktopViewer {
       if (!this.missingDisplay && !this.state.screens.includes(e.activeDisplayIndex)) {
         this.state.screens.push(e.activeDisplayIndex);
       }
-      // Either report can confirm the selection.
-      if (pending) {
+      // A placeholder index during loss cannot confirm a selection.
+      if (!this.missingDisplay && pending) {
         this.waitForReport(requested);
-      } else {
+      } else if (!this.missingDisplay) {
         // An index-only confirmation still refers to the last known monitor at that index.
         const changed = this.display.report(e.activeDisplayIndex, Array.from(this.displays.values()));
         const reset = this.ready && (this.selecting !== undefined || changed || restored);
         if (type === 'displays.changed' || reset) this.displayRevision++;
-        if (!this.ready) this.state.screen = e.activeDisplayIndex;
-        else if (reset) {
+        if (!this.ready) {
+          this.state.screen = e.activeDisplayIndex;
+          if (restored) this.binary?.changeDisplay(true);
+        } else if (reset) {
           if (this.selecting === undefined) this.release();
           this.changeDisplay(e.activeDisplayIndex);
         }
@@ -1531,8 +1538,13 @@ export class RemoteDesktopViewer {
   // The host may delay the notice across a short unplug. Stop input at the
   // first signal and keep that capture cutoff when the notice follows.
   private loseDisplay(): void {
-    if (this.missingDisplay && !this.displays.size) return;
+    if (this.missingDisplay) {
+      this.displays.clear();
+      return;
+    }
     this.missingDisplay = true;
+    clearTimeout(this.timeout);
+    this.clearStartupRecovery();
     // A late selection receipt or rollback can use only a list received after this loss.
     this.displays.clear();
     this.state.screens = [];
@@ -1545,6 +1557,10 @@ export class RemoteDesktopViewer {
     this.pendingRecovery = undefined;
     this.leaveDisplay();
     this.release();
+    if (this.binary?.separateVideo) {
+      this.beginDisplaySwitch();
+      this.binary.changeDisplay(false);
+    }
   }
 
   private listDisplays(rows: DesktopEvent[], active?: number): number[] {
@@ -1560,6 +1576,10 @@ export class RemoteDesktopViewer {
       screens.push(row.index);
       this.displays.set(row.index, row);
       this.choices.listed = true;
+    }
+    if (active !== undefined && screens.length && !screens.includes(active)) {
+      this.loseDisplay();
+      return [];
     }
     return screens;
   }
@@ -1592,6 +1612,7 @@ export class RemoteDesktopViewer {
   private restoreMissingDisplay(index: number): boolean {
     if (!this.missingDisplay || !this.displays.has(index)) return false;
     this.missingDisplay = false;
+    this.deadline(15000);
     this.state.screens = Array.from(this.displays.keys());
     if (this.state.notice === 'no_active_display') this.state.notice = '';
     return true;
@@ -1602,6 +1623,13 @@ export class RemoteDesktopViewer {
     if (this.correctScreen(screens)) return;
     if (!screens.length) {
       if (this.missingDisplay) this.publish();
+      return;
+    }
+    // A status list alone cannot identify the active screen for a new video port.
+    if (this.binary?.separateVideo && (this.missingDisplay ||
+      (this.selecting === undefined && !screens.includes(this.state.screen)))) {
+      if (!this.missingDisplay) this.loseDisplay();
+      this.publish();
       return;
     }
     if (this.rollingBack) {
@@ -1699,6 +1727,7 @@ export class RemoteDesktopViewer {
     this.beginDisplaySwitch();
     this.pictureQueued = false;
     this.clearStartupRecovery();
+    this.binary?.changeDisplay(true);
     this.awaitPicture();
     this.recoverPicture('display');
   }

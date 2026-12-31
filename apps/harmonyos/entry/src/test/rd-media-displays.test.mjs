@@ -13,6 +13,17 @@ const beside = { index: 1, id: 11 };
 const replacement = { index: 0, id: 12 };
 const click = { kind: 'mouseButton', button: 'left', action: 'click', x: 0.4, y: 0.5 };
 const avcConfig = Uint8Array.of(1, 0x42, 0xe0, 30, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 2, 0x68, 1);
+const sdp = ['v=0', 'o=- 1 2 IN IP4 192.0.2.1', 's=-', 't=0 0',
+  'm=video 9 UDP/TLS/RTP/SAVPF 96', 'a=mid:v', 'a=rtpmap:96 H264/90000', ''].join('\r\n');
+const down = { kind: 'key', code: 'ShiftLeft', action: 'down', modifiers: [] };
+const up = { ...down, action: 'up' };
+
+function encodedFrame(kind, seq, displayIndex, timestampUs = seq * 1000) {
+  return encodeRemoteDesktopVideoFrame({
+    kind, seq, displayIndex, width: 640, height: 480, timestampUs,
+    cursorIncluded: false, hardwareEncoded: true, payload: kind === 'config' ? avcConfig : Uint8Array.of(seq),
+  });
+}
 
 // Save the read callback to simulate a delivery already queued when the old stream was retired.
 function stream(target, meta) {
@@ -29,21 +40,20 @@ function stream(target, meta) {
       done.resolve();
       this.closedByPeer?.(new Error('Peer cancelled stream'));
     },
-    frame(kind, seq, displayIndex = 0) {
-      this.deliver(encodeRemoteDesktopVideoFrame({
-        kind, seq, displayIndex, width: 640, height: 480, timestampUs: seq * 1000,
-        cursorIncluded: false, hardwareEncoded: true, payload: kind === 'config' ? avcConfig : Uint8Array.of(seq),
-      }));
+    frame(kind, seq, displayIndex = 0, timestampUs) {
+      this.deliver(encodedFrame(kind, seq, displayIndex, timestampUs));
     },
-    picture(seq, index = 0) {
-      this.frame('config', seq, index);
-      this.frame('key', seq + 1, index);
+    picture(seq, index = 0, timestampUs) {
+      this.frame('config', seq, index, timestampUs);
+      this.frame('key', seq + 1, index, timestampUs);
     },
   };
 }
 
-async function desktop(t) {
-  const f = { videos: [], frames: [], draws: [], inputs: [], controls: 0 };
+async function desktop(t, initialDisplays = [original, beside]) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const f = { videos: [], frames: [], draws: [], inputs: [], messages: [], controls: 0, now: 1000 };
+  f.tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
   const decoder = new RemoteDesktopControlDecoder();
   const lane = {
     route: 'direct', supportsMedia: true, closed: false,
@@ -56,10 +66,14 @@ async function desktop(t) {
         next.write = async bytes => {
           const result = decoder.push(bytes);
           assert.ok(result.ok);
+          f.messages.push(...result.messages);
           for (const message of result.messages) {
             if (message.type === 'input') f.inputs.push(message.event);
           }
         };
+      } else if (target.channel === 'rd/media') {
+        f.signal = next;
+        next.write = async () => {};
       } else {
         assert.equal(target.channel, 'rd/video');
         f.videos.push(next);
@@ -76,15 +90,37 @@ async function desktop(t) {
     await request.attach(lane);
     return lane;
   });
+  const clock = {
+    now: () => f.now,
+    after(ms, run) {
+      const id = setTimeout(run, ms);
+      return () => clearTimeout(id);
+    },
+  };
+  function create(receive) {
+    const peer = {
+      receive, closes: 0, openMedia: () => true, answer: () => true, sendSide: () => true,
+      offer() { receive({ type: 'offer', text: sdp }); return true; },
+      close() { this.closes++; },
+      picture(seq, index) {
+        const time = f.now * 1000;
+        receive({ type: 'picture', data: Buffer.concat([
+          encodedFrame('config', seq, index, time), encodedFrame('key', seq + 1, index, time),
+        ]) });
+      },
+    };
+    f.peer = peer;
+    return peer;
+  }
   f.viewer = new RemoteDesktopViewer({
-    media: { create: assert.fail, clock: { now: () => 1000, after: () => () => {} } },
+    media: { create, clock },
     update(state) { f.state = state; },
     resetDisplay(presented) { f.presented = presented; },
     video(packet) {
       f.frames.push(packet.seq);
       if (packet.kind === 'key') f.draws.push(f.presented);
     },
-    nowMs: () => 1000, depth: () => 0, cursor() {}, async writeClipboard() {}, clipboardNotice() {},
+    nowMs: clock.now, depth: () => 0, cursor() {}, async writeClipboard() {}, clipboardNotice() {},
   });
   t.after(() => f.viewer.close('paused'));
   await f.viewer.start({
@@ -93,14 +129,15 @@ async function desktop(t) {
   }, new DesktopChoices(), false);
 
   const viewerId = f.control.meta.viewerId;
-  f.report = (type, screen, displays) => f.control.deliver(encodeRemoteDesktopControlMessage({
+  f.send = message => f.control.deliver(encodeRemoteDesktopControlMessage(message));
+  f.report = (type, screen, displays) => f.send({
     type, viewerId, mode: 'control', codec: 'h264', capabilities: ['video.rate'],
     activeDisplayIndex: screen.index, displays,
-  }));
+  });
   f.status = displays => f.viewer.event({
     type: 'remoteDesktop.status', status: { ...ready, displays, activeController: { viewerId } },
   });
-  f.report('session.ready', original, [original, beside]);
+  f.report('session.ready', original, initialDisplays);
   assert.equal(f.videos.length, 1);
   f.old = f.videos[0];
   assert.equal(f.old.meta.media, true);
@@ -111,12 +148,20 @@ async function desktop(t) {
   await setImmediate();
   assert.deepEqual(f.inputs.splice(0), [click]);
 
-  f.blocked = async () => {
+  f.blocked = async (missing = false) => {
     f.viewer.input(click);
     await setImmediate();
     assert.deepEqual(f.inputs, [], 'input must wait for the first draw of the confirmed screen');
-    assert.equal(f.state.phase, 'opening');
+    assert.equal(f.state.hasPicture, false);
+    if (missing) {
+      // The merged viewer can keep a live session while there is no display to select.
+      assert.ok(f.state.phase === 'live' || f.state.phase === 'opening');
+      assert.deepEqual(f.state.screens, []);
+      assert.equal(f.state.awaitingWake, false);
+    } else assert.equal(f.state.phase, 'opening');
     assert.equal(lane.closed, false);
+    assert.equal(f.control.closed, false);
+    assert.equal(f.controls, 1);
   };
   return f;
 }
@@ -169,13 +214,26 @@ for (const source of ['remoteDesktop.status', 'session.ready', 'displays.changed
   });
 }
 
+test('a report listing only other displays cannot restore a missing target', async t => {
+  const f = await desktop(t);
+  f.report('displays.changed', original, [beside]);
+  assert.equal(f.old.closed, true);
+  assert.deepEqual(f.state.screens, []);
+  f.tick(16000);
+  f.report('displays.changed', original, [beside]);
+  await f.blocked(true);
+  assert.equal(f.videos.length, 1);
+  f.report('displays.changed', beside, [beside]);
+  await recover(f, beside);
+});
+
 for (const empty of [false, true]) {
   test('removing ' + (empty ? 'all screens' : 'the active screen') + ' waits for confirmation before drawing', async t => {
     const f = await desktop(t);
     f.status(empty ? [] : [beside]);
     f.old.picture(3);
     f.draws.at(-1)();
-    await f.blocked();
+    await f.blocked(empty);
     assert.deepEqual(f.frames, [1, 2]);
     // Even a list containing the old ID again does not confirm which screen the host is now sharing.
     const screen = empty ? original : beside;
@@ -188,3 +246,158 @@ for (const empty of [false, true]) {
     await recover(f, screen);
   });
 }
+
+// Negotiate the actual media line. Retain its native callback so a retired peer can still race the new video.
+async function startMedia(f) {
+  const probes = new Set();
+  for (let i = 0; i < 3; i++) {
+    if (i) f.tick(200);
+    const ping = f.messages.findLast(m => m.type === 'session.ping' && m.id < 0);
+    assert.ok(ping && !probes.has(ping.id));
+    probes.add(ping.id);
+    f.tick(25);
+    f.send({ type: 'session.pong', id: ping.id });
+  }
+  await setImmediate();
+  f.signal.deliver(encodeRemoteDesktopControlMessage({ type: 'media.answer', sdp }));
+  f.peer.receive({ type: 'mediaOpen' });
+  f.peer.picture(3, original.index);
+  assert.equal(f.state.media, true);
+  assert.deepEqual(f.frames, [1, 2, 3, 4]);
+  f.viewer.input(down);
+  await setImmediate();
+  assert.deepEqual(f.inputs, [down]);
+  return f.peer;
+}
+
+for (const [loss, emptyFirst, screen, screens] of [
+  ['empty list then notice, same screen', true, original, [original, beside]],
+  ['empty list then notice, another screen with the old index still listed', true, beside, [replacement, beside]],
+  ['notice alone, same screen and ID', false, original, [original, beside]],
+]) {
+  test('missing display does not spend the first-picture deadline: ' + loss, async t => {
+    const f = await desktop(t);
+    const oldPeer = await startMedia(f);
+    const staleDraw = f.draws.at(-1);
+    f.tick(500);
+    // The last media picture used the same clock as the receiver. The first loss signal fixes this cutoff.
+    const cutoff = f.now * 1000;
+    if (emptyFirst) {
+      f.report('displays.changed', original, []);
+      assert.deepEqual(f.state.screens, []);
+      assert.equal(f.state.hasPicture, false);
+      assert.equal(oldPeer.closes, 1);
+      f.tick(3500);
+    }
+    f.send({ type: 'notice', code: 'no_active_display' });
+    await setImmediate();
+    assert.equal(f.state.notice, 'no_active_display');
+    assert.equal(f.state.media, false);
+    assert.equal(oldPeer.closes, 1);
+    assert.equal(f.signal.closed, true);
+    assert.equal(f.old.closed, true);
+    assert.deepEqual(f.inputs.splice(0), [down, up]);
+    await f.blocked(true);
+    f.tick(16000);
+    oldPeer.picture(70, original.index);
+    f.old.picture(72);
+    staleDraw();
+    await f.blocked(true);
+    assert.deepEqual(f.frames, [1, 2, 3, 4]);
+    assert.equal(f.peer, oldPeer);
+    assert.equal(oldPeer.closes, 1);
+    assert.equal(f.videos.length, 1, 'the placeholder index cannot start another video stream');
+
+    f.report('displays.changed', screen, screens);
+    await f.blocked();
+    assert.equal(f.state.screen, screen.index);
+    assert.equal(f.state.notice, '');
+    assert.equal(f.videos.length, 2);
+    const next = f.videos[1];
+    assert.equal(next.meta.viewerId, f.control.meta.viewerId);
+    next.ack.resolve();
+    await setImmediate();
+    f.tick(14999);
+    oldPeer.picture(80, screen.index);
+    f.old.picture(82, screen.index);
+    staleDraw();
+    await f.blocked();
+    assert.deepEqual(f.frames, [1, 2, 3, 4]);
+    assert.equal(f.state.media, false);
+
+    // A key without configuration is acknowledged but not decoded. At the cutoff the decoder may
+    // retain H.264 reference pictures, but the old presentation still cannot enable input.
+    next.frame('key', 95, screen.index, cutoff);
+    assert.deepEqual(f.frames, [1, 2, 3, 4]);
+    next.picture(96, screen.index, cutoff);
+    const oldCapture = f.draws.at(-1);
+    oldCapture();
+    await f.blocked();
+    next.picture(100, screen.index, cutoff + 1000);
+    oldCapture();
+    await f.blocked();
+    assert.deepEqual(f.frames.slice(-2), [100, 101]);
+    assert.notEqual(f.draws.at(-1), oldCapture);
+    f.draws.at(-1)();
+    f.tick(2);
+    assert.equal(f.state.phase, 'live');
+    assert.equal(f.state.hasPicture, true);
+    assert.equal(f.state.screen, screen.index);
+    f.viewer.input(click);
+    await setImmediate();
+    assert.deepEqual(f.inputs, [click]);
+    assert.deepEqual(f.messages.filter(m => m.type === 'input' && m.event.kind === 'key').map(m => m.event), [down, up]);
+    assert.deepEqual(f.messages.filter(m => m.type === 'video.ack' && m.seq >= 95).map(m => m.seq), [95, 96, 97, 100, 101]);
+    assert.equal(f.messages.some(m => m.type === 'session.selectDisplay'), false);
+    assert.equal(f.controls, 1);
+    assert.equal(f.videos.length, 2);
+  });
+}
+
+test('an explicit selection still waits for its requested screen across an empty display list', async t => {
+  const f = await desktop(t);
+  f.viewer.selectDisplay(beside.index);
+  await setImmediate();
+  f.report('displays.changed', original, []);
+  f.send({ type: 'notice', code: 'no_active_display' });
+  f.tick(16000);
+  await f.blocked(true);
+  f.report('displays.changed', original, [original, beside]);
+  await f.blocked();
+  // The host has a display again, but it has not yet confirmed our selection.
+  const current = f.videos.at(-1);
+  if (current.ack) {
+    current.ack.resolve();
+    await setImmediate();
+    current.picture(5, original.index, f.now * 1000);
+  }
+  f.draws.at(-1)();
+  await f.blocked();
+  assert.deepEqual(f.frames, [1, 2]);
+  f.report('displays.changed', beside, [original, beside]);
+  await setImmediate();
+  const selected = f.videos.at(-1);
+  selected.ack.resolve();
+  await setImmediate();
+  selected.picture(7, beside.index, f.now * 1000);
+  await f.blocked();
+  f.draws.at(-1)();
+  assert.equal(f.state.screen, beside.index);
+  assert.equal(f.state.hasPicture, true);
+  assert.deepEqual(f.messages.filter(m => m.type === 'session.selectDisplay').map(m => m.displayIndex), [beside.index]);
+});
+
+test('an initial empty list or a selection confirmed by index alone is not an unplug', async t => {
+  const f = await desktop(t, []);
+  f.report('displays.changed', original, []);
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.old.closed, false);
+  f.report('displays.changed', original, [original, beside]);
+  f.viewer.selectDisplay(beside.index);
+  await setImmediate();
+  f.report('displays.changed', beside, []);
+  await recover(f, beside);
+  f.report('displays.changed', beside, []);
+  assert.equal(f.state.hasPicture, false, 'the receipt exemption only applies to the outstanding selection');
+  assert.equal(f.videos[1].closed, true);
+});

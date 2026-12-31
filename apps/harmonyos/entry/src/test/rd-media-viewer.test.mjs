@@ -11,7 +11,7 @@ const networkCostKey = 'test-network-cost';
 const avcConfig = Uint8Array.of(1, 0x42, 0xe0, 30, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 2, 0x68, 1);
 
 // Keep both the page and the binary viewer real. Only the transport and the phone services are fakes.
-function desktop(t, cost = 'free') {
+function desktop(t, cost = 'free', beforeActivate) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const clientOpen = t.mock.method(kit.RemoteDesktopClient.prototype, 'open');
   const lines = [];
@@ -43,6 +43,7 @@ function desktop(t, cost = 'free') {
     });
     lines.push(line);
     await request.attach(line.phone);
+    await beforeActivate?.(line);
     return line.phone;
   });
 
@@ -157,6 +158,30 @@ test('background closes the viewer, foreground opens video first and rechecks th
   assert.notEqual(f.stage.route(), 'RTP');
   f.sink().onMedia(true);
   assert.equal(f.stage.route(), 'RTP');
+});
+
+test('a loss queued before activation retires video until a valid active screen returns', async t => {
+  const f = desktop(t, 'free', async line => {
+    await line.control.write(kit.encodeRemoteDesktopControlMessage({
+      type: 'session.ready', viewerId: line.meta.viewerId, mode: 'control', codec: 'h264',
+      activeDisplayIndex: 0, displays: [{ index: 0 }], capabilities: ['video.rate'],
+    }));
+    await line.control.write(kit.encodeRemoteDesktopControlMessage({ type: 'notice', code: 'no_active_display' }));
+  });
+  await setImmediate();
+  const [line] = f.lines;
+  assert.equal(line.video.closed, true);
+  t.mock.timers.tick(16000);
+  assert.equal(line.control.closed, false);
+  assert.equal(line.phone.activeCount, 1);
+  await line.control.write(kit.encodeRemoteDesktopControlMessage({
+    type: 'displays.changed', activeDisplayIndex: 0, displays: [{ index: 0 }],
+  }));
+  await setImmediate();
+  assert.equal(line.videos.length, 2);
+  assert.equal(line.phone.activeCount, 2);
+  await f.picture();
+  assert.equal(line.videos.length, 2);
 });
 
 test('a metered quality switch replaces video only when its bitrate ceiling changes', async t => {

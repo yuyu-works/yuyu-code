@@ -87,20 +87,6 @@ export class RemoteDesktopDisplayTarget {
     return switched || replaced;
   }
 
-  get reported(): boolean { return this.index !== undefined; }
-
-  missing(displays: unknown, index = this.index): boolean {
-    if (index === undefined || !Array.isArray(displays)) return false;
-    if (!displays.length) return this.numbered;
-    let valid = false;
-    for (const item of displays) {
-      const number = (item as DesktopEvent | null)?.index;
-      if (number === index) return false;
-      if (displayIndex(number)) valid = true;
-    }
-    return valid;
-  }
-
   // A status update can replace a monitor, but cannot confirm a selection.
   replaced(displays: unknown): boolean {
     if (this.index === undefined || !Array.isArray(displays)) return false;
@@ -132,6 +118,7 @@ export interface RemoteDesktopSink {
   language?: string;
   consent?: (node: string) => Promise<boolean>;
   withdraw?: () => void;
+  onPaired?: (session: RemoteDesktopBinarySession) => void;
   onControl: (message: DesktopEvent) => void;
   onVideo: (packet: RemoteDesktopVideoPacket) => void;
   onRecoveryDelay?: (ms: number) => void;
@@ -290,7 +277,7 @@ export class RemoteDesktopBinarySession {
   private videoRevision = 0;
   private acceptedRevision = 0;
   private activated = false;
-  private missingDisplay = false;
+  private videoSuspended = false;
   private replacing = false;
   private retryVideo?: ReturnType<typeof setTimeout>;
   private offersAudio = false;
@@ -334,7 +321,7 @@ export class RemoteDesktopBinarySession {
 
   get closed(): boolean { return this.ended; }
   get node(): RdNode | undefined { return this.lane.node; }
-  get waitingForDisplay(): boolean { return this.missingDisplay; }
+  get separateVideo(): boolean { return this.media !== undefined; }
   get canListen(): boolean { return this.offersAudio && !this.ended && !this.pending; }
 
   listen(sink?: DesktopAudioSink): void {
@@ -404,6 +391,7 @@ export class RemoteDesktopBinarySession {
     const pending = this.pending;
     if (!pending?.video || this.ended) throw pending?.error ?? new DataLaneCancelled();
     this.pending = undefined;
+    this.sink.onPaired?.(this);
     for (const message of pending.controls) {
       if (this.ended) return;
       this.sink.onControl(message);
@@ -478,7 +466,7 @@ export class RemoteDesktopBinarySession {
         { kind: 'plugin', pluginId: REMOTE_DESKTOP_PLUGIN_ID, channel: 'rd/video' },
         { initWindow: 1024 * 1024, meta });
       if (!this.ended) this.syncQuality();
-      if (this.missingDisplay) return stream;
+      if (this.videoSuspended) return stream;
       if (!this.ended && revision === this.videoRevision && capped === this.needsCap()) {
         this.capped = capped;
         this.acceptedRevision = revision;
@@ -492,7 +480,7 @@ export class RemoteDesktopBinarySession {
   private attachVideo(stream: MuxStream): void {
     this.activated = true;
     if (!this.ended) this.syncQuality();
-    if (this.ended || this.missingDisplay || this.acceptedRevision !== this.videoRevision || this.capped !== this.needsCap()) {
+    if (this.ended || this.videoSuspended || this.acceptedRevision !== this.videoRevision || this.capped !== this.needsCap()) {
       if (!stream.closed) void stream.cancel().catch(() => {});
       if (!this.ended) this.refreshVideo();
       return;
@@ -517,7 +505,7 @@ export class RemoteDesktopBinarySession {
   }
 
   private refreshVideo(): void {
-    if (!this.activated || this.ended || this.replacing || this.missingDisplay) return;
+    if (!this.activated || this.ended || this.replacing || this.videoSuspended) return;
     clearTimeout(this.retryVideo);
     this.replacing = true;
     void this.openVideo().then(stream => {
@@ -558,17 +546,7 @@ export class RemoteDesktopBinarySession {
       if (type === 'session.ready' || type === 'displays.changed') {
         const index = message.activeDisplayIndex;
         if (!displayIndex(index)) throw new Error('Invalid desktop display');
-        if (this.media && this.display.missing(message.displays, index)) {
-          this.loseDisplay();
-        } else {
-          const reported = this.display.reported;
-          const changed = this.display.report(index, message.displays);
-          if (this.missingDisplay || (reported && changed)) {
-            this.missingDisplay = false;
-            this.replaceVideo();
-          }
-          if (changed) this.gate.lost(false);
-        }
+        if (this.display.report(index, message.displays)) this.gate.lost(false);
       }
       if (this.media && !this.media.control(message)) continue;
       if (type === 'session.ready' || type === 'mode.changed') {
@@ -673,19 +651,16 @@ export class RemoteDesktopBinarySession {
     this.requestRecovery();
   }
 
-  private loseDisplay(): void {
-    if (this.missingDisplay) return;
-    this.missingDisplay = true;
+  // The viewer resolves display identity and temporary loss, including notices
+  // delivered before the first video stream can be attached.
+  changeDisplay(available: boolean): void {
+    if (!this.media || (!available && this.videoSuspended)) return;
+    this.videoSuspended = !available;
     this.replaceVideo();
   }
 
   displayStatus(displays: unknown): void {
-    if (this.media && this.display.missing(displays)) return this.loseDisplay();
-    // The status list cannot confirm which display is now active.
-    if (!this.missingDisplay && this.display.replaced(displays)) {
-      this.replaceVideo();
-      this.gate.lost(false);
-    }
+    if (this.display.replaced(displays)) this.gate.lost(false);
   }
 
   decoded(seq: number, decodeMs: number): void {
