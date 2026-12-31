@@ -246,6 +246,114 @@ class RemoteDesktopPictureWaitTest {
         }
     }
 
+    private enum class SleepLock { NONE, LEGACY, SEQUENCED }
+
+    @Test
+    fun aSleepingDisplayRequestsOneFreshPictureWhenItsListReturns() = runTest {
+        val flags = listOf(false, true)
+        for (mode in RemoteDesktopMode.entries) for (binary in flags) {
+            for (emptyFirst in flags) for (lock in SleepLock.entries) for (earlyPicture in flags) {
+                restoredDisplay(mode, binary, emptyFirst, lock, earlyPicture)
+            }
+        }
+    }
+
+    private fun TestScope.restoredDisplay(
+        mode: RemoteDesktopMode, binary: Boolean, emptyFirst: Boolean, lock: SleepLock, earlyPicture: Boolean,
+    ) {
+        val case = "$mode binary=$binary emptyFirst=$emptyFirst lock=$lock earlyPicture=$earlyPicture"
+        val displays = sampleSessionReady().displays
+        val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> buildJsonObject {
+            legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
+            put("mode", mode.rawValue)
+            put("displays", displayTable(displays))
+        } }
+        val h = createHarness(useBinaryTransport = binary, channel = channel)
+        val state = h.controller.uiState
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = h.transport?.openedSessions?.single()
+            if (session != null) bringToLive(session, RemoteDesktopRouteKind.DIRECT,
+                ready = sampleSessionReady(session.viewerId, mode))
+            fun requests() = session?.requests() ?: channel.count("remoteDesktop.requestKeyframe")
+            fun picture(seq: Int) {
+                fun packet(kind: RemoteDesktopFrameKind, number: Int) {
+                    if (session != null) sendVideoPacket(session, kind, number.toUInt())
+                    else legacyPacket(channel, kind, number, 0, capturedUs = testScheduler.currentTime * 1_000 + number)
+                }
+                packet(RemoteDesktopFrameKind.CONFIG, seq)
+                packet(RemoteDesktopFrameKind.KEY, seq + 1)
+            }
+            fun listChanged(present: Boolean) {
+                val list = if (present) displays else emptyList()
+                if (session != null) session.emit(RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.DisplaysChanged(list, 0),
+                )) else channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.displays")
+                    put("viewerId", "rpc")
+                    put("activeDisplayIndex", 0)
+                    put("displays", displayTable(list))
+                })
+                runCurrent()
+            }
+            fun notice(code: String, after: Long? = null) {
+                if (session != null) return notify(h, code, afterSeq = after)
+                channel.emit(buildJsonObject {
+                    put("type", "remoteDesktop.notice")
+                    put("viewerId", "rpc")
+                    put("code", code)
+                    if (after != null) put("afterSeq", after)
+                })
+                runCurrent()
+            }
+
+            picture(1)
+            assertTrue(state.value.hasCurrentPicture, case)
+            assertEquals(mode, state.value.mode, case)
+            if (emptyFirst) listChanged(false)
+            notice("display_asleep")
+            val sequenced = lock == SleepLock.SEQUENCED
+            if (lock != SleepLock.NONE) notice("screen_locked", if (sequenced) 2L else null)
+            if (!emptyFirst) listChanged(false)
+            assertEquals(-1, state.value.activeDisplayIndex, case)
+            if (!sequenced && mode == RemoteDesktopMode.CONTROL) {
+                h.controller.wakeDisplay(false)
+                runCurrent()
+                assertTrue(state.value.wake.pending, case)
+            }
+            // A sequenced lock while display 0 is still selected already asks for its own picture.
+            val prior = if (sequenced && !emptyFirst) 1 else 0
+            if (earlyPicture) picture(3)
+            assertTrue(state.value.coverPicture, case)
+            assertEquals(prior, requests(), case)
+            repeat(2) {
+                listChanged(true)
+                assertEquals(0, state.value.activeDisplayIndex, case)
+                assertEquals(prior + 1, requests(), case)
+                assertTrue(state.value.coverPicture, case)
+                assertEquals(lock != SleepLock.NONE, state.value.hostWait.locked, case)
+                assertEquals(if (sequenced) null else "display_asleep", state.value.pictureNotice, case)
+            }
+            advanceTimeBy(16_000)
+            runCurrent()
+            // Only a sequenced lock keeps its two normal watchdog follow-ups.
+            assertEquals(prior + (if (sequenced) 3 else 1), requests(), case)
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, state.value.phase, case)
+            assertEquals(lock != SleepLock.NONE, state.value.hostWait.locked, case)
+            assertEquals(if (sequenced) null else "display_asleep", state.value.pictureNotice, case)
+            assertEquals(!sequenced, state.value.showPictureCard, case)
+            assertTrue(state.value.coverPicture, case)
+            picture(5)
+            assertTrue(state.value.hasCurrentPicture, case)
+            assertFalse(state.value.coverPicture, case)
+            assertFalse(state.value.showPictureCard, case)
+            assertNull(state.value.pictureNotice, case)
+        } finally {
+            h.tearDown()
+        }
+    }
+
     @Test
     fun aMissingDisplayKeepsItsExplanationAndRetryThroughLockAndUnlockUntilTheListReturns() = runTest {
         for (mode in listOf(RemoteDesktopMode.CONTROL, RemoteDesktopMode.VIEW)) {

@@ -616,6 +616,10 @@ internal class RemoteDesktopSessionController(
         if (displays.isNotEmpty() && before.hostWait.display == "no_active_display") {
             takeNotice("display_ready", "")
         }
+        // A static screen that woke with the list may only be sent again when asked for.
+        if (before.activeDisplayIndex < 0 && activeIndex >= 0 && before.hostWait.display == "display_asleep") {
+            requestFreshKeyframe(force = true, recovery = true)
+        }
     }
 
     private fun beginDisplaySwitch(
