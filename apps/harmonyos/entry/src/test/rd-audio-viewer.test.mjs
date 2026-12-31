@@ -487,15 +487,22 @@ for (const second of ['local', 'remote']) {
   });
 }
 
-for (const failure of ['routeFailed', 'startFailed']) {
+for (const failure of ['routeFailed', 'startFailed', 'startCode']) {
   test('local ' + failure + ' during startup shares the one retry with the remote stream', async t => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     const system = soundSystem();
     const f = await desktop(t, { system });
-    system[failure] = true;
+    if (failure !== 'startCode') system[failure] = true;
     await f.tap();
+    if (failure === 'startCode') {
+      system.renderers[0].audioInterrupt({ hintType: 3 });
+      await setImmediate();
+      system.startCode = 6800101;
+      system.focus();
+      await setImmediate();
+    }
     system[failure] = false;
-    const initial = failure === 'routeFailed' ? 2 : 3;
+    const initial = failure === 'routeFailed' ? 2 : failure === 'startCode' ? 4 : 3;
     t.mock.timers.tick(999);
     await setImmediate();
     assert.equal(f.opens.length, initial);
@@ -1144,20 +1151,23 @@ test('manual sound requests try mixed focus despite a retained capturer but wait
   await f.checkInput();
 });
 
-for (const failure of ['pause', 'flush']) {
+for (const failure of ['pause', 'flush', 'start']) {
   for (const action of ['resume', 'off', 'unplug', 'leave', 'replace']) {
-    test(`external PAUSE with failed ${failure} releases the renderer then handles ${action}`, async t => {
+    test(`interruption with failed ${failure} releases the renderer then handles ${action}`, async t => {
       const system = soundSystem();
       const f = await desktop(t, { system });
+      if (failure === 'start') system.startCode = 6800301;
       await f.tap();
       const old = system.renderers[0];
       system.rejectPause = failure === 'pause';
       system.rejectFlush = failure === 'flush';
       system.recording = true;
-      old.audioInterrupt({ hintType: 2 });
+      if (failure !== 'start') old.audioInterrupt({ hintType: 2 });
       await setImmediate();
       assert.equal(old.state, 5);
       assert.ok(f.sound.closed);
+      assert.equal(system.listeners.size, 5);
+      system.startCode = 0;
       if (action === 'off') await f.tap();
       if (action === 'unplug') system.emit('deviceChange', { type: 1, deviceDescriptors: [{ deviceType: 8 }] });
       if (action === 'leave' || action === 'replace') f.stage.aboutToDisappear();
@@ -1178,7 +1188,7 @@ for (const failure of ['pause', 'flush']) {
       if (!left) assert.equal(f.state.listening, resumes);
       assert.equal(system.output().load('one'), resumes || left);
       if (other) assert.deepEqual(other.channels(), pair);
-      assert.equal(system.calls.filter(c => c === 'start').length, resumes ? 2 : 1);
+      assert.equal(system.calls.filter(c => c === 'start').length, Number(failure !== 'start') + Number(resumes));
       assert.equal(f.channels().length, resumes ? 4 : 3);
       assert.equal(f.sound.closed, !resumes);
       assert.deepEqual(f.notices, []);
@@ -1221,8 +1231,8 @@ test('a short refusal recovers on focus alone, and no focus change can reopen a 
   assert.deepEqual(f.notices, []);
 });
 
-for (const off of [false, true]) {
-  test(`focus returned before the previous denial resolves only reopens a current listener (off=${off})`, async t => {
+for (const change of ['focus', 'off', 'playback', 'same']) {
+  test(`change before the previous denial resolves only reopens a current listener (${change})`, async t => {
     const system = soundSystem();
     const f = await desktop(t, { system });
     await f.tap();
@@ -1234,56 +1244,80 @@ for (const off of [false, true]) {
     await setImmediate();
     assert.equal(system.calls.filter(c => c[0] === 'mix').length, 2);
     system.exclusive = false;
-    system.focus();
-    if (off) await f.tap();
+    if (change === 'playback') system.playback(9);
+    else if (change === 'same') system.playback();
+    else system.focus();
+    if (change === 'off') await f.tap();
     denied.resolve();
     await setImmediate();
-    assert.equal(system.calls.filter(c => c === 'start').length, off ? 1 : 2);
-    assert.equal(f.sound.closed, off);
-    assert.equal(system.output().load('one'), !off);
+    const resume = change === 'focus' || change === 'playback';
+    assert.equal(system.calls.filter(c => c === 'start').length, resume ? 2 : 1);
+    assert.equal(f.sound.closed, !resume);
+    assert.equal(system.output().load('one'), change !== 'off');
     assert.deepEqual(f.notices, []);
   });
 }
 
-for (const cause of ['stop', 'pause', 'focus', 'start']) {
-  test(`a rejected mix after ${cause} waits for the next change and preserves the one real retry`, async t => {
+for (const cause of ['stop', 'pause', 'focus', 'start', 'start before', 'start after']) {
+  test(`a refusal (${cause}) ignores our own streams and preserves the one real retry`, async t => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     const system = soundSystem();
     const f = await desktop(t, { system });
     await f.tap();
     const old = system.renderers[0];
+    const release = Promise.withResolvers();
+    system.release = release.promise;
+    system.echo = 4;
     system.rejectFlush = cause === 'pause';
     if (cause === 'focus') system.focus(1);
     else old.audioInterrupt({ hintType: cause === 'pause' ? 2 : 3 });
     await setImmediate();
+    system.focus(4); // Ducking does not return focus.
+    await setImmediate();
+    release.resolve();
+    await setImmediate();
+    await setImmediate();
+    assert.equal(f.opens.length, 3);
     assert.ok(f.sound.closed);
-    system.exclusive = cause !== 'start';
-    system.startFailed = cause === 'start';
+    system.exclusive = !cause.startsWith('start');
+    system.startCode = system.exclusive ? 0 : 6800301;
+    system.stop = cause.split(' ')[1];
     const mixes = () => system.calls.filter(c => c[0] === 'mix').length;
-    for (const notify of [() => system.focus(), () => system.emit('audioRendererChange', [])]) {
+    for (const notify of [() => system.focus(), () => system.playback(8, 9)]) {
       const before = mixes();
+      system.echo = 4;
       notify();
-      await setImmediate();
+      for (let i = 0; i < 6; i++) await setImmediate();
       assert.equal(mixes(), before + 1);
+      assert.equal(f.channels().length, before + 3);
+      assert.equal(system.calls.filter(c => c === 'start').length, 1);
       assert.ok(f.sound.closed);
       assert.ok(system.renderers.every(r => r.state === 5));
-      t.mock.timers.tick(1500);
+      system.playback(...system.other.toReversed());
+      system.emit('audioCapturerChange', []);
+      t.mock.timers.tick(4500);
       await setImmediate();
       assert.equal(mixes(), before + 1);
+      assert.equal(system.listeners.size, 5);
       assert.ok(f.state.listening && system.output().load('one'));
       assert.deepEqual(f.notices, []);
     }
     await f.draw();
     await f.checkInput();
-    system.exclusive = system.startFailed = false;
+    system.exclusive = false;
+    system.startCode = 0;
+    system.playback(8, 10);
+    system.playback(10, 8);
     system.emit('audioCapturerChange', []);
-    system.focus();
     await setImmediate();
     assert.equal(mixes(), 4);
     assert.equal(system.calls.filter(c => c === 'start').length, 2);
     assert.ok(!f.sound.closed && f.peak <= 3);
     await f.sound.cancel(reason('audio_failed'));
-    t.mock.timers.tick(1000);
+    t.mock.timers.tick(999);
+    await setImmediate();
+    assert.equal(mixes(), 4);
+    t.mock.timers.tick(1);
     await setImmediate();
     assert.equal(mixes(), 5);
     system.decoders.at(-1).output(1, 0, 20, new Int16Array());
@@ -1293,6 +1327,54 @@ for (const cause of ['stop', 'pause', 'focus', 'start']) {
     assert.equal(system.output().load('one'), false);
     assert.deepEqual(f.notices, ['The sound stopped. Tap to try again']);
   });
+}
+
+for (const path of ['cut', 'node', 'background', 'reopen']) {
+  for (const stop of ['before', 'after', 'absent']) {
+    test(`start denied after ${path}, STOP ${stop}: only the current viewer resumes`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+      const system = soundSystem();
+      const choices = new DesktopChoices();
+      const old = await desktop(t, { system, choices, node: path === 'node' ? { id: 'first' } : undefined });
+      await old.tap();
+      const first = system.renderers[0];
+      first.audioInterrupt({ hintType: 3 });
+      await setImmediate();
+      const node = path === 'node' ? { id: 'next' } : undefined;
+      if (node) {
+        assert.ok(old.viewer.switchNode({ node, authorization: {} }, () => {}, () => true));
+        old.viewer.close('paused');
+      } else if (path === 'cut') old.viewer.disconnected('cut');
+      else if (path === 'background') {
+        old.stage.foreground = false;
+        old.stage.checkVisibility();
+      } else old.stage.aboutToDisappear();
+      system.startCode = 6800301;
+      system.stop = stop;
+      const f = await desktop(t, { system, choices, retry: true, node });
+      assert.notEqual(f.id, old.id);
+      first.audioInterrupt({ hintType: 1 });
+      await setImmediate();
+      t.mock.timers.tick(4500);
+      await setImmediate();
+      assert.ok(f.state.listening && system.output().load('one'));
+      assert.equal(system.listeners.size, 5);
+      assert.ok(f.sound.closed);
+      assert.deepEqual(f.channels(), [...pair, 'rd/audio']);
+      await f.draw();
+      await f.checkInput();
+      system.startCode = 0;
+      system.focus();
+      system.emit('audioCapturerChange', []);
+      system.emit('audioRendererChange', []);
+      await setImmediate();
+      assert.deepEqual(f.opens.slice(2).map(o => o.meta.viewerId), [f.id, f.id]);
+      assert.ok(!f.sound.closed && f.peak === 3);
+      assert.ok(old.sound.closed && old.opens.length === 3);
+      assert.equal(system.calls.filter(c => c === 'start').length, 2);
+      assert.deepEqual([...old.notices, ...f.notices], []);
+    });
+  }
 }
 
 test('unplugging during a retry cannot send desktop audio to the speaker', async t => {

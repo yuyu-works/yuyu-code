@@ -95,6 +95,7 @@ test('STOP supersedes PAUSE, waits for calls, alarms and recording, then mixes o
     const f = system(t);
     f.music = next !== 'idle';
     const renderer = await f.start();
+    if (next === 'idle') f.other = [7];
     renderer.audioInterrupt({ hintType: 2 });
     renderer.audioInterrupt({ hintType: 3 });
     if (next === 'call') f.emit('callStateChangeEx', 1);
@@ -107,6 +108,7 @@ test('STOP supersedes PAUSE, waits for calls, alarms and recording, then mixes o
     if (next === 'off') f.player.close();
     f.busy = 0;
     f.recording = false;
+    if (next === 'idle') f.playback();
     if (next === 'call') f.emit('callStateChangeEx', 0);
     f.emit('audioCapturerChange', []);
     f.emit('audioRendererChange', []);
