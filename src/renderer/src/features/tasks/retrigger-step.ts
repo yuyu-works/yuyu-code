@@ -10,6 +10,7 @@ export async function retriggerStepWithDraft(
   targetStepId: string,
   liveDraft: TaskStepDraft<StepAttachmentDraft>,
   sentTextVersion: number,
+  stillCurrent?: () => boolean,
 ): Promise<boolean> {
   const sentText = liveDraft.text
   const trimmed = sentText.trim()
@@ -20,6 +21,7 @@ export async function retriggerStepWithDraft(
     const prepared = await ensureStepAttachmentsUploaded(currentDrafts, {
       hostId: targetHostId,
     })
+    if (stillCurrent && !stillCurrent()) return false
     if (useTasksStore.getState().summaries[targetTaskId]) {
       useTasksStore
         .getState()

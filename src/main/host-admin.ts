@@ -336,6 +336,8 @@ export interface AdminDiagnostics {
   status(): DiagnosticsStatus
   startRecording?(): DiagnosticsStatus
   stopRecording?(): DiagnosticsStopRecordingResult
+  startPerfRecording?(): DiagnosticsStatus
+  stopPerfRecording?(): DiagnosticsStopRecordingResult
   clearVerbose?(): Promise<void>
   restartNormally?(): void
 }
@@ -1357,6 +1359,18 @@ export class HostAdmin {
           throw new AdminError('unavailable', t('hostAdmin.noRecording'))
         }
         return this.deps.diagnostics.stopRecording()
+      }
+      case 'diagnostics.startPerfRecording': {
+        if (!this.deps.diagnostics?.startPerfRecording) {
+          throw new AdminError('unavailable', t('hostAdmin.noPerfRecording'))
+        }
+        return this.deps.diagnostics.startPerfRecording()
+      }
+      case 'diagnostics.stopPerfRecording': {
+        if (!this.deps.diagnostics?.stopPerfRecording) {
+          throw new AdminError('unavailable', t('hostAdmin.noPerfRecording'))
+        }
+        return this.deps.diagnostics.stopPerfRecording()
       }
       case 'diagnostics.clearVerbose': {
         if (!this.deps.diagnostics?.clearVerbose) {

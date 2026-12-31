@@ -52,7 +52,6 @@ import { alertText } from '@shared/template-text'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import {
   ARTIFACT_RECORDS,
-  type DiagnosticsStatus,
   type HostAttention,
   type HostUpdatesUnavailableReason,
 } from '@shared/remote/host-admin'
@@ -175,6 +174,7 @@ import {
 } from './deep-link'
 import { findYuyuDeepLinkInArgv } from '@shared/provider-links'
 import { broadcast, sendCommand, sendEvent } from './events'
+import { createMainDiagnostics } from './perf'
 import { fullDiskAccessStatus } from './file-access'
 import { AreaCapture } from './area-capture'
 import { GlobalShortcut, toggleMainWindow } from './global-shortcut'
@@ -3467,13 +3467,18 @@ async function start(): Promise<void> {
   })
   betaVerificationRef = betaVerification
 
-  const diagnosticsStatus = (): DiagnosticsStatus => ({
-    recording: reports.recordingState(),
-    debug: debugStatus(),
-    canRecord: true,
-    canClearVerbose: true,
-    canRestartNormally: true,
+  const mainDiagnosticsApi = createMainDiagnostics({
+    reports,
+    debugStatus,
+    clearVerbose: () => clearVerboseRecords(),
+    restartNormally: () => {
+      // Defer one tick so the RPC response reaches the remote host before shutdown begins.
+      setImmediate(() => quitFlow.restart(() => prepareRelaunch(false)))
+    },
+    onChanged: (status) => hostAdmin?.diagnosticsChanged(status),
+    onPerfRecorded: (span) => sendCommand({ kind: 'report-problem', span, perf: true }),
   })
+  const diagnosticsStatus = mainDiagnosticsApi.status
   onDebugChanged(() => hostAdmin?.diagnosticsChanged(diagnosticsStatus()))
 
   const storageCleanup = createStorageCleanupService({
@@ -3569,22 +3574,7 @@ async function start(): Promise<void> {
     runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
     remoteDesktopSupported,
-    diagnostics: {
-      status: diagnosticsStatus,
-      startRecording: () => {
-        reports.startRecording('remote')
-        return diagnosticsStatus()
-      },
-      stopRecording: () => {
-        const span = reports.stopRecording('remote')
-        return { status: diagnosticsStatus(), span }
-      },
-      clearVerbose: () => clearVerboseRecords(),
-      restartNormally: () => {
-        // Defer one tick so the RPC response reaches the remote host before shutdown begins.
-        setImmediate(() => quitFlow.restart(() => prepareRelaunch(false)))
-      },
-    },
+    diagnostics: mainDiagnosticsApi.admin,
     storage: storageCleanup,
     themes,
     marketKeys,

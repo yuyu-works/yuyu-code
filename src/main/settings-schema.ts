@@ -21,7 +21,6 @@ import {
   takesStartMode,
 } from '@shared/agents'
 import {
-  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
   AGY_AUTO_COMPACT_SPEC,
   isAgyAutoCompactThreshold,
   takesKettuAutoCompact,
@@ -106,6 +105,7 @@ import {
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
   NEW_SESSION_WORKSPACES,
+  QUESTION_LAYOUTS,
   ONBOARDING_STEPS,
   RUNNING_SENDS,
   SIDEBAR_PAGES,
@@ -1027,6 +1027,7 @@ const SECTION_FIELDS = {
     autoTranslateThoughts: isBoolean,
     promptCacheExpiryNotice: isBoolean,
     promptCacheDropNotice: isBoolean,
+    questionLayout: oneOf(...QUESTION_LAYOUTS),
     guidedQuestions: isBoolean,
     autoHideFloatingBoard: isBoolean,
     restorePromptOnCancel: isBoolean,
@@ -3138,13 +3139,8 @@ export function mergeSettings(
       if (change?.autoUpdate === true) delete entry.autoUpdate
       if (change?.permissionModes === true) entry.permissionModes = true
       if (change?.permissionModes === false) delete entry.permissionModes
-      if (
-        change?.autoCompactThreshold === null ||
-        change?.autoCompactThreshold === AGY_AUTO_COMPACT_DEFAULT_PERCENT
-      ) {
+      if (change?.autoCompactThreshold === null || change?.autoCompactThreshold === false) {
         delete entry.autoCompactThreshold
-      } else if (change?.autoCompactThreshold === false) {
-        entry.autoCompactThreshold = false
       } else if (typeof change?.autoCompactThreshold === 'number') {
         entry.autoCompactThreshold = change.autoCompactThreshold
       }
@@ -3720,8 +3716,8 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
               ? null
               : `"agents.${harnessId}.autoCompactThreshold" must be false or a whole percent from ${AGY_AUTO_COMPACT_SPEC.min} to ${AGY_AUTO_COMPACT_SPEC.max}`
           if (problem) problems.push(problem)
-          else if (entry.autoCompactThreshold !== AGY_AUTO_COMPACT_DEFAULT_PERCENT) {
-            stored.autoCompactThreshold = entry.autoCompactThreshold as number | false
+          else if (typeof entry.autoCompactThreshold === 'number') {
+            stored.autoCompactThreshold = entry.autoCompactThreshold
           }
         }
         if (Object.keys(stored).length > 0) settings.agents[harnessId] = stored

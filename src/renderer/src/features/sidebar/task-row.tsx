@@ -1,4 +1,4 @@
-import { lazySoon } from '@renderer/components/lazy-part'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { SessionClock } from '@renderer/features/reminders/row-clock'
 import { usePendingReminder } from '@renderer/stores/reminders'
@@ -117,12 +117,13 @@ import { useHoverOutputsPrefetch, useSessionPrefetch } from './use-hover-prefetc
 import { useRenaming } from './use-renaming'
 import { RowHostName } from './row-host-name'
 
-const CancelTaskDialog = lazySoon(() =>
+const CancelTaskDialog = lazyPart(() =>
   import('@renderer/features/tasks/cancel-task-dialog').then((module) => ({
     default: module.CancelTaskDialog,
   })),
 )
-const DeleteTasksDialog = lazySoon(() =>
+
+const DeleteTasksDialog = lazyPart(() =>
   import('@renderer/features/tasks/delete-task-dialog').then((module) => ({
     default: module.DeleteTasksDialog,
   })),
@@ -407,7 +408,6 @@ export const TaskRow = memo(function TaskRow({
       {mark}
       <TaskTitleField
         task={task}
-        caretAt={rename.caretAt}
         onDone={rename.finish}
         className="min-w-0 flex-1 bg-transparent outline-none selection:bg-edit-selection aria-invalid:text-danger"
       />
@@ -777,10 +777,16 @@ export const TaskRow = memo(function TaskRow({
           </ul>
         </SidebarFold>
       )}
-      <PartBoundary>
-        <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
-        <DeleteTasksDialog tasks={[task]} open={deleting} onOpenChange={setDeleting} />
-      </PartBoundary>
+      {cancelling && (
+        <PartBoundary>
+          <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
+        </PartBoundary>
+      )}
+      {deleting && (
+        <PartBoundary>
+          <DeleteTasksDialog tasks={[task]} open={deleting} onOpenChange={setDeleting} />
+        </PartBoundary>
+      )}
     </motion.li>
   )
 })

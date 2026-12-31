@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import { harnessOf, type HarnessId } from '@shared/agents'
+import { measureSnapshotApply as timeSnap, recordPatchFlush } from '@renderer/lib/perf-spans'
 import {
   cleanupSettledCardDrafts,
   pruneThreadCardDrafts,
@@ -474,6 +475,7 @@ function fetchSnapshot(
   const clear = (): void => {
     if (snapshotsInFlight.get(sessionId) === entry) snapshotsInFlight.delete(sessionId)
   }
+  const t0 = performance.now()
   // Asked together: the host takes them in order, so it watches before it reads the snapshot. Both
   // may wait for a new connection to open, and nothing is watched on that one yet.
   const watch = host('sessions.watch', { sessionId }).catch((error: unknown) => {
@@ -485,7 +487,7 @@ function fetchSnapshot(
     .then((snapshot) => {
       clear()
       if (!isCurrentReplicaGen(sessionId, gen)) return
-      receiveSnapshot(sessionId, snapshot, gen, covered)
+      timeSnap(sessionId, t0, () => receiveSnapshot(sessionId, snapshot, gen, covered))
     })
     .catch((error: unknown) => {
       clear()
@@ -921,6 +923,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
       }
     }
   }
+  if (batches.length > 0) recordPatchFlush(batches, performance.now() - now, refetch.size)
   for (const [sessionId, thought] of finished) translateFinishedThought(sessionId, thought)
   scheduleWritingStallCheck(now)
   for (const sessionId of resynced) {
