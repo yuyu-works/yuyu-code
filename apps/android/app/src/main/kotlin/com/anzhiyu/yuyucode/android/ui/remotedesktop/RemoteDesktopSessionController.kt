@@ -1640,12 +1640,16 @@ internal class RemoteDesktopSessionController(
         val allowed = if (fromDecoder || recovery) state.canRecoverVideo else state.canRequestPicture
         if (stopped || pausedByLifecycle || !allowed) return
         val wake = recovery || fromDecoder && state.waitingForPicture && state.hostWait.display == "display_asleep"
+        val waitForResume = fromDecoder && state.waitingForPicture && !resumed.value
+        val retryAt = if (wake) captures.retryAtMs else if (waitForResume) elapsedRealtimeMs() else null
+        val decoderReset = decoder.currentResetGeneration
         val screen = displayGeneration
         val viewer = state.viewerId
-        val permitted = keyframes.permit(force, if (wake) captures.retryAtMs else null) {
+        val permitted = keyframes.permit(force, retryAt) {
+            if (fromDecoder && (!decoder.hasSurface || decoder.currentResetGeneration != decoderReset)) return@permit
             val current = _uiState.value
             if (screen == displayGeneration && viewer == current.viewerId && current.waitingForPicture) {
-                requestFreshKeyframe(recovery = true)
+                requestFreshKeyframe(fromDecoder = fromDecoder, recovery = recovery)
             }
         }
         if (!permitted || !canView) return
@@ -1658,7 +1662,6 @@ internal class RemoteDesktopSessionController(
         if (usingLegacyRpc) {
             val gen = generation
             val display = displayGeneration
-            val decoderReset = decoder.currentResetGeneration
             val pictures = pictureGeneration
             val waiting = state.waitingForPicture
             val first = !fromDecoder && state.needsFirstFrame

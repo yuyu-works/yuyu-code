@@ -9,6 +9,7 @@ import com.anzhiyu.yuyucode.android.system.AppLockAndPrivacyTest.FakeAppLockPref
 import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
@@ -16,9 +17,12 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -129,6 +133,99 @@ class RemoteDesktopFocusTest {
                 page.resume()
                 runCurrent()
                 assertEquals(if (background) 1 else 2, requests())
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    private fun TestScope.startLockedViewer(h: ControllerHarness): Page {
+        val page = Page(h.controller)
+        page.resume()
+        runCurrent()
+        val stream = h.transport?.openedSessions?.single()
+        if (stream != null) {
+            bringToLive(stream, RemoteDesktopRouteKind.DIRECT)
+            notify(h, "screen_locked")
+        } else {
+            h.channel.emit(buildJsonObject {
+                put("type", "remoteDesktop.notice")
+                put("viewerId", "rpc")
+                put("code", "screen_locked")
+            })
+            runCurrent()
+        }
+        assertFalse(h.controller.isFirstFrameWatchdogActive)
+        return page
+    }
+
+    @Test
+    fun aLockedDesktopRetriesTheDecoderRequestOnceOnResumeOnlyIfStillWaiting() = runTest {
+        for (binary in listOf(true, false)) for (end in listOf(
+            "attached", "missing config", "rendered", "detached", "switch", "background", "closed",
+        )) {
+            val missingConfig = end == "missing config"
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+            val h = createHarness(binary, channel = channel, paused = true, attachSurface = missingConfig)
+            val c = h.controller
+            try {
+                val page = startLockedViewer(h)
+                val stream = h.transport?.openedSessions?.single()
+                fun frame(kind: RemoteDesktopFrameKind, seq: Int) {
+                    if (stream != null) sendVideoPacket(stream, kind, seq.toUInt())
+                    else legacyPacket(channel, kind, seq, 0)
+                }
+                fun requests() = stream?.sentMessages?.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+                    ?: channel.count("remoteDesktop.requestKeyframe")
+
+                if (!missingConfig) {
+                    frame(RemoteDesktopFrameKind.CONFIG, 1)
+                    frame(RemoteDesktopFrameKind.KEY, 2)
+                }
+                advanceTimeBy(500)
+                page.pause()
+                if (missingConfig) {
+                    frame(RemoteDesktopFrameKind.KEY, 1)
+                    frame(RemoteDesktopFrameKind.DELTA, 2)
+                } else c.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+                runCurrent()
+                assertEquals(0, requests(), end)
+                assertTrue(c.uiState.value.waitingForPicture)
+                when (end) {
+                    "rendered" -> {
+                        frame(RemoteDesktopFrameKind.KEY, 3)
+                        assertTrue(c.uiState.value.hasCurrentPicture)
+                    }
+                    "detached" -> c.detachSurfaceBlocking()
+                    "switch" -> {
+                        val screens = listOf(sampleSessionReady().displays.single().copy(index = 1, id = 2))
+                        if (stream != null) stream.emit(RemoteDesktopBinaryInbound.Control(
+                            RemoteDesktopHostToViewerControl.DisplaysChanged(screens, 1)))
+                        else channel.emit(buildJsonObject {
+                            put("type", "remoteDesktop.displays")
+                            put("viewerId", "rpc")
+                            put("displays", displayTable(screens))
+                            put("activeDisplayIndex", 1)
+                        })
+                        runCurrent()
+                        assertEquals(1, c.uiState.value.activeDisplayIndex)
+                    }
+                    "background" -> page.lifecycle.currentState = Lifecycle.State.CREATED
+                    "closed" -> c.closeAndRelease()
+                }
+                advanceTimeBy(500)
+                assertEquals(0, requests(), end)
+                page.resume()
+                runCurrent()
+                val needsRequest = end == "attached" || missingConfig
+                assertEquals(if (needsRequest) 1 else 0, requests(), end)
+                if (needsRequest) {
+                    if (missingConfig) frame(RemoteDesktopFrameKind.CONFIG, 3)
+                    frame(RemoteDesktopFrameKind.KEY, 4)
+                    assertTrue(c.uiState.value.hasCurrentPicture)
+                }
+                advanceTimeBy(4_000)
+                assertEquals(if (needsRequest) 1 else 0, requests(), end)
             } finally {
                 h.tearDown()
             }
