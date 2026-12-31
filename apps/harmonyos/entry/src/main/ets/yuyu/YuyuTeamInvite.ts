@@ -82,7 +82,7 @@ export class TeamInviteFlow extends TeamFlow {
       if (this.navigation.hostedOnly) {
         return teamStep({
           id: 'invite-unknown-server',
-          title: this.wordsFor('这个版本暂不支持公司服务器的邀请。', 'Company server invites aren’t supported in this version.'),
+          title: this.wordsFor('此版本只支持来自鱼鱼 Code 官方服务的邀请。', 'This version only supports invites from Yuyu Code.'),
           buttons: [close],
         });
       }
@@ -123,11 +123,13 @@ export class TeamInviteFlow extends TeamFlow {
     if (preview.projectCode.length > 0) {
       facts.push(teamStepFact(this.wordsFor('项目代码', 'Project code'), preview.projectCode));
     }
-    facts.push(teamStepFact(this.wordsFor('团队恢复', 'Team recovery'), preview.recovery.isByCompany ?
-      this.wordsFor('公司可恢复，需要两人同意。', 'Your company can recover it with two approvals.') :
-      this.wordsFor('使用团队恢复码恢复。', 'Recovery uses the team recovery code.')));
-    if (preview.recovery.fingerprint.length > 0) {
-      facts.push(teamStepFact(this.wordsFor('恢复密钥指纹', 'Recovery key fingerprint'), preview.recovery.fingerprint));
+    if (!this.host.server().isHosted) {
+      facts.push(teamStepFact(this.wordsFor('团队恢复', 'Team recovery'), preview.recovery.isByCompany ?
+        this.wordsFor('公司可恢复，需要两人同意。', 'Your company can recover it with two approvals.') :
+        this.wordsFor('使用团队恢复码恢复。', 'Recovery uses the team recovery code.')));
+      if (preview.recovery.fingerprint.length > 0) {
+        facts.push(teamStepFact(this.wordsFor('恢复密钥指纹', 'Recovery key fingerprint'), preview.recovery.fingerprint));
+      }
     }
     const expired = this.host.now() >= preview.expiresAt;
     return teamStep({

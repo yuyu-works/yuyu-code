@@ -473,6 +473,7 @@ interface NavRoute extends ReportRoute {
   teamPage?: TeamPageKind;
   /** The project, or the skill or prompt. */
   teamItemId?: string;
+  teamSourceProject?: string;
 }
 
 // Floating dock geometry (capsule + round compose button).
@@ -982,7 +983,8 @@ struct Index {
         return a.taskId === b.taskId && a.artifactId === b.artifactId && a.docVersion === b.docVersion &&
           a.reviewRoundId === b.reviewRoundId;
       case 'workflow_detail': return a.workflowId === b.workflowId;
-      case 'team_page': return a.teamId === b.teamId && a.teamPage === b.teamPage && a.teamItemId === b.teamItemId;
+      case 'team_page': return a.teamId === b.teamId && a.teamPage === b.teamPage && a.teamItemId === b.teamItemId &&
+        a.teamSourceProject === b.teamSourceProject;
       case 'routine_detail': return a.routineId === b.routineId;
       case 'artifact_viewer':
         return a.artifact?.id === b.artifact?.id && a.artifact?.version === b.artifact?.version &&
@@ -2001,8 +2003,8 @@ struct Index {
     return this.store.globalNeedItems().length + teamOverviewRows(this.teamState, this.strings().language).length;
   }
 
-  private openTeamPage(teamId: string, teamPage: TeamPageKind, teamItemId: string = ''): void {
-    this.pushRoute({ id: this.nextRouteId(), kind: 'team_page', teamId, teamPage, teamItemId });
+  private openTeamPage(teamId: string, teamPage: TeamPageKind, teamItemId: string = '', teamSourceProject: string = ''): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'team_page', teamId, teamPage, teamItemId, teamSourceProject });
   }
 
   private openWorkflowLibrary(hostId: string = ''): void {
@@ -4874,6 +4876,7 @@ struct Index {
         kind: route.teamPage ?? 'members',
         teamId: route.teamId ?? '',
         itemId: route.teamItemId ?? '',
+        sourceProject: route.teamSourceProject ?? '',
         palette: this.palette(),
         strings: this.strings(),
         isDark: this.isDark(),
@@ -4882,7 +4885,8 @@ struct Index {
           this.clearRoutes();
           openTeam(this.instanceState.activeId, route.teamId ?? '');
         },
-        onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(route.teamId ?? '', page, id),
+        onOpenPage: (page: TeamPageKind, id: string): void => this.openTeamPage(
+          route.teamId ?? '', page, id, route.teamPage === 'project' ? route.teamItemId ?? '' : ''),
         onOpenWaiting: (id: string): void => this.openWaitingDevice(route.teamId ?? '', id),
         onRevoke: (id: string): void => this.openDeviceRevoke(route.teamId ?? '', id),
       });
