@@ -104,6 +104,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.ProviderMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.agentColorValue
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -8474,6 +8475,8 @@ fun AgentDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
+                                        ProviderMark(name = provider.name, presetId = provider.id)
+                                        Spacer(Modifier.width(10.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(text = provider.name, style = YuyuType.rowTitle, color = colors.ink)
                                             provider.activeAccount?.let { active ->

@@ -18,7 +18,7 @@
   enum HomeGallery {
     private static let modes: Set<String> = [
       "home", "home-pins", "home-tree", "home-new", "home-cards", "home-one", "home-ready", "home-bots", "home-gaps",
-      "home-offline",
+      "home-offline", "home-commands",
       "overview", "remote-desktop",
     ]
     private static let inboxModes: Set<String> = [
@@ -121,6 +121,12 @@
         return
       }
       switch page {
+      case "home-commands":
+        UserDefaults.standard.register(defaults: [SubagentList.showFinishedKey: true])
+        app.folds.setMany([
+          (homeHostFoldKey("home-mac"), true),
+          (homeProjectFoldKey(hostId: "home-mac", projectPath: "/官网"), true),
+        ])
       case "home-new", "home-cards":
         app.folds.setMany([
           (homeHostFoldKey("home-mac"), true), (homeHostFoldKey("home-studio"), true),
@@ -307,6 +313,7 @@
       if page == "home-offline" { return awayHosts() }
       if pinsOnly { return pinHosts() }
       let now = Date.now.timeIntervalSince1970 * 1000
+      if page == "home-commands" { return [homeHost(mac: true, now: now)] }
       if page == "home-new" || page == "home-cards" {
         return [homeHost(mac: true, now: now), homeHost(mac: false, now: now)]
       }
@@ -804,7 +811,7 @@
         mainSessionId: chats.first?.sessionId, defaultChatId: chats.first?.id, chats: chats,
         createdAt: now - 7 * 86_400_000, updatedAt: now, status: mac ? .running : .idle,
         activeCount: mac ? (cards ? 8 : 2) : 0, lastActivityAt: chats.first?.updatedAt)
-      let paths = mac ? ["/官网", "/小程序", "/数据看板"] : ["/客服知识库", "/产品文档"]
+      var paths = mac ? ["/官网", "/小程序", "/数据看板"] : ["/客服知识库", "/产品文档"]
       if mac {
         sessions += [
           Session(
@@ -822,7 +829,11 @@
         sessions += macSessions.filter { $0.id == "g-command" || $0.id == "g-question" }
       }
       var bots = [bot]
-      if cards {
+      if page == "home-commands" {
+        paths = [paths[0]]
+        sessions = commandSessions(path: paths[0], now: now)
+        bots = []
+      } else if cards {
         if mac {
           sessions += cardSessions(home: info.id, bot: bot, path: paths[0])
         } else {
@@ -859,7 +870,7 @@
       withNewChat.chats = chats + [BotChat(id: "new", kind: .user, createdAt: now, updatedAt: now)]
       answers["bots.newChat"] = try? JSONValue(encoding: BotNewChatResult(chatId: "new", bot: withNewChat))
       answers["tasks.list"] = []
-      if cards && mac {
+      if mac && (cards || page == "home-commands") {
         answers["tasks.list"] = .array([.object(taskSummary(now))])
         answers["tasks.get#\(taskId)"] = taskView(now)
       }
@@ -874,6 +885,31 @@
         ? .direct(DirectAddress(host: "192.0.2.1", port: 51760)) : .relay(origin: "https://relay.example", region: nil)
       return HostModel(
         info: info, channel: HomeChannel(fixture: FixtureChannel(answers: answers, offline: false), reach: reach))
+    }
+
+    /// -KettuGallery home-commands: two long commands, an idle row and a workflow with inline progress.
+    private static func commandSessions(path: String, now: Double) -> [Session] {
+      let command = """
+        cd 'Demo && Samples' && cd web; npm run test -- --reporter=verbose
+          --coverage --include=src/components/navigation --include=src/components/settings
+        """
+      let activity: JSONValue = [
+        "entryId": "shell", "toolKind": "execute", "title": "Shell", "detail": .string(command),
+        "startedAt": .double(now - 5_000),
+      ]
+      let plan: JSONValue = ["done": 1, "total": 6, "current": ["index": 1, "text": "Run tests"]]
+      var rows = [
+        Session(id: "group", title: "检查导航栏", project: path, minutes: 1, running: true, plan: plan, activity: activity),
+        Session(id: "solo", title: "检查设置页", project: path, minutes: 2, running: true, plan: plan, activity: activity),
+        Session(id: "idle", title: "整理测试结果", project: path, minutes: 10, seen: true),
+      ]
+      for i in 1...5 {
+        rows.append(
+          Session(
+            id: "agent-\(i)", title: "测试 \(i)", project: path, parent: i <= 4 ? "group" : "idle",
+            minutes: 3, running: i <= 4, seen: true, isSubagent: true))
+      }
+      return rows
     }
 
     /// -KettuGallery home-cards: a large active Bot, an idle one, all three chats of a small
@@ -988,6 +1024,8 @@
       var seen = false
       /// The running turn's plan, as the summary carries it.
       var plan: JSONValue = .null
+      var activity: JSONValue = .null
+      var isSubagent = false
       /// The Bot it works for, or the Bot whose chat it is.
       var bot: JSONValue?
       var entry: JSONValue?
@@ -1043,13 +1081,13 @@
           "scratch": .bool(project == nil), "title": .string(title),
           "status": status, "attention": attention, "permissionCount": waits ? 1 : 0,
           "createdAt": .double(at - 600_000), "updatedAt": .double(at),
-          "parentId": parent.map(JSONValue.string) ?? .null, "origin": .string(origin),
+          "parentId": parent.map(JSONValue.string) ?? .null, "origin": isSubagent ? "subagent" : .string(origin),
           "bot": bot ?? .null, "routine": nil, "task": nil,
           "description": nil, "missing": false, "branch": branch.map(JSONValue.string) ?? .null, "pr": pullRequest,
           "prs": pulls, "cache": nil, "model": nil, "pinnedAt": pinned ? .double(at - 86_400_000) : .null,
           "pinScope": pinned ? (pinScope.map(JSONValue.string) ?? .null) : .null,
           "archivedAt": nil, "acpSessionId": nil, "plan": plan,
-          "turnStartedAt": run == .asks || run == .running ? .double(turnStarted(now)) : .null, "activity": nil,
+          "turnStartedAt": run == .asks || run == .running ? .double(turnStarted(now)) : .null, "activity": activity,
           "phase": nil, "lastTurn": lastTurn,
         ]
       }
@@ -1568,6 +1606,12 @@
     private static let taskId = "t-export-shortcut"
 
     private static var stepNames: [(String, String)] {
+      if page == "home-commands" {
+        return [
+          ("spec", "定方案"), ("design", "检查不同屏幕尺寸下导航栏和菜单的布局"), ("build", "写代码"),
+          ("review", "检查代码"), ("test", "写测试"),
+        ]
+      }
       if page == "home-cards" {
         return [
           ("spec", "定方案"), ("design", "设计界面"), ("build", "写代码"), ("review", "检查代码"), ("test", "写测试"), ("ship", "合并"),
@@ -1579,24 +1623,26 @@
       ]
     }
 
-    /// Spec ran from 22 to 16 minutes ago, Design from 16 until it handed in 8 minutes ago.
+    /// Design is still working in home-commands. Other samples have a review waiting.
     private static func taskSummary(_ now: Double) -> JSONObject {
       let at = now - 8 * 60_000
+      let designing = page == "home-commands"
       let times: [(Double, Double)] = [(now - 22 * 60_000, now - 16 * 60_000), (now - 16 * 60_000, at)]
       let steps: [JSONValue] = stepNames.enumerated().map { index, step in
         [
           "id": .string(step.0), "name": .string(step.1),
-          "state": .string(index == 0 ? "done" : index == 1 ? "needs_you" : "not_reached"),
+          "state": .string(index == 0 ? "done" : index == 1 ? (designing ? "running" : "needs_you") : "not_reached"),
           "rounds": .int(index < 2 ? 1 : 0), "agentId": index < 2 ? "claude-code" : nil,
           "sessionId": index < 2 ? .string("g-step-\(step.0)") : nil,
-          "startedAt": index < 2 ? .double(times[index].0) : nil, "endedAt": index < 2 ? .double(times[index].1) : nil,
+          "startedAt": index < 2 ? .double(times[index].0) : nil,
+          "endedAt": index == 0 || (index == 1 && !designing) ? .double(times[index].1) : nil,
         ]
       }
       return [
-        "id": .string(taskId), "projectPath": .string(page == "home-cards" ? "/官网" : tracker),
-        "title": page == "home-cards" ? "导出支持两种格式" : "Export shortcut",
+        "id": .string(taskId), "projectPath": .string(page == "home-cards" || designing ? "/官网" : tracker),
+        "title": designing ? "调整导航栏布局" : page == "home-cards" ? "导出支持两种格式" : "Export shortcut",
         "workflowId": "feature-development", "workflowName": "Feature development", "status": "running",
-        "end": nil, "steps": .array(steps), "at": 2, "needsYou": true, "error": false, "running": true,
+        "end": nil, "steps": .array(steps), "at": 2, "needsYou": .bool(!designing), "error": false, "running": true,
         "branch": "kettu/export-shortcut", "worktreePath": nil, "agents": ["claude-code"], "pinnedAt": nil,
         "archivedAt": nil, "unread": false, "createdAt": .double(at - 3_600_000), "updatedAt": .double(at),
       ]
@@ -1604,6 +1650,7 @@
 
     private static func taskView(_ now: Double) -> JSONValue {
       let at = now - 8 * 60_000
+      let designing = page == "home-commands"
       var view = taskSummary(now)
       view["text"] = "Add an export shortcut to the habit list."
       view["pace"] = "balanced"
@@ -1627,18 +1674,20 @@
       view["notes"] = []
       view["rounds"] = [
         [
-          "id": "r-design", "stepId": "design", "n": 1, "state": "reviewing",
+          "id": "r-design", "stepId": "design", "n": 1, "state": designing ? "working" : "reviewing",
           "by": ["agentId": "claude-code", "model": "opus", "effort": nil], "pickedBy": ["kind": "first"],
           "reason": nil, "sessionId": "g-step-design", "branch": "kettu/export-shortcut",
-          "queuedAt": .double(now - 16 * 60_000), "startedAt": .double(now - 16 * 60_000), "endedAt": .double(at),
-          "outcome": "Done", "note": nil,
-          "document": ["artifactId": "art_gallery", "version": 1, "title": "Export shortcut design"], "sentBack": nil,
+          "queuedAt": .double(now - 16 * 60_000), "startedAt": .double(now - 16 * 60_000),
+          "endedAt": designing ? nil : .double(at),
+          "outcome": designing ? nil : "Done", "note": nil,
+          "document": designing ? nil : ["artifactId": "art_gallery", "version": 1, "title": "Export shortcut design"],
+          "sentBack": nil,
           "stuck": nil, "asking": false, "merge": nil,
         ]
       ]
       view["waiting"] = []
       view["arrows"] = []
-      view["needs"] = [["kind": "review", "stepId": "design", "roundId": "r-design"]]
+      view["needs"] = designing ? [] : [["kind": "review", "stepId": "design", "roundId": "r-design"]]
       return .object(view)
     }
 
