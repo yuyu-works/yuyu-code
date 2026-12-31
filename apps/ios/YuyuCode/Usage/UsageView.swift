@@ -206,7 +206,7 @@ struct UsageView: View {
       .drawer(isPresented: showingDetail) {
         if let detail {
           QuotaAccountDrawer(
-            card: detail, now: quota.now, displayMode: mode, retry: { Task { await model.retry(detail.card) } },
+            card: detail, now: quota.now, displayMode: $mode, retry: { Task { await model.retry(detail.card) } },
             statistics: {
               opened = nil; open(detail)
             },

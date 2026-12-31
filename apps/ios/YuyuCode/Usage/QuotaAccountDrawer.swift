@@ -4,7 +4,7 @@ import YuyuKit
 struct QuotaAccountDrawer: View {
   let card: QuotaCard
   let now: Double
-  let displayMode: PlanLimitDisplayMode
+  @Binding var displayMode: PlanLimitDisplayMode
   let retry: () -> Void
   let statistics: () -> Void
   let settings: (String, String) -> Void
@@ -68,11 +68,27 @@ struct QuotaAccountDrawer: View {
         }.font(Typography.scaled(15, .medium, relativeTo: .body)).fixedSize(horizontal: false, vertical: true)
       }
       .padding(.horizontal, 10).padding(.top, 20).padding(.bottom, 22)
-      if !card.blocked && card.card.state != .notYet && !card.windows.isEmpty {
+      if hasWindows {
         windowCard
       }
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { summaryHeight = $0 }
+  }
+
+  private var hasWindows: Bool {
+    !card.blocked && card.card.state != .notYet && !card.windows.isEmpty
+  }
+
+  private var figureInk: Color {
+    guard let window = card.statusWindow else { return Palette.ink }
+    return window.reached ? Palette.usageBad : window.quotaInk
+  }
+
+  private func reading(_ window: UsagePageRules.Window) -> some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) { figure(window, ink: figureInk) }
+      VStack(alignment: .leading, spacing: 3) { figure(window, ink: figureInk) }
+    }
   }
 
   @ViewBuilder private var status: some View {
@@ -85,6 +101,7 @@ struct QuotaAccountDrawer: View {
       }
       QuotaAttention(card: card, compact: true)
     } else if let failure = card.card.failure {
+      if let window = card.account.lineWindow { reading(window).opacity(0.42) }
       Text("Read failed", tableName: "Yuyu").foregroundStyle(Palette.usageBad).accessibilityLabel(Text(failure.text))
       if let at = card.card.readAt {
         Text("Reading from \(UsageFormat.agoShort(at, now: UsageFormat.date(now)))", tableName: "Yuyu")
@@ -96,14 +113,9 @@ struct QuotaAccountDrawer: View {
     } else if card.card.state == .notYet {
       Text("Quota appears after first use", tableName: "Yuyu")
     } else if let window = card.account.lineWindow {
-      let ink = (window.reached || window.percent >= 90) && !window.covered
-        ? Palette.usageBad : card.account.line.kind == "early" || window.covered || window.percent >= 70 ? Palette.usageWarn : Palette.ink
-      ViewThatFits(in: .horizontal) {
-        HStack(alignment: .firstTextBaseline, spacing: 8) { figure(window, ink: ink) }
-        VStack(alignment: .leading, spacing: 3) { figure(window, ink: ink) }
-      }
+      reading(window)
       if let text = card.quotaStatus(now: now, symbols: symbols) {
-        Text(verbatim: text).foregroundStyle(ink)
+        Text(verbatim: text).foregroundStyle(window.covered ? Palette.usageWarn : figureInk)
       }
       if let at = window.resetsAt, at > now {
         Text(verbatim: moment(at)).font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
@@ -145,19 +157,24 @@ struct QuotaAccountDrawer: View {
       .padding(.horizontal, 16).contentShape(Rectangle())
       .opacity(card.card.state == .failed ? 0.42 : 1)
     }.buttonStyle(.plain).usageSurface(21)
+    .accessibilityHint(Text(exact ? "Show time until reset" : "Show exact reset times", tableName: "Yuyu"))
   }
 
   private func windowRow(_ group: QuotaGroup.Kind, _ window: QuotaWindow) -> some View {
     let prefix = group == .plan ? "" : QuotaCardView.name(group) + " "
     let name = prefix + QuotaWindowRow.name(window.limit)
     let at = window.resetsAt.flatMap { $0 > now ? $0 : nil }
+    let status = QuotaWindowRow.status(window, now: now, symbols: symbols)
     let relative = at.map { String(localized: "Resets in \(UsageFormat.left($0 - now))") }
-      ?? QuotaWindowRow.status(window, now: now, symbols: symbols)
+      ?? status
     let stamp = at.map(moment)
-    let note = exact ? stamp ?? relative : relative
+    let reset = exact ? stamp ?? relative : relative
+    let note = window.limit.amount != nil && reset != status ? status + " · " + reset : reset
     let share = displayMode.shownPercent(usedPercent: window.percent, reached: window.reached)
     let used = window.reached
-    let spoken = used ? String(localized: "Used up") : displayMode.spokenPercent(share)
+    let spoken = displayMode.spokenPercent(share)
+    let extra = status == relative || status.isEmpty ? nil : status
+    let label = [name, relative, stamp, spoken, extra].compactMap { $0 }.joined(separator: ", ")
     let layout = type.isAccessibilitySize
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
       : AnyLayout(HStackLayout(spacing: 8))
@@ -168,12 +185,13 @@ struct QuotaAccountDrawer: View {
       Group {
         if used { Text("Used up").font(Typography.scaled(16, .semibold, relativeTo: .body)) }
         else { UsageNumber.text("\(share)%", 16) }
-      }.foregroundStyle(window.quotaInk).frame(minWidth: 54, alignment: .trailing).layoutPriority(1)
+      }.foregroundStyle(used ? Palette.usageBad : window.quotaInk)
+        .frame(minWidth: 54, alignment: .trailing).layoutPriority(1)
     }
     .padding(.vertical, 7).frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: [name, relative, stamp, spoken].compactMap { $0 }.joined(separator: ", ")))
+    .accessibilityLabel(Text(verbatim: label))
   }
 
   @ViewBuilder private var subscription: some View {
@@ -189,9 +207,28 @@ struct QuotaAccountDrawer: View {
     }
   }
 
+  private var windowNote: some View {
+    let layout = type.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+      : AnyLayout(HStackLayout(spacing: 8))
+    let explanation: Text = displayMode.showsRemaining
+      ? Text("At 0% left, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.")
+      : Text("At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.")
+    return VStack(alignment: .leading, spacing: 8) {
+      layout {
+        Text("Usage windows", tableName: "Yuyu").quotaSectionHeading()
+        if !type.isAccessibilitySize { Spacer(minLength: 0) }
+        Segmented(selection: $displayMode, options: PlanLimitDisplayMode.allCases, small: true) { mode in
+          Text(verbatim: String(shown: mode.shortLabel)).font(Typography.scaled(13, relativeTo: .footnote))
+        }.fixedSize(horizontal: !type.isAccessibilitySize, vertical: true)
+      }
+      explanation.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+        .padding(.horizontal, 4)
+    }
+  }
+
   @ViewBuilder private var extras: some View {
-    Text("At 100%, sessions on this account wait for the window to reset; you can switch one to another agent and carry on. Routines pause before then and run after it.")
-      .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+    if hasWindows { windowNote }
     QuotaCardView(card: card, now: now, spend: { spending = card })
     if let result { Text(verbatim: result).font(Typography.scaled(13, relativeTo: .footnote)) }
     VStack(spacing: 0) {

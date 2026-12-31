@@ -112,9 +112,18 @@ struct QuotaAccountRow: View {
 }
 
 extension QuotaCard {
+  /// Preserve the source group when two windows have the same localized name.
+  var statusWindow: QuotaWindow? {
+    guard let target = account.lineWindow else { return nil }
+    for (source, group) in zip(account.groups, groups) where source.kind != "extra" {
+      if let index = source.windows.firstIndex(of: target) { return group.windows[index] }
+    }
+    return nil
+  }
+
   func quotaStatus(now: Double, symbols: UsageCurrencySymbols = .init()) -> String? {
     let line = account.line
-    guard let name = line.window else { return nil }
+    guard line.window != nil else { return nil }
     if let at = line.at {
       let time = UsageFormat.left(max(0, at - now))
       switch line.kind {
@@ -124,7 +133,7 @@ extension QuotaCard {
       default: break
       }
     }
-    guard let window = windows.first(where: { QuotaWindowRow.name($0.limit) == name }) else { return nil }
+    guard let window = statusWindow else { return nil }
     return QuotaWindowRow.status(window, now: now, symbols: symbols)
   }
 }
