@@ -4,12 +4,18 @@ import Testing
 @testable import YuyuKit
 
 @MainActor private final class SilentOutput: RemoteDesktopAudioDecoding, RemoteDesktopAudioPlaying {
-  var played = 0
+  var decoded: [UInt8] = []
+  var levels: [Int] = []
+  var played: Int { levels.count }
   var stopped = 0
 
-  func decode(_ payload: Data) throws -> [Float] { Array(repeating: 0.25, count: 1920) }
+  func decode(_ payload: Data) throws -> [Float] {
+    let level = try #require(payload.first)
+    decoded.append(level)
+    return Array(repeating: Float(level) / 128, count: 1920)
+  }
   func reset() {}
-  func play(_ samples: [Float]) throws { played += 1 }
+  func play(_ samples: [Float]) throws { levels.append(Int(samples[960] * 128)) }
   func stop() { stopped += 1 }
 }
 
@@ -188,6 +194,39 @@ import Testing
     RemoteDesktopAudioListener(
       hostID: id, defaults: UserDefaults(suiteName: domain)!, decoder: supported ? output : nil,
       player: output, retryDelay: .milliseconds(30))
+  }
+
+  @Test(arguments: ["quiet", "missing", "loud", "lastQuiet"])
+  func burstKeepsTenFramesAndDecodesEachPacketOnce(_ scenario: String) async throws {
+    let phone = listener()
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let sound = try await host.listening(1)
+    var levels: [UInt8] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+    if scenario == "lastQuiet" {
+      levels.append(0)
+    } else {
+      levels.insert(scenario == "loud" ? 15 : 0, at: 1)
+    }
+    var bytes = Data()
+    var sent: [UInt8] = []
+    for (seq, level) in levels.enumerated() {
+      if seq == 1 && scenario == "missing" { continue }
+      bytes.append(contentsOf: [1, 0, 0, 1, 0, 0, 0, UInt8(seq), 0, 0, 0, 0, 0, 0, 0, 0, level])
+      sent.append(level)
+    }
+    try await sound.write(bytes)
+    try await until { self.output.decoded.count == sent.count }
+    #expect(phone.bufferedFrames + output.played == 10)
+    try await until { self.output.played == 10 }
+    #expect(phone.bufferedFrames == 0)
+    #expect(output.decoded == sent)
+    let first = scenario == "loud" ? 15 : 10
+    #expect(output.levels == [first, 20, 30, 40, 50, 60, 70, 80, 90, 100])
+    #expect(host.attempts == 1 && host.failures.isEmpty)
+    phone.update(session: nil)
   }
 
   @Test(arguments: ["old", "noDecoder", "differentViewer"])

@@ -26,6 +26,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
   private let defaults: UserDefaults
   private let key: String
   private let buffer: RemoteDesktopAudioBuffer?
+  var bufferedFrames: Int { buffer?.bufferedFrames ?? 0 }
   private let retryDelay: Duration
   private var wanted: Bool
   private var channelEnded = false
