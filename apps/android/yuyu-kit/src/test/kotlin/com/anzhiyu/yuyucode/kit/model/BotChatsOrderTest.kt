@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import kotlinx.serialization.decodeFromString
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
@@ -35,6 +36,19 @@ class BotChatsOrderTest {
     private val HostCache.openIds get() = bot.chats.orEmpty().filterNot { it.archived }.map { it.id }
 
     private fun HostCache.shownFor(chatId: String) = bot.shownChat(chatId)?.id
+
+    @Test
+    fun manualUnreadCanBeClearedWhileAnApprovalHasPriority() {
+        fun summary(attention: String, extra: String = "") = ModelJson.decodeFromString<SessionSummary>(
+            """{"id":"s","agentId":"a","projectPath":"/p","status":"ready","attention":"$attention"$extra}""",
+        )
+        val marked = summary("permission", ""","manualUnread":true""")
+        assertEquals(SessionAttention.PERMISSION, marked.attention)
+        assertEquals(true, marked.hasUnreadMark)
+        assertEquals(false, summary("permission").hasUnreadMark)
+        assertEquals(true, summary("unread").hasUnreadMark)
+        assertEquals(true, summary("unread", ""","manualUnread":false""").hasUnreadMark)
+    }
 
     @Test
     fun `read actions never target the default session after a chat changes`() {
