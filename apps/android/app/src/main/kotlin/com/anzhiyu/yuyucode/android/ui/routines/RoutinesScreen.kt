@@ -148,7 +148,10 @@ import com.anzhiyu.yuyucode.kit.model.ScheduleProblem
 import com.anzhiyu.yuyucode.kit.model.ScheduleZoneSource
 import com.anzhiyu.yuyucode.kit.model.ScheduledRun
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.model.newRoutineInterval
 import com.anzhiyu.yuyucode.kit.model.resolveScheduleEvaluationZone
+import com.anzhiyu.yuyucode.kit.model.startIn
+import com.anzhiyu.yuyucode.kit.model.withStartClock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -2819,7 +2822,8 @@ fun NewRoutineScreen(
     }
 
     var selectedHostId by remember { mutableStateOf(defaultHost?.id) }
-    val selectedHost = hosts.firstOrNull { it.id == selectedHostId } ?: defaultHost
+    // Never silently retarget a failed submission if its computer disappears.
+    val selectedHost = if (selectedHostId == null) defaultHost else hosts.firstOrNull { it.id == selectedHostId }
     val hState = selectedHost?.let { host ->
         key(host.id, host.state) { host.state.collectAsState().value }
     }
@@ -2858,6 +2862,7 @@ fun NewRoutineScreen(
 
     // 切换主机后若原项目或 Agent 不存在，则平滑校正
     LaunchedEffect(selectedHost?.id, hState?.agents?.size) {
+        if (creating || selectedHost == null) return@LaunchedEffect
         val agents = hState?.agents?.menuAgents().orEmpty()
         if (!followingBot && agents.isNotEmpty() && agents.none { it.id == selection.agentId }) {
             selection = selection.copy(agentId = agents.first().id, options = emptyList())
@@ -2893,9 +2898,7 @@ fun NewRoutineScreen(
 
     fun createAndOpen() {
         val host = selectedHost ?: return
-        if (!canSubmit) return
-        creating = true
-        submitError = null
+        if (creating || !canSubmit) return
         val draft = RoutineDraft.resolveForNewRoutineSubmit(
             stagedDraft = stagedDraft,
             stagedHostId = stagedHostId,
@@ -2911,17 +2914,23 @@ fun NewRoutineScreen(
             agentChanged = selection.agentChanged,
             scopeChanged = scopeChanged,
         )
+        selectedHostId = host.id
+        creating = true
+        submitError = null
         scope.launch {
-            runCatching { host.client.createRoutine(draft) }
-                .onSuccess { created ->
-                    app.showToast(tr(isZh, "Routine created", "定时任务已创建"))
-                    onBack()
-                    onNavigate(AppRoute.RoutineDetail(host.id, created.id))
-                }
-                .onFailure { err ->
-                    submitError = err.message ?: tr(isZh, "Failed to create routine", "创建定时任务失败")
-                }
-            creating = false
+            val created = try {
+                host.client.createRoutine(draft)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                submitError = err.message ?: tr(isZh, "Failed to create routine", "创建定时任务失败")
+                return@launch
+            } finally {
+                creating = false
+            }
+            app.showToast(tr(isZh, "Routine created", "定时任务已创建"))
+            onBack()
+            onNavigate(AppRoute.RoutineDetail(host.id, created.id))
         }
     }
 
@@ -3001,6 +3010,7 @@ fun NewRoutineScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     PickerRow(
+                        enabled = !creating,
                         label = tr(isZh, "Computer", "电脑"),
                         value = hState?.name ?: tr(isZh, "Select a computer", "请选择电脑"),
                         leading = {
@@ -3014,7 +3024,7 @@ fun NewRoutineScreen(
                                 }
                             }
                         },
-                        onClick = { showHostPicker = true },
+                        onClick = { if (!creating) showHostPicker = true },
                     )
                     if (selectedHost != null && !selectedHostOnline) {
                         SelectionContainer {
@@ -3032,6 +3042,7 @@ fun NewRoutineScreen(
                             ?: path.trimEnd('/', '\\').substringAfterLast('/')
                     } ?: tr(isZh, "No project (general workspace)", "无特定项目（通用工作区）")
                     PickerRow(
+                        enabled = !creating,
                         label = tr(isZh, "Project", "项目目录"),
                         value = projLabel,
                         leading = {
@@ -3046,7 +3057,7 @@ fun NewRoutineScreen(
                                 )
                             }
                         },
-                        onClick = { showProjectPicker = true },
+                        onClick = { if (!creating) showProjectPicker = true },
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
 
@@ -3054,6 +3065,7 @@ fun NewRoutineScreen(
                         ?: stagedDraft?.botId?.let { hState?.bot(it)?.name }?.takeIf { it.isNotBlank() }
                         ?: YuyuStrings.t("Bot")
                     PickerRow(
+                        enabled = !creating,
                         label = tr(isZh, "Agent", "执行智能体"),
                         value = agentLabel,
                         leading = {
@@ -3063,7 +3075,7 @@ fun NewRoutineScreen(
                                 AgentMark(agentId, size = 20.dp)
                             }
                         },
-                        onClick = { showAgentPicker = true },
+                        onClick = { if (!creating) showAgentPicker = true },
                     )
 
                     // Model and reasoning-effort selectors (hiding effort for models in noLevels)
@@ -3090,9 +3102,11 @@ fun NewRoutineScreen(
                                 ) {
                                     newRoutineModelChoices.forEach { c ->
                                         FilterChipPill(
+                                            enabled = !creating,
                                             label = hState.formatModelChoiceLabel(agentId, c.value) ?: c.name,
                                             selected = c.value == pickedVal,
                                             onClick = {
+                                                if (creating) return@FilterChipPill
                                                 val nextEffort = hState?.selectableEffortOption(agentId, c.value)
                                                 val thoughtIds = buildSet {
                                                     addAll(newAgentEntry.thoughtLevelIds)
@@ -3131,9 +3145,11 @@ fun NewRoutineScreen(
                                 ) {
                                     newEffortOpt.choices.orEmpty().forEach { c ->
                                         FilterChipPill(
+                                            enabled = !creating,
                                             label = c.name,
                                             selected = c.value == pickedEffort,
                                             onClick = {
+                                                if (creating) return@FilterChipPill
                                                 val thoughtIds = buildSet {
                                                     addAll(newAgentEntry?.thoughtLevelIds.orEmpty())
                                                     AgentProviderRouting.effortOptionId(agentId)?.let(::add)
@@ -3161,16 +3177,18 @@ fun NewRoutineScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     LabeledTextField(
+                        enabled = !creating,
                         label = tr(isZh, "Name", "名称"),
                         value = name,
-                        onValueChange = { name = it },
+                        onValueChange = { if (!creating) name = it },
                         placeholder = tr(isZh, "e.g. Morning triage", "例如：晨间巡检"),
                         singleLine = true,
                     )
                     LabeledTextField(
+                        enabled = !creating,
                         label = tr(isZh, "Prompt", "任务指令 (Prompt)"),
                         value = prompt,
-                        onValueChange = { prompt = it },
+                        onValueChange = { if (!creating) prompt = it },
                         placeholder = tr(
                             isZh,
                             "What should the agent do each time this routine runs?",
@@ -3185,8 +3203,9 @@ fun NewRoutineScreen(
             // 3. Full 5-kind schedule editor + next runs preview
             YuyuSectionHeader(title = YuyuStrings.t("Schedule"))
             ScheduleEditorCard(
+                enabled = !creating,
                 schedule = schedule,
-                onChange = { schedule = it },
+                onChange = { if (!creating) schedule = it },
                 nowMs = nowMs,
                 isZh = isZh,
                 hostName = hState?.name,
@@ -3203,8 +3222,10 @@ fun NewRoutineScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     PermissionScopeSelector(
+                        enabled = !creating,
                         scope = permScope,
                         onChange = {
+                            if (creating) return@PermissionScopeSelector
                             permScope = it
                             scopeChanged = true
                         },
@@ -3212,8 +3233,9 @@ fun NewRoutineScreen(
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                     TimeLimitSelector(
+                        enabled = !creating,
                         minutes = timeLimit,
-                        onChange = { timeLimit = it },
+                        onChange = { if (!creating) timeLimit = it },
                         isZh = isZh,
                     )
                 }
@@ -3238,12 +3260,13 @@ fun NewRoutineScreen(
         }
     }
 
-    if (showHostPicker) {
+    if (!creating && showHostPicker) {
         HostPickerSheet(
             hosts = hosts,
             selectedHostId = selectedHost?.id,
             isZh = isZh,
             onSelect = { id ->
+                if (creating) return@HostPickerSheet
                 selectedHostId = id
                 showHostPicker = false
             },
@@ -3251,12 +3274,13 @@ fun NewRoutineScreen(
         )
     }
 
-    if (showProjectPicker) {
+    if (!creating && showProjectPicker) {
         ProjectPickerSheet(
             projects = hState?.projects.orEmpty(),
             selectedPath = projectPath,
             isZh = isZh,
             onSelect = { path ->
+                if (creating) return@ProjectPickerSheet
                 projectPath = path
                 showProjectPicker = false
             },
@@ -3264,8 +3288,9 @@ fun NewRoutineScreen(
         )
     }
 
-    if (showAgentPicker) {
+    if (!creating && showAgentPicker) {
         fun finishPicker(picked: String?) {
+            if (creating) return
             selection = selection.onPickerResult(picked, followingBot)
             showAgentPicker = false
         }
@@ -3293,6 +3318,7 @@ private fun ScheduleEditorCard(
     hostTimeZone: String? = null,
     savedSchedule: Schedule? = null,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     val resolvedZone = remember(schedule.timeZone, hostTimeZone) {
@@ -3353,41 +3379,25 @@ private fun ScheduleEditorCard(
                 ?: setOf(1, 2, 3, 4, 5),
         )
     }
-    var intervalMinutes by remember {
-        mutableIntStateOf((schedule as? Schedule.Every)?.minutes ?: 60)
-    }
-    val initialEveryFrom = remember(schedule, zoneId) {
-        val fromMs = (schedule as? Schedule.Every)?.from ?: nowMs
-        Instant.ofEpochMilli(fromMs.toLong()).atZone(zoneId)
-    }
-    var everyFromHour by remember { mutableIntStateOf(initialEveryFrom.hour) }
-    var everyFromMinute by remember { mutableIntStateOf(initialEveryFrom.minute) }
+    // Preserve a previous interval when switching modes, but always read the active draft first.
+    var previousInterval by remember { mutableStateOf<Schedule.Every?>(null) }
+    fun interval() = schedule as? Schedule.Every ?: previousInterval
+        ?: newRoutineInterval(nowMs, resolveScheduleEvaluationZone(hostTimeZone = hostTimeZone).zoneId)
     var cronText by remember {
         mutableStateOf((schedule as? Schedule.CronExpr)?.expression ?: "0 9 * * 1-5")
     }
 
     fun formatHHmm(h: Int, m: Int): String = "%02d:%02d".format(Locale.US, h.coerceIn(0, 23), m.coerceIn(0, 59))
 
-    fun everyFromEpochMs(h: Int, m: Int): Double {
-        val today = LocalDate.now(zoneId)
-        return today.atTime(h.coerceIn(0, 23), m.coerceIn(0, 59))
-            .atZone(zoneId)
-            .toInstant()
-            .toEpochMilli()
-            .toDouble()
-    }
-
     fun emitForMode(targetMode: ScheduleMode) {
+        if (schedule is Schedule.Every) previousInterval = schedule
         val hhmm = formatHHmm(clockHour, clockMinute)
         val explicitTz = schedule.timeZone
         val next: Schedule = when (targetMode) {
             ScheduleMode.ONCE -> Schedule.Once("${onceDateText.trim()}T$hhmm", timeZone = explicitTz)
             ScheduleMode.DAILY -> Schedule.Weekly(days = listOf(0, 1, 2, 3, 4, 5, 6), time = hhmm, timeZone = explicitTz)
             ScheduleMode.WEEKLY -> Schedule.Weekly(days = weeklyDays.sorted(), time = hhmm, timeZone = explicitTz)
-            ScheduleMode.INTERVAL -> Schedule.Every(
-                minutes = intervalMinutes.coerceIn(Schedule.EVERY_RANGE.first, Schedule.EVERY_RANGE.last),
-                from = everyFromEpochMs(everyFromHour, everyFromMinute),
-            )
+            ScheduleMode.INTERVAL -> interval()
             ScheduleMode.CRON -> Schedule.CronExpr(cronText, timeZone = explicitTz)
         }
         onChange(next)
@@ -3403,6 +3413,7 @@ private fun ScheduleEditorCard(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 // 5-kind segmented control matching iOS ScheduleEditor.Kind
                 YuyuSegmentedControl(
+                    enabled = enabled,
                     options = listOf(
                         ScheduleMode.ONCE to YuyuStrings.t("Once"),
                         ScheduleMode.DAILY to YuyuStrings.t("Daily"),
@@ -3422,6 +3433,7 @@ private fun ScheduleEditorCard(
                     ScheduleMode.ONCE -> {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             LabeledTextField(
+                                enabled = enabled,
                                 label = tr(isZh, "Date (YYYY-MM-DD)", "运行日期 (YYYY-MM-DD)"),
                                 value = onceDateText,
                                 onValueChange = {
@@ -3441,6 +3453,7 @@ private fun ScheduleEditorCard(
                                 ).forEach { (offset, label) ->
                                     val d = today.plusDays(offset).format(DateTimeFormatter.ISO_LOCAL_DATE)
                                     FilterChipPill(
+                                        enabled = enabled,
                                         label = label,
                                         selected = onceDateText == d,
                                         onClick = {
@@ -3451,6 +3464,7 @@ private fun ScheduleEditorCard(
                                 }
                             }
                             TimeOfDayPicker(
+                                enabled = enabled,
                                 hour = clockHour,
                                 minute = clockMinute,
                                 isZh = isZh,
@@ -3465,6 +3479,7 @@ private fun ScheduleEditorCard(
 
                     ScheduleMode.DAILY -> {
                         TimeOfDayPicker(
+                            enabled = enabled,
                             hour = clockHour,
                             minute = clockMinute,
                             isZh = isZh,
@@ -3499,7 +3514,7 @@ private fun ScheduleEditorCard(
                                             .then(
                                                 if (picked) Modifier.border(1.5.dp, colors.control, pillShape) else Modifier,
                                             )
-                                            .clickable {
+                                            .clickable(enabled = enabled) {
                                                 weeklyDays = if (picked) weeklyDays - dayIdx else weeklyDays + dayIdx
                                                 emitForMode(ScheduleMode.WEEKLY)
                                             },
@@ -3520,6 +3535,7 @@ private fun ScheduleEditorCard(
                             }
 
                             TimeOfDayPicker(
+                                enabled = enabled,
                                 hour = clockHour,
                                 minute = clockMinute,
                                 isZh = isZh,
@@ -3534,6 +3550,9 @@ private fun ScheduleEditorCard(
 
                     ScheduleMode.INTERVAL -> {
                         // Matches iOS ScheduleEditor.everyChoices + "Counted from" clock row
+                        val every = interval()
+                        val start = remember(every.from, zoneId) { every.startIn(zoneId) }
+                        val intervalMinutes = every.minutes
                         val everyChoices = remember(intervalMinutes) {
                             val standard = listOf(5, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720)
                             if (intervalMinutes in standard) standard else (standard + intervalMinutes).sorted()
@@ -3558,27 +3577,22 @@ private fun ScheduleEditorCard(
                                         if (isZh) "${mins}分钟" else "$mins min"
                                     }
                                     FilterChipPill(
+                                        enabled = enabled,
                                         label = label,
                                         selected = intervalMinutes == mins,
-                                        onClick = {
-                                            intervalMinutes = mins
-                                            emitForMode(ScheduleMode.INTERVAL)
-                                        },
+                                        onClick = { onChange(every.copy(minutes = mins)) },
                                     )
                                 }
                             }
                             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                             TimeOfDayPicker(
-                                hour = everyFromHour,
-                                minute = everyFromMinute,
+                                enabled = enabled,
+                                hour = start.hour,
+                                minute = start.minute,
                                 isZh = isZh,
                                 label = YuyuStrings.t("Counted from"),
                                 showPresets = false,
-                                onChange = { h, m ->
-                                    everyFromHour = h
-                                    everyFromMinute = m
-                                    emitForMode(ScheduleMode.INTERVAL)
-                                },
+                                onChange = { h, m -> onChange(every.withStartClock(zoneId, h, m)) },
                             )
                         }
                     }
@@ -3586,6 +3600,7 @@ private fun ScheduleEditorCard(
                     ScheduleMode.CRON -> {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             LabeledTextField(
+                                enabled = enabled,
                                 label = YuyuStrings.t("Cron expression"),
                                 value = cronText,
                                 onValueChange = {
@@ -3726,6 +3741,7 @@ internal fun TimeOfDayPicker(
     onChange: (Int, Int) -> Unit,
     label: String = YuyuStrings.t("Time"),
     showPresets: Boolean = true,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3743,21 +3759,21 @@ internal fun TimeOfDayPicker(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                StepperIconButton(label = "−", onClick = { onChange((hour + 23) % 24, minute) })
+                StepperIconButton(enabled = enabled, label = "−", onClick = { onChange((hour + 23) % 24, minute) })
                 Text(
                     text = "%02d".format(Locale.US, hour),
                     style = YuyuType.mono.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
                 )
-                StepperIconButton(label = "+", onClick = { onChange((hour + 1) % 24, minute) })
+                StepperIconButton(enabled = enabled, label = "+", onClick = { onChange((hour + 1) % 24, minute) })
                 Text(text = ":", style = YuyuType.mono, color = colors.ink2)
-                StepperIconButton(label = "−", onClick = { onChange(hour, (minute + 55) % 60) })
+                StepperIconButton(enabled = enabled, label = "−", onClick = { onChange(hour, (minute + 55) % 60) })
                 Text(
                     text = "%02d".format(Locale.US, minute),
                     style = YuyuType.mono.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
                 )
-                StepperIconButton(label = "+", onClick = { onChange(hour, (minute + 5) % 60) })
+                StepperIconButton(enabled = enabled, label = "+", onClick = { onChange(hour, (minute + 5) % 60) })
             }
         }
         if (showPresets) {
@@ -3770,6 +3786,7 @@ internal fun TimeOfDayPicker(
                 listOf(8 to 0, 9 to 0, 12 to 0, 17 to 0, 22 to 0, 2 to 0).forEach { (h, m) ->
                     val presetLabel = "%02d:%02d".format(Locale.US, h, m)
                     FilterChipPill(
+                        enabled = enabled,
                         label = presetLabel,
                         selected = hour == h && minute == m,
                         onClick = { onChange(h, m) },
@@ -3808,6 +3825,7 @@ private fun PermissionScopeSelector(
     onFullAccess: (Boolean) -> Unit = {},
     permissionMode: String? = null,
     onSelectLevel: ((PermissionScope.Level) -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3830,6 +3848,7 @@ private fun PermissionScopeSelector(
             PermissionScope.Level.COMMANDS -> "commands"
         }
         YuyuSegmentedControl(
+            enabled = enabled,
             options = levelOptions,
             selected = selectedKey,
             onSelect = { picked ->
@@ -3860,7 +3879,7 @@ private fun PermissionScopeSelector(
                 YuyuSwitch(
                     checked = botFullAccess,
                     onCheckedChange = onFullAccess,
-                    enabled = accessEnabled,
+                    enabled = enabled && accessEnabled,
                     label = fullAccessLabel,
                 )
             }
@@ -3887,6 +3906,7 @@ private fun PermissionScopeSelector(
             modifier = Modifier
                 .fillMaxWidth()
                 .kettuSwitchRow(
+                    enabled = enabled,
                     checked = scope.web,
                     onCheckedChange = { onChange(scope.copy(web = it)) },
                 ),
@@ -3900,6 +3920,7 @@ private fun PermissionScopeSelector(
             )
             YuyuSwitch(
                 checked = scope.web,
+                enabled = enabled,
                 onCheckedChange = { onChange(scope.copy(web = it)) },
                 decorative = true,
             )
@@ -3912,6 +3933,7 @@ private fun TimeLimitSelector(
     minutes: Int,
     onChange: (Int) -> Unit,
     isZh: Boolean,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3933,6 +3955,7 @@ private fun TimeLimitSelector(
                     tr(isZh, "${limit}m", "$limit 分钟")
                 }
                 FilterChipPill(
+                    enabled = enabled,
                     label = label,
                     selected = minutes == limit,
                     onClick = { onChange(limit) },
@@ -4185,6 +4208,7 @@ private fun FilterChipPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -4198,7 +4222,7 @@ private fun FilterChipPill(
                 if (selected) colors.control.copy(alpha = 0.35f) else colors.line,
                 shape,
             )
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -4243,6 +4267,7 @@ private fun PickerRow(
     label: String,
     value: String,
     leading: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -4250,7 +4275,7 @@ private fun PickerRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -4279,6 +4304,7 @@ internal fun LabeledTextField(
     singleLine: Boolean,
     monospace: Boolean = false,
     minHeightDp: Int = 42,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4300,6 +4326,7 @@ internal fun LabeledTextField(
                 )
             }
             BasicTextField(
+                enabled = enabled,
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = singleLine,

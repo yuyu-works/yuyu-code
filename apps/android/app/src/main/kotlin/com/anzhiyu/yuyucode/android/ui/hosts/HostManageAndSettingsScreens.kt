@@ -377,7 +377,6 @@ private fun HostAgentsManagePage(
     val scope = rememberCoroutineScope()
 
     var agents by remember(host) { mutableStateOf<List<AgentStatus>>(hostUi.agents) }
-    var settings by remember { mutableStateOf<HostSettings?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var showAddSheet by remember { mutableStateOf(false) }
@@ -387,9 +386,8 @@ private fun HostAgentsManagePage(
         error = null
         runCatching {
             val fetched = if (checkUpdates) host.client.checkAgentUpdates() else host.client.agents()
-            val cfg = runCatching { host.client.hostSettings() }.getOrNull()
+            host.refreshHostSettings()
             agents = fetched
-            if (cfg != null) settings = cfg
             host.refreshAll()
         }.onFailure { error = it.message ?: YuyuStrings.t("Could not load agents") }
         loading = false
@@ -496,6 +494,10 @@ private fun HostAgentsManagePage(
                             }
                         }
                     }
+                }
+
+                hostUi.limitPolicy?.takeIf { it.defaultWait != null }?.let { policy ->
+                    item { AgentLimitSettings(app, host, policy, agents) }
                 }
 
                 // 引导进入 Harnesses 安装或更新
@@ -8577,6 +8579,9 @@ fun AgentDetailScreen(
 
                 // New sessions: default start mode & Kettu tools (1:1 parity with iOS AgentPage)
                 val currentSettings = settings
+                hostUi.limitPolicy?.takeIf { it.rules != null }?.let { policy ->
+                    item { AgentLimitSettings(app, host, policy, listOf(a), detail = true) }
+                }
                 val modeHostVersion = hostUi.effectiveVersion?.takeIf { it.isNotBlank() } ?: fallbackHostVersion
                 val modeEntry = hostUi.agentOptions.firstOrNull { it.agentId == a.id }
                 val modeChoices: List<ConfigOption.Choice> =

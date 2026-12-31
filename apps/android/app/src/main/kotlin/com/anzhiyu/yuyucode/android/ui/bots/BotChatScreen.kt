@@ -3659,6 +3659,11 @@ fun BotChatScreen(
                 null
             },
             onOpenBotPage = { onNavigate(AppRoute.BotPage(host.id, bot.id)) },
+            onCopySessionId = { id ->
+                if (com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard(context, null, id)) {
+                    app.showToast(YuyuStrings.t("Copied the session ID"))
+                }
+            },
             onRenameCurrent = {
                 rename = BotRename(currentChat?.title.orEmpty())
             },

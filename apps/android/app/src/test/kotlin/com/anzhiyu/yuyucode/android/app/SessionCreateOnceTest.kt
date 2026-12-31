@@ -135,7 +135,7 @@ class SessionCreateOnceTest {
                     type = "image",
                     name = name,
                     mimeType = mimeType,
-                    size = bytes.size,
+                    size = bytes.size.toLong(),
                 ),
                 source = saved,
             )

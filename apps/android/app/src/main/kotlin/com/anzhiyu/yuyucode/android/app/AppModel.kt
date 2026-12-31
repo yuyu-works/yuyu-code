@@ -418,6 +418,7 @@ class AppModel(val context: Context) {
         saveState = { key, state -> saveGenUiDraftState(key, state) },
     )
     private val prefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
+        .also(ReadingStore::bind)
     internal val newSessionWorkspaces = NewSessionWorkspaces(
         read = { prefs.getStringSet(KEY_NEW_SESSION_WORKSPACES, emptySet())?.toSet() ?: emptySet() },
         write = { keys -> prefs.edit().putStringSet(KEY_NEW_SESSION_WORKSPACES, HashSet(keys)).apply() },

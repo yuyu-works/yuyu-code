@@ -1108,6 +1108,7 @@ fun BotChatSwitcherSheet(
     onFindInChat: (() -> Unit)? = null,
     onOpenSideChat: (() -> Unit)? = null,
     onOpenBotPage: () -> Unit,
+    onCopySessionId: (String) -> Unit,
     onRenameCurrent: () -> Unit,
     onSetDefaultCurrent: () -> Unit,
     onArchiveCurrent: () -> Unit,
@@ -1389,6 +1390,18 @@ fun BotChatSwitcherSheet(
                         rows++
                     }
                     val shownSession = currentChat.sessionId?.takeIf { it.isNotBlank() }
+                    currentChat.copyableSessionId(shownSession?.let { sessionsById[it] })?.let { id ->
+                        if (rows > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        BotSwitcherActionRow(
+                            icon = YuyuIcon.Copy,
+                            title = YuyuStrings.t("Copy session ID"),
+                            onClick = {
+                                onDismiss()
+                                onCopySessionId(id)
+                            },
+                        )
+                        rows++
+                    }
                     if (isOnline && (!currentChat.archived || shownSession != null)) {
                         if (rows > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
                         BotSwitcherActionRow(

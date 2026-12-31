@@ -526,6 +526,12 @@ data class BotChat(
     val unread: Boolean? = null,
     val titleManuallySet: Boolean? = null,
 ) {
+    /** Session tools use the agent's ID once the computer supplies it. */
+    fun copyableSessionId(summary: SessionSummary?): String? {
+        val own = sessionId?.takeIf { it.isNotBlank() } ?: return null
+        return summary?.takeIf { it.id == own }?.acpSessionId?.takeIf { it.isNotBlank() } ?: own
+    }
+
     /** An action opened for an earlier session must not mark its replacement. */
     fun readTarget(shownSessionId: String?): String? =
         sessionId?.takeIf { it.isNotBlank() && it == shownSessionId }

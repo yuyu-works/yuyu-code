@@ -113,6 +113,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.anzhiyu.yuyucode.kit.model.offersSignInHelp
 import com.anzhiyu.yuyucode.android.ui.usage.usageNamesHidden
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -1328,7 +1329,10 @@ fun SessionScreen(
         }
     }
 
+    val sentFiles = remember(host, sessionRef.sessionId, sessionProjectRoots) { SentFiles(host, sessionProjectRoots) }
+    sentFiles.Preview(app)
     CompositionLocalProvider(
+        LocalSentFiles provides sentFiles,
         LocalYuyuHazeState provides hazeState,
         LocalGivenAnswers provides sessionState.answers,
     ) {
@@ -2410,6 +2414,12 @@ fun SessionScreen(
                         item(key = "session_start_failure", contentType = "session_start_failure") {
                             SessionStartFailureRow(
                                 state = startFailure,
+                                showSignInHelp = startFailure.offersSignInHelp(
+                                    archived = isArchived || resolvedProject?.archivedAt != null,
+                                    unreadable = summary?.worktree?.isUnreadable == true,
+                                    hasAgent = currentAgent != null && currentAgent.registered != false &&
+                                        currentAgent.disabled != true && currentAgent.uninstalled != true && !hideAccountNames,
+                                ),
                                 sessionId = sessionRef.sessionId,
                                 agentName = currentAgent?.name ?: agentId,
                                 hostName = hostState.name,

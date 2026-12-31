@@ -19,6 +19,9 @@ sealed interface SessionStartFailure {
     }
 }
 
+fun SessionStartFailure.offersSignInHelp(archived: Boolean, unreadable: Boolean, hasAgent: Boolean): Boolean =
+    this == SessionStartFailure.SignedOut && !archived && !unreadable && hasAgent
+
 fun resolveSessionStartFailure(
     status: SessionStatus?,
     origin: SessionOrigin?,

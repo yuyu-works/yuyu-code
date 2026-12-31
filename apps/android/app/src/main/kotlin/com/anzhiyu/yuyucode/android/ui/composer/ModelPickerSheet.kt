@@ -103,6 +103,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.ReadingStore
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.ModelPickerProviderSelection
 import com.anzhiyu.yuyucode.android.app.SessionModel
@@ -2640,6 +2641,7 @@ fun SessionInfoSheet(
         promptCacheSnapshot,
         sessionState.isRunning,
         cacheNowMs,
+        ReadingStore.current.kmb,
         YuyuStrings.currentLocale,
     ) {
         buildPromptCacheInfoPresentation(
@@ -3722,6 +3724,7 @@ internal fun formatCompactTokenCount(count: Int): String =
     formatCompactTokenCount(count.toLong())
 
 internal fun formatCompactTokenCount(count: Long): String {
+    ReadingStore.compactTokens(count)?.let { return it }
     val sign = if (count < 0L) "-" else ""
     val absVal = kotlin.math.abs(count.toDouble())
     return when {

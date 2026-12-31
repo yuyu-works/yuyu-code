@@ -5163,10 +5163,12 @@ private fun ContentRefPreview(
                     onOpenImage = onOpenImage,
                 )
             } else {
+                val sentFiles = LocalSentFiles.current
                 SmallRefChip(
                     icon = if (att.isImageAttachment()) YuyuIcon.Image else YuyuIcon.Attach,
                     label = att.name,
-                    onClick = att.sentFileTarget()?.let { path -> { onOpenFile(path) } },
+                    onClick = sentFiles?.action(host, sessionId, att, onOpenFile)
+                        ?: att.sentFileTarget()?.let { path -> { onOpenFile(path) } },
                 )
             }
         }
