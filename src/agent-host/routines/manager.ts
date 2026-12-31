@@ -1,6 +1,5 @@
 // The routines: their JSON file, the runs they record, and the lifecycle of each run.
 
-import { raceAbort } from '../race-abort'
 import {
   template,
   type MessageTemplate,
@@ -100,6 +99,7 @@ import {
   deleteRoutineSessions,
   disableRoutineForDelete,
   haltPendingRunsForDelete,
+  stopForSync,
 } from './delete'
 import {
   asSynced,
@@ -1188,19 +1188,18 @@ export class RoutinesManager {
    */
   private async stopRun(routine: Routine, live: LiveRun): Promise<void> {
     live.intent ??= 'cancelled'
-    this.stopClock(live)
-    const { sessionId } = live.run
-    if (sessionId) {
-      await this.deps.sessions.stop?.(sessionId)?.catch((error: unknown) => {
-        this.deps.log('warn', `Could not stop the run's turn: ${messageOf(error)}`)
-      })
-      // Once published, startup and its saved session belong to this cleanup.
-      if (live.creating)
-        await raceAbort(
-          live.creating.catch(() => {}),
-          live.abort?.signal,
-        )
-    } else live.abort?.abort()
+    this.pauseWorking(live)
+    try {
+      await stopForSync(live, this.deps.sessions, this.deps.log)
+    } catch (error) {
+      live.ended = true
+      // Shutdown writes its own interrupted record. Otherwise leave this run for the next sync.
+      if (!this.stopped)
+        this.publishRunState({ ...live.run, status: 'interrupted', endedAt: this.now() })
+      throw error
+    } finally {
+      this.stopClock(live)
+    }
     const run: RoutineRun = { ...live.run, status: 'cancelled', endedAt: this.now() }
     this.persist(run)
     this.emit(run)
@@ -2146,6 +2145,7 @@ export class RoutinesManager {
                 worktreeText: routine.name,
               }
             : {}),
+          keepSavedOnAbort: () => !!live.deletedElsewhere && !!live.run.sessionId,
           ...(live.abort ? { signal: live.abort.signal } : {}),
         })
         live.creating = creating
@@ -2574,6 +2574,7 @@ export class RoutinesManager {
 
   private async reachLimit(live: LiveRun): Promise<void> {
     if (this.runs.get(live.run.id) !== live) return
+    if (live.deletedElsewhere && live.creating && live.intent) return live.abort?.abort()
     if (!isTimedStatus(live.run.status) || live.intent) return
     const starting = live.run.status === 'starting'
     live.intent = 'timed_out'

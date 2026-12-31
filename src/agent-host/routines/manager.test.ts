@@ -41,12 +41,14 @@ import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { trustedBotWorkSource } from '../sessions/native-caller'
+import { RunRemovals } from '../sessions/run-removals'
 import {
   returnedFile,
   routinesFile,
   sessionsFile,
   type JsonFile,
   type RoutinesFile,
+  type SessionRecord,
 } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
@@ -5292,6 +5294,68 @@ describe('deleting routines with many historical runs (#11588)', () => {
 })
 
 describe('starting run time limits', () => {
+  it('bounds shared sync cleanup by the remaining start time and releases waiting writes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const start = deferred()
+    const h = setup({ timings: { minuteMs: 1000 }, onCreated: () => start.promise })
+    try {
+      const earlier = { id: 'earlier', routine: { routineId: ID } } as SessionRecord
+      const write = vi.fn()
+      const removals = new RunRemovals(new Map([[earlier.id, earlier]]), new Map(), {
+        assertUserWritable: write,
+      })
+      h.sessions.watchRemovals = (id) => removals.watch(id)
+      await h.manager.load()
+      const run = await h.manager.runNow(ID)
+      await settle()
+      const [sessionId] = h.live
+      const signal = h.createdRuns[0]!.signal!
+      await vi.advanceTimersByTimeAsync(45_000)
+      h.setNow(NOW + 45_000)
+      const done: string[] = []
+      const wait = (name: string, promise: Promise<unknown>) =>
+        promise.then(
+          () => done.push('unexpected success'),
+          () => done.push(name),
+        )
+      const first = wait('first', h.manager.syncDeleteTemplate(ID))
+      const second = wait('second', h.manager.syncDeleteTemplate(ID))
+      const writing = wait('write', removals.beforeWrite(earlier.id)!)
+      await settle()
+      expect(h.stoppedSessions).toEqual([sessionId])
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(done).toEqual([])
+      expect(signal.aborted).toBe(false)
+      h.setNow(NOW + 61_000)
+      await vi.advanceTimersByTimeAsync(1001)
+      await settle()
+      expect([...done].sort()).toEqual(['first', 'second', 'write'])
+      await Promise.all([first, second, writing])
+      expect(signal.aborted).toBe(true)
+      expect(write).not.toHaveBeenCalled()
+      expect(removals.beforeWrite(earlier.id)).toBeUndefined()
+      expect(h.store.runs.get(run.id)).toMatchObject({ sessionId, status: 'interrupted' })
+      expect((await h.manager.list()).routines).toHaveLength(1)
+      const next = await h.manager.runNow(ID)
+      await settle()
+      expect(h.createdRuns).toHaveLength(2)
+      start.resolve()
+      await settle()
+      expect(
+        h.runEvents.filter((item) => item.id === run.id && item.endedAt !== null),
+      ).toHaveLength(1)
+      expect(h.stoppedSessions).toEqual([sessionId])
+      expect(h.cancelledSessions).toEqual([])
+      expect(h.deletedSessions).toEqual([])
+      expect(h.keptSessions.size).toBe(0)
+      expect(h.shown.get(ID)?.activeRun?.id).toBe(next.id)
+    } finally {
+      start.resolve()
+      await h.manager.shutdown()
+      vi.useRealTimers()
+    }
+  })
+
   it('times out runs stuck in starting, frees slots for queued runs, and cleans up a late createRun session', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
