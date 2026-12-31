@@ -124,6 +124,7 @@ export class DesktopChoices {
   jpeg = false;
   viewOnly = false;
   screen?: number;
+  displayId?: number;
   /** The desktop that was in control when its connection failed. */
   lostId = '';
   replaces?: string;
@@ -364,6 +365,7 @@ export class RemoteDesktopViewer {
   private readonly displays = new Map<number, DesktopEvent>();
   private presentation?: () => void;
   private initialPicture = true;
+  private returning = false;
   private missingDisplay = false;
   private interruption?: DisplayInterruption;
   private captureOffsetUs?: number;
@@ -485,7 +487,7 @@ export class RemoteDesktopViewer {
     this.client = client;
     this.modern = binding.link.features.includes(REMOTE_DESKTOP_REPLACES);
     this.replacing = this.modern && !!choices.replaces;
-    this.state.screen = choices.screen ?? 0;
+    this.returning = choices.screen !== undefined;
     this.state.quality = choices.quality;
     this.locked = choices.viewOnly;
     this.deadline(12000);
@@ -504,7 +506,9 @@ export class RemoteDesktopViewer {
       };
       if (this.replacing) params.replaces = choices.replaces;
       if (choices.jpeg) params.codec = 'jpeg';
-      if (choices.screen !== undefined) params.displayIndex = choices.screen;
+      if (this.returning && Array.isArray(status?.displays)) {
+        params.displayIndex = this.returnScreen(this.listDisplays(status.displays));
+      }
       const options = binding.options;
       options.bypassPeerBackoff = retry;
       options.now = () => this.output.nowMs();
@@ -563,6 +567,7 @@ export class RemoteDesktopViewer {
         if (this.closed) { session.close(); return; }
         this.binary = session;
         this.id = session.viewerId;
+        if (this.selecting !== undefined) this.send(session.selectDisplay(this.selecting));
         choices.replaces = this.id;
         if (this.ready && !this.presentation) {
           this.live();
@@ -782,13 +787,14 @@ export class RemoteDesktopViewer {
         if (!this.ready) this.awaitPicture();
         if (!this.ready) this.trace?.mark('ready');
         this.ready = true;
+        this.correctScreen(screens);
         const pending = this.earlyVideo;
         this.earlyVideo = [];
         const before = this.interruption?.queuedBefore ?? 0;
         pending.forEach((packet, index) => this.video(packet, index >= before));
         if (this.closed) return;
         this.allowWake();
-      }
+      } else this.correctScreen(screens);
     }
     if (type === 'session.ready' || type === 'mode.changed') {
       this.mode(e.mode === 'control' ? 'control' : 'view', e);
@@ -950,7 +956,6 @@ export class RemoteDesktopViewer {
       if (!this.state.previousNode || !sameRdNode(previous, target.node)) return false;
     } else {
       if (!this.streaming() || this.state.route !== 'rdRelay') return false;
-      this.choices.screen = this.state.screen;
       if (this.state.control) this.choices.lostId = this.id;
     }
     this.choices.change = { target, previous, save, sameSession };
@@ -1517,7 +1522,7 @@ export class RemoteDesktopViewer {
 
   private listDisplays(rows: DesktopEvent[], active?: number): number[] {
     // Some hosts never list screens, or acknowledge a switch by index alone.
-    if (!rows.length && this.displays.size && (active === undefined || active !== this.selecting)) {
+    if (!rows.length && (this.displays.size || this.returning) && (active === undefined || active !== this.selecting)) {
       this.loseDisplay();
     }
     const screens: number[] = [];
@@ -1529,6 +1534,21 @@ export class RemoteDesktopViewer {
       this.displays.set(row.index, row);
     }
     return screens;
+  }
+
+  private returnScreen(screens: number[]): number | undefined {
+    const id = this.choices.displayId;
+    const matches = screens.filter(i => id !== undefined && displayId(this.displays.get(i)) === id);
+    return matches.length === 1 ? matches[0] : screens.find(i => this.displays.get(i)?.primary === true) ?? screens[0];
+  }
+
+  private correctScreen(screens: number[]): boolean {
+    if (!this.returning || this.selecting !== undefined || !screens.length) return false;
+    const index = this.returnScreen(screens);
+    if (index === undefined || index === this.state.screen) return false;
+    this.state.screens = screens;
+    this.requestDisplay(index);
+    return true;
   }
 
   private locateDisplay(screens: number[], index?: number, id?: number): number | undefined {
@@ -1550,6 +1570,7 @@ export class RemoteDesktopViewer {
 
   private displayStatus(rows: DesktopEvent[]): void {
     const screens = this.listDisplays(rows);
+    if (this.correctScreen(screens)) return;
     if (!screens.length) {
       if (this.missingDisplay) this.publish();
       return;
@@ -1639,7 +1660,6 @@ export class RemoteDesktopViewer {
     if (this.streaming()) this.deadline(15000);
     this.selecting = undefined;
     this.selectedId = receiptId;
-    this.choices.screen = index;
     this.state.screen = index;
     this.frames = 0;
     this.localFps = 0;
@@ -1664,6 +1684,11 @@ export class RemoteDesktopViewer {
       }
       this.clearDecodeRetry();
       this.presentation = undefined;
+      this.returning = false;
+      this.choices.screen = this.state.screen;
+      const id = this.selectedId ?? displayId(this.displays.get(this.state.screen));
+      this.choices.displayId = Array.from(this.displays.values()).filter(row => displayId(row) === id).length > 1 ?
+        undefined : id;
       if (this.streaming() && !this.initialPicture) {
         clearTimeout(this.timeout);
         this.publish();
@@ -1681,8 +1706,14 @@ export class RemoteDesktopViewer {
   }
 
   selectDisplay(index: number): void {
-    if (this.closed || !this.ready || !this.streaming() || index === this.state.screen ||
+    if (this.closed || !this.ready || (!this.streaming() && !this.returning) ||
+        (index === this.state.screen && this.selecting === undefined) ||
         !this.state.screens.includes(index)) return;
+    this.returning = false;
+    this.requestDisplay(index);
+  }
+
+  private requestDisplay(index: number): void {
     this.leaveDisplay();
     if (this.binary) this.releaseButtons();
     this.selecting = index;
