@@ -171,7 +171,7 @@ class RemoteDesktopClipboardShare(
     }
 
     /** The user pasted. Gives false when the computer is to paste what it has itself. */
-    fun paste(): Boolean {
+    fun paste(onUnavailable: () -> Unit = {}): Boolean {
         if (!active()) return false
         val stamp = phone.pasteStamp(images?.available == true && !screenLocked)
         if (stamp == null || stamp == both) return false
@@ -179,7 +179,7 @@ class RemoteDesktopClipboardShare(
         val held = phone.read() ?: return false
         if (held.text.isEmpty()) {
             if (held.sensitive || screenLocked) return false
-            return images?.paste(stamp, held.image ?: return false) == true
+            return images?.paste(stamp, held.image ?: return false, onUnavailable) == true
         }
         cancelImage()
         if (held.text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {

@@ -561,10 +561,12 @@ internal class RemoteDesktopSessionController(
     }
 
     /** The user pasted. Gives false when the computer is to paste what its own clipboard holds. */
-    fun pasteFromPhone(): Boolean = clipboard?.paste() == true
+    fun pasteFromPhone(onUnavailable: () -> Unit = {}): Boolean = clipboard?.paste(onUnavailable) == true
 
     fun pasteShortcut(key: RemoteKey, mac: Boolean): Boolean =
-        key == shortcutKey(RemoteDesktopShortcut.PASTE, mac) && pasteFromPhone()
+        key == shortcutKey(RemoteDesktopShortcut.PASTE, mac) && pasteFromPhone {
+            sendInput(RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers))
+        }
 
     fun cancelImage() { clipboard?.cancelImage() }
 
@@ -572,7 +574,7 @@ internal class RemoteDesktopSessionController(
         val state = _uiState.value
         val session = binarySession ?: return false
         return !stopped && !pausedByLifecycle && !session.isClosed && state.viewerId == session.viewerId &&
-            state.sharesClipboard && state.canControl && !state.hostWait.locked &&
+            state.sharesClipboard && state.canControl &&
             (state.activeController == null || state.activeController.viewerId == state.viewerId)
     }
 

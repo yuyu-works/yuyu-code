@@ -335,6 +335,24 @@ class RemoteDesktopClipTransferTest {
     }
 
     @Test
+    fun unreadableUriPastesThereOnlyWhileTheTargetIsUnchanged() = exercise {
+        var shortcuts = 0
+        load = { throw SecurityException() }
+        assertTrue(share.paste { shortcuts++ })
+        while (reads == 0) delay(1)
+        assertEquals(1, shortcuts)
+        val gate = CompletableDeferred<ByteArray?>()
+        load = { gate.await() }
+        assertTrue(share.paste { shortcuts++ })
+        while (reads < 2) delay(1)
+        share.noteInput(RemoteDesktopInputEvent.Text("new target"))
+        gate.complete(null)
+        offer(12)
+        assertEquals(1, shortcuts)
+        assertTrue(control.events.tryReceive().isFailure)
+    }
+
+    @Test
     fun oversizeUnavailableAndHostLimitKeepTheNextPasteAvailable() = exercise {
         load = { throw ClipImageTooLarge() }
         assertTrue(share.paste())

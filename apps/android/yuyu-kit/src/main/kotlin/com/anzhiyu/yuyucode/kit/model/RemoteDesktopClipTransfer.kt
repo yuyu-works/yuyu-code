@@ -100,7 +100,7 @@ internal class RemoteDesktopClipTransfer(
 
     fun pending(stamp: Long) = item?.stamp == stamp
 
-    fun paste(stamp: Long, load: suspend () -> ByteArray?): Boolean {
+    fun paste(stamp: Long, load: suspend () -> ByteArray?, onUnavailable: () -> Unit): Boolean {
         val link = path ?: return false
         if (!active()) return false
         cancel()
@@ -110,7 +110,19 @@ internal class RemoteDesktopClipTransfer(
         turn.work = scope.launch {
             try {
                 if (!link.ready.await() || !current(link, turn)) return@launch
-                val bytes = storage.withLock { load() } ?: return@launch
+                val bytes = try {
+                    storage.withLock { load() }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (large: ClipImageTooLarge) {
+                    throw large
+                } catch (_: Exception) {
+                    null
+                }
+                if (bytes == null) {
+                    if (current(link, turn) && before == focus && phone.stamp == stamp) onUnavailable()
+                    return@launch
+                }
                 if (bytes.size > CLIP_MAX_BYTES) throw ClipImageTooLarge()
                 val info = withContext(Dispatchers.Default) { clipHeader(bytes) } ?: return@launch
                 if (!info.valid) throw ClipImageTooLarge()
@@ -120,10 +132,6 @@ internal class RemoteDesktopClipTransfer(
                 turn.offered = link.send(ClipFrame.offer(turn.id, info, bytes.size, before == focus))
             } catch (_: ClipImageTooLarge) {
                 if (current(link, turn)) say(Notice.IMAGE_LARGE)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                // The provider can withdraw a URI while it is being read.
             } finally {
                 if (item === turn && !turn.offered) clear()
             }
@@ -147,9 +155,17 @@ internal class RemoteDesktopClipTransfer(
             }
             val turn = start(frame.id, null)
             turn.image = image
-            val data = storage.withLock {
-                if (!current(link, turn)) return
-                withContext(Dispatchers.Default) { ByteArray(frame.value.toInt()) }
+            val data = try {
+                storage.withLock {
+                    if (!current(link, turn)) return
+                    withContext(Dispatchers.Default) { ByteArray(frame.value.toInt()) }
+                }
+            } catch (_: OutOfMemoryError) {
+                if (current(link, turn)) {
+                    cancel()
+                    say(Notice.IMAGE_LARGE)
+                }
+                return
             }
             if (!current(link, turn)) return
             turn.bytes = data

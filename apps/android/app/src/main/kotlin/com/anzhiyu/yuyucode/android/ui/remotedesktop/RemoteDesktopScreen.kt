@@ -773,9 +773,8 @@ fun RemoteDesktopScreen(
                         prefs.showsLatency = shown
                     },
                     onShortcut = { shortcut ->
-                        if (shortcut != RemoteDesktopShortcut.PASTE || !controller.pasteFromPhone()) {
-                            sendKey(shortcutKey(shortcut, isMacHost))
-                        }
+                        val key = shortcutKey(shortcut, isMacHost)
+                        if (!controller.pasteShortcut(key, isMacHost)) sendKey(key)
                     },
                     onQuality = { controller.setQuality(it) },
                     onLocalCursor = { enabled ->

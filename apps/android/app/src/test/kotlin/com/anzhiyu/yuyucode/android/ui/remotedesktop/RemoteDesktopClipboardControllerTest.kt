@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardPart
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
@@ -22,7 +23,9 @@ class RemoteDesktopClipboardControllerTest {
     private class Phone : RemoteDesktopPhoneClipboard {
         var reads = 0
         var writes = 0
+        var imageOnly = false
         override var stamp = 1L
+        override fun pasteStamp(images: Boolean): Long? = stamp.takeIf { images || !imageOnly }
         override fun read() = RemoteDesktopPhoneClipboard.Held("words", false).also { reads++ }
         override fun write(text: String): Boolean {
             writes++
@@ -59,9 +62,29 @@ class RemoteDesktopClipboardControllerTest {
     }
 
     @Test
+    fun lockedTextStillUsesDirectTypingWithoutClipboardSharing() = runTest {
+        val h = createHarness(phoneClipboard = Phone())
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            val ready = sampleSessionReady(session.viewerId).copy(clipboard = true)
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = ready)
+            renderVideo(session)
+            notify(h, "screen_locked")
+            assertTrue(h.controller.pasteFromPhone())
+            assertTrue(session.sentMessages.none { it is RemoteDesktopViewerToHostControl.Clipboard })
+            val input = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().single()
+            assertEquals(RemoteDesktopInputEvent.Text("words"), input.event)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun bothDirectionsUseTheLiveViewerAndItsControlAndLifecycle() = runTest {
         for (reason in listOf("view", "other", "disabled", "lock", "pause", "closed", "display")) {
-            val phone = Phone()
+            val phone = Phone().apply { imageOnly = reason == "lock" }
             val h = createHarness(phoneClipboard = phone)
             try {
                 val controller = h.controller

@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.model.ClipFrame
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioOutput
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.nio.ByteBuffer
 
 class RemoteDesktopClipLaneTest {
     private val incoming = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
@@ -116,18 +118,32 @@ class RemoteDesktopClipLaneTest {
         open(readyFirst = false)
         val path = checkNotNull(session.clipPath)
         val request = request()
-        val listener = launch { checkNotNull(session.audioPath).listen { error("Closed before decoding") } }
+        val played = Channel<ShortArray>(Channel.UNLIMITED)
+        val listener = launch {
+            checkNotNull(session.audioPath).listen {
+                object : RemoteDesktopAudioOutput {
+                    override fun decode(payload: ByteArray) = ShortArray(1920) { 800 }
+                    override fun play(samples: ShortArray) { played.trySend(samples) }
+                    override fun reset() = Unit
+                    override fun close() = Unit
+                }
+            }
+        }
         val audio = incoming.receive()
         assertEquals("rd/audio", (audio.target as LaneTarget.Plugin).channel)
+        val sound = audio.accept()
         val clip = request.accept(32768)
         while (!path.connected) delay(1)
         clip.write(ClipFrame(2, 1).encode().also { it[0] = 9 })
         assertTrue(path.frames.receiveCatching().isClosed)
         while (!clip.isClosed) delay(1)
-        assertTrue(listener.isActive)
-        audio.reject()
-        listener.join()
+        val frames = ByteBuffer.allocate(51)
+        repeat(3) { frames.put(1).put(0).putShort(1).putInt(it).putLong(0).put(1) }
+        sound.write(frames.array())
+        assertEquals(800, played.receive()[960].toInt())
         checkPair()
+        sound.end()
+        listener.join()
     }
 
     @Test
