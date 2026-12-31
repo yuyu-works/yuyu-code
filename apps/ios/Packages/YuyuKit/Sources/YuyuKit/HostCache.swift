@@ -293,8 +293,12 @@ public struct HostCache: Sendable {
   /// Clears buffered concurrent events if an in-flight `sessions.list` sync fails or is cancelled.
   /// Only a failure of the current read can leave a gap to retry.
   @discardableResult
-  public mutating func cancelSessionsSync(_ token: SessionsSyncToken) -> Bool {
+  public mutating func cancelSessionsSync(_ token: SessionsSyncToken, error: (any Error)? = nil) -> Bool {
     guard activeSessionsSyncEpoch == token.epoch else { return false }
+    if let error, !Task.isCancelled, ReplyFailure(error)?.stage == .decode {
+      resetSessionsRevision()
+      return true
+    }
     activeSessionsSyncEpoch = nil
     bufferedSessionEvents.removeAll()
     return true

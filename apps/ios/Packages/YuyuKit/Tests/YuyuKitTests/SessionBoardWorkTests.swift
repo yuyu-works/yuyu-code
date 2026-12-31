@@ -81,9 +81,10 @@ import Testing
     let incremental = cache.beginSessionsSync(supportsDelta: true)
     #expect(incremental.since == 7)
     let partial = try HostClient.decodeSessionListSync([
-      "revision": 8, "full": false, "changed": [["id": "a"]], "removed": [],
+      "revision": 8, "full": false, "changed": [["id": "a"], try JSONValue(encoding: child("b"))], "removed": [],
     ])
-    #expect(partial.failure != nil)
+    #expect(partial.failure?.stage == .decode)
+    #expect(partial.sessions.map(\.id) == ["b"])
     cache.finishSessionsSync(incremental, sync: partial)
     cache.markSessionsNeedSync()
     #expect(cache.summaries["a"] != nil)
@@ -95,6 +96,62 @@ import Testing
     let current = cache.beginSessionsSync(supportsDelta: true)
     cache.finishSessionsSync(current, sync: SessionListSync(delta: full, sessions: rows, runState: true))
     #expect(cache.boardListReady)
+  }
+
+  @Test func unreadableDeltaForcesFullReadsAcrossResume() async throws {
+    var cache = HostCache()
+    let full: JSONValue = [
+      "revision": 7, "full": true, "changed": [try JSONValue(encoding: child("a"))], "removed": [],
+    ]
+    let initial = cache.beginSessionsSync(supportsDelta: true)
+    let good = HostClient(channel: CallRecorder(["sessions.list": full]))
+    let baseline = try await good.sessionsSync(since: initial.since)
+    cache.finishSessionsSync(initial, sync: baseline)
+    #expect(cache.boardListReady)
+
+    let ignored: [any Error] = [CancellationError(), HostRequestError(code: "offline", message: "Offline")]
+    for error in ignored {
+      let cancelled = cache.beginSessionsSync(supportsDelta: true)
+      cache.cancelSessionsSync(cancelled, error: error)
+      #expect(cache.boardListReady)
+    }
+
+    let broken: JSONValue = ["revision": 8, "full": false, "changed": [["id": "a"]], "removed": []]
+    let channel = CallRecorder(["sessions.list": broken])
+    let client = HostClient(channel: channel)
+    let oldSuccess = cache.beginSessionsSync(supportsDelta: true)
+    var lastFailure: (any Error)?
+    for since in [7, 0] {
+      let token = cache.beginSessionsSync(supportsDelta: true)
+      do {
+        _ = try await client.sessionsSync(since: token.since)
+        Issue.record("An unreadable list must fail without replacing the cached rows")
+        return
+      } catch {
+        #expect(ReplyFailure(error)?.stage == .decode)
+        lastFailure = error
+        let current = cache.cancelSessionsSync(token, error: error)
+        #expect(current)
+      }
+      #expect(channel.last?.params["since"]?.intValue == since)
+      #expect(!cache.boardListReady)
+      cache.markSessionsNeedSync()
+      let accepted = cache.finishSessionsSync(oldSuccess, sync: baseline)
+      #expect(!accepted)
+      #expect(!cache.boardListReady)
+      #expect(cache.summaries["a"] != nil)
+    }
+
+    let oldFailure = cache.beginSessionsSync(supportsDelta: true)
+    let current = cache.beginSessionsSync(supportsDelta: true)
+    #expect(current.since == 0)
+    let restored = try await good.sessionsSync(since: current.since)
+    cache.finishSessionsSync(current, sync: restored)
+    let accepted = cache.cancelSessionsSync(oldFailure, error: try #require(lastFailure))
+    #expect(!accepted)
+    #expect(cache.boardListReady)
+    let next = cache.beginSessionsSync(supportsDelta: true)
+    #expect(next.since == 7)
   }
 
   @Test func globalResyncWaitsForCurrentListEvenWhenSnapshotArrivesFirst() throws {

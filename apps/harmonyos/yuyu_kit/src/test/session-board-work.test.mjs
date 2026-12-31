@@ -72,6 +72,34 @@ async function missingList(t, succeedOn = Infinity) {
   return { ...app, advance, reads: () => reads };
 }
 
+test('one unreadable delta row keeps the board stale until a full list survives resume', () => {
+  const { wire, work } = boardApp();
+  const answer = (request, result) => wire.receive({ type: 'response', id: request.id, result });
+  const row = { id: 'p', agentId: 'claude', status: 'ready', updatedAt: 100 };
+  const full = { revision: 7, full: true, changed: [row], removed: [] };
+  const broken = { revision: 8, full: false, changed: [{ id: 'p' }], removed: [] };
+  answer(wire.listSessions(), full);
+  assert.equal(work().status, 'live');
+  const oldSuccess = wire.listSessions(7);
+  const request = wire.listSessions(wire.listRevision);
+  assert.equal(request.params.since, 7);
+  assert.equal(answer(request, broken).error.unreadable, true);
+  wire.identify('Mac', 'phone', true);
+  answer(oldSuccess, full);
+  assert.equal(work().status, 'updating');
+  assert.equal(wire.needsSessionsSync, true);
+  assert.equal(wire.listRevision, undefined);
+  const again = wire.listSessions(wire.listRevision);
+  assert.deepEqual(again.params, {});
+  assert.equal(answer(again, [{ id: 'p' }]).error.unreadable, true);
+  assert.equal(work().status, 'updating');
+  const oldFailure = wire.listSessions();
+  answer(wire.listSessions(), { ...full, revision: 9 });
+  answer(oldFailure, broken);
+  assert.equal(wire.listRevision, 9);
+  assert.equal(work().status, 'live');
+});
+
 test('visible board recovers after two list failures without leaving the session', async t => {
   const { advance, reads, work, store } = await missingList(t, 3);
   await advance(499);

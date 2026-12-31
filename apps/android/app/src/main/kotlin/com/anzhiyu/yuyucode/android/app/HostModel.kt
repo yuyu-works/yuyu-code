@@ -3297,6 +3297,14 @@ class HostModel(
                 anyDataApplied = true
             } else if (sessionsResult != null && sessionsResult.isFailure) {
                 anyCoreFailed = true
+                if (sessionsResult.exceptionOrNull() is kotlinx.serialization.SerializationException &&
+                    sessionsSyncEpoch.get() == startSessionsSyncEpoch
+                ) {
+                    sessionsRevision = null
+                    sessionsNeedsBaselineSync = true
+                    hasLiveSessions = false
+                    _state.update { it.copy(sessionListPending = true) }
+                }
                 if (!allowFallbackMerge) {
                     failedRetryDomains.add(ListDomain.SESSIONS)
                 } else if (sessionsNeedsBaselineSync && sessionsSyncEpoch.get() == startSessionsSyncEpoch) {
