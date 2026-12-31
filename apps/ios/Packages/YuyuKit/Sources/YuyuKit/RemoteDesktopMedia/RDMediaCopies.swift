@@ -154,6 +154,7 @@ struct RDMediaCursorGate {
     if let image = state["image"] {
       guard let id = image.stringValue, images.contains(id) else { return nil }
     }
-    return reliable(state) ? state : nil
+    guard reliable(state) else { return nil }
+    return state
   }
 }

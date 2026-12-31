@@ -63,7 +63,7 @@ import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PageHead } from '@renderer/features/shell/top-bar'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
-import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
+import { AwayContent, HostAwayNotice } from '@renderer/features/shell/window-host-away'
 import { CardSlot } from '@renderer/features/slots/card-slot'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, bytes, clockTime, currencyName, longAgo, tokens } from '@renderer/lib/format'
@@ -261,6 +261,8 @@ function Page() {
   const page = useUsageStore((s) => s.page ?? s.preview)
   const preview = useUsageStore((s) => s.preview !== null)
   const error = useUsageStore((s) => s.error)
+  const hasTile = useUsageStore((s) => !!s.tile)
+  const tileMissing = useUsageStore((s) => s.tileMissing)
   const rangeKind = useUsageStore((s) => s.filters.range.kind)
   const narrowed = useUsageStore(
     (s) =>
@@ -307,6 +309,10 @@ function Page() {
     () => (page && places ? pageOfPlaces(page, places) : page),
     [page, places],
   )
+  // Account filters narrow the body and its export, never the computers in the tile.
+  const sameMissing =
+    shownPage?.missing.length === tileMissing.length &&
+    tileMissing.every((host) => shownPage.missing.includes(host))
   const waiting = useWaiting(page) && !away
 
   const daily = page?.summary.days
@@ -426,7 +432,8 @@ function Page() {
   }, [])
 
   const empty = !!page && page.summary.first === null && !narrowed
-  const usageBare = (away && !page) || unavailable || empty
+  const firstRun = empty && !error && !preview && !page.missing.length && !tileMissing.length
+  const usageBare = (away && (!page || empty)) || unavailable || firstRun
   const showToolbar = view === 'usage' ? !usageBare : !wallets.only && quota.summary.kind !== 'none'
   const cornerStyle =
     phone && cornerControlsWidth != null
@@ -451,21 +458,18 @@ function Page() {
   let panelBody: ReactNode
   if (view === 'quota') {
     panelBody = (
-      <>
-        {awayHost !== null && <WindowHostAway hostId={awayHost.id} read={quota.cards.length > 0} />}
-        <AwayContent away={away}>
-          <QuotaView
-            wallets={wallets}
-            board={board}
-            quota={quota}
-            away={away}
-            scrollRoot={scroller}
-          />
-        </AwayContent>
-      </>
+      <AwayContent away={away}>
+        <QuotaView
+          wallets={wallets}
+          board={board}
+          quota={quota}
+          away={away}
+          scrollRoot={scroller}
+        />
+      </AwayContent>
     )
-  } else if (away && !page) {
-    panelBody = <WindowHostAway hostId={awayHost.id} read={false} />
+  } else if (away && (!page || empty)) {
+    panelBody = !page && hasTile && <p className="k-u-note">{t('missing.unknown')}</p>
   } else if (unavailable) {
     panelBody = (
       <>
@@ -473,7 +477,7 @@ function Page() {
         <Unavailable />
       </>
     )
-  } else if (empty) {
+  } else if (firstRun) {
     panelBody = (
       <>
         {overview}
@@ -483,14 +487,15 @@ function Page() {
   } else {
     panelBody = (
       <>
-        {awayHost !== null && <WindowHostAway hostId={awayHost.id} read />}
         {error && <ReadFailed error={error} kept={!!page} />}
         {page && importing && <ImportProgress alone={false} />}
         {page && <ExternalLogsBanner />}
         <AwayContent away={away}>
-          {shownPage && <MissingHosts page={shownPage} />}
+          {!away && shownPage && !sameMissing && (
+            <MissingHosts missing={shownPage.missing} unread={shownPage.unread} />
+          )}
           {overview}
-          {shownPage?.unread ? null : shownPage ? (
+          {empty || shownPage?.unread ? null : shownPage ? (
             <Body
               page={shownPage}
               allDays={allDays}
@@ -510,7 +515,7 @@ function Page() {
     <div className="k-u__top-end">
       <ComputerPicker />
       {view === 'usage' && !usageBare && <AgentFilterControl cards={quota.cards} agents={agents} />}
-      {view === 'usage' && (!usageBare || (away && !page)) && <SourcePicker />}
+      {view === 'usage' && (!usageBare || away) && <SourcePicker />}
       {view === 'quota' ? (
         <QuotaRefreshControl
           balance={wallets.only}
@@ -549,9 +554,17 @@ function Page() {
             </header>
           )}
 
+          {awayHost ? (
+            <HostAwayNotice
+              host={awayHost}
+              read={hasTile || !!page || (view === 'quota' && quota.cards.length > 0)}
+            />
+          ) : (
+            <MissingHosts missing={tileMissing} retry={sameMissing ? 'both' : 'tile'} />
+          )}
           <UsageTopCards
             today={day}
-            loading={!unavailable && !empty && !error && !away}
+            loading={!unavailable && !empty && !error && !away && !tileMissing.length}
             board={board}
             quota={quota}
             wallets={wallets}
@@ -1503,7 +1516,7 @@ function ReadFailed({ error, kept }: { error: string; kept: boolean }) {
       mark={<Icon icon={Alert02Icon} size={16} />}
       title={t('error.title')}
       action={
-        <Button size="md" variant="secondary" onClick={() => void loadUsagePage()}>
+        <Button size="md" variant="secondary" onClick={() => void loadUsagePage('manual', false)}>
           {t('error.retry')}
         </Button>
       }

@@ -1019,13 +1019,13 @@ public final class RemoteDesktopBinarySession: Sendable {
     via remote: RemoteChannel,
     params: RemoteDesktopBinaryOpenParams = RemoteDesktopBinaryOpenParams(),
     after last: Route? = nil,
-    networkCost: @escaping NetworkCost = { (false, false) },
     approveNode: (@Sendable (RDNode) async -> Bool)? = nil,
-    isNodeApproved: @escaping @Sendable (RDNode) async -> Bool = { _ in false }
+    isNodeApproved: @escaping @Sendable (RDNode) async -> Bool = { _ in false },
+    networkCost: @escaping NetworkCost = { (false, false) }
   ) -> RemoteDesktopBinarySession {
     open(
       via: remote, params: params, after: last, approvalTimeout: RDViewerBinding.approvalTimeout,
-      networkCost: networkCost, approveNode: approveNode, isNodeApproved: isNodeApproved)
+      approveNode: approveNode, isNodeApproved: isNodeApproved, networkCost: networkCost)
   }
 
   static func open(
@@ -1034,10 +1034,10 @@ public final class RemoteDesktopBinarySession: Sendable {
     after last: Route? = nil,
     approvalTimeout: Duration,
     keepalive: ClientDataLane.Keepalive = .desktop,
-    networkCost: @escaping NetworkCost = { (false, false) },
     approveNode: (@Sendable (RDNode) async -> Bool)? = nil,
     isNodeApproved: @escaping @Sendable (RDNode) async -> Bool = { _ in false },
-    log: @escaping @Sendable (TraceLine) -> Void = { $0.write() }
+    log: @escaping @Sendable (TraceLine) -> Void = { $0.write() },
+    networkCost: @escaping NetworkCost = { (false, false) }
   ) -> RemoteDesktopBinarySession {
     let session = RemoteDesktopBinarySession(log: log, mediaSystem: remote.desktopMedia, networkCost: networkCost)
     let consent = approveNode.map {
