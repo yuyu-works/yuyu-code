@@ -7566,11 +7566,13 @@ export class AgentManager {
     const check = afterSignIn && slot.def.id === 'deveco'
     if (this.isDisabled(agentId)) return check ? { signInCheck: 'unverified' } : undefined
     const before = accountSnapshot(slot)
+    const finish = afterSignIn ? this.codexSignIns.terminalChange(slot) : undefined
     try {
       const run = this.runRefreshAccount(slot, options?.force === true, afterSignIn)
       const result = await trackAccountRefresh(slot, run)
       if (check) return { signInCheck: result ?? 'unverified' }
     } finally {
+      finish?.()
       if (afterSignIn) {
         this.usageLimits.acceptSharedAccount(slot)
         this.emit(slot)

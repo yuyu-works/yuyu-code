@@ -38,6 +38,7 @@ export interface CodexSignInHost {
 /** A sign-in or sign-out that no process is known to have yet. */
 interface Change {
   readonly signedIn: boolean
+  readonly replaceRun: boolean
   /** The run of the agent that was going meanwhile, and the account that run had. */
   readonly run: number
   readonly before: AgentAccount | null
@@ -72,8 +73,10 @@ export class CodexSignIns {
 
   /** Whether to take an account that run `run` reports, rather than one from before a change. */
   takes(slot: Slot, run: number, account: AgentAccount): boolean {
-    this.said.set(slot, { run, account })
     const change = this.changes.get(slot)
+    if (slot.added && run !== slot.runGeneration) return false
+    if (change?.run === run && change.replaceRun) return false
+    this.said.set(slot, { run, account })
     if (change?.run === run) {
       change.same = account.kind !== 'none' && sameAccount(change.before, account)
       if (change.same || account.kind === 'none') return false
@@ -107,6 +110,15 @@ export class CodexSignIns {
     )
   }
 
+  /** A terminal login takes effect in the next process, once the current turn finishes. */
+  terminalChange(slot: Slot): (() => void) | undefined {
+    if (!slot.added || slot.def.id !== 'codex') return
+    const change = this.change(slot, true, true)
+    return () => {
+      change.reading = false
+    }
+  }
+
   /** Return only the current registration. An inconclusive read never falls back to the list. */
   async forRemoval(slot: Slot): Promise<AgentStatus[]> {
     if (!slot.added || slot.def.id !== 'codex') return []
@@ -128,13 +140,23 @@ export class CodexSignIns {
       slot.account === before &&
       this.changes.get(slot) === change
     if (!current() || this.pending(slot)) return []
-    if (runtime && !change && this.confirmed(slot)) return [this.host.status(slot.id)]
+    // A terminal outside the app can update the folder without notifying this process.
     const read = this.readOnce(slot, slot.added.configDir)
     const account = await trackAccountRefresh(slot, read).catch(() => null)
     if (!current() || account?.kind !== 'account' || (!account.id && !account.email?.trim())) {
       return []
     }
     if (before?.id && !account.id && sameAccount(before, account)) return []
+    if (runtime && (!sameAccount(before, account) || before?.id !== account.id)) {
+      // Use the usual idle handoff and ask the user to confirm the new account separately.
+      const finish = this.terminalChange(slot)
+      try {
+        await this.host.replaceProcess(slot)
+      } finally {
+        finish?.()
+      }
+      return []
+    }
     this.changes.delete(slot)
     this.said.set(slot, { run, account })
     this.host.setAccount(slot, account)
@@ -207,11 +229,11 @@ export class CodexSignIns {
     this.change(slot, false)
   }
 
-  private change(slot: Slot, signedIn: boolean): Change {
+  private change(slot: Slot, signedIn: boolean, replaceRun = false): Change {
     const run = slot.runGeneration
     const said = this.said.get(slot)
     const before = said?.run === run ? said.account : slot.account
-    const change: Change = { signedIn, run, before, same: false, reading: signedIn }
+    const change: Change = { signedIn, run, before, same: false, reading: signedIn, replaceRun }
     this.changes.set(slot, change)
     return change
   }

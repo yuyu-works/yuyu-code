@@ -196,6 +196,60 @@ const answered = (window: TestPort, sessionId: string, text: string): Promise<vo
     (entry) => entry.kind === 'agent' && entry.markdown.includes(`answered ${text}`),
   )
 
+it.each(['terminal', 'external'])('verifies the login during a busy %s change', async (mode) => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-change-'))
+  roots.push(root)
+  const store = await SettingsStore.load(root)
+  const folders = new AgentFolders(store, join(root, 'agents'), vi.fn(), () => {}, root)
+  const id = await folders.add('codex', 'Work', null)
+  const { configDir } = store.get().addedAgents[0]!
+  const marker = join(configDir, 'marker')
+  await writeFile(marker, 'keep')
+  await writeFile(join(configDir, 'auth.json'), '{}')
+  const { cli, window, create, host, status } = await start(store)
+  const busy = await create()
+  const long = Promise.withResolvers<'answered'>()
+  cli.long = long.promise
+  await send(window, busy, 'long')
+  await vi.waitFor(() => expect(cli.processes[0]!.asked).toEqual(['long']))
+  const remove = (email: string) => {
+    const hash = createHash('sha256').update(id + '\nemail:' + email).digest('hex')
+    return folders.remove(id, false, undefined, 'legacy:' + hash, (verifyLogin?: AgentId) =>
+      window.request('agents.list', verifyLogin ? { verifyLogin } : undefined),
+    )
+  }
+  try {
+    cli.stored = GRACE
+    await writeFile(join(configDir, 'auth.json'), '{ }')
+    if (mode === 'terminal') {
+      await window.request('agents.refreshAccount', { agentId: id, force: true, afterSignIn: true })
+      expect(host.host.agents.status(id).signInPending).toBe(true)
+    }
+    await expect(remove(ADA)).rejects.toThrow('confirm again')
+    await window.request('agents.refreshAccount', { agentId: id, force: true })
+    await expect(remove(ADA)).rejects.toThrow('confirm again')
+    expect(store.get().addedAgents).toMatchObject([{ id }])
+    expect(await readFile(marker, 'utf8')).toBe('keep')
+    expect(cli.processes[0]!.server.closed).toBe(false)
+  } finally {
+    long.resolve('answered')
+  }
+  await answered(window, busy, 'long')
+  await vi.waitFor(() => expect(cli.processes[0]!.server.closed).toBe(true), { timeout: 10_000 })
+  // The new process can report its account while it is still starting. Wait for a verifiable
+  // registration before the user confirms it once.
+  await vi.waitFor(async () => {
+    expect(await status()).toMatchObject({ email: GRACE, waits: false })
+    const [verified] = await window.request('agents.list', { verifyLogin: id })
+    expect(verified?.account?.email).toBe(GRACE)
+    expect(verified?.signInPending).toBeUndefined()
+  })
+  await remove(GRACE)
+  expect(store.get().addedAgents).toEqual([])
+  expect(await readFile(marker, 'utf8')).toBe('keep')
+  await store.flush()
+})
+
 it.each(['restart', 'disable'])('checks the added Codex login after %s', async (mode) => {
   const root = await mkdtemp(join(tmpdir(), 'codex-registration-'))
   roots.push(root)
