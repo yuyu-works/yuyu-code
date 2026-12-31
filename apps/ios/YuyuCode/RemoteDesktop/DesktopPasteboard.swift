@@ -18,8 +18,10 @@ import YuyuKit
 
   func readImage(change: Int) async -> Data? { await images.read(board, change: change) }
 
-  func writeImage(_ bytes: Data, type: String, ifCurrent: @escaping @Sendable () -> Bool) async -> Int? {
-    await images.write(board, bytes: bytes, type: type, ifCurrent: ifCurrent)
+  func writeImage(
+    _ bytes: Data, type: String, expectedChange: Int, ifCurrent: @escaping @Sendable () -> Bool
+  ) async -> Int? {
+    await images.write(board, bytes: bytes, type: type, expectedChange: expectedChange, ifCurrent: ifCurrent)
   }
 
   /// Serialize large pasteboard operations away from the view and the input queue.
@@ -44,8 +46,10 @@ import YuyuKit
       return nil
     }
 
-    func write(_ board: UIPasteboard, bytes: Data, type: String, ifCurrent: @Sendable () -> Bool) -> Int? {
-      guard !Task.isCancelled, ifCurrent() else { return nil }
+    func write(
+      _ board: UIPasteboard, bytes: Data, type: String, expectedChange: Int, ifCurrent: @Sendable () -> Bool
+    ) -> Int? {
+      guard !Task.isCancelled, ifCurrent(), board.changeCount == expectedChange else { return nil }
       board.setData(bytes, forPasteboardType: type)
       return board.changeCount
     }

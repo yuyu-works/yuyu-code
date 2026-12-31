@@ -39,11 +39,13 @@ private let png = Data(
     return change == changeCount ? image : nil
   }
 
-  func writeImage(_ bytes: Data, type: String, ifCurrent: @escaping @Sendable () -> Bool) async -> Int? {
+  func writeImage(
+    _ bytes: Data, type: String, expectedChange: Int, ifCurrent: @escaping @Sendable () -> Bool
+  ) async -> Int? {
     writing = true
     defer { writing = false }
     while holdWrite && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(3)) }
-    guard !Task.isCancelled, ifCurrent() else { return nil }
+    guard !Task.isCancelled, ifCurrent(), changeCount == expectedChange else { return nil }
     written.append(type)
     text = nil
     image = bytes
@@ -404,6 +406,36 @@ private let png = Data(
     #expect(host.messages.contains { $0["type"] == "clipboard" && $0["text"] == "still works" })
     #expect(host.keyEvents == previous + [shortcut])
     #expect(host.channels.filter { $0 == "rd/clip" }.count == 1)
+  }
+
+  @Test(arguments: [true, false])
+  func localCopyWinsDuringReceiveOrWrite(duringWrite: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.board.holdWrite = duringWrite
+    try await host.offer(11)
+    try await eventually { host.frames.contains { $0.kind == .want && $0.id == 11 } }
+    if duringWrite {
+      try await host.send(.init(.content, 11, data: png))
+      try await eventually { host.board.writing }
+    }
+    host.board.text = "just copied"
+    host.board.image = nil
+    host.board.changeCount += 1
+    if duringWrite {
+      host.board.holdWrite = false
+    } else {
+      try await host.send(.init(.content, 11, data: png))
+    }
+    try await eventually { host.cancels.contains(11) || !host.board.written.isEmpty }
+    #expect(host.board.written.isEmpty && host.board.text == "just copied")
+    #expect(host.board.image == nil && host.board.changeCount == 2)
+    #expect(host.phone.paste())
+    try await eventually { host.messages.contains { $0["type"] == "clipboard" && $0["text"] == "just copied" } }
+    try await host.sendImage(12)
+    try await eventually { host.board.written == ["public.png"] }
+    #expect(host.board.image == png && !host.phone.paste())
   }
 
   @Test func recognizesImageReceipts() throws {

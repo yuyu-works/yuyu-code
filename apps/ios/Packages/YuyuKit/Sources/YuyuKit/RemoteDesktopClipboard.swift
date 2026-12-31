@@ -148,7 +148,9 @@ extension RemoteDesktopClipboardShare {
   var isPrivate: Bool { get }
   var text: String? { get set }
   func readImage(change: Int) async -> Data?
-  func writeImage(_ bytes: Data, type: String, ifCurrent: @escaping @Sendable () -> Bool) async -> Int?
+  func writeImage(
+    _ bytes: Data, type: String, expectedChange: Int, ifCurrent: @escaping @Sendable () -> Bool
+  ) async -> Int?
 }
 
 /// One clipboard for the current desktop. Text travels over control, images over an optional
@@ -182,6 +184,7 @@ extension RemoteDesktopClipboardShare {
   @MainActor private final class Transfer {
     let id: Int
     let change: Int?
+    let expectedChange: Int?
     var image: RDClipImage?
     var bytes = Data()
     var total = 0
@@ -191,9 +194,10 @@ extension RemoteDesktopClipboardShare {
     var sentLast = false
     var focus = 0
 
-    init(_ id: Int, change: Int? = nil) {
+    init(_ id: Int, change: Int? = nil, expectedChange: Int? = nil) {
       self.id = id
       self.change = change
+      self.expectedChange = expectedChange
     }
 
     var percent: Int { total == 0 ? 0 : min(99, offset * 100 / total) }
@@ -389,7 +393,7 @@ extension RemoteDesktopClipboardShare {
       guard image.supported, (1...RDClipImage.maxBytes).contains(frame.value) else {
         return send(.init(.cancel, frame.id))
       }
-      let item = Transfer(frame.id)
+      let item = Transfer(frame.id, expectedChange: board.changeCount)
       item.image = image
       item.total = frame.value
       item.announced = true
@@ -407,17 +411,19 @@ extension RemoteDesktopClipboardShare {
       item.started = true
       transmit(item)
     case .content:
-      guard item.change == nil, let image = item.image else { return }
+      guard let expectedChange = item.expectedChange, let image = item.image else { return }
       guard frame.value == item.offset, item.offset + frame.data.count <= item.total else { return cancel() }
       item.bytes.append(frame.data)
       item.offset += frame.data.count
       progress(item)
       guard item.offset == item.total, let stream, let session else { return }
+      guard board.changeCount == expectedChange else { return cancel() }
       work = Task { [weak self, board] in
         guard await image.matches(item.bytes), !Task.isCancelled, self?.transfer === item,
-          self?.canTransfer == true,
+          self?.canTransfer == true, board.changeCount == expectedChange,
           let change = await board.writeImage(
-            item.bytes, type: image.type, ifCurrent: { session.canShareImage(on: stream) })
+            item.bytes, type: image.type, expectedChange: expectedChange,
+            ifCurrent: { session.canShareImage(on: stream) })
         else {
           if self?.transfer === item { self?.cancel() }
           return
