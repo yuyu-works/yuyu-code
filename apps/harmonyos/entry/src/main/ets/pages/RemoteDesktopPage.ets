@@ -35,7 +35,7 @@ import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/Main
 import { emptyRelaySnapshot, relayRegions, RelayRegionSnapshot, RELAY_REGION_STATE_KEY } from '../state/RelayRegionStore';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
 import type { DesktopCursorShape } from '../state/RemoteDesktopPointer';
-import { desktopHeight, desktopLayout, desktopNoticeBounds, overlaps } from '../state/RemoteDesktopLayout';
+import { DESKTOP_KEY_ROW, desktopHeight, desktopLayout, desktopNoticeBounds, overlaps } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout, DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
 import { RemoteDesktopOrientation, RemoteDesktopStatusBar } from '../state/RemoteDesktopOrientation';
 import { toolbarIsMac, toolbarView } from '../state/RemoteDesktopToolbarInput';
@@ -493,6 +493,15 @@ struct DesktopStage {
   private release(): void {
     this.clearModifiers();
     this.viewer?.release();
+  }
+
+  // Keep the video and touch geometry stable as the toolbar comes and goes.
+  private mouseArea(): DesktopRect {
+    const free = this.plan.free;
+    if (this.chrome && !this.ime) return free;
+    const bottom = this.ime ? this.areaHeight - DESKTOP_KEY_ROW -
+      (this.fullHeight > this.areaHeight ? 0 : this.bottom) : this.fullHeight - this.bottom;
+    return { x: free.x, y: free.y, width: this.areaWidth - 2 * this.side, height: Math.max(0, bottom - free.y) };
   }
 
   private mouseAvailable(): boolean {
@@ -1292,6 +1301,7 @@ struct DesktopStage {
       } else {
         RemoteDesktopCanvas({
           controller: this.video, videoSize: this.videoSize, free: this.plan.free,
+          mouseArea: this.mouseArea(),
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
           canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.screenButtons(),
           mouseReady: this.info.hasPicture && this.mouseAvailable(),

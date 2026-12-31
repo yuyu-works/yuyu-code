@@ -91,6 +91,19 @@ test('a hardware modifier belongs to its key and a pointer-only modifier bracket
   assert.deepEqual(sent.filter(e => e.code === 'MetaLeft').map(e => e.action), ['down', 'up']);
 });
 
+test('a second click after lifting physical Shift no longer carries Shift', t => {
+  const { g, wait, buttons } = fixture(t);
+  g.key(2047, true, false, false, true, false);
+  g.mouse(a, 'left', true);
+  g.mouse(a, 'left', false);
+  g.key(2047, false, false, false, false, false);
+  wait(110);
+  g.mouse(a, 'left', true);
+  assert.deepEqual(buttons()[0].modifiers, ['shift']);
+  assert.equal(buttons()[2].clicks, 2);
+  assert.equal(buttons()[2].modifiers, undefined);
+});
+
 test('hover uses the visible zoom, ignores finger speed and rejects delayed cursor reports', t => {
   const { g, sent, wait } = fixture(t, true);
   g.speed = 8;

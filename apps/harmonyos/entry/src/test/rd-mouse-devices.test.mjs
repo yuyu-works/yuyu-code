@@ -68,6 +68,7 @@ function desktop(t, { devices = [], kept = {}, unavailable, noList, noWatch, lis
       release() { f.releases++; }
       input(event) { f.sent.push(event); }
     },
+    showAppToast() {}, $stickyRevision: 0, RemoteDesktopKeyRow: props => { f.keys = props; },
     RemoteDesktopControls: props => { f.controls = props; },
     RemoteDesktopPanel: props => { f.panel = props; },
   });
@@ -101,6 +102,83 @@ function desktop(t, { devices = [], kept = {}, unavailable, noList, noWatch, lis
 
 const mouse = { sources: ['mouse'] };
 const pad = { sources: ['keyboard', 'touchpad'] };
+
+for (const sideways of [true, false]) {
+  test('visible mouse edges follow the toolbar in ' + (sideways ? 'landscape' : 'portrait'), t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+    const f = desktop(t);
+    const [width, height, x, y] = sideways ? [800, 450, 770, 220] : [450, 800, 220, 770];
+    f.resize(width, height, width, height);
+    const free = f.canvas().free;
+    const attempt = (open, px = x, py = y) => {
+      f.sent.length = 0;
+      f.mouse(1, 'Move', px, py);
+      f.click(px, py);
+      f.wheel(px, py);
+      if (!open) return assert.deepEqual(f.sent, []);
+      assert.equal(f.sent[0]?.kind, 'mouseMove');
+      assert.deepEqual(f.buttons(), ['left down', 'left up']);
+      assert.equal(f.sent.at(-1).kind, 'wheel');
+      for (const event of f.sent) {
+        assert.ok(Math.abs(event.x - px / width) < 1e-6);
+        assert.ok(Math.abs(event.y - py / height) < 1e-6);
+      }
+    };
+    attempt(false);
+    f.canvas().onToggleChrome();
+    assert.deepEqual(f.canvas().free, free);
+    attempt(true);
+    f.canvas().onToggleChrome();
+    attempt(false);
+    f.controls.onKeyboard();
+    attempt(sideways);
+    attempt(false, 220, height - 12);
+    f.keys.onClose();
+    f.canvas().onToggleChrome();
+    const g = f.canvas().gestures;
+    g.pinch({ x: width / 2, y: height / 2 }, 2);
+    f.mouse(1, 'Move', sideways ? width - 5 : 220, sideways ? 220 : height - 5);
+    for (let frame = 0; frame < 60; frame++) t.mock.timers.tick(16);
+    const box = g.zoomed();
+    assert.equal(sideways ? box.x + box.width : box.y + box.height, sideways ? width : height);
+    assert.deepEqual(f.canvas().free, free);
+  });
+}
+
+test('hiding the toolbar at full pan exposes the last columns instead of leaving a dead strip', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+  const f = desktop(t);
+  f.resize(800, 450, 1600, 900);
+  const g = f.canvas().gestures;
+  g.pinch({ x: 400, y: 225 }, 2);
+  f.mouse(1, 'Move', 731, 220);
+  for (let frame = 0; frame < 60; frame++) t.mock.timers.tick(16);
+  assert.equal(g.zoomed().x + g.zoomed().width, 736);
+  f.canvas().onToggleChrome();
+  f.click(770, 220);
+  assert.deepEqual(f.buttons(), ['left down', 'left up']);
+  assert.equal(g.zoomed().x + g.zoomed().width, 800);
+});
+
+test('the keyboard returns the side strip but keeps its key row, safe insets and black bars out of mouse input', t => {
+  const f = desktop(t);
+  Object.assign(f.stage, { side: 10, bottom: 12 });
+  f.resize(800, 450, 1600, 900);
+  f.controls.onKeyboard();
+  f.stage.areaHeight = 306;
+  f.click(770, 220);
+  assert.deepEqual(f.buttons(), ['left down', 'left up']);
+  f.sent.length = 0;
+  f.click(770, 251);
+  f.click(795, 220);
+  f.wheel(3, 220);
+  f.keys.onClose();
+  f.canvas().onToggleChrome();
+  f.click(220, 445);
+  f.resize(800, 450, 800, 800);
+  f.click(770, 220);
+  assert.deepEqual(f.sent, []);
+});
 
 // Keep the mounted stage and canvas, but let a real viewer publish readiness
 // and send input over the legacy connection. The test controls presentation.

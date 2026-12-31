@@ -61,6 +61,42 @@ function screen(t, props = {}) {
   return f;
 }
 
+for (const mac of [true, false]) {
+  test('entering the keyboard releases physical modifiers once in reverse order on ' + (mac ? 'Mac' : 'Windows'), t => {
+    const f = screen(t, { mac });
+    const key = (code, down) => f.root().onKeyEvent[0]({
+      keyCode: code, type: down ? 'KeyType.Down' : 'KeyType.Up',
+      getModifierKeyState: ([name]) => down && (name === 'Ctrl' || (code === 2047 && name === 'Shift')),
+    });
+    const primary = mac ? 'MetaLeft' : 'ControlLeft';
+    const keys = () => f.sent.filter(e => e.kind === 'key').map(e => [e.code, e.action]);
+    f.view.gestures.pinch(b, 2);
+    f.mouse('Move', { x: 395, y: 110 });
+    key(2072, true);
+    key(2047, true);
+    assert.deepEqual(keys(), [[primary, 'down'], ['ShiftLeft', 'down']]);
+    const start = f.view.viewport.panX;
+    f.view.imeOpen = true;
+    f.root().onBlur[0]();
+    key(2047, false);
+    key(2072, false);
+    const expected = [[primary, 'down'], ['ShiftLeft', 'down'], ['ShiftLeft', 'up'], [primary, 'up']];
+    assert.deepEqual(keys(), expected);
+    f.wait(16);
+    assert.ok(f.view.viewport.panX > start);
+    f.mouse('Press', b, 'Left');
+    f.mouse('Release', b, 'Left');
+    f.pad('BEGIN', b, 0, 40);
+    assert.equal(f.buttons()[0].modifiers, undefined);
+    assert.equal(f.sent.at(-1).kind, 'wheel');
+    f.view.imeOpen = false;
+    f.root();
+    key(2047, false);
+    key(2072, false);
+    assert.deepEqual(keys(), expected);
+  });
+}
+
 test('the canvas shows exactly one cursor in both modes for every host visibility and capture pair', t => {
   const f = screen(t);
   for (const trackpad of [true, false]) {

@@ -126,6 +126,7 @@ export class RemoteDesktopGestures {
   // How many clicks there were in a row, and the first of them.
   private clicks = 0;
   private first?: ButtonEvent;
+  private firstSticky?: RemoteDesktopModifier[];
   private mouseClick?: MouseClickRow;
   private mousePoint?: TrackpadPoint;
   private lastMouse?: TrackpadPoint;
@@ -133,6 +134,7 @@ export class RemoteDesktopGestures {
   private ignoreEcho = false;
   private readonly hardware = new Set<RemoteDesktopMouseButton>();
   private free: DesktopRect = { x: 0, y: 0, width: 1, height: 1 };
+  private mouseArea: DesktopRect = this.free;
   private keyboardBottom = Infinity;
   private edgeTimer = -1;
   private holdTimer = -1;
@@ -149,12 +151,23 @@ export class RemoteDesktopGestures {
   layout(
     width: number, height: number, desktopWidth: number, desktopHeight: number,
     free: DesktopRect = { x: 0, y: 0, width, height },
+    mouseArea: DesktopRect = free,
   ): void {
     if (width <= 0 || height <= 0) return;
+    const old = this.mouseArea;
+    this.mouseArea = mouseArea;
     const place = [width, height, free.x, free.y, free.width, free.height].join();
     const videoWidth = desktopWidth > 0 ? desktopWidth : 16;
     const videoHeight = desktopHeight > 0 ? desktopHeight : 9;
-    if (place === this.place && videoWidth === this.desktopWidth && videoHeight === this.desktopHeight) return;
+    if (place === this.place && videoWidth === this.desktopWidth && videoHeight === this.desktopHeight) {
+      if (this.mouseOver && (old.x !== mouseArea.x || old.y !== mouseArea.y ||
+          old.width !== mouseArea.width || old.height !== mouseArea.height)) {
+        // The desktop may already be panned to the old toolbar edge.
+        this.viewport = this.framed();
+        this.reprojectMouse();
+      }
+      return;
+    }
     const picture = desktopPicture(width, height, videoWidth / videoHeight, free);
     // The computer makes the video smaller or larger as the connection allows, which leaves the picture in
     // its place but for rounding. What the fingers do goes on.
@@ -182,7 +195,7 @@ export class RemoteDesktopGestures {
   }
 
   private framed(): TrackpadViewport {
-    const free = this.free;
+    const free = this.mouseOver ? this.mouseArea : this.free;
     const picture = this.picture;
     return this.viewport.withFrame({
       left: (free.x - picture.x) / picture.width, top: (free.y - picture.y) / picture.height,
@@ -194,6 +207,7 @@ export class RemoteDesktopGestures {
   mode(trackpad: boolean, control: boolean, ime: boolean, buttons = false, counts = false): void {
     if (this.pad === trackpad && this.control === control && this.ime === ime && this.shown === buttons &&
       this.counts === counts) return;
+    if (this.control && control && ime && !this.ime) this.releaseHardwareKeys();
     if (this.control && control && (this.mouseOver || (ime === this.ime && !this.pressed.size)) &&
       trackpad === this.pad && counts === this.counts) {
       this.ime = ime;
@@ -321,10 +335,16 @@ export class RemoteDesktopGestures {
       kind: 'mouseButton', button, action, x: this.viewport.cursorX, y: this.viewport.cursorY,
     };
     if (count > 0) event.clicks = count;
-    if (modifiers?.length) event.modifiers = modifiers;
-    else if (follows && this.first?.modifiers) event.modifiers = this.first.modifiers;
+    const held = modifiers ?? [];
+    const sticky = follows ? this.firstSticky?.filter(key => !held.includes(key)) : undefined;
+    if (sticky?.length) event.modifiers = held.concat(sticky);
+    else if (held.length) event.modifiers = held;
     this.sink.input(event);
-    if (clicks > 0 && !follows) this.first = event;
+    if (clicks > 0 && !follows) {
+      this.first = event;
+      // Only the on-screen keys added by the sink carry over to the next click.
+      this.firstSticky = event.modifiers?.filter(key => !held.includes(key));
+    }
     this.sink.changed();
   }
 
@@ -335,7 +355,7 @@ export class RemoteDesktopGestures {
   }
 
   private hit(point: TrackpadPoint): boolean {
-    const box = this.free;
+    const box = this.mouseArea;
     return point.x >= box.x && point.x < box.x + box.width && point.y >= box.y &&
       point.y < Math.min(box.y + box.height, this.keyboardBottom) && this.inside(point);
   }
@@ -357,7 +377,7 @@ export class RemoteDesktopGestures {
     this.stopEdge();
     const point = this.mousePoint;
     if (!point || this.viewport.zoom <= 1) return;
-    const next = desktopMousePan(this.viewport, point, this.picture, this.free, this.lift, this.keyboardBottom);
+    const next = desktopMousePan(this.viewport, point, this.picture, this.mouseArea, this.lift, this.keyboardBottom);
     if (next.panX === this.viewport.panX && next.panY === this.viewport.panY) return;
     this.edgeTimer = setTimeout((): void => {
       this.edgeTimer = -1;
@@ -578,6 +598,11 @@ export class RemoteDesktopGestures {
   private settleButton(): void {
     if (this.buttonTimer !== -1) this.holdButton();
     this.flushClick();
+  }
+
+  releaseHardwareKeys(): void {
+    for (const up of this.keys.releaseAll()) this.sink.input(this.keyboard.apply(up, this.mac));
+    this.keyboard.clear();
   }
 
   key(code: number, down: boolean, ctrl: boolean, alt: boolean, shift: boolean, meta: boolean): boolean {

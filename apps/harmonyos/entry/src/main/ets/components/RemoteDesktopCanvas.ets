@@ -41,6 +41,7 @@ export struct RemoteDesktopCanvas {
   // One property, since two would change one after the other and give the picture a wrong shape in between.
   @Prop @Watch('layoutVideo') videoSize: DesktopSize;
   @Prop @Watch('layoutVideo') free: DesktopRect;
+  @Prop @Watch('layoutVideo') mouseArea: DesktopRect | undefined = undefined;
   @Prop @Watch('syncMode') trackpad: boolean = true;
   @Prop @Watch('syncMode') canControl: boolean = false;
   @Prop @Watch('syncMouse') mouseReady: boolean = false;
@@ -123,7 +124,8 @@ export struct RemoteDesktopCanvas {
   }
 
   private layoutVideo(): void {
-    this.gestures.layout(this.areaWidth, this.areaHeight, this.videoSize.width, this.videoSize.height, this.free);
+    this.gestures.layout(this.areaWidth, this.areaHeight, this.videoSize.width, this.videoSize.height,
+      this.free, this.mouseArea);
     this.picture = this.gestures.picture;
     this.syncSystemCursor(true);
   }
@@ -449,6 +451,7 @@ export struct RemoteDesktopCanvas {
     .onAxisEvent((event: AxisEvent): void => this.axis(event))
     .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKey(event))
     .onBlur((): void => {
+      this.gestures.releaseHardwareKeys();
       if (this.imeOpen && this.mouseReady && this.gestures.mouseOver) return;
       this.axes?.reset();
       this.gestures.cancel();
