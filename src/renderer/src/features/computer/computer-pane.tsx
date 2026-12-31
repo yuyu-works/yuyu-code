@@ -43,10 +43,8 @@ import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize
 import { useAppIcon } from '@renderer/features/session/app-icon'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { useRemotePointer } from '@renderer/features/remote-desktop/remote-pointer'
-import {
-  ClipboardBanner,
-  useFileConfirmation,
-} from '@renderer/features/remote-desktop/clipboard-banner'
+import { ClipboardBanner } from '@renderer/features/remote-desktop/clipboard-banner'
+import { useFileConfirmation } from '@renderer/features/remote-desktop/use-file-confirmation'
 import { formatRemoteDesktopViewerError } from '@renderer/features/remote-desktop/viewer-error'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'

@@ -97,7 +97,8 @@ import {
   useRemoteDesktopSessionsStore,
   type RemoteDesktopAttachOptions,
 } from '@renderer/stores/remote-desktop-sessions'
-import { ClipboardBanner, useFileConfirmation } from './clipboard-banner'
+import { ClipboardBanner } from './clipboard-banner'
+import { useFileConfirmation } from './use-file-confirmation'
 import { ViewerCursor } from './watched-cursor'
 import { ReadOnlyTag } from './read-only-tag'
 import { useRemotePointer } from './remote-pointer'
