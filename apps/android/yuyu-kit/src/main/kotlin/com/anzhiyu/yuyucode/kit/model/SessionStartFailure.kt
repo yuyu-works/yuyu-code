@@ -22,12 +22,6 @@ sealed interface SessionStartFailure {
 fun SessionStartFailure.offersSignInHelp(archived: Boolean, unreadable: Boolean, hasAgent: Boolean): Boolean =
     this == SessionStartFailure.SignedOut && !archived && !unreadable && hasAgent
 
-fun SessionSummary.archivedProject(projects: List<Project>): Project? {
-    if (scratch || projectPath.isBlank()) return null
-    val owner = projectOwner?.takeIf { it.isNotBlank() } ?: projectPath
-    return projects.firstOrNull { it.path == owner && it.archivedAt != null }
-}
-
 fun resolveSessionStartFailure(
     status: SessionStatus?,
     origin: SessionOrigin?,
@@ -38,7 +32,6 @@ fun resolveSessionStartFailure(
     worktreeUnreadable: Boolean,
     agentRemoved: Boolean,
     hideAccountNames: Boolean = false,
-    isProjectArchived: Boolean = false,
 ): SessionStartFailure {
     if (origin == SessionOrigin.SUBAGENT || origin == SessionOrigin.BOT_WORK || isBotWork) {
         return SessionStartFailure.None
@@ -48,7 +41,7 @@ fun resolveSessionStartFailure(
         SessionStatus.FAILED -> {
             val message = if (hideAccountNames) null else error?.message?.trim()?.takeIf { it.isNotEmpty() }
             val detail = if (hideAccountNames) null else error?.detail?.trim()?.takeIf { it.isNotEmpty() }
-            val canAct = isOnline && !isArchived && !isProjectArchived && !worktreeUnreadable && !agentRemoved
+            val canAct = isOnline && !isArchived && !worktreeUnreadable && !agentRemoved
             SessionStartFailure.Failed(
                 message = message,
                 detail = detail,

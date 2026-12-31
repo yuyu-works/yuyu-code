@@ -106,7 +106,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -114,8 +113,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
-import com.anzhiyu.yuyucode.kit.model.archivedProject
 import com.anzhiyu.yuyucode.kit.model.offersSignInHelp
 import com.anzhiyu.yuyucode.android.ui.usage.usageNamesHidden
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -179,6 +176,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
+import com.anzhiyu.yuyucode.android.ui.common.rememberChatMediaOpener
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.collectSessionProjectRoots
 import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
@@ -215,8 +213,6 @@ import com.anzhiyu.yuyucode.android.ui.composer.ComposerTray
 import com.anzhiyu.yuyucode.android.ui.composer.SessionInfoSheet
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiTimelineCard
-import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
-import com.anzhiyu.yuyucode.android.system.ApkInstaller
 import com.anzhiyu.yuyucode.android.ui.main.LocalTabletWorkbenchState
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
@@ -233,7 +229,6 @@ import com.anzhiyu.yuyucode.kit.client.branches
 import com.anzhiyu.yuyucode.kit.client.cancelContinue
 import com.anzhiyu.yuyucode.kit.client.dismissFileAccessFallback
 import com.anzhiyu.yuyucode.kit.client.dismissInterrupted
-import com.anzhiyu.yuyucode.kit.client.downloadMediaToDir
 import com.anzhiyu.yuyucode.kit.client.outline
 import com.anzhiyu.yuyucode.kit.client.resumeInterrupted
 import com.anzhiyu.yuyucode.kit.client.retryWorktreeSetup
@@ -250,7 +245,6 @@ import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.EditFromFacts
 import com.anzhiyu.yuyucode.kit.model.LastTurn
-import com.anzhiyu.yuyucode.kit.model.MediaKind
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.OutlineEntry
 import com.anzhiyu.yuyucode.android.ui.swarm.SwarmHeaderChip
@@ -300,7 +294,6 @@ import com.anzhiyu.yuyucode.kit.model.visibleUserText
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
-import java.io.File
 import kotlin.math.roundToInt
 
 // ============================================================================
@@ -391,7 +384,6 @@ fun SessionScreen(
     val agentId = view?.agentId ?: summary?.agentId ?: "claude-code"
     val projectFolder = summary?.folder ?: view?.projectPath ?: ""
     val title = sessionTitle(summary, view)?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("New session")
-    val archivedProject = summary?.archivedProject(hostState.projects)
     val isArchived = summary?.archivedAt != null || hostState.isSessionArchived(sessionRef.sessionId)
     val isOnline = host.isOnline
     // 当会话存在已授予且未撤销的托管 SSH 租约条目时，按需拉取主机活跃租约以驱动「撤销」按钮显示
@@ -409,8 +401,8 @@ fun SessionScreen(
     val currentAgent = remember(hostState.enabledAgents, agentId) {
         hostState.enabledAgents.firstOrNull { it.id == agentId }
     }
-    val editableEntryIds = remember(sessionState.entries, view, currentAgent, isArchived, archivedProject, isOnline) {
-        if (!isOnline || archivedProject != null) emptySet()
+    val editableEntryIds = remember(sessionState.entries, view, currentAgent, isArchived, isOnline) {
+        if (!isOnline) emptySet()
         else editableUserEntryIds(
             entries = sessionState.entries,
             session = view,
@@ -439,7 +431,6 @@ fun SessionScreen(
         isOnline = isOnline,
         isArchived = isArchived,
         worktreeUnreadable = summary?.worktree?.isUnreadable == true,
-        isProjectArchived = archivedProject != null,
         hideAccountNames = hideAccountNames,
         agentRemoved = currentAgent?.let { it.registered == false } ?: (hostState.agentsEpoch != null),
     )
@@ -1147,7 +1138,7 @@ fun SessionScreen(
     var sideChatInitialQuote by remember { mutableStateOf<String?>(null) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
-    var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
+    val openMedia = rememberChatMediaOpener(app, host, sessionRef.sessionId)
     val workflows = rememberWorkflowThread(
         app = app,
         opener = OutputOpener(
@@ -1267,35 +1258,7 @@ fun SessionScreen(
                     app.showToast(YuyuStrings.t("Media file is not accessible"))
                     return
                 }
-                scope.launch {
-                    app.showToast(YuyuStrings.t("Downloading…"))
-                    runCatching {
-                        host.client.downloadMediaToDir(
-                            cacheRoot = File(context.serverCacheDir, "remote-media"),
-                            projectPath = targetProject,
-                            path = decision.path,
-                            sessionId = sessionRef.sessionId,
-                        )
-                    }.onSuccess { (file, media) ->
-                        val mime = media.mimeType.ifBlank {
-                            when (decision.kind) {
-                                MediaKind.VIDEO -> "video/mp4"
-                                MediaKind.AUDIO -> "audio/mpeg"
-                                MediaKind.DOCUMENT -> "application/pdf"
-                                else -> "application/octet-stream"
-                            }
-                        }
-                        if (decision.kind == MediaKind.VIDEO || decision.kind == MediaKind.AUDIO) {
-                            playingMediaFile = Triple(file, decision.kind, decision.title to mime)
-                        } else if (ApkInstaller.isApkFile(file.name, mime)) {
-                            app.apkInstaller.presentDownloadedApk(file, displayName = decision.title, mimeType = mime)
-                        } else {
-                            shareOrOpenExportedFile(context, file, mime, preferOpen = true)
-                        }
-                    }.onFailure { err ->
-                        app.showToast(err.message ?: YuyuStrings.t("Media file is not accessible"))
-                    }
-                }
+                openMedia(decision, targetProject)
             }
             is LinkTapDecision.OpenYuyuUri -> {
                 if (closeSideChat) {
@@ -1646,7 +1609,7 @@ fun SessionScreen(
         val worktree = summary?.worktree
         // The bar in the composer's place says it for a session that can't go on.
         val goneBarShows = worktreeGone == WorktreeGoneNext.NOTHING && summary?.isBotWork != true
-        val writes = archivedProject == null && !isArchived && !isSubagent && !goneBarShows && !(isBotWorkSession && botSessionRef != null)
+        val writes = !isArchived && !isSubagent && !goneBarShows && !(isBotWorkSession && botSessionRef != null)
         if (worktree != null && worktree.state in setOf("setup", "setup-failed", "missing", "gone") && !goneBarShows) {
             WorktreeStatusCard(
                 worktree = worktree,
@@ -2443,7 +2406,7 @@ fun SessionScreen(
                             SessionStartFailureRow(
                                 state = startFailure,
                                 showSignInHelp = startFailure.offersSignInHelp(
-                                    archived = isArchived || archivedProject != null,
+                                    archived = isArchived || resolvedProject?.archivedAt != null,
                                     unreadable = summary?.worktree?.isUnreadable == true,
                                     hasAgent = currentAgent != null && currentAgent.registered != false &&
                                         currentAgent.disabled != true && currentAgent.uninstalled != true && !hideAccountNames,
@@ -2836,30 +2799,6 @@ fun SessionScreen(
                             if (tabletWorkbench != null) tabletWorkbench.open(SessionPanelKind.Board)
                             else onNavigate(AppRoute.SessionPanel(sessionRef, SessionPanelKind.Board))
                         }
-                        val deliveryStrip: (@Composable () -> Unit)? = if (deliveryDock.visible) {
-                            {
-                                PendingDeliveryDock(
-                                    deliveries = pendingDeliveries,
-                                    pause = deliveryPause,
-                                    expanded = deliveryDock.expanded,
-                                    activeIndex = deliveryDock.activeIndex,
-                                    draft = sessionState.draft,
-                                    onToggleExpanded = { deliveryExpanded = it },
-                                    onSelectIndex = { idx ->
-                                        selectedDeliveryId = pendingDeliveries.getOrNull(idx)?.id
-                                    },
-                                    onAnswer = { req, decision, payload ->
-                                        sessionModel.answerRequest(req, decision, payload)
-                                    },
-                                    failure = { req -> sessionState.answers.failure(req) },
-                                    hostState = hostState,
-                                    sessionId = sessionRef.sessionId,
-                                    host = host,
-                                )
-                            }
-                        } else {
-                            null
-                        }
                         if (!isSubagent && !isArchived && (showsRequestDock || (isBotWorkSession && botSessionRef != null))) {
                             val ime by rememberImeVisibleState()
                             BoardWorkButton(board, ime, openBoard, Modifier.fillMaxWidth())
@@ -3072,36 +3011,6 @@ fun SessionScreen(
                                     },
                                 )
                             }
-                        } else if (archivedProject != null && !(sessionState.replyInsteadMode && directPendingRequests.isNotEmpty())) {
-                            var restoring by remember(host, archivedProject.path) { mutableStateOf(false) }
-                            ComposerBottomBackdrop(
-                                fadeHeight = 14.dp,
-                                surfaceColor = colors.app,
-                                applyBottomInsets = true,
-                            ) {
-                                deliveryStrip?.invoke()
-                                ArchivedSessionBottomBar(
-                                    connected = isOnline && !restoring,
-                                    message = YuyuStrings.tf(
-                                        "This session's project (%@) is archived and no longer takes messages.",
-                                        archivedProject.name,
-                                    ),
-                                    action = YuyuStrings.t("Restore project"),
-                                    onRestore = {
-                                        if (!restoring) {
-                                            restoring = true
-                                            scope.launch {
-                                                try {
-                                                    ProjectRpcActions.unarchiveProject(host, archivedProject.path)
-                                                        .onFailure { app.showToast(it.message ?: YuyuStrings.t("Action failed")) }
-                                                } finally {
-                                                    restoring = false
-                                                }
-                                            }
-                                        }
-                                    },
-                                )
-                            }
                         } else {
                             ComposerTray(
                                 board = board,
@@ -3115,7 +3024,30 @@ fun SessionScreen(
                                 },
                                 onOpenLink = { url -> handleMarkdownLink(url) },
                                 applyBottomInsets = true,
-                                topStrip = deliveryStrip,
+                                topStrip = if (deliveryDock.visible) {
+                                    {
+                                        PendingDeliveryDock(
+                                            deliveries = pendingDeliveries,
+                                            pause = deliveryPause,
+                                            expanded = deliveryDock.expanded,
+                                            activeIndex = deliveryDock.activeIndex,
+                                            draft = sessionState.draft,
+                                            onToggleExpanded = { deliveryExpanded = it },
+                                            onSelectIndex = { idx ->
+                                                selectedDeliveryId = pendingDeliveries.getOrNull(idx)?.id
+                                            },
+                                            onAnswer = { req, decision, payload ->
+                                                sessionModel.answerRequest(req, decision, payload)
+                                            },
+                                            failure = { req -> sessionState.answers.failure(req) },
+                                            hostState = hostState,
+                                            sessionId = sessionRef.sessionId,
+                                            host = host,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
@@ -3591,16 +3523,6 @@ fun SessionScreen(
             title = YuyuStrings.t("Image"),
             onShare = { bytes, mimeType -> scope.launch { shareImage(context, bytes, mimeType) } },
             onDismiss = { viewingImages = null },
-        )
-    }
-
-    playingMediaFile?.let { (file, kind, meta) ->
-        RemoteMediaPlayerDialog(
-            file = file,
-            kind = kind,
-            title = meta.first,
-            mimeType = meta.second,
-            onDismiss = { playingMediaFile = null },
         )
     }
 
@@ -4992,12 +4914,7 @@ private fun WorktreeGoneBottomBar(
 
 /** Stands where the composer would be in an archived conversation. */
 @Composable
-private fun ArchivedSessionBottomBar(
-    connected: Boolean,
-    onRestore: () -> Unit,
-    message: String = YuyuStrings.t("Archived, only here to read"),
-    action: String = YuyuStrings.t("Restore (workflow)"),
-) {
+private fun ArchivedSessionBottomBar(connected: Boolean, onRestore: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -5009,13 +4926,13 @@ private fun ArchivedSessionBottomBar(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = message,
+            text = YuyuStrings.t("Archived, only here to read"),
             style = YuyuType.button.copy(fontWeight = FontWeight.Normal),
             color = Palette.colors.ink2,
             modifier = Modifier.weight(1f),
         )
         WorkflowButton(
-            action, onRestore, look = WorkflowButtonLook.Main, enabled = connected,
+            YuyuStrings.t("Restore (workflow)"), onRestore, look = WorkflowButtonLook.Main, enabled = connected,
         )
     }
 }

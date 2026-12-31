@@ -1094,7 +1094,8 @@ fun DiffViewerScreen(
 
     LaunchedEffect(host, projectPath, commit, currentPath, currentOldPath, retry) {
         val path = currentPath
-        readDiffOnReconnect(host.state.map { it.onlineEpoch }) {
+        // A resumed socket keeps its epoch, but the uninterrupted link token changes.
+        readDiffOnReconnect(host.state.map { host.voiceConnection }) {
             loadDiff(path)
             errorText == null
         }

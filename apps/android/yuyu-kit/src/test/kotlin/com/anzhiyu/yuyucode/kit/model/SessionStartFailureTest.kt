@@ -55,25 +55,6 @@ class SessionStartFailureTest {
     }
 
     @Test
-    fun `only the archived owner of a non-scratch session needs restoring`() {
-        val session = SessionSummary("s", "agent", "/p", status = SessionStatus.FAILED)
-        val archived = Project("/p", "Project", archivedAt = 12.0)
-        val projects = listOf(archived, Project("/active", "Active"))
-        assertEquals(archived, session.archivedProject(projects))
-        assertNull(session.copy(scratch = true).archivedProject(projects))
-        assertNull(session.copy(projectPath = "").archivedProject(projects))
-        assertNull(session.copy(projectPath = "/active").archivedProject(projects))
-        assertNull(session.copy(projectPath = "/p/sub").archivedProject(projects))
-        assertEquals(archived, session.copy(projectPath = "/other", projectOwner = "/p").archivedProject(projects))
-        val state = resolveSessionStartFailure(
-            session.status, session.origin, false, SessionError("Stopped", canStartOver = true),
-            isOnline = true, isArchived = false, worktreeUnreadable = false, agentRemoved = false,
-            isProjectArchived = true,
-        )
-        assertEquals(SessionStartFailure.Failed("Stopped", null, false, false), state)
-    }
-
-    @Test
     fun `hidden account names suppress both raw fields without disabling recovery`() {
         val failure = resolveSessionStartFailure(
             SessionStatus.FAILED, SessionOrigin.USER, false,
