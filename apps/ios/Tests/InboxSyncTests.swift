@@ -415,3 +415,31 @@ func failedReplacementKeepsUnnumberedAlert(previousList: Bool) async {
   #expect(!store.state.canClearNotification(alert, hostId: mac.id))
   #expect(!store.state.hasDeferredReads(hostId: mac.id))
 }
+
+@Test(arguments: [true, false])
+func invalidatedListRetriesOncePerConnection(reconnect: Bool) async {
+  let store = AgentInboxStore()
+  let mac = HostModel("mac")
+  let b = message("b", unread: true)
+  mac.page = { number in
+    switch number {
+    case 1: store.applyEvent(hostId: mac.id, event: AgentInboxChangedEvent(allRead: true))
+    case 2:
+      if reconnect { mac.welcomeGeneration += 1 }
+      store.applyEvent(hostId: mac.id, event: AgentInboxChangedEvent(removedId: "a"))
+    case 3: store.applyEvent(hostId: mac.id, event: AgentInboxChangedEvent(allRead: true))
+    default: return try list([b])
+    }
+    return try list([message("a", unread: true)])
+  }
+  await store.refresh(hosts: [mac])
+  #expect(mac.pages == (reconnect ? 4 : 2))
+  #expect(store.state.loadedHosts.contains(mac.id) == reconnect)
+  #expect(store.state.items["mac/a"] == nil)
+  if !reconnect {
+    mac.page = { _ in try list([b]) }
+    await store.refresh(hosts: [mac])
+    #expect(mac.pages == 3)
+  }
+  #expect(store.state.items["mac/b"]?.item == b)
+}

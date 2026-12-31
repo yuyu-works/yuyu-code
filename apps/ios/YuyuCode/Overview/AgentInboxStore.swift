@@ -248,6 +248,7 @@ final class AgentInboxStore {
     defer {
       if loadingHosts[id]?.request == request { loadingHosts[id] = nil }
     }
+    var retriedGeneration: Int?
     while !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected {
       let generation = host.welcomeGeneration
       loadingHosts[id]?.generation = generation
@@ -255,7 +256,12 @@ final class AgentInboxStore {
       let start = state
       let response = try? await host.client.agentInboxListResponse(status: .all, finished: true)
       guard !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected else { break }
-      if host.welcomeGeneration != generation || loadingHosts[id]?.invalidated == true { continue }
+      if host.welcomeGeneration != generation { continue }
+      if loadingHosts[id]?.invalidated == true {
+        guard retriedGeneration != generation else { return .failed }
+        retriedGeneration = generation
+        continue
+      }
       guard let response else { return .failed }
       let previous = state
       state.clockOffsets[id] = host.clock.offset
