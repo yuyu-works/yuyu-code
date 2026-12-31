@@ -295,9 +295,10 @@ final class RemoteDesktopStream {
     displaySwitch.canWake(hasControl: hasControl, foreground: foreground)
   }
 
-  /// The only press allowed over an unavailable picture. Never consume sticky modifiers.
-  func sendWake() {
-    guard let viewerId, let event = displaySwitch.wake(hasControl: hasControl, foreground: foreground) else { return }
+  /// A real pointer movement or the explicit Wake button can wake a confirmed display before its first frame.
+  func sendWake(motion: RemoteDesktopViewport.Point? = nil) {
+    guard let viewerId, let event = displaySwitch.wake(hasControl: hasControl, foreground: foreground, motion: motion)
+    else { return }
     if let binarySession {
       binarySession.send(.input(event))
     } else {
@@ -1502,7 +1503,7 @@ final class RemoteDesktopStream {
       let capabilities
     ):
       let update = displaySwitch.receive(
-        control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices)
+        control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros())
       if mode == .control && readyMode == .view && !update.releaseInput { releaseInput() }
       applyDisplaysUpdate(update, readyViewer: readyViewerId)
       if let readyMode { mode = readyMode }
@@ -1534,7 +1535,7 @@ final class RemoteDesktopStream {
 
     case .displaysChanged:
       let update = displaySwitch.receive(
-        control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices)
+        control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros())
       applyDisplaysUpdate(update)
 
     case .cursorState(let nextCursor):
@@ -1731,7 +1732,8 @@ final class RemoteDesktopStream {
         self.viewerId = result.viewerId
         self.ownViewerIds.insert(result.viewerId)
         self.mode = result.mode
-        let update = self.displaySwitch.open(result, foreground: self.sceneActive && !self.pausedByScene)
+        let update = self.displaySwitch.open(
+          result, foreground: self.sceneActive && !self.pausedByScene, atUs: Self.monotonicMicros())
         self.applyDisplaysUpdate(update)
         self.codec = result.codec
         self.hardwareEncoded = result.hardwareEncoder
@@ -1846,7 +1848,7 @@ final class RemoteDesktopStream {
 
     case .displays(let eventViewerId, _, _):
       guard eventViewerId == viewerId else { return }
-      let update = displaySwitch.receive(event, foreground: sceneActive && !pausedByScene)
+      let update = displaySwitch.receive(event, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplaysUpdate(update)
 
     case .modeChanged(let eventViewerId, let nextMode, let controller):

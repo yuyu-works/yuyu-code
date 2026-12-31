@@ -160,7 +160,13 @@ struct RemoteDesktopView: View {
         viewport: $viewport
       )
 
-      if showsState { stateOverlay(layout) }
+      if stream.canWake {
+        stateOverlay(layout)
+          .gesture(RemoteDesktopWakeHover(stream: stream))
+          .gesture(RemoteDesktopWakeDrag(stream: stream))
+      } else if showsState {
+        stateOverlay(layout)
+      }
 
       if showsMouseKeys, stream.canControl, !showsState, !panelOpen, !typing, !dictating {
         RemoteDesktopMouseKeys(layout: layout, stream: stream)

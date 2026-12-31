@@ -1,7 +1,56 @@
 import GameController
+import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 import YuyuKit
+
+/// The wake card covers the canvas. Only measure physical movement here, never clicks, wheel
+/// translations, pencil hover, or the synthetic pointer updates made while panning the picture.
+struct RemoteDesktopWakeHover: UIGestureRecognizerRepresentable {
+  let stream: RemoteDesktopStream
+
+  final class Coordinator {
+    var last: CGPoint?
+  }
+
+  func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+  func makeUIGestureRecognizer(context: Context) -> UIHoverGestureRecognizer {
+    let hover = UIHoverGestureRecognizer()
+    hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+    return hover
+  }
+
+  func handleUIGestureRecognizerAction(_ hover: UIHoverGestureRecognizer, context: Context) {
+    guard hover.state == .began || hover.state == .changed else {
+      context.coordinator.last = nil
+      return
+    }
+    let point = hover.location(in: nil)
+    defer { context.coordinator.last = point }
+    guard hover.state == .changed, let last = context.coordinator.last else { return }
+    stream.sendWake(motion: .init(x: point.x - last.x, y: point.y - last.y))
+  }
+}
+
+struct RemoteDesktopWakeDrag: UIGestureRecognizerRepresentable {
+  let stream: RemoteDesktopStream
+
+  func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+    let drag = UIPanGestureRecognizer()
+    drag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+    drag.allowedScrollTypesMask = []
+    drag.cancelsTouchesInView = false
+    return drag
+  }
+
+  func handleUIGestureRecognizerAction(_ drag: UIPanGestureRecognizer, context: Context) {
+    guard drag.state == .began || drag.state == .changed else { return }
+    let delta = drag.translation(in: nil)
+    drag.setTranslation(.zero, in: nil)
+    stream.sendWake(motion: .init(x: delta.x, y: delta.y))
+  }
+}
 
 /// UIKit pauses hover while any mouse button is down. A single indirect touch then carries
 /// position and all changes to the button mask, up to and including the last release.
