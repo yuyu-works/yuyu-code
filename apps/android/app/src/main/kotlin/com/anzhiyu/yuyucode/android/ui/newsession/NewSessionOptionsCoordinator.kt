@@ -467,7 +467,7 @@ internal fun resolveNewSessionEntryBadge(
     val agents = hostState.agents.menuAgents()
     val pickedId = resolveNewSessionAgentId(
         usableAgents = agents,
-        configuredDefaultAgentId = hostState.defaultAgentId,
+        configuredDefaultAgentId = hostState.newSessionStartingAgentId(),
         disabledAgentIds = hostState.disabledAgentIds,
     ) ?: return null
     val provider = newSessionProvider(draft = null, host = hostState, agentId = pickedId)
