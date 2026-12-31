@@ -266,3 +266,37 @@ class RemoteDesktopSound(
         job.start()
     }
 }
+
+/** One activity's microphones and its visible desktop players, all registered on the UI thread. */
+class RemoteDesktopVoicePlayback {
+    private class Player(val pause: (Boolean) -> Unit, val quiet: suspend () -> Unit)
+    private val players = mutableSetOf<Player>()
+    private val stopping = mutableSetOf<Player>()
+    private var microphones = 0
+
+    fun register(pause: (Boolean) -> Unit, quiet: suspend () -> Unit): () -> Unit {
+        val player = Player(pause, quiet)
+        players += player
+        if (microphones > 0) {
+            stopping += player
+            pause(true)
+        }
+        // A disposed player may still be flushing when a sheet starts listening.
+        return { players.remove(player) }
+    }
+
+    fun setSpeaking(value: Boolean) {
+        if (value) {
+            if (++microphones != 1) return
+            stopping.addAll(players)
+        } else {
+            if (microphones == 0 || --microphones != 0) return
+            stopping.clear()
+        }
+        for (player in players) player.pause(value)
+    }
+
+    suspend fun awaitQuiet() {
+        for (player in stopping.toList()) player.quiet()
+    }
+}

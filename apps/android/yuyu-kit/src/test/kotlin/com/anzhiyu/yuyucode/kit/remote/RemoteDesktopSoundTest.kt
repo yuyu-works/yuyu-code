@@ -13,8 +13,10 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVoicePlayback
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -31,6 +33,8 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class RemoteDesktopSoundTest {
@@ -43,6 +47,7 @@ class RemoteDesktopSoundTest {
     private var saved = false
     private val failures = mutableListOf<RemoteDesktopAudioFailure>()
     private val outputCount = AtomicInteger()
+    @Volatile private var onClose: () -> Unit = {}
     private val played = Channel<ShortArray>(Channel.UNLIMITED)
     private var initialFocus = RemoteDesktopAudioFocus.State.GRANTED
     private var focusChange: ((RemoteDesktopAudioFocus.State) -> Unit)? = null
@@ -60,7 +65,10 @@ class RemoteDesktopSoundTest {
         override fun decode(payload: ByteArray) = ShortArray(1920) { 800 }
         override fun play(samples: ShortArray) { played.trySend(samples) }
         override fun reset() = Unit
-        override fun close() { outputCount.decrementAndGet() }
+        override fun close() {
+            onClose()
+            outputCount.decrementAndGet()
+        }
     }
 
     private fun exercise(
@@ -330,6 +338,49 @@ class RemoteDesktopSoundTest {
             assertPair()
         } finally {
             host.cancel()
+        }
+    }
+
+    @Test
+    fun sheetMicrophoneWaitsForStreamAndOutputThenResumesOnlyOnce() = exercise(enabled = true) {
+        val desktop = RemoteDesktopVoicePlayback()
+        val remove = desktop.register(sound::setSpeaking, sound::awaitQuiet)
+        val releasing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            open()
+            val original = audioRequest().accept()
+            awaitCondition { outputCount.get() == 1 }
+            onClose = {
+                releasing.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            }
+            desktop.setSpeaking(true)
+            val microphone = async(start = CoroutineStart.UNDISPATCHED) { desktop.awaitQuiet() }
+            awaitCondition { releasing.count == 0L }
+            assertFalse(microphone.isCompleted)
+            release.countDown()
+            microphone.await()
+            assertEquals(0, outputCount.get())
+            assertPair()
+            assertTrue(original.isClosed)
+            desktop.setSpeaking(true)
+            desktop.setSpeaking(false)
+            assertTrue(incoming.tryReceive().isFailure)
+            desktop.setSpeaking(false)
+            audioRequest().accept()
+            awaitCondition { outputCount.get() == 1 }
+            assertTrue(incoming.tryReceive().isFailure)
+            desktop.setSpeaking(true)
+            desktop.awaitQuiet()
+            sound.headphonesRemoved()
+            desktop.setSpeaking(false)
+            assertFalse(saved)
+            assertPair()
+            assertTrue(incoming.tryReceive().isFailure)
+        } finally {
+            release.countDown()
+            remove()
         }
     }
 
