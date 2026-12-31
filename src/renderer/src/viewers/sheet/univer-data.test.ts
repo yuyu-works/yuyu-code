@@ -31,6 +31,21 @@ function rich(dataStream: string, more: Partial<ICellData> = {}): ICellData {
   return { v: null, p: { id: 'd', documentStyle: {}, body: { dataStream } }, ...more } as ICellData
 }
 
+it('keeps a large named format and the last value when saving an older workbook', () => {
+  const sheet = {
+    name: 'Data',
+    cells: { IV10000: 7 },
+    formats: [{ range: 'A1:IV10000', style: 'b' }],
+  }
+  const book: Workbook = { sheets: [sheet], styles: { b: { bold: true } } }
+  const data = univerData(book, FACE) as IWorkbookData
+  const kept = new Map([[sheetId(0), keptOfSheet(sheet, book)]])
+  const saved = workbookOf(data, book, FACE, kept)
+  expect(values(saved)).toEqual([7])
+  expect(compareWorkbooks(book, saved)).toEqual([])
+  expect(saved.sheets[0]?.formats).toEqual([{ range: 'A1:IV10000', style: { bold: true } }])
+})
+
 describe('a cell the grid keeps as rich text', () => {
   it('is saved with all of its lines', () => {
     expect(values(saved(rich('ONE\rTWO\r\n')))).toEqual(['ONE\nTWO'])

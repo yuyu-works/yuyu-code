@@ -3,7 +3,7 @@
 
 import { create } from 'zustand'
 import type { PartialFileCommit } from '@shared/diff-change'
-import { isCommitAction, type CommitAction } from '@shared/git-commit'
+import { isCommitAction, keptCommitBox, type CommitAction } from '@shared/git-commit'
 import { canScopeGitWrite, gitOlderHostReason } from '@renderer/features/git/sync'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -41,6 +41,17 @@ export function clearCommitBoxProblem(projectPath: string): void {
 /** Records a manual commit message edit and clears any stale draft or commit error. */
 export function editCommitBoxMessage(projectPath: string, message: string): void {
   updateCommitBox(projectPath, { message, edited: message.trim() !== '', problem: null })
+}
+
+/** Check for edits from any panel, including a new draft identical to the committed one. */
+export function pendingCommitDraft(projectPath: string, committed: string) {
+  const sequence = commitBoxMessageSeq.get(projectPath)
+  return () =>
+    keptCommitBox(
+      committed,
+      useGitStore.getState().box[projectPath]?.message,
+      commitBoxMessageSeq.get(projectPath) !== sequence,
+    )
 }
 
 function loadSavedCommitActions(): Record<string, CommitAction> {
@@ -110,7 +121,7 @@ export async function generateCommitMessage(
   },
 ): Promise<boolean> {
   const asked = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
-  if (asked.writing || tickedPaths.length === 0) return false
+  if (asked.busy || asked.writing || tickedPaths.length === 0) return false
   const startMessageSeq = commitBoxMessageSeq.get(projectPath) ?? 0
   const startMessage = asked.message
   const startEdited = asked.edited
@@ -219,6 +230,7 @@ export async function loadAmendMessage(
   options?: { force?: boolean; isVisible?: () => boolean; quiet?: boolean },
 ): Promise<boolean> {
   const current = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
+  if (current.busy || current.writing) return false
   if (!options?.force) {
     if (current.edited) return false
     if (current.amendHead === headOid && current.message.trim() !== '') return false
@@ -240,7 +252,8 @@ export async function loadAmendMessage(
     if (
       !stillAmend ||
       (latestHead !== undefined && latestHead !== headOid) ||
-      (!options?.force && (latestBox.edited || changedDuringRequest))
+      changedDuringRequest ||
+      (!options?.force && latestBox.edited)
     ) {
       updateCommitBox(projectPath, { writing: false })
       return false

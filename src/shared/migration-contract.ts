@@ -347,8 +347,8 @@ export interface MigrationPlanPreview {
   sourceLabel: string
   summary: MigrationPreviewSummary
   /**
-   * Names the offline package on the host for one `migration.apply`, which restores its `space/`
-   * files; present only when it has some. Short-lived and gone when the host restarts.
+   * Names an offline package with workspace files or memories for one `migration.apply`.
+   * Short-lived and gone when the host restarts. Older previews omit it for memory alone.
    */
   offlineHandle?: string
 }
