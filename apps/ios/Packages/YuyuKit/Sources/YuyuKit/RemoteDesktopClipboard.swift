@@ -67,7 +67,6 @@ public struct RemoteDesktopClipboardShare: Sendable {
   public enum Paste: Hashable, Sendable {
     /// The computer pastes what its own clipboard holds.
     case shortcut
-    case type([String])
     case carry([RemoteDesktopClipboardPart])
     case tooLong
   }
@@ -97,22 +96,18 @@ public struct RemoteDesktopClipboardShare: Sendable {
 
   /// The user pasted. `change` counts what is copied here, and is nil without a text.
   public mutating func paste(change: Int?, read: () -> String?) -> Paste {
-    guard let change, change != both else { return .shortcut }
+    guard !screenLocked, let change, change != both else { return .shortcut }
     return pasteCaptured(change: change, text: read())
   }
 
   // The user may have pasted the same text again before the previous read finished.
   fileprivate mutating func pasteCaptured(change: Int, text: String?) -> Paste {
-    // Only remember a declined read while sharing is active.
+    guard !screenLocked else { return .shortcut }
     guard let text, !text.isEmpty else {
-      if !screenLocked { both = change }
+      both = change
       return .shortcut
     }
     guard text.utf16.count <= RemoteDesktopClipboardPart.longestText else { return .tooLong }
-    if screenLocked {
-      // Each UTF-16 unit can take three bytes of a text input's 4 KiB.
-      return .type(RemoteDesktopClipboardPart.pieces(of: text, limit: 1_300))
-    }
     both = change
     defer { nextId += 1 }
     return .carry(RemoteDesktopClipboardPart.parts(of: text, id: nextId, paste: true))
@@ -173,7 +168,6 @@ extension RemoteDesktopClipboardShare {
   }
 
   public var onNotice: ((Notice?) -> Void)?
-  public var typeWhileLocked: ((String) -> Void)?
 
   typealias PrepareImage = @Sendable (Data) async throws -> (RDClipImage, Data)
   private let prepareImage: PrepareImage
@@ -271,12 +265,13 @@ extension RemoteDesktopClipboardShare {
   var transferring: Bool { transfer != nil }
   var connected: Bool { stream != nil }
   var opening: Bool { reader != nil && stream == nil }
-  // Only an explicit panel paste may type text into a locked computer.
+  // A fresh picture can be the login screen. Only the unlock notice resumes sharing.
   var handlesKeyboardPaste: Bool {
     images && enabled && !share.screenLocked && session?.acceptsKeyboardPaste == true
   }
   private var enabled: Bool {
-    active && shares && controls && viewer != nil && session?.clipboardViewer == viewer
+    active && shares && controls && !share.screenLocked && viewer != nil && session?.clipboardViewer == viewer
+      && session?.clipboardUnlocked == true
   }
 
   private var canTransfer: Bool {
@@ -361,7 +356,7 @@ extension RemoteDesktopClipboardShare {
     case .control(.modeChanged(let id, let mode, _)) where id == viewer:
       controls = mode == .control
       if !controls { cancel() }
-    case .control(.notice(let code, _, _)):
+    case .control(.notice(let code, _, _, _)):
       share.notice(code)
       if share.screenLocked { cancel() }
     case .control(.clipboard(let part)):
@@ -472,7 +467,6 @@ extension RemoteDesktopClipboardShare {
     switch share.pasteCaptured(change: paste.change, text: paste.text) {
     case .shortcut: return shortcut(paste, session: session)
     case .tooLong: onNotice?(.long)
-    case .type(let pieces): for piece in pieces { typeWhileLocked?(piece) }
     case .carry(let parts):
       for part in parts {
         if images, let viewer {

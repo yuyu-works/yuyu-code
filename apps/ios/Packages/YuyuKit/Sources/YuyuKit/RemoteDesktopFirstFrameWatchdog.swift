@@ -83,7 +83,9 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public private(set) var awaitingFrame = false
   public private(set) var gotPicture = false
   public var needsPicture: Bool { awaitingFrame || !gotPicture }
-  private var confirmed = false
+  public private(set) var coveredUntilPicture = false
+  private(set) var afterSeq: Int?
+  private var pendingReply: Int?
   private(set) var hasTarget = false
   public private(set) var missing = false
   private var selection: Int?
@@ -121,6 +123,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
 
   /// Before ready, configuration and video may arrive first. Once known, the index is binding.
   public func accepts(_ frame: RemoteDesktopFrame) -> Bool {
+    if let afterSeq, frame.seq <= afterSeq { return false }
     if shown != nil && (!hasTarget || missing) { return !hasTarget && frame.kind == .config }
     // After sleep or loss of all displays, video itself may be the only recovery signal.
     return !hasTarget || (frame.displayIndex == activeIndex && (!missing || unavailable != nil))
@@ -128,6 +131,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
 
   public struct Change: Sendable {
     public var select: Int?
+    public var coverPicture = false
     public var clearPicture = false
     public var releaseInput = false
     public var armWatchdog = false
@@ -148,7 +152,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       return update(
         displays, index: index, foreground: foreground, earlyIndices: earlyIndices, atUs: atUs, explicitList: true,
         legacyVideo: legacyVideo)
-    case .notice(let code, _, _): return notice(code, foreground: foreground, atUs: atUs)
+    case .notice(let code, _, _, let afterSeq):
+      return notice(code, afterSeq: afterSeq, foreground: foreground, atUs: atUs)
     default: return Change()
     }
   }
@@ -176,7 +181,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     switch event {
     case .displays(_, let displays, let index):
       return update(displays, index: index, foreground: foreground, atUs: atUs, explicitList: true, legacyVideo: true)
-    case .notice(_, let code, _, _): return notice(code, foreground: foreground, atUs: atUs)
+    case .notice(_, let code, _, _, let afterSeq):
+      return notice(code, afterSeq: afterSeq, foreground: foreground, atUs: atUs)
     default: return Change()
     }
   }
@@ -200,8 +206,21 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     return event
   }
 
-  private mutating func notice(_ code: RemoteDesktopNoticeCode, foreground: Bool, atUs: Int64) -> Change {
+  /// Invalidate decodes without cancelling a pending display selection or a wake.
+  public mutating func screenLocked(afterSeq: Int? = nil) {
+    if let afterSeq { self.afterSeq = max(self.afterSeq ?? 0, afterSeq) }
+    generation &+= 1
+    coveredUntilPicture = true
+    awaitingFrame = true
+  }
+
+  private mutating func notice(
+    _ code: RemoteDesktopNoticeCode, afterSeq: Int?, foreground: Bool, atUs: Int64
+  ) -> Change {
     switch code {
+    case .screenLocked:
+      screenLocked(afterSeq: afterSeq)
+      return Change(coverPicture: true, releaseInput: true, armWatchdog: foreground, requestPicture: foreground)
     case .displayAsleep, .noActiveDisplay:
       let first = unavailable == nil
       unavailable = code
@@ -231,10 +250,14 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     atUs: Int64 = 0, explicitList: Bool = false, legacyVideo: Bool = false
   ) -> Change {
     let first = !hasTarget
-    let previous = active ?? (legacyVideo && !needsPicture ? shown : nil)
+    let following =
+      !needsPicture
+      || (coveredUntilPicture && gotPicture && selection == nil && !missing
+        && (shown == nil || shown?.index == activeIndex))
+    let previous = active ?? (legacyVideo && following ? shown : nil)
     // An older host can keep streaming the current index after omitting it from the menu.
     let next = list.first { $0.index == index }
-    if legacyVideo, !first, !needsPicture, index == activeIndex, next == nil, list.contains(where: { $0.index >= 0 }) {
+    if legacyVideo, !first, following, index == activeIndex, next == nil, list.contains(where: { $0.index >= 0 }) {
       let changed = displays != list
       displays = list
       return Change(releaseInput: changed)
@@ -293,16 +316,16 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     }
     generation &+= 1
     awaitingFrame = true
-    confirmed = false
+    pendingReply = generation
   }
 
   public func accepts(_ job: RemoteDesktopFrameGate.Job) -> Bool { job.generation == generation }
 
   public func acceptsReply(_ token: Int) -> Bool {
-    token == generation && awaitingFrame && !confirmed
+    token == pendingReply && awaitingFrame
   }
 
-  public mutating func hostConfirmed() { confirmed = true }
+  public mutating func hostConfirmed() { pendingReply = nil }
 
   public mutating func rendered() {
     if hasTarget {
@@ -316,6 +339,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     endWait()
     missing = false
     gotPicture = true
+    pendingReply = nil
+    coveredUntilPicture = false
     awaitingFrame = false
   }
 
@@ -323,6 +348,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
   public mutating func interrupted() {
     generation &+= 1
     gotPicture = false
+    pendingReply = nil
   }
 
   public mutating func reset() {
@@ -331,7 +357,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     lostAtUs = nil
     endWait()
     interrupted()
-    awaitingFrame = false
+    afterSeq = nil
+    awaitingFrame = coveredUntilPicture
     hasTarget = false
     missing = false
   }

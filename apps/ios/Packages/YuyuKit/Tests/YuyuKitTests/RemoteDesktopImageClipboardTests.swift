@@ -1356,13 +1356,49 @@ private let png = Data(
     #expect(!host.messages.contains { $0["type"] == "clipboard" })
   }
 
+  @Test func lockedPanelPasteResetsWhenBindingANewViewer() async throws {
+    let old = try ClipDesktop()
+    defer { old.close() }
+    try await old.open()
+    try await old.say(["type": "notice", "code": "screen_locked"])
+    old.phone.bind(nil)
+    let fresh = try ClipDesktop(board: old.board, using: old.phone)
+    defer { fresh.close() }
+    try await fresh.open()
+    fresh.board.text = "new"
+    fresh.pasteFromPanel()
+    try await eventually { fresh.messages.contains { $0["type"] == "clipboard" } }
+    try await fresh.say(["type": "notice", "code": "screen_locked"])
+    fresh.board.changeCount += 1
+    let reads = fresh.board.textReads
+    fresh.pasteFromPanel()
+    #expect(fresh.board.textReads == reads)
+  }
+
+  @Test func lockedPanelPasteCannotReadTheLoginScreenClipboard() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.board.text = "local"
+    try await host.say(["type": "notice", "code": "screen_locked"])
+    try await host.exchange()
+    try await host.say(["type": "clipboard", "id": 2, "part": 0, "parts": 1, "text": "remote"])
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.board.metadataReads == 0 && host.board.textReads == 0 && host.board.imageRequests.isEmpty)
+    #expect(host.offers.isEmpty && !host.messages.contains { $0["type"] == "clipboard" })
+    #expect(host.board.text == "local")
+    try await host.say(["type": "notice", "code": "screen_unlocked"])
+    host.pasteFromPanel()
+    try await eventually { host.messages.contains { $0["type"] == "clipboard" } }
+  }
+
   @Test(arguments: [RemoteDesktopModifier.meta, .ctrl], [true, false])
   func lockedKeyboardNeverReadsThePhone(_ modifier: RemoteDesktopModifier, mac: Bool) async throws {
     let host = try ClipDesktop()
     defer { host.close() }
     host.mac = mac
     try await host.open()
-    host.phone.typeWhileLocked = { [unowned host] in host.session.send(.input(.text($0))) }
     try await host.say(["type": "notice", "code": "screen_locked", "message": "locked"])
     try await host.say(["type": "notice", "code": "encoder_fallback", "message": "encoding"])
     let down = RemoteDesktopInputEvent.key(code: "KeyV", action: .down, modifiers: [mac ? .meta : .ctrl])

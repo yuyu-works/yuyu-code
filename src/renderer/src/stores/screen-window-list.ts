@@ -4,12 +4,17 @@ import { create } from 'zustand'
 import type { ScreenWindowState } from '@shared/screen-window'
 import type { RemoteDesktopAttachOptions } from './remote-desktop-sessions'
 
+export interface ScreenReturn extends RemoteDesktopAttachOptions {
+  stop(): void
+  choose(choice: ScreenWindowState): void
+}
+
 interface ScreenWindowsStore {
   pruneWindows?: (kept: ReadonlySet<string>) => void
   cancelMove?: (hostId: string) => void
   windows: readonly ScreenWindowState[]
   /** The screens coming back to the main window, by computer, and how it connects to them. */
-  returning: Readonly<Record<string, RemoteDesktopAttachOptions>>
+  returning: Readonly<Record<string, ScreenReturn>>
   /** Computers currently opening into a window of their own from the hub card. */
   opening: Readonly<Record<string, boolean>>
 }

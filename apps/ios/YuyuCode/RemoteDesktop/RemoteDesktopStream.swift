@@ -77,6 +77,7 @@ final class RemoteDesktopStream {
 
   let host: HostModel
   @ObservationIgnored let decoder = DeviceDecoder()
+  @ObservationIgnored var onCoverPicture: (() -> Void)?
   /// Stops any in-flight two-finger scroll glide on the canvas.
   @ObservationIgnored var onStopScrollGlide: (() -> Void)?
   /// Flushes any waiting canvas tap or buffered pointer move before an external button or key acts.
@@ -157,6 +158,7 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var privacyTask: Task<Void, Never>?
   private(set) var isTakingOver = false
   var isSwitchingDisplay: Bool { displaySwitch.awaitingFrame }
+  var visiblePicture: Int? { hasRenderedFrame && !isSwitchingDisplay ? displayGeneration : nil }
   /// The computer takes which click in a row one is, so that none has to wait for the next.
   private(set) var countsClicks = false {
     didSet { pointer.countsClicks = countsClicks }
@@ -227,6 +229,8 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var repeatedNotices: Set<String> = []
   @ObservationIgnored private var nextPingId = 1
   @ObservationIgnored private var pendingJpegDecodes = 0
+  @ObservationIgnored private var waitingForLayer: Int?
+  @ObservationIgnored private var waitingForJPEG: Int?
   @ObservationIgnored private var latestJpegSeq = 0
   @ObservationIgnored private let recovery = RemoteDesktopKeyframeRecovery()
   @ObservationIgnored private(set) var pointer = RemoteDesktopHardwarePointer()
@@ -250,7 +254,6 @@ final class RemoteDesktopStream {
     self.client = RemoteDesktopClient(channel: host.client.channel)
     clipboard = RemoteDesktopViewerClipboard(board: DesktopPasteboard())
     clipboard.onNotice = { [weak self] in self?.clipboardNotice($0) }
-    clipboard.typeWhileLocked = { [weak self] in self?.enqueueInput(.text($0)) }
   }
 
   isolated deinit {
@@ -883,11 +886,6 @@ final class RemoteDesktopStream {
         flushPendingBinaryInputs()
       },
       send: { if canControl { enqueueInput($0) } })
-  }
-
-  /// Takes away what a picture ends, should the computer never say that it is over.
-  private func pictureShown() {
-    if notice?.code.endsWithPicture == true { notice = nil }
   }
 
   /// Shows what the host says, or takes away what is over.
@@ -1660,7 +1658,7 @@ final class RemoteDesktopStream {
       privacyTask?.cancel()
       privacy.changed(state, removable: removable)
 
-    case .notice(let code, let rawCode, let message):
+    case .notice(let code, let rawCode, let message, _):
       let update = displaySwitch.receive(control, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplayNotice(update)
       switch code.effect(on: notice?.code, message: message) {
@@ -1668,7 +1666,7 @@ final class RemoteDesktopStream {
         take(code, rawCode, message)
       case .show, .showBriefly:
         toldNotices.insert(rawCode)
-        if repeatedNotices.remove(rawCode) == nil {
+        if repeatedNotices.remove(rawCode) == nil || code == .screenLocked {
           take(code, rawCode, message)
         }
       case .keep:
@@ -1971,7 +1969,7 @@ final class RemoteDesktopStream {
       claim.granted(nextMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
       if nextMode == .control { touchLocked = false }
 
-    case .notice(let eventViewerId, let code, let rawCode, let message):
+    case .notice(let eventViewerId, let code, let rawCode, let message, _):
       guard eventViewerId == viewerId else { return }
       let update = displaySwitch.receive(event, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplayNotice(update)
@@ -2056,11 +2054,14 @@ final class RemoteDesktopStream {
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         // Render only the latest JPEG frame when bursts queue up.
         if let image, seq == self.latestJpegSeq {
-          self.pictureShown()
           self.fallbackImage = image
           self.usingJpegFallback = true
           self.codec = .jpeg
-          self.pictureCame()
+          if self.displaySwitch.coveredUntilPicture {
+            self.waitingForJPEG = job.generation
+          } else {
+            self.pictureCame()
+          }
           self.updateAverageDecodeMs(decodeMs)
           let pixelSize = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
           if pixelSize.width > 0, pixelSize.height > 0, self.pictureSize != pixelSize {
@@ -2097,9 +2098,8 @@ final class RemoteDesktopStream {
         let decodeMs = (ContinuousClock.now - startedAt) / .milliseconds(1)
         switch outcome {
         case .shown(let size):
-          self.pictureShown()
+          self.videoShown()
           self.updateAverageDecodeMs(decodeMs)
-          self.pictureCame()
           if self.usingJpegFallback {
             self.usingJpegFallback = false
             self.fallbackImage = nil
@@ -2125,8 +2125,38 @@ final class RemoteDesktopStream {
     }
   }
 
+  /// Preparing an image off screen does not mean the canvas has replaced the previous one.
+  func installedJPEG(_ image: UIImage) {
+    guard waitingForJPEG == displayGeneration, fallbackImage === image else { return }
+    waitingForJPEG = nil
+    pictureCame()
+  }
+
+  private func videoShown() {
+    if !displaySwitch.coveredUntilPicture || decoder.layer.isReadyForDisplay {
+      pictureCame()
+      return
+    }
+    let token = displayGeneration
+    guard waitingForLayer != token else { return }
+    waitingForLayer = token
+    Task { [weak self] in
+      for _ in 0..<60 {
+        try? await Task.sleep(for: .milliseconds(16))
+        guard let self, self.displayGeneration == token, self.isSwitchingDisplay else { return }
+        if self.decoder.layer.isReadyForDisplay {
+          self.pictureCame()
+          return
+        }
+      }
+      self?.waitingForLayer = nil
+      self?.requestKeyframeRecovery(retryAfter: .zero)
+    }
+  }
+
   /// The first picture of a stream takes the place of what was on screen.
   private func pictureCame() {
+    if notice?.code.endsWithPicture == true { notice = nil }
     guard displaySwitch.needsPicture else { return }
     let first = !displaySwitch.gotPicture
     let fit = displaySwitch.fitGeneration
@@ -2457,18 +2487,23 @@ final class RemoteDesktopStream {
     if let viewerId { scheduleFirstFrameWatchdog(for: viewerId, generation: generation) }
   }
 
-  private func clearDisplayPicture() {
+  private func clearDisplayPicture(keepingFormat: Bool = false) {
     firstFrameWatchdog.close()
     fallbackImage = nil
     usingJpegFallback = false
     pendingJpegDecodes = 0
     recovery.reset()
     gate.lost()
-    decoder.reset(clearPicture: true)
+    if keepingFormat { decoder.discardPicture() } else { decoder.reset(clearPicture: true) }
   }
 
   private func applyDisplayNotice(_ update: RemoteDesktopDisplaySwitch.Change) {
-    guard update.lostPicture || update.recovered else { return }
+    if update.coverPicture {
+      onCoverPicture?()
+      clearDisplayPicture(keepingFormat: true)
+      flushBinaryReceiveAcks()
+    }
+    guard update.coverPicture || update.lostPicture || update.recovered else { return }
     applyDisplaysUpdate(update)
   }
 
@@ -2497,7 +2532,9 @@ final class RemoteDesktopStream {
     if update.armWatchdog || readyViewer != nil, let viewerId {
       scheduleFirstFrameWatchdog(for: viewerId, generation: generation)
     }
-    if update.requestPicture { requestKeyframeRecovery() }
+    if update.requestPicture || (readyViewer != nil && displaySwitch.coveredUntilPicture) {
+      requestKeyframeRecovery()
+    }
   }
 
   private func handleHostCursorState(_ nextCursor: RemoteDesktopCursorState) {

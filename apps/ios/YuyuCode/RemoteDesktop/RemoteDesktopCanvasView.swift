@@ -36,7 +36,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
   let activeDisplayScrollWidth: Double
   let hostIsMacOS: Bool
   let pictureSize: CGSize?
-  let hasPicture: Bool
+  let visiblePicture: Int?
   let fallbackImage: UIImage?
   let usingJpegFallback: Bool
   let cursor: RemoteDesktopCursorState
@@ -69,7 +69,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
       activeDisplayScrollWidth: activeDisplayScrollWidth,
       hostIsMacOS: hostIsMacOS,
       pictureSize: pictureSize,
-      hasPicture: hasPicture,
+      hasPicture: visiblePicture != nil && visiblePicture == stream.visiblePicture,
       fallbackImage: fallbackImage,
       usingJpegFallback: usingJpegFallback,
       cursor: cursor,
@@ -186,16 +186,31 @@ final class RemoteDesktopCanvasUIView: UIView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  private func confirmInstalledJPEG() {
+    guard !fallbackImageView.isHidden, let image = fallbackImageView.image else { return }
+    Task { [weak self] in
+      guard let self, self.window != nil, self.fallbackImageView.image === image else { return }
+      self.stream.installedJPEG(image)
+    }
+  }
+
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil {
       pointerInput.refreshDevices()
       pointerInput.refresh()
+      if stream.visiblePicture == nil { videoContainer.isHidden = true }
+      confirmInstalledJPEG()
+      stream.onCoverPicture = { [weak self] in
+        self?.videoContainer.isHidden = true
+        self?.fallbackImageView.image = nil
+      }
       stream.onStopScrollGlide = { [weak self] in self?.stopScrollGlide() }
       stream.onSettleTap = { [weak self] in self?.settleTap() }
       stream.onDiscardTouches = { [weak self] in self?.discardTouches() }
       stream.onHandOff = { [weak self] in self?.surfaceGesture.handOff() }
     } else {
+      stream.onCoverPicture = nil
       stream.onStopScrollGlide = nil
       stream.onSettleTap = nil
       stream.onHandOff = nil
@@ -293,6 +308,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     videoContainer.isHidden = !hasPicture
     fallbackImageView.image = fallbackImage
     fallbackImageView.isHidden = !(usingJpegFallback && fallbackImage != nil)
+    if !hasPicture { confirmInstalledJPEG() }
     self.cursor = cursor
     self.cursorIncluded = cursorIncluded
     self.localCursorEnabled = localCursorEnabled

@@ -490,6 +490,9 @@ fun RemoteDesktopScreen(
             ),
         )
 
+        // Keep the decoder surface attached behind a cover spanning the entire zoomed picture.
+        if (!session.hasRenderedVideo) Box(Modifier.fillMaxSize().background(Color.Black))
+
         // The black bars take gestures too, which makes the whole screen a trackpad in pointer mode.
         Box(
             modifier = Modifier
@@ -1056,7 +1059,11 @@ private fun Banners(
 
         // Amber notice banner (e.g., uipi_blocked, permission_lost, encoder_fallback).
         val notice = session.noticeMessage?.takeIf { it.isNotBlank() && session.isActiveSession }
-        if (notice != null) AmberBanner(icon = YuyuIcon.Alert, text = notice, onDismiss = onDismissNotice)
+        if (notice != null) AmberBanner(
+            icon = YuyuIcon.Alert,
+            text = notice,
+            onDismiss = onDismissNotice.takeUnless { session.noticeCode == "screen_locked" && !session.hasRenderedVideo },
+        )
     }
 }
 
@@ -1127,7 +1134,7 @@ private fun PhaseOverlay(
             is RemoteDesktopSessionUiState.Phase.Reconnecting -> Unit
 
             is RemoteDesktopSessionUiState.Phase.Live ->
-                if (!session.hasRenderedVideo && !session.reconnecting) {
+                if (!session.hasRenderedVideo && !session.reconnecting && session.noticeCode != "screen_locked") {
                     ConnectingOverlayCard(text = YuyuStrings.t("Waiting for video stream…"))
                 }
 

@@ -1,0 +1,23 @@
+// A standalone viewer only needs appearance, language, connection and window controls.
+export const SCREEN_CHANNELS = new Set<string>([
+  'settings:get',
+  'themes:get',
+  'themes:read-css',
+  'themes:read-components',
+  'remote-desktop:open-viewer',
+  'remote-desktop:read-clipboard',
+  'remote-desktop:clipboard-sequence',
+  'remote-desktop:write-clipboard',
+  'remote-desktop:clip-files',
+  'remote-desktop:system-keys',
+  'remote-desktop:open-accessibility',
+  'screen-window:target',
+  'screen-window:sound',
+  'screen-window:needs-consent',
+  'screen-window:taken',
+  'screen-window:failed',
+  'screen-window:last-frame',
+  'screen-window:give-back',
+  'screen-window:hand-back-marked',
+  'screen-window:close-own',
+])

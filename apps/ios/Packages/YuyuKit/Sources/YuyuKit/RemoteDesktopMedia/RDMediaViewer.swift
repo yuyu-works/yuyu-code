@@ -7,6 +7,10 @@ final class RDMediaViewer {
   private var source: Source?
   private var config: RemoteDesktopVideoPacket?
   private var last: UInt32?
+  // Keep the source so a reliable wake delta can still trigger recovery at the decoder.
+  var afterSeq: Int? {
+    didSet { config = nil }
+  }
   private var receiver: RDMediaReceiver?
   private var openedAt = 0.0
   private var hidden = false
@@ -56,12 +60,13 @@ final class RDMediaViewer {
   private func display(_ from: Source, _ frame: RemoteDesktopVideoPacket, _ config: RemoteDesktopVideoPacket?)
     -> [RemoteDesktopVideoPacket]
   {
+    if let afterSeq, Int(frame.seq) <= afterSeq { return [] }
     if let last, !RDMediaPacket.newer(frame.seq, last) { return [] }
     guard frame.kind != .delta || source == from else { return [] }
     if let config, !RDMediaPicture.matchesConfig(config, frame) { return [] }
     last = frame.seq
     source = from
-    if let config, frame.kind == .key { return [config, frame] }
+    if let config, frame.kind == .key, afterSeq.map({ Int(config.seq) > $0 }) ?? true { return [config, frame] }
     return [frame]
   }
 

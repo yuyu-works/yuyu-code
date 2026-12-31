@@ -20,12 +20,12 @@ import Testing
       } == .shortcut)
   }
 
-  @Test func lockedPastesAreTypedUntilUnlock() {
+  @Test func lockedPastesNeverReadUntilUnlock() {
     var share = RemoteDesktopClipboardShare()
     share.notice(.screenLocked)
-    #expect(share.paste(change: 4) { "phone" } == .type(["phone"]))
+    #expect(share.paste(change: 4) { Issue.record("Read while locked"); return "phone" } == .shortcut)
     share.notice(.encoderFallback)
-    #expect(share.paste(change: 4) { "phone" } == .type(["phone"]))
+    #expect(share.paste(change: 4) { Issue.record("Read while locked"); return "phone" } == .shortcut)
     share.notice(.screenUnlocked)
     #expect(share.paste(change: 4) { "phone" } == .carry(Part.parts(of: "phone", id: 0, paste: true)))
     #expect(share.paste(change: 4) { "phone" } == .shortcut)
@@ -50,16 +50,11 @@ import Testing
     #expect(share.paste(change: 1) { "allowed" } == .carry(Part.parts(of: "allowed", id: 0, paste: true)))
   }
 
-  @Test func aLockedPasteFitsTextEventsAndUnlockSendsAllParts() {
+  @Test func lockedPasteSkipsLongTextAndUnlockSendsAllParts() {
     var share = RemoteDesktopClipboardShare()
     let text = String(repeating: "界", count: 1_299) + "😀" + String(repeating: "界", count: 9_000)
     share.notice(.screenLocked)
-    guard case .type(let pieces) = share.paste(change: 1, read: { text }) else {
-      Issue.record("Expected text input while locked")
-      return
-    }
-    #expect(pieces.joined() == text)
-    #expect(pieces.allSatisfy { $0.utf8.count <= 4_096 })
+    #expect(share.paste(change: 1) { Issue.record("Read while locked"); return text } == .shortcut)
     share.notice(.screenUnlocked)
     #expect(share.paste(change: 1) { text } == .carry(Part.parts(of: text, id: 0, paste: true)))
   }

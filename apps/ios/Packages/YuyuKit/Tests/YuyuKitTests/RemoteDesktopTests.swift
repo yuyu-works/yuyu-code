@@ -272,7 +272,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(channel.requests[10].params == ["viewerId": "v-1"])
   }
 
-  @Test(arguments: ["first", "reconnect", "route", "resume", "display"])
+  @Test(arguments: ["first", "reconnect", "route", "resume", "display", "lock"])
   func inputWaitsForTheCurrentPicture(_ path: String) async throws {
     let channel = RemoteDesktopStubChannel()
     let client = RemoteDesktopClient(channel: channel)
@@ -286,6 +286,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
       case "display":
         picture.begin()
         picture.hostConfirmed()
+      case "lock": picture.screenLocked()
       case "resume": picture.interrupted()
       default: picture.reset()
       }
@@ -550,7 +551,8 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(Code.displayReady.effect(on: .screenLocked, message: "") == .keep)
     #expect(Code.displayReady.effect(on: .unknown, message: "") == .keep)
     #expect(Code.displayWaiting.endsWithPicture)
-    for code in [Code.screenLocked, .screenSaverProtected, .uipiBlocked, .permissionLost, .encoderFallback, .unknown] {
+    #expect(Code.screenLocked.endsWithPicture)
+    for code in [Code.screenSaverProtected, .uipiBlocked, .permissionLost, .encoderFallback, .unknown] {
       #expect(!code.endsWithPicture)
     }
 
@@ -580,7 +582,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
 }
 
 @Suite struct RemoteDesktopVideoAndFlowTests {
-  @MainActor @Test(arguments: ["first", "reconnect", "route", "resume", "switch", "jpeg", "live"])
+  @MainActor @Test(arguments: ["first", "reconnect", "route", "resume", "switch", "jpeg", "live", "lock"])
   func queuedKeyframeReachesTheRendererBeforeInput(_ path: String) async throws {
     var picture = RemoteDesktopDisplaySwitch()
     var watchdog = RemoteDesktopFirstFrameWatchdogState()
@@ -597,6 +599,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
     if path != "first" {
       picture.rendered()
       switch path {
+      case "lock": picture.screenLocked()
       case "resume": picture.interrupted()
       case "switch": picture.begin()
       case "route", "reconnect": picture.reset()
@@ -606,7 +609,16 @@ private final class RemoteDesktopStubChannel: HostChannel {
     let waiting = path != "jpeg" && path != "live"
     if waiting { watchdog.arm(viewerId: "current", generation: picture.generation, at: .zero) }
     // Hold the same serial queue as DeviceDecoder until another access unit is waiting behind the key.
-    queue.async { _ = release.wait(timeout: .now() + 10) }
+    if path == "lock" {
+      queue.flush { resume in
+        DispatchQueue.global().async {
+          _ = release.wait(timeout: .now() + 10)
+          resume()
+        }
+      }
+    } else {
+      queue.async { _ = release.wait(timeout: .now() + 10) }
+    }
     var completed: [Bool] = []
     for (index, kind) in [RemoteDesktopFrame.Kind.config, .key, .delta].enumerated() {
       let bytes = index == 0 ? rdAvcC : index == 1 ? rdH264Key : Data(rdH264Key.dropLast())

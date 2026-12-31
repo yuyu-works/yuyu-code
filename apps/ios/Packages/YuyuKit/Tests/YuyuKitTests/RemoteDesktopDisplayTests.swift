@@ -15,6 +15,94 @@ import Testing
     return screen
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func lockRejectsOldPicturesOnEitherSideOfTheNotice(rpc: Bool, arrivedFirst: Bool) throws {
+    var screen = try shownSide()
+    var gate = RemoteDesktopFrameGate()
+    let old = try frame(2, kind: .key, rpc: rpc)
+    let pending = arrivedFirst ? gate.receive(old, display: screen, showingJPEG: false) : nil
+    let change: RemoteDesktopDisplaySwitch.Change
+    if rpc {
+      let event = try RemoteDesktopEvent(json: [
+        "type": "remoteDesktop.notice", "viewerId": "viewer", "code": "screen_locked", "afterSeq": 2,
+      ])
+      change = screen.receive(event, foreground: true)
+    } else {
+      let control = try #require(
+        RemoteDesktopHostToViewerControl(json: [
+          "type": "notice", "code": "screen_locked", "afterSeq": 2,
+        ]))
+      change = screen.receive(control, foreground: true)
+    }
+    #expect(change.releaseInput && change.requestPicture && change.armWatchdog)
+    #expect(screen.needsPicture)
+    if let pending { #expect(!screen.accepts(pending)) }
+    gate.lost()
+    for kind in [RemoteDesktopFrame.Kind.jpeg, .config, .key, .delta] {
+      let stale = try frame(2, kind: kind, rpc: rpc)
+      let rejected = gate.receive(stale, display: screen, showingJPEG: false)
+      #expect(rejected == nil)
+    }
+    _ = try notice(.screenUnlocked, rpc: rpc, screen: &screen)
+    #expect(screen.needsPicture && !screen.accepts(old))
+    var next = old
+    next.seq = 3
+    let job = gate.receive(next, display: screen, showingJPEG: false)
+    #expect(job?.step == .decode && job?.dropStaleDisplay == false && screen.needsPicture)
+    screen.rendered()
+    #expect(!screen.needsPicture && !screen.accepts(old))
+  }
+
+  @Test(arguments: [false, true])
+  func lockAndDisplaySelectionWaitForTheRightKeyframe(lockFirst: Bool) throws {
+    var screen = try shownSide()
+    var gate = RemoteDesktopFrameGate()
+    if lockFirst { _ = try notice(.screenLocked, rpc: false, screen: &screen) }
+    screen.begin(index: 1)
+    let selection = screen.generation
+    if !lockFirst { _ = try notice(.screenLocked, rpc: false, screen: &screen) }
+    #expect(screen.acceptsReply(selection))
+    gate.lost()
+    _ = screen.receive(try binary("displays.changed", index: 1, id: 11), foreground: true)
+    let wrong = try frame(2, kind: .key)
+    let delta = try frame(1, kind: .delta)
+    let key = try frame(1, kind: .key)
+    #expect(!screen.accepts(wrong))
+    let skipped = gate.receive(delta, display: screen, showingJPEG: false)
+    #expect(skipped?.step == .skip)
+    let started = gate.receive(key, display: screen, showingJPEG: false)
+    let pending = try #require(started)
+    _ = try notice(.screenLocked, rpc: false, screen: &screen)
+    #expect(!screen.accepts(pending) && screen.needsPicture)
+    gate.lost()
+    let retry = gate.receive(key, display: screen, showingJPEG: false)
+    let replacement = try #require(retry)
+    #expect(screen.accepts(replacement) && replacement.step == .decode && screen.needsPicture)
+    screen.rendered()
+    #expect(!screen.needsPicture && screen.activeIndex == 1)
+  }
+
+  @Test func lockKeepsTheLegacyScreenAndResetsTheCutoffOnlyForANewViewer() throws {
+    var screen = try shownSide()
+    let stale = try frame(2)
+    screen.screenLocked(afterSeq: 2)
+    screen.screenLocked(afterSeq: 1)
+    screen.screenLocked()
+    let omitted = RemoteDesktopEvent.displays(viewerId: "viewer", displays: [main], activeDisplayIndex: 2)
+    let change = screen.receive(omitted, foreground: true)
+    #expect(change.select == nil && !screen.missing && !screen.accepts(stale))
+    var fresh = stale
+    fresh.seq = 3
+    #expect(screen.accepts(fresh) && screen.coveredUntilPicture)
+    screen.reset()
+    _ = screen.receive(try binary("session.ready", index: 2, id: 12), foreground: true)
+    #expect(screen.accepts(stale) && screen.coveredUntilPicture)
+    _ = try notice(.screenLocked, rpc: false, screen: &screen)
+    #expect(screen.needsPicture && screen.accepts(stale))
+    screen.rendered()
+    #expect(!screen.coveredUntilPicture && !screen.needsPicture)
+  }
+
   @Test(arguments: [false, true])
   func returningRechecksTheHostListBeforeUsingThePicture(legacy: Bool) throws {
     var screen = try shownSide()
@@ -477,7 +565,7 @@ import Testing
       screen.rendered()
       #expect(!screen.needsPicture && screen.unavailable == nil)
       let locked = try notice(.screenLocked, rpc: false, screen: &screen)
-      #expect(!locked.releaseInput && !screen.needsPicture && !screen.canWake(hasControl: true, foreground: true))
+      #expect(locked.releaseInput && screen.needsPicture && !screen.canWake(hasControl: true, foreground: true))
       _ = try notice(code, rpc: true, screen: &screen)
       #expect(screen.canWake(hasControl: true, foreground: true))
     }

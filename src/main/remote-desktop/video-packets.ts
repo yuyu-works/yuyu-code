@@ -1,4 +1,7 @@
 import {
+  REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES,
+  type RemoteDesktopVideoPacket,
+  type RemoteDesktopEvent,
   byteToFrameKind,
   decodeRemoteDesktopVideoFrame,
   REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
@@ -19,6 +22,7 @@ export function deliverDataLaneVideoBytes(
   viewer: ViewerRecord,
   chunk: Uint8Array,
   requestKey: () => void,
+  packet?: RemoteDesktopVideoPacket,
 ): void {
   const sink = viewer.dataLaneVideo
   if (chunk.byteLength === 0) return
@@ -38,6 +42,7 @@ export function deliverDataLaneVideoBytes(
     if (sink && forwardStart >= 0 && end > forwardStart) {
       const slice =
         forwardStart === 0 && end === bytes.byteLength ? bytes : bytes.subarray(forwardStart, end)
+      if (packet) viewer.capture?.delivered(packet)
       void sink.write(slice).catch(() => {})
     }
     forwardStart = -1
@@ -181,4 +186,47 @@ export function deliverDataLaneVideoBytes(
   }
 
   flushForward(bytes.byteLength)
+}
+
+// Limit the RPC queue at a keyframe boundary and preserve the decoder configuration.
+export function enqueueRpcVideoPacket(
+  viewer: ViewerRecord,
+  packet: RemoteDesktopVideoPacket,
+  requestKey: () => void,
+  emit: (event: RemoteDesktopEvent) => void,
+): void {
+  const send = ({ payload, ...fields }: RemoteDesktopVideoPacket) =>
+    emit({ type: 'remoteDesktop.frame', viewerId: viewer.viewerId, ...fields, data: payload })
+  if (packet.kind === 'config') {
+    viewer.lastConfigPacket = packet
+    viewer.needsConfigReplay = viewer.lastDeliveredWasConfig = true
+    return send(packet)
+  }
+  if (viewer.waitingForKeyframe) {
+    if (packet.kind === 'delta') return
+    viewer.waitingForKeyframe = false
+    viewer.inFlightSeqs = []
+  } else if (
+    packet.kind === 'delta' &&
+    viewer.inFlightSeqs.length >= REMOTE_DESKTOP_RUNAWAY_IN_FLIGHT_FRAMES
+  ) {
+    viewer.waitingForKeyframe = viewer.needsConfigReplay = true
+    return requestKey()
+  }
+  if (
+    packet.kind === 'key' &&
+    viewer.needsConfigReplay &&
+    viewer.lastConfigPacket !== null &&
+    viewer.lastConfigPacket.displayIndex === packet.displayIndex &&
+    (viewer.needsConfigReplay === 'requested' ||
+      (!viewer.lastDeliveredWasConfig && packet.seq > viewer.lastConfigPacket.seq + 1))
+  ) {
+    viewer.needsConfigReplay = true
+    send(viewer.lastConfigPacket)
+  }
+  if (viewer.capture && !viewer.capture.live) return
+  viewer.lastDeliveredWasConfig = false
+  viewer.inFlightSeqs.push(packet.seq)
+  viewer.capture?.delivered(packet)
+  send(packet)
 }

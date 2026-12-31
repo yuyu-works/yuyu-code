@@ -748,7 +748,7 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
 
   /// Whether a picture shown after it ends it too, as the notice that ends it may never come.
   public var endsWithPicture: Bool {
-    self == .displayWaiting || self == .displayAsleep || self == .noActiveDisplay
+    self == .displayWaiting || self == .displayAsleep || self == .noActiveDisplay || self == .screenLocked
   }
 
   /// What a viewer does with the notice it shows once this one arrives.
@@ -853,7 +853,7 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
   case cursor(viewerId: String, cursor: RemoteDesktopCursorState)
   case displays(viewerId: String, displays: [RemoteDesktopDisplay], activeDisplayIndex: Int)
   case modeChanged(viewerId: String, mode: RemoteDesktopMode, activeController: RemoteDesktopControllerInfo?)
-  case notice(viewerId: String, code: RemoteDesktopNoticeCode, rawCode: String, message: String)
+  case notice(viewerId: String, code: RemoteDesktopNoticeCode, rawCode: String, message: String, afterSeq: Int? = nil)
   case stats(viewerId: String, stats: RemoteDesktopSessionStats)
   case closed(viewerId: String, reason: RemoteDesktopCloseReason, rawReason: String)
   case other(type: String)
@@ -875,7 +875,7 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
     case .cursor(let viewerId, _),
       .displays(let viewerId, _, _),
       .modeChanged(let viewerId, _, _),
-      .notice(let viewerId, _, _, _),
+      .notice(let viewerId, _, _, _, _),
       .stats(let viewerId, _),
       .closed(let viewerId, _, _):
       viewerId
@@ -979,7 +979,8 @@ public enum RemoteDesktopEvent: Hashable, Sendable {
       }
       let code = RemoteDesktopNoticeCode(rawValue: rawCode) ?? .unknown
       let message = json["message"]?.stringValue ?? ""
-      self = .notice(viewerId: viewerId, code: code, rawCode: rawCode, message: message)
+      self = .notice(
+        viewerId: viewerId, code: code, rawCode: rawCode, message: message, afterSeq: json["afterSeq"]?.intValue)
 
     case "remoteDesktop.stats":
       guard let viewerId = json["viewerId"]?.stringValue,

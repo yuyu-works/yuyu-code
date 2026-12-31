@@ -1,3 +1,4 @@
+import { streamFrameBytes } from '@shared/remote/channel'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { PortError } from '@shared/port-rpc'
 import { StreamMux, type MuxStream } from '@shared/remote/stream-mux'
@@ -137,13 +138,34 @@ function bridge(
 }
 
 describe('reliable picture backlog', () => {
+  it.each(['direct', 'rd-relay'] as const)(
+    'ends only the partial video write on a capture pause over %s',
+    async (route) => {
+      const b = bridge(route === 'rd-relay')
+      const control = await b.open('rd/control', route)
+      const video = await b.open('rd/video', route)
+      const pending = Promise.withResolvers<void>()
+      video.stream.write = async (_, options) => {
+        if (options?.start?.()) await pending.promise
+      }
+      onTestFinished(() => {
+        pending.resolve()
+        b.off()
+      })
+      video.port.send({ type: 'lane.data', data: encodeRemoteDesktopVideoFrame(picture('key', 3)) })
+      video.port.send({ type: 'lane.discardPictures' })
+      expect(video.stream.closed).toBe(true)
+      expect(control.stream.closed).toBe(false)
+    },
+  )
+
   it.each(['bytes', 'age'])(
     'sheds whole pictures on %s while control still flows',
     async (limit) => {
       vi.useFakeTimers()
       const b = bridge()
-      const control = await b.open('rd/control')
-      const video = await b.open('rd/video')
+      const control = await b.open('rd/control', 'own-relay')
+      const video = await b.open('rd/video', 'own-relay')
       const received: Uint8Array[] = []
       let unfinished = 0
       const mux = new StreamMux({
@@ -202,11 +224,19 @@ describe('reliable picture backlog', () => {
       await vi.advanceTimersByTimeAsync(50)
       expect(unfinished).toBe(0)
       expect(Buffer.concat(received)).toEqual(Buffer.from(first))
+      const credited = () =>
+        b.messages.reduce<number>((total, raw) => {
+          const message = raw as { type: string; bytes: number }
+          return total + (message.type === 'lane.picture' ? message.bytes : 0)
+        }, 0)
+      expect(credited()).toBe(received.reduce((n, b) => n + streamFrameBytes(b.byteLength), 0))
       expect(pressure().at(-1)).toMatchObject({ stalled: false })
       send(frame('delta', 101))
       send(frame('key', 102))
       await vi.advanceTimersByTimeAsync(0)
       expect(Buffer.concat(received)).toEqual(Buffer.concat([first, frame('key', 102)]))
+      await vi.advanceTimersByTimeAsync(50)
+      expect(credited()).toBe(received.reduce((n, b) => n + streamFrameBytes(b.byteLength), 0))
     },
   )
 })
@@ -665,7 +695,7 @@ it('restores reliable backlog and every ack on fallback', async () => {
     viewer.write({ type: 'video.ack', seq: 3 })
     viewer.write(timed)
     viewer.write({ ...timed, decodeMs: 3 })
-    expect(acks).toEqual([encodeRemoteDesktopControlMessage(timed)])
+    expect(acks).toEqual([encodeRemoteDesktopControlMessage({ type: 'video.ack', seq: 3 })])
     await stop()
     expect(await back).toBe('closed')
     expect(b.messages.slice(-3)).toEqual([{ type: 'lane.rate' }, high, { type: 'lane.keyframe' }])
