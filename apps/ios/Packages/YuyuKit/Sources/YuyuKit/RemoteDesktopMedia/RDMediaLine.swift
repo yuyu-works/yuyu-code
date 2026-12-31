@@ -104,9 +104,9 @@ struct RDMediaLine {
     let f = candidate.split(separator: " ")
     guard f.count >= 8, f.count.isMultiple(of: 2),
       f[0].lowercased().wholeMatch(of: /(?:a=)?candidate:[a-z0-9+\/]+/) != nil, f[1] == "1",
-      ["tcp","udp"].contains(f[2].lowercased()), f[3].wholeMatch(of: /[0-9]+/) != nil, UInt32(f[3]) != nil,
+      ["tcp", "udp"].contains(f[2].lowercased()), f[3].wholeMatch(of: /[0-9]+/) != nil, UInt32(f[3]) != nil,
       f[5].wholeMatch(of: /[0-9]+/) != nil, let port = UInt16(f[5]), port != 0,
-      f[6] == "typ", ["host","srflx","prflx","relay"].contains(f[7])
+      f[6] == "typ", ["host", "srflx", "prflx", "relay"].contains(f[7])
     else { return false }
     let host = String(f[4])
     var address = in6_addr()
@@ -126,7 +126,8 @@ struct RDMediaLine {
       guard !line.utf8.contains(13), line.prefixMatch(of: /[a-z]=/) != nil else { return nil }
       if line.hasPrefix("m=") {
         guard !media, let section = line.wholeMatch(of: /m=video ([0-9]+) UDP\/TLS\/RTP\/SAVPF 96/),
-          let port = UInt16(section.1), port > 0 else { return nil }
+          let port = UInt16(section.1), port > 0
+        else { return nil }
         media = true
       } else if line.hasPrefix("a=mid:") {
         guard media, !mid, line == "a=mid:v" else { return nil }

@@ -401,6 +401,7 @@ public actor RemoteChannel: HostChannel {
   private let connect: Connect
   private let relay: RelayAccess?
   private let peers: (any PeerSystem)?
+  nonisolated var desktopMedia: (any RDMediaSystem)? { peers as? any RDMediaSystem }
   private let timing: Timing
 
   private let stream: AsyncStream<ChannelMessage>

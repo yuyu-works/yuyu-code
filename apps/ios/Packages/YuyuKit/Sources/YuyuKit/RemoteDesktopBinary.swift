@@ -11,6 +11,8 @@ public enum RemoteDesktopBinaryConstants {
   public static let pluginId = "sh.kettu.remote-desktop"
   public static let controlChannel = "rd/control"
   public static let videoChannel = "rd/video"
+  static let mediaChannel = "rd/media"
+  static let mediaFeature = "remote-desktop-media"
   public static let audioChannel = "rd/audio"
 
   public static let controlInitWindow = 262_144
