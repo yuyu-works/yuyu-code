@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,9 +22,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -252,20 +255,31 @@ internal fun Modifier.reorderAccount(
 
 @Composable
 internal fun QuotaTile(
-    app: AppModel, row: AccountRow, now: Double, left: Boolean, big: Boolean, narrow: Boolean,
+    app: AppModel, row: AccountRow, now: Double, left: Boolean, big: Boolean, tileWidth: Dp,
     modifier: Modifier, open: (AccountRow) -> Unit, reset: (PlanCardItem) -> Unit, navigate: (AppRoute) -> Unit,
 ) {
     val card = row.card
     val colors = usageColors
     val stopped = row.account.attention in listOf("login", "stopped")
-    val tierBelow = !big && narrow
+    val narrow = tileWidth < 197.dp
+    val tier = card.planTier
+    val tierBelow = if (big || tier == null) false else {
+        val measurer = rememberTextMeasurer()
+        val style = LocalTextStyle.current
+        val nameWidth = measurer.measure(row.name, style.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+            softWrap = false).size.width
+        val tierWidth = measurer.measure(tier, style.copy(fontSize = 12.sp), softWrap = false).size.width
+        // Allow for the card insets, agent icon and two gaps.
+        nameWidth + tierWidth > with(LocalDensity.current) { (tileWidth - 26.dp - 18.dp - 12.dp).roundToPx() }
+    }
     val locale = YuyuStrings.activeLocale()
     UsageSurface(modifier.clip(RoundedCornerShape(20.dp)).clickable(role = Role.Button) { open(row) },
         20, PaddingValues(if (big) 18.dp else 13.dp, 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AccountName(row, Modifier.weight(1f), if (big) 17 else 15)
-            if (!tierBelow) card.planTier?.let { UsageCaption(it, size = 12) }
+            if (!tierBelow) tier?.let { UsageCaption(it, size = 12) }
         }
+        if (tierBelow && stopped) tier?.let { UsageCaption(it, size = 12) }
         card.listAccountLabel?.let { UsageCaption(it, size = 12) }
         Spacer(Modifier.height(12.dp))
         val diameter = if (big) 104 else if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 392) 54 else 62
@@ -299,7 +313,8 @@ internal fun QuotaTile(
                         .background(colors.track, RoundedCornerShape(6.dp)))
                 }
                 if (stopped || row.rings.show.isEmpty() && row.account.state != "reading") {
-                    Text(row.message, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+                    Text(row.message, fontSize = if (!big && tileWidth < 176.dp) 13.sp else 15.sp,
+                        lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
                         color = colors.status(row, Palette.colors.ink2))
                 }
             }
@@ -310,7 +325,7 @@ internal fun QuotaTile(
             row.message.isNotBlank() && (!big || row.account.line.kind != "reset" || row.failed))
             UsageCaption(row.message, color = colors.status(row, Palette.colors.ink2))
         if (!stopped) {
-            val note = listOfNotNull(card.planTier.takeIf { tierBelow }, row.date).joinToString(" · ")
+            val note = listOfNotNull(tier.takeIf { tierBelow }, row.date).joinToString(" · ")
             if (note.isNotBlank()) {
                 if (big) HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Palette.colors.lineSubtle)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

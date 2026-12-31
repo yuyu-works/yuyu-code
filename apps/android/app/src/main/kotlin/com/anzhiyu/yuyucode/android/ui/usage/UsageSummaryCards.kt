@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -70,7 +71,7 @@ internal fun UsageSummaryCards(
             SummaryCard(modifier, !quota, YuyuIcon.ChartLine.takeIf { icons },
                 words("Usage statistics", "用量统计"), days.size, null,
                 { if (quota) { haptics.segmentTick(); onSelect(false) } }) { selected ->
-                StatisticsSummary(days, today, loading, selected)
+                StatisticsSummary(days, today, loading, selected, width - 28.dp)
             }
             SummaryCard(modifier, quota, YuyuIcon.Usage.takeIf { icons },
                 if (providers == null) words("Plan quota", "套餐额度") else words("Balance", "余额"),
@@ -134,21 +135,25 @@ private fun SummaryCard(
 }
 
 @Composable
-private fun SummaryFigure(value: String, label: String, color: Color = Palette.colors.ink) {
+private fun SummaryFigure(
+    value: String, label: String, color: Color = Palette.colors.ink, maxValueWidth: Dp = 94.dp,
+) {
     Row(Modifier.fillMaxWidth().heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         val unit = value.takeLast(1).takeIf { it in listOf("万", "亿", "K", "M", "B", "T") }.orEmpty()
         BasicText(buildAnnotatedString {
             append(value.dropLast(unit.length))
             withStyle(SpanStyle(fontSize = .55.em)) { append(unit) }
-        }, modifier = Modifier.widthIn(max = 94.dp), style = usageNumber(29, value).copy(color = color),
+        }, modifier = Modifier.widthIn(max = maxValueWidth), style = usageNumber(29, value).copy(color = color),
             maxLines = 1, softWrap = false, autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 29.sp))
         Text(label, Modifier.weight(1f), fontSize = 12.5.sp, lineHeight = 15.sp, color = Palette.colors.ink3)
     }
 }
 
 @Composable
-private fun ColumnScope.StatisticsSummary(days: List<DayTotal>, today: Long?, loading: Boolean, selected: Int?) {
+private fun ColumnScope.StatisticsSummary(
+    days: List<DayTotal>, today: Long?, loading: Boolean, selected: Int?, contentWidth: Dp,
+) {
     val colors = Palette.colors
     val zh = YuyuStrings.isChinese()
     val month = remember(days) { days.fold(TokenParts()) { total, day -> total + day.parts } }
@@ -163,7 +168,9 @@ private fun ColumnScope.StatisticsSummary(days: List<DayTotal>, today: Long?, lo
         val date = Instant.ofEpochMilli(day.day.toLong()).atZone(ZoneId.systemDefault())
         date.format(DateTimeFormatter.ofPattern(if (zh) "M月d日" else "MMM d", if (zh) Locale.CHINESE else Locale.ENGLISH))
     }
-    SummaryFigure(compactUsage(total.toDouble(), zh), label)
+    val labelWidth = with(LocalDensity.current) { 40.sp.toDp() }
+    SummaryFigure(compactUsage(total.toDouble(), zh), label,
+        maxValueWidth = (contentWidth - 7.dp - labelWidth).coerceIn(60.dp, 94.dp))
     if (days.isEmpty()) return
     val amounts = (day?.parts ?: month).usageAmounts(zh)
     val summary = buildAnnotatedString {
@@ -216,6 +223,27 @@ private fun AccountRow.ringLabel(left: Boolean): String {
     return "${if (left) 100 - percent else percent}%"
 }
 
+// Measure whole labels with the displayed digits. Keep separators inside each line.
+@Composable
+private fun quotaNote(width: Dp, style: TextStyle, items: List<AnnotatedString>): AnnotatedString {
+    val measurer = rememberTextMeasurer()
+    val available = with(LocalDensity.current) { width.toPx().toInt() }
+    return remember(measurer, available, style, items) {
+        buildAnnotatedString {
+            var line = AnnotatedString("")
+            for (item in items) {
+                val next = if (line.isEmpty()) item else line + AnnotatedString(" · ") + item
+                if (line.isNotEmpty() && measurer.measure(next, style, softWrap = false).size.width >= available) {
+                    append(line)
+                    append("\n")
+                    line = item
+                } else line = next
+            }
+            append(line)
+        }
+    }
+}
+
 @Composable
 private fun ColumnScope.QuotaSummary(
     data: QuotaSummaryData, visible: List<AccountRow>, total: Int,
@@ -238,34 +266,19 @@ private fun ColumnScope.QuotaSummary(
         need > 0 && detail != null -> {
             SummaryFigure(need.toString(), words(if (need == 1) "account needs attention" else "accounts need attention",
                 "个账号要你处理"), colors.warn)
-            val items = listOfNotNull(
-                if (detail.stopped > 0) words("Ended ${detail.stopped}", "已停 ${detail.stopped}") else null,
-                if (detail.login > 0) words("Sign in ${detail.login}", "要登录 ${detail.login}") else null,
-                if (detail.soon > 0) words("Soon ${detail.soon}", "快到期 ${detail.soon}") else null,
-            )
-            // Measure whole labels with the displayed digits. Keep separators inside each line.
-            val measurer = rememberTextMeasurer()
-            val available = with(LocalDensity.current) { contentWidth.toPx().toInt() }
-            val lines = mutableListOf<String>()
-            for (item in items) {
-                val next = lines.lastOrNull()?.let { "$it · $item" }
-                if (next != null && measurer.measure(usageFigures(next), noteStyle, softWrap = false).size.width < available) {
-                    lines[lines.lastIndex] = next
-                } else lines.add(item)
-            }
-            usageFigures(lines.joinToString("\n"))
+            quotaNote(contentWidth, noteStyle, listOfNotNull(
+                if (detail.stopped > 0) usageFigures(words("Ended ${detail.stopped}", "已停 ${detail.stopped}")) else null,
+                if (detail.login > 0) usageFigures(words("Sign in ${detail.login}", "要登录 ${detail.login}")) else null,
+                if (detail.soon > 0) usageFigures(words("Soon ${detail.soon}", "快到期 ${detail.soon}")) else null,
+            ))
         }
         used > 0 -> {
             SummaryFigure(used.toString(), words(if (used == 1) "account used up" else "accounts used up",
                 "个账号用完了"), colors.red)
-            buildAnnotatedString {
-                if (data.early > 0) append(usageFigures(words("${data.early} early", "${data.early} 个会提前用完")))
-                detail?.at?.let { at ->
-                    if (length > 0) append(" · ")
-                    val time = remaining(at, now)
-                    append(words("One back in $time", "${time}后恢复一个"))
-                }
-            }
+            quotaNote(contentWidth, noteStyle, listOfNotNull(
+                if (data.early > 0) usageFigures(words("${data.early} early", "${data.early} 个会提前用完")) else null,
+                detail?.at?.let { remaining(it, now) }?.let { AnnotatedString(words("One back in $it", "${it}后恢复一个")) },
+            ))
         }
         data.early > 0 -> {
             SummaryFigure(data.early.toString(), words(if (data.early == 1) "account running low" else "accounts running low",
