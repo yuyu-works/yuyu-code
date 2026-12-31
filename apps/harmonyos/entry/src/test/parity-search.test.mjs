@@ -364,7 +364,7 @@ test('home session limits have a dedicated result leading to Appearance in both 
   for (const [lang, query, title] of [['en', 'show at most', 'Sessions on Home'], ['zh-CN', '收短后显示', '首页的会话']]) {
     page.strings = stringsFor(lang);
     type(page, query);
-    assert.deepEqual(rows(page.display, 'settings').map(row => row.title), [title]);
+    assert.deepEqual(rows(page.display, 'settings').map(row => row.title), [title, page.strings.settingsAppearance]);
     press(page, title);
   }
   assert.deepEqual(chosen, ['appearance', 'appearance']);

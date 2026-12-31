@@ -139,9 +139,9 @@ export struct YuyuSearchPage {
     local('security', w.appLock, s.youSecurity);
     local('input', s.youInput, w.input);
     local('voice', voiceText(lang).title);
-    local('appearance', s.settingsAppearance, w.appearance);
     const home = homeListWords(lang);
     local('appearance', home.settings, home.maximum + ' · ' + home.shortened);
+    local('appearance', s.settingsAppearance, w.appearance);
     local('themeLibrary', providers.themeLibraryTitle);
     local('appIcon', s.youAppIcon);
     local('language', s.settingsLanguage);

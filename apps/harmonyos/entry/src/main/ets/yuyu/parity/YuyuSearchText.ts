@@ -34,7 +34,7 @@ const ZH: SearchWords = {
   rename: '改名', licenses: '开源许可',
   nextRun: '下次', stopped: '停着',
   actions: '操作', remote: '远程控制', appLock: '应用锁定', alertSounds: '通知声音',
-  appearance: '主题、颜色模式、文字大小', connection: '从任意网络连接电脑，或只使用自己的网络',
+  appearance: '主题、颜色模式、文字大小、首页的会话、展开时最多显示、收短后显示', connection: '从任意网络连接电脑，或只使用自己的网络',
   about: '版本、源码与隐私', input: '回车键和运行时发送消息',
 };
 
@@ -49,7 +49,7 @@ const EN: SearchWords = {
   rename: 'Rename device', licenses: 'Open source licenses',
   nextRun: 'Next', stopped: 'Paused',
   remote: 'Remote control', appLock: 'App lock', alertSounds: 'Notification sounds',
-  appearance: 'Theme, color mode and text size', connection: 'Reach your computers from any network, or keep to your own',
+  appearance: 'Theme, color mode, text size, sessions on Home, show at most, show when shortened', connection: 'Reach your computers from any network, or keep to your own',
   about: 'The version, the source and privacy', input: 'Return key and sending while a turn runs',
 };
 
