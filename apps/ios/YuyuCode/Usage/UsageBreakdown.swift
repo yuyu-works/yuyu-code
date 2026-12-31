@@ -98,12 +98,9 @@ struct UsageBreakdownCard: View {
   }
 
   private func rest(_ count: Int) -> Text {
-    let chinese = ShownLanguage.locale.language.languageCode == "zh"
-    return switch current {
-    case .model where chinese: Text(verbatim: "另外 \(count) 个模型")
-    case .project where chinese: Text(verbatim: "另外 \(count) 个项目")
-    case .model: Text("\(count) other models")
-    case .project: Text("\(count) other projects")
+    switch current {
+    case .model: Text("\(count) other models", tableName: "Yuyu")
+    case .project: Text("\(count) other projects", tableName: "Yuyu")
     case .agent: Text("\(count) more agents", tableName: "Yuyu")
     }
   }

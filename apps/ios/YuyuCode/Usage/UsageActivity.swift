@@ -126,10 +126,7 @@ struct UsageActivityCard: View {
     let columns = Array(
       repeating: GridItem(.flexible(), spacing: 8, alignment: .topLeading), count: typeSize.isAccessibilitySize ? 1 : 3)
     let streaks = activity.streaks
-    let current = Text("Current streak")
-    let short =
-      ShownLanguage.locale.language.languageCode == "zh"
-      ? Text(verbatim: "当前连续").accessibilityLabel(current) : current
+    let short = Text("Current streak", tableName: "Yuyu").accessibilityLabel(Text("Current streak"))
     return LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
       fact(Text("Daily average"), UsageFormat.tokenFigure(activity.average))
       fact(short, String(localized: "\(streaks.current) days"))
@@ -179,9 +176,7 @@ struct UsageHoursCard: View {
   @State private var width: CGFloat = 0
 
   var body: some View {
-    let title =
-      ShownLanguage.locale.language.languageCode == "zh"
-      ? Text(verbatim: "一天里什么时候用").accessibilityLabel(Text("Time of day")) : Text("Time of day")
+    let title = Text("Time of day", tableName: "Yuyu").accessibilityLabel(Text("Time of day"))
     UsageCard(title: title) {
       if let picked {
         UsageRead(

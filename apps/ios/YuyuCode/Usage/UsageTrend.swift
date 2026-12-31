@@ -29,20 +29,13 @@ struct UsageTrendCard: View {
 
   private var heading: String {
     let metric = measure.title(board.ask.scope)
-    if ShownLanguage.locale.language.languageCode == "zh" {
-      let name = measure == .tokens ? " " + metric : metric
-      return switch board.unit {
-      case .hour: "每小时的" + name
-      case .day: "每天的" + name
-      case .week: "每周的" + name
-      case .month: "每月的" + name
-      }
-    }
+    let space = ShownLanguage.locale.language.languageCode == "zh" && measure == .tokens
+    let name = space ? " " + metric : metric
     switch board.unit {
-    case .hour: return String(localized: "\(metric) per hour")
-    case .day: return String(localized: "\(metric) per day")
-    case .week: return String(localized: "\(metric) per week")
-    case .month: return String(localized: "\(metric) per month")
+    case .hour: return String(localized: "\(name) per hour", table: "Yuyu")
+    case .day: return String(localized: "\(name) per day", table: "Yuyu")
+    case .week: return String(localized: "\(name) per week", table: "Yuyu")
+    case .month: return String(localized: "\(name) per month", table: "Yuyu")
     }
   }
 
