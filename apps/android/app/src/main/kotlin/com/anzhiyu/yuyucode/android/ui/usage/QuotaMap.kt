@@ -47,7 +47,7 @@ private fun MapHeading(
         val scale = LocalDensity.current.fontScale
         val lines = when {
             maxWidth.value / scale < 230 -> 3
-            maxWidth.value / scale < 345 || !YuyuStrings.isChinese() -> 2
+            maxWidth.value / scale < 340 || !YuyuStrings.isChinese() -> 2
             else -> 1
         }
         Box(Modifier.fillMaxWidth().height(((34 + 20 * lines) * scale).dp)) {

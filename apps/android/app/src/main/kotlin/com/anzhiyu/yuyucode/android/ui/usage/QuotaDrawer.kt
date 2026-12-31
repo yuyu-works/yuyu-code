@@ -133,7 +133,11 @@ private fun DrawerReading(
 ) {
     val card = row.card
     val colors = usageColors
-    val window = row.account.fullest
+    // When multiple windows are exhausted, the last one to reset determines recovery.
+    val line = row.account.line
+    val window = if (line.kind == "back") row.account.lead.firstOrNull {
+        it.reached && !it.covered && it.name == line.window && it.resetsAt == line.at
+    } else row.account.fullest
     val faded = if (row.failed && !row.unavailable) .42f else 1f
     val ink = when {
         row.unavailable || row.failed -> colors.status(row, Palette.colors.ink)

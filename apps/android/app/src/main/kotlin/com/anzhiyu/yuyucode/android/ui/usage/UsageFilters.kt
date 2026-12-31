@@ -143,7 +143,8 @@ internal fun UsageChooser(
             if (choices.size > 7) UsageSearch(search,
                 if (account) accountSearchHint(choices.size) else YuyuStrings.t("Search"),
                 { search = it }, Modifier.fillMaxWidth().padding(vertical = 8.dp))
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp).navigationBarsPadding()) {
+            val list = if (groupView) Modifier else Modifier.heightIn(max = 460.dp)
+            LazyColumn(list.fillMaxWidth().navigationBarsPadding()) {
                 item {
                     val action = Modifier.fillMaxWidth().clickable { choose(null) }
                         .heightIn(min = 54.dp).padding(vertical = 8.dp)
