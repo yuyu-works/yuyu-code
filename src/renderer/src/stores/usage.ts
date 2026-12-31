@@ -3,7 +3,6 @@ import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { UsagePages, pageKey, unchanged } from './usage-pages'
 import { dailyPreview, readPeriods } from './usage-range'
-import { BoundedMap } from '@renderer/lib/bounded-map'
 import { CONTEXT_REFRESH_MS, contextKey, type ContextReport } from '@shared/context'
 export type { ContextReport } from '@shared/context'
 import type { ResetSpendCode } from '@shared/agent-host'
@@ -59,7 +58,7 @@ export {
   USAGE_VISIT_FRESH_MS,
   type UsagePageFreshnessInput,
 }
-import { isAway, otherHosts, shownHosts, useHostsStore, type OtherHost } from './hosts'
+import { otherHosts, shownHosts, useHostsStore, type OtherHost } from './hosts'
 import { useSettingsStore } from './settings'
 import { openUsage, THIS_COMPUTER, useViewStore } from './view'
 import type { WindowHost } from './window-host'
@@ -106,7 +105,7 @@ export interface UsagePage {
   sameTime: UsageSummary | null
   /** The answers it adds up, for narrowing it to one account's computers. */
   byHost: HostSummaries
-  /** The computers whose usage it should hold but does not: away, or without a full answer. */
+  /** Computers without a fresh answer. Mixed totals may include their last matching reading. */
   missing: (string | null)[]
   /** None of its computers answered, so its figures are unknown rather than nothing. */
   unread: boolean
@@ -195,6 +194,8 @@ interface UsageStore {
   awaitedWindow: AwaitedWindow | null
   /** What the Usage summary tile shows. */
   tile: UsageTileSnapshot | null
+  /** Computers whose tile reading is still waiting for a fresh answer. */
+  tileMissing: (string | null)[]
   filters: UsageFilters
   /** 用量页独立的本地设备筛选状态（null 表示全部电脑，THIS_COMPUTER 表示本机，或远程主机 ID）。 */
   hostFilter: string | null
@@ -227,6 +228,7 @@ export const useUsageStore = create<UsageStore>()(() => ({
   accountChip: null,
   awaitedWindow: null,
   tile: null,
+  tileMissing: [],
   filters: DEFAULT_FILTERS,
   hostFilter: null,
   ui: DEFAULT_USAGE_UI,
@@ -535,7 +537,7 @@ export function resolveUsageHostAway(
   const key = resolveUsageHostKey(hosts, filter)
   if (key === null || key === ALL_SCOPE_KEY) return null
   const matched = hosts.find((host) => host.id === key)
-  return matched && isAway(matched.connection) ? matched : null
+  return matched && matched.connection.state !== 'online' ? matched : null
 }
 
 export function useUsageHostKey(): string | null {
@@ -597,37 +599,186 @@ export function reachable(hostId: string | null): boolean {
 }
 
 const keptPages = new UsagePages()
-/** The last tile per choice of hosts; the range and the drill-downs never shift it. */
-const keptTiles = new BoundedMap<string, UsageTileSnapshot>(20)
-let tileRequest = 0
-// A page narrowed to a model or a project reads one shared tile. Its query covers all changes up to
-// its start, including changes on computers whose narrowed answers are still on the way.
-let tileEpoch = 0
-const tileReads = new UsageRefresh((_, kind) => {
-  const { page } = useUsageStore.getState()
-  if (!pageOpen || !page || holdsTile(page)) return
-  void loadUsageTile(page, usageHosts().filter(reachable), kind)
-})
+// A change belongs to one computer. Its two sources confirm it independently.
+interface TileReading {
+  today: number
+  change: number
+  read: number
+  order: number
+  // Only a failure or reconnect requires confirmation. A normal change just queues a read.
+  confirmFrom?: number
+  days?: UsageSummary['days']
+  pending: number
+  // Undefined before dispatch, null once the first attempt has settled, even on failure.
+  firstReadAt?: number | null
+}
+let tileOrder = 0
+const FIRST_TILE_WAIT_MS = 2_000
+let tileWait: ReturnType<typeof setTimeout> | undefined
+const keptTiles = new Map<string, TileReading>()
+const tileKey = (host: string | null, scope: UsageScope) => JSON.stringify([host, scope])
 
-/** A page's tile, from its own days or from those read apart for it. */
+function tileReading(host: string | null, scope: UsageScope, today: number): TileReading {
+  const key = tileKey(host, scope)
+  const kept = keptTiles.get(key)
+  if (kept?.today === today) return kept
+  const reading = { today, change: 0, read: -1, order: 0, pending: 0 }
+  keptTiles.set(key, reading)
+  return reading
+}
+
+function invalidateTiles(
+  host: string | null,
+  reason: 'change' | 'reconnect' | 'forget' = 'change',
+): void {
+  for (const scope of ['computer', 'kettu'] as const) {
+    const key = tileKey(host, scope)
+    const kept = keptTiles.get(key)
+    if (reason === 'forget') keptTiles.delete(key)
+    else if (kept) {
+      kept.change++
+      if (reason === 'reconnect') kept.confirmFrom = kept.change
+    }
+  }
+}
+
+function confirmTile(entry: TileReading, version: number, starts: number[], answer: UsageSummary) {
+  const offset = starts.indexOf(addDays(entry.today, 1 - TILE_SPARK_DAYS))
+  if (version < entry.read || offset < 0) return
+  entry.read = version
+  if (entry.confirmFrom !== undefined && version >= entry.confirmFrom) entry.confirmFrom = undefined
+  entry.days = answer.days
+    .filter((row) => row.day >= offset && row.day < offset + TILE_SPARK_DAYS)
+    .map((row) => ({ ...row, day: row.day - offset }))
+}
+
+function startTileRead(entry: TileReading, version: number, starts: number[]) {
+  const order = ++tileOrder
+  entry.pending++
+  if (entry.firstReadAt === undefined) entry.firstReadAt = Date.now()
+  return (answer?: UsageSummary) => {
+    entry.pending--
+    entry.firstReadAt = null
+    if (version < entry.read || (version === entry.read && order < entry.order)) return
+    if (!answer) {
+      entry.confirmFrom = entry.change
+      return
+    }
+    entry.order = order
+    confirmTile(entry, version, starts, answer)
+  }
+}
+
+// Capture the version at dispatch, before waiting for this or any other computer.
+async function readComputer(
+  host: string | null,
+  filters: UsagePage['filters'],
+  today: number,
+  periods: Parameters<typeof readPeriods>[0],
+) {
+  const { scope, model, project } = filters
+  const entry = model === null && project === null ? tileReading(host, scope, today) : null
+  const version = entry?.change ?? 0
+  const finish = entry && startTileRead(entry, version, periods.starts)
+  let summary: UsageSummary | undefined
+  try {
+    const result = await readPeriods(periods, (span, bounds, clock) =>
+      hostAt(host, 'usage.summary', summaryParams(span, scope, bounds, clock, model, project)),
+    )
+    if (!reachable(host)) throw new Error('Computer disconnected')
+    summary = result.summary
+    return result
+  } finally {
+    finish?.(summary)
+    if (entry) {
+      // A project opened during this read may be waiting for its unfiltered answer.
+      const state = useUsageStore.getState()
+      if (!holdsTile(state) || (state.loading && !state.tile) || state.tileMissing.includes(host)) {
+        publishTile(host, scope, entry, version)
+      }
+    }
+  }
+}
+
 function tileOf(
-  page: UsagePage,
-  { summary, starts }: Pick<UsagePage, 'summary' | 'starts'> = page,
-): UsageTileSnapshot {
-  const { key, filters, today } = page
-  const days = dayTotals(summary, starts, 'all')
-  return { key, scope: filters.scope, today, ...usageTileStats(days, today) }
+  hosts: readonly (string | null)[],
+  scope: UsageScope,
+  today: number,
+): Pick<UsageStore, 'tile' | 'tileMissing'> {
+  const range = { from: addDays(today, 1 - TILE_SPARK_DAYS), to: addDays(today, 1) }
+  const { tile: shown, tileMissing: missing, hostFilter } = useUsageStore.getState()
+  const key = hostFilter ?? ALL_HOSTS
+  const waiting =
+    shown?.key === key && shown.scope === scope && shown.today === today
+      ? { tile: shown, tileMissing: missing }
+      : { tile: null, tileMissing: [] }
+  const tileMissing: (string | null)[] = []
+  const days: UsageSummary['days'] = []
+  let read = 0
+  clearTimeout(tileWait)
+  let waitUntil = 0
+  for (const host of hosts) {
+    const kept = tileReading(host, scope, today)
+    const online = reachable(host)
+    if (online && !kept.days && kept.firstReadAt !== null) {
+      // Selection can precede dispatch. Only the first request starts the clock.
+      if (kept.firstReadAt === undefined) return waiting
+      waitUntil = Math.max(waitUntil, kept.firstReadAt + FIRST_TILE_WAIT_MS)
+    }
+    if (!online || kept.confirmFrom !== undefined || !kept.days) tileMissing.push(host)
+    if (!kept.days) continue
+    days.push(...kept.days)
+    read++
+  }
+  const wait = waitUntil - Date.now()
+  if (wait > 0) {
+    if (pageOpen) {
+      tileWait = setTimeout(() => {
+        if (dayOf(Date.now()) === today) useUsageStore.setState(tileOf(hosts, scope, today))
+      }, wait)
+    }
+    return waiting
+  }
+  // Empty answers cannot establish zero for a computer we have never read.
+  if (!read || (read < hosts.length && !days.length)) return { tile: null, tileMissing }
+  const tile = {
+    key,
+    scope,
+    today,
+    ...usageTileStats(dayTotals({ days }, dayStarts(range), 'all'), today),
+  }
+  return { tile, tileMissing }
 }
 
 /** Whether a page's days hold its tile: they reach back a year whatever the range. */
-function holdsTile({ filters }: UsagePage): boolean {
+function holdsTile({ filters }: Pick<UsagePage, 'filters'>): boolean {
   return filters.model === null && filters.project === null
 }
 
-/** The tile last read for a page's computers, unless it counts another source. */
-function keptTile({ key, filters }: UsagePage): UsageTileSnapshot | null {
-  const tile = keptTiles.get(key)
-  return tile?.scope === filters.scope && tile.today === dayOf(Date.now()) ? tile : null
+/** Only the selected range can supply breakdowns. The tile has its own date span. */
+function offlinePage(
+  host: string | null,
+  filters: UsageFilters,
+  today: number,
+  firstDay: number,
+  current: UsagePage | null,
+): UsagePage | null {
+  const last = keptPages.lastFor(host, filters, today, firstDay, current)
+  if (!last) return null
+  const shown = {
+    ...last,
+    filters: { ...last.filters, range: filters.range },
+    key: usageKey([host]),
+  }
+  if (last.key === shown.key) return { ...shown, missing: [host] }
+  const { summaries, hours, sameTime } = last.byHost
+  const only = (map: HostSummaries['summaries']) =>
+    new Map(map.has(host) ? [[host, map.get(host)!]] : [])
+  return withAnswers(shown, {
+    summaries: only(summaries),
+    hours: only(hours),
+    sameTime: only(sameTime),
+  })
 }
 
 /** Publish the selection and its exact snapshot together, including on account jumps. */
@@ -638,9 +789,19 @@ function selectedPage(filters: UsageFilters, generation: number) {
   const firstDay = firstDayOfWeek(currentLocale())
   const key = pageKey(hosts, filters, today, firstDay, now)
   const targets = hosts.filter(reachable)
-  const page = targets.length === hosts.length ? keptPages.get(key, filters, generation) : null
-  const tile = keptTiles.get(usageKey(hosts))
   const state = useUsageStore.getState()
+  const page =
+    !targets.length && hosts.length === 1
+      ? offlinePage(hosts[0]!, filters, today, firstDay, state.page)
+      : targets.length === hosts.length
+        ? keptPages.get(key, filters, generation)
+        : null
+  if (page && holdsTile(page)) {
+    for (const [host, answer] of page.byHost.summaries) {
+      const entry = tileReading(host, filters.scope, today)
+      if (!entry.days) confirmTile(entry, -1, page.starts, answer)
+    }
+  }
   const previous = state.page ?? state.preview
   // A partial preview can be used only with exactly the same unavailable computers, and
   // retains their warning. A changed connection or a failed online read needs a fresh reply.
@@ -655,12 +816,7 @@ function selectedPage(filters: UsageFilters, generation: number) {
   return {
     page,
     preview,
-    tile:
-      page && holdsTile(page)
-        ? tileOf(page)
-        : tile?.scope === filters.scope && tile.today === today
-          ? tile
-          : null,
+    ...tileOf(hosts, filters.scope, today),
     loading: targets.length > 0,
     error: null,
   }
@@ -673,13 +829,10 @@ let cancelWarm: (() => void) | null = null
 function scheduleSelection(): void {
   const id = ++request
   parts = null
-  tileRequest++
   pageReadAt = 0
   cancelWarm?.()
   cancelWarm = null
   partReads.clear()
-  if (tileReads.hasOutstanding()) tileEpoch = -1
-  tileReads.clear()
   const run = () => {
     if (id !== request) return
     if (selecting) {
@@ -696,38 +849,42 @@ function scheduleSelection(): void {
   else void Promise.resolve().then(run)
 }
 
-async function loadUsageTile(
-  page: UsagePage,
-  targets: readonly (string | null)[],
-  kind: UsageReadKind,
-): Promise<void> {
-  if (targets.length === 0) return
-  const { key, today } = page
-  const id = ++tileRequest
-  const done = tileReads.start(null, kind)
-  tileEpoch = dirtyEpoch
-  const range: DayRange = { from: addDays(today, 1 - TILE_SPARK_DAYS), to: addDays(today, 1) }
+export function retryUsageTile(hosts = usageHosts()): void {
+  const { scope } = useUsageStore.getState().filters
+  const today = dayOf(Date.now())
+  const range = { from: addDays(today, 1 - TILE_SPARK_DAYS), to: addDays(today, 1) }
   const starts = dayStarts(range)
-  try {
-    const summaries = await readEach(targets, (hostId) =>
-      hostAt(
-        hostId,
-        'usage.summary',
-        summaryParams(range, page.filters.scope, starts, null, null, null),
-      ),
-    )
-    if (id !== tileRequest) return
-    const snapshot = tileOf(page, { summary: mergeSummaries(summaries), starts })
-    keptTiles.set(key, snapshot)
-    if (usageKey(usageHosts()) === key) {
-      useUsageStore.setState({ tile: snapshot })
-    }
-  } catch {
-    // Keep any previous tile snapshot on transient failures.
-    if (id === tileRequest) tileEpoch = -1
-  } finally {
-    done()
+  for (const host of hosts) {
+    const entry = tileReading(host, scope, today)
+    const current = entry.read === entry.change && entry.confirmFrom === undefined
+    if (!reachable(host) || entry.pending || current) continue
+    const done = tileReads.start(host, 'auto')
+    const version = entry.change
+    const finish = startTileRead(entry, version, starts)
+    void hostAt(host, 'usage.summary', summaryParams(range, scope, starts, null, null, null))
+      .then(
+        (answer) => finish(reachable(host) ? answer : undefined),
+        () => finish(),
+      )
+      .finally(() => {
+        done()
+        publishTile(host, scope, entry, version)
+      })
   }
+}
+
+function publishTile(host: string | null, scope: UsageScope, entry: TileReading, version: number) {
+  const selected = usageHosts()
+  if (
+    keptTiles.get(tileKey(host, scope)) !== entry ||
+    dayOf(Date.now()) !== entry.today ||
+    useUsageStore.getState().filters.scope !== scope ||
+    !selected.includes(host)
+  )
+    return
+  useUsageStore.setState(tileOf(selected, scope, entry.today))
+  if (entry.change > version && pageOpen && !holdsTile(useUsageStore.getState()))
+    tileReads.changed(host)
 }
 
 /** Each host's answers behind the page, so a change on one host reads only that host again. */
@@ -772,9 +929,9 @@ export function triggerUsageFocusSync(): void {
 export function usagePageShown(shown: boolean): void {
   pageOpen = shown
   if (!shown) {
+    clearTimeout(tileWait)
     cancelWarm?.()
     cancelWarm = null
-    if (tileReads.hasOutstanding()) pageReadAt = 0
     return
   }
   const now = Date.now()
@@ -782,7 +939,7 @@ export function usagePageShown(shown: boolean): void {
   const key = usageKey(hosts)
   const targets = hosts.filter(reachable)
   discardPreviousDay(dayOf(now))
-  const { page, error, filters, generations } = useUsageStore.getState()
+  const { page, error, filters, generations, tile, tileMissing } = useUsageStore.getState()
   const fresh =
     targets.length > 0 &&
     isUsagePageFresh({
@@ -798,9 +955,11 @@ export function usagePageShown(shown: boolean): void {
       dirty: pageReadAt === 0,
     })
   // 数据仍在新鲜期内或已有整页读取在途时，直接复用缓存，避免切页瞬间重复打出多路 SQL 查询。
+  if ((fresh || reading === request) && !tile && !tileMissing.length)
+    useUsageStore.setState(tileOf(hosts, filters.scope, dayOf(now)))
   if (fresh) {
     for (const hostId of targets) partReads.flush(hostId)
-    tileReads.flush(null)
+    if (page && !holdsTile(page)) retryUsageTile()
     warmRanges()
   } else if (reading !== request) readPage()
   // 进入用量页时按节流窗口触发后台日志扫描，短时间内反复切页不重复扫盘。
@@ -845,24 +1004,25 @@ async function readEach<H, T>(hosts: readonly H[], read: (host: H) => Promise<T>
 
 /**
  * Reads the page's figures for its filters, from the window's hosts added up; a slower answer to an
- * older request is dropped. Unavailable hosts are excluded from every panel.
+ * older request is dropped. Offline hosts contribute their last matching answers.
  */
-export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<void> {
+export async function loadUsagePage(
+  kind: UsageReadKind = 'manual',
+  includeTile = true,
+): Promise<void> {
   const id = ++request
   const startedDirty = dirtyEpoch
   const hosts = usageHosts()
   const key = usageKey(hosts)
   const targets = hosts.filter(reachable)
   partReads.clear()
-  if (tileReads.hasOutstanding()) tileEpoch = -1
-  tileReads.clear()
-  tileRequest++
   cancelWarm?.()
   cancelWarm = null
   if (targets.length === 0) {
     parts = null
     pageReadAt = 0
-    useUsageStore.setState({ page: null, preview: null, tile: null, loading: false, error: null })
+    const { filters, generations } = useUsageStore.getState()
+    useUsageStore.setState(selectedPage(filters, generations.figures))
     return
   }
   const today = dayOf(Date.now())
@@ -871,17 +1031,26 @@ export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<voi
   const firstDay = firstDayOfWeek(currentLocale())
   const cacheKey = pageKey(hosts, filters, today, firstDay, Date.now())
   const finish = targets.map((hostId) => partReads.start(hostId, kind))
-  useUsageStore.setState({ loading: true })
+  // An offline reading stops being exportable immediately. Reconnecting alone cannot
+  // clear the warning: wait for this computer's answer, including after a failed read.
+  const shown = page ?? preview
+  const missing =
+    shown && hosts.filter((host) => shown.missing.includes(host) || !targets.includes(host))
   try {
-    const result = await fetchRange(
-      id,
-      hosts,
-      filters,
-      generations.figures,
-      today,
-      firstDay,
-      page ?? preview,
-    )
+    const pending = fetchRange(id, hosts, filters, generations.figures, today, firstDay, page)
+    if (includeTile && !holdsTile({ filters })) {
+      if (kind === 'auto') targets.forEach((host) => tileReads.changed(host))
+      else retryUsageTile()
+    }
+    useUsageStore.setState({
+      loading: true,
+      ...tileOf(hosts, filters.scope, today),
+      ...(shown &&
+        missing &&
+        missing.length !== shown.missing.length &&
+        (page ? { page: { ...page, missing } } : { preview: { ...shown, missing } })),
+    })
+    const result = await pending
     if (!result || id !== request) return
     if (dayOf(Date.now()) !== today) return loadUsagePage(kind)
     const next =
@@ -898,39 +1067,29 @@ export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<voi
         ? page
         : result
     firstRecord = { key, scope: filters.scope, at: next.summary.first }
+    keptPages.noteAnswers(next, targets)
     parts = { request: id, page: next, cacheKey }
     if (startedDirty === dirtyEpoch) keptPages.put(cacheKey, next)
     // One that could not be read is asked again on the next visit.
     const whole = targets.every((hostId) => next.byHost.summaries.has(hostId))
     pageReadAt = whole && startedDirty === dirtyEpoch ? Date.now() : 0
-    if (holdsTile(next)) {
-      tileEpoch = startedDirty
-      const snapshot = tileOf(next)
-      keptTiles.set(key, snapshot)
-      useUsageStore.setState({
-        page: next,
-        preview: null,
-        tile: snapshot,
-        loading: false,
-        error: null,
-      })
-    } else {
-      const existingTile = keptTile(next)
-      useUsageStore.setState({
-        page: next,
-        preview: null,
-        tile: existingTile,
-        loading: false,
-        error: null,
-      })
-      if (existingTile?.today !== today || startedDirty > tileEpoch) {
-        void loadUsageTile(next, targets, kind)
-      }
-    }
+    useUsageStore.setState({
+      page: next,
+      preview: null,
+      ...tileOf(hosts, filters.scope, today),
+      loading: false,
+      error: null,
+    })
     warmRanges()
   } catch (error) {
+    if (id === request && dayOf(Date.now()) !== today) return loadUsagePage(kind)
     if (id === request)
-      useUsageStore.setState({ preview: null, loading: false, error: errorMessage(error) })
+      useUsageStore.setState({
+        preview: null,
+        loading: false,
+        error: errorMessage(error),
+        ...tileOf(hosts, filters.scope, today),
+      })
   } finally {
     for (const done of finish) done()
   }
@@ -948,12 +1107,21 @@ async function fetchRange(
   let answering = hosts.filter(reachable)
   if (!answering.length) return null
   const key = usageKey(hosts)
+  const offline = hosts.flatMap((hostId) => {
+    if (answering.includes(hostId)) return []
+    const last = keptPages.lastFor(hostId, filters, today, firstDay, page)
+    return last ? [{ hostId, last }] : []
+  })
   let first =
     page?.key === key && page.filters.scope === filters.scope
       ? page.summary.first
       : firstRecord?.key === key && firstRecord.scope === filters.scope
         ? firstRecord.at
         : null
+  for (const { last } of offline) {
+    if (last.summary.first !== null)
+      first = Math.min(first ?? last.summary.first, last.summary.first)
+  }
   for (let pass = 0; ; pass++) {
     const range = rangeOf(filters.range, today, first)
     const heat = heatmapRange(today, firstDay)
@@ -976,26 +1144,32 @@ async function fetchRange(
     const clockEnd = window ? addDays(today, 1) : range.to
     const clock = unit === 'hour' ? { from: addDays(clockEnd, -CLOCK_DAYS), to: clockEnd } : range
     const sameTime = compare.kind === 'sameTime' ? compare.range : null
-    const ask = (
-      hostId: string | null,
-      span: DayRange,
-      boundaries: number[],
-      clock: DayRange | null = null,
-    ) =>
-      hostAt(
-        hostId,
-        'usage.summary',
-        summaryParams(span, filters.scope, boundaries, clock, filters.model, filters.project),
-      )
+    const periods = { range, starts, clock, compare, hourly }
     const answers = await readEach(answering, async (hostId) => {
-      const result = await readPeriods(
-        { range, starts, clock, compare, hourly },
-        (span, bounds, clockRange) => ask(hostId, span, bounds, clockRange),
-      )
-      if (!reachable(hostId)) throw new Error('Computer disconnected')
+      const result = await readComputer(hostId, filters, today, periods)
       return { hostId, ...result }
     })
     if (id !== request) return null
+    for (const { hostId, last } of offline) {
+      // Never relabel a breakdown or combine day indexes from different spans.
+      if (
+        last.range.from !== range.from ||
+        last.range.to !== range.to ||
+        last.starts.length !== starts.length ||
+        !last.starts.every((at, i) => starts[i] === at)
+      )
+        continue
+      answers.push({
+        hostId,
+        summary: last.byHost.summaries.get(hostId)!,
+        hours: last.byHost.hours.get(hostId) ?? null,
+        // The cutoff belongs to yesterday alone. Today's reading is still useful.
+        before:
+          sameTime && last.compare.kind === 'sameTime' && last.compare.range.to === sameTime.to
+            ? (last.byHost.sameTime.get(hostId) ?? null)
+            : null,
+      })
+    }
     // Only All time can change its start once the hosts report their first record.
     if (filters.range.kind === 'all') {
       const earliest = answers.reduce<number | null>(
@@ -1008,7 +1182,7 @@ async function fetchRange(
         // Bound retries if a live import keeps moving the first record.
         if (pass > hosts.length) throw new Error('Usage history changed while reading')
         first = earliest
-        answering = answers.map((a) => a.hostId)
+        answering = answers.map((a) => a.hostId).filter(reachable)
         continue
       }
     }
@@ -1041,7 +1215,7 @@ async function fetchRange(
           : null,
       clock,
       compare,
-      sameTime: sameTime ? mergeSummaries([...byHost.sameTime.values()]) : null,
+      sameTime: sameTimeTotal(byHost),
       byHost,
       missing: missingFrom(hosts, byHost),
       unread: false,
@@ -1081,6 +1255,7 @@ function warmRanges(): void {
         const choice = { ...filters, range }
         const key = pageKey(hosts, choice, today, firstDay, Date.now())
         if (keptPages.has(key) || range.kind === filters.range.kind) return schedule()
+        if (!keptPages.canWarm(reachable)) return
         const epoch = dirtyEpoch
         void fetchRange(id, hosts, choice, generations.figures, today, firstDay, state.page)
           .then((result) => {
@@ -1091,8 +1266,10 @@ function warmRanges(): void {
               epoch === dirtyEpoch &&
               dayOf(Date.now()) === today &&
               !result.missing.length
-            )
+            ) {
+              keptPages.noteAnswers(result, hosts)
               keptPages.put(key, result, true)
+            }
           })
           .catch(() => {})
           .finally(schedule)
@@ -1104,12 +1281,12 @@ function warmRanges(): void {
   schedule()
 }
 
-/** The hosts shown whose usage is not among the answers. */
+/** A cached answer may count towards a total but cannot make it complete for export. */
 function missingFrom(
   hosts: readonly (string | null)[],
   { summaries }: HostSummaries,
 ): (string | null)[] {
-  return hosts.filter((hostId) => !summaries.has(hostId))
+  return hosts.filter((hostId) => !summaries.has(hostId) || !reachable(hostId))
 }
 
 /** Each answering host's agents with usage in the range, as `UsagePage.used` holds them. */
@@ -1161,23 +1338,10 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   let before: UsageSummary | null = null
   let failed: unknown = null
   try {
-    const result = await readPeriods(
-      { ...page, hourly: page.hours?.starts ?? null },
-      (span, bounds, clock) =>
-        hostAt(
-          hostId,
-          'usage.summary',
-          summaryParams(
-            span,
-            page.filters.scope,
-            bounds,
-            clock,
-            page.filters.model,
-            page.filters.project,
-          ),
-        ),
-    )
-    if (reachable(hostId)) ({ summary, hours, before } = result)
+    ;({ summary, hours, before } = await readComputer(hostId, page.filters, page.today, {
+      ...page,
+      hourly: page.hours?.starts ?? null,
+    }))
   } catch (error) {
     failed = error
   }
@@ -1197,7 +1361,10 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   if (before) sameTimes.set(hostId, before)
   else sameTimes.delete(hostId)
   if (summaries.size === 0) {
-    useUsageStore.setState({ error: errorMessage(failed) })
+    useUsageStore.setState({
+      error: errorMessage(failed),
+      ...tileOf(usageHosts(), page.filters.scope, page.today),
+    })
     return
   }
   const shown = base.page
@@ -1206,6 +1373,7 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   const moved = rangeOf(shown.filters.range, shown.today, merged.first).from !== shown.range.from
   if (moved || (shown.hours && byHour.size === 0)) return readPage(kind)
   const same = unchanged(base.page, next)
+  if (summary) keptPages.noteAnswers(same ? base.page : next, [hostId])
   if (!same) {
     base.page = next
     if (startedDirty === dirtyEpoch) keptPages.put(base.cacheKey, next)
@@ -1218,24 +1386,21 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   ) {
     pageReadAt = Date.now()
   }
-  if (same) {
-    if (useUsageStore.getState().error) useUsageStore.setState({ error: null })
-    if (!holdsTile(next) && pageOpen && startedDirty > tileEpoch) tileReads.changed(null)
-    return
-  }
-  if (holdsTile(next)) {
-    tileEpoch = Math.max(tileEpoch, startedDirty)
-    const snapshot = tileOf(next)
-    keptTiles.set(next.key, snapshot)
-    useUsageStore.setState({ page: next, tile: snapshot, error: null })
-  } else {
-    useUsageStore.setState({ page: next, error: null })
-    if (pageOpen && startedDirty > tileEpoch) tileReads.changed(null)
-  }
+  useUsageStore.setState({
+    page: base.page,
+    ...(holdsTile(next) && tileOf(usageHosts(), next.filters.scope, next.today)),
+    error: null,
+  })
+}
+
+function sameTimeTotal({ summaries, sameTime }: HostSummaries): UsageSummary | null {
+  return sameTime.size && sameTime.size === summaries.size
+    ? mergeSummaries([...sameTime.values()])
+    : null
 }
 
 function withAnswers(shown: UsagePage, answers: HostSummaries): UsagePage {
-  const { summaries, hours: byHour, sameTime: sameTimes } = answers
+  const { summaries, hours: byHour } = answers
   return {
     ...shown,
     summary: mergeSummaries([...summaries.values()]),
@@ -1244,16 +1409,31 @@ function withAnswers(shown: UsagePage, answers: HostSummaries): UsagePage {
       ...shown.hours,
       summary: mergeSummaries([...byHour.values()]),
     },
-    sameTime: shown.sameTime && mergeSummaries([...sameTimes.values()]),
+    sameTime: sameTimeTotal(answers),
     byHost: answers,
     missing: missingFrom(usageHosts(), answers),
   }
 }
 
+export function retryUsageBody(hosts: (string | null)[]): void {
+  const targets = hosts.filter((host) => reachable(host) && !partReads.isReading(host))
+  if (!targets.length) return
+  if (!parts || parts.request !== request) return void loadUsagePage('manual', false)
+  for (const host of targets) readPart(host, 'manual')
+}
+
+function readPart(host: string | null, kind: UsageReadKind): void {
+  const done = partReads.start(host, kind)
+  void readHostPart(host, kind).finally(done)
+}
+
 const partReads = new UsageRefresh((hostId, kind) => {
   if (!pageOpen || !usageHosts().includes(hostId)) return
-  const done = partReads.start(hostId, kind)
-  void readHostPart(hostId, kind).finally(done)
+  readPart(hostId, kind)
+})
+const tileReads = new UsageRefresh((host) => {
+  if (pageOpen && usageHosts().includes(host) && !holdsTile(useUsageStore.getState()))
+    retryUsageTile([host])
 })
 const todayReads = new UsageRefresh((hostId, kind) => {
   if (!reachable(hostId) || !sidebarUsageHosts().includes(hostId)) return
@@ -1271,13 +1451,14 @@ export function usageDayTurned(day: number): void {
 }
 
 function discardPreviousDay(day: number): boolean {
-  const { page, preview } = useUsageStore.getState()
-  const shown = page ?? preview
+  const { page, preview, tile } = useUsageStore.getState()
+  const shown = page ?? preview ?? tile
   if (!shown || shown.today === day) return false
+  clearTimeout(tileWait)
   keptPages.clear()
   keptTiles.clear()
   parts = null
-  useUsageStore.setState({ page: null, preview: null, tile: null })
+  useUsageStore.setState({ page: null, preview: null, tile: null, tileMissing: [] })
   return true
 }
 
@@ -1349,9 +1530,13 @@ export function usageChanged(hostId: string | null = null): void {
   // 无论当前是否停留在用量页，只要有新用量事件到达即标脏，保证下次切回立刻刷新。
   dirtyEpoch += 1
   pageReadAt = 0
-  keptPages.clear(hostId)
+  keptPages.invalidate(hostId)
+  invalidateTiles(hostId)
+  if (pageOpen && usageHosts().includes(hostId)) {
+    partReads.changed(hostId)
+    if (!holdsTile(useUsageStore.getState())) tileReads.changed(hostId)
+  }
   if (sidebarUsageHosts().includes(hostId)) todayReads.changed(hostId)
-  if (pageOpen && usageHosts().includes(hostId)) partReads.changed(hostId)
 }
 
 /** Reads the page, or once more after the read under way, so a scan's notices never pile up. */
@@ -1413,27 +1598,26 @@ export function followUsageHosts(): () => void {
       useUsageStore.setState({ hostFilter: safeFilter })
     }
     const hosts = usageHosts()
-    const key = usageKey(hosts)
-    const reach = JSON.stringify(hosts.map((h) => [h, reachable(h)]))
+    const key = JSON.stringify(hosts)
+    const reach = JSON.stringify(hosts.map(reachable))
     if (key === followedPageKey && reach === followedPageReach) return
     const first = followedPageKey === null
-    const moved = key !== followedPageKey
+    const changedSelection = key !== followedPageKey
     followedPageKey = key
     followedPageReach = reach
     if (first) return
     dirtyEpoch += 1
     pageReadAt = 0
     request++
-    tileRequest++
     selecting = null
     parts = null
     firstRecord = null
-    if (!moved) {
-      keptPages.clear()
-      keptTiles.clear()
+    // A connection change leaves the current reading in place until the next answers arrive.
+    // It may be newer than (or too large for) the range cache.
+    if (changedSelection || !pageOpen) {
+      const { filters, generations } = useUsageStore.getState()
+      useUsageStore.setState(selectedPage(filters, generations.figures))
     }
-    const { filters, generations } = useUsageStore.getState()
-    useUsageStore.setState(selectedPage(filters, generations.figures))
     if (pageOpen) void loadUsagePage()
   }
 
@@ -1445,11 +1629,17 @@ export function followUsageHosts(): () => void {
   })
   const offHosts = useHostsStore.subscribe((state, previous) => {
     if (state.status !== previous.status || state.kept !== previous.kept) {
-      const connections = (state: Parameters<typeof otherHosts>[0]) =>
-        JSON.stringify(otherHosts(state).map((h) => [h.id, h.connection.state]))
-      if (connections(state) !== connections(previous)) {
-        keptPages.clear()
-        keptTiles.clear()
+      // A disconnected host still owns its readings. Forget them when it is removed.
+      const known = new Map(otherHosts(state).map((host) => [host.id, host.connection.state]))
+      for (const { id, connection } of otherHosts(previous)) {
+        if (!known.has(id)) {
+          keptPages.clear(id)
+          keptToday.delete(id)
+          invalidateTiles(id, 'forget')
+        } else if (known.get(id) !== connection.state) {
+          keptPages.invalidate(id)
+          if (known.get(id) === 'online') invalidateTiles(id, 'reconnect')
+        }
       }
       followSidebar()
       followPage()
@@ -1470,11 +1660,11 @@ export function followUsageHosts(): () => void {
     offSettings()
     partReads.clear()
     tileReads.clear()
+    clearTimeout(tileWait)
     todayReads.clear()
     keptPages.clear()
     keptTiles.clear()
     request++
-    tileRequest++
     selecting = null
     parts = null
     firstRecord = null
@@ -1503,7 +1693,7 @@ export async function syncUsage(hostId: string | null = null): Promise<void> {
 
 function flushUsageChanges(hostId: string | null): void {
   partReads.flush(hostId)
-  tileReads.flush(null)
+  tileReads.flush(hostId)
   todayReads.flush(hostId)
 }
 
@@ -1525,15 +1715,19 @@ async function replaceUsageRecord(
   dirtyEpoch++
   pageReadAt = 0
   lastSyncedAt.delete(hostId ?? '')
-  const invalidate = () => {
+  const invalidate = (pending: boolean) => {
     firstRecord = null
     keptPages.clear(hostId)
-    keptTiles.delete(hostId ?? '')
-    keptTiles.delete(ALL_HOSTS)
+    invalidateTiles(hostId, 'forget')
     cancelWarm?.()
     cancelWarm = null
     if (!usageHosts().includes(hostId)) return
-    const { page } = useUsageStore.getState()
+    const { page, filters } = useUsageStore.getState()
+    const today = dayOf(Date.now())
+    const entry = tileReading(hostId, filters.scope, today)
+    entry.firstReadAt = null
+    // A notification can arrive before the replacement finishes. The final read covers it.
+    if (pending) entry.pending++
     const base = parts
     const without = <T>(map: ReadonlyMap<string | null, T>) => {
       const next = new Map(map)
@@ -1550,18 +1744,22 @@ async function replaceUsageRecord(
           })
         : null
     request++
-    tileRequest++
     parts = rest && base ? { ...base, page: rest, request } : null
-    useUsageStore.setState({ page: rest, preview: null, tile: null, loading: false })
+    useUsageStore.setState({
+      page: rest,
+      preview: null,
+      ...tileOf(usageHosts(), filters.scope, today),
+      loading: false,
+    })
   }
-  invalidate()
+  invalidate(true)
   try {
     await replace()
   } finally {
-    invalidate()
+    invalidate(false)
     if (pageOpen && usageHosts().includes(hostId)) {
-      const done = partReads.start(hostId, 'manual')
-      void readHostPart(hostId, 'manual').finally(done)
+      readPart(hostId, 'manual')
+      if (!holdsTile(useUsageStore.getState())) retryUsageTile([hostId])
     }
     flushUsageChanges(hostId)
   }
