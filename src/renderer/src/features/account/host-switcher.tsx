@@ -45,7 +45,12 @@ import {
 } from '@renderer/stores/instances'
 import { useTeamsStore } from '@renderer/stores/teams'
 import { useOverlayPresence } from '@renderer/stores/overlays'
-import { openTeamCreate, openTeamInvite, openTeamServerAdd } from '@renderer/stores/view'
+import {
+  openSettings,
+  openTeamCreate,
+  openTeamInvite,
+  openTeamServerAdd,
+} from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   resolveHostedHostBadge,
@@ -424,6 +429,16 @@ function buildTeamSectionItems(options: {
         onSelect: () => openTeamCreate(activeCompany?.id),
       }
 
+  const serverId = activeCompany?.id ?? OFFICIAL_INSTANCE_ID
+  const createNeedsUpdate =
+    teamsSnapshot?.teamLists?.[serverId] === 'update-required' ||
+    teamsSnapshot?.creationUpdates?.includes(serverId)
+  const updateItem: MenuItem = {
+    label: ty('teamInstances.common.checkForUpdates'),
+    description: tw('teamWorkspace.errors.client_upgrade_required'),
+    onSelect: () => openSettings('about'),
+  }
+
   const addServerItem: MenuItem =
     managedLocked && lockedServerName
       ? {
@@ -443,7 +458,7 @@ function buildTeamSectionItems(options: {
   return [
     ...teamRows,
     ...(TEAM_INSTANCES ? serverItems : []),
-    ...(options.canCreate ? [newTeamItem] : []),
+    ...(createNeedsUpdate ? [updateItem] : options.canCreate ? [newTeamItem] : []),
     {
       label: ty('teamInstances.switcher.joinWithInvite'),
       icon: Link01Icon,
@@ -459,6 +474,8 @@ function teamTopNoteOf(
   tw: TeamWorkspaceTranslate,
   ty: TeamTranslate,
 ): string | undefined {
+  if (team.updateRequired && team.lockState.level === 'none')
+    return ty('teamInstances.home.upgradeTitle')
   switch (teamSwitcherStatusKind(team)) {
     case 'offline':
       return ty('teamInstances.switcher.noteUnreachable')

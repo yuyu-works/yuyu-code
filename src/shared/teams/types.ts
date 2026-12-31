@@ -24,6 +24,7 @@ export type MyTeamDeviceStatus =
   | 'browser'
 
 export type TeamErrorCode =
+  | 'client_upgrade_required'
   | 'keyring_unavailable'
   | 'desktop_only'
   | 'offline_only'
@@ -181,6 +182,8 @@ export interface TeamSummary {
   deviceResetNotices: TeamDeviceResetNotice[]
   method4Confirmation: Method4PreviewConfirmation | null
   connection: TeamConnection
+  /** Only while the running version cannot use this team. */
+  updateRequired?: true
   /** The server has shut this computer out of the team until it is enrolled again. */
   deviceNotAllowed?: boolean
   /** When the server last answered, in ms; null when it never has on this computer. */
@@ -457,7 +460,9 @@ export interface TeamsSnapshot {
    * Whether each server's list of the account's teams came when last asked for. Without `read` a
    * server that has no team in `teams` may still have one.
    */
-  teamLists: Record<string, 'read' | 'failed'>
+  teamLists: Record<string, 'read' | 'failed' | 'update-required'>
+  /** Servers that asked the current account to update before creating a team. */
+  creationUpdates?: string[]
   teams: TeamSummary[]
   byTeamId: Record<string, TeamDetailSnapshot>
 }

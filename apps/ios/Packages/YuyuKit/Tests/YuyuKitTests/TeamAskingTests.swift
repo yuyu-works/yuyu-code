@@ -52,6 +52,35 @@ struct TeamAskingTests {
 
   // MARK: - Asking
 
+  @Test func anUpdateWhileComparingDoesNotDiscardTheRequestOrRaiseAnAlarm() async throws {
+    let setting = try Setting()
+    let (sync, id) = try await setting.comparing()
+    let world = setting.world
+    world.change { $0.once["teams"] = .refusal(426, "client_upgrade_required") }
+    #expect(await sync.refresh(open: world.id) == .updateRequired)
+    await #expect(throws: TeamObstacle.updateRequired) { try await sync.answer(false, to: id, in: world.id) }
+    #expect(try setting.phone.request?.id == id)
+    #expect(setting.alarms.isEmpty)
+  }
+
+  @Test func anUpdateKeepsThePendingRequestUntilTheNextLaunch() async throws {
+    let setting = try Setting()
+    let (world, phone) = (setting.world, setting.phone)
+    let sync = await setting.opened()
+    world.change { $0.once["requests"] = .refusal(426, "client_upgrade_required") }
+    await #expect(throws: TeamObstacle.updateRequired) { try await sync.ask(world.id) }
+    let kept = try #require(try phone.request)
+    world.change { $0.asked = [] }
+    await sync.checkRequest(in: world.id)
+    await #expect(throws: TeamObstacle.updateRequired) { try await sync.ask(world.id) }
+    #expect(world.now.asked.isEmpty && world.now.alarms.isEmpty)
+    await sync.end()
+    let next = phone.start()
+    await next.load()
+    await next.checkRequest(in: world.id)
+    #expect(world.now.requests.map(\.id) == [kept.id])
+  }
+
   @Test func aPhoneAsksOnceWithKeysOfItsOwn() async throws {
     let setting = try Setting()
     let (world, phone) = (setting.world, setting.phone)

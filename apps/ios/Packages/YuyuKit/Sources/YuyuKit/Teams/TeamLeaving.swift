@@ -76,6 +76,7 @@ private struct LeavePreview: Decodable, Sendable, CustomStringConvertible {
 }
 
 public enum TeamLeaveError: Error, Equatable, Sendable {
+  case updateRequired
   case owner, lastLead([String]), lastMember, unsupported
   case changed, restoring, paused, signIn, unavailable, storage, scopeUnavailable, rateLimited
   /// The request may have reached the server. Only a fresh membership check can lift the hold.
@@ -84,6 +85,7 @@ public enum TeamLeaveError: Error, Equatable, Sendable {
   fileprivate init(_ error: TeamServerError, team: TeamSync.Held? = nil, preview: [TeamLeaveReview.Project]? = nil) {
     let wholeTeam = team != nil
     switch error {
+    case .updateRequired: self = .updateRequired
     case .signInNeeded: self = .signIn
     case .unreached: self = .unavailable
     case .refused(let refusal):
@@ -110,7 +112,7 @@ private extension TeamServerError {
   var needsMembershipCheck: Bool {
     switch self {
     case .unreached: true
-    case .signInNeeded: false
+    case .signInNeeded, .updateRequired: false
     case .refused(let refusal): refusal.status == 404 || refusal.status >= 500
     }
   }
@@ -228,6 +230,7 @@ extension TeamSync {
               before: review.expires)
           } catch {
             switch error {
+            case .updateRequired: throw .updateRequired
             case .tooOften: throw .rateLimited
             case .paused, .updating: throw .paused
             case .signInNeeded, .signInAgain: throw .signIn
@@ -259,6 +262,7 @@ extension TeamSync {
   private var canSendLeave: Bool { !isOver && requests.isCurrent && !Task.isCancelled }
 
   private func canLeave(_ team: String, _ project: String?) throws(TeamLeaveError) -> Held {
+    guard !requiresUpdate(team) else { throw .updateRequired }
     guard canSendLeave, let held = teams[team], TeamIDs.bytes(team) != nil,
       held.saved.detail.ending == nil, held.saved.detail.people.contains(where: \.isMe)
     else { throw .changed }
