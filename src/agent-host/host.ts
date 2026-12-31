@@ -8676,7 +8676,7 @@ export class AgentHost {
     keys: ServerKeys,
     project?: string,
   ): Promise<McpCheck> {
-    return this.mcpCheckTracker.run(server.id, () => {
+    return this.mcpCheckTracker.run(server.id, (current) => {
       const previous = this.mcpRouter.state(server)
       const token =
         server.spec.type === 'http' && server.spec.oauth
@@ -8695,7 +8695,9 @@ export class AgentHost {
             publicFetch: this.publicNet,
             declaredLocal: this.plugins.declaresLocal(server),
             log: (level, message) => this.diagnostics.log(level, message),
-            listed: (tools) => this.mcpToolChanges.seen(server.id, tools, 'list'),
+            listed: (tools) => {
+              if (current()) this.mcpToolChanges.seen(server.id, tools, 'list')
+            },
           }).then((check) =>
             check.state === 'connected' && previous.state === 'error'
               ? { ...check, sessionErrorAt: previous.at }
@@ -9220,11 +9222,12 @@ export class AgentHost {
     const values = (held: MarketKeys) => JSON.stringify([...held].map(([id, of]) => [id, ...of]))
     if (servers === now && values(before) === values(next)) return
     this.marketKeys = next
+    const checked = new Set(now.filter((s) => this.mcpCheckTracker.has(s.id)).map((s) => s.id))
     this.marketChanged(servers, before)
     for (const server of now) {
       if (!server.on || serverSecretKeys(server).length === 0) continue
       const held = (keys: MarketKeys) => JSON.stringify([...(keys.get(server.id) ?? [])])
-      if (held(before) === held(next) || !this.mcpCheckTracker.has(server.id)) continue
+      if (held(before) === held(next) || !checked.has(server.id)) continue
       const again = () => {
         const current = this.settings.marketplace.mcp.find((item) => item.id === server.id)
         if (current?.on)

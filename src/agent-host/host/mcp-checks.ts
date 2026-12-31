@@ -65,18 +65,23 @@ export class McpCheckTracker {
   }
 
   /** Runs a check, or joins the one already going for `serverId`, and reports every state change. */
-  run(serverId: string, runCheck: () => Promise<McpCheck>): Promise<McpCheck> {
+  run(
+    serverId: string,
+    runCheck: (current: () => boolean) => Promise<McpCheck>,
+  ): Promise<McpCheck> {
     const going = this.checking.get(serverId)
     if (going) return going
     this.pending.delete(serverId)
-    this.set(serverId, { state: 'checking' })
-    const checked = runCheck()
-      .then(
-        (result) => this.set(serverId, result),
-        () => this.set(serverId, { state: 'error', reason: 'cannot-connect' }),
-      )
-      .finally(() => this.checking.delete(serverId))
+    const current = (): boolean => this.checking.get(serverId) === checked
+    const checked: Promise<McpCheck> = Promise.resolve()
+      .then(() => runCheck(current))
+      .catch((): McpCheck => ({ state: 'error', reason: 'cannot-connect' }))
+      .then((result) => (current() ? this.set(serverId, result) : result))
+      .finally(() => {
+        if (current()) this.checking.delete(serverId)
+      })
     this.checking.set(serverId, checked)
+    this.set(serverId, { state: 'checking' })
     return checked
   }
 
@@ -117,6 +122,9 @@ export class McpCheckTracker {
   /** Clears pending recovery when a server is removed or its settings changed. */
   invalidate(serverId: string): void {
     this.pending.delete(serverId)
+    if (this.checking.delete(serverId) && this.last(serverId)?.state === 'checking') {
+      this.states.delete(serverId)
+    }
   }
 
   /** An instance started cleanly: clear a prior non-held error once any in-flight check settles. */
