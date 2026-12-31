@@ -6334,8 +6334,9 @@ class HostModel(
     // Bots v2 visibility, multi-chat, delivery, space, channels, webhooks, SSH
     // ------------------------------------------------------------------------
 
-    /** Registers a foreground Bot screen claim and optimistically clears unread when online. */
-    fun botAppear(screen: java.util.UUID, botId: String, chatSessionId: String? = null) {
+    /** Only a visible conversation can mark its session read. */
+    fun botAppear(screen: java.util.UUID, botId: String, chatSessionId: String?) {
+        if (chatSessionId.isNullOrBlank()) return
         botScreens.appear(screen, botId = botId, chatSessionId = chatSessionId)
         app?.onBotChatSeen(this, botId, chatSessionId)
         if (isOnline && hostCache.clearBotUnread(botId)) {

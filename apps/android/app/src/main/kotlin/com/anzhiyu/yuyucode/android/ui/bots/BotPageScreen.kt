@@ -40,7 +40,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -130,7 +129,6 @@ import com.anzhiyu.yuyucode.kit.model.MemoryOverview
 import com.anzhiyu.yuyucode.kit.model.MemoryScope
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
-import java.util.UUID
 
 /**
  * Bot A·V Hub matching Desktop 12-08 A·V and iOS PR #222 (`BotPage.swift`):
@@ -159,12 +157,6 @@ fun BotPageScreen(
     val hostState by host.state.collectAsState()
     val bot = hostState.bot(botId)
     val isOnline = hostState.effectiveLinkVisual() == HostLinkVisual.Online
-
-    val screenUuid = remember(host.id, botId) { UUID.randomUUID() }
-    DisposableEffect(host.id, botId) {
-        host.botAppear(screenUuid, botId, null)
-        onDispose { host.botDisappear(screenUuid) }
-    }
 
     var spaceList by remember(host.id, botId) { mutableStateOf<BotSpaceList?>(null) }
     var memoryOverview by remember(host.id, botId) { mutableStateOf<MemoryOverview?>(null) }
