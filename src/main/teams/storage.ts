@@ -14,6 +14,7 @@ import type {
   Method4PreviewConfirmation,
   TeamDetailSnapshot,
   TeamDeviceResetNotice,
+  TeamFormRequest,
   TeamPostRemovalChecklist,
   TeamRecoveryMode,
   TeamScopeLockState,
@@ -473,6 +474,50 @@ export const creationFile = teamFile(
   },
 )
 
+// A draft never rewrites the team's keys or its pending creation. Project drafts share a
+// directory so that leaving one project can erase all its unfinished publications at once.
+export const clearProjectDrafts = teamFile(
+  (root: string, storageKey: string, accountId: string, teamId: string, projectId: string) => {
+    const dir = teamDirPath(root, storageKey, accountId, teamId)
+    return rm(join(dir, 'drafts', safeTeamIdSegment(projectId)), { recursive: true, force: true })
+  },
+)
+
+export const formDraftFile = teamFile(
+  async (
+    root: string,
+    storageKey: string,
+    accountId: string,
+    cipher: IdentityCipher,
+    input: TeamFormRequest,
+  ): Promise<string | null> => {
+    const { teamId, projectId, resourceId, form, values, discard } = input
+    const account = accountDir(root, storageKey, accountId)
+    const dir = teamId
+      ? join(
+          account,
+          safeTeamIdSegment(teamId),
+          'drafts',
+          projectId ? safeTeamIdSegment(projectId) : 'team',
+        )
+      : account
+    const file = join(dir, (resourceId ? safeTeamIdSegment(resourceId) : form) + '.enc.json')
+    if (values && !discard) {
+      if (!(await canProtectSecrets(cipher))) throw new KeyringUnavailableError()
+      await ensureTeamDirHierarchy(root, storageKey, accountId, teamId)
+      if (teamId) await ensurePrivateDir(dir)
+      await seal(file, cipher, JSON.stringify(values))
+      return null
+    }
+    const read = await readTeamFile(file, (entry) => typeof entry.ciphertext === 'string')
+    if (read === 'missing' || read === 'damaged') return null
+    const saved = await unseal(cipher, read.ciphertext as string)
+    // A later edit in a reopened form belongs to a different submission.
+    if (discard && values && saved === JSON.stringify(values)) await rm(file, { force: true })
+    return discard ? null : saved
+  },
+)
+
 /** Reads encrypted team secrets from disk; fails closed when keyring protection is unavailable. */
 export const readTeamSecrets = teamFile(readTeamSecretsOnDisk)
 
@@ -667,6 +712,7 @@ async function clearTeamFiles(file: string): Promise<void> {
   for (const name of await readdir(dirname(file))) {
     if (name.startsWith('secrets.enc')) await rm(join(dirname(file), name), { force: true })
   }
+  await rm(join(dirname(file), 'drafts'), { recursive: true, force: true })
   await rm(teamTasksPath(dirname(file)), { recursive: true, force: true })
 }
 

@@ -3,8 +3,10 @@ package com.anzhiyu.yuyucode.kit.model
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -285,13 +287,8 @@ class GenUiStateDraftStore(
 
     /** Finishes a submit or dismiss RPC for [key], clearing and locking the draft on success. */
     fun endTerminalAction(key: GenUiCardKey, succeeded: Boolean) {
-        val (snapshot, listeners) = synchronized(lock) {
-            val record = cards[key] ?: return
-            endTerminalActionLocked(record, succeeded)
-        }
-        if (snapshot != null && listeners.isNotEmpty()) {
-            listeners.forEach { it(snapshot) }
-        }
+        val record = synchronized(lock) { cards[key] ?: return }
+        endTerminalAction(record, succeeded)
     }
 
     fun currentDraft(key: GenUiCardKey): GenUiState? = synchronized(lock) {
@@ -671,10 +668,14 @@ class GenUiStateDraftStore(
     }
 
     internal fun endTerminalAction(record: CardRecord, succeeded: Boolean) {
+        val shouldDrain: Boolean
         val (snapshot, listeners) = synchronized(lock) {
-            if (cards[record.key] !== record) return
-            endTerminalActionLocked(record, succeeded)
+            if (cards[record.key] !== record || !record.terminalActionInFlight) return
+            val notification = endTerminalActionLocked(record, succeeded)
+            shouldDrain = !succeeded && isHostOnline(record.key.hostId) && prepareOwedDrainLocked(record)
+            notification
         }
+        if (shouldDrain) launchDrainIfReady(record)
         if (snapshot != null && listeners.isNotEmpty()) {
             listeners.forEach { it(snapshot) }
         }
@@ -726,11 +727,9 @@ class GenUiStateDraftStore(
         record.debounceSeq++
         record.pendingSave = null
         record.pendingReadyToSend = false
-        record.inFlightJob?.cancel()
-        record.inFlightJob = null
-        record.inFlight = false
-        record.activeRunId++
         record.terminalActionInFlight = true
+        // A cancelled save can still be finishing. Keep its slot until completion.
+        record.inFlightJob?.cancel()
     }
 
     private fun endTerminalActionLocked(
@@ -781,10 +780,10 @@ class GenUiStateDraftStore(
         record.debounceJob?.cancel()
         record.debounceJob = null
         record.debounceSeq++
+        record.activeRunId++
         record.inFlightJob?.cancel()
         record.inFlightJob = null
         record.inFlight = false
-        record.activeRunId++
     }
 
     private fun prepareScheduledFlushLocked(record: CardRecord): Boolean {
@@ -880,7 +879,9 @@ class GenUiStateDraftStore(
     }
 
     private fun launchDrainIfReady(record: CardRecord) {
-        val (runId, startEpoch) = synchronized(lock) {
+        val runId: Long
+        val startEpoch: Long
+        val job = synchronized(lock) {
             if (
                 cards[record.key] !== record ||
                 record.inFlight ||
@@ -893,14 +894,11 @@ class GenUiStateDraftStore(
                 return
             }
             record.inFlight = true
-            val id = ++record.activeRunId
-            id to record.epoch
-        }
-
-        val job = scope.launch {
-            try {
+            runId = ++record.activeRunId
+            startEpoch = record.epoch
+            scope.launch(start = CoroutineStart.LAZY) {
                 while (true) {
-                    val step: SendStep? = synchronized(lock) {
+                    val step: SendStep? = synchronized(lock) next@ {
                         if (
                             cards[record.key] !== record ||
                             record.epoch != startEpoch ||
@@ -909,11 +907,11 @@ class GenUiStateDraftStore(
                             record.terminalActionInFlight ||
                             record.status.isSettled
                         ) {
-                            return@synchronized null
+                            return@next null
                         }
                         val stateToSend = record.pendingSave
                         if (stateToSend == null || !record.pendingReadyToSend) {
-                            return@synchronized null
+                            return@next null
                         }
                         val sendGen = record.pendingGeneration
                         val sendJson = canonicalGenUiStateJson(stateToSend)
@@ -922,7 +920,7 @@ class GenUiStateDraftStore(
 
                         if (!isHostOnline(record.key.hostId)) {
                             record.owedSave = true
-                            return@synchronized null
+                            return@next null
                         }
 
                         val saveId = record.nextSaveId++
@@ -960,14 +958,14 @@ class GenUiStateDraftStore(
                     var listeners: List<(GenUiDraftSnapshot) -> Unit> = emptyList()
                     var stopLoop = false
 
-                    synchronized(lock) {
+                    synchronized(lock) applyResult@ {
                         if (
                             cards[record.key] !== record ||
-                            record.epoch != startEpoch ||
-                            record.activeRunId != runId
+                            record.activeRunId != runId ||
+                            (record.epoch != startEpoch && result != GenUiSaveResult.TERMINAL_REJECTED)
                         ) {
                             stopLoop = true
-                            return@synchronized
+                            return@applyResult
                         }
                         when (result) {
                             GenUiSaveResult.SAVED -> {
@@ -1021,36 +1019,34 @@ class GenUiStateDraftStore(
                     }
                     if (stopLoop) break
                 }
-            } finally {
-                var restartDrain = false
-                synchronized(lock) {
-                    if (record.activeRunId == runId) {
-                        record.inFlight = false
-                        record.inFlightJob = null
-                        if (
-                            cards[record.key] === record &&
-                            !record.terminalSettled &&
-                            !record.terminalActionInFlight &&
-                            !record.status.isSettled &&
-                            record.pendingSave != null &&
-                            record.pendingReadyToSend &&
-                            !record.owedSave
-                        ) {
-                            restartDrain = true
-                        }
-                    }
-                }
-                if (restartDrain) {
-                    launchDrainIfReady(record)
-                }
-            }
+            }.also { record.inFlightJob = it }
         }
 
-        synchronized(lock) {
-            if (cards[record.key] === record && record.activeRunId == runId && record.inFlight) {
-                record.inFlightJob = job
+        // Also release a save cancelled before its coroutine body started.
+        job.invokeOnCompletion {
+            val restartDrain = synchronized(lock) {
+                if (record.activeRunId != runId) return@invokeOnCompletion
+                record.inFlight = false
+                record.inFlightJob = null
+                if (
+                    !scope.isActive ||
+                    cards[record.key] !== record ||
+                    record.terminalSettled ||
+                    record.terminalActionInFlight ||
+                    record.status.isSettled
+                ) {
+                    return@invokeOnCompletion
+                }
+                // Only an interrupted run may retry here. A failed save waits for reconnect.
+                if (record.epoch != startEpoch && record.owedSave) {
+                    isHostOnline(record.key.hostId) && prepareOwedDrainLocked(record)
+                } else {
+                    record.pendingSave != null && record.pendingReadyToSend && !record.owedSave
+                }
             }
+            if (restartDrain) launchDrainIfReady(record)
         }
+        job.start()
     }
 
     private fun removeUnackedByIdLocked(record: CardRecord, saveId: Long) {
