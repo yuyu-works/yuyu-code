@@ -97,6 +97,13 @@ jobs:
         run: |
           c++ -std=c++17 -Wall -Wextra -Werror test/cpp/PeerIceTest.cpp -o "$RUNNER_TEMP/peer-ice-test"
           timeout 10s "$RUNNER_TEMP/peer-ice-test"
+      - name: Test media recovery and RTP transport
+        working-directory: apps/harmonyos/entry/src
+        run: |
+          for name in MediaReceiver MediaTrack; do
+            c++ -std=c++17 -Wall -Wextra -Werror -pthread -I main/cpp main/cpp/MediaReceiver.cpp main/cpp/MediaTrack.cpp "test/cpp/${name}Test.cpp" -o "$RUNNER_TEMP/$name"
+            timeout 10s "$RUNNER_TEMP/$name"
+          done
       - name: Check HarmonyOS strings
         run: node tools/yuyu/harmonyos-strings.mjs --check
       - name: Check Bot monster data

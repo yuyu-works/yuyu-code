@@ -40,6 +40,8 @@ export interface PeerEvent {
 
 export interface NativePeer {
   createChannel(label: string): number;
+  openMedia(): boolean;
+  sendSide(data: Uint8Array): boolean;
   offer(): boolean;
   answer(sdp: string): boolean;
   candidate(candidate: string, mid: string): boolean;

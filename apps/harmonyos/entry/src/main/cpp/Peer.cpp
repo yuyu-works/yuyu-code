@@ -1,5 +1,6 @@
 #include "Peer.h"
 #include "PeerIce.h"
+#include "MediaTrack.h"
 
 #include <rtc/rtc.h>
 #include <condition_variable>
@@ -9,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -171,7 +173,7 @@ public:
             rtcGetDataChannelReliability(dc, &reliability) == 0 && !reliability.unordered && !reliability.unreliable;
         {
             std::lock_guard lock(mutex_);
-            if (!valid || stopped_ || channels_.size() >= 2) {
+            if (!valid || stopped_ || media_ || channels_.size() >= 2) {
                 Teardown::Enqueue([dc] { DeleteChannel(dc); });
                 return false;
             }
@@ -204,6 +206,62 @@ public:
         return true;
     }
 
+    bool OpenMedia()
+    {
+        std::random_device random;
+        rtcTrackInit init{};
+        init.direction = RTC_DIRECTION_SENDRECV;
+        init.codec = RTC_CODEC_H264;
+        init.payloadType = MediaRtp::PayloadType;
+        init.ssrc = random();
+        if (!init.ssrc) init.ssrc = 1;
+        init.mid = "v";
+        init.name = "v";
+        const int track = rtcAddTrackEx(id, &init);
+        if (track < 0) return false;
+        {
+            std::lock_guard lock(mutex_);
+            if (stopped_ || media_ || !channels_.empty()) {
+                Teardown::Enqueue([track] { rtcDeleteTrack(track); });
+                return false;
+            }
+            track_ = track;
+            media_ = std::make_shared<MediaTrack>(init.ssrc, random(),
+                [track](const std::vector<uint8_t>& bytes) {
+                    return rtcSendMessage(track, reinterpret_cast<const char*>(bytes.data()),
+                        static_cast<int>(bytes.size())) == 0;
+                }, [pc = id](const char* kind, std::vector<uint8_t> bytes) {
+                    if (bytes.empty()) Notify({"failed", pc, kind});
+                    else Notify({kind, pc, {}, {}, std::move(bytes)});
+                });
+            std::lock_guard registry(ownersMutex);
+            owners[track] = shared_from_this();
+        }
+        auto opened = [](int tr, void*) {
+            if (auto peer = Find(tr)) {
+                if (auto media = peer->Media(); media && media->Open()) peer->Post({"mediaOpen", peer->id});
+            }
+        };
+        if (rtcSetClosedCallback(track, [](int tr, void*) {
+            if (auto peer = Find(tr)) peer->Post({"failed", peer->id, "closed"});
+        }) || rtcSetErrorCallback(track, [](int tr, const char*, void*) {
+            if (auto peer = Find(tr)) peer->Post({"failed", peer->id, "failed"});
+        }) || rtcSetOpenCallback(track, opened) ||
+            rtcSetMessageCallback(track, [](int tr, const char* data, int size, void*) {
+                if (auto peer = Find(tr); peer && size > 0) {
+                    if (auto media = peer->Media()) media->Receive(reinterpret_cast<const uint8_t*>(data), size);
+                }
+            }) || rtcIsClosed(track)) return false;
+        if (rtcIsOpen(track)) opened(track, nullptr);
+        return true;
+    }
+
+    std::shared_ptr<MediaTrack> Media()
+    {
+        std::lock_guard lock(mutex_);
+        return media_;
+    }
+
     bool Owns(int dc)
     {
         std::lock_guard lock(mutex_);
@@ -228,7 +286,16 @@ public:
             events = events_;
             Forget(id);
             for (auto& channel : channels_) Forget(channel.first);
-            Teardown::Enqueue([pc = id, channels = std::move(channels_)] {
+            if (media_) {
+                Forget(track_);
+                media_->Stop();
+            }
+            Teardown::Enqueue([pc = id, channels = std::move(channels_), track = track_, media = std::move(media_)] {
+                if (media) {
+                    media->Join();
+                    rtcClose(track);
+                    rtcDeleteTrack(track);
+                }
                 for (const auto& channel : channels) DeleteChannel(channel.first);
                 rtcClosePeerConnection(pc);
                 rtcDeletePeerConnection(pc);
@@ -308,12 +375,26 @@ private:
             napi_value buffer, array;
             void* target = nullptr;
             auto size = event->data.size();
-            if (napi_create_arraybuffer(env, size, &target, &buffer) != napi_ok || !target ||
-                napi_create_typedarray(env, napi_uint8_array, size, buffer, 0, &array) != napi_ok) {
+            if (event->type == "picture") {
+                // Keep the assembled frame alive through decoder submission without copying it.
+                auto frame = std::make_unique<std::vector<uint8_t>>(std::move(event->data));
+                auto release = [](napi_env, void*, void* hint) { delete static_cast<std::vector<uint8_t>*>(hint); };
+                if (napi_create_external_arraybuffer(env, frame->data(), size, release, frame.get(), &buffer) != napi_ok) {
+                    peer.Stop();
+                    return;
+                }
+                frame.release();
+            } else {
+                if (napi_create_arraybuffer(env, size, &target, &buffer) != napi_ok || !target) {
+                    peer.Stop();
+                    return;
+                }
+                std::memcpy(target, event->data.data(), size);
+            }
+            if (napi_create_typedarray(env, napi_uint8_array, size, buffer, 0, &array) != napi_ok) {
                 peer.Stop();
                 return;
             }
-            std::memcpy(target, event->data.data(), size);
             napi_set_named_property(env, value, "data", array);
         }
         if (napi_call_function(env, receiver, callback, 1, &value, nullptr) != napi_ok) peer.Stop();
@@ -321,6 +402,8 @@ private:
 
     std::mutex mutex_;
     std::map<int, bool> channels_;
+    int track_ = -1;
+    std::shared_ptr<MediaTrack> media_;
     napi_threadsafe_function events_ = nullptr;
     size_t queued_ = 0;
     size_t bytes_ = 0;
@@ -337,7 +420,7 @@ bool ReadString(napi_env env, napi_value value, size_t maximum, std::string& res
         size == result.size() && result.find('\0') == std::string::npos;
 }
 
-enum class Method { Channel, Offer, Answer, Candidate, Send, Buffered, CloseChannel, Close };
+enum class Method { Channel, Media, Side, Offer, Answer, Candidate, Send, Buffered, CloseChannel, Close };
 
 template<Method method, size_t count>
 napi_value Invoke(napi_env env, napi_callback_info info)
@@ -363,6 +446,17 @@ napi_value Invoke(napi_env env, napi_callback_info info)
             if (!ReadString(env, args[0], 64, text)) return Error(env);
             int dc = rtcCreateDataChannel(peer->id, text.c_str());
             return Number(env, peer->Bind(dc, false) ? dc : -1);
+        }
+        case Method::Media:
+            return Boolean(env, peer->OpenMedia());
+        case Method::Side: {
+            auto media = peer->Media();
+            napi_typedarray_type type;
+            void* data = nullptr;
+            size_t size = 0;
+            return Boolean(env, media &&
+                napi_get_typedarray_info(env, args[0], &type, &size, &data, nullptr, nullptr) == napi_ok &&
+                type == napi_uint8_array && media->SendSide(static_cast<uint8_t*>(data), size));
         }
         case Method::Offer:
             return Boolean(env, rtcSetLocalDescription(peer->id, "offer") == 0);
@@ -422,6 +516,8 @@ napi_value CreatePeer(napi_env env, napi_callback_info info)
     auto peer = std::make_unique<Owner>(std::make_shared<Peer>(id));
     napi_property_descriptor methods[] = {
         {"createChannel", nullptr, Invoke<Method::Channel, 1>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"openMedia", nullptr, Invoke<Method::Media, 0>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"sendSide", nullptr, Invoke<Method::Side, 1>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"offer", nullptr, Invoke<Method::Offer, 0>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"answer", nullptr, Invoke<Method::Answer, 1>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"candidate", nullptr, Invoke<Method::Candidate, 2>, nullptr, nullptr, nullptr, napi_default, nullptr},
