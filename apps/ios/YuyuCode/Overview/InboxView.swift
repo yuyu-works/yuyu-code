@@ -243,11 +243,17 @@ struct InboxView: View {
     if thread.latest.autoArchiveSummary == true {
       route = .inboxDetail(
         .message(hostId: thread.hostId, itemId: thread.latest.id, sessionId: thread.latest.sessionId))
-    } else if thread.sender.kind == .bot {
+    } else if let waiting = thread.waitingMessage() {
+      route = .inboxDetail(
+        .message(hostId: thread.hostId, itemId: waiting.id, sessionId: waiting.sessionId))
+    } else if thread.opensBotPage {
       if let host = app.host(thread.hostId) {
         app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: false)
       }
       route = .bot(BotRef(hostId: thread.hostId, botId: thread.sender.id))
+    } else if thread.sender.kind == .bot {
+      route = .inboxDetail(
+        .message(hostId: thread.hostId, itemId: thread.latest.id, sessionId: thread.latest.sessionId))
     } else {
       if inSplitList && isSelected(thread),
         thread.allItems.contains(where: \.unread),

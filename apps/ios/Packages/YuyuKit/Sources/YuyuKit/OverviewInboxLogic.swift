@@ -411,10 +411,21 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   public var scopedSender: ScopedInboxSender { ScopedInboxSender(hostId: hostId, sender: sender) }
   public var allItems: [AgentInboxItem] { [latest] + earlier }
 
-  /// True when an unmuted `hand_off` item is still open and waiting for the user.
+  /// Newest open, non-deferred `hand_off` item for an unmuted sender, even when a newer report followed it.
+  public func waitingMessage(nowMs: Double = Date.now.timeIntervalSince1970 * 1000) -> AgentInboxItem? {
+    guard !isMuted else { return nil }
+    return allItems.first { $0.kind == .handOff && $0.status == .open && !$0.isDeferred(nowMs: nowMs) }
+  }
+
+  /// True when tapping a Bot thread should go straight to its chat instead of a message page.
+  /// Any open hand-off (including muted or deferred ones) stays reachable in the Inbox.
+  public var opensBotPage: Bool {
+    sender.kind == .bot && !allItems.contains { $0.kind == .handOff && $0.status == .open }
+  }
+
+  /// True when an unmuted, non-deferred `hand_off` item is still open and waiting for the user.
   public var hasWaitingHandOff: Bool {
-    guard !isMuted else { return false }
-    return allItems.contains { $0.kind == .handOff && $0.status == .open }
+    waitingMessage() != nil
   }
 
   /// True when this sender has any unread message and is neither muted nor waiting on a hand-off.
@@ -834,9 +845,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     )
   }
 
-  /// Inbox tab dot state across visible items: orange when an unmuted hand-off waits, else blue
-  /// when something is unread.
+  /// Inbox tab dot state across visible items: orange when an unmuted, non-deferred hand-off
+  /// waits, else blue when something is unread.
   public func tabDot(
+    nowMs: Double = Date.now.timeIntervalSince1970 * 1000,
     isSessionArchived: (_ hostId: String, _ sessionId: String) -> Bool = { _, _ in false },
     isTaskArchived: (_ hostId: String, _ taskId: String) -> Bool = { _, _ in false },
     taskIdForSession: (_ hostId: String, _ sessionId: String) -> String? = { _, _ in nil }
@@ -853,7 +865,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       else { continue }
       let sender = scoped.item.resolvedSender
       guard !isMuted(hostId: scoped.hostId, sender: sender) else { continue }
-      if scoped.item.kind == .handOff && scoped.item.status == .open {
+      if scoped.item.kind == .handOff && scoped.item.status == .open && !scoped.item.isDeferred(nowMs: nowMs) {
         return .waiting
       }
       if scoped.item.unread {

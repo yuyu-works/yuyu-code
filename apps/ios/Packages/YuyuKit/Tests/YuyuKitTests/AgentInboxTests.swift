@@ -1092,6 +1092,7 @@ private func sampleInboxItemJSON(
     kind: AgentInboxKind = .report,
     status: AgentInboxStatus = .open,
     unread: Bool = true,
+    laterAt: Double? = nil,
     createdAt: Double = 1_000,
     updatedAt: Double? = nil,
     done: AgentInboxDone? = nil,
@@ -1111,6 +1112,7 @@ private func sampleInboxItemJSON(
       createdAt: createdAt,
       updatedAt: updatedAt ?? createdAt,
       unread: unread,
+      laterAt: laterAt,
       status: status,
       done: done,
       finished: finished
@@ -1221,6 +1223,106 @@ private func sampleInboxItemJSON(
     #expect(threads[2].hasWaitingHandOff == true)
     #expect(threads[2].hasUnread == false)
     #expect(threads.allSatisfy { $0.supportsSenderActions })
+  }
+
+  @Test func botQuestionsStayInInboxAcrossNewerReportsCompletionDeferralAndMute() throws {
+    let botSender = AgentInboxSender(kind: .bot, id: "b-1")
+    let handOff = makeItem(
+      id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
+      unread: false, createdAt: 100)
+    let report = makeItem(
+      id: "b-report", sessionId: "b-s2", botId: "b-1", sender: botSender, kind: .report, status: .open,
+      unread: true, createdAt: 200)
+
+    // 1. Bot sends a hand-off then a newer report: waitingMessage points at the hand-off, not the Bot page.
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "h1", items: [handOff, report], muted: [])
+    let activeThread = try #require(state.senderThread(hostId: "h1", sender: botSender))
+    #expect(activeThread.latest.id == "b-report")
+    #expect(activeThread.waitingMessage(nowMs: 300)?.id == "b-handoff")
+    #expect(activeThread.hasWaitingHandOff == true)
+    #expect(activeThread.opensBotPage == false)
+
+    // 2. Completing the hand-off lets tapping the Bot open the Bot page again.
+    let doneHandOff = makeItem(
+      id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .done,
+      unread: false, createdAt: 100)
+    state.applyList(hostId: "h1", items: [doneHandOff, report], muted: [])
+    let doneThread = try #require(state.senderThread(hostId: "h1", sender: botSender))
+    #expect(doneThread.waitingMessage(nowMs: 300) == nil)
+    #expect(doneThread.hasWaitingHandOff == false)
+    #expect(doneThread.opensBotPage == true)
+
+    // 3. Deferring the hand-off clears "Needs you", dot, and overview waiting while keeping it off the Bot page
+    //    until laterAt passes.
+    let nowMs = Date.now.timeIntervalSince1970 * 1000
+    let deferredFuture = makeItem(
+      id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
+      unread: false, laterAt: nowMs + 3_600_000, createdAt: 100)
+    state.applyList(hostId: "h1", items: [deferredFuture], muted: [])
+    let deferredThread = try #require(state.senderThread(hostId: "h1", sender: botSender))
+    #expect(deferredThread.hasWaitingHandOff == false)
+    #expect(deferredThread.opensBotPage == false)
+    #expect(state.tabDot == .none)
+    #expect(OverviewWaitingDeduplicator.waitingThread(deferredThread) { _ in false } == nil)
+
+    let deferredBoundary = makeItem(
+      id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
+      unread: false, laterAt: 100, createdAt: 50)
+    state.applyList(hostId: "h1", items: [deferredBoundary], muted: [])
+    let boundaryThread = try #require(state.senderThread(hostId: "h1", sender: botSender))
+    #expect(boundaryThread.waitingMessage(nowMs: 90) == nil)
+    #expect(boundaryThread.waitingMessage(nowMs: 100)?.id == "b-handoff")
+    #expect(state.tabDot(nowMs: 90) == .none)
+    #expect(state.tabDot(nowMs: 100) == .waiting)
+    #expect(OverviewWaitingDeduplicator.waitingThread(boundaryThread, nowMs: 90) { _ in false } == nil)
+    #expect(OverviewWaitingDeduplicator.waitingThread(boundaryThread, nowMs: 100) { _ in false }?.latest.id == "b-handoff")
+
+    let deferredExpired = makeItem(
+      id: "b-handoff", sessionId: "b-s1", botId: "b-1", sender: botSender, kind: .handOff, status: .open,
+      unread: false, laterAt: nowMs - 1_000, createdAt: 100)
+    state.applyList(hostId: "h1", items: [deferredExpired], muted: [])
+    let expiredThread = try #require(state.senderThread(hostId: "h1", sender: botSender))
+    #expect(expiredThread.hasWaitingHandOff == true)
+    #expect(expiredThread.opensBotPage == false)
+
+    // 4. Muting the Bot clears "Needs you" but keeps the open hand-off reachable instead of jumping to Bot chat.
+    state.applyList(hostId: "h1", items: [handOff, report], muted: [botSender])
+    let mutedThread = try #require(state.senderThread(hostId: "h1", sender: botSender))
+    #expect(mutedThread.hasWaitingHandOff == false)
+    #expect(mutedThread.waitingMessage(nowMs: 300) == nil)
+    #expect(mutedThread.opensBotPage == false)
+  }
+
+  @Test func nonBotWaitingHandOffSurvivesANewerReport() throws {
+    let routineSender = AgentInboxSender(kind: .routine, id: "r-1")
+    let handOff = makeItem(
+      id: "r-handoff", sessionId: "r-s1", routineId: "r-1", sender: routineSender, kind: .handOff, status: .open,
+      unread: false, createdAt: 100)
+    let report = makeItem(
+      id: "r-report", sessionId: "r-s2", routineId: "r-1", sender: routineSender, kind: .report, status: .open,
+      unread: true, createdAt: 200)
+
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "h1", items: [handOff, report], muted: [])
+    let thread = try #require(state.senderThread(hostId: "h1", sender: routineSender))
+    #expect(thread.latest.id == "r-report")
+    #expect(thread.waitingMessage(nowMs: 300)?.id == "r-handoff")
+    #expect(thread.hasWaitingHandOff == true)
+    #expect(thread.opensBotPage == false)
+
+    state.applyList(hostId: "h1", items: [handOff, report], muted: [routineSender])
+    let muted = try #require(state.senderThread(hostId: "h1", sender: routineSender))
+    #expect(muted.waitingMessage(nowMs: 300) == nil)
+    #expect(muted.hasWaitingHandOff == false)
+
+    let deferred = makeItem(
+      id: "r-handoff", sessionId: "r-s1", routineId: "r-1", sender: routineSender, kind: .handOff, status: .open,
+      unread: false, laterAt: 500, createdAt: 100)
+    state.applyList(hostId: "h1", items: [deferred, report], muted: [])
+    let deferredThread = try #require(state.senderThread(hostId: "h1", sender: routineSender))
+    #expect(deferredThread.waitingMessage(nowMs: 400) == nil)
+    #expect(deferredThread.waitingMessage(nowMs: 500)?.id == "r-handoff")
   }
 
   @Test func tabDotPrioritizesWaitingHandOffOverUnreadAndIgnoresMutedSenders() {
