@@ -204,3 +204,73 @@ import Testing
     }
   }
 }
+
+@Suite @MainActor struct HostFileDownloadTests {
+  private let entry = HostFsEntry(name: "a", path: "/first/a", kind: "file")
+
+  @Test(arguments: [true, false])
+  func leavingDropsLateSuccessOrConflictAndKeepsNewSpinner(_ succeeds: Bool) async throws {
+    let job = HostFileDownload()
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appending(path: "a")
+    try Data([1]).write(to: url)
+    var release: CheckedContinuation<Void, Never>?
+    var old: Task<Void, Never>?
+    await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
+      old = job.start(entry, shareOnly: true) {
+        await withCheckedContinuation { pending in
+          release = pending
+          started.resume()
+        }
+        if !succeeds { throw HostRequestError(code: "conflict", message: "old") }
+        return (url, "a", 1)
+      } ready: { _, _ in
+        Issue.record("Shared a stale file")
+      } failed: { _ in
+        Issue.record("Reported a stale failure")
+      }
+    }
+    job.cancel()
+    let next = HostFsEntry(name: "b", path: "/second/b", kind: "file")
+    let (waiting, stop) = AsyncStream<Void>.makeStream()
+    defer { stop.finish() }
+    let newer = job.start(next, shareOnly: false) {
+      for await _ in waiting {}
+      throw CancellationError()
+    } ready: { _, _ in Issue.record("Unexpected handoff") } failed: { _ in Issue.record("Unexpected error") }
+    let pending = try #require(release)
+    pending.resume()
+    await old?.value
+    #expect(old?.isCancelled == true)
+    #expect(job.path == next.path)
+    #expect(job.retry == nil)
+    if succeeds { #expect(!FileManager.default.fileExists(atPath: folder.path)) }
+    job.cancel()
+    await newer?.value
+  }
+
+  @Test func retryAndRowStartOnlyOneDownload() async throws {
+    let job = HostFileDownload()
+    var calls = 0
+    func attempt(_ share: Bool) -> Task<Void, Never>? {
+      job.start(entry, shareOnly: share) {
+        calls += 1
+        throw HostRequestError(code: "conflict", message: "changed")
+      } ready: { _, _ in Issue.record("Unexpected handoff") } failed: { _ in Issue.record("Unexpected error") }
+    }
+    await attempt(true)?.value
+    let retry = try #require(job.retry)
+    #expect(retry.entry == entry)
+    #expect(retry.shareOnly)
+    let active = attempt(retry.shareOnly)
+    let duplicate = attempt(false)
+    #expect(duplicate == nil)
+    await active?.value
+    #expect(calls == 2)
+    #expect(job.path == nil)
+    job.cancel()
+    #expect(job.retry == nil)
+  }
+}
