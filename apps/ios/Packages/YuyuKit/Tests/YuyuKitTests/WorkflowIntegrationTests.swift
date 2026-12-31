@@ -32,6 +32,36 @@ import Testing
     #expect(page.contains("target.confirm(on: host.client"))
   }
 
+  @Test func failedRefreshWithRetainedBrokenRowCanRetry() async throws {
+    // The event read succeeds after the receipt has already started a newer read.
+    let library = try appSource("Workflows/WorkflowLibrary.swift")
+    let load = try #require(library.range(of: "func load() async"))
+    let body = library[load.upperBound...].components(separatedBy: "func keep(")[0]
+    #expect(body.contains("requested == revision"))
+    #expect(body.contains("guard current() else { return }"))
+    #expect(body.contains("self.error = host.words(for: error)"))
+    #expect(!body.contains("rows = []"))
+
+    let row: JSONValue = [
+      "id": "ship", "name": "Ship", "source": "user", "approval": "approved", "hash": "copy", "problems": [],
+      "workflow": ["format": 2, "name": "Ship", "description": "", "locales": [:], "sendBackLimit": 3, "steps": []],
+    ]
+    let working = CallRecorder(["workflows.list": [row]])
+    let lost = CallRecorder(errors: ["workflows.list": HostRequestError(code: "offline", message: "Lost reply")])
+    let first = try await HostClient(channel: working).workflowRows()
+    #expect(first.first?.entry?.id == "ship")
+    await #expect(throws: HostRequestError.self) { try await HostClient(channel: lost).workflowRows() }
+
+    let page = try appSource("Marketplace/WorkflowPage.swift")
+    let retry = try #require(page.range(of: "if entry.workflow == nil, let error = library.error"))
+    let action = page[retry.upperBound...].components(separatedBy: "if let workflow =")[0]
+    #expect(action.contains("await library.load()"))
+    #expect(!action.contains("remove("))
+    let retried = try await HostClient(channel: working).workflowRows()
+    #expect(retried.first?.entry?.workflow?.name == "Ship")
+    #expect(working.requests.map(\.method) == ["workflows.list", "workflows.list"])
+  }
+
   @Test func sidebarRefreshCachesOnlyTheCurrentRoute() throws {
     var connection = HostConnectionRecovery()
     connection.channelStateChanged(.connected, resuming: false)

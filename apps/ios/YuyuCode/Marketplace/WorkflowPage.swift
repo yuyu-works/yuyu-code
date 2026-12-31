@@ -47,6 +47,13 @@ struct WorkflowPage: View {
         if let about = entry.shownDescription, !about.isEmpty { lead(about) }
         if entry.awaitsApproval && entry.workflow != nil { approval(entry) }
         if !entry.problems.isEmpty { problems(entry) }
+        if entry.workflow == nil, let error = library.error {
+          Section {
+            Text(verbatim: error).foregroundStyle(Palette.danger)
+            Button("Try again") { Task { await library.load() } }
+              .disabled(!host.state.isConnected || removalTask != nil)
+          }
+        }
         if entry.source != .official && !canOfferRemoval(entry) {
           lead(yuyuVersionText("Remove this workflow file on that computer."))
         }
