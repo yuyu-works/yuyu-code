@@ -59,17 +59,10 @@ struct QuotaView: View {
 
   @ViewBuilder private var tools: some View {
     if !board.cards.isEmpty {
-      let layout =
-        type.isAccessibilitySize
-        ? AnyLayout(VStackLayout(alignment: .leading))
-        : AnyLayout(HStackLayout(alignment: .top, spacing: 4))
-      layout {
-        QuotaHeadline(
-          title: UsagePageRules.title(board.accounts, left: displayMode.showsRemaining),
-          now: board.now, left: displayMode.showsRemaining)
-        Spacer(minLength: 0)
-        QuotaOrder(sort: $sort)
-      }.padding(.vertical, 12)
+      QuotaHeadline(
+        title: UsagePageRules.title(board.accounts, left: displayMode.showsRemaining),
+        now: board.now, left: displayMode.showsRemaining, sort: $sort
+      ).padding(.horizontal, 4).padding(.top, 10).padding(.bottom, 16)
     }
   }
 
@@ -79,9 +72,7 @@ struct QuotaView: View {
     let large = board.cards.count <= 3 || type.isAccessibilitySize
     let columns: Int = large ? 1 : max(2, Int((width + 10) / 190))
     let ids = board.cards.map(\.id)
-    return LazyVGrid(
-      columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: columns), spacing: 10
-    ) {
+    return QuotaTileGrid(columns: columns) {
       ForEach(board.cards) { card in
         QuotaAccountRow(
           card: card, now: board.now, displayMode: displayMode, custom: sort == .custom,
@@ -159,6 +150,46 @@ struct QuotaView: View {
           UsageAction(title: Text("Open agents")) { app.open(.manage(host.id, .agents)) }
         }
       }
+    }
+  }
+}
+
+/// A compact grid (the larger lists are lazy). Measure each row at its column width, then offer
+/// the tallest tile's height to every tile in that row so actions align at the bottom.
+struct QuotaTileGrid: Layout {
+  let columns: Int
+  var spacing: CGFloat = 10
+
+  private func columnWidth(_ width: CGFloat) -> CGFloat {
+    max(0, (width - CGFloat(columns - 1) * spacing) / CGFloat(columns))
+  }
+
+  private func rows(_ width: CGFloat, _ subviews: Subviews) -> [CGFloat] {
+    let proposal = ProposedViewSize(width: columnWidth(width), height: nil)
+    var heights = [CGFloat](repeating: 0, count: (subviews.count + columns - 1) / columns)
+    for (index, view) in subviews.enumerated() {
+      let row = index / columns
+      heights[row] = max(heights[row], view.sizeThatFits(proposal).height)
+    }
+    return heights
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let width = proposal.width ?? 360
+    let heights = rows(width, subviews)
+    return CGSize(width: width, height: heights.reduce(0, +) + CGFloat(max(0, heights.count - 1)) * spacing)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let width = columnWidth(bounds.width)
+    let heights = rows(bounds.width, subviews)
+    var y = bounds.minY
+    for (index, view) in subviews.enumerated() {
+      let column = index % columns
+      let height = heights[index / columns]
+      let x = bounds.minX + CGFloat(column) * (width + spacing)
+      view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: width, height: height))
+      if column == columns - 1 { y += height + spacing }
     }
   }
 }
@@ -448,74 +479,23 @@ private extension PlanCard {
 }
 
 struct QuotaCardView: View {
-  @Environment(AppModel.self) private var app
   @Environment(\.quotaCurrencySymbols) private var currencySymbols
   let card: QuotaCard
   let now: Double
-  let displayMode: PlanLimitDisplayMode
-  let retry: () -> Void
   let spend: () -> Void
 
-  private var failed: Bool { card.card.state == .failed }
-
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if card.blocked {
-        if let last = card.card.lastRead(in: app, now: now) {
-          let readings = card.windows.map { window in
-            let percent = displayMode.shownPercent(usedPercent: window.percent)
-            return "\(QuotaWindowRow.name(window.limit)) \(displayMode.spokenPercent(percent))"
-          }
-          Text(verbatim: ([last] + readings).joined(separator: " · "))
-            .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
-            .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
-        }
-      } else {
-        readings
-      }
-      if let resets = card.card.resets { resetsRow(resets) }
-      ForEach(Array(card.shownBalances(now: now).enumerated()), id: \.offset) { _, credits in creditsRow(credits) }
+    let balances = card.shownBalances(now: now)
+    if !balances.isEmpty {
+      Text("Available balance", tableName: "Yuyu").quotaSectionHeading()
+      VStack(spacing: 0) {
+        ForEach(Array(balances.enumerated()), id: \.offset) { _, credits in creditsRow(credits) }
+      }.modifier(QuotaGround())
     }
-    .padding(.top, 14)
-    .modifier(QuotaGround())
-  }
-
-  @ViewBuilder private var readings: some View {
-    switch card.card.state {
-    case .reading where card.windows.isEmpty: QuotaPulses()
-    case .notYet:
-      Text("No plan usage reported yet. It will appear after this agent sends its next request.")
-        .font(Typography.scaled(14, relativeTo: .subheadline)).lineSpacing(3.3).foregroundStyle(Palette.ink3)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.bottom, 12)
-    default: windows
+    if let resets = card.card.resets, resets.count > 0 || resets.error != nil {
+      Text("Rate limit resets", tableName: "Yuyu").quotaSectionHeading()
+      resetsRow(resets).modifier(QuotaGround())
     }
-    if let failure = card.card.failure, failed {
-      QuotaFailureRow(failure: failure, card: card, now: now, retry: retry, inDrawer: true)
-    }
-  }
-
-  private var headed: Bool { card.groups.count > 1 || card.groups.first?.kind != .plan }
-
-  private var windows: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(card.groups.enumerated()), id: \.offset) { index, group in
-        if headed {
-          Text(verbatim: Self.name(group.kind)).font(Typography.scaled(13, .medium, relativeTo: .footnote))
-            .tracking(-0.13).foregroundStyle(Palette.ink3)
-            .accessibilityAddTraits(.isHeader)
-            .padding(.top, index == 0 ? -2 : 6)
-        }
-        ForEach(group.windows) { window in
-          QuotaWindowRow(
-            window: window, scope: headed ? Self.name(group.kind) : nil, now: now, displayMode: displayMode,
-            open: .constant(true), detailed: true
-          )
-          .opacity(failed ? 0.42 : 1)
-        }
-      }
-    }
-    .padding(.top, headed ? 0 : -5)
   }
 
   static func name(_ kind: QuotaGroup.Kind) -> String {
@@ -575,6 +555,7 @@ struct QuotaFailureRow: View {
   @Environment(\.putAway) private var putAway
   var compact = false
   var inDrawer = false
+  var actionOnly = false
 
   private func manage(_ host: String, _ agent: String) {
     if inDrawer { putAway() }
@@ -582,28 +563,49 @@ struct QuotaFailureRow: View {
   }
 
   var body: some View {
-    let note = card.card.lastRead(in: app, now: now)
     if compact {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(failure.text).foregroundStyle(Palette.usageBad)
-        if let note { Text(verbatim: note).foregroundStyle(Palette.ink3) }
-        action
-      }.fixedSize(horizontal: false, vertical: true)
+      if actionOnly {
+        action.buttonStyle(QuotaPill())
+      } else {
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 4) {
+            failureNote
+            Spacer(minLength: 0)
+            action.buttonStyle(QuotaPill())
+          }
+          VStack(alignment: .leading, spacing: 6) {
+            failureNote
+            action.buttonStyle(QuotaPill())
+          }
+        }.fixedSize(horizontal: false, vertical: true)
+      }
     } else {
+      let note = card.card.lastRead(in: app, now: now)
       QuotaLine(
         title: Text(failure.text).foregroundStyle(Palette.usageBad),
         note: note.map { Text(verbatim: $0) }
-      ) { action }
+      ) { action.buttonStyle(.secondary(.small, pill: true)).fixedSize() }
+    }
+  }
+
+  private var failureNote: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Text("Read failed", tableName: "Yuyu").foregroundStyle(Palette.usageBad)
+        .frame(minHeight: 17).accessibilityLabel(Text(failure.text))
+      if let readAt = card.card.readAt {
+        Text("Reading from \(UsageFormat.agoShort(readAt, now: UsageFormat.date(now)))", tableName: "Yuyu")
+          .foregroundStyle(Palette.ink3).frame(minHeight: 17)
+      }
     }
   }
 
   @ViewBuilder private var action: some View {
     switch failure {
     case .signIn(let hostId, let agentId):
-      QuotaButton("Sign in") { manage(hostId, agentId) }
+      Button("Sign in") { manage(hostId, agentId) }
     case .verify:
-      QuotaButton("Open agent") { manage(card.card.hostId, card.card.agentId) }
-    case .network, .other: QuotaButton("Retry", action: retry)
+      Button("Open agent") { manage(card.card.hostId, card.card.agentId) }
+    case .network, .other: Button("Retry", action: retry)
     }
   }
 }
@@ -1095,6 +1097,7 @@ private struct QuotaMoneyView: View {
 
 struct QuotaOrder: View {
   @Binding var sort: QuotaSort
+  var fleet = false
   @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
 
   var body: some View {
@@ -1108,10 +1111,12 @@ struct QuotaOrder: View {
         }
     } label: {
       HStack(spacing: 4) {
+        if fleet { Image(icon: .sort).font(Typography.icon(15)) }
         Text(verbatim: Self.name(sort))
-        Image(icon: .chevronDown)
-      }.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
-        .lineLimit(1).minimumScaleFactor(0.75).frame(minHeight: 36)
+        Image(icon: .chevronDown).font(Typography.icon(13))
+      }.font(Typography.scaled(14, relativeTo: .footnote)).foregroundStyle(Palette.ink2)
+        .fixedSize(horizontal: false, vertical: true).frame(minHeight: 19)
+        .contentShape(.interaction, Rectangle().inset(by: -8))
     }
     .buttonStyle(.plain)
     .accessibilityLabel(Text("Order"))

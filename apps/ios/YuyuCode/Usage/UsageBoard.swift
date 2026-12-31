@@ -297,17 +297,17 @@ struct UsageBoard {
 struct UsageSpending {
   var month: [UsageCurrencyParts]
   var week: [UsageCurrencyParts]
+  let dailyCosts: [Double]
 
   init(_ page: UsagePage, now: Double) {
     let today = page.calendar.day(of: now)
     let days = page.days(agent: nil)
-    func costs(_ count: Int) -> [UsageCurrencyParts] {
-      let from = page.calendar.add(days: 1 - count, to: today)
-      return days.filter { $0.day >= from && $0.day <= today }
-        .reduce(into: TokenParts()) { $0.add($1.parts) }.pricedCurrencies
-    }
-    month = costs(30)
-    week = costs(7)
+    let start = page.calendar.add(days: -29, to: today)
+    let weekStart = page.calendar.add(days: -6, to: today)
+    let recent = days.filter { $0.day >= start && $0.day <= today }
+    month = recent.reduce(into: TokenParts()) { $0.add($1.parts) }.pricedCurrencies
+    week = recent.filter { $0.day >= weekStart }.reduce(into: TokenParts()) { $0.add($1.parts) }.pricedCurrencies
+    dailyCosts = UsagePageRules.dailyCosts(recent, totals: month)
   }
 }
 

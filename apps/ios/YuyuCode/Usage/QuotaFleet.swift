@@ -4,6 +4,7 @@ import YuyuKit
 struct QuotaFleet {
   let byID: [String: QuotaCard]
   let groups: [UsagePageRules.Agent]
+  let ready: [UsagePageRules.Agent]
   let ordered: [QuotaCard]
   let kinds: [String: [QuotaCard]]
   let resets: [Int]
@@ -13,13 +14,16 @@ struct QuotaFleet {
 
   struct Cell: Equatable {
     let id, kind: String
+    var agent: String = ""
     let shade: Int
-    var ink: Color {
+    func ink(_ scheme: ColorScheme) -> Color {
       switch kind {
-      case "used": Palette.usageBad
-      case "early", "need": Palette.usageWarn
+      case "used", "need": Palette.limitBad
+      case "early": Palette.limitWarn
       case "blank": UsageStyle.quiet
-      default: UsageStyle.plot[0].opacity([0.15, 0.32, 0.52, 0.74, 1][shade])
+      default:
+        Palette.limitOk.opacity(
+          scheme == .dark ? [0.14, 0.29, 0.47, 0.69, 1][shade] : [0.15, 0.32, 0.52, 0.74, 1][shade])
       }
     }
   }
@@ -28,6 +32,7 @@ struct QuotaFleet {
     let lookup = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     byID = lookup
     groups = UsagePageRules.agents(accounts)
+    ready = UsagePageRules.agents(accounts.filter { $0.kind == "ok" }, max: .max)
     ordered = UsagePageRules.order(accounts).compactMap { lookup[$0.id] }
     kinds = Dictionary(grouping: ordered) { $0.account.kind }
     counts = UsagePageRules.count(accounts)
@@ -36,7 +41,7 @@ struct QuotaFleet {
     cells = groups.map { row in
       row.ids.compactMap { id in
         guard let account = lookup[id]?.account else { return nil }
-        return Cell(id: id, kind: account.kind, shade: account.shade)
+        return Cell(id: id, kind: account.kind, agent: account.agent, shade: account.shade)
       }
     }
   }
@@ -46,17 +51,38 @@ struct QuotaFleet {
   }
 
   static func name(_ group: UsagePageRules.Agent, _ names: UsageNames) -> String {
-    if let key = group.agent { return names.hosts.first?.harnessName(key) ?? key }
+    if let key = group.agent {
+      for host in names.hosts {
+        if let agent = host.agents.first(where: { ($0.harnessId ?? AgentMark.harness($0.id)) == key }) {
+          return AgentHarnessNaming.resolve(agentId: agent.id, agents: host.agents) { _ in product(key) }
+        }
+      }
+      return product(key)
+    }
     return String(localized: "\(group.kinds ?? 0) other agents", table: "Yuyu")
+  }
+
+  private static func product(_ key: String) -> String {
+    switch key {
+    case "codex": "Codex"
+    case "claude-code", "claude": "Claude Code"
+    case "google": "Google"
+    case "gemini": "Gemini CLI"
+    case "antigravity": "Antigravity"
+    case "opencode": "OpenCode"
+    case "kimi": "Kimi"
+    case "pi": "Pi"
+    default: AgentMark.harness(key)
+    }
   }
 
   static func label(_ key: String) -> String {
     switch key {
-    case "need": String(localized: "Needs attention", table: "Yuyu")
-    case "used": String(localized: "Used up")
-    case "early": String(localized: "Running low", table: "Yuyu")
+    case "need": String(localized: "Action", table: "Yuyu")
+    case "used": String(localized: "Used up", table: "Yuyu")
+    case "early": String(localized: "Low", table: "Yuyu")
     case "ok": String(localized: "Enough", table: "Yuyu")
-    case "blank": String(localized: "No reading", table: "Yuyu")
+    case "blank": String(localized: "Pending", table: "Yuyu")
     default: String(localized: "All")
     }
   }
@@ -74,23 +100,34 @@ struct FleetTabs: View {
   @Binding var filter: FleetFilter
 
   var body: some View {
-    Segmented(
-      selection: Binding(
-        get: { filter.kind },
-        set: {
-          filter.kind = $0; filter.group = nil
-        }),
-      options: ["all", "need", "used", "early", "ok"], small: true, track: UsageStyle.track(), height: 34,
-      thumb: UsageStyle.pair(0xffffff, 0x4b4b50)
-    ) { key in
-      HStack(spacing: 2) {
-        Text(verbatim: QuotaFleet.label(key))
-        if let count = fleet.counts[key], count > 0 {
-          UsageNumber.text(String(count), 12).foregroundStyle(Palette.ink3)
-        }
-      }.minimumScaleFactor(0.55)
+    ViewThatFits(in: .horizontal) {
+      tabs(13.5)
+      tabs(13)
+      ScrollView(.horizontal) { tabs(13, scrolling: true) }.scrollIndicators(.hidden)
     }
     .padding(.vertical, 8).padding(.horizontal, 16).background(UsageStyle.ground).padding(.horizontal, -16)
+  }
+
+  private func tabs(_ size: CGFloat, scrolling: Bool = false) -> some View {
+    let choice = Binding<String>(
+      get: { filter.kind },
+      set: { filter.kind = $0; filter.group = nil })
+    // In the overflow layout horizontal movement belongs to the scroll view.
+    let drag: ((String, Bool) -> Void)? = scrolling ? { _, _ in } : nil
+    return Segmented(
+      selection: choice, options: ["all", "need", "used", "early", "ok"],
+      small: true, track: UsageStyle.track(), height: 34,
+      thumb: UsageStyle.pair(0xffffff, 0x4b4b50), dragSelection: drag
+    ) { key in
+      HStack(alignment: .firstTextBaseline, spacing: 4) {
+        Text(verbatim: QuotaFleet.label(key))
+          .font(Typography.scaled(size, key == filter.kind ? .semibold : .medium, relativeTo: .subheadline))
+        if let count = fleet.counts[key] {
+          Text(verbatim: String(count)).font(Typography.scaled(size - 1, .medium, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink3)
+        }
+      }.fixedSize(horizontal: true, vertical: false)
+    }
   }
 }
 
@@ -100,9 +137,10 @@ private struct FleetGeometry: Equatable {
   let fit: UsagePageRules.Fit?
   let offsets: [CGFloat]
   let height: CGFloat
-  private let header: CGFloat = 35
+  let header: CGFloat
 
-  init(counts: [Int], width: CGFloat) {
+  init(counts: [Int], width: CGFloat, header: CGFloat = 35) {
+    self.header = header
     self.width = width
     let fit = UsagePageRules.fit(counts, width: Int(width), height: 212, from: 18)
     self.fit = fit
@@ -158,19 +196,20 @@ private struct FleetPaint: View, Equatable {
   let cells: [[QuotaFleet.Cell]]
   let geometry: FleetGeometry
   let kind: String
-  let selectedGroup: Int?
+  let selectedAgent: String?
+  let scheme: ColorScheme
 
   var body: some View {
     Canvas { context, _ in
       for (g, row) in cells.enumerated() {
         for (index, cell) in row.enumerated() {
           let rect = geometry.rect(g, index, count: row.count)
-          let dim = (kind != "all" && kind != cell.kind) || (selectedGroup != nil && selectedGroup != g)
-          let ink = cell.ink.opacity(dim ? 0.18 : 1)
+          let dim = (kind != "all" && kind != cell.kind) || (selectedAgent != nil && selectedAgent != cell.agent)
+          let ink = cell.ink(scheme).opacity(dim ? 0.18 : 1)
           if geometry.fit == nil {
             context.fill(Path(rect), with: .color(ink))
           } else {
-            let path = Path(roundedRect: rect.insetBy(dx: 0.7, dy: 0.7), cornerRadius: min(4, rect.width / 4))
+            let path = Path(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), cornerRadius: min(4, rect.width / 4))
             if cell.kind == "need" {
               context.stroke(path, with: .color(ink), lineWidth: 1.5)
             } else {
@@ -192,20 +231,25 @@ struct FleetSummary: View {
   @State private var width: CGFloat = 340
   @AppStorage(PlanLimitDisplayMode.storageKey) private var mode = PlanLimitDisplayMode.used
   @State private var hit: FleetGeometry.Hit?
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.quotaCurrencySymbols) private var symbols
+  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
   var body: some View {
-    let selected = filter.group.flatMap { key in fleet.groups.firstIndex { QuotaFleet.key($0) == key } }
-    let geometry = FleetGeometry(counts: fleet.groups.map(\.count), width: width)
+    let selected = filter.group.flatMap { key in fleet.ready.first { QuotaFleet.key($0) == key }?.agent }
+    let geometry = FleetGeometry(counts: fleet.groups.map(\.count), width: width, header: max(35, 35 * scale))
     VStack(alignment: .leading, spacing: 0) {
-      heading.frame(minHeight: 58, alignment: .leading)
+      heading.padding(.bottom, 6)
       ZStack(alignment: .topLeading) {
-        FleetPaint(cells: fleet.cells, geometry: geometry, kind: filter.kind, selectedGroup: selected).equatable()
+        FleetPaint(cells: fleet.cells, geometry: geometry, kind: filter.kind, selectedAgent: selected, scheme: scheme)
+          .equatable()
         ForEach(fleet.groups.indices, id: \.self) { index in
-          header(fleet.groups[index]).offset(y: geometry.offsets[index])
+          header(fleet.groups[index]).frame(height: geometry.header).offset(y: geometry.offsets[index])
         }
         if let hit {
-          RoundedRectangle(cornerRadius: 4).stroke(Palette.ink, lineWidth: 1.5)
-            .frame(width: hit.rect.width + 4, height: hit.rect.height + 4)
+          let radius = geometry.fit == nil ? 0 : min(4, hit.rect.width / 4)
+          RoundedRectangle(cornerRadius: radius + 2.4).stroke(Palette.ink, lineWidth: 2)
+            .frame(width: hit.rect.width + 6, height: hit.rect.height + 6)
             .position(x: hit.rect.midX, y: hit.rect.midY)
         }
       }
@@ -226,24 +270,40 @@ struct FleetSummary: View {
     .padding(16).usageSurface(22)
   }
 
-  @ViewBuilder private var heading: some View {
-    if let hit, let card = fleet.byID[hit.id] {
-      Text(verbatim: card.name).font(.headline).lineLimit(1).truncationMode(.middle)
-      Text(verbatim: card.fleetStatus(now, left: mode.showsRemaining)).font(Typography.facts).foregroundStyle(
-        Palette.ink2
-      ).lineLimit(1)
-    } else {
-      let ready = fleet.counts["ok", default: 0] + fleet.counts["early", default: 0]
-      Text("\(UsageNumber.text(String(ready), 27)) accounts ready", tableName: "Yuyu")
-        .font(Typography.scaled(20, .semibold, relativeTo: .headline)).lineLimit(1).minimumScaleFactor(0.65)
-      let used = fleet.counts["used", default: 0]
-      let need = fleet.counts["need", default: 0]
-      HStack(spacing: 8) {
-        if used > 0 { Text("\(used) used up", tableName: "Yuyu") }
-        if need > 0 { Text("\(need) need your attention", tableName: "Yuyu") }
-        if used + need == 0 { Text("\(fleet.ordered.count) accounts", tableName: "Yuyu") }
-      }.font(Typography.facts).foregroundStyle(Palette.ink2)
+  private var heading: some View {
+    // Reserve the same space for the summary and the reading as the finger crosses the grid.
+    let chinese = ShownLanguage.locale.language.languageCode == "zh"
+    let lines = width / scale < 230 ? 3 : width / scale < 320 || !chinese ? 2 : 1
+    let card = hit.flatMap { fleet.byID[$0.id] }
+    return VStack(alignment: .leading, spacing: 2) {
+      Group {
+        if let card {
+          HStack(spacing: 8) {
+            AgentMark(card.card.agentId, size: 24)
+            Text(verbatim: card.name).font(Typography.scaled(23, .semibold, relativeTo: .body))
+              .lineLimit(1).truncationMode(.middle)
+          }
+        } else {
+          let ready = fleet.counts["ok", default: 0] + fleet.counts["early", default: 0]
+          QuotaHeadline.ready(ready, size: 26)
+            .font(Typography.scaled(26, .semibold, relativeTo: .body)).tracking(-0.9)
+        }
+      }.frame(height: 34 * scale)
+      let detail = card?.fleetStatus(now, left: mode.showsRemaining, symbols: symbols) ?? Text(verbatim: summary)
+      detail.font(Typography.scaled(14, relativeTo: .body)).foregroundStyle(Palette.ink3)
+        .lineLimit(lines).frame(height: 19 * CGFloat(lines) * scale, alignment: .topLeading)
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .combine)
+  }
+
+  private var summary: String {
+    var notes: [String] = []
+    if let n = fleet.counts["used"], n > 0 { notes.append(String(localized: "\(n) used up", table: "Yuyu")) }
+    if let n = fleet.counts["need"], n > 0 { notes.append(String(localized: "\(n) need your attention", table: "Yuyu")) }
+    if let n = fleet.counts["blank"], n > 0 { notes.append(String(localized: "\(n) pending", table: "Yuyu")) }
+    if notes.isEmpty { return String(localized: "\(fleet.ordered.count) accounts", table: "Yuyu") }
+    return notes.joined(separator: String(localized: "Usage separator", table: "Yuyu"))
   }
 
   private func header(_ row: UsagePageRules.Agent) -> some View {
@@ -253,28 +313,49 @@ struct FleetSummary: View {
       UsageNumber.text(String(row.count), 14).foregroundStyle(Palette.ink3)
       Spacer(minLength: 0)
       if let avg = row.average {
-        Text("Average used \(avg)%", tableName: "Yuyu").foregroundStyle(Palette.ink3)
+        Text("Average used \(avg)%", tableName: "Yuyu")
+          .font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink3)
       }
-    }.font(Typography.scaled(13, .medium, relativeTo: .footnote)).lineLimit(1).minimumScaleFactor(0.65)
-      .frame(height: 35).accessibilityElement(children: .combine)
+    }.font(Typography.scaled(14, .semibold, relativeTo: .body)).lineLimit(1)
+      .accessibilityElement(children: .combine)
   }
 
   private var legend: some View {
-    HStack(spacing: 3) {
-      Text("Less")
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 4) {
+        scaleKey
+        Spacer(minLength: 0)
+        key("early")
+        Spacer(minLength: 0)
+        key("used")
+        Spacer(minLength: 0)
+        key("need")
+      }
+      VStack(alignment: .leading, spacing: 6) {
+        HStack { scaleKey; Spacer(); key("early") }
+        HStack { key("used"); Spacer(); key("need") }
+      }
+    }.font(Typography.scaled(11.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
+  }
+
+  private var scaleKey: some View {
+    HStack(spacing: 2) {
+      Text("Less used", tableName: "Yuyu")
       ForEach(0..<5, id: \.self) { n in
-        RoundedRectangle(cornerRadius: 2).fill(QuotaFleet.Cell(id: "", kind: "ok", shade: n).ink).frame(
-          width: 10, height: 10)
+        RoundedRectangle(cornerRadius: 2).fill(QuotaFleet.Cell(id: "", kind: "ok", shade: n).ink(scheme))
+          .frame(width: 9, height: 9)
       }
       Text(LocalizedStringResource("Activity scale: More", defaultValue: "More").shown)
-      ForEach(["early", "used", "need"], id: \.self) { kind in
-        let ink = QuotaFleet.Cell(id: "", kind: kind, shade: 0).ink
-        RoundedRectangle(cornerRadius: 2).fill(kind == "need" ? .clear : ink)
-          .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(ink) }.frame(width: 10, height: 10).padding(
-            .leading, 4)
-        Text(verbatim: QuotaFleet.label(kind))
-      }
-    }.font(Typography.scaled(12, relativeTo: .caption)).foregroundStyle(Palette.ink3).lineLimit(1).minimumScaleFactor(
-      0.55)
+    }
+  }
+
+  private func key(_ kind: String) -> some View {
+    let ink = QuotaFleet.Cell(id: "", kind: kind, shade: 0).ink(scheme)
+    return HStack(spacing: 3) {
+      RoundedRectangle(cornerRadius: 2).fill(kind == "need" ? .clear : ink)
+        .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(ink, lineWidth: 1.5) }
+        .frame(width: 9, height: 9)
+      Text(verbatim: QuotaFleet.label(kind))
+    }
   }
 }

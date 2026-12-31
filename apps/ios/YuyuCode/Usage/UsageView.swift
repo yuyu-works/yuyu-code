@@ -133,7 +133,7 @@ struct UsageView: View {
           case .stats: stats(hosts, quota, names)
           case .quota:
             if let fleet = quota.fleet { large(fleet, quota, names) }
-            quotaPage(hosts, quota)
+            if !filter.searching { quotaPage(hosts, quota) }
           }
         }
       }
@@ -192,7 +192,7 @@ struct UsageView: View {
       .modifier(
         UsageBar(
           model: model, hosts: hosts, hostId: $hostId, hidden: $hidden, now: now,
-          part: part, balance: balance, filter: $filter,
+          part: part, balance: balance, filter: $filter, count: quota.cards.count,
           title: title,
           tools: tools(hosts, quota, names), top: { position.scrollTo(edge: .top) })
       )
@@ -317,20 +317,14 @@ struct UsageView: View {
           Text("Search \(quota.cards.count) accounts", tableName: "Yuyu")
           Spacer()
         }.padding(.horizontal, 12).frame(minHeight: 38).background(
-          UsageStyle.track(), in: RoundedRectangle(cornerRadius: 11))
+          UsageStyle.track(large: true), in: RoundedRectangle(cornerRadius: 13))
       }.buttonStyle(.plain).foregroundStyle(Palette.ink3).padding(.bottom, 10)
       FleetSummary(fleet: fleet, names: names, filter: filter, now: quota.now, show: { opened = $0 })
     }
     Section {
-      if !filter.searching {
-        HStack {
-          Spacer()
-          let selection: Binding<QuotaSort> = Binding(get: { sort }, set: { storedSort = $0 })
-          QuotaOrder(sort: selection)
-        }
-      }
+      let selection: Binding<QuotaSort> = Binding(get: { sort }, set: { storedSort = $0 })
       FleetList(
-        fleet: fleet, names: names, now: quota.now, filter: $filter, sort: sort,
+        fleet: fleet, names: names, now: quota.now, filter: $filter, sort: selection,
         sorted: quota.cards, show: { opened = $0 }, retry: { card in Task { await model.retry(card.card) } },
         reorder: { savedOrder = $0.joined(separator: "\t") }, visible: model.markVisible)
     } header: {
@@ -556,6 +550,7 @@ private struct UsageBar: ViewModifier {
   let part: UsagePart
   let balance: Bool
   @Binding var filter: FleetFilter
+  let count: Int
   @FocusState private var focused: Bool
   let title: String
   let tools: UsageTools
@@ -567,56 +562,76 @@ private struct UsageBar: ViewModifier {
     content
       .navigationBarTitleDisplayMode(.inline)
       .navigationTitle(Text("Usage"))
+      .toolbar(filter.searching ? .hidden : .automatic, for: .navigationBar)
       .toolbar {
-        ToolbarItem(placement: .principal) {
-          principal
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-          actions
-        }.yuyuSharedBackgroundHidden()
+        ToolbarItem(placement: .principal) { if !filter.searching { principal } }
+        ToolbarItem(placement: .topBarTrailing) { if !filter.searching { actions } }
+          .yuyuSharedBackgroundHidden()
+      }
+      .safeAreaInset(edge: .top, spacing: 0) {
+        if filter.searching { search }
       }
   }
 
-  @ViewBuilder private var principal: some View {
-    if filter.searching {
-      TextField(String(localized: "Search accounts", table: "Yuyu"), text: $filter.query)
-        .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focused)
-        .onAppear { focused = true }.frame(maxWidth: .infinity)
-    } else {
-      VStack(spacing: 1) {
-        Button(action: top) { Text(verbatim: title) }.buttonStyle(.plain).font(
-          Typography.scaled(15, .semibold, relativeTo: .headline, largest: 1.15)
-        )
-        .lineLimit(1).accessibilityAddTraits(.isHeader)
-        subtitle
+  private var search: some View {
+    HStack(spacing: 12) {
+      HStack(spacing: 8) {
+        Image(icon: .search).font(Typography.icon(18)).foregroundStyle(Palette.ink3)
+        TextField(String(localized: "Search \(count) accounts", table: "Yuyu"), text: $filter.query)
+          .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focused)
+          .onAppear { focused = true }
+        if !filter.query.isEmpty {
+          Button {
+            filter.query = ""
+            focused = true
+          } label: {
+            Image(icon: .xCircle).font(Typography.icon(19)).foregroundStyle(Palette.ink3)
+              .frame(minHeight: 42)
+          }.accessibilityLabel("Clear")
+        }
       }
+      .padding(.horizontal, 14).frame(minHeight: 42)
+      .background(UsageStyle.track(large: true), in: RoundedRectangle(cornerRadius: 21))
+      Button("Cancel") {
+        focused = false
+        filter = FleetFilter()
+        top()
+      }.foregroundStyle(UsageStyle.blue).layoutPriority(1)
+    }
+    .font(Typography.scaled(16, relativeTo: .body)).buttonStyle(.plain)
+    .padding(.horizontal, 16).padding(.vertical, 6).background(UsageStyle.ground)
+  }
+
+  private var principal: some View {
+    VStack(spacing: 1) {
+      Button(action: top) { Text(verbatim: title) }.buttonStyle(.plain).font(
+        Typography.scaled(15, .semibold, relativeTo: .headline, largest: 1.15)
+      )
+      .lineLimit(1).accessibilityAddTraits(.isHeader)
+      subtitle
     }
   }
 
-  @ViewBuilder private var actions: some View {
-    if filter.searching {
-      Button("Cancel") { filter = FleetFilter() }
-    } else {
-      GlassGroup {
-        if part == .stats {
-          tools
-        } else if !balance {
-          Button {
-            withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
-          } label: {
-            GlassGroupIcon(hidden ? .eyeOff : .eye, size: 20)
-          }
-          .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
-          .accessibilityIdentifier("usage-privacy")
-        }
+  private var actions: some View {
+    GlassGroup {
+      if part == .stats {
+        tools
+      } else if !balance {
         Button {
-          Task { await model.refresh() }
+          withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
         } label: {
-          GlassGroupIcon(.refresh, size: 20).modifier(UsageSpin(on: model.busy && !still))
+          GlassGroupIcon(hidden ? .eyeOff : .eye, size: 20)
         }
-        .disabled(model.busy || !hosts.contains { $0.state.isConnected })
-        .accessibilityLabel(Text("Read again"))
+        .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
+        .accessibilityIdentifier("usage-privacy")
       }
+      Button {
+        Task { await model.refresh() }
+      } label: {
+        GlassGroupIcon(.refresh, size: 20).modifier(UsageSpin(on: model.busy && !still))
+      }
+      .disabled(model.busy || !hosts.contains { $0.state.isConnected })
+      .accessibilityLabel(Text("Read again"))
     }
   }
 
@@ -640,30 +655,32 @@ private struct UsageBar: ViewModifier {
     }
   }
 
+  private var customRange: String? {
+    guard part == .stats, model.window == nil, case .custom(let from, let to) = model.range else { return nil }
+    let calendar = UsageCalendar()
+    return UsageFormat.range(DayRange(from: from, to: calendar.add(days: 1, to: to)), calendar: calendar)
+  }
+
   private func line(chevron: Bool) -> some View {
-    HStack(spacing: 3) {
-      Text(
-        verbatim: hosts.count == 1 && hostId != nil || app.hosts.count == 1
-          ? hosts.first?.displayName ?? "" : String(localized: "All computers")
-      )
-      .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
+    let range = customRange
+    return HStack(spacing: 3) {
       if chevron {
+        Text(verbatim: hosts.count == 1 && hostId != nil
+          ? hosts.first?.displayName ?? "" : String(localized: "All computers"))
+          .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
         Image(icon: .chevronDown).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.faint)
       }
-      if part == .stats, model.window == nil, case .custom(let from, let to) = model.range {
-        let calendar = UsageCalendar()
-        Text(
-          verbatim: "· "
-            + UsageFormat.range(DayRange(from: from, to: calendar.add(days: 1, to: to)), calendar: calendar)
-        )
-        .lineLimit(1).minimumScaleFactor(0.7)
+      if let range {
+        Text(verbatim: (chevron ? "· " : "") + range).lineLimit(1).minimumScaleFactor(0.7)
       }
+      let prefix = chevron || range != nil ? "· " : ""
       if let at = model.readAt, model.showingSaved || (!model.busy && !model.loading) {
         let offline = !hosts.isEmpty && !hosts.contains(where: \.mayAnswer)
-        Text(verbatim: "· " + UsageFormat.lastRead(at, now: now, offline: offline))
-          .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
+        let stamp = offline ? UsageFormat.lastRead(at, now: now, offline: true)
+          : UsageFormat.agoShort(at.timeIntervalSince1970 * 1000, now: now)
+        Text(verbatim: prefix + stamp).lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
       } else if model.busy || model.loading {
-        Text("· \(String(localized: "Reading…"))").fixedSize()
+        Text(verbatim: prefix + String(localized: "Reading…")).fixedSize()
       }
     }
     .font(Typography.scaled(12.5, relativeTo: .caption, largest: 1.15)).foregroundStyle(Palette.ink3)

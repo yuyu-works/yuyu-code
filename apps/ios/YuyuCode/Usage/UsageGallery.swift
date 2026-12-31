@@ -90,13 +90,18 @@
       return .object(object)
     }
 
+    private static let products = [
+      "claude-code": "Claude Code", "codex": "Codex", "antigravity": "Antigravity",
+      "gemini": "Gemini CLI", "opencode": "OpenCode",
+    ]
+
     private static func agent(
       _ id: String, _ name: String, account: JSONValue = .null, limits: [JSONValue] = [], extra: JSONObject = [:]
     ) -> JSONValue {
       let harness = String(id.prefix { $0 != "~" })
       var object: JSONObject = [
         "id": .string(id), "name": .string(name), "harnessId": .string(harness),
-        "harnessName": .string(harness == "claude-code" ? "Claude Code" : harness == "codex" ? "Codex" : name),
+        "harnessName": .string(products[harness] ?? name),
         "state": "ready", "account": account, "limits": .array(limits), "signIn": "signed-in",
         "capabilities": ["reports": true, "account": true],
       ]
@@ -168,7 +173,7 @@
       if scene == "empty" || scene == "offline" { return [] }
       if scene.hasPrefix("api") {
         return ["claude-code", "opencode", "codex"].map { id in
-          agent(id, id, account: ["kind": "api_key", "label": "API"], extra: ["capabilities": ["reports": false]])
+          agent(id, products[id] ?? id, account: ["kind": "api_key", "label": "API"], extra: ["capabilities": ["reports": false]])
         }
       }
       let count = Int(scene) ?? (scene == "mixed" ? 2 : 15)
@@ -232,7 +237,7 @@
           endpoints: ProviderEndpoints(anthropic: url, chat: url, responses: url),
           balanceSpec: reader.map { ProviderBalanceSpec(reader: $0) }, balance: reader == nil ? nil : balance)
       }
-      let blind = [item("zhipu", "GLM"), item("minimax", "MiniMax"), item("openai", "OpenAI")]
+      let blind = [item("zhipu", "GLM"), item("bailian", "Alibaba Cloud"), item("openai", "OpenAI")]
       if scene == "api-none" { return blind }
       return [
         item("deepseek", "DeepSeek", "deepseek", amount: bad ? 0 : 86.4, gift: bad ? nil : 4.2),

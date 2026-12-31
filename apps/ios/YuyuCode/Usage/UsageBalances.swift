@@ -64,13 +64,14 @@ struct UsageBalanceSection: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       if mixed {
-        Text("Model providers").font(.headline).padding(.top, 14)
+        sectionTitle(Text("Model providers"), Text("Pay as you go", tableName: "Yuyu"))
       } else {
-        heading.padding(.vertical, 10)
+        heading
+        recentCost
       }
-      recentCost
       providerCards
       unavailable
+      if !mixed { explanation }
     }
     .onGeometryChange(for: CGFloat.self) {
       $0.size.width
@@ -79,29 +80,73 @@ struct UsageBalanceSection: View {
     }
   }
 
+  private func sectionTitle(_ title: Text, _ note: Text) -> some View {
+    let layout = type.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+    return layout {
+      title.font(Typography.scaled(16, .semibold, relativeTo: .headline))
+        .frame(maxWidth: .infinity, alignment: .leading)
+      note.font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+    }.padding(.horizontal, 4).padding(.top, mixed && order.cards.isEmpty ? 0 : 20)
+  }
+
   @ViewBuilder private var recentCost: some View {
-    if !mixed && title.kind == "metered", let spending,
+    if title.kind == "metered", let spending,
       let amount = UsageWords.costSummary(spending.month, symbols: symbols)
     {
+      let layout = type >= .xxLarge
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+        : AnyLayout(HStackLayout(alignment: .bottom, spacing: 20))
       Button(action: statistics) {
-        HStack {
-          Text("Est. cost in the last 30 days", tableName: "Yuyu").font(Typography.facts)
-          Spacer(minLength: 4)
-          UsageNumber.text(amount, 20).lineLimit(1).minimumScaleFactor(0.6)
-          Image(icon: .chevronRight)
-        }.padding(16).usageSurface()
+        VStack(spacing: 0) {
+          layout {
+            VStack(alignment: .leading, spacing: 0) {
+              Text("Est. cost in the last 30 days", tableName: "Yuyu")
+                .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+              UsageNumber.text(amount, 30)
+            }.layoutPriority(1)
+            if !spending.dailyCosts.isEmpty {
+              dailyBars(spending.dailyCosts)
+                .frame(maxWidth: 240).frame(height: 44).accessibilityHidden(true)
+            }
+          }.frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 14)
+          Palette.lineSubtle.frame(height: 0.5)
+          HStack {
+            Text("View usage statistics", tableName: "Yuyu")
+              .font(Typography.scaled(15, relativeTo: .body))
+            Spacer()
+            Image(icon: .chevronRight).font(Typography.icon(14))
+          }.foregroundStyle(UsageStyle.blue).frame(minHeight: 46).padding(.horizontal, 18)
+        }.usageSurface(20)
       }.buttonStyle(.plain)
+    }
+  }
+
+  private func dailyBars(_ values: [Double]) -> some View {
+    Canvas { context, size in
+      guard let high = values.max(), high > 0 else { return }
+      let step = size.width / CGFloat(values.count)
+      let bar = max(1, step * 0.7)
+      for (i, value) in values.enumerated() where value > 0 {
+        let height = max(1, size.height * (value / high))
+        let x = step * (CGFloat(i) + 0.5) - bar / 2
+        let rect = CGRect(x: x, y: size.height - height, width: bar, height: height)
+        let ink = i == values.count - 1 ? UsageStyle.blue : UsageStyle.quiet
+        context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(ink))
+      }
     }
   }
 
   @ViewBuilder private var providerCards: some View {
     if !order.cards.isEmpty {
-      let count: Int = type.isAccessibilitySize ? 1 : max(2, Int((width + 10) / 190))
-      LazyVGrid(
-        columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: count), spacing: 10
-      ) {
+      let columns = type.isAccessibilitySize ? 1 : max(2, Int((width + 10) / 190))
+      QuotaTileGrid(columns: columns) {
         ForEach(order.cards, id: \.self) { id in
-          if let item = balances.entries[id] { UsageBalanceCard(item: item, blind: false, selected: $selected) }
+          if let item = balances.entries[id] {
+            UsageBalanceCard(item: item, blind: false, compact: width < 360, selected: $selected)
+          }
         }
       }
     }
@@ -109,35 +154,48 @@ struct UsageBalanceSection: View {
 
   @ViewBuilder private var unavailable: some View {
     if !order.none.isEmpty {
-      Text("Balance unavailable", tableName: "Yuyu").font(.headline).padding(.top, 10)
+      let name: Text = title.kind == "metered"
+        ? Text("Check balances on the website", tableName: "Yuyu") : Text("Balance unavailable", tableName: "Yuyu")
+      sectionTitle(name, Text("No balance API", tableName: "Yuyu"))
       LazyVStack(spacing: 0) {
         ForEach(order.none, id: \.self) { id in
           if let item = balances.entries[id] {
-            if id != order.none.first { Divider() }
-            UsageBalanceCard(item: item, blind: true, selected: $selected)
+            if id != order.none.first { Palette.lineSubtle.frame(height: 0.5) }
+            UsageBalanceCard(item: item, blind: true, compact: false, selected: $selected)
           }
         }
-      }.padding(.horizontal, 14).usageSurface()
+      }.padding(.horizontal, 15).usageSurface(20)
     }
   }
 
+  private var explanation: some View {
+    let text: Text = title.kind == "metered"
+      ? Text("There’s no reset time. Providers with a balance API show their balances here.", tableName: "Yuyu")
+      : Text("Pay as you go, with no plan or reset time. Tap refresh to read balances from providers.", tableName: "Yuyu")
+    return text.font(Typography.scaled(12.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+      .padding(.horizontal, 4).padding(.top, 8)
+  }
+
   private var heading: some View {
-    VStack(alignment: .leading, spacing: 5) {
-      headline.font(Typography.scaled(23, .semibold, relativeTo: .title2)).lineLimit(1).minimumScaleFactor(0.55)
+    VStack(alignment: .leading, spacing: 2) {
+      headline.font(Typography.scaled(28, .semibold, relativeTo: .title)).tracking(-0.9)
       if !note.isEmpty {
-        Text(verbatim: note).font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
-          .fixedSize(horizontal: false, vertical: true)
+        Text(verbatim: note).font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
       }
-    }.accessibilityElement(children: .combine)
+    }.padding(.horizontal, 4).padding(.top, 10).padding(.bottom, 6)
+      .accessibilityElement(children: .combine)
   }
 
   private var headline: Text {
     switch title.kind {
     case "need":
-      return Text("\(UsageNumber.text(String(balances.page.needs), 26)) providers need attention", tableName: "Yuyu")
+      return Text("\(UsageNumber.text(String(balances.page.needs), 28)) providers need attention", tableName: "Yuyu")
     case "sum", "keys":
       let items = (title.sums ?? []).map { UsageFormat.money($0.amount, $0.currency, symbols: symbols) }
-      return UsageNumber.text(items.joined(separator: " + "), 27)
+      let primary = UsageNumber.text(items.first ?? "", 27)
+      guard items.count > 1 else { return primary }
+      let more = " + " + items.dropFirst().joined(separator: " + ")
+      return primary + UsageNumber.text(more, 19).foregroundStyle(Palette.ink2)
     case "reading": return Text("Reading…")
     case "failed": return Text("Couldn’t read balance", tableName: "Yuyu")
     case "unlimited": return Text("Unlimited", tableName: "Yuyu")
@@ -146,6 +204,7 @@ struct UsageBalanceSection: View {
   }
 
   private var note: String {
+    if title.kind == "metered" { return String(localized: "No plan limit", table: "Yuyu") }
     var items: [String] = []
     if title.kind == "sum" || title.kind == "keys" {
       items.append(String(localized: "Across \(balances.accountCount) accounts", table: "Yuyu"))
@@ -162,6 +221,9 @@ struct UsageBalanceSection: View {
     if let out = title.out, out > 0 { items.append(String(localized: "\(out) depleted", table: "Yuyu")) }
     if let key = title.key, key > 0 { items.append(String(localized: "\(key) invalid keys", table: "Yuyu")) }
     if title.failed > 0 { items.append(String(localized: "\(title.failed) failed to load", table: "Yuyu")) }
+    if title.kind == "need" {
+      return items.joined(separator: ShownLanguage.locale.language.languageCode == "zh" ? "，" : ", ")
+    }
     return items.joined(separator: " · ")
   }
 }
@@ -169,6 +231,8 @@ struct UsageBalanceSection: View {
 private struct UsageBalanceCard: View {
   let item: UsageBalances.Entry
   let blind: Bool
+  let compact: Bool
+  @Environment(\.dynamicTypeSize) private var type
   @Environment(\.quotaCurrencySymbols) private var symbols
   @Environment(\.openURL) private var openURL
   @Binding var selected: UsageBalances.Entry?
@@ -182,79 +246,133 @@ private struct UsageBalanceCard: View {
   var body: some View {
     Group {
       if blind {
-        HStack(spacing: 6) {
-          name
-          website
-        }.frame(minHeight: 48)
+        websiteRow
       } else {
-        VStack(alignment: .leading, spacing: 7) {
-          name
-          content.frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
-          footer
-        }.padding(.horizontal, 14).padding(.vertical, 13)
-          .frame(maxWidth: .infinity, minHeight: 164, alignment: .topLeading).usageSurface()
+        VStack(alignment: .leading, spacing: 0) {
+          name.frame(minHeight: 20)
+          content.frame(maxWidth: .infinity, minHeight: 62, alignment: .leading).padding(.top, 12)
+          Spacer(minLength: 12)
+          footer.frame(minHeight: 17)
+        }
+        .padding(.horizontal, compact ? 12 : 14).padding(.vertical, 13)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).usageSurface()
       }
     }
-    .font(Typography.scaled(12.5, relativeTo: .footnote))
+    .font(Typography.scaled(compact ? 12 : 12.5, relativeTo: .footnote))
   }
 
   private var name: some View {
     Button(action: settings) {
-      HStack(spacing: 5) {
-        ProviderMark(provider: item.provider, size: 18)
+      HStack(spacing: blind ? 10 : 7) {
+        ProviderMark(provider: item.provider, size: blind ? 22 : 18)
         VStack(alignment: .leading, spacing: 2) {
-          Text(verbatim: item.provider.name).font(Typography.scaled(14, .semibold, relativeTo: .body))
+          Text(verbatim: item.provider.name)
+            .font(Typography.scaled(blind ? 15.5 : compact ? 13.5 : 14.5, blind ? .regular : .semibold, relativeTo: .body))
           if let host = item.hostLabel {
             Text(verbatim: host).font(Typography.facts).foregroundStyle(Palette.ink3)
           }
-        }.lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.7)
+        }
         Spacer(minLength: 0)
       }.contentShape(Rectangle())
     }.buttonStyle(.plain)
   }
 
-  @ViewBuilder private var content: some View {
-    if reading.kind == "quota", let percent = reading.percent, let limit = reading.limit, let left = reading.left {
-      HStack(spacing: 7) {
-        let color = reading.out ? Palette.usageBad : reading.tone == "warn" ? Palette.usageWarn : Palette.limitOk
-        QuotaRing(progress: Double(percent) / 100, elapsed: 0, ink: color, weight: 5)
-          .frame(width: 54, height: 54)
-          .overlay { UsageNumber.text(String(percent) + "%", 14).foregroundStyle(color) }
-        VStack(alignment: .leading, spacing: 4) {
-          Text("Limit \(money(limit))", tableName: "Yuyu")
-          Text("\(money(left)) left")
-        }.lineLimit(1).minimumScaleFactor(0.6)
-      }
-    } else if reading.kind == "key" {
-      Text("Invalid API key", tableName: "Yuyu").font(.headline).foregroundStyle(Palette.usageBad)
-    } else if reading.kind == "unlimited" {
-      Text("Unlimited", tableName: "Yuyu").font(.headline)
-    } else if reading.kind == "unread" {
-      Text("No reading", tableName: "Yuyu").foregroundStyle(Palette.ink3)
-    } else {
-      VStack(alignment: .leading, spacing: 3) {
-        if let amount = reading.amount ?? reading.old {
-          UsageNumber.text(money(amount), 27).foregroundStyle(reading.out ? Palette.usageBad : Palette.ink)
-            .opacity(reading.kind == "failed" ? 0.4 : 1).lineLimit(1).minimumScaleFactor(0.55)
-        }
-        if reading.kind == "failed" {
-          Text("Couldn’t read balance", tableName: "Yuyu").foregroundStyle(Palette.usageBad)
-          if let at = reading.at, reading.old != nil { Text(verbatim: UsageFormat.ago(at, now: .now)) }
-        } else if reading.out {
-          Text("Messages will fail", tableName: "Yuyu").foregroundStyle(Palette.usageBad)
-        } else if let parts = item.provider.balance?.parts, !parts.isEmpty {
-          ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+  private var websiteRow: some View {
+    let layout = type >= .xxLarge
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(spacing: 10))
+    return layout {
+      name
+      HStack(spacing: 10) {
+        agentMarks
+        if online && item.actionProvider.presetId != nil {
+          Button(action: visit) {
             HStack(spacing: 3) {
-              Text(verbatim: label(part)).foregroundStyle(Palette.ink3)
-              Spacer(minLength: 0)
-              UsageNumber.text(UsageFormat.money(part.amount, part.currency, symbols: symbols), 13)
-            }.lineLimit(1).minimumScaleFactor(0.65)
+              Text("Check website", tableName: "Yuyu")
+              Image(icon: .external).font(Typography.icon(14))
+            }
           }
         } else {
-          Text("Remaining balance", tableName: "Yuyu").foregroundStyle(Palette.ink3)
+          Button(action: settings) { Text("Provider settings", tableName: "Yuyu") }
         }
       }
+      .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(UsageStyle.blue)
+      .buttonStyle(.plain).frame(minHeight: 34)
+    }.padding(.vertical, 6).frame(minHeight: 52)
+  }
+
+  @ViewBuilder private var content: some View {
+    if reading.kind == "quota", let percent = reading.percent, let limit = reading.limit {
+      keyRing(percent, limit)
+    } else if reading.kind == "key" {
+      message(Text("Invalid API key", tableName: "Yuyu"),
+        Text("\(item.provider.name) doesn’t recognize this key", tableName: "Yuyu"), ink: Palette.usageWarn)
+    } else if reading.kind == "unlimited" {
+      message(Text("Unlimited", tableName: "Yuyu"), Text("This key has no spending limit", tableName: "Yuyu"))
+    } else if reading.kind == "unread" || (reading.kind == "failed" && reading.old == nil) {
+      Text("No reading", tableName: "Yuyu").foregroundStyle(Palette.ink3)
+    } else if let amount = reading.amount ?? reading.old {
+      balance(amount).opacity(reading.kind == "failed" ? 0.42 : 1)
     }
+  }
+
+  private func message(_ text: Text, _ caption: Text, ink: Color = Palette.ink) -> some View {
+    VStack(alignment: .leading, spacing: 3) {
+      text.font(Typography.scaled(compact ? 18.5 : 20, .semibold, relativeTo: .title3)).foregroundStyle(ink)
+      caption.foregroundStyle(Palette.ink3)
+    }
+  }
+
+  private func keyRing(_ percent: Int, _ limit: Double) -> some View {
+    let color = reading.out ? Palette.limitBad : reading.tone == "warn" ? Palette.limitWarn : Palette.limitOk
+    let amount = symbols.amount(limit, code, digits: limit.rounded() == limit ? 0 : 2)
+    let layout = type.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+      : AnyLayout(HStackLayout(spacing: compact ? 8 : 13))
+    return layout {
+      QuotaRing(progress: Double(percent) / 100, elapsed: 0, ink: color, weight: 6)
+        .frame(width: 62, height: 62)
+      VStack(spacing: 4) {
+        if reading.out {
+          Text("Used up").foregroundStyle(Palette.usageBad)
+        } else {
+          amountLine(String(localized: "Used", table: "Yuyu"), "\(percent)%")
+        }
+        amountLine(String(localized: "Limit", table: "Yuyu"), amount)
+      }
+    }
+  }
+
+  private func balance(_ amount: Double) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      UsageNumber.text(money(amount), compact ? 24 : 27).foregroundStyle(reading.out ? Palette.usageBad : Palette.ink)
+      if reading.out {
+        Text("Used up. Messages will fail.", tableName: "Yuyu").foregroundStyle(Palette.ink3)
+      } else if let parts = item.provider.balance?.parts, !parts.isEmpty {
+        ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+          amountLine(label(part), UsageFormat.money(part.amount, part.currency, symbols: symbols), detail: true)
+        }
+      } else {
+        Text("Remaining balance", tableName: "Yuyu").foregroundStyle(Palette.ink3)
+      }
+    }
+  }
+
+  private func amountLine(_ label: String, _ amount: String, detail: Bool = false) -> some View {
+    let size: CGFloat = detail ? 13 : 14
+    let title = Text(verbatim: label).foregroundStyle(Palette.ink3)
+    let value = UsageNumber.text(amount, size).foregroundStyle(detail ? Palette.ink2 : Palette.ink)
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 3) {
+        title
+        Spacer(minLength: 0)
+        value
+      }
+      VStack(alignment: .leading, spacing: 1) {
+        title
+        value
+      }
+    }.font(Typography.scaled(size, relativeTo: .subheadline))
   }
 
   private func label(_ part: ProviderBalancePart) -> String {
@@ -267,40 +385,69 @@ private struct UsageBalanceCard: View {
 
   private func money(_ value: Double) -> String { UsageFormat.money(value, code, symbols: symbols) }
 
+  private var agentMarks: some View {
+    HStack(spacing: 5) {
+      ForEach(item.agents.prefix(3), id: \.self) { id in AgentMark(id, size: 15) }
+    }
+  }
+
   @ViewBuilder private var footer: some View {
     if !online {
       Text("Offline").foregroundStyle(Palette.ink3)
     } else if reading.out {
-      website
+      Button(action: visit) { Text("Top up", tableName: "Yuyu") }.buttonStyle(QuotaPill(expand: true))
     } else if reading.kind == "key" {
-      Button(String(localized: "Replace API key", table: "Yuyu"), action: settings)
+      Button(action: settings) { Text("Replace API key", tableName: "Yuyu") }.buttonStyle(QuotaPill(expand: true))
     } else if reading.kind == "failed" || reading.kind == "unread" {
-      HStack {
-        Button("Retry") { Task { await retry() } }.disabled(busy)
-        if busy { ProgressView() }
-        if error { Text("Couldn’t read balance", tableName: "Yuyu").foregroundStyle(Palette.usageBad) }
-      }
+      retryRow
     } else {
       HStack(spacing: 3) {
-        ForEach(item.agents.prefix(3), id: \.self) { id in AgentMark(id, size: 14) }
-        Text("Used by \(item.agents.count) agents", tableName: "Yuyu").foregroundStyle(Palette.ink3)
-      }.lineLimit(1).minimumScaleFactor(0.65)
+        if let left = reading.left {
+          Text("\(money(left)) left", tableName: "Yuyu")
+            .foregroundStyle(reading.tone == "warn" ? Palette.usageWarn : Palette.ink2)
+        } else if item.agents.isEmpty {
+          Text("No agents use it yet", tableName: "Yuyu").foregroundStyle(Palette.ink3)
+        } else {
+          Text("Used by \(item.agents.count) agents", tableName: "Yuyu").foregroundStyle(Palette.ink3)
+        }
+        Spacer(minLength: 0)
+        agentMarks
+      }
     }
   }
 
-  private var website: some View {
-    Button {
-      Task {
-        guard let id = item.actionProvider.presetId,
-          let state = try? await item.host.client.providerPresets(),
-          let link = state.presets.first(where: { $0.id == id })?.dashboardUrl,
-          let url = URL(string: link), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil
-        else { settings(); return }
-        openURL(url)
+  private var retryRow: some View {
+    let layout = type.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+      : AnyLayout(HStackLayout(spacing: 5))
+    return layout {
+      if reading.kind == "failed" || error {
+        VStack(alignment: .leading, spacing: 1) {
+          Text("Read failed", tableName: "Yuyu").foregroundStyle(Palette.usageBad)
+          if let at = reading.at, at.isFinite, at > 0, reading.old != nil {
+            Text("Reading from \(UsageFormat.agoShort(at, now: .now))", tableName: "Yuyu")
+              .font(Typography.scaled(12, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+          }
+        }.frame(maxWidth: .infinity, alignment: .leading)
       }
-    } label: {
-      Text(reading.out ? "Top up" : "Check website", tableName: "Yuyu").foregroundStyle(UsageStyle.blue)
-    }.disabled(!online)
+      Button {
+        Task { await retry() }
+      } label: {
+        if busy { ProgressView() } else { Text("Retry") }
+      }.buttonStyle(QuotaPill()).disabled(busy)
+    }
+  }
+
+  private func visit() {
+    Task {
+      guard let id = item.actionProvider.presetId,
+        let state = try? await item.host.client.providerPresets(),
+        let preset = state.presets.first(where: { $0.id == id }),
+        let link = preset.dashboardUrl ?? preset.keyUrl,
+        let url = URL(string: link), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil
+      else { settings(); return }
+      openURL(url)
+    }
   }
 
   private func settings() { selected = item }

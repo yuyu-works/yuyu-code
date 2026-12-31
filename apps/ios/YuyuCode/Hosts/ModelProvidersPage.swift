@@ -234,9 +234,11 @@ struct ProviderMark: View {
   let icon: String
   var local = false
   var size: CGFloat = 21
+  private var presetId: String?
 
   init(provider: HostModelProvider, size: CGFloat = 21) {
     self.init(name: provider.name, icon: provider.icon, local: provider.isLocal, size: size)
+    presetId = provider.presetId
   }
 
   init(name: String, icon: String, local: Bool = false, size: CGFloat = 21) {
@@ -247,7 +249,9 @@ struct ProviderMark: View {
   }
 
   var body: some View {
-    if let vendor {
+    if let logo {
+      Image(logo).resizable().scaledToFit().frame(width: size, height: size).accessibilityHidden(true)
+    } else if let vendor {
       AgentMark(vendor, size: size)
     } else if local {
       Image(icon: .computer).font(Typography.icon(size * 0.92)).foregroundStyle(Palette.iconInk)
@@ -255,6 +259,19 @@ struct ProviderMark: View {
     } else {
       ProviderInitial(name: name, size: size)
     }
+  }
+
+  private var logo: ImageResource? {
+    for id in [presetId, icon, name].compactMap({ $0?.lowercased() }) {
+      switch id {
+      case "bailian", "dashscope", "阿里云百炼": return .providerBailian
+      case "openrouter": return .providerOpenRouter
+      case "siliconflow", "硅基流动": return .providerSiliconFlow
+      case "zhipu", "zhipu-coding", "智谱", "智谱 glm": return .providerZhipu
+      default: continue
+      }
+    }
+    return nil
   }
 
   /// The agent mark that is also the vendor's.

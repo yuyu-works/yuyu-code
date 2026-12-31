@@ -99,6 +99,22 @@ import Testing
     #expect(account.line.at == 400)
   }
 
+  @Test func dailyCostBarsRequireOneCurrencyAndAFullMonth() {
+    var days = (0..<30).map { DayTotal(day: Double($0)) }
+    days[7].parts.cost = 5
+    days[29].parts.cost = 9
+    let totals = days.reduce(into: TokenParts()) { $0.add($1.parts) }.pricedCurrencies
+    let bars = Rules.dailyCosts(days, totals: totals)
+    #expect(bars.count == 30)
+    #expect(bars.first == 0)
+    #expect(bars.dropFirst(7).first == 5)
+    #expect(bars.last == 9)
+    #expect(Rules.dailyCosts(Array(days.dropFirst()), totals: totals).isEmpty)
+    let other = UsageCurrencyParts(currency: "CNY", parts: days[7].parts)
+    #expect(Rules.dailyCosts(days, totals: totals + [other]).isEmpty)
+    #expect(Rules.dailyCosts(days, totals: []).isEmpty)
+  }
+
   private struct TitleCase: Decodable {
     let name: String
     let left: Bool

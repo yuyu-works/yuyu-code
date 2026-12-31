@@ -24,86 +24,155 @@ struct QuotaRing: View {
   }
 }
 
+extension QuotaWindow {
+  @MainActor var quotaInk: Color {
+    switch tone {
+    case .bad: Palette.usageBad
+    case .warn: Palette.usageWarn
+    case .ok, .idle: Palette.ink
+    }
+  }
+}
+
+private extension QuotaCard {
+  var ringEntries: [(label: String, window: QuotaWindow)] {
+    account.ringPositions.prefix(3).map { ($0.ring.label, groups[$0.group].windows[$0.index]) }
+  }
+}
+
+struct QuotaRingStack: View {
+  let card: QuotaCard
+  let mode: PlanLimitDisplayMode
+  let size: CGFloat
+
+  var body: some View {
+    let items = card.ringEntries
+    let weight: CGFloat = size >= 128 ? 10 : size >= 100 ? 8 : items.count == 3 ? 5.5 : 6
+    let gap: CGFloat = size >= 128 ? 3.5 : size >= 100 ? 3 : 1.5
+    ZStack {
+      if card.blocked || card.card.state == .notYet {
+        blank
+      } else if card.card.state == .reading {
+        Circle().strokeBorder(UsageStyle.track(), lineWidth: weight)
+      } else if items.isEmpty {
+        blank
+      } else {
+        ForEach(items.indices, id: \.self) { index in
+          let window = items[index].window
+          QuotaRing(
+            progress: mode.shownShare(usedPercent: window.percent, reached: window.reached), elapsed: window.passed ?? 0,
+            ink: Palette.quota(window.tone), weight: weight
+          )
+          .padding(CGFloat(index) * (weight + gap))
+        }
+        .opacity(card.card.state == .failed ? 0.42 : 1)
+      }
+    }.frame(width: size, height: size).accessibilityHidden(true)
+  }
+
+  private var blank: some View {
+    Circle().strokeBorder(Palette.faint, style: StrokeStyle(lineWidth: 2, dash: [2, 4.6])).opacity(0.75)
+  }
+}
+
 struct QuotaRings: View {
   let card: QuotaCard
   let now: Double
   let mode: PlanLimitDisplayMode
   let size: CGFloat
-  var drawer = false
   @Environment(\.quotaCurrencySymbols) private var symbols
   @Environment(\.dynamicTypeSize) private var type
 
-  private var entries: [(label: String, window: QuotaWindow)] {
-    card.account.ringPositions.prefix(3).map { ($0.ring.label, card.groups[$0.group].windows[$0.index]) }
-  }
-
-  private func value(_ window: QuotaWindow) -> Int {
-    mode.showsRemaining ? 100 - window.percent : window.percent
-  }
+  private var large: Bool { size >= 100 }
+  private var narrow: Bool { size < 60 }
+  private var pointSize: CGFloat { large ? 15 : narrow ? 12.5 : 13 }
 
   var body: some View {
-    let items = entries
     let layout =
-      type.isAccessibilitySize
+      type.isAccessibilitySize || (!large && type >= .xxLarge)
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-      : AnyLayout(HStackLayout(spacing: size >= 100 ? 20 : 9))
+      : AnyLayout(HStackLayout(spacing: large ? 20 : narrow ? 10 : 13))
     layout {
-      ZStack {
-        if items.isEmpty || card.blocked {
-          Circle().strokeBorder(
-            Palette.faint, style: StrokeStyle(lineWidth: 2, dash: card.card.state == .reading ? [] : [4, 4]))
-        } else {
-          ForEach(items.indices, id: \.self) { index in
-            let window = items[index].window
-            let weight: CGFloat = size >= 100 ? 8 : size < 60 ? 4 : 5
-            QuotaRing(
-              progress: Double(value(window)) / 100, elapsed: window.passed ?? 0,
-              ink: Palette.quota(window.tone), weight: weight
-            )
-            .padding(CGFloat(index) * (weight + (size >= 100 ? 3 : 2)))
-          }
-          if drawer, let tight = card.account.fullest {
-            UsageNumber.text(String(mode.showsRemaining ? 100 - tight.percent : tight.percent) + "%", 18)
-              .lineLimit(1).minimumScaleFactor(0.6).frame(width: 44)
-          }
-        }
-      }.frame(width: size, height: size)
-      VStack(alignment: .leading, spacing: size >= 100 ? 7 : 3) {
-        if card.blocked {
-          Text(card.risk == .stopped ? "Subscription stopped" : "Sign-in expired", tableName: "Yuyu")
-            .foregroundStyle(card.risk == .stopped ? Palette.usageBad : Palette.usageWarn)
-        } else if items.isEmpty {
-          if card.card.state == .reading {
-            QuotaPulses()
-          } else if card.card.state == .notYet {
-            Text("Quota appears after first use", tableName: "Yuyu")
-          } else if let window = card.windows.first {
-            Text(verbatim: QuotaWindowRow.status(window, now: now, symbols: symbols))
-          } else {
-            Text("Couldn’t read plan usage").foregroundStyle(Palette.usageBad)
-          }
-        } else {
-          ForEach(items.indices, id: \.self) { index in
-            let window = items[index].window
-            VStack(alignment: .leading, spacing: 1) {
-              HStack(spacing: 2) {
-                Text(verbatim: items[index].label).foregroundStyle(Palette.ink2)
-                Spacer(minLength: 0)
-                UsageNumber.text(String(value(window)) + "%", size >= 100 ? 18 : 14)
-                  .foregroundStyle(Palette.quota(window.tone)).layoutPriority(1)
-              }.lineLimit(1).minimumScaleFactor(0.65)
-              if size >= 100 {
-                Text(verbatim: QuotaWindowRow.status(window, now: now, symbols: symbols))
-                  .foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
-              }
-            }.accessibilityElement(children: .combine)
-          }
-        }
+      QuotaRingStack(card: card, mode: mode, size: size)
+      VStack(alignment: .leading, spacing: large ? 9 : 0) {
+        readings
       }
-      .font(Typography.scaled(size >= 100 ? 14 : 12.5, relativeTo: .footnote))
+      .font(Typography.scaled(pointSize, relativeTo: .footnote))
       .frame(maxWidth: .infinity, alignment: .leading)
+      .fixedSize(horizontal: false, vertical: true)
     }
-    .opacity(!card.blocked && card.card.state == .failed && !items.isEmpty ? 0.42 : 1)
+  }
+
+  @ViewBuilder private var readings: some View {
+    let items = card.ringEntries
+    if card.blocked {
+      Text(card.risk == .stopped ? "Subscription stopped" : "Sign-in expired", tableName: "Yuyu")
+        .font(Typography.scaled(15, .semibold, relativeTo: .body)).tracking(-0.3)
+        .foregroundStyle(card.risk == .stopped ? Palette.usageBad : Palette.usageWarn)
+        .frame(minHeight: 20)
+    } else if card.card.state == .reading {
+      ForEach(0..<max(2, items.count), id: \.self) { index in
+        HStack(spacing: 2) {
+          if items.indices.contains(index) {
+            Text(verbatim: items[index].label).foregroundStyle(Palette.ink3)
+            Spacer(minLength: 0)
+          }
+          Capsule().fill(UsageStyle.track()).frame(width: 30, height: 9)
+        }.frame(minHeight: narrow ? 18 : 20)
+      }.accessibilityHidden(true)
+    } else if card.card.state == .notYet {
+      Text("Quota appears after first use", tableName: "Yuyu").foregroundStyle(Palette.ink3)
+    } else if items.isEmpty {
+      if let window = card.windows.first {
+        Text(verbatim: QuotaWindowRow.status(window, now: now, symbols: symbols))
+      } else if card.card.failure == nil {
+        Text("Couldn’t read plan usage").foregroundStyle(Palette.usageBad)
+      }
+    } else {
+      ForEach(items.indices, id: \.self) { index in
+        reading(items[index].label, window: items[index].window)
+      }
+      .opacity(card.card.state == .failed ? 0.42 : 1)
+    }
+  }
+
+  private func reading(_ label: String, window: QuotaWindow) -> some View {
+    let name = Text(verbatim: label).foregroundStyle(large ? Palette.ink : Palette.ink3)
+    let value = QuotaAmount(window: window, mode: mode, pointSize: pointSize)
+    return VStack(alignment: .leading, spacing: 0) {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 1) {
+          name
+          Spacer(minLength: 0)
+          value
+        }
+        VStack(alignment: .leading, spacing: 0) {
+          name
+          value
+        }
+      }.frame(minHeight: narrow ? 18 : 20)
+      if large {
+        Text(verbatim: QuotaWindowRow.status(window, now: now, symbols: symbols))
+          .font(Typography.scaled(12.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+          .frame(minHeight: 16)
+      }
+    }.accessibilityElement(children: .combine)
+  }
+}
+
+private struct QuotaAmount: View {
+  let window: QuotaWindow
+  let mode: PlanLimitDisplayMode
+  let pointSize: CGFloat
+
+  var body: some View {
+    if window.reached {
+      Text("Used up").font(Typography.scaled(pointSize, .semibold, relativeTo: .footnote))
+        .foregroundStyle(window.quotaInk)
+    } else {
+      UsageNumber.text(mode.formattedPercent(usedPercent: window.percent), pointSize)
+        .foregroundStyle(window.quotaInk)
+    }
   }
 }
 
@@ -111,25 +180,40 @@ struct QuotaHeadline: View {
   let title: UsagePageRules.Title
   let now: Double
   let left: Bool
+  @Binding var sort: QuotaSort
+  @Environment(\.dynamicTypeSize) private var type
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      big.font(Typography.scaled(23, .semibold, relativeTo: .title2))
-        .foregroundStyle(Palette.ink).lineLimit(2).minimumScaleFactor(0.72)
-      if let small = title.small {
-        Text(verbatim: note(small)).font(Typography.scaled(13, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+    let layout = type.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+    VStack(alignment: .leading, spacing: 2) {
+      big.font(Typography.scaled(28, .semibold, relativeTo: .title2))
+        .tracking(-0.9).foregroundStyle(Palette.ink).frame(minHeight: 34)
+      layout {
+        if let small = title.small {
+          Text(verbatim: note(small)).font(Typography.scaled(14, relativeTo: .footnote))
+            .tracking(-0.15).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 19, alignment: .leading)
+        } else if !type.isAccessibilitySize {
+          Spacer(minLength: 0)
+        }
+        QuotaOrder(sort: $sort).layoutPriority(1)
       }
-    }.accessibilityElement(children: .combine)
+    }
+  }
+
+  static func ready(_ count: Int, size: CGFloat) -> Text {
+    Text("\(UsageNumber.text(String(count), size)) ready", tableName: "Yuyu")
   }
 
   private var big: Text {
-    let n = UsageNumber.text(String(title.big.count ?? 0), 26)
+    let n = UsageNumber.text(String(title.big.count ?? 0), 28)
     switch title.big.kind {
     case "need": return Text("\(n) need attention", tableName: "Yuyu")
-    case "usable": return Text("\(n) ready", tableName: "Yuyu")
+    case "usable": return Self.ready(title.big.count ?? 0, size: 28)
     case "allUsed": return Text("All used up", tableName: "Yuyu")
-    case "reading": return Text("Reading…")
+    case "reading": return Text("Reading…", tableName: "Yuyu")
     case "failed": return Text("Couldn’t read plan usage")
     case "fine": return Text("Enough for everyone", tableName: "Yuyu")
     default: return Text("Plan quota")
@@ -183,7 +267,7 @@ struct IncludedQuota: View {
         ZStack {
           ForEach(Array(windows.prefix(3).enumerated()), id: \.offset) { index, window in
             QuotaRing(
-              progress: Double(mode.showsRemaining ? 100 - window.percent : window.percent) / 100,
+              progress: mode.shownShare(usedPercent: window.percent, reached: window.reached),
               elapsed: window.passed ?? 0, ink: Palette.quota(window.tone), weight: 5
             ).padding(CGFloat(index) * 7)
           }
@@ -194,8 +278,8 @@ struct IncludedQuota: View {
             HStack {
               Text(verbatim: QuotaWindowRow.name(window.limit)).font(Typography.facts)
               Spacer()
-              UsageNumber.text(String(mode.showsRemaining ? 100 - window.percent : window.percent) + "%", 14)
-            }.lineLimit(1).minimumScaleFactor(0.65)
+              QuotaAmount(window: window, mode: mode, pointSize: 14)
+            }
           }
         }
       }.padding(14).usageSurface(18)

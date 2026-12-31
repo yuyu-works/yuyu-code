@@ -1,6 +1,12 @@
 import Foundation
 
 extension UsagePageRules {
+  /// The balance sparkline and the monthly figure must share one currency and all 30 days.
+  public static func dailyCosts(_ days: [DayTotal], totals: [UsageCurrencyParts]) -> [Double] {
+    guard days.count == 30, totals.count == 1, let code = totals.first?.currency else { return [] }
+    return days.map { GeometrySafety.nonNegativeFinite($0.parts.selectingCost(code).cost ?? 0) }
+  }
+
   public struct Provider: Decodable, Sendable {
     public let id: String
     public let local: Bool
