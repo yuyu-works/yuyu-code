@@ -37,6 +37,7 @@ import { openKey, recentStrings, rememberRecent, savedHit, searchIndex, searchPa
 import type { SearchDisplay, SearchGroup, SearchIndex, SearchNotice, SearchProject,
   SearchDestination, SearchRead, SearchReply, SearchRow, SearchScope, SearchSetting } from './YuyuSearchModel';
 import { computersWords } from './YuyuComputersText';
+import { homeListWords } from './YuyuHomeListText';
 import { settingsGuard } from './YuyuSettingsGuard';
 import { searchWords, SearchWords } from './YuyuSearchText';
 
@@ -139,6 +140,8 @@ export struct YuyuSearchPage {
     local('input', s.youInput, w.input);
     local('voice', voiceText(lang).title);
     local('appearance', s.settingsAppearance, w.appearance);
+    const home = homeListWords(lang);
+    local('appearance', home.settings, home.maximum + ' · ' + home.shortened);
     local('themeLibrary', providers.themeLibraryTitle);
     local('appIcon', s.youAppIcon);
     local('language', s.settingsLanguage);

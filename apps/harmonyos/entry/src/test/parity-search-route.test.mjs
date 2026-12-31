@@ -13,6 +13,7 @@ import * as catalog from '../main/ets/state/SearchCatalog.ts';
 import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuSearchModel.ts';
 import { computersWords } from '../main/ets/yuyu/parity/YuyuComputersText.ts';
+import { homeListWords } from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
 import { searchWords } from '../main/ets/yuyu/parity/YuyuSearchText.ts';
 
 const { stringsFor } = load('theme/Strings.ets');
@@ -28,7 +29,7 @@ const previews = load('components/ArtifactPreview.ets', {
 const parts = {
   cachedArtifactPreview: previews.cachedArtifactPreview,
   ...kit, computersWords, ResponseType: { LongPress: 1 }, ...catalog, ...model, ...labels, ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')),
-  ...ui, ...load('components/GlassParts.ets', ui), ConversationLookup, rawSessionId, voiceText, searchWords,
+  ...ui, ...load('components/GlassParts.ets', ui), ConversationLookup, rawSessionId, voiceText, homeListWords, searchWords,
   backSteps: new BackSteps(), TEAM_INSTANCES: false, PersistentStorage: { persistProp() {} },
   emptyInstanceSnapshot: () => instance, SearchController: class { stopEditing() {} },
   HostCallError: class extends Error {}, parseBotList, storageDestination,

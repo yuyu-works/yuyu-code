@@ -13,6 +13,7 @@ import { rawSessionId } from '../main/ets/state/DeviceCache.ts';
 import { voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuSearchModel.ts';
 import { computersWords } from '../main/ets/yuyu/parity/YuyuComputersText.ts';
+import { homeListWords } from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
 import { searchWords } from '../main/ets/yuyu/parity/YuyuSearchText.ts';
 
 const host = id => ({ id, name: 'Computer ' + id, signal: 'connected', terminalAllowed: true });
@@ -127,7 +128,7 @@ function show(input, props = {}) {
     }),
     ...load('components/PopMenu.ets', { ...ui, ...motion, ...place, backSteps, glassOptions: () => ({}), withAlpha: c => c }),
     ...kit, computersWords, partsWords, ...catalog, ...model, ...labels, ...load('theme/WorkflowStrings.ets', load('theme/RoutineStrings.ets')), ...ui, ...load('components/GlassParts.ets', ui),
-    ConversationLookup, rawSessionId, voiceText, searchWords, backSteps, TEAM_INSTANCES: false,
+    ConversationLookup, rawSessionId, voiceText, homeListWords, searchWords, backSteps, TEAM_INSTANCES: false,
     PersistentStorage: { persistProp() {} }, emptyInstanceSnapshot: () => ({}),
     SearchController: class { stopEditing() {} }, HostCallError: class extends Error {},
   });
@@ -351,6 +352,20 @@ test('agent aliases find renamed instances and open the matching computer settin
   type(page, 'ByteDance ocean');
   press(page, 'Ocean');
   assert.deepEqual(chosen, [['a', 'agents', 'custom']]);
+  page.aboutToDisappear();
+});
+
+test('home session limits have a dedicated result leading to Appearance in both languages', async () => {
+  const chosen = [];
+  const { page } = show(data(), { onSettings: id => chosen.push(id) });
+  await settle();
+  for (const [lang, query, title] of [['en', 'show at most', 'Sessions on Home'], ['zh-CN', '收短后显示', '首页的会话']]) {
+    page.strings = stringsFor(lang);
+    type(page, query);
+    assert.deepEqual(rows(page.display, 'settings').map(row => row.title), [title]);
+    press(page, title);
+  }
+  assert.deepEqual(chosen, ['appearance', 'appearance']);
   page.aboutToDisappear();
 });
 
