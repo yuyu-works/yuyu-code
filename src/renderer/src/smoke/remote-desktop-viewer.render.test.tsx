@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { RemoteDesktopViewerInbound } from '@shared/remote-desktop'
 import { parseHostStatus, type HostConnection } from '@shared/remote/hosts'
+import type { LinkState } from '@shared/remote/link'
+import { HostPool } from '@renderer/web/host-pool'
 import { useFleetUpdatesStore } from '@renderer/stores/fleet-updates'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { reduceWebHost, useWebHostStore } from '@renderer/stores/web-host'
@@ -199,12 +201,7 @@ function link(connection: HostConnection) {
   act(() => useHostsStore.setState({ status: { ...status, hosts } }))
 }
 
-it.each([
-  ['removed', 'Studio 移除了这台电脑'],
-  ['other_account', 'Studio 属于另一个账号'],
-  ['folded', 'Studio 属于另一个账号'],
-  ['missing', '这台电脑的列表里已经没有 Studio 了。'],
-] as const)('keeps the reason after a paired screen is lost (%s)', (reason, message) => {
+function watchStudio(hostId: string) {
   function Availability() {
     useRemoteDesktopAvailability()
     return null
@@ -227,19 +224,36 @@ it.each([
     subscribe: () => () => {},
     supportsWebCodecs: () => false,
   })
-  const status = useHostsStore.getState().status!
-  const show = (update: Partial<typeof status>) =>
-    act(() => useHostsStore.setState({ status: { ...status, ...update } }))
   const mounted = render(
     <TooltipProvider>
       <Availability />
-      <RemoteDesktopPage hostId="studio" hostName="Studio" />
+      <RemoteDesktopPage hostId={hostId} hostName="Studio" />
     </TooltipProvider>,
   )
+  act(() => emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'rd_1' }))
+  return {
+    open,
+    drop: () => act(() => emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })),
+    unmount() {
+      mounted.unmount()
+      sessions.resetRemoteDesktopSessionsForTest()
+    },
+  }
+}
+
+it.each([
+  ['removed', 'Studio 移除了这台电脑'],
+  ['other_account', 'Studio 属于另一个账号'],
+  ['folded', 'Studio 属于另一个账号'],
+  ['missing', '这台电脑的列表里已经没有 Studio 了。'],
+] as const)('keeps the reason after a paired screen is lost (%s)', (reason, message) => {
+  const status = useHostsStore.getState().status!
+  const show = (update: Partial<typeof status>) =>
+    act(() => useHostsStore.setState({ status: { ...status, ...update } }))
+  const viewer = watchStudio('studio')
   try {
-    act(() => emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'rd_1' }))
     link({ state: 'offline' })
-    act(() => emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' }))
+    viewer.drop()
     show({ hosts: null })
     expect(store.getState().byKey[key]?.phase).toBe('reconnecting')
     show({ hosts: [], hostsReadFailed: true })
@@ -254,12 +268,86 @@ it.each([
     expect(store.getState().byKey[key]).toBeUndefined()
     show({})
     expect(screen.getByText(message)).toBeTruthy()
-    expect(open).toHaveBeenCalledOnce()
+    expect(viewer.open).toHaveBeenCalledOnce()
   } finally {
-    mounted.unmount()
-    sessions.resetRemoteDesktopSessionsForTest()
+    viewer.unmount()
   }
 })
+
+it.each([
+  ['other_account', false, 'Studio 属于另一个账号'],
+  ['removed', false, 'Studio 移除了这台电脑'],
+  ['missing', false, '这台电脑的列表里已经没有 Studio 了。'],
+  ['removed', true, 'Studio 移除了这台电脑'],
+  ['missing', true, '这台电脑的列表里已经没有 Studio 了。'],
+] as const)(
+  'stops a web secondary viewer for %s (another host folded: %s)',
+  async (reason, foldOther, message) => {
+    const signal = new Map<string, (state: LinkState) => void>()
+    const homeKey = new Uint8Array(32)
+    const pool = await HostPool.start({
+      home: { hostKey: homeKey },
+      hosts: ['Studio', 'Office'].map((name, i) => ({
+        name,
+        hostKey: new Uint8Array(32).fill(i + 1),
+        deviceName: 'Browser',
+        relay: { id: name, urls: [] },
+      })),
+      key: { publicKey: homeKey, privateKey: { x25519: new Uint8Array(32) } },
+      client: { kind: 'web', version: '1', platform: 'linux' },
+      route: () => ({ dial: async () => Promise.reject(new Error('unused')) }),
+      relayOf: () => ({ relay: 'https://relay.example.com' }),
+      keep: () => {},
+      forget: () => {},
+      linked(link, host) {
+        vi.spyOn(link, 'start').mockImplementation(() => {})
+        vi.spyOn(link, 'onState').mockImplementation((listener) => {
+          signal.set(host.name, listener)
+          return () => signal.delete(host.name)
+        })
+      },
+    })
+    const id = pool.idOf('Studio')!
+    const session = sessions.remoteDesktopSessionKey(id)
+    const studio = signal.get('Studio')!
+    const off = pool.api.onChanged((status) => useHostsStore.setState({ status }))
+    studio({
+      kind: 'connected',
+      welcome: {
+        type: 'welcome',
+        protocol: 1,
+        role: 'owner',
+        terminal: true,
+        addresses: [],
+        features: [],
+        device: { id: 'device', name: 'Browser' },
+        host: { name: 'Studio', platform: 'linux', version: '1' },
+      },
+    })
+    const online = await pool.api.status()
+    const viewer = watchStudio(id)
+    try {
+      act(() => studio({ kind: 'reconnecting', reason: null, kept: false }))
+      viewer.drop()
+      expect(store.getState().byKey[session]?.phase).toBe('reconnecting')
+      await act(async () => {
+        if (foldOther) signal.get('Office')!({ kind: 'stopped', reason: 'other_account' })
+        if (reason === 'missing') await pool.api.remove(id)
+        else studio({ kind: 'stopped', reason })
+      })
+      expect(screen.getByText(message)).toBeTruthy()
+      expect(store.getState().byKey[session]).toBeUndefined()
+      act(() => useHostsStore.setState({ status: online }))
+      expect(screen.getByText(message)).toBeTruthy()
+      expect(store.getState().byKey[session]).toBeUndefined()
+      expect(viewer.open).toHaveBeenCalledOnce()
+    } finally {
+      viewer.unmount()
+      off()
+      pool.stop()
+    }
+  },
+)
 
 it('explains a missing link, prioritizes stopping over an update and clears on recovery', () => {
   applyLanguage('zh-CN')

@@ -215,6 +215,34 @@ describe('the other computers of a page', () => {
     expect(forgotten).toEqual(['Studio'])
   })
 
+  it('reports only newly hidden computers once, even when changes share a notification', async () => {
+    const { pool, link } = await open([home, studio, computer(3, 'Office'), computer(4, 'Desk')])
+    const otherAccount = { kind: 'stopped', reason: 'other_account' }
+    const removed = { kind: 'stopped', reason: 'removed' }
+    const folded: string[][] = []
+    try {
+      // Office was already hidden before the page first read its list.
+      links.FakeLink.made[1]!.become(otherAccount)
+      const initial = await pool.api.status()
+      expect(initial.hosts?.map((host) => host.name)).toEqual(['Studio', 'Desk'])
+      pool.api.onChanged((status) => {
+        if (status.newlyFolded) folded.push(status.newlyFolded)
+      })
+      link.become(otherAccount)
+      links.FakeLink.made[2]!.become(removed)
+      // A direct read neither reveals nor consumes the next change.
+      const current = await pool.api.status()
+      expect(current.newlyFolded).toBeUndefined()
+      expect(current.hosts?.map((host) => host.name)).toEqual(['Desk'])
+      expect(folded).toEqual([[STUDIO]])
+      pool.changed()
+      await Promise.resolve()
+      expect(folded).toEqual([[STUDIO]])
+    } finally {
+      pool.stop()
+    }
+  })
+
   it('is silent once it stopped, so nothing is kept again after the browser is cleared', async () => {
     const { pool, link, kept, heard } = await open()
     link.become(connected(studio))
