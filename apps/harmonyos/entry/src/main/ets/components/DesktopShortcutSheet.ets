@@ -4,6 +4,7 @@ import type { RemoteDesktopModifier, RemoteDesktopShortcut, ShortcutOS } from '@
 import type { ThemePalette } from '../theme/Palette';
 import { desktopShortcutA11y, desktopShortcutName, desktopShortcutStrings, desktopShortcutSymbol } from '../yuyu/DesktopShortcutStrings';
 import type { DesktopShortcutStrings } from '../yuyu/DesktopShortcutStrings';
+import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 
 const KEY_FIELD = 'desktop-shortcut-key';
@@ -51,6 +52,8 @@ export struct DesktopShortcutSheet {
   @Prop bottom: number;
   @Prop height: number;
   @Prop palette: ThemePalette;
+  @Prop status: string = 'ready';
+  onRetry: () => void = () => {};
   onEdit: (items: RemoteDesktopShortcut[]) => void = () => {};
   onTry: (item: RemoteDesktopShortcut) => void = () => {};
   onClose: () => void = () => {};
@@ -85,16 +88,19 @@ export struct DesktopShortcutSheet {
   }
 
   private remove(id: string): void {
+    if (this.status !== 'ready') return;
     if (this.indexOf(id) < 0) return;
     this.onEdit(this.items.filter((item: RemoteDesktopShortcut): boolean => item.id !== id));
   }
 
   private append(item: RemoteDesktopShortcut): void {
+    if (this.status !== 'ready') return;
     if (this.items.length >= MAX_SHORTCUTS || this.indexOf(item.id) >= 0) return;
     this.onEdit(this.items.concat([item]));
   }
 
   private move(from: number, to: number): void {
+    if (this.status !== 'ready') return;
     if (from < 0 || from >= this.items.length || to < 0 || to >= this.items.length || from === to) return;
     const next = this.items.slice();
     const item = next.splice(from, 1)[0];
@@ -109,6 +115,7 @@ export struct DesktopShortcutSheet {
   }
 
   private begin(): void {
+    if (this.status !== 'ready') return;
     if (this.items.length >= MAX_SHORTCUTS) return;
     this.draftId = newShortcutId();
     this.setKey('');
@@ -118,7 +125,7 @@ export struct DesktopShortcutSheet {
   }
 
   private draft(): RemoteDesktopShortcut | undefined {
-    if (!this.making || !this.code) return undefined;
+    if (this.status !== 'ready' || !this.making || !this.code) return undefined;
     const modifiers = FACES.filter((face: ModifierFace): boolean => this.hasModifier(face.value))
       .map((face: ModifierFace): RemoteDesktopModifier => face.value);
     return readShortcut({ id: this.draftId, name: this.label, key: { code: this.code, modifiers } });
@@ -187,7 +194,9 @@ export struct DesktopShortcutSheet {
   private Header() {
     Row() {
       Stack({ alignContent: Alignment.Start }) {
-        if (this.making) {
+        if (this.status === 'saving') {
+          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+        } else if (this.making) {
           Stack() {
             YuyuIcon({ icon: 'arrow-left', iconSize: 24, tint: this.palette.control });
           }.width(44).height(44).accessibilityGroup(true).accessibilityText(this.words().back)
@@ -283,7 +292,8 @@ export struct DesktopShortcutSheet {
         this.AddButtons();
       }
     }.width('100%').layoutWeight(1).padding({ left: 16, right: 16, top: 4 })
-    .contentEndOffset(this.bottom + 16).scrollBar(BarState.Off);
+    .contentEndOffset(this.bottom + 16).scrollBar(BarState.Off)
+    .enabled(this.status === 'ready').opacity(this.status === 'ready' ? 1 : 0.45);
   }
 
   @Builder
@@ -415,7 +425,17 @@ export struct DesktopShortcutSheet {
     Column() {
       Column().width(36).height(5).borderRadius(3).backgroundColor(this.palette.lineStrong).margin({ top: 7 });
       this.Header();
-      if (this.making) {
+      if (this.status === 'reading' || this.status === 'failed') {
+        Stack() {
+          if (this.status === 'reading') {
+            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 20 });
+          } else {
+            Text(this.words().failed).fontSize(16).fontColor(this.palette.control)
+              .constraintSize({ minHeight: 44, minWidth: 44 }).textAlign(TextAlign.Center)
+              .onClick((): void => this.onRetry());
+          }
+        }.width('100%').layoutWeight(1);
+      } else if (this.making) {
         this.Maker();
       } else {
         this.Editor();

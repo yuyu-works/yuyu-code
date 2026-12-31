@@ -434,3 +434,40 @@ for (const duringRead of [true, false]) {
     assert.equal(store.hostConnectionListeners.size, 0);
   });
 }
+
+for (const reason of ['account', 'pairing', 'offline', 'reconnect']) {
+  test('an open editor closes on ' + reason + ' and discards a late read', async t => {
+    const host = computer({ mac: list('save') });
+    const device = phone(t, host);
+    const { store, DesktopShortcutSettings } = device;
+    const closed = [];
+    const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+      ...kit, DesktopShortcutSettings, backSteps: { open: () => 42, close: id => closed.push(id) },
+    });
+    const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
+      store, hostId: 'h1', visible: true, foreground: true, security: {}, choices: {}, chrome: true,
+      info: { phase: 'live', control: true, hasPicture: true }, platform: () => 'darwin',
+      arrange() {}, showsShortcuts: () => true, shortcutPlan: { shortcuts: {} },
+    });
+    t.after(() => stage.stopShortcuts());
+    stage.syncShortcuts();
+    await setImmediate();
+    const read = gate(t);
+    device.read = read.promise;
+    stage.editShortcuts();
+    assert.equal(stage.shortcutStep, 42);
+    assert.equal(stage.shortcutStatus, 'reading');
+    if (reason === 'account') device.accountSession.state = { status: 'signedIn', reading: { account: { id: 'b' } } };
+    if (reason === 'pairing') device.pairing++;
+    if (reason === 'offline') store.hosts[0].signal = 'offline';
+    if (reason === 'reconnect') store.connections.get('h1').connectionGeneration++;
+    host.settings.remoteDesktop.shortcuts.mac = list('paste');
+    device.read = undefined;
+    store.notifyHostConnectionChanged('');
+    assert.deepEqual(closed, [42]);
+    assert.equal(stage.shortcutStep, 0);
+    read.resolve();
+    await setImmediate();
+    assert.deepEqual(stage.shortcutItems, reason === 'offline' ? [] : list('paste'));
+  });
+}

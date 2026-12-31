@@ -165,7 +165,7 @@ export struct RemoteDesktopPage {
 @Component
 struct DesktopStage {
   @ObjectLink store: AppStore;
-  @Prop @Watch('closeVoice') hostId: string;
+  @Prop @Watch('desktopHostChanged') hostId: string;
   @Prop @Watch('onLanguageChanged') language: string;
   @Prop palette: ThemePalette;
   @Prop phone: boolean;
@@ -224,6 +224,7 @@ struct DesktopStage {
   @State private shortcutItems: RemoteDesktopShortcut[] = [];
   @State private shortcutOS: ShortcutOS = 'windows';
   @State private shortcutStep: number = 0;
+  @State private shortcutStatus: string = 'reading';
   @State private portraitKeys: boolean = true;
   @State private landscapeKeys: boolean = true;
   private shortcutSettings?: DesktopShortcutSettings;
@@ -502,6 +503,11 @@ struct DesktopStage {
       !this.info.screenLocked && this.choices.allowed?.() !== false;
   }
 
+  private desktopHostChanged(): void {
+    this.closeVoice();
+    this.stopShortcuts();
+  }
+
   private syncShortcuts(): void {
     if (!this.shortcutAccess() || !this.showsShortcuts() || !this.shortcutPlan.shortcuts) {
       this.stopShortcuts();
@@ -526,19 +532,24 @@ struct DesktopStage {
       (items: RemoteDesktopShortcut[]): void => {
         if (this.shortcutSettings !== settings) return;
         this.shortcutItems = items;
+        this.shortcutStatus = 'ready';
         this.shortcutsLoaded = true;
         this.arrange();
       }, (kind: string): void => {
         if (this.shortcutSettings !== settings || !this.shortcutAccess()) return;
         if (kind === 'read') {
-          this.closeShortcuts();
-          this.shortcutsLoaded = false;
-          this.shortcutItems = shortcutsFor(undefined, this.shortcutOS);
-          this.arrange();
+          this.shortcutStatus = 'failed';
+          if (!this.shortcutsLoaded) {
+            this.shortcutItems = shortcutsFor(undefined, this.shortcutOS);
+            this.arrange();
+          }
+        } else if (this.shortcutStep && this.shortcutStatus === 'saving') {
+          showAppToast(desktopShortcutStrings(this.language).notSaved);
         }
-        const words = desktopShortcutStrings(this.language);
-        showAppToast(kind === 'write' ? words.notSaved : words.failed);
       }, (): boolean => this.hostId === hostId);
+    settings.onBusy = (saving: boolean): void => {
+      if (this.shortcutSettings === settings) this.shortcutStatus = saving ? 'saving' : 'reading';
+    };
     this.shortcutSettings = settings;
     settings.start();
   }
@@ -582,17 +593,15 @@ struct DesktopStage {
   private editShortcuts(): void {
     this.syncShortcuts();
     if (!this.displayedPlan().shortcuts || backSteps.covered) return;
-    if (!this.shortcutsLoaded || this.shortcutSettings?.ready === false) {
-      this.shortcutSettings?.start();
-      return;
-    }
     this.gestures?.stopGlide();
     this.shortcutStep = backSteps.open((): void => this.closeShortcuts(), false, true);
+    this.shortcutStatus = 'reading';
+    this.shortcutSettings?.start();
   }
 
   private pressShortcut(item: RemoteDesktopShortcut, step: number): void {
     if (step !== this.shortcutStep || !this.shortcutAccess() || !this.canSendInput() ||
-      this.reconnecting || (!step && !this.displayedPlan().shortcuts)) return;
+      this.reconnecting || (step ? this.shortcutStatus !== 'ready' : !this.displayedPlan().shortcuts)) return;
     desktopHaptic();
     this.gestures?.stopGlide();
     // A shortcut owns its whole chord, independent of the keyboard's sticky modifiers.
@@ -1365,9 +1374,12 @@ struct DesktopStage {
         .onClick((): void => this.closeShortcuts());
       DesktopShortcutSheet({
         os: this.shortcutOS, language: this.language, items: this.shortcutItems, palette: this.dark,
-        bottom: this.bottom, height: this.areaHeight - this.top,
+        bottom: this.bottom, height: this.areaHeight - this.top, status: this.shortcutStatus,
+        onRetry: (): void => {
+          if (this.shortcutStep === step && this.shortcutStatus === 'failed') this.shortcutSettings?.start();
+        },
         onEdit: (items: RemoteDesktopShortcut[]): void => {
-          if (this.shortcutStep === step && this.shortcutAccess() && !this.inactive) {
+          if (this.shortcutStep === step && this.shortcutStatus === 'ready' && this.shortcutAccess() && !this.inactive) {
             this.shortcutSettings?.update(items);
           }
         },

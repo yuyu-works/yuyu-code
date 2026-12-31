@@ -38,7 +38,7 @@ function fixture(props = {}) {
   return { sheet, edits, sent, focused, closed, press, disabled, tagged };
 }
 
-test('shortcuts update immediately through remove, reorder and add, preserving previous snapshots', () => {
+test('remove, reorder and add submit complete lists without mutating previous snapshots', () => {
   const { sheet, edits, sent, closed, press, tagged } = fixture();
   const initial = sheet.items;
   assert.equal(all(sheet, 'Column')[0].height[0], 752);
@@ -274,4 +274,31 @@ test('invalid replacement clears Try and Add while a keyboard empty echo keeps t
   key.onChange[0]('不');
   assert.ok(disabled('Try on computer') && disabled('Add'));
   assert.deepEqual(edits, []);
+});
+
+test('reading and retry replace the list, and a save dims it and blocks every edit', () => {
+  let retries = 0;
+  const f = fixture({ onRetry: () => retries++ });
+  const remove = f.tagged('Stack', '去掉复制').onClick[0];
+  const add = f.tagged('Row', '快捷键，保存').onClick[0];
+  f.sheet.status = 'reading';
+  assert.equal(all(f.sheet, 'List').length, 0);
+  assert.equal(all(f.sheet, 'TurnDots').length, 1);
+  f.sheet.status = 'failed';
+  assert.equal(all(f.sheet, 'List').length, 0);
+  f.press('读不到，再试一次');
+  assert.equal(retries, 1);
+  f.sheet.status = 'saving';
+  const [list] = all(f.sheet, 'List');
+  assert.equal(list.enabled[0], false);
+  assert.ok(list.opacity[0] < 1);
+  assert.equal(all(f.sheet, 'TurnDots').length, 1);
+  remove();
+  add();
+  f.sheet.move(0, 2);
+  f.sheet.begin();
+  assert.equal(f.sheet.making, false);
+  assert.deepEqual(f.edits, []);
+  f.press('完成');
+  assert.equal(f.closed.length, 1);
 });

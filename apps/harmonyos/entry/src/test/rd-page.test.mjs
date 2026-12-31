@@ -1570,3 +1570,74 @@ test('a tall picture keeps a hidden strip from exposing a latency tap over the d
   controls(f.stage).find(item => item.label.includes('Reconnecting')).press();
   assert.equal(f.stage.panel, true);
 });
+
+test('each editor reads again, retries inline, and ignores callbacks while saving or after close', () => {
+  let reads = 0;
+  let writes = 0;
+  let settings;
+  const errors = [];
+  class Settings {
+    constructor(store, host, platform, changed, failed) {
+      settings = this;
+      this.changed = changed;
+      this.failed = failed;
+    }
+    sameConnection() { return true; }
+    start() {
+      if (++reads === 1) this.changed([{ id: 'copy' }]);
+      else this.onBusy?.(false);
+    }
+    update() { writes++; this.onBusy(true); }
+    close() {}
+  }
+  const f = desktop({}, false, { DesktopShortcutSettings: Settings, ...load('yuyu/DesktopShortcutStrings.ets', kit),
+    showAppToast: text => errors.push(text) });
+  f.stage.language = 'zh-CN';
+  f.live({ hasPicture: true });
+  f.see().strip.onEdit();
+  assert.equal(reads, 2);
+  assert.equal(f.see().editor.status, 'reading');
+  f.see().editor.onEdit([]);
+  assert.equal(writes, 0);
+  settings.failed('read');
+  assert.ok(f.stage.shortcutStep);
+  assert.equal(f.see().editor.status, 'failed');
+  assert.deepEqual(errors, []);
+  f.see().editor.onRetry();
+  assert.equal(reads, 3);
+  assert.equal(f.see().editor.status, 'reading');
+  settings.changed([{ id: 'paste' }]);
+  const editor = f.see().editor;
+  assert.equal(editor.status, 'ready');
+  assert.deepEqual(editor.items, [{ id: 'paste' }]);
+  editor.onEdit([]);
+  assert.equal(f.see().editor.status, 'saving');
+  editor.onEdit([]);
+  editor.onTry({ id: 'copy' });
+  assert.equal(writes, 1);
+  settings.failed('write');
+  assert.deepEqual(errors, ['没存上，再试一次']);
+  settings.changed([{ id: 'paste' }]);
+  editor.onClose();
+  f.see().strip.onEdit();
+  assert.equal(reads, 4);
+  editor.onRetry();
+  assert.equal(reads, 4);
+  settings.changed([]);
+  f.see().editor.onEdit([{ id: 'copy' }]);
+  f.see().editor.onClose();
+  f.see().strip.onEdit();
+  settings.failed('write');
+  assert.deepEqual(errors, ['没存上，再试一次']);
+});
+
+test('switching computers closes the open shortcut editor immediately', () => {
+  const f = desktop();
+  f.live({ hasPicture: true });
+  f.see().strip.onEdit();
+  assert.ok(f.stage.shortcutStep);
+  f.stage.hostId = 'other';
+  f.see();
+  assert.equal(f.stage.shortcutStep, 0);
+  assert.equal(f.stage.shortcutSettings, undefined);
+});

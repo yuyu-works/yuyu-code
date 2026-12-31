@@ -247,6 +247,7 @@ for (const [platform, os] of [['darwin', 'mac'], ['win32', 'windows']]) {
     }
     stage.editShortcuts();
     assert.ok(stage.shortcutStep);
+    await setImmediate();
     const custom = spec.cases.find(c => c.os === os && c.item.key);
     stage.pressShortcut(custom.item, stage.shortcutStep);
     expected.push(...custom.events);
@@ -1135,6 +1136,7 @@ test('the strip and Try both wait for the current surface after a missing displa
   await f.draw();
   stage.pressShortcut({ id: 'copy' }, 0);
   stage.editShortcuts();
+  await setImmediate();
   stage.pressShortcut({ id: 'copy' }, stage.shortcutStep);
   await setImmediate();
   assert.equal(keys().length, 8);
