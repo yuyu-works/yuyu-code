@@ -46,7 +46,20 @@ final class AgentInboxStore {
   private(set) var sentReplies: [String: [InboxSentReply]] = [:]
 
   /// Owning app model used to resolve archived sessions and workflow tasks for Inbox visibility.
-  @ObservationIgnored weak var app: AppModel?
+  @ObservationIgnored weak var app: AppModel? {
+    didSet { followClocks() }
+  }
+
+  // The first snapshot can calibrate a computer after its inbox has already arrived.
+  private func followClocks() {
+    guard let app else { return }
+    let offsets = withObservationTracking {
+      Dictionary(app.hosts.map { ($0.id, $0.clock.offset) }, uniquingKeysWith: { _, last in last })
+    } onChange: { [weak self] in
+      Task { @MainActor in self?.followClocks() }
+    }
+    if state.clockOffsets != offsets { state.clockOffsets = offsets }
+  }
 
   /// yuyu: Answering can dismiss the detail page. Keep any unsent note with its original message.
   private var drafts: [InboxDetailRoute: InboxReplyDraft] = [:]
@@ -469,7 +482,8 @@ final class AgentInboxStore {
     let key = "\(host.id)/\(item.id)"
     guard owns(host), app?.lock.locked == false, !isSending(hostId: host.id, itemId: item.id),
       let previous = state.items[key]?.item, previous.id == item.id, previous.answerTarget == item.answerTarget,
-      archiveState(previous, on: host).allowsItemActions, let optimistic = action.optimisticUpdate(of: previous)
+      archiveState(previous, on: host).allowsItemActions,
+      let optimistic = action.optimisticUpdate(of: previous, nowMs: host.clock.hostMs())
     else { return false }
     errors[key] = nil
     guard host.state.isConnected else {

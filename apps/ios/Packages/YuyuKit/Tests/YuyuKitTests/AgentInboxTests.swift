@@ -1303,6 +1303,33 @@ private func sampleInboxItemJSON(
     #expect(mutedThread.opensBotPage == false)
   }
 
+  @Test @MainActor func laterUsesEachHostClockForWakeBadgeAndRoute() throws {
+    let local = 100_000.0
+    let now = Date(timeIntervalSince1970: local / 1000)
+    for skew in [-30_000.0, 30_000.0] {
+      let host = HostClock()
+      host.read(hostNow: local + skew, at: now)
+      let bot = AgentInboxSender(kind: .bot, id: "b")
+      let item = makeItem(id: "ask", sender: bot, kind: .handOff, unread: false, laterAt: host.hostMs(now) + 5000)
+      let report = makeItem(id: "news", sender: bot, unread: false, createdAt: 2000)
+      var state = AgentInboxReducerState()
+      state.clockOffsets["mac"] = host.offset
+      state.applyList(hostId: "mac", items: [item, report], muted: [])
+      var delay: Double?
+      let clock = InboxDeferralClock(now: { local }) { ms, _ in
+        delay = ms; return {}
+      }
+      clock.update(state)
+      #expect(delay == 5000)
+      let row = try #require(state.senderThread(hostId: "mac", sender: bot))
+      #expect(state.tabDot(nowMs: local) == .none)
+      #expect(row.indicator(nowMs: local) == .none)
+      #expect(row.inboxRoute(nowMs: local) == row.messageRoute(for: report))
+      #expect(state.tabDot(nowMs: local + 5000) == .waiting)
+      #expect(row.inboxRoute(nowMs: local + 5000) == row.messageRoute(for: item))
+    }
+  }
+
   @Test @MainActor func deferralWakeRestoresBothIndicatorsAndCancelsObsoleteDeadlines() throws {
     var time = 90.0
     var pending: [Double: @MainActor () -> Void] = [:]
