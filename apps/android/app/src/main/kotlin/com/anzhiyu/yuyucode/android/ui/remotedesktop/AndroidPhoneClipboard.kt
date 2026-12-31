@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
+import android.net.Uri
 import androidx.core.content.FileProvider
 import com.anzhiyu.yuyucode.android.system.CLIPBOARD_EXTRA_IS_SENSITIVE
 import com.anzhiyu.yuyucode.kit.model.ClipImage
@@ -38,14 +39,7 @@ internal class AndroidPhoneClipboard(
 
     override fun read(): RemoteDesktopPhoneClipboard.Held? {
         val clip = runCatching { manager?.primaryClip }.getOrNull() ?: return null
-        val items = 0 until clip.itemCount
-        val text = items.firstNotNullOfOrNull { clip.getItemAt(it).text?.takeIf { value -> value.isNotEmpty() } }
-        if (text != null) return RemoteDesktopPhoneClipboard.Held(text.toString(), clip.description.sensitive)
-        if (clip.description.sensitive) return null
-        val uri = items.firstNotNullOfOrNull {
-            clip.getItemAt(it).uri?.takeIf { address -> address.scheme == ContentResolver.SCHEME_CONTENT }
-        } ?: return null
-        return RemoteDesktopPhoneClipboard.Held("", false) {
+        return clip.forRemotePaste { uri ->
             files.read(AndroidClipPhotoCodec) { context.contentResolver.openInputStream(uri) }
         }
     }
@@ -72,6 +66,19 @@ internal class AndroidPhoneClipboard(
             true
         }
     }
+}
+
+internal fun ClipData.forRemotePaste(load: suspend (Uri) -> ByteArray?): RemoteDesktopPhoneClipboard.Held? {
+    // All Item.text alternatives come in the same snapshot. Never coerce a URI to a text or open
+    // a provider on the input thread while looking for another representation.
+    val items = 0 until itemCount
+    val text = items.firstNotNullOfOrNull { getItemAt(it).text?.takeIf { value -> value.isNotEmpty() } }
+    if (text != null) return RemoteDesktopPhoneClipboard.Held(text.toString(), description.sensitive)
+    if (description.sensitive) return null
+    val uri = items.firstNotNullOfOrNull {
+        getItemAt(it).uri?.takeIf { address -> address.scheme == ContentResolver.SCHEME_CONTENT }
+    } ?: return null
+    return RemoteDesktopPhoneClipboard.Held("", false) { load(uri) }
 }
 
 private val ClipDescription.sensitive: Boolean

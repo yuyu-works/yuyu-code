@@ -3,7 +3,9 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import android.app.Application
+import android.content.ClipData
 import android.content.ClipDescription
+import android.net.Uri
 import android.os.PersistableBundle
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -18,6 +20,8 @@ import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.ClipImage
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControlDecoder
@@ -59,6 +63,7 @@ class RemoteDesktopClipEntryTest {
     private val png = Base64.getDecoder().decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
     )
+    private var snapshot: ClipData? = null
     private var text = ""
     private var image = true
     private var privateCopy = false
@@ -90,6 +95,7 @@ class RemoteDesktopClipEntryTest {
                 withContext(NonCancellable) { loading?.await() }
                 png
             } else null
+            snapshot?.let { clip -> return requireNotNull(clip.forRemotePaste { requireNotNull(load).invoke() }) }
             return RemoteDesktopPhoneClipboard.Held(text, privateCopy || privateOnRead, load)
         }
         override fun write(text: String): Boolean {
@@ -285,6 +291,35 @@ class RemoteDesktopClipEntryTest {
         expect(clip, 1, 2)
         assertEquals(2, opens)
         assertEquals("clipboard.target", nextControl().str("type"))
+    }
+
+    @Test
+    fun emptyPrimaryUsesOtherTextOrStartsTheImageWithoutHoldingInput() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        fun copy(alternate: String) = ClipData(
+            ClipDescription("sample", arrayOf("text/plain", "image/png")), ClipData.Item(""),
+        ).apply {
+            addItem(ClipData.Item(Uri.parse("content://sample/picture")))
+            addItem(ClipData.Item(alternate))
+        }
+        snapshot = copy("second item")
+        physical()
+        assertEquals("second item", nextControl().str("text"))
+        assertEquals(0, opens)
+        phone.stamp++
+        snapshot = copy("")
+        loading = CompletableDeferred()
+        val start = ui.testScheduler.currentTime
+        panel()
+        until { opens == 1 }
+        assertEquals(start, ui.testScheduler.currentTime)
+        sendKey(RemoteKey("KeyB"))
+        val click = RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK)
+        controller.sendInput(click)
+        assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyB")).toJson(), nextControl())
+        assertEquals(RemoteDesktopViewerToHostControl.Input(click).toJson(), nextControl())
+        loading!!.complete(Unit)
+        expect(clip, 1, 1)
     }
 
     @Test
