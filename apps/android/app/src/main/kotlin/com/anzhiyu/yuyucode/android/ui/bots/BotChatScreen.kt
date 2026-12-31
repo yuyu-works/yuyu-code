@@ -458,6 +458,8 @@ fun BotChatScreen(
     val activeChatId = currentChat?.id ?: selectedChatId
     val isDefaultChat = bot.isDefaultChat(currentChat)
     val isOutsideGroup = currentChat?.isOutsideGroup == true
+    val syncingGroup = hostState.waitingForGroupPermissions(currentChat)
+    val groupConnection = if (isOutsideGroup) host.botConnection else null
     val activeChats = remember(bot.chats, bot.defaultChatId, bot.mainSessionId) {
         bot.allChats.filterNot { it.archived }
     }
@@ -707,7 +709,7 @@ fun BotChatScreen(
     var approvalIndex by remember(bot.id) { mutableIntStateOf(0) }
     var showPlusSheet by remember(bot.id) { mutableStateOf(false) }
     var showModelPicker by remember(bot.id) { mutableStateOf(false) }
-    var showModePicker by remember(bot.id) { mutableStateOf(false) }
+    var showModePicker by remember(bot.id, activeChatId, groupConnection) { mutableStateOf(false) }
     var showSessionInfo by remember(bot.id, mainSessionId) { mutableStateOf(false) }
     var showProjectsSheet by remember(bot.id) { mutableStateOf(false) }
     var showPausedCalls by remember(bot.id) { mutableStateOf(false) }
@@ -1565,6 +1567,7 @@ fun BotChatScreen(
     }
 
     fun sendBotMessage(steerNow: Boolean = false) {
+        if (host.state.value.waitingForGroupPermissions(currentChat)) return
         val hasPayload = sessionModel?.state?.value?.hasDraftPayload ?: botComposer.state.value.hasPayload
         if (!hasPayload || activeUploading > 0 || preSessionState.sending) return
         if (sessionModel != null) {
@@ -1609,6 +1612,7 @@ fun BotChatScreen(
     }
 
     fun openModePicker() {
+        if (isOutsideGroup && (groupConnection == null || groupConnection !== host.botConnection)) return
         showModePicker = true
         if (resolvedModeOption == null && host.isOnline) {
             scope.launch { host.refreshAgentOptions() }
@@ -1813,6 +1817,34 @@ fun BotChatScreen(
             }
         }
 
+        if (syncingGroup && hostState.botListReadFailed) {
+            var retrying by remember(host, activeChatId) { mutableStateOf(false) }
+            Row(
+                modifier = Modifier.fillMaxWidth().background(colors.subtle).padding(start = 16.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    YuyuStrings.t("Couldn’t sync group permissions. Try again."),
+                    modifier = Modifier.weight(1f),
+                    style = YuyuType.facts,
+                    color = colors.ink2,
+                )
+                TextButton(
+                    enabled = !retrying,
+                    onClick = {
+                        retrying = true
+                        scope.launch {
+                            try {
+                                host.refreshBots()
+                            } finally {
+                                retrying = false
+                            }
+                        }
+                    },
+                ) { Text(YuyuStrings.t("Retry")) }
+            }
+        }
+
         // Paused banner with Resume & held calls review
         if (bot.paused) {
             val heldCount = bot.pausedCalls?.size ?: 0
@@ -1889,8 +1921,9 @@ fun BotChatScreen(
                                 isPersonalAgent = isPersonalAgent,
                                 otherBots = otherBots,
                                 isOnline = host.isOnline,
-                                sending = preSessionState.sending,
+                                sending = preSessionState.sending || syncingGroup,
                                 onPickSuggestion = { promptText ->
+                                    if (host.state.value.waitingForGroupPermissions(currentChat)) return@BotEmptyChatView
                                     botComposer.updateDraft(promptText)
                                     botComposer.sendFirstChatMessage(
                                         bot = bot,
@@ -1944,8 +1977,9 @@ fun BotChatScreen(
                                 isPersonalAgent = isPersonalAgent,
                                 otherBots = otherBots,
                                 isOnline = host.isOnline,
-                                sending = isMainRunning,
+                                sending = isMainRunning || syncingGroup,
                                 onPickSuggestion = { promptText ->
+                                    if (host.state.value.waitingForGroupPermissions(currentChat)) return@BotEmptyChatView
                                     sessionModel.updateDraft(promptText)
                                     haptics.confirm()
                                     sessionModel.send(steerNow = false)
@@ -3102,7 +3136,8 @@ fun BotChatScreen(
                             null
                         },
                         agentId = composerAgentId,
-                        modeOption = resolvedModeOption,
+                        syncingGroup = syncingGroup,
+                        modeOption = resolvedModeOption.takeUnless { syncingGroup },
                         modePickerOpen = showModePicker,
                         onOpenModePicker = ::openModePicker,
                         onCancelPendingMode = if (sessionModel != null && resolvedModeOption?.pending != null) {
@@ -3442,7 +3477,7 @@ fun BotChatScreen(
     }
 
     // Native Permission Mode picker (personal chats: any mode; outside group chats: capped at bot.chatCeiling)
-    if (showModePicker && resolvedModeOption != null) {
+    if (showModePicker && resolvedModeOption != null && !syncingGroup) {
         val ceiling = bot.chatCeiling(currentChat)
         val isOutsideCapped = isOutsideGroup && ceiling != BotGrantLevel.FULL
         PermissionModeSheet(
@@ -3479,7 +3514,14 @@ fun BotChatScreen(
             onSelect = { chosen ->
                 val choice = resolvedModeOption.choices.orEmpty().firstOrNull { it.value == chosen }
                     ?: ConfigOption.Choice(value = chosen, name = chosen)
-                val apply = {
+                val apply = apply@{
+                    if (isOutsideGroup) {
+                        val latest = host.state.value.bot(bot.id) ?: return@apply
+                        val target = latest.chat(activeChatId) ?: return@apply
+                        if (groupConnection == null || groupConnection !== host.botConnection ||
+                            target != currentChat || latest.chatCeiling(target) != ceiling
+                        ) return@apply
+                    }
                     when {
                         sessionModel != null && switchTargetId != null ->
                             sessionModel.setPendingSwitchOption(resolvedModeOption.id, ConfigValue.Text(chosen))
@@ -4586,6 +4628,7 @@ private fun BotComposerBar(
     onOpenSessionInfo: (() -> Unit)?,
     onOpenBotProjects: (() -> Unit)?,
     agentId: String,
+    syncingGroup: Boolean,
     modeOption: ConfigOption?,
     modePickerOpen: Boolean,
     onOpenModePicker: () -> Unit,
@@ -4717,7 +4760,7 @@ private fun BotComposerBar(
     }
 
     val uploading = uploadingCount > 0
-    val readyToSend = !uploading && !sending && !handingOver && (hasMainSession || (isOnline && !isRunning))
+    val readyToSend = !syncingGroup && !uploading && !sending && !handingOver && (hasMainSession || (isOnline && !isRunning))
     val effectiveRunningMode = runningSendMode.effectiveMode(supportsSteering = supportsSteering)
     val steersByDefault = effectiveRunningMode == RunningSendMode.STEER
     val canReturnSubmit = hasDraftPayload && readyToSend
@@ -4784,7 +4827,7 @@ private fun BotComposerBar(
                 messages = unsentMessages,
                 sending = slowSends,
                 agentName = agentNameOf,
-                isOnline = isOnline,
+                isOnline = isOnline && !syncingGroup,
                 onSendNow = onSendUnsentNow,
                 onRetry = onRetryUnsent,
                 onEdit = onEditUnsent,
@@ -5111,7 +5154,9 @@ private fun BotComposerBar(
                 ComposerModeAndModel(
                     modifier = Modifier.weight(1f),
                     mode = { showLabel ->
-                        if (modeOption != null) {
+                        if (syncingGroup) {
+                            Text(YuyuStrings.t("Syncing group permissions"), style = YuyuType.tag, color = colors.ink2)
+                        } else if (modeOption != null) {
                             ComposerModeIconButton(
                                 agentId = agentId,
                                 option = modeOption,
@@ -5162,7 +5207,7 @@ private fun BotComposerBar(
                     }
                 } else {
                     val canSendPayload = if (isRunning) {
-                        !uploading && hasMainSession
+                        !syncingGroup && !uploading && hasMainSession
                     } else {
                         canReturnSubmit
                     }

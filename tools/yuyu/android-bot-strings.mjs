@@ -1,5 +1,7 @@
 // Android Bot UI strings whose wording is maintained alongside Yuyu.xcstrings.
 const TEXT = [
+  ['Syncing group permissions', '同步中'],
+  ['Couldn’t sync group permissions. Try again.', '群聊权限同步失败，请重试。'],
   [
     'This permission mode is unavailable in this chat. Choose another mode before sending.',
     '当前对话不能使用这个权限模式，请重新选择后再发送。',

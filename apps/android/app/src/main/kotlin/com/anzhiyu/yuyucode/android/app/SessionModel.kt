@@ -2155,6 +2155,7 @@ class SessionModel(
      * and restoring it cleanly if the send fails.
      */
     fun sendSuggestion(rawSuggestion: String, runningMode: RunningSendMode = RunningSendMode.QUEUE) {
+        if (waitingForGroupPermissions()) return
         val text = PromptSuggestion.acceptedText(rawSuggestion) ?: return
         val cur = _state.value
         if (cur.handingOver) return
@@ -2185,6 +2186,12 @@ class SessionModel(
         )
     }
 
+    private fun waitingForGroupPermissions(): Boolean {
+        val live = host.state.value
+        return !live.hasSyncedBots && host.isOnline &&
+            live.bots.any { it.chatForSessionId(ref.sessionId)?.isOutsideGroup == true }
+    }
+
     /**
      * 发送输入框当前内容：支持切换 Agent、运行中排队/插话、立即发送以及离线暂存。
      * 在线立即发送时马上在对话流末尾插入乐观 `.User` 气泡（前缀 `optimistic:`），
@@ -2192,6 +2199,7 @@ class SessionModel(
      * Nothing goes while the session is being handed to another agent, or it would reach the old one.
      */
     fun send(steerNow: Boolean = false) {
+        if (waitingForGroupPermissions()) return
         val cur = _state.value
         if (!cur.hasDraftPayload || cur.uploading > 0 || cur.handingOver) return
 
@@ -2711,7 +2719,7 @@ class SessionModel(
         scope.launch {
             try {
                 val taken = HashSet<String>()
-                while (host.isOnline) {
+                while (host.isOnline && !waitingForGroupPermissions()) {
                     val next = _state.value.unsent.firstOrNull { it.failure == null } ?: break
                     val to = next.handoffBotId ?: ref.sessionId
                     val beforeSend = next.send
@@ -2750,6 +2758,7 @@ class SessionModel(
                             SentMark.Delivery.MISSING -> Unit
                         }
                     }
+                    if (waitingForGroupPermissions()) break
                     if (deliver(track(ready))) continue
                     val waiting = _state.value.unsent.filter { it.failure == null }
                     if (waiting.any { it.id == ready.id }) break
@@ -2778,6 +2787,7 @@ class SessionModel(
     }
 
     fun retryUnsent(id: String) {
+        if (waitingForGroupPermissions()) return
         editDraft {
             it.copy(unsent = it.unsent.map { m -> if (m.id == id) m.copy(failure = null, sent = null) else m })
         }

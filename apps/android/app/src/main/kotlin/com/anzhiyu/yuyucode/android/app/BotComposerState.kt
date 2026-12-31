@@ -952,6 +952,11 @@ class BotComposerController(
             val found = cur.unsent.firstOrNull { it.id == id } ?: return
             val request = cur.unsentStarts[id] ?: return
             if (cur.sending) return
+            val live = host.state.value
+            if (live.waitingForGroupPermissions(request.chatId?.let { live.bot(botId)?.chat(it) })) {
+                onFailure(YuyuStrings.t("Syncing group permissions"))
+                return
+            }
             if (!host.isOnline) {
                 offline = true
             } else {
@@ -1083,6 +1088,10 @@ class BotComposerController(
                 val live = host.state.value
                 val liveBot = live.bots.firstOrNull { it.id == botId }
                 val current = liveBot ?: bot
+                if (live.waitingForGroupPermissions(chatId?.let { current?.chat(it) ?: bot?.chat(it) })) {
+                    failure = YuyuStrings.t("Syncing group permissions")
+                    return@update cur
+                }
                 val agent = current?.let { cur.effectiveAgentId(it) } ?: cur.agentId
                 val entries = live.agentOptions.takeIf { list -> list.any { it.agentId == agent } } ?: agentOptions
                 val plan = resolveStartPlan(cur, current, entries)

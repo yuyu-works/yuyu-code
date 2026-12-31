@@ -224,6 +224,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChannelBindingPatch
 import com.anzhiyu.yuyucode.kit.model.BotChannelConfigPatch
 import com.anzhiyu.yuyucode.kit.model.BotChannelTestResult
 import com.anzhiyu.yuyucode.kit.model.BotChannelView
+import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatPage
 import com.anzhiyu.yuyucode.kit.model.BotChatStart
 import com.anzhiyu.yuyucode.kit.model.BotChatsResult
@@ -476,6 +477,7 @@ data class HostUiState(
     val supportsPersonalAgent: Boolean = false,
     /** Whether the computer has sent its Bots on this connection, so that no [bots] means it has none. */
     val hasSyncedBots: Boolean = false,
+    val botListReadFailed: Boolean = false,
     val personalBotId: String? = null,
     val botRoutingMode: BotRoutingMode = BotRoutingMode.AUTO,
     /**
@@ -605,6 +607,9 @@ data class HostUiState(
 
     /** Looks up a Bot by id. */
     fun bot(botId: String): BotView? = bots.firstOrNull { it.id == botId }
+
+    fun waitingForGroupPermissions(chat: BotChat?): Boolean =
+        linkVisual == HostLinkVisual.Online && !hasSyncedBots && chat?.isOutsideGroup == true
 
     /** The agent a routine's next run uses, its Bot's while it follows the Bot. */
     fun runAgentId(routine: Routine): String = routine.runAgentId(routine.botId?.let(::bot))
@@ -1725,6 +1730,8 @@ class HostModel(
 
     // A resumed socket can keep connectionEpoch even when an entire outage fits in one frame.
     @Volatile private var uninterruptedLink = Any()
+    internal val botConnection: Any?
+        get() = uninterruptedLink.takeIf { isOnline && state.value.hasSyncedBots }
     internal val voiceConnection: Any?
         get() = if (isOnline) uninterruptedLink else null
 
@@ -2070,8 +2077,8 @@ class HostModel(
     }
 
     private fun applyConnectionState(st: ConnectionState, shouldRefreshIfOnline: Boolean) {
+        uninterruptedLink = Any()
         if (st !is ConnectionState.Online || shouldRefreshIfOnline) {
-            uninterruptedLink = Any()
             sidebarPinsRead.incrementAndGet()
             localBotPins = false
         }
@@ -2089,12 +2096,12 @@ class HostModel(
         // Update session watch and Bot visibility subscriptions before emitting Online/connectionEpoch
         // so observers awaiting `flush(...)` on reconnect always follow the re-sent RPCs.
         if (st is ConnectionState.Online) {
+            if (hasSyncedBotList) {
+                botListStaleSinceMs = _state.value.disconnectedAtMs ?: nowMs()
+                hasSyncedBotList = false
+            }
             if (shouldRefreshIfOnline) {
                 hasLiveSessions = false
-                if (hasSyncedBotList) {
-                    botListStaleSinceMs = _state.value.disconnectedAtMs ?: nowMs()
-                    hasSyncedBotList = false
-                }
                 readAhead?.connected()
                 sessionWatches.reconnected()
                 botScreens.reconnected()
@@ -2146,6 +2153,8 @@ class HostModel(
             }
             val updated = cur.copy(
                 linkVisual = visual,
+                hasSyncedBots = false,
+                botListReadFailed = false,
                 boardRoundPending = when (st) {
                     is ConnectionState.Online, is ConnectionState.Connecting -> null
                     is ConnectionState.Reconnecting -> cur.boardRoundPending ?: true
@@ -2181,7 +2190,6 @@ class HostModel(
                         sessionViewers = emptyMap(),
                         appIssue = null,
                         connectionEpoch = it.connectionEpoch + 1L,
-                        hasSyncedBots = false,
                         hostSettingsLoaded = false,
                         settingsReadFinished = false,
                         settingsReadFailed = false,
@@ -2220,7 +2228,12 @@ class HostModel(
                 }
                 if (botOrderUnsent) settleBotOrder()
                 // A failure can invalidate the list even when the host resumes the same session.
-                if (sessionsNeedsBaselineSync) scheduleRefresh() else resumePendingConflictRetryIfNeeded()
+                if (sessionsNeedsBaselineSync) {
+                    scheduleRefresh()
+                } else {
+                    resumePendingConflictRetryIfNeeded()
+                    scope.launch { refreshBots() }
+                }
                 if (pendingBotReplyCatchUp) {
                     resumedCatchUpJob?.cancel()
                     resumedCatchUpJob = scope.launch {
@@ -3103,6 +3116,7 @@ class HostModel(
         var startAgentProvidersRev = 0L
         val startSessionsSyncEpoch = sessionsSyncEpoch.get()
         val startConnectionEpoch = state.value.connectionEpoch
+        val botLink = uninterruptedLink
         val pinsRead = if (ListDomain.PROJECTS in domains) sidebarPinsRead.incrementAndGet() else null
         val botsAskedAt = AtomicLong(hostCache.botChatsTaken)
         // Always buffer concurrent session events so high-frequency session.summary updates from active
@@ -3386,7 +3400,7 @@ class HostModel(
             }
         }
         var botSnapshotReconcile: Pair<Map<String, BotView>, Map<String, BotView>>? = null
-        if (ListDomain.BOTS in domainsToApply) {
+        if (ListDomain.BOTS in domainsToApply && botLink === uninterruptedLink) {
             var botsUpdated = false
             val previousBots = hostCache.bots.toMap()
             fetched.bots?.onSuccess {
@@ -3395,7 +3409,10 @@ class HostModel(
                 anyCoreApplied = true
                 anyDataApplied = true
             }?.onFailure {
-                if (!allowFallbackMerge && it !is CancellationException) failedRetryDomains.add(ListDomain.BOTS)
+                if (it !is CancellationException) {
+                    botListFailed(botLink)
+                    if (!allowFallbackMerge) failedRetryDomains.add(ListDomain.BOTS)
+                }
             }
             fetched.botGroups?.onSuccess {
                 hostCache.loadBotGroups(it)
@@ -3797,6 +3814,7 @@ class HostModel(
         val enabledAgents = hostCache.agents.filter { it.disabled != true }
         val visibleAgents = enabledAgents.filter { it.hidden != true }
         val limits = visibleAgents.flatMap { it.limits }
+        val resumeGroups = hasSyncedBotList && isOnline && !_state.value.hasSyncedBots
         val orderedBots = BotView.homeOrdered(hostCache.bots.values.toList())
         for (bot in orderedBots) {
             val versionKey = botAvatarSnapshotKey(bot) ?: continue
@@ -3808,7 +3826,8 @@ class HostModel(
                 sessionListPending = sessionsNeedsBaselineSync,
                 tasks = hostCache.tasks.values.toList(),
                 bots = orderedBots,
-                hasSyncedBots = hasSyncedBotList,
+                hasSyncedBots = hasSyncedBotList && it.linkVisual == HostLinkVisual.Online,
+                botListReadFailed = !hasSyncedBotList && it.botListReadFailed,
                 botRequests = hostCache.botRequests.values.sortedByDescending { req -> req.updatedAt },
                 botChannels = hostCache.botChannels,
                 botPins = hostCache.botPins,
@@ -3827,6 +3846,13 @@ class HostModel(
                 planLimits = limits,
                 loaded = hostCache.loaded,
             )
+        }
+        if (resumeGroups) {
+            sessionModels.values.toList().forEach { model ->
+                if (model.state.value.unsent.any { it.failure == null } &&
+                    orderedBots.any { it.chatForSessionId(model.ref.sessionId)?.isOutsideGroup == true }
+                ) model.flushOfflineOutbox()
+            }
         }
         readClockIfNeeded()
     }
@@ -6348,15 +6374,31 @@ class HostModel(
         }
     }
 
+    private fun botListFailed(link: Any) {
+        _state.update {
+            if (link === uninterruptedLink && it.linkVisual == HostLinkVisual.Online && !it.hasSyncedBots) {
+                it.copy(botListReadFailed = true)
+            } else it
+        }
+    }
+
     /** Refreshes the full Bot list, requests, and installed channel plugins (`bots.list`). */
     suspend fun refreshBots(): Result<BotList> = runCatching {
         val resetGen = refreshResetGeneration.get()
+        val botLink = uninterruptedLink
         val previousBots = hostCache.bots.toMap()
         botScreens.settle()
         if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot list belongs to an earlier connection")
         val askedAt = hostCache.botChatsTaken
-        val list = client.bots()
-        if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot list belongs to an earlier connection")
+        val list = try {
+            client.bots()
+        } catch (error: Exception) {
+            if (error !is CancellationException) botListFailed(botLink)
+            throw error
+        }
+        if (refreshResetGeneration.get() != resetGen || botLink !== uninterruptedLink) {
+            throw CancellationException("Bot list belongs to an earlier connection")
+        }
         hostCache.loadBots(list, askedAt)
         if (isOnline) {
             for (botId in botScreens.shownBotIds) {
@@ -6384,12 +6426,15 @@ class HostModel(
     /** Refreshes a single Bot snapshot (`bots.get`). */
     suspend fun refreshBot(botId: String): Result<BotView> = runCatching {
         val resetGen = refreshResetGeneration.get()
+        val botLink = uninterruptedLink
         val previousBot = hostCache.bots[botId]
         botScreens.settle()
         if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot snapshot belongs to an earlier connection")
         val askedAt = hostCache.botChatsTaken
         val fresh = client.bot(botId)
-        if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot snapshot belongs to an earlier connection")
+        if (refreshResetGeneration.get() != resetGen || botLink !== uninterruptedLink) {
+            throw CancellationException("Bot snapshot belongs to an earlier connection")
+        }
         val shown = if (isOnline && fresh.unread && botScreens.isShowing(botId)) {
             fresh.copy(unread = false)
         } else {
