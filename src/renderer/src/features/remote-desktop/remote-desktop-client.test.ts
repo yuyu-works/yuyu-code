@@ -3415,7 +3415,12 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot()).toMatchObject({ mode: 'view', watchOnly: 'owner' })
     expect(pane.style.cursor).toBe('')
     mode('view')
+    // Changing pane mode alone is not a successful takeover.
+    const before = t.fake.sent.length
     await setRemoteDesktopMode('pointer', 'control')
+    expect(t.snapshot().watchOnly).toBe('owner')
+    expect(t.fake.sent).toHaveLength(before)
+    await toggleRemoteDesktopReadOnly('pointer')
     mode('control')
     expect(pane.style.cursor).toBe('text')
     const full = { style: { cursor: '' } }
