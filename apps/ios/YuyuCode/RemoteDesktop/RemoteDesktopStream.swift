@@ -80,6 +80,8 @@ final class RemoteDesktopStream {
   @ObservationIgnored var onStopScrollGlide: (() -> Void)?
   /// Flushes any waiting canvas tap or buffered pointer move before an external button or key acts.
   @ObservationIgnored var onSettleTap: (() -> Void)?
+  /// The same display may return before the canvas sees any change in SwiftUI.
+  @ObservationIgnored var onDiscardTouches: (() -> Void)?
 
   func stopScrollGlide() {
     onStopScrollGlide?()
@@ -516,6 +518,7 @@ final class RemoteDesktopStream {
   func releaseInput() {
     stopScrollGlide()
     inputs.clear()
+    onDiscardTouches?()
     releaseHeldButtons()
     sendReleases(hardwareKeys.releaseAll())
     stickyModifiers.clear()

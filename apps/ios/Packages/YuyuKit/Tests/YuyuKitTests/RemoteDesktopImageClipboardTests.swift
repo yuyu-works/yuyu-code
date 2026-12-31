@@ -111,6 +111,7 @@ private let png = Data(
   var wire: [UInt32] = []
   var frames: [RDClipFrame] = []
   var notices: [RemoteDesktopViewerClipboard.Notice?] = []
+  var screen = RemoteDesktopDisplaySwitch()
   var pictures = 0
   var controls = 0
   var live = false
@@ -234,8 +235,20 @@ private let png = Data(
         phone.receive(event, from: session)
         switch event {
         case .phase(.live, _): live = true
-        case .control: controls += 1
-        case .video: pictures += 1
+        case .control(let control):
+          let change = screen.receive(control, foreground: true)
+          if change.releaseInput {
+            phone.cancel()
+            _ = surface.handleEnvironmentChange(
+              modeChanged: false, countsChanged: false, controlChanged: true,
+              displayChanged: true, countsClicks: context.countsClicks)
+            left = RemoteDesktopLeftKey()
+            buttons.forget()
+          }
+          controls += 1
+        case .video:
+          screen.rendered()
+          pictures += 1
         default: break
         }
       }
@@ -1538,6 +1551,61 @@ private let png = Data(
         #expect(clicks.last?["modifiers"] == ["shift"] && !host.sticky.hasActiveModifiers)
       }
     }
+  }
+
+  @Test(arguments: ["button", "direct", "trackpad"], ["empty", "notice", "noMetadata"])
+  func pictureLossDropsWaitingClicksBeforeAnotherFrame(_ source: String, loss: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    let monitor: JSONValue = ["id": 8, "index": 0, "width": 640, "height": 480]
+    let restored: JSONValue = ["type": "displays.changed", "displays": [monitor], "activeDisplayIndex": 0]
+    if loss != "noMetadata" { try await host.say(restored) }
+    try await host.exchange()
+    #expect(!host.screen.needsPicture)
+    host.tap(source)
+    #expect(host.surface.hasPendingClick || host.left.hasPendingClick)
+    if loss == "notice" {
+      try await host.say(["type": "notice", "code": "no_active_display", "message": "gone"])
+    } else {
+      try await host.say(["type": "displays.changed", "displays": [], "activeDisplayIndex": 0])
+    }
+    #expect(host.screen.needsPicture && !host.surface.hasPendingClick && !host.left.hasPendingClick)
+    try await host.say(restored)
+    try await host.exchange()
+    try await eventually { host.pictures == 2 }
+    host.expireClicks()
+    try await host.flushInput()
+    #expect(!host.messages.contains { $0["event"]?["kind"] == "mouseButton" })
+    host.tap(source)
+    host.expireClicks()
+    try await host.flushInput()
+    #expect(host.messages.filter { $0["event"]?["action"] == "click" }.count == 1)
+  }
+
+  @Test(arguments: ["direct", "trackpad"])
+  func pictureLossEndsClickCountsOnTheSameDisplay(_ source: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    host.surface = RemoteDesktopCanvasTouch(countsClicks: true)
+    host.buttons.countsClicks = true
+    host.context.countsClicks = true
+    try await host.exchange()
+    host.tap(source)
+    let before = host.left.down(.counted, at: 1)
+    #expect(before == [.press])
+    _ = host.left.up(at: 1.04)
+    try await host.say(["type": "notice", "code": "display_asleep", "message": "asleep"])
+    try await host.say(["type": "notice", "code": "display_ready", "message": "ready"])
+    try await host.exchange()
+    try await eventually { host.pictures == 2 }
+    let after = host.left.down(.counted, at: 1.1)
+    #expect(after == [.press])
+    host.tap(source, at: 1.1)
+    try await host.flushInput()
+    let counts = host.messages.compactMap { $0["event"]?["clicks"]?.intValue }
+    #expect(counts == [1, 1])
   }
 
   @Test func recognizesImageReceipts() throws {

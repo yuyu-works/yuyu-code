@@ -181,9 +181,11 @@ final class RemoteDesktopCanvasUIView: UIView {
     if window != nil {
       stream.onStopScrollGlide = { [weak self] in self?.stopScrollGlide() }
       stream.onSettleTap = { [weak self] in self?.settleTap() }
+      stream.onDiscardTouches = { [weak self] in self?.discardTouches() }
     } else {
       stream.onStopScrollGlide = nil
       stream.onSettleTap = nil
+      stream.onDiscardTouches = nil
       surfaceGesture.tearDown()
     }
   }
@@ -194,6 +196,15 @@ final class RemoteDesktopCanvasUIView: UIView {
 
   private func settleTap() {
     surfaceGesture.settleTap()
+  }
+
+  private func discardTouches() {
+    // The stream releases held buttons and cursor control itself. Never flush a waiting tap here.
+    _ = surfaceGesture.handleEnvironmentChange(
+      modeChanged: false, countsChanged: false, controlChanged: true, displayChanged: true, countsClicks: countsClicks)
+    isTrackpadDragging = false
+    isDirectDragging = false
+    isPanTrackingTrackpad = false
   }
 
   func update(
@@ -298,7 +309,7 @@ final class RemoteDesktopCanvasUIView: UIView {
   private func touchContext() -> RemoteDesktopCanvasTouch.Context {
     RemoteDesktopCanvasTouch.Context(
       isTrackpad: touchMode == .trackpad,
-      canControl: canControl,
+      canControl: canControl && stream.canControl,
       countsClicks: countsClicks,
       holdsMouseKey: stream.holdsMouseKey,
       isMac: hostIsMacOS,
