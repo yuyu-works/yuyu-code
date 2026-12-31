@@ -177,6 +177,18 @@ final class UsagePageModel {
 
   // MARK: Filters
 
+  func showRecentCost() {
+    let previous = ask
+    resetFiltersForHostChange()
+    scope = .computer
+    range = .days(30)
+    Self.keptRange = range
+    cacheSelected = false
+    metric = .cost
+    Self.keptMetric = metric
+    if previous == ask { draw() } else { load() }
+  }
+
   func choose(range next: UsageRange) {
     guard next != range || window != nil else { return }
     window = nil
@@ -927,7 +939,8 @@ final class UsagePageModel {
       return
     }
     self.page = rawPage.exportable ? rawPage : nil
-    let currencies = rawPage.summary.currencyTotals(agent: nil).pricedCurrencies.map(\.currency)
+    let totals = UsageBoard.periodParts(rawPage, window: ask.span != nil)
+    let currencies = UsageWords.ordered(totals.pricedCurrencies).map(\.currency)
     let activeCurrency = currency.flatMap { currencies.contains($0) ? $0 : nil } ?? currencies.first ?? "USD"
     let rawModels = ask.model == nil ? nil : merge { own($0, $1.models) }.page
     let rawProjects = ask.project == nil ? nil : merge { own($0, $1.projects) }.page
@@ -944,11 +957,10 @@ final class UsagePageModel {
     let metricWide = rawWide.selectingCost(activeCurrency)
     let metricModels = rawModels?.selectingCost(activeCurrency)
     let metricProjects = rawProjects?.selectingCost(activeCurrency)
-    let metricEarlier = mergedEarlier?.selectingCost(activeCurrency)
     boardRecords = records
     board = UsageBoard(
       ask: ask, page: metricPage, wide: metricWide, models: metricModels, projects: metricProjects,
-      earlier: metricEarlier, focus: focus, metric: metric, names: names, now: Self.now,
+      earlier: mergedEarlier, focus: focus, metric: metric, names: names, now: Self.now,
       rawPage: rawPage, rawWide: rawWide, rawModels: rawModels, rawProjects: rawProjects,
       currencies: currencies, currency: activeCurrency, catalog: catalog.isEmpty ? names.order : catalog)
   }

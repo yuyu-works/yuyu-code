@@ -35,14 +35,13 @@ struct UsageTrendCard: View {
     let plot = UsagePlot(board: board, measure: measure)
     UsageCard(title: Text(verbatim: heading)) {
       if measure == .cost && board.currencies.count > 1 {
-        PopButton {
-          board.currencies.map { currency in
-            .row(currency, on: currency == board.currency) { model.choose(currency: currency) }
-          }
-        } label: {
-          Text(verbatim: board.currencySymbols.symbol(board.currency) + " ⌄").font(Typography.facts).foregroundStyle(
-            UsageStyle.blue)
-        }
+        Segmented(
+          selection: Binding(get: { board.currency }, set: { model.choose(currency: $0) }),
+          options: board.currencies, small: true, track: UsageStyle.track(),
+          thumb: UsageStyle.pair(0xffffff, 0x4b4b50)
+        ) { code in
+          Text(verbatim: board.currencySymbols.symbol(code))
+        }.frame(maxWidth: 120)
       }
       if let average = plot.average {
         HStack(spacing: 4) {

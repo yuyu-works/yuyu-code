@@ -113,9 +113,7 @@ struct UsageView: View {
             QuotaView(
               board: quota, spending: model.spending, selected: $selected,
               statistics: {
-                model.resetFiltersForHostChange()
-                model.choose(range: .days(30))
-                model.measure = .cost
+                model.showRecentCost()
                 show(.stats)
               }, hosts: hosts, oneHost: hosts.count == 1,
               sort: Binding(get: { sort }, set: { storedSort = $0 }), opened: $opened,

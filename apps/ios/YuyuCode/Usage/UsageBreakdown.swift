@@ -44,8 +44,14 @@ struct UsageBreakdownCard: View {
   @State private var expanded = false
   @Environment(\.dynamicTypeSize) private var type
 
+  private var available: [UsageGroup] {
+    UsageGroup.allCases.filter { board.rows[$0]?.isEmpty == false }
+  }
+
+  private var current: UsageGroup { available.contains(group) ? group : available.first ?? group }
+
   var body: some View {
-    let rows = board.rows[group] ?? []
+    let rows = board.rows[current] ?? []
     let sorted = cache ? rows.sorted { ($0.cacheShare ?? -1) > ($1.cacheShare ?? -1) } : rows
     let total = rows.reduce(0) { $0 + $1.value }
     if !rows.isEmpty {
@@ -74,7 +80,8 @@ struct UsageBreakdownCard: View {
 
   private var selector: some View {
     Segmented(
-      selection: $group, options: UsageGroup.allCases, small: true, track: UsageStyle.track(),
+      selection: Binding(get: { current }, set: { group = $0 }), options: available, small: true,
+      track: UsageStyle.track(),
       thumb: UsageStyle.pair(0xffffff, 0x4b4b50)
     ) { item in
       switch item {
@@ -86,7 +93,7 @@ struct UsageBreakdownCard: View {
   }
 
   private func rest(_ count: Int) -> Text {
-    switch group {
+    switch current {
     case .model: Text("\(count) other models")
     case .project: Text("\(count) other projects")
     case .agent: Text("\(count) more agents", tableName: "Yuyu")
@@ -94,7 +101,7 @@ struct UsageBreakdownCard: View {
   }
 
   private func name(_ row: UsageBoard.Row) -> String {
-    switch group {
+    switch current {
     case .model: row.name.map { names.safe($0) } ?? String(localized: "Unknown model")
     case .project: row.id.isEmpty ? String(localized: "No project") : names.projectName(row.id)
     case .agent: names.agentName(row.id)
@@ -112,7 +119,7 @@ struct UsageBreakdownCard: View {
         ? board.format(row.cost, .cost) : board.format(row.value, board.metric == .tokens ? .tokens : .requests)
     let secondary = board.kind == .cost ? UsageFormat.tokenFigure(Double(row.tokens)) : cost
     return Button {
-      drill(group, row)
+      drill(current, row)
     } label: {
       VStack(spacing: 7) {
         HStack(alignment: .firstTextBaseline, spacing: 6) {

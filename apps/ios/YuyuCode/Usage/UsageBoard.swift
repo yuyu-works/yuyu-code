@@ -75,6 +75,15 @@ struct UsageBoard {
   var kind: UsageMetric.Kind { metric.kind(ask.scope) }
   var empty: Bool { parts.total == 0 && parts.requests == 0 }
 
+  static func periodParts(_ page: UsagePage, window: Bool) -> TokenParts {
+    if window, let hours = page.hours {
+      return hours.summary.currencyTotals(agent: nil)
+    }
+    return page.days(agent: nil).reduce(into: TokenParts()) { totals, day in
+      if day.day >= page.range.from && day.day < page.range.to { totals.add(day.parts) }
+    }
+  }
+
   init(
     ask: UsageAsk, page: UsagePage, wide: UsagePage, models: UsagePage?, projects: UsagePage?, earlier: UsageSummary?,
     focus: UsageFocus?, metric: UsageMetric, names: UsageNames, now: Double,
@@ -127,7 +136,9 @@ struct UsageBoard {
       if ask.span == nil, ask.range == .days(1) {
         earlier.map { $0.days.reduce(into: TokenParts()) { $0.add($1.parts) } }
       } else if let before, let first = page.summary.first, calendar.day(of: first) <= before.from {
-        days.filter { $0.day >= before.from && $0.day < before.to }.reduce(into: TokenParts()) { $0.add($1.parts) }
+        unprojected.days(agent: nil).filter { $0.day >= before.from && $0.day < before.to }.reduce(into: TokenParts()) {
+          $0.add($1.parts)
+        }
       } else {
         nil
       }
@@ -353,10 +364,14 @@ enum UsageWords {
   }
 
   /// Formats one or more per-currency totals without adding distinct currencies together.
+  static func ordered(_ entries: [UsageCurrencyParts]) -> [UsageCurrencyParts] {
+    entries.sorted { $0.currency == "CNY" && $1.currency != "CNY" }
+  }
+
   static func costSummary(_ currencies: [UsageCurrencyParts], fallback: Double? = nil, symbols: UsageCurrencySymbols)
     -> String?
   {
-    let items = currencies.compactMap { entry in
+    let items = ordered(currencies).compactMap { entry in
       entry.parts.cost.map { UsageFormat.cost($0, entry.currency, symbols: symbols) }
     }
     if !items.isEmpty { return items.joined(separator: " + ") }
@@ -373,7 +388,7 @@ enum UsageWords {
   static func costShortSummary(
     _ currencies: [UsageCurrencyParts], fallback: Double? = nil, symbols: UsageCurrencySymbols
   ) -> String? {
-    let items = currencies.compactMap { entry in
+    let items = ordered(currencies).compactMap { entry in
       entry.parts.cost.map { costShort($0, entry.currency, symbols: symbols) }
     }
     if !items.isEmpty { return items.joined(separator: " + ") }
@@ -384,7 +399,7 @@ enum UsageWords {
   static func savedSummary(_ currencies: [UsageCurrencyParts], fallback: Double = 0, symbols: UsageCurrencySymbols)
     -> String?
   {
-    let items = currencies.compactMap { entry -> String? in
+    let items = ordered(currencies).compactMap { entry -> String? in
       guard entry.parts.cacheSaved >= 0.01 else { return nil }
       return costShort(entry.parts.cacheSaved, entry.currency, symbols: symbols)
     }
