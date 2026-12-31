@@ -715,7 +715,10 @@ export class ChannelReplies {
     }
     if (edited) {
       // An older screen can approve only the text it was shown.
-      this.waiting.set(bot.id, waiting.map((item) => (item === stored ? reply : item)))
+      this.waiting.set(
+        bot.id,
+        waiting.map((item) => (item === stored ? reply : item)),
+      )
     }
     try {
       await host.flushReplies()
@@ -723,7 +726,10 @@ export class ChannelReplies {
       // Leave the saved card usable. The editor keeps its draft when sending fails.
       const current = this.waiting.get(bot.id)
       if (edited && current?.includes(reply)) {
-        this.waiting.set(bot.id, current.map((item) => (item === reply ? stored : item)))
+        this.waiting.set(
+          bot.id,
+          current.map((item) => (item === reply ? stored : item)),
+        )
       }
       throw error
     }

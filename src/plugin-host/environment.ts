@@ -695,7 +695,8 @@ export class PluginEnvironment {
         this.finish(id)
         this.options.log('warn', `"${name}" did not answer within ${answerMs} ms`, 'host')
         // A listener can fail while another is still running.
-        if (pending.replyErrors?.length) return resolve({ answers: [], errors: pending.replyErrors })
+        if (pending.replyErrors?.length)
+          return resolve({ answers: [], errors: pending.replyErrors })
         reject(failure('timeout', `The plugin did not answer within ${answerMs} ms`))
       }
       const pending: PendingCall = {
