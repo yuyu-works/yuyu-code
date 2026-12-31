@@ -16,6 +16,7 @@ import {
   DEVICE_ID,
   isDesktopPairingDevice,
   isDiscoveryApprovalDevice,
+  isMobileApprovalDevice,
   isWebAdminDevice,
   type PairedDevice,
 } from '@shared/remote/device'
@@ -862,13 +863,11 @@ export class HostAdmin {
       }
       case 'settings.removeAgent': {
         const { agentId, trash, permanent, expectedLoginId } = fields(params)
-        await agentFolders.remove(
-          agentId,
-          trash,
-          permanent === undefined ? undefined : { permanent },
-          expectedLoginId,
-          this.deps.agentStatuses,
-        )
+        const mobile = isMobileApprovalDevice(this.deviceOf(deviceId))
+        const options = permanent === undefined ? undefined : { permanent }
+        const statuses = this.deps.agentStatuses ?? (async () => [])
+        const check = mobile || expectedLoginId !== undefined ? statuses : undefined
+        await agentFolders.remove(agentId, trash, options, expectedLoginId, check)
         return null
       }
       case 'settings.setAgentBinary': {

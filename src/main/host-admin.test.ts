@@ -745,7 +745,8 @@ describe('host-admin-remote', () => {
     const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
     const remove = (login: string) => {
       const hash = createHash('sha256').update(`${agentId}\n${login}`).digest(encoding)
-      return admin.answer(CALLER_ID, 'settings.removeAgent', {
+      const phone = encoding === 'hex' ? ANDROID_ID : OTHER_ID
+      return admin.answer(phone, 'settings.removeAgent', {
         agentId,
         trash: false,
         expectedLoginId: `legacy:${hash}`,
@@ -759,6 +760,25 @@ describe('host-admin-remote', () => {
     await settings.flush()
   })
 
+  it('checks older phones separately from web registration management', async () => {
+    const settings = await SettingsStore.load(dir)
+    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
+    const agentId = await agentFolders.add('codex', 'Work', null)
+    const current = { id: agentId, registered: true, account: { id: 'current' } } as AgentStatus
+    const agentStatuses = vi.fn(async () => [current])
+    const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
+    const remove = (device: string) =>
+      admin.answer(device, 'settings.removeAgent', { agentId, trash: false })
+    for (const phone of [OTHER_ID, ANDROID_ID, HARMONY_ID]) {
+      expect(await remove(phone)).toHaveProperty('error.code', 'invalid_params')
+    }
+    expect(settings.get().addedAgents).toMatchObject([{ id: agentId }])
+    agentStatuses.mockClear()
+    expect(await remove(CALLER_ID)).toEqual({ result: null })
+    expect(agentStatuses).not.toHaveBeenCalled()
+    await settings.flush()
+  })
+
   it('refuses to remove a registration whose login changed after confirmation', async () => {
     const settings = await SettingsStore.load(dir)
     const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
@@ -767,13 +787,10 @@ describe('host-admin-remote', () => {
     const agentStatuses = async (): Promise<AgentStatus[]> => [current]
     const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
     const remove = (expectedLoginId: string) =>
-      admin.answer(CALLER_ID, 'settings.removeAgent', { agentId, trash: false, expectedLoginId })
+      admin.answer(OTHER_ID, 'settings.removeAgent', { agentId, trash: false, expectedLoginId })
 
     expect(
-      await admin.answer(CALLER_ID, 'settings.removeAgent', { agentId, trash: false }),
-    ).toHaveProperty('error.code', 'invalid_params')
-    expect(
-      await admin.answer(CALLER_ID, 'settings.removeAgent', {
+      await admin.answer(OTHER_ID, 'settings.removeAgent', {
         agentId,
         trash: true,
         expectedLoginId: 'new',
