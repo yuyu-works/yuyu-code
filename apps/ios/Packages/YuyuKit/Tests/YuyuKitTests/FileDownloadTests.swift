@@ -39,14 +39,13 @@ import Testing
           .first { $0.lastPathComponent.hasPrefix(prefix) && files.fileExists(atPath: $0.appending(path: name).path) }
         switch scenario {
         case .missing, .legacy: return ["kind": "not_found"]
-        case .empty: return ["kind": "granted", "size": 5, "offset": 2, "length": 0, "bytes": .bytes(Data())]
         case .disconnected: throw HostRequestError(code: "offline", message: "Disconnected")
         case .conflict: throw HostRequestError(code: "conflict", message: "Changed")
-        case .complete, .growing, .rewritten, .replaced: break
+        case .empty, .complete, .growing, .rewritten, .replaced: break
         }
       }
       let source = Data((scenario == .growing && offset > 0 ? "abcdef" : "abcde").utf8)
-      let bytes = Data(source.dropFirst(offset).prefix(length))
+      let bytes = scenario == .empty && offset > 0 ? Data() : Data(source.dropFirst(offset).prefix(length))
       return [
         "kind": "granted", "name": .string(name), "size": .int(source.count),
         "mtimeMs": .int(offset > 0 && (scenario == .rewritten || scenario == .growing) ? 200 : 100),
