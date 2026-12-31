@@ -132,6 +132,9 @@ internal class RemoteDesktopInput(
                     button, RemoteDesktopMouseAction.DOWN, x, y, modifiers, clicksOf(button),
                 ),
             )
+        } else if (source == Source.MOUSE && x != null && y != null) {
+            // The button is held, but its new location still belongs to this press.
+            ordered(RemoteDesktopInputEvent.MouseMove(x, y))
         }
         sources.add(source)
     }

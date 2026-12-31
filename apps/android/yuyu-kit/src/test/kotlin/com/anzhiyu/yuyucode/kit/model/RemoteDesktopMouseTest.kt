@@ -95,6 +95,14 @@ class RemoteDesktopMouseTest {
     }
 
     @Test
+    fun synthesizedEnterCannotConsumeTheFirstPress() {
+        point(Kind.ENTER, 2)
+        point(Kind.BUTTON, 2)
+        point(Kind.BUTTON)
+        assertEquals(listOf(RIGHT to DOWN, RIGHT to UP), buttons.map { it.button to it.action })
+    }
+
+    @Test
     fun modernClicksStayPairedAndOldComputersSeeOnlyExistingFields() {
         repeat(3) {
             point(Kind.EXIT)

@@ -74,6 +74,7 @@ internal class DesktopMouseSurface(
     private var pan: Job? = null
     private var deviceId: Int? = null
     private var devices = emptySet<Int>()
+    private var unplugged: Int? = null
     var connected by mutableStateOf(false)
         private set
     var overPicture by mutableStateOf(false)
@@ -103,12 +104,14 @@ internal class DesktopMouseSurface(
     fun devices(ids: Set<Int>) {
         val active = deviceId
         if (active != null && active in devices && active !in ids) removed(active)
+        if (unplugged?.let { it in ids } == true) unplugged = null
         devices = ids
         connected = devices.isNotEmpty() || deviceId != null
     }
 
     fun removed(id: Int) {
         if (id == deviceId) {
+            unplugged = id
             stop()
             deviceId = null
         }
@@ -158,7 +161,9 @@ internal class DesktopMouseSurface(
         val change = event.changes.firstOrNull { it.type == PointerType.Mouse } ?: return
         val cancelled = change.isConsumed && !change.pressed && change.previousPressed
         change.consume()
+        if (nativeDevice == unplugged) return
         if (cancelled) return stop()
+        if (deviceId != nativeDevice && (event.type == PointerEventType.Release || event.type == PointerEventType.Exit)) return
         if (deviceId != null && deviceId != nativeDevice) stop()
         deviceId = nativeDevice
         connected = true

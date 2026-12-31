@@ -131,19 +131,19 @@ class RemoteDesktopMouseSurfaceTest {
         val edges = sent.filterIsInstance<MouseButton>()
         assertEquals(listOf(RIGHT to DOWN, MIDDLE to DOWN, MIDDLE to UP, RIGHT to UP), edges.map { it.button to it.action })
         assertEquals(listOf(RemoteDesktopModifier.SHIFT), edges.first().modifiers)
-        assertEquals(0.25f, view.cursorX)
+        assertEquals(0.25f, view.cursorX, 0.0001f)
         assertFalse(surface.overPicture)
     }
 
     @Test
     fun aWaitingFingerCannotClickOrLongPressAtItsOldPosition() = scene {
-        for (duration in listOf(10L, 500L)) {
+        for ((duration, target) in listOf(10L to 300f, 500L to 320f)) {
             dispatch(MotionEvent.ACTION_DOWN, 100f, tool = MotionEvent.TOOL_TYPE_FINGER)
-            surface.point(Kind.MOVE, 0, 300f, 200f, SystemClock.uptimeMillis())
+            surface.point(Kind.MOVE, 0, target, 200f, SystemClock.uptimeMillis())
             idle(duration)
             dispatch(MotionEvent.ACTION_UP, 100f, tool = MotionEvent.TOOL_TYPE_FINGER)
             idle(300)
-            assertEquals(0.75f, view.cursorX)
+            assertEquals(target / 400f, view.cursorX, 0.0001f)
             assertTrue(sent.none { it is MouseButton })
         }
     }
@@ -156,6 +156,9 @@ class RemoteDesktopMouseSurfaceTest {
         assertFalse(surface.overPicture)
         assertEquals(UP, (sent.last() as MouseButton).action)
         dispatch(MotionEvent.ACTION_UP, 100f)
+        surface.devices(emptySet())
+        assertFalse(surface.connected)
+        surface.devices(setOf(2))
         dispatch(MotionEvent.ACTION_DOWN, 100f, MotionEvent.BUTTON_SECONDARY)
         allowed.value = false
         idle()

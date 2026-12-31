@@ -532,6 +532,12 @@ internal class RemoteDesktopSessionController(
         get() = !stopped && !pausedByLifecycle && _uiState.value.canControl &&
             (binarySession?.let { !it.isClosed && it.pendingMode != RemoteDesktopMode.VIEW } ?: usingLegacyRpc)
 
+    /** A pause or handoff may already have released the screen's button. */
+    fun sendScreenInput(event: RemoteDesktopInputEvent) {
+        if (event is RemoteDesktopInputEvent.MouseButton && event.isRelease() && event.button !in heldButtons) return
+        sendInput(event)
+    }
+
     /** Enqueues a pointer, scroll, key, or text event with per-frame coalescing and zero-drop discrete edges. */
     fun sendInput(event: RemoteDesktopInputEvent) {
         if (stopped) return
@@ -1664,25 +1670,16 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun clearPendingAndHeldInputs() {
+    private fun releaseHeldInputs() {
+        val buttons = heldButtons.toList()
+        val keys = heldKeys.toList()
         inputFlushJob?.cancel()
         inputFlushJob = null
         inputCoalescer.reset()
         heldButtons.clear()
         heldKeys.clear()
-    }
-
-    private fun releaseHeldInputs() {
-        val buttons = heldButtons.toList()
-        val keys = heldKeys.toList()
-        clearPendingAndHeldInputs()
-        if (buttons.isEmpty() && keys.isEmpty()) return
-        for (button in buttons) {
-            dispatchSingleInput(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.UP))
-        }
-        for (code in keys.asReversed()) {
-            dispatchSingleInput(RemoteDesktopInputEvent.Key(code, RemoteDesktopKeyAction.UP))
-        }
+        for (button in buttons) dispatchSingleInput(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.UP))
+        for (code in keys.asReversed()) dispatchSingleInput(RemoteDesktopInputEvent.Key(code, RemoteDesktopKeyAction.UP))
     }
 
     private fun dispatchSingleInput(event: RemoteDesktopInputEvent) {

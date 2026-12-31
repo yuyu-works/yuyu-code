@@ -255,7 +255,7 @@ fun RemoteDesktopScreen(
     val latestCanControl = rememberUpdatedState(canControl)
     val latestIsMac = rememberUpdatedState(isMacHost)
     val input = remember(controller) {
-        RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendInput)
+        RemoteDesktopInput(scope, { controller.uiState.value.takesClicks }, controller::sendScreenInput)
     }
     // It slows down like the lists of this device. That goes by dp, so it takes no density.
     val scroll = remember(controller) { RemoteDesktopScroll(SplineBasedFloatDecayAnimationSpec(Density(1f))) }

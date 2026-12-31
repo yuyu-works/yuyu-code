@@ -105,7 +105,8 @@ class RemoteDesktopMouse(private val send: (RemoteDesktopInputEvent) -> Unit) {
             return viewport
         }
         val added = buttons and previous.inv() and ALL
-        previous = buttons
+        // Android can synthesize a hover enter with the next down's button state.
+        if (kind == Kind.BUTTON || kind == Kind.MOVE && pressing) previous = buttons
         for (button in RemoteDesktopMouseButton.entries) {
             if (button in held && buttons and bit(button) == 0) {
                 release(button)

@@ -61,8 +61,9 @@ class RemoteDesktopMouseInputTest {
     @Test
     fun unplugDoesNotReleaseTheFingersButtonOrChangeItsMode() = runTest {
         val input = RemoteDesktopInput(this, { false }) { sent += it }
-        input.press(LEFT, picture)
+        input.press(LEFT, picture, x = 0.75, y = 0.25)
         input.mouseAt(100f, 1)
+        assertEquals(MouseMove(0.25, 0.5), sent.last())
         input.mouseAt(100f, 3)
         input.mouse.reset()
         assertEquals(listOf(LEFT to DOWN, RIGHT to DOWN, RIGHT to UP),
@@ -105,6 +106,31 @@ class RemoteDesktopMouseInputTest {
             input.mouse.reset()
             assertEquals(listOf(MouseButton(RIGHT, UP)), events())
             assertFalse(input.mouse.overPicture)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun controllerPauseAndLateMouseReleaseCannotReleaseTwice() = runTest {
+        val h = createHarness()
+        val controller = h.controller
+        val input = RemoteDesktopInput(this, { false }, controller::sendScreenInput)
+        try {
+            controller.start()
+            runCurrent()
+            val first = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+            renderVideo(first)
+            input.mouseAt(100f, 2)
+            controller.setLifecyclePaused(true)
+            input.mouse.reset()
+            controller.setLifecyclePaused(false)
+            runCurrent()
+            input.mouseAt(100f, 0)
+            val events = first.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>()
+            assertEquals(listOf(RIGHT to DOWN, RIGHT to UP),
+                events.map { it.event }.filterIsInstance<MouseButton>().map { it.button to it.action })
         } finally {
             h.tearDown()
         }
