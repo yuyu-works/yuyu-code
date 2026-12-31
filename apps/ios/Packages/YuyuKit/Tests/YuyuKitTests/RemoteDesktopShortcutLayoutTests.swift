@@ -290,6 +290,52 @@ import Testing
     #expect(phone.latencyRoom(in: .init(), mouseVisible: false, keyboardTop: 310, cursorY: 1) == nil)
   }
 
+  @Test(arguments: ["actions", "keyboard", "voice"], [true, false])
+  func zoomedPictureStaysAtTheBottomAcrossOverlays(overlay: String, mouse: Bool) {
+    let screens: [(CGSize, Layout.Insets)] = [
+      (.init(width: 375, height: 667), .init()),
+      (.init(width: 393, height: 852), .init(top: 59, bottom: 34)),
+      (.init(width: 440, height: 956), .init(top: 62, bottom: 34)),
+      (.init(width: 1024, height: 768), .init(top: 24, bottom: 20)),
+    ]
+    let input = RemoteDesktopShortcutInput(canControl: true, connection: .connected, foreground: true, session: nil)
+    let video = RemoteDesktopViewport.Size(width: 1920, height: 1080)
+    for (size, safe) in screens {
+      let container = RemoteDesktopViewport.Size(width: size.width, height: size.height)
+      for enabled in [true, false] {
+        var viewport = RemoteDesktopViewport()
+        func layout(open: Bool) -> Layout {
+          let eligible = input.visible(
+            typing: open && overlay == "keyboard", dictating: open && overlay == "voice", panelOpen: false)
+          return Layout(
+            size: size, safe: safe, video: CGSize(width: video.width, height: video.height), cutoutOnRight: false,
+            showsLatency: true, showsShortcuts: enabled, viewport: viewport, showsMouseKeys: mouse,
+            panelOpen: open && overlay == "actions", eligible: eligible)
+        }
+        let fit = layout(open: false)
+        viewport.covers = fit.covers
+        let picture = fit.picture(in: viewport)
+        viewport.zoom(
+          to: 3, anchor: .init(x: picture.midX, y: picture.midY), videoSize: video, containerSize: container)
+        let before = layout(open: false)
+        #expect(before.covers == fit.covers)
+        viewport.covers = before.covers
+        viewport.pan(dx: 0, dy: -10_000, videoSize: video, containerSize: container)
+        let bottom = before.picture(in: viewport)
+        if enabled && mouse && size.width == 375 { #expect(bottom.maxY == 429) }
+        let during = layout(open: true)
+        #expect(during.shortcuts == nil && during.covers == before.covers)
+        viewport.covers = during.covers
+        viewport.clampPan(videoSize: video, containerSize: container)
+        #expect(during.picture(in: viewport) == bottom)
+        let after = layout(open: false)
+        viewport.covers = after.covers
+        viewport.clampPan(videoSize: video, containerSize: container)
+        #expect(after.covers == before.covers && after.picture(in: viewport) == bottom)
+      }
+    }
+  }
+
   @Test func hiddenMouseDoesNotReserveSpaceAndZoomDoesNotCoverTheStrip() throws {
     let size = CGSize(width: 375, height: 667)
     func layout(_ zoom: Double, mouse: Bool) -> Layout {

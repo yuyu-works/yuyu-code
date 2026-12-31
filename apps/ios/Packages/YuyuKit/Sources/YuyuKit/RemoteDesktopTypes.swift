@@ -1594,6 +1594,8 @@ public struct RemoteDesktopViewport: Hashable, Sendable {
     public var right: Double
     /// Whether the unzoomed video gets smaller to fit between them, on a screen with room to spare.
     public var shrinksVideo: Bool
+    /// Keep the last fit decision through a pinch, even while another control hides the row.
+    var reservesShortcutRow: Bool?
 
     public init(
       top: Double = 0, left: Double = 0, bottom: Double = 0, right: Double = 0, shrinksVideo: Bool = false

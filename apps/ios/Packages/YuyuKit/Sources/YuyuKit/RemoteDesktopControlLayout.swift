@@ -111,8 +111,11 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
     var free = CGRect(x: safe.left, y: safe.top, width: right - safe.left, height: bottom - safe.top)
     let covers = Self.covers(of: size, around: free, shrinksVideo: form == .roomy)
     let picture = Self.picture(of: video, in: size, clearOf: covers)
+    let mayShow = showsShortcuts && eligible && !panelOpen
+    let hasRow = showsShortcuts && form != .sideways
+    let reserveRow = hasRow && (viewport.scale == 1 ? mayShow : viewport.covers.reservesShortcutRow ?? true)
     var strip: CGRect?
-    if showsShortcuts && eligible && !panelOpen {
+    if mayShow || reserveRow {
       let height = max(44, shortcutHeight)
       switch form {
       case .upright:
@@ -196,7 +199,7 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
         x: edge - 32 - Self.wheel.width / 2, y: row, width: Self.wheel.width, height: Self.wheel.height)
     }
 
-    if let strip, form != .sideways {
+    if reserveRow, let strip {
       var end = min(strip.minY - 6, toolbar.minY)
       if showsMouseKeys {
         let top = min(leftKey.y, middleKey.y) - Self.keyArea / 2
@@ -205,14 +208,16 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
       free.size.height = max(0, end - free.minY)
     }
     self.free = free
-    // Fit once with the row in place. Zoom can hide it without moving the
-    // mouse controls or changing the picture under the fingers mid-pinch.
-    let fitted = Self.covers(of: size, around: free, shrinksVideo: form == .roomy || (form == .upright && strip != nil))
+    var fitted = Self.covers(of: size, around: free, shrinksVideo: form == .roomy || (reserveRow && strip != nil))
+    if hasRow { fitted.reservesShortcutRow = reserveRow }
     self.covers = fitted
-    if strip != nil, form != .sideways, viewport.scale > 1,
-      Self.picture(of: video, in: size, clearOf: fitted, viewport: viewport).height > free.height
-    {
+
+    if !mayShow {
       strip = nil
+    } else if let row = strip, form != .sideways, viewport.scale > 1 {
+      // A pinch can start while typing, with no space set aside for the row.
+      let current = Self.picture(of: video, in: size, clearOf: fitted, viewport: viewport)
+      if current.height > free.height || current.maxY > row.minY { strip = nil }
     }
     self.shortcuts = strip
 

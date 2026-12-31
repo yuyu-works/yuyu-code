@@ -614,6 +614,49 @@ import Testing
   }
 
   @Test(arguments: [true, false])
+  func pinchStartingWhileTypingKeepsTheUnreservedPicture(isTrackpad: Bool) throws {
+    var h = Harness(isTrackpad: isTrackpad)
+    h.context.containerSize = .init(width: 375, height: 667)
+    let center = Point(x: 187.5, y: 333.5)
+    func layout(typing: Bool) -> RemoteDesktopControlLayout {
+      RemoteDesktopControlLayout(
+        size: CGSize(width: 375, height: 667), safe: .init(), video: CGSize(width: 1920, height: 1080),
+        cutoutOnRight: false, showsLatency: true, showsShortcuts: true, viewport: h.context.viewport, eligible: !typing)
+    }
+    func target() throws -> Point {
+      try #require(
+        h.context.viewport.normalizedPoint(
+          for: center, videoSize: h.context.videoSize, containerSize: h.context.containerSize, clampToBounds: false))
+    }
+    let fit = layout(typing: false)
+    h.context.viewport.covers = fit.covers
+    let typing = layout(typing: true)
+    #expect(typing.shortcuts == nil && typing.free.maxY == 603)
+    h.context.viewport.covers = typing.covers
+    let original = try target()
+    h.down(Harness.pair(x: center.x, y: center.y, span: 100))
+    h.wait(0.02)
+    h.move(Harness.pair(x: center.x, y: center.y, span: 121))
+    #expect(abs(h.context.viewport.scale - 1.1) < 0.000001)
+    for active in [true, false, true, false] {
+      let current = layout(typing: active)
+      #expect(current.covers == typing.covers)
+      #expect((current.shortcuts == nil) == active)
+      h.context.viewport.covers = current.covers
+      let now = try target()
+      #expect(abs(now.x - original.x) < 0.000001 && abs(now.y - original.y) < 0.000001)
+    }
+    h.wait(0.02)
+    h.move(Harness.pair(x: center.x, y: center.y, span: 231))
+    let larger = layout(typing: false)
+    #expect(larger.covers == typing.covers && larger.shortcuts == nil)
+    h.up()
+    h.context.viewport.reset()
+    let reset = layout(typing: false)
+    #expect(reset.covers == fit.covers && reset.shortcuts != nil)
+  }
+
+  @Test(arguments: [true, false])
   func pinchContinuesWhenTheShortcutStripRelayouts(isTrackpad: Bool) {
     for landscape in [false, true] {
       var h = Harness(isTrackpad: isTrackpad)
