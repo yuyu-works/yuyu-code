@@ -13,6 +13,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { setLocale } from '../i18n'
 import {
   emptyWorkflowsFile,
   migrateWorkflowsV1ToV2,
@@ -922,7 +923,10 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
     },
   )
 
-  it('refuses a redirected workflow library root', async () => {
+  it.each([
+    ['en', 'symbolic link'],
+    ['zh-CN', '\u7b26\u53f7\u94fe\u63a5'],
+  ] as const)('explains a redirected workflow library root in %s', async (locale, message) => {
     const root = tempDir()
     const { dir, library } = await makeLibrary(root)
     const outside = path.join(root, 'outside')
@@ -931,9 +935,15 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
     const file = path.join(dir, 'pair.yaml')
     writeFileSync(file, BROKEN_YAML)
     const [broken] = await library.list()
-    await expect(library.removeBroken('pair', file, broken!.hash)).rejects.toMatchObject({
-      code: 'conflict',
-    })
+    setLocale(locale)
+    try {
+      await expect(library.removeBroken('pair', file, broken!.hash)).rejects.toMatchObject({
+        code: 'conflict',
+        message: expect.stringContaining(message),
+      })
+    } finally {
+      setLocale('en')
+    }
     expect(readFileSync(file, 'utf8')).toBe(BROKEN_YAML)
   })
 

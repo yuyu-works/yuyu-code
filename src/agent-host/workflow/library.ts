@@ -686,9 +686,7 @@ export class WorkflowLibrary {
     return this.queued(async () => {
       this.checkRemovable(workflowId)
       try {
-        if (!(await lstat(this.deps.dir)).isDirectory()) {
-          throw new HostError('conflict', t('workflow.changedSinceDelete'))
-        }
+        this.checkDeleteDirectory(await lstat(this.deps.dir))
         const files = await this.matchingFilesStrict(workflowId)
         const shown = await this.readOne(workflowId, files)
         if (
@@ -723,9 +721,15 @@ export class WorkflowLibrary {
     })
   }
 
+  private checkDeleteDirectory(info: Stats): void {
+    if (info.isSymbolicLink()) throw new HostError('conflict', t('workflow.linkedDirectory'))
+    if (!info.isDirectory()) throw new HostError('conflict', t('workflow.changedSinceDelete'))
+  }
+
   private async deleteConfirmedFile(shown: Read): Promise<void> {
     const conflict = () => new HostError('conflict', t('workflow.changedSinceDelete'))
-    if (!shown.info || !(await lstat(this.deps.dir)).isDirectory()) throw conflict()
+    if (!shown.info) throw conflict()
+    this.checkDeleteDirectory(await lstat(this.deps.dir))
     const dir = await mkdtemp(path.join(this.deps.dir, '.delete-'))
     const staged = path.join(dir, path.basename(shown.file))
     try {
