@@ -525,3 +525,24 @@ test('a workflow and its source are peers with independent pins and unpins', asy
   assert.deepEqual(pins(), [undefined, 'sidebar']);
   assert.deepEqual(callsByHost.mac.map(c => c.method), ['tasks.update', 'tasks.update', 'sessions.pin']);
 });
+
+test('pinning and unpinning a project keeps its worktreeDefault setting', async () => {
+  const { store } = createConnectedStore([{
+    id: 'mac',
+    name: 'Mac',
+    respond(method) {
+      if (method === 'projects.noProject') return { sidebarPins: true };
+      if (method === 'projects.list') {
+        return [{ path: '/p/wt', name: 'WT', isRepository: true, worktreeDefault: 'worktree' }];
+      }
+      return { ok: true };
+    },
+  }]);
+  await flush();
+  await flush();
+  assert.equal(store.hostProjectsByHost.mac?.[0]?.worktreeDefault, 'worktree');
+  assert.equal(await store.pinProject('mac', '/p/wt', true, 'sidebar'), true);
+  assert.equal(store.hostProjectsByHost.mac?.[0]?.worktreeDefault, 'worktree');
+  assert.equal(await store.pinProject('mac', '/p/wt', false), true);
+  assert.equal(store.hostProjectsByHost.mac?.[0]?.worktreeDefault, 'worktree');
+});

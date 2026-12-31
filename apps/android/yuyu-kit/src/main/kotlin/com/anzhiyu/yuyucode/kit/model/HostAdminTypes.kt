@@ -311,6 +311,8 @@ data class HostSettings(
         val backgroundFetch: Boolean = true,
         /** Worktree 根目录；null 表示放在各项目旁。 */
         val worktreeRoot: String? = null,
+        /** 新会话默认在哪里开：`local`、`worktree` 或 `remember`；null 表示电脑没给。 */
+        val newSessionWorkspace: String? = null,
     )
 
     @Serializable
