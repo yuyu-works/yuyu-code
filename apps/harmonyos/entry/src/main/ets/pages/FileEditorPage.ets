@@ -22,6 +22,7 @@ import type {
   DiffFile,
   FileWritten,
   GitFileDiffView,
+  GitRepoStatus,
   EditorFindMatch,
   EditorFindOptions,
   EditorLineChanges,
@@ -1050,6 +1051,7 @@ export struct FilePreviewPage {
   @Prop relativePath: string = '';
   @Prop focusLine: number = 0;
   @Prop gitStatus: string = '';
+  @Prop oldPath: string = '';
   @Prop editOnOpen: boolean = false;
   exit?: FileEditorExit;
   private draft?: FileDraftSession;
@@ -1149,7 +1151,7 @@ export struct FilePreviewPage {
       this.loading = false;
       this.readingDiff = true;
       const baseline = this.content;
-      const diff = this.store.gitFileDiff(this.hostId, this.projectPath, this.relativePath, null, null, current)
+      const diff = this.previewDiff(current)
         .catch((): GitFileDiffResult | null => null);
       if ((this.editOnOpen || this.draft?.snapshot() !== undefined) && !this.autoEditTriggered && this.canEdit()) {
         this.autoEditTriggered = true;
@@ -1258,6 +1260,36 @@ export struct FilePreviewPage {
       return this.copy().readOnlyNonUtf8;
     }
     return '';
+  }
+
+  private async previewDiff(current: () => boolean): Promise<GitFileDiffResult> {
+    const host = this.hostId;
+    const project = this.projectPath;
+    const path = this.relativePath;
+    const oldPath = this.oldPath || null;
+    const initial = await this.store.gitFileDiff(host, project, path, oldPath, null, current);
+    if (!current() || oldPath || !initial || initial.binary || initial.oldText !== undefined || initial.patch ||
+      initial.tooLargeReason === 'long-lines' || initial.tooLargeReason === 'diff-too-large' ||
+      this.gitStatus === 'added' || this.gitStatus === 'untracked') return initial;
+
+    // Search results and restored drafts can open before the tree knows about a rename.
+    const status = await this.store.gitFullStatus(host, project).catch((): GitRepoStatus | null => null);
+    if (!current() || (status && !status.repo)) return initial;
+    const folder = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '');
+    const root = status?.repo ? folder(status.repo.root) + '/' : '';
+    const base = folder(project);
+    if (status?.projectPath && folder(status.projectPath) !== base) return initial;
+    const target = root && base.startsWith(root) ? base.slice(root.length) + '/' + path : path;
+    if (!isValidProjectRelativePath(target)) return initial;
+    try {
+      const changes = await this.store.gitChangesDetailed(host, project, current);
+      if (!current()) return initial;
+      const source = changes.find(change => change.path === target)?.oldPath ?? null;
+      if (path === target && !source) return initial;
+      return await this.store.gitFileDiff(host, project, target, source, null, current);
+    } catch {
+      return initial;
+    }
   }
 
   private setDiffResult(diff: GitFileDiffResult | null): void {

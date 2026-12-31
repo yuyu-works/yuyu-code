@@ -116,6 +116,7 @@ export struct FilesPage {
   private ignoredRoots: Set<string> = new Set();
   private loadVersion: number = 0;
   @State private changesMap: Map<string, string> | null = null;
+  @State private renameSources: Map<string, string> = new Map();
   @State private expandedList: string[] = [];
   @State private showHidden: boolean = false;
   @State private changesOnly: boolean = false;
@@ -277,6 +278,7 @@ export struct FilesPage {
     this.ignoredRoots.clear();
     this.expandedList = [];
     this.changesMap = null;
+    this.renameSources = new Map();
     this.query = '';
     this.searchGroups = [];
     this.previewOpen = false;
@@ -340,6 +342,7 @@ export struct FilesPage {
   private showOfflineTree(): void {
     this.changesOnly = false;
     this.changesMap = null;
+    this.renameSources = new Map();
     if (this.hasListing) return;
     const saved = this.store.deviceCache?.projectTree(this.hostId, this.store.workflowOwner(), this.projectPath);
     if (saved === undefined) return;
@@ -385,13 +388,18 @@ export struct FilesPage {
         this.loadOpenFolders(keepTree);
       }
       const changes = results[1];
+      const sources = new Map<string, string>();
       if (changes === null) {
         this.changesMap = null;
       } else {
         const map = new Map<string, string>();
-        for (const change of changes) map.set(change.path, change.status);
+        for (const change of changes) {
+          map.set(change.path, change.status);
+          if (change.oldPath) sources.set(change.path, change.oldPath);
+        }
         this.changesMap = map;
       }
+      this.renameSources = sources;
     } catch (err) {
       if (!keepTree && current()) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
@@ -906,6 +914,7 @@ export struct FilesPage {
         relativePath: this.previewPath,
         focusLine: this.previewLine,
         gitStatus: this.changesMap?.get(this.previewPath) ?? '',
+        oldPath: this.renameSources.get(this.previewPath) ?? '',
         editOnOpen: this.previewEditOnOpen,
         palette: this.palette,
         language: this.language,

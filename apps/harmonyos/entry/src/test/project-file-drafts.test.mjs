@@ -789,6 +789,46 @@ test('a delayed diff cannot replace an edit saved while the file preview is open
   f.page.aboutToDisappear();
 });
 
+test('file search preserves the rename source for large patches without another status read', async () => {
+  const f = await project(false);
+  const calls = [];
+  f.store.gitChangesDetailed = async () => [{ path: note, status: 'renamed', oldPath: 'before.txt' }];
+  f.store.gitFileDiff = async (_, __, path, oldPath) => {
+    calls.push([path, oldPath]);
+    return { path, tooLarge: true, patch: '@@ -1 +1 @@\n-old\n+A\n' };
+  };
+  await f.mount();
+  await f.edit();
+  assert.deepEqual(calls, [[note, 'before.txt']]);
+  assert.equal(f.preview.diffView.kind, 'patch');
+  f.page.aboutToDisappear();
+});
+
+test('a missing Git baseline resolves a nested Windows project, but never retries a terminal diff limit', async () => {
+  const f = await project(false);
+  const calls = [];
+  let reason = 'file-too-large';
+  const projectPath = 'C:\\repo\\docs\\';
+  f.store.gitFullStatus = async () => ({ projectPath, repo: { root: 'C:\\repo' } });
+  f.store.gitChangesDetailed = async () => [{ path: 'docs/' + note, oldPath: 'docs/before.txt' }];
+  f.store.gitFileDiff = async (_, __, path, oldPath) => {
+    calls.push([path, oldPath]);
+    return oldPath ? { path, oldText: 'before', newText: 'A' } : { path, tooLarge: true, tooLargeReason: reason };
+  };
+  const preview = open(FilePreviewPage, {
+    store: f.store, hostId: 'h1', projectPath, relativePath: note, palette: {},
+  });
+  await settle();
+  assert.deepEqual(calls, [[note, null], ['docs/' + note, 'docs/before.txt']]);
+  assert.equal(preview.diffResult.oldText, 'before');
+  reason = 'long-lines';
+  calls.length = 0;
+  await preview.reload();
+  assert.deepEqual(calls, [[note, null]]);
+  preview.aboutToDisappear();
+  f.page.aboutToDisappear();
+});
+
 test('project file events debounce by host and project and keep the mounted tree and preview', async t => {
   const f = await watchedFiles(t);
   const { page, preview, change, tick, reads, requests } = f;
