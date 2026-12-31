@@ -98,9 +98,9 @@ function mount(update: Partial<Snapshot> = {}, props: Partial<RemoteDesktopViewe
   )
 }
 
-function patch(update: Partial<Snapshot>) {
+function patch(update: Partial<Snapshot>, id = key) {
   act(() => {
-    store.setState({ byKey: { [key]: { ...store.getState().byKey[key]!, ...update } } })
+    store.setState({ byKey: { [id]: { ...store.getState().byKey[id]!, ...update } } })
   })
 }
 
@@ -920,6 +920,66 @@ it('keeps a web home computer’s stopping notice through failed dials', () => {
       'Yuyu Code is quitting or restarting on Home. Remote Desktop will reconnect automatically when it’s back.',
     ),
   ).toBeTruthy()
+})
+
+it.each(['desktop', 'web'])('shows only measured latency in the %s diagnostics button', (client) => {
+  const web = client === 'web'
+  const id = web ? sessions.remoteDesktopSessionKey(null) : key
+  const initial = { rttMs: null, hostStats: null, decodeMs: 6, fps: 30 }
+  if (web) {
+    applyLanguage('zh-CN')
+    useWebHostStore.setState({ host: home })
+    waitingPage(null, {
+      ...initial,
+      phase: 'live',
+      hasFirstFrame: true,
+      heldFrame: false,
+      routeKind: 'p2p',
+    })
+  } else mount(initial)
+  const stats = button(web ? '画面与传输诊断' : 'Stream diagnostics')
+  const route = web ? 'P2P 直连' : 'P2P Direct'
+  function headline(latency?: string) {
+    const parts = latency ? [route, latency, '30 fps'] : [route, '30 fps']
+    expect.soft(stats.textContent).toBe(parts.join(''))
+    expect.soft(stats.getAttribute('aria-description')).toBe(parts.join(' · '))
+  }
+  headline()
+  fireEvent.click(stats)
+  const hud = within(screen.getByRole('dialog'))
+  expect(hud.getByText(web ? '端到端延迟' : 'E2E RTT').nextElementSibling?.textContent).toBe('—')
+  expect(hud.getByText(web ? '解码耗时' : 'Decode').nextElementSibling?.textContent).toBe('6 ms')
+  fireEvent.click(stats)
+
+  const hostStats = {
+    rttMs: 0,
+    decodeMs: 6,
+    fps: 30,
+    bitrateBps: 0,
+    estimatedBandwidthBps: 0,
+    width: 1280,
+    height: 720,
+    minRttMs: 0,
+    queueDelayMs: 0,
+    inFlightFrames: 0,
+    inFlightBytes: 0,
+    droppedFrames: 0,
+    keyframesLastMinute: 0,
+    idrReasons: { initial: 0, reconfigure: 0, viewerRequest: 0, postEncodeDrop: 0 },
+    timing: { captureToEncodeMs: 0, encodeMs: 0, encodeToSendMs: 0, sendMs: 0 },
+    hardware: false,
+    localCursor: true,
+  }
+  patch({ decodeMs: null, hostStats }, id)
+  headline()
+  patch({ hostStats: { ...hostStats, rttMs: 32.6 } }, id)
+  headline('33 ms')
+  patch({ rttMs: 47 }, id)
+  headline('47 ms')
+  patch({ ...initial, phase: 'reconnecting', hasFirstFrame: false, heldFrame: true }, id)
+  headline()
+  patch({ phase: 'live', hasFirstFrame: true, heldFrame: false }, id)
+  headline()
 })
 
 it('distinguishes the session from the video path and opens routing and measurement tools', async () => {
