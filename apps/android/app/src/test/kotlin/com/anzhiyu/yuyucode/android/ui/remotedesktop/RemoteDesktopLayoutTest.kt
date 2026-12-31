@@ -58,6 +58,81 @@ class RemoteDesktopLayoutTest {
     }
 
     @Test
+    fun shortcutTargetsAvoidPicturesCutoutsAndOtherControls() {
+        for (base in everyInput().filter { minOf(it.width, it.height) >= 320f && maxOf(it.width, it.height) >= 568f }) {
+            val input = base.copy(showShortcuts = true)
+            val layout = remoteDesktopLayout(input)
+            val strip = layout.shortcuts
+            if (layout.sideways && layout.picture.left - input.insetLeft < 66f) {
+                assertTrue(strip == null) { "$input" }
+                continue
+            }
+            checkNotNull(strip) { "$input" }
+            assertEquals(8, layout.targets.size) { "$input" }
+            assertTrue(strip.width >= 44f && strip.height >= 44f && strip.left >= input.insetLeft &&
+                strip.right <= input.width - input.insetRight && strip.top >= input.insetTop &&
+                strip.bottom <= input.height - input.insetBottom) { "$strip on $input" }
+            assertFalse(strip.overlaps(layout.picture)) { "$strip covers ${layout.picture} on $input" }
+            val targets = layout.targets.values.toList()
+            for ((i, target) in targets.withIndex()) {
+                assertFalse(strip.overlaps(target.deflate(0.01f))) { "$strip overlaps $target on $input" }
+                assertTrue(target.width >= 44f && target.height >= 44f)
+                assertFalse(targets.drop(i + 1).any { target.deflate(0.01f).overlaps(it) })
+                if (!layout.sideways) assertFalse(target.deflate(0.01f).overlaps(layout.picture)) { "$layout" }
+            }
+            when {
+                layout.sideways -> {
+                    assertEquals(58f, strip.width, 0.01f)
+                    assertTrue(strip.right <= layout.picture.left)
+                    assertFalse(layout.showsShortcuts(layout.picture.translate(strip.left - layout.picture.left, 0f)))
+                }
+                input.tablet -> {
+                    assertEquals(layout.toolbar.center.y, strip.center.y, 0.01f)
+                    assertTrue(strip.right <= layout.toolbar.left)
+                }
+                else -> {
+                    assertEquals(44f, strip.height)
+                    val before = remoteDesktopLayout(base)
+                    for (key in listOf(RemoteDesktopControl.LEFT, RemoteDesktopControl.RIGHT)) {
+                        assertEquals(before.targets.getValue(key).top - 52f, layout.targets.getValue(key).top, 0.01f)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun shortcutRailNeeds66FreeDpAndUprightWheelStaysPutWhenClear() {
+        fun rail(width: Float) = remoteDesktopLayout(input(width, 360f).copy(showShortcuts = true)).shortcuts
+        assertTrue(rail(771f) == null)
+        assertTrue(rail(772f) != null)
+        val portrait = input(402f, 874f, picture = 1728 to 1117, bottom = 34f)
+        val before = remoteDesktopLayout(portrait)
+        val after = remoteDesktopLayout(portrait.copy(showShortcuts = true))
+        assertEquals(722f, checkNotNull(after.shortcuts).top)
+        assertEquals(664f, after.targets.getValue(RemoteDesktopControl.LEFT).center.y)
+        for (key in listOf(RemoteDesktopControl.MIDDLE, RemoteDesktopControl.WHEEL)) {
+            assertEquals(before.targets[key], after.targets[key])
+        }
+    }
+
+    @Test
+    fun scrollableShortcutRowsHintAtMoreWithoutShrinkingTargets() {
+        val natural = listOf(53f, 53f, 53f, 82f, 53f, 48f)
+        assertEquals(natural, shortcutWidths(402f, natural))
+        for (room in listOf(320f, 360f, 380f)) {
+            val widths = shortcutWidths(room, natural)
+            var x = 8f
+            assertTrue(widths.any { width ->
+                val fraction = (room - x) / width
+                x += width + 6f
+                fraction in 0.3f..0.7f
+            })
+            assertTrue(widths.all { it >= 44f })
+        }
+    }
+
+    @Test
     fun `banners center between the cutout and an open side panel`() {
         fun check(input: RemoteDesktopLayoutInput, open: Boolean, left: Float, width: Float) {
             val layout = remoteDesktopLayout(input)

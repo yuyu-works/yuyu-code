@@ -3,33 +3,21 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 import android.view.KeyEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
 
-/** A key of the computer, by its W3C `KeyboardEvent.code`, and the modifiers held with it. */
-internal data class RemoteKey(
-    val code: String,
-    val modifiers: List<RemoteDesktopModifier> = emptyList(),
-)
+internal typealias RemoteKey = RemoteShortcutKey
 
-internal enum class RemoteDesktopShortcut { ALL_WINDOWS, DESKTOP, COPY, PASTE, UNDO, SWITCH_APP }
+internal enum class RemoteDesktopShortcut { ALL_WINDOWS, DESKTOP, PASTE }
 
-/** The keys behind a shortcut on macOS or Windows. */
-internal fun shortcutKey(shortcut: RemoteDesktopShortcut, mac: Boolean): RemoteKey {
-    val primary = if (mac) RemoteDesktopModifier.META else RemoteDesktopModifier.CTRL
-    return when (shortcut) {
-        RemoteDesktopShortcut.ALL_WINDOWS ->
-            if (mac) {
-                RemoteKey("ArrowUp", listOf(RemoteDesktopModifier.CTRL))
-            } else {
-                RemoteKey("Tab", listOf(RemoteDesktopModifier.META))
-            }
-        RemoteDesktopShortcut.DESKTOP ->
-            if (mac) RemoteKey("F11") else RemoteKey("KeyD", listOf(RemoteDesktopModifier.META))
-        RemoteDesktopShortcut.COPY -> RemoteKey("KeyC", listOf(primary))
-        RemoteDesktopShortcut.PASTE -> RemoteKey("KeyV", listOf(primary))
-        RemoteDesktopShortcut.UNDO -> RemoteKey("KeyZ", listOf(primary))
-        RemoteDesktopShortcut.SWITCH_APP ->
-            RemoteKey("Tab", listOf(if (mac) RemoteDesktopModifier.META else RemoteDesktopModifier.ALT))
-    }
+/** Permanent toolbar actions and the keyboard paste binding. */
+internal fun shortcutKey(shortcut: RemoteDesktopShortcut, mac: Boolean): RemoteKey = when (shortcut) {
+    RemoteDesktopShortcut.PASTE -> RemoteShortcut.presets.first { it.id == "paste" }.resolve(mac)
+    RemoteDesktopShortcut.ALL_WINDOWS ->
+        if (mac) RemoteKey("ArrowUp", listOf(RemoteDesktopModifier.CTRL))
+        else RemoteKey("Tab", listOf(RemoteDesktopModifier.META))
+    RemoteDesktopShortcut.DESKTOP ->
+        if (mac) RemoteKey("F11") else RemoteKey("KeyD", listOf(RemoteDesktopModifier.META))
 }
 
 private const val PLAIN_SYMBOLS = "`-=[]\\;',./"

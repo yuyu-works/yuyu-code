@@ -2,6 +2,7 @@
 
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
@@ -10,6 +11,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -18,7 +20,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -49,6 +53,26 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
+    fun namesFollowTheLanguageAndComputerInEverySharedCase() {
+        val vectors = File("../../../src/shared/remote/rd-shortcut-vectors.json")
+        val cases = Json.parseToJsonElement(vectors.readText()).jsonObject.getValue("cases").jsonArray
+        val original = YuyuStrings.currentLocale
+        try {
+            for ((language, field) in listOf("zh-CN" to "name", "en" to "nameEn")) {
+                YuyuStrings.currentLocale = language
+                for (case in cases) {
+                    val row = case.jsonObject
+                    val item = RemoteShortcut.read(JsonArray(listOf(row.getValue("item")))).single()
+                    val mac = row.getValue("os").jsonPrimitive.content == "mac"
+                    assertEquals(row.getValue(field).jsonPrimitive.content, item.label(mac))
+                }
+            }
+        } finally {
+            YuyuStrings.currentLocale = original
+        }
+    }
+
+    @Test
     fun olderHostKeepsEditsLocallyByComputerServerAndOS() = runTest {
         val h = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
         try {
@@ -56,11 +80,15 @@ class RemoteDesktopShortcutsTest {
             val list = h.list()
             assertTrue(h.host.state.value.hostSettingsLoaded)
             assertEquals(RemoteShortcut.defaults, list.items(h.host.state.value))
-            list.edit { listOf(combo, save) }
+            RemoteShortcut.defaults.forEach { list.remove(it) }
+            list.add(combo)
+            list.add(save)
+            list.add(save)
             assertEquals(listOf(combo, save), h.list().items(h.host.state.value))
             assertEquals(RemoteShortcut.defaults, h.list(false).items(h.host.state.value))
             assertEquals(RemoteShortcut.defaults, h.list(server = "two").items(h.host.state.value))
-            list.edit { emptyList() }
+            list.remove(combo)
+            list.remove(save)
             assertTrue(h.list().items(h.host.state.value).isEmpty())
             runCurrent()
             assertEquals(0, h.channel.count("settings.update"))
@@ -172,8 +200,16 @@ class RemoteDesktopShortcutsTest {
             fun press(item: RemoteShortcut = save, locked: Boolean = false) =
                 h.controller.sendShortcut(input, item, mac = true, locked = locked)
             fun received() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+            fun visible(locked: Boolean = false, typing: Boolean = false, voice: Boolean = false, panel: Boolean = false) =
+                h.controller.uiState.value.showShortcutStrip(locked, typing, voice, panel)
             assertFalse(press())
+            assertFalse(visible())
             renderVideo(session)
+            assertTrue(visible())
+            assertFalse(visible(locked = true))
+            assertFalse(visible(typing = true))
+            assertFalse(visible(voice = true))
+            assertFalse(visible(panel = true))
             assertFalse(press(locked = true))
             assertTrue(press())
             assertTrue(press(combo))
@@ -184,11 +220,13 @@ class RemoteDesktopShortcutsTest {
             ))
             runCurrent()
             assertFalse(press())
+            assertFalse(visible())
             session.emit(RemoteDesktopBinaryInbound.Control(sampleSessionReady(session.viewerId)))
             runCurrent()
             assertTrue(h.controller.uiState.value.canControl)
             session.emit(RemoteDesktopBinaryInbound.Closed(null, true, RemoteDesktopRouteKind.DIRECT))
             runCurrent()
+            assertFalse(visible())
             assertFalse(press(combo))
             assertEquals(expected, received())
         } finally {

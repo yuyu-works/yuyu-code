@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import android.view.KeyEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier.ALT
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier.CTRL
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier.META
@@ -17,18 +18,18 @@ class RemoteDesktopKeysTest {
         val mac = RemoteDesktopShortcut.entries.associateWith { shortcutKey(it, mac = true) }
         assertEquals(RemoteKey("ArrowUp", listOf(CTRL)), mac[RemoteDesktopShortcut.ALL_WINDOWS])
         assertEquals(RemoteKey("F11"), mac[RemoteDesktopShortcut.DESKTOP])
-        assertEquals(RemoteKey("KeyC", listOf(META)), mac[RemoteDesktopShortcut.COPY])
-        assertEquals(RemoteKey("KeyV", listOf(META)), mac[RemoteDesktopShortcut.PASTE])
-        assertEquals(RemoteKey("KeyZ", listOf(META)), mac[RemoteDesktopShortcut.UNDO])
-        assertEquals(RemoteKey("Tab", listOf(META)), mac[RemoteDesktopShortcut.SWITCH_APP])
+        assertEquals(RemoteKey("KeyC", listOf(META)), RemoteShortcut.defaults[0].resolve(true))
+        assertEquals(RemoteKey("KeyV", listOf(META)), RemoteShortcut.defaults[1].resolve(true))
+        assertEquals(RemoteKey("KeyZ", listOf(META)), RemoteShortcut.defaults[2].resolve(true))
+        assertEquals(RemoteKey("Tab", listOf(META)), RemoteShortcut.defaults[3].resolve(true))
 
         val windows = RemoteDesktopShortcut.entries.associateWith { shortcutKey(it, mac = false) }
         assertEquals(RemoteKey("Tab", listOf(META)), windows[RemoteDesktopShortcut.ALL_WINDOWS])
         assertEquals(RemoteKey("KeyD", listOf(META)), windows[RemoteDesktopShortcut.DESKTOP])
-        assertEquals(RemoteKey("KeyC", listOf(CTRL)), windows[RemoteDesktopShortcut.COPY])
-        assertEquals(RemoteKey("KeyV", listOf(CTRL)), windows[RemoteDesktopShortcut.PASTE])
-        assertEquals(RemoteKey("KeyZ", listOf(CTRL)), windows[RemoteDesktopShortcut.UNDO])
-        assertEquals(RemoteKey("Tab", listOf(ALT)), windows[RemoteDesktopShortcut.SWITCH_APP])
+        assertEquals(RemoteKey("KeyC", listOf(CTRL)), RemoteShortcut.defaults[0].resolve(false))
+        assertEquals(RemoteKey("KeyV", listOf(CTRL)), RemoteShortcut.defaults[1].resolve(false))
+        assertEquals(RemoteKey("KeyZ", listOf(CTRL)), RemoteShortcut.defaults[2].resolve(false))
+        assertEquals(RemoteKey("Tab", listOf(ALT)), RemoteShortcut.defaults[3].resolve(false))
     }
 
     @Test

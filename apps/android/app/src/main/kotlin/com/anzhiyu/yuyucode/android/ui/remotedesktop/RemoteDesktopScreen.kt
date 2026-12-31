@@ -139,6 +139,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
 import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
@@ -147,6 +148,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -248,6 +250,10 @@ fun RemoteDesktopScreen(
     val zoomed by remember(host.id) { derivedStateOf { viewport.zoom > ZOOMED } }
 
     val canControl = session.canControl && !localTouchLocked
+    val shortcuts = remember(host, isMacHost, prefs) {
+        DesktopShortcutList(host, prefs, app.state.value.activeInstance.key, isMacHost)
+    }
+    var editingShortcuts by remember(shortcuts, session.viewerId, canControl) { mutableStateOf(false) }
     val otherController = session.activeController?.deviceName?.takeIf { it.isNotBlank() }
 
     val latestCanControl = rememberUpdatedState(canControl)
@@ -302,9 +308,9 @@ fun RemoteDesktopScreen(
     }
 
     val screenFocus = remember { FocusRequester() }
-    LaunchedEffect(keyboardOpen, voiceShown) {
+    LaunchedEffect(keyboardOpen, voiceShown, editingShortcuts) {
         // Keys of an external keyboard arrive only while something on this screen has the focus.
-        if (!keyboardOpen && !voiceShown) runCatching { screenFocus.requestFocus() }
+        if (!keyboardOpen && !voiceShown && !editingShortcuts) runCatching { screenFocus.requestFocus() }
     }
 
     fun closeSessionAndExit() {
@@ -314,6 +320,7 @@ fun RemoteDesktopScreen(
 
     BackHandler {
         when {
+            editingShortcuts -> editingShortcuts = false
             panelOpen -> panelOpen = false
             keyboardOpen -> keyboardOpen = false
             voiceShown -> {
@@ -331,6 +338,11 @@ fun RemoteDesktopScreen(
             RemoteDesktopInputEvent.Key(code = key.code, modifiers = (armed + key.modifiers).distinct()),
         )
         if (withArmed) stickyModifiers = stickyModifiers.consumeOneShot()
+    }
+
+    fun sendShortcut(item: RemoteShortcut) {
+        scroll.stop()
+        if (controller.sendShortcut(input, item, isMacHost, localTouchLocked)) haptics.segmentTick()
     }
 
     fun sayWhyNoControl() {
@@ -381,7 +393,7 @@ fun RemoteDesktopScreen(
             .clipToBounds()
             .onPreviewKeyEvent { event ->
                 // Text dictated for the computer is still being edited here.
-                if (!canControl || voiceShown) return@onPreviewKeyEvent false
+                if (!canControl || voiceShown || editingShortcuts) return@onPreviewKeyEvent false
                 val key = externalKey(event.nativeKeyEvent, isMacHost) ?: return@onPreviewKeyEvent false
                 if (event.type == KeyEventType.KeyDown) sendKey(key)
                 true
@@ -412,6 +424,8 @@ fun RemoteDesktopScreen(
         val direction = LocalLayoutDirection.current
         val insetTop = with(density) { cutout.getTop(this).toDp().value }
         val insetBottom = rememberClosedBottomSafeClearanceDp().value
+        val landscape = maxWidth > maxHeight
+        var shortcutsShown by remember(prefs, landscape) { mutableStateOf(prefs.shortcutsShown(landscape)) }
         val placement = RemoteDesktopLayoutInput(
             width = maxWidth.value,
             height = maxHeight.value,
@@ -426,6 +440,10 @@ fun RemoteDesktopScreen(
             insetRight = with(density) { cutout.getRight(this, direction).toDp().value },
             insetBottom = insetBottom,
             tablet = isTablet,
+            showShortcuts = shortcutsShown && session.showShortcutStrip(
+                localTouchLocked, keyboardOpen || imeVisible, voiceShown, panelOpen,
+            ),
+            showMouseKeys = mouseKeysShown,
             fontScale = density.fontScale.coerceAtMost(RemoteDesktopMetrics.MAX_FONT_SCALE),
         )
         val layout = remember(placement) { remoteDesktopLayout(placement) }
@@ -450,6 +468,9 @@ fun RemoteDesktopScreen(
         // These change far less often than what they come from, which does with every motion.
         val toolbarOnPicture by remember(host.id, layout) {
             derivedStateOf { layout.toolbarCovers(viewport.drawn(layout.picture)) }
+        }
+        val stripVisible by remember(host.id, layout) {
+            derivedStateOf { layout.showsShortcuts(viewport.drawn(layout.picture)) }
         }
         val floatingKeys by remember(host.id, layout) {
             derivedStateOf { layout.floating(viewport.drawn(layout.picture)) }
@@ -570,13 +591,14 @@ fun RemoteDesktopScreen(
             }
             if (delayText != null && !panelOpen) {
                 val poor = session.poorNetwork && !session.reconnecting
+                val delayLeft = if (stripVisible && layout.sideways) layout.shortcuts!!.right else placement.insetLeft
                 Text(
                     text = delayText,
                     color = if (poor) Color(0xFF4B3200) else HudInk,
                     style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                     modifier = Modifier
                         .align(AbsoluteAlignment.TopLeft)
-                        .absolutePadding(left = (placement.insetLeft + 8).dp, top = (insetTop + 8).dp)
+                        .absolutePadding(left = (delayLeft + 8).dp, top = (insetTop + 8).dp)
                         .widthIn(max = 212.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (poor) Color(0xF5FFEDB7) else HudGlassBg)
@@ -698,6 +720,7 @@ fun RemoteDesktopScreen(
                     pointerSpeed = pointerSpeed,
                     mouseKeysShown = mouseKeysShown,
                     showsLatency = showsLatency,
+                    shortcutsShown = shortcutsShown,
                     sound = soundSelected,
                     zoomed = zoomed,
                 ),
@@ -767,10 +790,10 @@ fun RemoteDesktopScreen(
                         showsLatency = shown
                         prefs.showsLatency = shown
                     },
-                    onShortcut = { shortcut ->
-                        if (shortcut != RemoteDesktopShortcut.PASTE || !controller.pasteFromPhone()) {
-                            sendKey(shortcutKey(shortcut, isMacHost))
-                        }
+                    onShortcutsShown = { shown ->
+                        haptics.toggle(shown)
+                        shortcutsShown = shown
+                        prefs.setShortcutsShown(landscape, shown)
                     },
                     onQuality = { controller.setQuality(it) },
                     onLocalCursor = { enabled ->
@@ -789,6 +812,31 @@ fun RemoteDesktopScreen(
                     controlsOpen = panelOpen,
                     modifiersArmed = stickyModifiers.activeModifiers().isNotEmpty(),
                     onTap = ::onToolbarTap,
+                )
+            }
+            if (stripVisible && layout.shortcuts != null) {
+                RemoteDesktopShortcutStrip(
+                    bounds = layout.shortcuts,
+                    sideways = layout.sideways,
+                    items = shortcuts.items(hostUi),
+                    mac = isMacHost,
+                    onSend = ::sendShortcut,
+                    onEdit = {
+                        if (hostUi.hostSettingsLoaded) editingShortcuts = true
+                        else scope.launch {
+                            host.refreshHostSettings()
+                            if (host.state.value.hostSettingsLoaded) editingShortcuts = true
+                            else app.showToast(YuyuStrings.t("Couldn't load"))
+                        }
+                    },
+                )
+            }
+            if (editingShortcuts && canControl && hostUi.hostSettingsLoaded) {
+                RemoteDesktopShortcutSheet(
+                    items = shortcuts.items(hostUi),
+                    mac = isMacHost,
+                    shortcuts = shortcuts,
+                    onClose = { editingShortcuts = false },
                 )
             }
             if (keyboardOpen) {

@@ -115,6 +115,7 @@ internal data class RemoteDesktopPanelState(
     val pointerSpeed: Float,
     val mouseKeysShown: Boolean,
     val showsLatency: Boolean,
+    val shortcutsShown: Boolean,
     val sound: Boolean?,
     val zoomed: Boolean,
 )
@@ -135,7 +136,7 @@ internal class RemoteDesktopPanelActions(
     val onPointerSpeed: (Float) -> Unit,
     val onMouseKeysShown: (Boolean) -> Unit,
     val onShowsLatency: (Boolean) -> Unit,
-    val onShortcut: (RemoteDesktopShortcut) -> Unit,
+    val onShortcutsShown: (Boolean) -> Unit,
     val onQuality: (RemoteDesktopQuality) -> Unit,
     val onLocalCursor: (Boolean) -> Unit,
 )
@@ -458,34 +459,7 @@ private fun PanelContent(
             onChange = actions.onMouseKeysShown,
         )
         ToggleRow(YuyuStrings.t("Show latency"), state.showsLatency, actions.onShowsLatency)
-    }
-
-    val shortcuts = listOf(
-        RemoteDesktopShortcut.COPY to YuyuStrings.t("Copy"),
-        RemoteDesktopShortcut.PASTE to YuyuStrings.t("Paste"),
-        RemoteDesktopShortcut.UNDO to YuyuStrings.t("Undo"),
-        RemoteDesktopShortcut.SWITCH_APP to YuyuStrings.t("Switch App"),
-    )
-    Row(
-        modifier = inset.fillMaxWidth().height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(RemoteDesktopMetrics.PANEL_GAP.dp),
-    ) {
-        for ((shortcut, label) in shortcuts) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .heightIn(min = RemoteDesktopMetrics.PANEL_BUTTON.dp)
-                    .clip(PanelShape)
-                    .background(PanelFill)
-                    .clickable(enabled = state.canControl, role = Role.Button) { actions.onShortcut(shortcut) }
-                    .alpha(if (state.canControl) 1f else 0.4f),
-                contentAlignment = Alignment.Center,
-            ) {
-                val gaps = RemoteDesktopMetrics.PANEL_GAP * (shortcuts.size - 1)
-                CellLabel(label, (inner - gaps) / shortcuts.size, HudInk)
-            }
-        }
+        ToggleRow(YuyuStrings.t("Show shortcuts"), state.shortcutsShown, actions.onShortcutsShown)
     }
 
     Column(inset.fillMaxWidth().clip(PanelShape).background(PanelFill)) {
