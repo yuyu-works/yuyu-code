@@ -167,6 +167,7 @@ export class WebPushSender {
     attemptNumber: number,
   ): Promise<Failure | null> {
     const { job } = entry
+    if (this.options.shouldSend?.(job) === false) return { retry: false }
     const device = this.options.device(deviceId)
     const devicePublicKey = device && publicKeyBytes(device.publicKey)
     if (!device || !devicePublicKey) return { retry: false }
@@ -184,23 +185,16 @@ export class WebPushSender {
       this.options.log('warn', `A notification for device ${deviceId} is too long to send`)
       return { retry: false }
     }
+    const current = this.options.device(deviceId)
     if (
-      job.event.kind === 'subscription-expiry' &&
-      (this.options.shouldSend?.(job) === false ||
-        device.details !== this.options.device(deviceId)?.details)
+      this.stopped ||
+      current?.web !== web ||
+      current.details !== device.details ||
+      this.options.shouldSend?.(job) === false
     )
       return { retry: false }
     const body = encryptWebPush(payload, p256dh, secrets.auth)
     const quota = job.event.kind === 'plan-limit'
-    if (quota) {
-      const current = this.options.device(deviceId)
-      if (
-        current?.web !== web ||
-        current.details !== device.details ||
-        this.options.shouldSend?.(job) === false
-      )
-        return { retry: false }
-    }
     const sentAt = this.now()
     const response = await this.fetch(web.endpoint, {
       method: 'POST',
