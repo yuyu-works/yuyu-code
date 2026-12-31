@@ -15,6 +15,7 @@ struct RemoteDesktopShortcutEditor: View {
   private var store: RemoteDesktopShortcutStore { stream.shortcuts }
   private var mac: Bool { stream.hostIsMacOS }
   private var full: Bool { store.items.count >= Shortcut.limit }
+  private var canTry: Bool { store.editor === editor && store.draftKey != nil && stream.shortcutInput.enabled }
   private var available: [Shortcut] {
     Shortcut.presets.filter { preset in !store.items.contains(where: { $0.id == preset.id }) }
   }
@@ -25,25 +26,25 @@ struct RemoteDesktopShortcutEditor: View {
       if store.isReady, store.failure == .save {
         Text("Couldn’t save shortcuts. Try again.", tableName: "Yuyu").foregroundStyle(Palette.dangerStrong)
       }
-      if store.isSaving {
-        list
-          .disabled(true)
-          .allowsHitTesting(false)
-          .opacity(0.5)
-          .overlay { ProgressView().controlSize(.small) }
-      } else if store.isReading {
-        ProgressView().frame(maxHeight: .infinity)
-      } else if !store.isReady {
-        Button { store.reload() } label: {
-          Text("Couldn’t read shortcuts. Try again.", tableName: "Yuyu")
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+      switch store.editorPage {
+      case .composer:
+        if store.isReading {
+          ProgressView().controlSize(.small)
+        } else if !store.isReady {
+          retry
         }
+        composer
+      case .list:
+        list
+          .disabled(store.isSaving || !stream.shortcutInput.enabled)
+          .allowsHitTesting(!store.isSaving)
+          .opacity(store.isSaving ? 0.5 : 1)
+          .overlay { if store.isSaving { ProgressView().controlSize(.small) } }
+      case .loading:
+        ProgressView().frame(maxHeight: .infinity)
+      case .retry:
+        retry
         Spacer()
-      } else if editor.making {
-        composer.disabled(!stream.shortcutInput.enabled)
-      } else {
-        list.disabled(!stream.shortcutInput.enabled)
       }
     }
     .padding(.top, 12)
@@ -54,6 +55,17 @@ struct RemoteDesktopShortcutEditor: View {
     .presentationDragIndicator(.visible)
     .presentationDetents([.fraction(0.88), .large])
     .presentationCompactAdaptation(.sheet)
+    .onChange(of: store.editorPage) { previous, next in
+      if next.startsRecording(after: previous) { focus = .key }
+    }
+  }
+
+  private var retry: some View {
+    Button { store.reload() } label: {
+      Text("Couldn’t read shortcuts. Try again.", tableName: "Yuyu")
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
   }
 
   private var header: some View {
@@ -75,10 +87,12 @@ struct RemoteDesktopShortcutEditor: View {
       .frame(maxWidth: .infinity)
       .accessibilityAddTraits(.isHeader)
       if editor.making {
-        Button(action: addCustom) {
+        Button {
+          if canTry { store.addDraft() }
+        } label: {
           Text("Add (shortcut)", tableName: "Yuyu").frame(minWidth: 52, minHeight: 44)
         }
-        .disabled(!store.isReady || !stream.shortcutInput.enabled || full || editor.draft.key == nil)
+        .disabled(!canTry || full)
       } else {
         Button { dismiss() } label: { Text("Done").frame(minWidth: 52, minHeight: 44) }
       }
@@ -200,12 +214,6 @@ struct RemoteDesktopShortcutEditor: View {
     store.replace(store.items + [item])
   }
 
-  private func addCustom() {
-    guard let key = editor.draft.key, let item = Shortcut.custom(name: editor.name, key: key), !full else { return }
-    append(item)
-    editor.making = false
-  }
-
   private func largeButton(_ text: Text) -> some View {
     text.font(.desktop(16, .medium))
       .foregroundStyle(.white)
@@ -242,20 +250,19 @@ struct RemoteDesktopShortcutEditor: View {
         .frame(minHeight: 50)
         .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
         Button {
-          guard let key = editor.draft.key, stream.tryShortcut(key) else { return }
+          guard canTry, let key = store.draftKey, stream.tryShortcut(key) else { return }
           UIImpactFeedbackGenerator(style: .light).impactOccurred()
         } label: {
           largeButton(Text("Try on the computer", tableName: "Yuyu"))
         }
         .buttonStyle(RemoteDesktopPressStyle())
-        .disabled(editor.draft.key == nil || !stream.shortcutInput.enabled)
-        .opacity(editor.draft.key == nil || !stream.shortcutInput.enabled ? 0.45 : 1)
+        .disabled(!canTry)
+        .opacity(canTry ? 1 : 0.45)
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 4)
     }
     .scrollDismissesKeyboard(.interactively)
-    .onAppear { focus = .key }
   }
 
   private var preview: some View {

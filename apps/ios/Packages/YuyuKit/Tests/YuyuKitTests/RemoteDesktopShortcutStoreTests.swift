@@ -680,6 +680,71 @@ import Testing
     #expect(!next.isCurrent && next.activeItems.isEmpty && host.writes.count == 1)
   }
 
+  @Test(arguments: ["settings", "foreground", "retry"], [true, false])
+  func readingSettingsKeepsTheActiveComposerField(trigger: String, naming: Bool) async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    phone.openEditor()
+    try await wait { phone.isReady }
+    let editor = try #require(phone.editor)
+    var page = phone.editorPage
+    var recording = false
+    func updatePage() {
+      let next = phone.editorPage
+      if next.startsRecording(after: page) { recording = true }
+      page = next
+    }
+    #expect(page == .list)
+    editor.making = true
+    updatePage()
+    #expect(recording)
+    if naming { recording = false }
+    editor.draft.toggle(.meta)
+    editor.draft.type("c")
+    editor.name = "File"
+    #expect(phone.editorPage == .composer)
+    let original = try #require(phone.draftKey)
+    host.shortcuts = ["mac": [save.json]]
+    host.hold = "settings.get"
+    if trigger == "retry" { host.refuse = host.hold }
+    if trigger == "foreground" { phone.foregrounded() } else { host.broadcast() }
+    try await wait { host.waiting }
+    updatePage()
+    #expect(phone.isReading && page == .composer && phone.draftKey == nil)
+    phone.addDraft()
+    #expect(host.writes.isEmpty && editor.making)
+    #expect(editor.name == "File" && editor.draft.key == original)
+    host.resume()
+    if trigger == "retry" {
+      try await wait { phone.failure == .read }
+      updatePage()
+      #expect(page == .composer && phone.draftKey == nil)
+      host.refuse = nil
+      phone.reload()
+      updatePage()
+      #expect(page == .composer && phone.draftKey == nil)
+    }
+    try await wait { phone.isReady }
+    updatePage()
+    #expect(phone.editor === editor && page == .composer && phone.items == [save])
+    if recording { editor.draft.type("s") } else { editor.name += "s" }
+    #expect(editor.name == (naming ? "Files" : "File"))
+    let key = try #require(phone.draftKey)
+    let input = RemoteDesktopShortcutInput(canControl: true, connection: .connected, foreground: true, session: nil)
+    var events: [RemoteDesktopInputEvent] = []
+    input.send(key) { events.append($0) }
+    #expect(events == RemoteDesktopShortcut.Key(code: naming ? "KeyC" : "KeyS", modifiers: [.meta]).events)
+    #expect(host.writes.isEmpty)
+    phone.addDraft()
+    try await wait { phone.isReady && phone.items.count == 2 }
+    #expect(phone.items.first == save && phone.items.last?.name == editor.name)
+    #expect(phone.items.last?.key(isMac: true) == key && host.writes.count == 1)
+  }
+
   @Test func openingTheEditorRequiresFreshSettings() async throws {
     let host = ShortcutComputer(["mac": [copy.json]])
     let phone = viewer(host)

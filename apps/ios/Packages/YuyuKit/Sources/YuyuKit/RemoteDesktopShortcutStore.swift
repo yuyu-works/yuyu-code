@@ -101,6 +101,34 @@ private extension HostClient {
     reader?.cancel()
   }
 
+  public enum EditorPage: Equatable {
+    case list, composer, loading, retry
+
+    public func startsRecording(after previous: Self) -> Bool {
+      previous == .list && self == .composer
+    }
+  }
+
+  /// A refresh locks the actions that need a confirmed table, without replacing the form.
+  public var editorPage: EditorPage {
+    if editor?.making == true { return .composer }
+    if isSaving || isReady { return .list }
+    return isReading ? .loading : .retry
+  }
+
+  public var draftKey: RemoteDesktopShortcut.Key? {
+    isReady && editor?.making == true ? editor?.draft.key : nil
+  }
+
+  public func addDraft() {
+    guard let editor, let key = draftKey, items.count < RemoteDesktopShortcut.limit,
+      let item = RemoteDesktopShortcut.custom(name: editor.name, key: key),
+      !items.contains(where: { $0.id == item.id })
+    else { return }
+    replace(items + [item])
+    editor.making = false
+  }
+
   public func openEditor() {
     guard isCurrent, editor == nil else { return }
     editor = Editor()
