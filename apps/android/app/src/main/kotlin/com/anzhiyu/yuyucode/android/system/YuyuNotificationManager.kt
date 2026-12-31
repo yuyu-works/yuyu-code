@@ -34,7 +34,9 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWork
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.work
+import com.anzhiyu.yuyucode.kit.push.AgentAttention
 import com.anzhiyu.yuyucode.kit.push.HostAttention
+import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.push.PushPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.concurrent.ConcurrentHashMap
@@ -1368,6 +1370,50 @@ class YuyuNotificationManager(
                 }
                 if (!hasRemainingChildren) {
                     nm.cancel(summaryId)
+                }
+            }
+        }
+    }
+
+    internal fun showAgentNotification(
+        hostId: String,
+        hostName: String,
+        attention: AgentAttention,
+        choices: NotificationChoices,
+    ) {
+        when (attention) {
+            is AgentAttention.PlanLimit -> {
+                if (choices.planLimits != true) return
+                postTaggedNotification(
+                    tag = "limit:$hostId:${attention.key}",
+                    hostName = hostName,
+                    title = attention.title,
+                    body = attention.body,
+                    details = choices.details,
+                    kind = if (attention.level == "reached") HostAttention.Kind.ERROR else HostAttention.Kind.TURN_ENDED,
+                ) {
+                    val sessionId = attention.sessionId
+                    if (sessionId != null) {
+                        putExtra(EXTRA_HOST_ID, hostId)
+                        putExtra(EXTRA_SESSION_ID, sessionId)
+                        putExtra(MainActivity.EXTRA_OPEN_LIMIT_SESSION, true)
+                    } else {
+                        putExtra(MainActivity.EXTRA_OPEN_USAGE_HOST_ID, hostId)
+                        putExtra(MainActivity.EXTRA_USAGE_QUOTA, true)
+                    }
+                }
+            }
+            is AgentAttention.RoutinePaused -> {
+                if (!choices.routines) return
+                postTaggedNotification(
+                    tag = "routine-paused:$hostId:${attention.agentId}",
+                    hostName = hostName,
+                    title = attention.title,
+                    body = attention.body,
+                    details = choices.details,
+                    kind = HostAttention.Kind.ERROR,
+                ) {
+                    putExtra(MainActivity.EXTRA_OPEN_ROUTINES_HOST_ID, hostId)
                 }
             }
         }

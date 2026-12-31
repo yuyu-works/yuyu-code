@@ -178,6 +178,18 @@ class TypedAnswerNotificationTest {
     }
 
     @Test
+    fun limitTapOpensTheSessionEvenWithAPendingApproval() = coldStart { model, load ->
+        model.notifications.showApprovalNotification(
+            host.id, "Studio", "session", "Session", "Approve?", null, denyRequestId = "request",
+        )
+        assertEquals("request", model.notifications.shownRequestId(host.id, "session"))
+        model.openLimitSession(host.id, "session")
+        assertTrue(model.waitingForSessionNotice)
+        load()
+        assertEquals(target, model.pendingExternalNav.value?.stack?.last())
+    }
+
+    @Test
     fun botDeliveryNoticeWaitsForPairedComputersOnColdStart() = coldStart { model, load ->
         model.openExternalBotDelivery(
             hostId = host.id,

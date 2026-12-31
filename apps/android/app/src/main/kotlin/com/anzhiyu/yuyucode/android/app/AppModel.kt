@@ -205,6 +205,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.work
+import com.anzhiyu.yuyucode.kit.push.AgentAttention
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.TaskAttention
 import com.anzhiyu.yuyucode.kit.remote.ACCOUNT_ATTACH_FEATURE
@@ -1003,6 +1004,15 @@ class AppModel(val context: Context) {
         }
     }
 
+    internal fun onAgentAttention(host: HostModel, attention: AgentAttention) {
+        if (!notifications.enabled || !notifications.hasPermission()) return
+        scope.launch {
+            val choices = host.notificationChoices()
+            if (hostModels[host.id] !== host || host.isDeviceForgotten) return@launch
+            notifications.showAgentNotification(host.id, host.state.value.name, attention, choices)
+        }
+    }
+
     internal fun onTaskAttention(host: HostModel, attention: TaskAttention) {
         scope.launch {
             notifications.tasks.receive(
@@ -1294,6 +1304,11 @@ class AppModel(val context: Context) {
     private var pendingSessionNotice: (() -> Unit)? = null
     private var restoredTypedAnswerToken: String? = null
     internal val waitingForSessionNotice: Boolean get() = pendingSessionNotice != null
+
+    // A limit opens the affected session even when a separate request is waiting in its inbox.
+    internal fun openLimitSession(hostId: String, sessionId: String) = whenSessionReady {
+        openExternalSession(hostId, sessionId)
+    }
 
     // The session screen remembers its first host lookup, including a missing computer.
     fun openSessionNotice(hostId: String, sessionId: String) {
