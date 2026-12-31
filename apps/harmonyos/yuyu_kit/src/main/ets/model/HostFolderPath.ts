@@ -189,8 +189,11 @@ export function normalizeHostFolderForComparison(path: string, platform: HostFol
   return platform === 'windows' ? trimmed.toLowerCase() : trimmed;
 }
 
-/** Validates a single remote folder name for `fs.mkdir` (non-empty, not `.` or `..`, no path separators or NUL). */
 export function isValidNewFolderName(raw: string): boolean {
+  return isValidHostEntryName(raw) && /[^\s.]/.test(raw);
+}
+
+export function isValidHostEntryName(raw: string): boolean {
   const name = raw.trim();
   if (name.length === 0 || name === '.' || name === '..') {
     return false;

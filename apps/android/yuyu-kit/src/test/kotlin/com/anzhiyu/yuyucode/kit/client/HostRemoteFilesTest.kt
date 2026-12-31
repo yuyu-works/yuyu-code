@@ -159,6 +159,15 @@ class HostRemoteFilesTest {
         assertEquals(1, legacyResult.roots.size)
         assertEquals("home", legacyResult.roots[0].stableId)
 
+        val full = YuyuJson.decodeFromString<HostFsListDirResult>("""{"path":"/home","entries":[]}""")
+        assertFalse(full.truncated)
+        assertNull(full.total)
+        val partial = YuyuJson.decodeFromString<HostFsListDirResult>(
+            """{"path":"/home","entries":[{"name":"a","path":"/home/a"}],"truncated":true,"total":2100}""",
+        )
+        assertTrue(partial.truncated)
+        assertEquals(2100, partial.total)
+
         val symlinkDir = YuyuJson.decodeFromString<HostFsEntry>(
             """{"name":"link","path":"/tmp/link","kind":"symlink","targetKind":"dir","size":0,"mtimeMs":1000}""",
         )

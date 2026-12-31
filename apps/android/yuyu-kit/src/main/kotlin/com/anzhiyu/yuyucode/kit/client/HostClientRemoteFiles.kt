@@ -357,8 +357,11 @@ suspend fun HostClient.fsWrite(
     },
 )
 
-suspend fun HostClient.fsMkdir(path: String) {
-    send("fs.mkdir", buildJsonObject { put("path", path) })
+suspend fun HostClient.fsMkdir(path: String, parent: String? = null) {
+    send("fs.mkdir", buildJsonObject {
+        put("path", path)
+        if (parent != null) put("parent", parent)
+    })
 }
 
 suspend fun HostClient.fsRename(from: String, to: String) {

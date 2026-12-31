@@ -3711,8 +3711,8 @@ export class LiveSessions {
     return this.request('files.upload', params);
   }
 
-  fsMkdir(path: string): LiveSessionRequest {
-    return this.request('fs.mkdir', { path });
+  fsMkdir(path: string, parent: string): LiveSessionRequest {
+    return this.request('fs.mkdir', { path, parent });
   }
 
   fsRename(from: string, to: string): LiveSessionRequest {

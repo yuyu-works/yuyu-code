@@ -4781,7 +4781,7 @@ export interface HostContract
     params: { path: string; text: string; version: string | null }
     result: FileWritten
   }
-  'fs.mkdir': { params: { path: string }; result: void }
+  'fs.mkdir': { params: { path: string; parent?: string }; result: void }
   'fs.rename': { params: { from: string; to: string }; result: void }
   'fs.delete': { params: { paths: string[]; permanently?: boolean }; result: void }
   // `path` as the thread writes it: absolute, `~/`, a `file:` URI, or relative to `projectPath`,

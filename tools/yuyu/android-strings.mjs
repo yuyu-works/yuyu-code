@@ -847,6 +847,7 @@ function brandTable(source) {
       '本 %@ 优先使用官方中继，不可用时自动切换至备用路线。',
     ],
     // Cross-platform Chinese wording aligned with ios-strings.json.
+    ['Only the first %lld of %lld items are shown.', '只显示前 %lld 项，共 %lld 项。'],
     ['As kettu:%@', '作为 yuyu:%@'],
     [
       "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",

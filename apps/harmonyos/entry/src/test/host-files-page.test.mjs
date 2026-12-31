@@ -183,8 +183,10 @@ test('trash failure quotes the computer before offering permanent deletion', asy
   }
 });
 
-test('keyboard Done submits a nonempty folder name once, just like the create button', () => {
-  const { HostFilesPage } = load('pages/HostFilesPage.ets', { ...load('theme/GitFilesStrings.ets') });
+test('keyboard Done submits only a single valid folder name once, just like the create button', () => {
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    isValidNewFolderName: kit.isValidNewFolderName, ...load('theme/GitFilesStrings.ets'),
+  });
   const calls = [];
   const page = Object.assign(new HostFilesPage.struct(), {
     palette: {}, strings: { language: 'en' }, naming: true,
@@ -193,18 +195,22 @@ test('keyboard Done submits a nonempty folder name once, just like the create bu
   page.build = () => page.NameSheet();
   const [input] = all(page, 'TextInput');
   assert.deepEqual(input.enterKeyType, ['EnterKeyType.Done']);
-  input.onChange[0]('  ');
-  input.onSubmit[0]();
-  assert.equal(page.naming, true);
-  input.onChange[0]('New folder');
+  for (const name of ['  ', 'a/b', 'a\\b', '..', ' . . ']) {
+    input.onChange[0](name);
+    input.onSubmit[0]();
+    assert.equal(page.naming, true);
+    assert.deepEqual(calls, []);
+  }
+  input.onChange[0]('a..b');
   input.onSubmit[0]();
   input.onSubmit[0]();
   assert.equal(page.naming, false);
-  assert.deepEqual(calls, [[null, 'New folder']]);
+  assert.deepEqual(calls, [[null, 'a..b']]);
 });
 
 test('the folder name sheet makes room for the keyboard and keeps the action row outside the scroller', () => {
   const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    isValidNewFolderName: kit.isValidNewFolderName,
     hostFilesCopy, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
   });
   const page = Object.assign(new HostFilesPage.struct(), {
@@ -218,11 +224,17 @@ test('the folder name sheet makes room for the keyboard and keeps the action row
   assert.deepEqual(all(page, 'Scroll')[0].flexShrink, [1]);
   assert.deepEqual(all(page, 'Row')[0].flexShrink, [0]);
   const [input] = all(page, 'TextInput');
-  input.onChange[0]('Archive');
-  assert.deepEqual(all(page, 'Button').at(-1).enabled, [true]);
+  for (const name of ['a/b', 'a\\b', '..', ' . . ']) {
+    input.onChange[0](name);
+    assert.deepEqual(all(page, 'Button').at(-1).enabled, [false]);
+  }
+  for (const name of ['Archive', 'a..b', '2026-01..2026-03']) {
+    input.onChange[0](name);
+    assert.deepEqual(all(page, 'Button').at(-1).enabled, [true]);
+  }
 });
 
-async function folderPage() {
+async function folderPage(total) {
   const calls = [], copied = [];
   const { HostFilesPage } = load('pages/HostFilesPage.ets', {
     ...kit, HostFilesState, hostFilesCopy, scaledFont: n => n, ...load('theme/GitFilesStrings.ets'),
@@ -237,7 +249,7 @@ async function folderPage() {
     const { id, method, params } = JSON.parse(raw);
     calls.push(method);
     const result = method === 'fs.roots' ? { home: '/p', sep: '/', roots: [{ path: '/', kind: 'root', label: '/' }] } :
-      { path: params.path, entries: params.path === '/p' ? entries : [], truncated: params.path === '/p' };
+      { path: params.path, entries: params.path === '/p' ? entries : [], truncated: params.path === '/p', total };
     client.receive({ type: 'response', id, result });
   }, () => {});
   const store = {
@@ -249,6 +261,14 @@ async function folderPage() {
   await settle();
   return { page, calls, copied };
 }
+
+test('a partial folder ends with the number listed and the host total in both languages', async () => {
+  const { page } = await folderPage(2100);
+  assert.match(textOn(page), /docs[\s\S]*Only the first 2 of 2100 items are shown/);
+  page.strings = { language: 'zh-CN' };
+  assert.match(textOn(page), /docs[\s\S]*只显示前 2 项，共 2100 项/);
+  page.aboutToDisappear();
+});
 
 test('the folder filter is local, case insensitive and reset by navigation, retaining the real listing count', async () => {
   const { page, calls } = await folderPage();

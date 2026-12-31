@@ -14069,7 +14069,7 @@ export class AgentHost {
       'fs.read': ({ path, asText }, { device }) =>
         this.hostFs.read(path, asText === true, device !== null),
       'fs.write': ({ path, text, version }) => this.hostFs.write(path, text, version),
-      'fs.mkdir': ({ path }) => this.hostFs.mkdir(path),
+      'fs.mkdir': ({ path, parent }) => this.hostFs.mkdir(path, parent),
       'fs.rename': ({ from, to }) => this.hostFs.rename(from, to),
       'fs.delete': ({ paths, permanently }) => this.hostFs.delete(paths, permanently === true),
       'media.open': async ({ projectPath, path, sessionId }) => {

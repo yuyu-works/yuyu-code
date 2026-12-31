@@ -21,6 +21,16 @@ import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 
 class HostFolderPathTest {
+    @Test
+    fun singleFolderNames() {
+        for (name in listOf("", "   ", ".", "..", " . . ", "a/b", "a\\b", "a\u0000b")) {
+            assertFalse(HostFolderPath.isValidNewFolderName(name), name)
+        }
+        for (name in listOf(".notes 2", "a..b", "v1.0..v1.1", "2026-01..2026-03")) {
+            assertTrue(HostFolderPath.isValidNewFolderName(name), name)
+        }
+    }
+
 
     private class StubChannel(private val response: JsonElement) : HostChannel {
         val methods = mutableListOf<String>()

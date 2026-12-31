@@ -836,11 +836,7 @@ private fun ProjectFolderBrowserContent(
             },
             confirmButton = {
                 val trimmed = newFolderName.trim()
-                val valid = trimmed.isNotEmpty() &&
-                    '/' !in trimmed &&
-                    '\\' !in trimmed &&
-                    trimmed != "." &&
-                    trimmed != ".."
+                val valid = HostFolderPath.isValidNewFolderName(trimmed)
                 TextButton(
                     enabled = valid && !creatingFolder,
                     onClick = {
@@ -848,7 +844,7 @@ private fun ProjectFolderBrowserContent(
                         newFolderError = null
                         val targetPath = HostFolderPath.join(resolvedFolder, trimmed)
                         scope.launch {
-                            runCatching { host.client.fsMkdir(targetPath) }
+                            runCatching { host.client.fsMkdir(targetPath, resolvedFolder) }
                                 .onSuccess {
                                     creatingFolder = false
                                     newFolderOpen = false

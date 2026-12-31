@@ -172,16 +172,18 @@ public struct HostFsListDirResult: Codable, Hashable, Sendable {
   public var parent: String?
   public var entries: [HostFsEntry]
   public var truncated: Bool
+  public var total: Int?
 
-  public init(path: String, parent: String?, entries: [HostFsEntry], truncated: Bool) {
+  public init(path: String, parent: String?, entries: [HostFsEntry], truncated: Bool, total: Int? = nil) {
     self.path = path
     self.parent = parent
     self.entries = entries
     self.truncated = truncated
+    self.total = total
   }
 
   private enum CodingKeys: String, CodingKey {
-    case path, parent, entries, truncated
+    case path, parent, entries, truncated, total
   }
 
   public init(from decoder: any Decoder) throws {
@@ -190,6 +192,7 @@ public struct HostFsListDirResult: Codable, Hashable, Sendable {
     parent = try c.decodeIfPresent(String.self, forKey: .parent)
     entries = try c.decodeIfPresent([HostFsEntry].self, forKey: .entries) ?? []
     truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    total = try c.decodeIfPresent(Int.self, forKey: .total)
   }
 }
 
@@ -319,8 +322,10 @@ extension HostClient {
     return try await call("fs.write", .object(params))
   }
 
-  public func fsMkdir(path: String) async throws {
-    try await send("fs.mkdir", ["path": .string(path)])
+  public func fsMkdir(path: String, parent: String? = nil) async throws {
+    var params: JSONObject = ["path": .string(path)]
+    if let parent { params["parent"] = .string(parent) }
+    try await send("fs.mkdir", .object(params))
   }
 
   public func fsRename(from: String, to: String) async throws {

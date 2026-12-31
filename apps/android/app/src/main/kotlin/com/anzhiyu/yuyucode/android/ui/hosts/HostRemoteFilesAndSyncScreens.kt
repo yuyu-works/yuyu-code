@@ -96,6 +96,7 @@ import com.anzhiyu.yuyucode.kit.client.syncStatus
 import com.anzhiyu.yuyucode.kit.model.FileContent
 import com.anzhiyu.yuyucode.kit.model.HostAdminEvent
 import com.anzhiyu.yuyucode.kit.model.HostConfigSyncState
+import com.anzhiyu.yuyucode.kit.model.HostFolderPath
 import com.anzhiyu.yuyucode.kit.model.HostFsEntry
 import java.io.File
 import java.util.UUID
@@ -470,6 +471,20 @@ internal fun HostFileBrowserScreen(
                         }
                     }
                 }
+                if (currentDir.truncated) {
+                    item {
+                        val total = currentDir.total
+                        Text(
+                            text = if (total != null && total > entries.size) {
+                                YuyuStrings.tf("Only the first %lld of %lld items are shown.", entries.size, total)
+                            } else {
+                                YuyuStrings.tf("Only the first %lld items are shown.", entries.size)
+                            },
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                        )
+                    }
+                }
             }
         }
     }
@@ -501,6 +516,7 @@ internal fun HostFileBrowserScreen(
             host.id, directory, ready = !loading && epoch != null && host.state.value.onlineEpoch == epoch,
         )
         val sameHost = target.hostId == host.id
+        val validName = HostFolderPath.isValidNewFolderName(newFolderName)
         val canRetry = sameHost && epoch != null && !loading && !busy && !available()
         val problem = when {
             sameHost && directoryError != null -> directoryError
@@ -515,6 +531,7 @@ internal fun HostFileBrowserScreen(
                     OutlinedTextField(
                         value = newFolderName,
                         onValueChange = { newFolderName = it },
+                        isError = newFolderName.isNotEmpty() && !validName,
                         enabled = !busy,
                         singleLine = true,
                         placeholder = { Text(if (YuyuStrings.isChinese()) "文件夹名称" else "Folder name") },
@@ -532,18 +549,16 @@ internal fun HostFileBrowserScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = newFolderName.isNotBlank() && !busy && available(),
+                    enabled = validName && !busy && available(),
                     onClick = {
-                        if (busy || !available()) return@TextButton
+                        if (busy || !available() || !HostFolderPath.isValidNewFolderName(newFolderName)) return@TextButton
                         val base = target.path
                         val name = newFolderName.trim()
                         busy = true
                         error = null
                         scope.launch {
                             runCatching {
-                                val sep = if (base.contains('\\')) '\\' else '/'
-                                val nextPath = base.trimEnd('/', '\\') + sep + name
-                                host.client.fsMkdir(nextPath)
+                                host.client.fsMkdir(HostFolderPath.join(base, name), base)
                                 newFolderTarget = null
                                 openDir(base)
                             }.onFailure { error = it.message ?: YuyuStrings.t("Couldn't create folder") }

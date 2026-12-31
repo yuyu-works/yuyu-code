@@ -3264,6 +3264,9 @@
     "noGroup": "Project group not found"
   },
   "paths": {
+    "windowsNameChars": "“{{name}}” contains an invalid character for a Windows folder name.",
+    "windowsNameEnding": "Windows folder names cannot end with a period or space.",
+    "singleFolderName": "Enter a single folder name without slashes or backslashes. Use at least one character other than spaces and dots.",
     "alreadyExists": "A folder or file named \"{{name}}\" already exists here",
     "permissionDenied": "Cannot create a folder in {{path}}: permission denied",
     "parentNotFound": "Parent folder does not exist: {{path}}",
