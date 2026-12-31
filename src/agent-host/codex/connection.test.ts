@@ -53,7 +53,8 @@ import { CodexConnection, parseCodexResumeProviderError, sideStep, userInputs } 
 import { mcpStatusMessage } from './mcp-status'
 import { applyInitialRelaySpeed } from './configured-provider'
 import { codexBrowserCallback } from './callback'
-import type { Model } from './protocol'
+import type { Model, ThreadItemsListResponse } from './protocol'
+import { RpcReplyTooLarge } from './rpc'
 import {
   isSubagentNotification,
   shouldWrapSubagentNotification,
@@ -6228,6 +6229,172 @@ describe('limits and subagents', () => {
       },
       { kind: 'subagent', sessionId: 'sub-name', canCancel: true },
     ])
+  })
+
+  describe('opening a Codex subagent tree', () => {
+    function history(id: string, children: string[] = []): ThreadItemsListResponse['data'] {
+      const entries: ThreadItemsListResponse['data'] = [
+        { turnId: id, item: { type: 'agentMessage', id, text: id, phase: null } },
+      ]
+      if (children.length) {
+        entries.push({
+          turnId: id,
+          item: {
+            type: 'collabAgentToolCall',
+            id: 'spawn-' + id,
+            tool: 'spawnAgent',
+            status: 'completed',
+            senderThreadId: id,
+            receiverThreadIds: children,
+            prompt: null,
+            agentsStates: {},
+          },
+        })
+      }
+      return entries
+    }
+
+    async function tree(children: string[], visible = children) {
+      const { connection, server, logs } = await connect()
+      server.history.set('root', history('root', children))
+      const received: string[] = []
+      for (const id of ['root', ...visible]) {
+        const { target, state } = threadTarget()
+        state.replaying = true
+        const apply = target.apply
+        target.apply = (output) => {
+          apply(output)
+          for (const patch of output.patches) {
+            if (patch.op === 'entry.add' && patch.entry.kind === 'agent') received.push(id)
+          }
+          for (const effect of output.effects) {
+            if (effect.kind === 'subagent' && effect.title) received.push(id + ':' + effect.title)
+          }
+        }
+        connection.register(id, target)
+      }
+      const title = (id: string) => ({
+        thread: { ...threadResponse(id).thread, agentNickname: id },
+      })
+      server.on('thread/read', ({ threadId }) => title(String(threadId)))
+      return { connection, server, received, logs, title }
+    }
+
+    it.each([true, false])('bounds reads for 200 children (visible %s)', async (visible) => {
+      const ids = Array.from({ length: 200 }, (_, i) => 'child-' + i)
+      const { server, connection, received, title } = await tree(ids, visible ? ids : [])
+      let active = 0
+      let peak = 0
+      const delayed = (response: unknown) =>
+        new Promise((resolve) => {
+          peak = Math.max(peak, ++active)
+          setTimeout(() => {
+            active--
+            resolve(response)
+          }, 20)
+        })
+      server.on('thread/items/list', ({ threadId }) =>
+        threadId === 'root'
+          ? { data: server.history.get('root'), nextCursor: null }
+          : delayed({ data: history(String(threadId)), nextCursor: null }),
+      )
+      server.on('thread/read', ({ threadId }) => delayed(title(String(threadId))))
+      await connection.loadSession('root', '/project')
+      expect(peak).toBe(4)
+      expect(server.sent('thread/items/list')).toHaveLength(visible ? 201 : 1)
+      expect(received).toEqual([
+        'root',
+        ...ids.flatMap((id) => (visible ? [id, 'root:' + id] : ['root:' + id])),
+      ])
+    })
+
+    it('keeps the original patch order and bounds buffered histories behind a slow child', async () => {
+      const ids = ['one', 'missing', 'large', 'four', 'five']
+      const { server, connection, received, logs } = await tree(ids, [...ids, 'leaf'])
+      const first = Promise.withResolvers<void>()
+      const started: string[] = []
+      server.on('thread/items/list', async ({ threadId }) => {
+        const id = String(threadId)
+        if (id === 'root') return { data: server.history.get(id), nextCursor: null }
+        started.push(id)
+        if (id === 'one') await first.promise
+        if (id === 'missing') throw new FakeRpcError(-32002, 'no rollout')
+        return { data: history(id, id === 'one' ? ['leaf'] : []), nextCursor: null }
+      })
+      const rpc = connection['rpc']
+      const request = rpc.request.bind(rpc)
+      const limits: number[] = []
+      vi.spyOn(rpc, 'request').mockImplementation((method, params, ...rest) => {
+        const page = params as { threadId: string; limit: number }
+        if (method === 'thread/items/list' && page.threadId === 'large') {
+          limits.push(page.limit)
+          return Promise.reject(new RpcReplyTooLarge(300_000_000, method))
+        }
+        return request(method, params, ...rest)
+      })
+      const opening = connection.loadSession('root', '/project')
+      await until(() => started.length > 0)
+      await tick()
+      const buffered = started.slice()
+      const shown = received.slice()
+      first.resolve()
+      await opening
+      expect(buffered).toEqual(['one', 'missing', 'four'])
+      expect(shown).toEqual(['root'])
+      expect(limits.at(-1)).toBe(1)
+      const failures = logs.filter((line) => line.includes('Could not replay Codex subagent'))
+      expect(failures).toEqual([
+        expect.stringContaining('missing'),
+        expect.stringContaining('large'),
+      ])
+      expect(received).toEqual([
+        'root',
+        'one',
+        'root:one',
+        'root:missing',
+        'root:large',
+        'four',
+        'root:four',
+        'five',
+        'root:five',
+        'leaf',
+        'one:leaf',
+      ])
+    })
+
+    it.each(['cancel history', 'cancel title', 'close history', 'close title'])(
+      'stops applying and reading after %s',
+      async (stop) => {
+        const ids = ['one', 'two', 'three', 'four', 'five']
+        const titles = stop.endsWith('title')
+        const { connection, server, received, title } = await tree(ids, titles ? [] : ids)
+        const pending = Promise.withResolvers<void>()
+        const reads: string[] = []
+        server.on('thread/items/list', async ({ threadId, cursor }) => {
+          if (threadId === 'root') return { data: server.history.get('root'), nextCursor: null }
+          reads.push(String(threadId))
+          await pending.promise
+          return { data: history(String(threadId)), nextCursor: cursor ? null : 'more' }
+        })
+        server.on('thread/read', async ({ threadId }) => {
+          reads.push(String(threadId))
+          await pending.promise
+          return title(String(threadId))
+        })
+        const controller = new AbortController()
+        const opening = connection.loadSession('root', '/project', { signal: controller.signal })
+        const rejected = expect(opening).rejects.toThrow()
+        await until(() => reads.length > 0)
+        const started = reads.slice()
+        if (stop.startsWith('cancel')) controller.abort()
+        else connection.close()
+        pending.resolve()
+        await rejected
+        await tick()
+        expect(reads).toEqual(started)
+        expect(received).toEqual(['root'])
+      },
+    )
   })
 
   it('backfills and preserves subagent titles during replay, including nested subagents and legacy rollouts', async () => {
