@@ -234,6 +234,29 @@ test('a lock and unlock cannot restore a missing monitor before a new draw at th
   assert.equal(f.sent.filter(e => e.kind === 'wheel').length, 1);
 });
 
+test('a queued edge tick cannot wake the display between a sleep notice and the next page draw', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const f = await connected(t);
+  f.frame(1);
+  f.present();
+  f.canvas().gestures.pinch({ x: 195, y: 420 }, 2);
+  f.mouse(1, 'Move', 385, 420);
+  t.mock.timers.tick(16);
+  assert.ok(f.sent.length >= 2);
+  const queued = f.stack().onMouse[0];
+  f.sent.length = 0;
+  f.notice('display_asleep');
+  t.mock.timers.tick(16);
+  for (const action of ['ENTER_WINDOW', 'Hover', 'Press', 'Release']) {
+    queued({ deviceId: 1, action: 'MouseAction.' + action, button: 'MouseButton.Left', x: 385, y: 420 });
+  }
+  assert.deepEqual(f.sent, []);
+  queued({ deviceId: 1, action: 'MouseAction.Move', x: 380, y: 420 });
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].kind, 'mouseMove');
+  assert.equal(f.canvas().mouseOver, false);
+});
+
 for (const initial of [true, false]) {
   test('only real mouse movement wakes ' + (initial ? 'an initially sleeping display' : 'a sleeping live display'), async t => {
     const f = await connected(t);

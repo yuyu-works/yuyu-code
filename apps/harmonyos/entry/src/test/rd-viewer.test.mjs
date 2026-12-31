@@ -225,6 +225,20 @@ test('mouse readiness requires a presented picture from the current display, eve
   assert.equal(f.state.hasPicture, true);
 });
 
+test('a frame queued before a missing display notice cannot supply the first picture after ready', async t => {
+  const f = await binary(t);
+  f.video(1);
+  f.control('notice', { code: 'no_active_display' });
+  f.control('notice', { code: 'screen_locked' });
+  f.ready();
+  assert.deepEqual(f.packets.map(p => p.seq), []);
+  assert.equal(f.state.hasPicture, false);
+  f.video(2);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  assert.deepEqual(f.packets.map(p => p.seq), [2]);
+});
+
 test('a status list can restore the same missing screen without clearing its lock', async t => {
   const f = fixture(t);
   await f.start();

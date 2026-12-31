@@ -331,6 +331,8 @@ struct DesktopStage {
         }
         if (state.phase !== 'live') this.answerSwitch?.(false);
         if (this.info.imagePercent !== state.imagePercent) this.imageProgress(state.imagePercent);
+        // A scheduled edge pan can fire before the canvas receives its new props.
+        if (this.info.hasPicture && !state.hasPicture) this.gestures?.mouseGone();
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
           this.streamed = true;
@@ -1305,7 +1307,8 @@ struct DesktopStage {
           trackpad: this.trackpad, pointerSpeed: this.pointerSpeed, countsClicks: this.info.countsClicks,
           canControl: !this.voiceStep && this.canSendInput(), imeOpen: this.ime, buttons: this.screenButtons(),
           mouseReady: this.info.hasPicture && this.mouseAvailable(),
-          mouseWake: this.info.awaitingWake && this.mouseAvailable(),
+          acceptsMouse: (wake: boolean): boolean => this.mouseAvailable() &&
+            (wake ? this.info.awaitingWake : this.info.hasPicture),
           mouseEpoch: this.mouseEpoch,
           onMouseDetected: (deviceId: number): void => this.mouseDevices.detected(deviceId),
           mac: toolbarIsMac(this.platform()), screenWidth: this.info.screenWidth,

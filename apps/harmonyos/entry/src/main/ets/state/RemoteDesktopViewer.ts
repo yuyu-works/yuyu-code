@@ -830,6 +830,10 @@ export class RemoteDesktopViewer {
       }
       if (e.code === 'no_active_display') {
         this.missingDisplay = true;
+        // Packets queued before ready belong to the removed display, even
+        // if ready later reports a new display at the same index.
+        this.earlyVideo = [];
+        this.earlyBytes = 0;
         this.clearDecodeRetry();
         this.cancelPaste();
         this.release();

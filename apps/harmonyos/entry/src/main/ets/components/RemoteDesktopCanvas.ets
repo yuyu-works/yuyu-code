@@ -45,7 +45,8 @@ export struct RemoteDesktopCanvas {
   @Prop @Watch('syncMode') trackpad: boolean = true;
   @Prop @Watch('syncMode') canControl: boolean = false;
   @Prop @Watch('syncMouse') mouseReady: boolean = false;
-  @Prop mouseWake: boolean = false;
+  // A host notice may already have reached the stage during this frame.
+  acceptsMouse: (wake: boolean) => boolean = (wake: boolean): boolean => !wake;
   @Prop @Watch('dropMouse') mouseEpoch: number = 0;
   onMouseDetected: (device: number) => void = () => {};
   @Prop @Watch('syncMode') imeOpen: boolean = false;
@@ -336,8 +337,8 @@ export struct RemoteDesktopCanvas {
     }
     if (!this.canControl) return;
     const point: TrackpadPoint = { x: event.x, y: event.y };
-    if (!this.mouseReady) {
-      if (this.mouseWake && event.action === MouseAction.Move && this.areaWidth > 0 && this.areaHeight > 0) {
+    if (!this.mouseReady || !this.acceptsMouse(false)) {
+      if (event.action === MouseAction.Move && this.acceptsMouse(true) && this.areaWidth > 0 && this.areaHeight > 0) {
         this.gestures.wakeMouse(point);
       }
       return;
@@ -370,7 +371,7 @@ export struct RemoteDesktopCanvas {
   }
 
   private sendAxis(step: DesktopAxisStep | undefined, flags: RemoteDesktopModifier[]): void {
-    if (!step || !this.mounted || !this.mouseReady || !this.hasVideo()) return;
+    if (!step || !this.mounted || !this.mouseReady || !this.acceptsMouse(false) || !this.hasVideo()) return;
     if (step.factor !== undefined) {
       this.gestures.mousePinch(step.point, step.factor, this.axisDevice);
     } else if (this.canControl) {
