@@ -8569,6 +8569,40 @@ describe('input and cursor copies across the desktop bridge', () => {
     return { stopped: stopped.promise, resume: () => resume.resolve(), drain: () => tail }
   }
 
+  it.each([0, 1])('disarms an earlier marker when the host replaces display %i', async (index) => {
+    const s = await setup()
+    const hold = await holdChunk(s, 1)
+    await s.client.pasteImage(new Blob([sample()]))
+    await hold.stopped
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    s.capture.emitControl({
+      type: 'displays.changed',
+      activeDisplayIndex: index,
+      displays: [{ ...TEST_DISPLAYS[0]!, id: 42 }, TEST_DISPLAYS[1]!],
+    })
+    hold.resume()
+    await vi.waitFor(() => expect(s.notices).toContainEqual({ kind: 'stored' }))
+    expect(s.images).toHaveLength(1)
+    expect(pasteKeys(s)).toHaveLength(0)
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
+  })
+  it.each([down.event, { kind: 'key', action: 'down', code: 'ControlLeft' } as const])(
+    'replaces a repeat after the target changed via $kind',
+    async (event) => {
+      const s = await setup()
+      const hold = await holdChunk(s)
+      await s.client.pasteImage(new Blob([sample()]))
+      await hold.stopped
+      s.client.noteInput(event)
+      s.viewer.write({ type: 'input', event })
+      await s.client.pasteImage(new Blob([sample()]))
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      hold.resume()
+      await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
+      expect(s.shown).toContainEqual({ type: 'clipboard.image', status: 'pasted', id: 2 })
+    },
+  )
   it('orders a paste marker before click copies on the media link', async () => {
     const s = await setup()
     await s.connect()

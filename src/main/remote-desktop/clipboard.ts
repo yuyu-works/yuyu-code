@@ -201,7 +201,7 @@ export class ClipboardShare {
     )
       throw new PortRequestError({ code: 'forbidden', message: 'Invalid clipboard stream' })
     const pace = viewer.caller.via === 'relay' ? new ClipPace() : undefined
-    let target: { id: number; focus: number } | undefined
+    let target: { id: number; focus: number; input: ViewerRecord['inputTarget'] } | undefined
     let started = false
     const active = () =>
       started &&
@@ -242,7 +242,10 @@ export class ClipboardShare {
               })
               .catch(() => {})
           const current = () =>
-            offer.current() && target?.id === offer.id && target.focus === this.focus
+            offer.current() &&
+            target?.id === offer.id &&
+            target.focus === this.focus &&
+            target.input === viewer.inputTarget
           const pressing = offer.paste && current()
           if (pressing) {
             await paste(current)
@@ -263,7 +266,7 @@ export class ClipboardShare {
         target = undefined
       },
       aim: (id) => {
-        target = { id, focus: this.focus }
+        target = { id, focus: this.focus, input: viewer.inputTarget }
       },
       picture: (bytes) => pace?.picture(bytes),
       start: () => {
@@ -315,6 +318,7 @@ export class ClipboardShare {
 
   /** Never finish a paste with pieces from another screen or control stream. */
   cancelInput(): void {
+    this.peer?.clip?.()?.blur()
     this.peer?.clip?.()?.link.cancel()
     this.imageTurn++
     this.assembler = new ClipboardAssembler()

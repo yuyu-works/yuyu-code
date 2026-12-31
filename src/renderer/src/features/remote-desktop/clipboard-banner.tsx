@@ -22,7 +22,7 @@ export function ClipboardBanner({
 }) {
   const { t } = useTranslation(['remoteDesktop', 'common'])
   useEffect(() => {
-    if (!['long', 'large', 'stored'].includes(notice.kind)) return
+    if (!['long', 'large', 'stored', 'imageUnavailable'].includes(notice.kind)) return
     const timer = setTimeout(() => dismissRemoteDesktopClipboardNotice(hostId), LONG_SHOWN_MS)
     return () => clearTimeout(timer)
   }, [hostId, notice])

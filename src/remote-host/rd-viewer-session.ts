@@ -337,7 +337,11 @@ export class ViewerSession {
     } else if (message.type === 'input.releaseAll') {
       this.pressed.clear()
       this.freed?.()
-    } else if (message.type === 'clipboard' && message.paste && stale) return
+    } else if (
+      stale &&
+      (message.type === 'clipboard.target' || (message.type === 'clipboard' && message.paste))
+    )
+      return
     this.hands?.viewer.write(message)
   }
 

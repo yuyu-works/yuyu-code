@@ -1,3 +1,8 @@
+import type {
+  RemoteDesktopKeyboardInputLike,
+  RemoteDesktopKeyTracker,
+} from '@shared/remote-desktop'
+import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { imageInfo } from '@shared/remote-desktop-clip'
 import { rasterBlobToPng } from '@renderer/web/raster-png'
@@ -28,5 +33,50 @@ export function deviceClipboard(): RemoteDesktopOwnClipboard {
       const desktop = own()
       return desktop ? desktop.writeImage!(bytes) : PAGE_CLIPBOARD.writeImage!(bytes, signal)
     },
+  }
+}
+
+// Only a DOM paste event tells us whether a captured shortcut carried an image.
+export class DesktopClipboard extends ViewerClipboard {
+  private captured?: RemoteDesktopKeyboardInputLike
+
+  key(
+    tracker: RemoteDesktopKeyTracker,
+    action: 'down' | 'up',
+    key: RemoteDesktopKeyboardInputLike,
+    { captureShortcuts = false, dom = true }: { captureShortcuts?: boolean; dom?: boolean } = {},
+  ) {
+    const pasteModifier =
+      dom && this.supportsImages
+        ? window.kettu.platform === 'darwin'
+          ? 'meta'
+          : 'ctrl'
+        : undefined
+    const plan = tracker.plan(action, key, { mode: 'control', captureShortcuts, pasteModifier })
+    this.captured =
+      pasteModifier &&
+      action === 'down' &&
+      captureShortcuts &&
+      key.code === 'KeyV' &&
+      !plan.intercept &&
+      !key.isComposing &&
+      key.keyCode !== 229
+        ? key
+        : undefined
+    return plan
+  }
+  override cancelInput(): void {
+    this.captured = undefined
+    super.cancelInput()
+  }
+  fromEvent(tracker: RemoteDesktopKeyTracker, shares: boolean, text: string, image?: File) {
+    const key = this.captured
+    this.captured = undefined
+    if (!text && image) {
+      if (shares && this.supportsImages) void this.pasteImage(image)
+    } else if (key) {
+      return tracker.plan('down', key, { mode: 'control', captureShortcuts: true }).events
+    } else void this.paste(text, shares)
+    return []
   }
 }

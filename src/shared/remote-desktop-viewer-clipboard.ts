@@ -16,7 +16,7 @@ import {
 
 /** What the viewer has to say about it: a text too long, or one a browser lets nobody write yet. */
 export type ClipboardNotice =
-  | { kind: 'long' | 'large' | 'stored' }
+  | { kind: 'long' | 'large' | 'stored' | 'imageUnavailable' }
   | { kind: 'blocked'; text: string }
   | { kind: 'imageBlocked'; retry(): Promise<void> }
   | { kind: 'progress'; percent: number; cancel(): void }
@@ -42,6 +42,8 @@ export class ViewerClipboard {
   private pace = new ClipPace()
   private nextImageId = 0
   private focus = 0
+  private offeredFocus?: number
+  supportsImages = false
   private reading = 0
   private offered?: number
   private progressTimer?: ReturnType<typeof setTimeout>
@@ -145,9 +147,12 @@ export class ViewerClipboard {
 
   async pasteImage(blob: { size: number; arrayBuffer(): Promise<ArrayBuffer> }): Promise<void> {
     const link = this.link
-    if (!link) return
+    if (!link) {
+      if (this.supportsImages) this.deps.say({ kind: 'imageUnavailable' })
+      return
+    }
     // A receipt can arrive while the browser is still reading a repeated paste.
-    const previous = link.sending
+    const previous = this.offeredFocus === this.focus ? link.sending : undefined
     const focus = this.focus
     const turn = ++this.reading
     if ((await this.held()).kind !== 'none' || turn !== this.reading) return
@@ -156,6 +161,7 @@ export class ViewerClipboard {
       const bytes = new Uint8Array(await blob.arrayBuffer())
       if (turn !== this.reading || link !== this.link) return
       if (previous?.length === bytes.length && sameImage(previous, bytes)) return
+      this.offeredFocus = focus
       this.offered = link.offer(bytes, focus === this.focus)
     } catch {
       // An item the browser withdrew is not available to share.
@@ -181,6 +187,7 @@ export class ViewerClipboard {
 
   /** A new connection, whose computer may hold something else by now. */
   reset(): void {
+    this.supportsImages = false
     this.disconnect()
     this.both = null
   }
