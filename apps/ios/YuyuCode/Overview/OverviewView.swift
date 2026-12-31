@@ -652,6 +652,8 @@ private struct OverviewTopBarModifier: ViewModifier {
   let visibleIds: [String]
   @Environment(AppModel.self) private var app
 
+  @State private var batch: OverviewAnswerBatch?
+
   func body(content: Content) -> some View {
     if editing {
       content
@@ -662,22 +664,28 @@ private struct OverviewTopBarModifier: ViewModifier {
         .ignoresSafeArea(.keyboard, edges: .bottom)
     } else {
       content.tabTopBar(search: .app) {
-        Button {
-          withAnimation(.snappy(duration: 0.22)) {
-            app.overviewStore.enterEditMode()
+        if let page = OverviewAnswerPage.open(in: app) {
+          Menu {
+            Button("Select", action: select)
+            Button { batch = page } label: { Text("Answer together…", tableName: "Yuyu") }
+          } label: {
+            TitlePill(Text("Select"), menu: true, tint: Palette.ink)
           }
-        } label: {
-          Text("Select")
-            .font(Typography.scaled(15.5, .medium, relativeTo: .callout, maximumPointSize: 18))
-            .foregroundStyle(Palette.ink)
-            .padding(.horizontal, 15)
-            .frame(minHeight: 40)
-            .contentShape(Capsule())
+        } else {
+          Button(action: select) { TitlePill(Text("Select"), tint: Palette.ink) }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
-        .yuyuGlass(in: Capsule(), interactive: true)
+      }
+      .sheet(item: $batch) { page in OverviewAnswerPage(batch: page) }
+      .onChange(of: app.hostFilter) {
+        batch?.invalidate()
+        batch = nil
       }
     }
+  }
+
+  private func select() {
+    withAnimation(.snappy(duration: 0.22)) { app.overviewStore.enterEditMode() }
   }
 
   private var editTopBar: some View {
@@ -1160,18 +1168,7 @@ private struct OverviewWorkRow: View {
   @ViewBuilder
   private var leadingMark: some View {
     if editing {
-      ZStack {
-        Circle()
-          .fill(selected ? Palette.primaryBg : Color.clear)
-        Circle()
-          .strokeBorder(selected ? Palette.control : Palette.lineStrong, lineWidth: 1.75)
-        if selected {
-          Image(icon: .check)
-            .font(Typography.icon(12, .bold))
-            .foregroundStyle(Palette.primaryInk)
-        }
-      }
-      .frame(width: 22, height: 22)
+      OverviewSelectionMark(selected: selected)
     } else if item.bucket == .doneUnread {
       Image(icon: .check)
         .font(Typography.icon(19, .semibold))

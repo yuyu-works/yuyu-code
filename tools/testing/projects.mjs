@@ -289,6 +289,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/lib/workflow-host-save.test.ts',
   'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
   'src/renderer/src/smoke/doc-quote-highlight.test.ts',
+  'src/renderer/src/smoke/workflow-stop.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/bots-targets-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',

@@ -281,6 +281,7 @@ import {
   needsTold,
   summaryOf,
   viewOf,
+  worktreeRemovalView,
   WORKING,
 } from './views'
 import {
@@ -7295,14 +7296,7 @@ export class TaskEngine implements TaskSessionHooks {
     const result = await this.branches.removeKept(task, lane, expected)
     if (!result) throw new HostError('conflict', t('worktree.changedSinceInspected'))
     const taskRemoved = this.tasks.get(taskId) !== task
-    return {
-      task: taskRemoved ? before : this.view(task),
-      ...(taskRemoved ? { taskRemoved: true as const } : {}),
-      ...(result.notices ? { notices: result.notices } : {}),
-      ...(result.removed ? {} : { kept: result.kept }),
-      ...(!result.removed && result.removedPaths ? { removedPaths: result.removedPaths } : {}),
-      ...(result.saved ? { saved: result.saved } : {}),
-    }
+    return worktreeRemovalView(taskRemoved ? before : this.view(task), taskRemoved, result)
   }
 
   // What the user does.

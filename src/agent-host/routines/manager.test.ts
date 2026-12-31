@@ -41,12 +41,14 @@ import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { trustedBotWorkSource } from '../sessions/native-caller'
+import { RunRemovals } from '../sessions/run-removals'
 import {
   returnedFile,
   routinesFile,
   sessionsFile,
   type JsonFile,
   type RoutinesFile,
+  type SessionRecord,
 } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
@@ -3704,57 +3706,48 @@ describe('RoutinesManager', () => {
         expect((await h.manager.list()).routines).toEqual([])
       })
 
-      it('are asked about after a run at work was stopped', async () => {
-        for (const written of [true, false]) {
-          const h: Harness = setup({
-            onStop: (sessionId) => void (written || h.held.delete(sessionId)),
-          })
-          const sessionId = await h.running()
-          h.held.add(sessionId) // it works
-          await h.manager.syncDeleteTemplate(ID)
-          expect(h.stoppedSessions).toEqual([sessionId])
-          expect([...h.keptSessions.keys()]).toEqual(written ? [sessionId] : [])
-          expect(h.deletedSessions).toEqual(written ? [] : [sessionId])
-          expect(h.store.runs.size).toBe(0)
-          h.manager.hooks.turnEnded(sessionId, ENDED)
-          await settle()
-          expect(h.store.runs.size).toBe(0)
-        }
+      it('keep a run that was still at work when deletion started', async () => {
+        const h = setup()
+        const sessionId = await h.running()
+        await h.manager.syncDeleteTemplate(ID)
+        expect(h.stoppedSessions).toEqual([sessionId])
+        expect([...h.keptSessions.keys()]).toEqual([sessionId])
+        expect(h.deletedSessions).toEqual([])
+        expect(h.store.runs.size).toBe(0)
+        h.manager.hooks.turnEnded(sessionId, ENDED)
+        await settle()
+        expect(h.store.runs.size).toBe(0)
       })
 
       it('end a stopped run as cancelled when the routine cannot go yet', async () => {
-        for (const written of [true, false]) {
-          const h = setup({ flushSessions: () => false })
-          const sessionId = await h.running()
-          if (written) h.held.add(sessionId)
-          await expect(h.manager.syncDeleteTemplate(ID)).rejects.toThrow()
-          await settle()
-          expect(h.shown.get(ID)).toMatchObject({
-            activeRun: null,
-            lastRun: { status: 'cancelled', sessionId: written ? sessionId : null },
-          })
-        }
+        const h = setup({ flushSessions: () => false })
+        const sessionId = await h.running()
+        await expect(h.manager.syncDeleteTemplate(ID)).rejects.toThrow()
+        await settle()
+        expect(h.shown.get(ID)).toMatchObject({
+          activeRun: null,
+          lastRun: { status: 'cancelled', sessionId },
+        })
       })
 
-      it('stay when their start is only over once the routine is gone', async () => {
-        for (const written of [true, false]) {
-          const start = deferred()
-          const h = setup({ onCreated: () => start.promise })
-          await h.manager.load()
-          await h.manager.runNow(ID)
-          await settle()
-          const [sessionId] = h.live
-          if (written) h.held.add(sessionId!)
-          await h.manager.syncDeleteTemplate(ID)
-          expect(h.createdRuns[0]?.signal?.aborted).toBe(!written)
-          expect(h.keptSessions.size).toBe(0)
-          expect(h.deletedSessions).toEqual(written ? [] : [sessionId])
-          start.resolve()
-          await settle()
-          expect([...h.keptSessions.keys()]).toEqual(written ? [sessionId] : [])
-          expect(h.live.size).toBe(0)
-          expect((await h.manager.list()).routines).toEqual([])
-        }
+      it('wait for a published start before keeping the session once', async () => {
+        const start = deferred()
+        const h = setup({ onCreated: () => start.promise })
+        await h.manager.load()
+        await h.manager.runNow(ID)
+        await settle()
+        const [sessionId] = h.live
+        const deleting = h.manager.syncDeleteTemplate(ID)
+        await settle()
+        expect(h.createdRuns[0]?.signal?.aborted).toBe(false)
+        expect(h.keptSessions.size).toBe(0)
+        expect(h.deletedSessions).toEqual([])
+        expect(h.store.runs.size).toBe(1)
+        start.resolve()
+        await deleting
+        expect([...h.keptSessions.keys()]).toEqual([sessionId])
+        expect(h.live.size).toBe(0)
+        expect((await h.manager.list()).routines).toEqual([])
       })
 
       it('stay when they could not be deleted, since nothing else lists them', async () => {
@@ -3808,7 +3801,8 @@ describe('RoutinesManager', () => {
         })
         h.held.add(await h.running())
         await h.manager.syncDeleteTemplate(ID)
-        expect(steps).toEqual(['stopped', 'cancelled', 'deleted'])
+        expect(steps).toEqual(['stopped', 'cancelled'])
+        expect(h.keptSessions.size).toBe(1)
       })
 
       it('are only asked about when their run ended before its start was over', async () => {
@@ -5317,6 +5311,68 @@ describe('deleting routines with many historical runs (#11588)', () => {
 })
 
 describe('starting run time limits', () => {
+  it('bounds shared sync cleanup by the remaining start time and releases waiting writes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const start = deferred()
+    const h = setup({ timings: { minuteMs: 1000 }, onCreated: () => start.promise })
+    try {
+      const earlier = { id: 'earlier', routine: { routineId: ID } } as SessionRecord
+      const write = vi.fn()
+      const removals = new RunRemovals(new Map([[earlier.id, earlier]]), new Map(), {
+        assertUserWritable: write,
+      })
+      h.sessions.watchRemovals = (id) => removals.watch(id)
+      await h.manager.load()
+      const run = await h.manager.runNow(ID)
+      await settle()
+      const [sessionId] = h.live
+      const signal = h.createdRuns[0]!.signal!
+      await vi.advanceTimersByTimeAsync(45_000)
+      h.setNow(NOW + 45_000)
+      const done: string[] = []
+      const wait = (name: string, promise: Promise<unknown>) =>
+        promise.then(
+          () => done.push('unexpected success'),
+          () => done.push(name),
+        )
+      const first = wait('first', h.manager.syncDeleteTemplate(ID))
+      const second = wait('second', h.manager.syncDeleteTemplate(ID))
+      const writing = wait('write', removals.beforeWrite(earlier.id)!)
+      await settle()
+      expect(h.stoppedSessions).toEqual([sessionId])
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(done).toEqual([])
+      expect(signal.aborted).toBe(false)
+      h.setNow(NOW + 61_000)
+      await vi.advanceTimersByTimeAsync(1001)
+      await settle()
+      expect([...done].sort()).toEqual(['first', 'second', 'write'])
+      await Promise.all([first, second, writing])
+      expect(signal.aborted).toBe(true)
+      expect(write).not.toHaveBeenCalled()
+      expect(removals.beforeWrite(earlier.id)).toBeUndefined()
+      expect(h.store.runs.get(run.id)).toMatchObject({ sessionId, status: 'interrupted' })
+      expect((await h.manager.list()).routines).toHaveLength(1)
+      const next = await h.manager.runNow(ID)
+      await settle()
+      expect(h.createdRuns).toHaveLength(2)
+      start.resolve()
+      await settle()
+      expect(
+        h.runEvents.filter((item) => item.id === run.id && item.endedAt !== null),
+      ).toHaveLength(1)
+      expect(h.stoppedSessions).toEqual([sessionId])
+      expect(h.cancelledSessions).toEqual([])
+      expect(h.deletedSessions).toEqual([])
+      expect(h.keptSessions.size).toBe(0)
+      expect(h.shown.get(ID)?.activeRun?.id).toBe(next.id)
+    } finally {
+      start.resolve()
+      await h.manager.shutdown()
+      vi.useRealTimers()
+    }
+  })
+
   it('times out runs stuck in starting, frees slots for queued runs, and cleans up a late createRun session', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {

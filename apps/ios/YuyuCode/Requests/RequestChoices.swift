@@ -43,7 +43,9 @@ extension OpenRequest {
 
   /// The answers given in place; none for the requests answered in a form of their own (questions,
   /// plans, MCP forms, publishes and reports).
-  func answers(_ source: RequestAnswerer, drafts: RequestDrafts? = nil) -> [RequestAnswer] {
+  func answers(
+    _ source: RequestAnswerer, drafts: RequestDrafts? = nil, preview: BotTargetGrantPreview? = nil
+  ) -> [RequestAnswer] {
     let answerer = source.reviewing(self)
     func main(
       _ id: String, _ title: Text, icon: ImageResource = .check, outlined: Bool = false,
@@ -202,10 +204,12 @@ extension OpenRequest {
       let mode: BotHostProjectMode = e.requestedProjectPath == nil ? .allProjects : .selectedProjects
       let paths: [String]? = e.requestedProjectPath.map { [$0] }
       let level = drafts?.botTargetLevel(for: e) ?? e.requestedLevel
+      let projectLevel = preview?.level ?? level
       func answer(_ decision: BotTargetAccessDecision, register: Bool? = nil) {
         guard decision != .decline else { return answerer.botTargetAccess(e.id, decision: .decline) }
         answerer.botTargetAccess(
-          e.id, decision: decision, projectMode: mode, projectPaths: paths, level: level, registerProject: register)
+          e.id, decision: decision, projectMode: mode, projectPaths: paths, level: level, registerProject: register,
+          preview: preview)
       }
       if e.handoff != nil {
         return [
@@ -216,12 +220,12 @@ extension OpenRequest {
       if e.registerProjectOnly {
         return [
           decline("decline", Text("Deny")) { answer(.decline) },
-          main("register", Text("Register (\(BotV2Labels.grantLevelTitle(level)))", tableName: "Yuyu")) {
+          main("register", Text("Register (\(BotV2Labels.grantLevelTitle(projectLevel)))", tableName: "Yuyu")) {
             answer(.allowPermanent, register: true)
           },
         ]
       }
-      let always = Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: e, level: level))
+      let always = Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: e, level: level, preview: preview))
       var items: [RequestAnswer] = [
         decline("decline", Text("Deny")) { answer(.decline) },
         main("once", Text("Allow once")) { answer(.allowOnce) },
@@ -231,7 +235,8 @@ extension OpenRequest {
         items.append(
           RequestAnswer(
             id: "promote",
-            title: Text("Add as project & always allow (\(BotV2Labels.grantLevelTitle(level)))", tableName: "Yuyu"),
+            title: Text(
+              "Add as project & always allow (\(BotV2Labels.grantLevelTitle(projectLevel)))", tableName: "Yuyu"),
             icon: .folderAdd, role: .extra, allows: true
           ) {
             answer(.allowPermanent, register: true)

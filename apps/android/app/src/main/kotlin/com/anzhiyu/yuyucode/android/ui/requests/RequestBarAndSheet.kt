@@ -538,6 +538,7 @@ internal fun RequestSheetHost(
         SideEffect { pagedIds = entryIds }
         pause.show(
             item = shownEntry.answerable(snapshot = requestSnapshot),
+            subject = shownEntry.request as? ThreadRequest.BotTargetAccess,
             waiting = entries.map { it.answerable(snapshot = requestSnapshot).id },
         )
         val pauseView = pause.view()

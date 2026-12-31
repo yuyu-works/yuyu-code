@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
+import type { HostParams } from '@shared/agent-host'
 import { isAgentId } from '@shared/agents'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
 import { PLUGIN_ID, PLUGIN_ITEM_NAME } from '@shared/plugins'
@@ -665,43 +666,62 @@ export class WorkflowLibrary {
   }
 
   remove(workflowId: string): Promise<void> {
-    return this.queued(() => this.removeNow(workflowId))
+    return this.queued(async () => {
+      await this.removeNow(workflowId)
+    })
   }
 
-  private async removeNow(workflowId: string): Promise<void> {
+  removeBroken(target: HostParams<'workflows.removeBroken'>): Promise<{ remaining: boolean }> {
+    return this.queued(async () => ({ remaining: await this.removeNow(target.workflowId, target) }))
+  }
+
+  private async removeNow(
+    workflowId: string,
+    target?: HostParams<'workflows.removeBroken'>,
+  ): Promise<boolean> {
     if (!ID.test(workflowId)) throw notFound(t('workflow.notFound'))
     const origin = this.data.entries[workflowId]?.origin
     if (origin?.kind === 'plugin') {
       throw new HostError('restricted', t('plugins.fromPlugin', { plugin: origin.plugin }))
     }
-    const files = await this.matchingFilesStrict(workflowId)
-    const displayed = files.length > 0 ? await this.readOne(workflowId, files) : null
-    if (displayed !== null && displayed.workflow === null && displayed.problems.length > 0) {
-      await rm(displayed.file, { force: true })
-      let remaining: string[]
-      try {
-        remaining = await this.matchingFilesStrict(workflowId)
-      } catch (error) {
-        this.deps.changed?.()
-        throw error
+    try {
+      const files = await this.matchingFilesStrict(workflowId)
+      const displayed = await this.readOne(workflowId, files)
+      const broken = displayed.workflow === null && displayed.problems.length > 0
+      // Only paths enumerated here may reach the filesystem.
+      if (
+        target &&
+        (!broken ||
+          !displayed.hash ||
+          target.file !== displayed.file ||
+          target.hash !== displayed.hash)
+      ) {
+        throw new HostError('conflict', t('files.changedSinceRead', { path: target.file }))
       }
-      if (remaining.length > 0) {
-        this.deps.changed?.()
-        return
+      const store = this.deps.file
+      if (target && (store.readOnly || store.unread)) throw new Error(t('workflow.pinsWriteFailed'))
+      if (broken) {
+        await rm(displayed.file, { force: !target })
+        if ((await this.matchingFilesStrict(workflowId)).length > 0) return true
+      } else {
+        for (const file of files) await rm(file, { force: true })
       }
-    } else {
-      for (const file of files) {
-        await rm(file, { force: true })
+      await rm(this.approvedFileOf(workflowId), { force: true })
+      await rm(this.pendingFileOf(workflowId), { force: true })
+      await this.replaced.dropAll(workflowId)
+      this.approvedSynced.delete(workflowId)
+      delete this.data.entries[workflowId]
+      delete this.data.pins[workflowId]
+      this.save()
+      if (target) {
+        if (store.flushWritten) {
+          if (!(await store.flushWritten())) throw new Error(t('workflow.pinsWriteFailed'))
+        } else await store.flush()
       }
+      return false
+    } finally {
+      this.deps.changed?.()
     }
-    await rm(this.approvedFileOf(workflowId), { force: true })
-    await rm(this.pendingFileOf(workflowId), { force: true })
-    await this.replaced.dropAll(workflowId)
-    this.approvedSynced.delete(workflowId)
-    delete this.data.entries[workflowId]
-    delete this.data.pins[workflowId]
-    this.save()
-    this.deps.changed?.()
   }
 
   setPin(

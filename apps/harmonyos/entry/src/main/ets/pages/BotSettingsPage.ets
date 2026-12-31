@@ -36,6 +36,7 @@ import {
   botChannelTitle,
   botGrantDisplayLabel,
   botGrantId,
+  botChatDefault,
   botGrantIsFullAccess,
   botGrantKey,
   botGrantWithLevel,
@@ -71,6 +72,7 @@ import type {
   BotChanges,
   BotChannelView,
   BotChat,
+  BotChatDefault,
   BotCollab,
   BotGrant,
   BotGrantAsk,
@@ -647,6 +649,8 @@ export struct BotSettingsPage {
           const name = latest.name;
           const home = this.hostName();
           const level = latest.chatLevel;
+          const follow = changes.chatLevel === null ? this.chatDefault() : undefined;
+          if (changes.chatLevel === null && follow === undefined) return;
           const locks = securityLock.lockCount;
           const current = (): boolean => {
             const live = store.botById(hostId, botId);
@@ -654,6 +658,7 @@ export struct BotSettingsPage {
               !securityLock.isLocked && securityLock.lockCount === locks && store.isHostConnected(hostId) &&
               generation === store.hostConnectionGeneration(hostId) && this.hostName() === home &&
               live !== undefined && live.id === botId && live.name === name && live.chatLevel === level &&
+              (follow === undefined || this.chatDefault()?.key === follow.key) &&
               JSON.stringify(effectiveBotGrants(live)) === before;
           };
           if (!current()) return;
@@ -696,7 +701,8 @@ export struct BotSettingsPage {
             });
             if (!accepted || !current() || !sameTargets()) return;
           }
-          const needsAuth = elevated.length > 0 || (changes.chatLevel === 'full' && level !== 'full');
+          const needsAuth = elevated.length > 0 ||
+            ((changes.chatLevel === 'full' || follow?.full === true) && level !== 'full');
           if (needsAuth && !await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(lang))) return;
           if (!current() || !sameTargets()) return;
           if (ssh.length > 0) {
@@ -1002,17 +1008,43 @@ export struct BotSettingsPage {
     return bot !== undefined ? this.placeAndSshGrants(bot) : [];
   }
 
-  private confirmFullChatLevel(): void {
+  private chatDefault(): BotChatDefault | undefined {
+    const agentId = this.currentAgentId();
+    if (!agentId || !this.store.hasCurrentBotDefaults(this.hostId)) return undefined;
+    const matches = (this.store.agentOptionsByHost[this.hostId] ?? [])
+      .filter((row: AgentStartOptions): boolean => row.agentId === agentId);
+    if (matches.length !== 1) return undefined;
+    return botChatDefault(agentId, matches[0].startMode, matches[0].config);
+  }
+
+  private confirmFullChatLevel(follow: boolean = false): void {
     const bot = this.bot();
-    if (bot === undefined || bot.chatLevel === 'full' || !this.online()) return;
+    if (bot === undefined || !this.online() || this.closed || securityLock.isLocked) return;
+    const level = bot.chatLevel;
+    const target = follow ? this.chatDefault() : undefined;
+    if (follow ? level === undefined || target === undefined : level === 'full') return;
     const generation = this.store.hostConnectionGeneration(this.hostId);
     const owned = this.store.botWriteGuard(this.hostId);
-    const s = botV2Strings(this.lang());
     const hostId = this.hostId;
     const botId = this.botId;
     const name = bot.name;
     const home = this.hostName();
-    const level = bot.chatLevel;
+    const current = (): boolean => !this.closed && this.online() && this.hostId === hostId && this.botId === botId &&
+      this.bot()?.id === botId && owned() && this.store.hostConnectionGeneration(hostId) === generation &&
+      this.bot()?.name === name && this.hostName() === home && this.bot()?.chatLevel === level &&
+      (target === undefined || this.chatDefault()?.key === target.key);
+    const save = (): void => {
+      const locks = securityLock.lockCount;
+      void this.queueBotPatch(follow ? 'chatLevel:follow' : 'chatLevel:full', (): BotChanges | undefined => {
+        if (!current() || securityLock.lockCount !== locks) return undefined;
+        return { chatLevel: follow ? null : 'full' };
+      });
+    };
+    if (follow && (!target?.full || level === 'full')) {
+      save();
+      return;
+    }
+    const s = botV2Strings(this.lang());
     showAppAlert(this.getUIContext(), {
       title: s.fullAccessConfirmTitle,
       message: reconfirmFullChatLevelMessage(this.lang(), name, home),
@@ -1020,17 +1052,9 @@ export struct BotSettingsPage {
       secondaryButton: {
         value: s.grantFullAccessAction,
         fontColor: this.palette.dangerStrong,
-        action: (): void => {
-          void this.queueBotPatch('chatLevel:full', (current: BotView): BotChanges | undefined => {
-            if (!owned() || current.name !== name || this.hostName() !== home || current.chatLevel !== level) return undefined;
-            return { chatLevel: 'full' };
-          });
-        },
+        action: save,
       },
-    }, (): boolean => !this.closed && this.online() && this.hostId === hostId && this.botId === botId &&
-      this.bot()?.id === botId && owned() && this.store.hostConnectionGeneration(hostId) === generation &&
-      this.bot()?.name === name && this.hostName() === home && this.bot()?.chatLevel === level,
-      (): void => this.confirmFullChatLevel());
+    }, current, (): void => this.confirmFullChatLevel(follow));
   }
 
   private currentMcpToolGrants(): BotGrantMcpTool[] {
@@ -2492,16 +2516,23 @@ export struct BotSettingsPage {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink)
               .layoutWeight(1);
-            if (this.currentChatLevel() === '') {
-              Text(chatLevelFollowAgentText(this.lang()))
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink3)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
-            }
           }
           .width('100%')
           .alignItems(VerticalAlign.Center);
+          Row({ space: 6 }) {
+            Text(chatLevelFollowAgentText(this.lang()))
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontColor(this.currentChatLevel() === '' ? this.palette.control : this.palette.ink2)
+              .layoutWeight(1);
+            if (this.currentChatLevel() === '') {
+              YuyuIcon({ icon: 'check', iconSize: 14, tint: this.palette.control });
+            }
+          }
+          .width('100%')
+          .constraintSize({ minHeight: 40 })
+          .enabled(this.online() && this.currentChatLevel() !== '' && this.chatDefault() !== undefined)
+          .opacity(this.currentChatLevel() !== '' && this.chatDefault() === undefined ? 0.45 : 1)
+          .onClick((): void => this.confirmFullChatLevel(true));
           BotGrantLevelPicker({
             selected: this.currentChatLevel(),
             palette: this.palette,

@@ -296,6 +296,26 @@ private struct BotAskCard<Answers: View>: View {
   }
 }
 
+struct BotProjectGrantNote: View {
+  let preview: BotTargetGrantPreview
+
+  var body: some View {
+    let level = BotV2Labels.grantLevelTitle(preview.level)
+    Group {
+      if preview.computer {
+        Text("Project access: \(level) (existing computer grant)", tableName: "Yuyu")
+      } else if preview.pathGrant {
+        Text("Project access: \(level) (existing path grant)", tableName: "Yuyu")
+      } else {
+        Text("Project access: \(level) (selected level)", tableName: "Yuyu")
+      }
+    }
+    .yuyuFont(.facts)
+    .foregroundStyle(preview.level == .full ? Palette.dangerStrong : Palette.ink)
+    .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
 struct BotTargetAccessCard: View {
   let entry: BotTargetAccessEntry
   let model: SessionModel
@@ -341,6 +361,9 @@ struct BotTargetAccessCard: View {
         }
       } else {
         // A lower level than the one asked for can be given, never a higher one.
+        let preview = entry.projectGrantPreview(at: chosenLevel)
+        let projectLevel = preview?.level ?? chosenLevel
+        if let preview { BotProjectGrantNote(preview: preview) }
         let levels = entry.registerProjectOnly ? [] : BotGrantLevel.upTo(entry.requestedLevel)
         if levels.count > 1 {
           PopButton {
@@ -365,10 +388,10 @@ struct BotTargetAccessCard: View {
           Button("Deny", image: .close) { answer(.decline) }.buttonStyle(BotAnswerStyle(role: .decline, large: true))
           if entry.registerProjectOnly {
             Button {
-              answer(.allowPermanent, registerProject: true)
+              answer(.allowPermanent, registerProject: true, preview: preview)
             } label: {
               Label {
-                Text("Register (\(BotV2Labels.grantLevelTitle(chosenLevel)))", tableName: "Yuyu")
+                Text("Register (\(BotV2Labels.grantLevelTitle(projectLevel)))", tableName: "Yuyu")
               } icon: {
                 Image(icon: .check)
               }
@@ -381,10 +404,10 @@ struct BotTargetAccessCard: View {
         }
         if !entry.registerProjectOnly {
           Button {
-            answer(.allowPermanent)
+            answer(.allowPermanent, preview: preview)
           } label: {
             Label {
-              Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: entry, level: chosenLevel))
+              Text(verbatim: BotTargetAccessCopy.permanentAllowTitle(for: entry, level: chosenLevel, preview: preview))
             } icon: {
               Image(icon: .checkDouble)
             }
@@ -393,10 +416,10 @@ struct BotTargetAccessCard: View {
         }
         if entry.canPromoteLocalFolderToProject {
           Button {
-            answer(.allowPermanent, registerProject: true)
+            answer(.allowPermanent, registerProject: true, preview: preview)
           } label: {
             Label {
-              Text("Add as project & always allow (\(BotV2Labels.grantLevelTitle(chosenLevel)))", tableName: "Yuyu")
+              Text("Add as project & always allow (\(BotV2Labels.grantLevelTitle(projectLevel)))", tableName: "Yuyu")
                 .fixedSize(horizontal: false, vertical: true)
             } icon: {
               Image(icon: .folderAdd)
@@ -415,7 +438,9 @@ struct BotTargetAccessCard: View {
     .failureAlert($failure)
   }
 
-  private func answer(_ decision: BotTargetAccessDecision, registerProject: Bool? = nil) {
+  private func answer(
+    _ decision: BotTargetAccessDecision, registerProject: Bool? = nil, preview: BotTargetGrantPreview? = nil
+  ) {
     guard !entry.unregisterProjectOnly || decision == .decline else { return }
     if decision != .decline, foldGate.revealIfFolded() { return }
     busy = true
@@ -441,7 +466,7 @@ struct BotTargetAccessCard: View {
           projectMode: decision == .decline ? nil : mode,
           projectPaths: decision == .decline ? nil : paths,
           level: decision == .decline ? nil : reviewedLevel,
-          registerProject: decision == .allowPermanent ? registerProject : nil
+          registerProject: decision == .allowPermanent ? registerProject : nil, reviewed: entry, preview: preview
         )
       } catch {
         failure = model.host.words(for: error)

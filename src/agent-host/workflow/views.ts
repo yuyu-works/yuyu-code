@@ -18,12 +18,13 @@ import {
   type TaskSummary,
   type TaskSummaryEdge,
   type TaskView,
+  type TaskWorktreeRemoved,
   type WaitingView,
 } from '@shared/workflow'
 import type { AgentId, TaskDeliveryEntry } from '@shared/thread'
 import { collectStepRoundSessions } from '@shared/workflow-step-rows'
 import { currentLocale } from '../i18n'
-import { keptWorktrees } from './branch-worktrees'
+import { keptWorktrees, type BranchRemoval } from './branch-worktrees'
 import { arrowKey, stepOf } from './graph'
 import type { LaneRecord, RoundRecord, TaskRecord } from './model'
 
@@ -520,5 +521,20 @@ export function deliveryOf(
     durationMs: Math.max(0, (view.endedAt ?? now) - view.createdAt),
     deliverables: (view.deliverables ?? []).map((item) => ({ ...item })),
     written: writtenBy && status === 'done' ? { agentId: writtenBy } : null,
+  }
+}
+
+export function worktreeRemovalView(
+  task: TaskView,
+  taskRemoved: boolean,
+  result: BranchRemoval,
+): TaskWorktreeRemoved {
+  return {
+    task,
+    ...(taskRemoved ? { taskRemoved: true as const } : {}),
+    ...(result.notices ? { notices: result.notices } : {}),
+    ...(result.removed ? {} : { kept: result.kept }),
+    ...(!result.removed && result.removedPaths ? { removedPaths: result.removedPaths } : {}),
+    ...(result.saved ? { saved: result.saved } : {}),
   }
 }

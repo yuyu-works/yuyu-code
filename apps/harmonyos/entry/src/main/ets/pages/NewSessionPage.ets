@@ -594,7 +594,7 @@ export struct NewSessionPage {
   }
 
   private defaultAgentIdFor(hostId: string): string {
-    return this.store.defaultStartAgentForHost(hostId)?.id ?? '';
+    return this.store.newSessionStartAgent(hostId)?.id ?? '';
   }
 
   private syncAgentsFromStore(): void {
@@ -1063,7 +1063,7 @@ export struct NewSessionPage {
         if (wasExplicit && preserved.agentId === prevAgentId && !this.needsAccountChoice) {
           this.selectAccount(preserved.agentId);
         }
-        this.agentId = this.explicitAgent ? preserved.agentId : (this.store.configuredStartAgentId(id) || preserved.agentId);
+        this.agentId = this.explicitAgent ? preserved.agentId : (this.store.startingAgentId(id) || preserved.agentId);
         if (this.needsAccountChoice) {
           this.agentId = '';
           this.explicitAgent = false;
@@ -1511,8 +1511,9 @@ export struct NewSessionPage {
       if (this.visible) this.restoreDraft();
       return;
     }
-    if (!this.optionsReady || this.shareId || !this.shareCurrent()) return;
+    if (!this.optionsReady || !this.shareCurrent()) return;
     if (this.visible) this.syncAgentsFromStore();
+    if (this.shareId) return;
     if (this.syncWorkflowOwner()) {
       this.restoreWorkflow();
       this.keepOptions();
@@ -1801,10 +1802,11 @@ export struct NewSessionPage {
         return;
       }
     }
+    const beforeAgent = this.agentId;
     this.syncAgentsFromStore();
     const host = this.host();
     const agent = this.agentId;
-    if (host === undefined || agent.length === 0 || this.accountUnavailable()) return;
+    if (host === undefined || agent.length === 0 || agent !== beforeAgent || this.accountUnavailable()) return;
     if (this.modeTab === 'workflow' ? !this.canStartWorkflow() : !this.canStartSession()) return;
     const trial = this.roleDraft?.trial;
     if (trial) trial.starting = true;

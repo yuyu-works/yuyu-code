@@ -87,7 +87,10 @@ function seedTargetAsk(
               alreadyAuthorizedHost: false,
               requestedProjectPath: path,
               requestedProjectName: 'secret-service',
-              availableProjects: [],
+              availableProjects:
+                extra.existingFolderGrantLevel && !extra.requestedFolder
+                  ? [{ path, name: 'secret-service' }]
+                  : [],
               existingProjects: [],
               reason: 'Need access',
               level,
@@ -838,6 +841,155 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
       expect(text).not.toContain('添加为侧边栏项目')
     },
   )
+
+  it.each(['session', 'task', 'settings'])(
+    'reports only the displayed project outcome in %s',
+    async (place) => {
+      const original = window.kettu
+      const answers: unknown[] = []
+      const request = (method: string, params: unknown) => {
+        if (method === 'sessions.answerBotTargetAccess') answers.push(params)
+        return Promise.resolve(undefined)
+      }
+      Object.defineProperty(window, 'kettu', {
+        configurable: true,
+        value: new Proxy(original, {
+          get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+        }),
+      })
+      try {
+        const register = { requestedFolder: true, registerProjectOnly: true } as const
+        const existing = { existingFolderGrantLevel: 'write' } as const
+        const local = { ...existing, requestedFolder: true } as const
+        const add = 'Add as project & allow'
+        const once = place === 'session' ? 'Just this once' : 'Allow once'
+        const cases: [Partial<BotGrantAsk>, RegExp, string, boolean][] = [
+          [
+            { ...register, ...existing, existingComputerGrantLevel: 'full' },
+            /computer.*Full access/i,
+            add,
+            true,
+          ],
+          [existing, /folder.*Read-write files/i, 'Migrate to project grant', true],
+          [{ ...register, existingComputerGrantLevel: 'read' }, /computer.*Read only/i, add, false],
+          [existing, /folder.*Read-write files/i, once, false],
+        ]
+        if (place === 'session') {
+          const note = /existing grant for this path.*Read-write files/i
+          cases.push([local, note, add, true], [local, note, 'Add folder to grants', false])
+        }
+        for (const [card, copy, label, higher] of cases) {
+          cleanup()
+          seedTargetAsk('read', PROJECT, { ...card, grantsChecked: true, grantRevision: 1 })
+          const bot = useBotsStore.getState().byId[BOT_ID]!
+          const ask = bot.grantAsks![0]!
+          render(
+            <TooltipProvider>
+              {place === 'session' ? (
+                <BotTargetAccessEntry sessionId={SESSION} entryId={ask.entryId} />
+              ) : place === 'task' ? (
+                <GrantAskRow bot={bot} ask={ask} request={undefined} />
+              ) : (
+                <BotSettings botId={BOT_ID} page="projects" />
+              )}
+            </TooltipProvider>,
+          )
+          await settle()
+          const text = protectedText()
+          expect(text).toMatch(copy)
+          const button = queryInProtected<HTMLButtonElement>('button').find((b) =>
+            b.textContent?.includes(label),
+          )
+          expect(button, text).toBeDefined()
+          fireEvent.click(button!)
+          await settle()
+          expect(answers).toHaveLength(1)
+          const [answer] = answers.splice(0)
+          expect(answer).toMatchObject({
+            decision: label === once ? 'allow_once' : 'allow_permanent',
+            grantRevision: 1,
+            level: 'read',
+          })
+          if (higher) expect(answer).toHaveProperty('shown', ['grantOutcome'])
+          else expect(answer).not.toHaveProperty('shown')
+        }
+      } finally {
+        Object.defineProperty(window, 'kettu', { value: original, configurable: true })
+      }
+    },
+  )
+
+  it.each(['task', 'settings'])('waits for matching target revisions in %s', async (place) => {
+    const show = (grantRevision: number) => {
+      seedTargetAsk('read', PROJECT, {
+        grantRevision,
+        grantsChecked: true,
+        registerProjectOnly: true,
+        requestedFolder: true,
+        existingComputerGrantLevel: 'full',
+      })
+      return useBotsStore.getState().byId[BOT_ID]!
+    }
+    const bot = show(1)
+    const ask = bot.grantAsks![0]!
+    const button = () =>
+      queryInProtected<HTMLButtonElement>('button').find((b) =>
+        b.textContent?.includes('Add as project & allow'),
+      )
+    render(
+      <TooltipProvider>
+        {place === 'task' ? (
+          <GrantAskRow bot={bot} ask={ask} request={undefined} />
+        ) : (
+          <BotSettings botId={BOT_ID} page="projects" />
+        )}
+      </TooltipProvider>,
+    )
+    await settle()
+    const previous = button()
+    expect(previous).toBeDefined()
+    show(2)
+    useBotsStore.setState({ byId: { [BOT_ID]: bot } })
+    await settle()
+    expect(button()).toBeUndefined()
+    expect(previous?.isConnected).toBe(false)
+  })
+
+  it('resets a lowered selection when the project grant card is replaced', async () => {
+    const show = (grantRevision: number) =>
+      seedTargetAsk('commands', PROJECT, {
+        grantRevision,
+        requestedFolder: true,
+        grantsChecked: true,
+        existingFolderGrantLevel: 'write',
+      })
+    show(1)
+    render(
+      <TooltipProvider>
+        <BotTargetAccessEntry sessionId={SESSION} entryId="ask-commands" />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(protectedText()).toMatch(/permanent Read-write \+ commands grant/i)
+    fireEvent.click(queryInProtected<HTMLButtonElement>('.ks-bot-access__levelbtn')[0]!)
+    await settle()
+    fireEvent.click(
+      queryInProtected<HTMLElement>('[role="menuitem"], button').find(
+        (el) => el.textContent?.trim() === 'Read only',
+      )!,
+    )
+    await settle()
+    expect(protectedText()).toMatch(
+      /existing grant for this path.*permanent Read-write files grant/i,
+    )
+    const old = queryInProtected<HTMLButtonElement>('button').find((b) =>
+      b.textContent?.includes('Add as project & allow'),
+    )!
+    show(2)
+    await settle()
+    expect(old.isConnected).toBe(false)
+    expect(protectedText()).toMatch(/permanent Read-write \+ commands grant/i)
+  })
 
   it('explains full access only for the project option on a read-only folder card', async () => {
     seedTargetAsk('read', PROJECT, {

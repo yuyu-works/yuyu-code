@@ -820,6 +820,8 @@ export interface SessionRecord {
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
   /** Present only while the run owns the session. Null means no extra limit on this run. */
   routineRunHold?: RoutineHold | null
+  /** Opened on this computer, even if the device never reported the run in front. */
+  routineOpened?: true
   routine?: RoutineRef // a routine's run, when origin is 'routine'
   task?: SessionTaskRef // a workflow step's session, when origin is 'task'
   /** Persisted session-scoped auto-allow for Kettu-gated Pi workflow step sessions across revivals. */
@@ -2292,6 +2294,7 @@ function sessionLimitsOf(item: Record<string, unknown>) {
     ...(item.startedBy ? { startedBy: item.startedBy } : {}),
     ...(item.startedOutside ? { startedOutside: true as const } : {}),
     ...(item.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
+    ...(refs.routine && item.routineOpened === true ? { routineOpened: true as const } : {}),
     ...(refs.routine && (item.routineRunHold === null || isRoutineHold(item.routineRunHold))
       ? { routineRunHold: item.routineRunHold }
       : {}),
