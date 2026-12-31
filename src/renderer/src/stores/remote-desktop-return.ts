@@ -62,6 +62,8 @@ export function watchOpening(entry: ManagedSession): void {
       (error.relayReason && error.relayReason !== 'failed')
     )
       return false
+    if (error.code === 'restricted' && !error.errorReason)
+      return error.p2pReason === 'ice_failed' || error.p2pReason === 'closed'
     return ['host_offline', 'connect_timeout', 'ice_failed', 'unavailable', 'timeout'].includes(
       error.errorReason ?? error.code,
     )

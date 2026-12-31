@@ -5125,6 +5125,34 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         },
       )
 
+      it.each([
+        ['ice_failed', undefined, 3],
+        ['closed', undefined, 3],
+        ['closed', 2000, 2],
+        ['symmetric_nat', undefined, 2],
+      ] as const)(
+        'handles a web return during %s with delay %s',
+        async (p2pReason, retryAfterMs, count) => {
+          useWebHostStore.setState({ host: { ...home, connection: offline } })
+          const t = watch(null)
+          t.live('p2p')
+          t.drop('p2p')
+          await t.pass(0)
+          useWebHostStore.setState({ host: home })
+          t.last().emit({
+            type: 'error',
+            error: {
+              code: 'restricted',
+              message: '',
+              officialRelayRestricted: true,
+              p2pReason,
+              retryAfterMs,
+            },
+          })
+          expect(t.opens).toHaveLength(count)
+        },
+      )
+
       it.each(['success', 'stop', 'change screen', 'busy', 'change computer'])(
         'discards a return during opening on %s',
         async (end) => {
