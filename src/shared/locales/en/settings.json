@@ -4290,6 +4290,25 @@
       "name_web": "The host’s name",
       "description": "What your devices show for it."
     },
+    "readiness": {
+      "group": "When you’re away",
+      "connected": "You can connect while this computer is on and someone has signed in.",
+      "unknown": "Couldn’t check",
+      "login": "Open Yuyu Code automatically at login",
+      "pending": "Waiting for approval in System Settings.",
+      "approve": "Approve in System Settings",
+      "turnOn": "Turn on",
+      "sleep": "Keep this computer awake when idle",
+      "pluggedIn": "Keep awake when plugged in",
+      "go": "Go to setting",
+      "manual": "Things to check yourself",
+      "macPower": "Look in System Settings › Energy for automatic startup after a power failure, if your Mac supports it.",
+      "fileVault": "With FileVault on, someone needs to enter a password on this Mac after a restart before Yuyu Code can open.",
+      "macLid": "Closing the lid puts your Mac to sleep.",
+      "windowsPower": "Check the BIOS for automatic startup after a power failure.",
+      "signIn": "After a restart, someone needs to sign in before Yuyu Code can open.",
+      "windowsLid": "Check Control Panel › Power Options to see what closing the lid does."
+    },
     "remoteDesktop": {
       "group": "Remote Desktop",
       "name": "Allow remote control of this computer",

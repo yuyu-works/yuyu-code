@@ -50,6 +50,7 @@ import {
   StaleNote,
 } from './remote-section'
 import { deviceLine } from './remote-text'
+import { useReadinessRows } from './remote-readiness'
 import { GroupNote } from './rows'
 import { useCloudOffHere } from './use-cloud-off-here'
 
@@ -100,9 +101,10 @@ export function useRemoteSection(): SectionDef {
   const cloudOff = useCloudOffHere()
   const isLocalDesktop = !isWeb && hostId === null
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'remote')
-  const remoteDesktopRows = useRemoteDesktopRows(
+  const { rows: remoteDesktopRows, status: desktopStatus } = useRemoteDesktopRows(
     isLocalDesktop && systemHas('remote.remote-desktop'),
   )
+  const readinessRows = useReadinessRows(isLocalDesktop && enabled, desktopStatus)
   useEffect(() => {
     if (!active || !isLocalDesktop) return
     void loadHosts()
@@ -309,6 +311,7 @@ export function useRemoteSection(): SectionDef {
       group: state,
       render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
     } satisfies RowDef,
+    ...readinessRows,
     ...deviceRows,
     ...remoteDesktopRows,
     {

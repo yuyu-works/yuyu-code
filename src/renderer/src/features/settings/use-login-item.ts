@@ -8,45 +8,41 @@ export interface LoginItemState {
   refresh(): Promise<LoginItemStatus | null>
 }
 
-/** Login item status read when Settings › General is open and refreshed on toggle or locale change. */
-export function useLoginItemStatus(): LoginItemState {
+/** Only the visible settings page reads the login item, including on return from System Settings. */
+export function useLoginItemStatus(
+  section: 'general' | 'remote' | null = 'general',
+): LoginItemState {
   const openAtLogin = useSettingsStore((s) => s.settings.general.openAtLogin)
   const language = useSettingsStore((s) => s.settings.general.language)
   const active = useViewStore(
-    (s) => s.settings.open && (s.settings.section ?? 'general') === 'general',
+    (s) => s.settings.open && (s.settings.section ?? 'general') === section,
   )
   const [status, setStatus] = useState<LoginItemStatus | null>(null)
-  const mounted = useRef(true)
   const seq = useRef(0)
-
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
 
   const refresh = useCallback(async (): Promise<LoginItemStatus | null> => {
     const id = ++seq.current
+    let next: LoginItemStatus | null = null
     try {
-      const next = await window.kettu.loginItem.getStatus()
-      if (mounted.current && seq.current === id) setStatus(next)
-      return next
+      next = await window.kettu.loginItem.getStatus()
     } catch {
-      return null
+      // A failed read must not leave an earlier approval on screen.
     }
+    if (seq.current === id) setStatus(next)
+    return next
   }, [])
 
   useEffect(() => {
     if (!active) return
-    const id = ++seq.current
-    window.kettu.loginItem.getStatus().then(
-      (next) => {
-        if (mounted.current && seq.current === id) setStatus(next)
-      },
-      () => {},
-    )
-  }, [active, openAtLogin, language])
+    const read = () => void refresh()
+    read()
+    window.addEventListener('focus', read)
+    return () => {
+      seq.current++
+      window.removeEventListener('focus', read)
+      setStatus(null)
+    }
+  }, [active, openAtLogin, language, refresh])
 
   return { status, refresh }
 }

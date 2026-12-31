@@ -1,5 +1,6 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { LoginItemStatus, SettingsUpdate } from '@shared/ipc'
 import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import {
@@ -8,7 +9,9 @@ import {
 } from '@renderer/features/remote-desktop/remote-desktop-client'
 import { useRemoteDesktopRows } from '@renderer/features/remote-desktop/settings-rows'
 import { ThisComputerStatusButton } from '@renderer/features/remote-desktop/this-computer-popover'
-import { Row } from '@renderer/features/settings/rows'
+import { useRemoteSection } from '@renderer/features/settings/remote-section-def'
+import { Row, SectionBody } from '@renderer/features/settings/rows'
+import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
@@ -50,11 +53,21 @@ const request = vi.fn(async (method: string, params: unknown) => {
   }
   return status
 })
-const update = vi.fn(async () => {})
+const login = vi.fn<() => Promise<LoginItemStatus>>()
+const openLoginSettings = vi.fn(async () => {})
+const update = vi.fn(async (patch: SettingsUpdate) => {
+  const { settings } = useSettingsStore.getState()
+  return {
+    ...settings,
+    general: { ...settings.general, ...patch.general },
+    remote: { ...settings.remote, ...patch.remote },
+  }
+})
 beforeEach(() => {
   flags.privacy = false
   flags.platform = 'darwin'
   seedStores()
+  login.mockResolvedValue({ available: true, enabled: true, requiresApproval: false })
   const settings = structuredClone(DEFAULT_SETTINGS)
   settings.remote.enabled = true
   settings.remoteDesktop.enabled = true
@@ -76,6 +89,7 @@ beforeEach(() => {
     configurable: true,
     value: Object.create(kettu, {
       settings: { value: { update } },
+      loginItem: { value: { getStatus: login, openSettings: openLoginSettings } },
       remoteDesktop: { value: { request, onEvent: () => () => {} } },
     }),
   })
@@ -88,8 +102,143 @@ afterEach(() => {
 })
 
 function Rows() {
-  return useRemoteDesktopRows(true).map((row) => <Row key={row.id} row={row} />)
+  return useRemoteDesktopRows(true).rows.map((row) => <Row key={row.id} row={row} />)
 }
+
+function Readiness() {
+  const section = useRemoteSection()
+  const rows = section.rows.filter((row) => row.group?.id === 'readiness')
+  return <SectionBody section={{ ...section, rows }} />
+}
+
+const connected = 'You can connect while this computer is on and someone has signed in.'
+
+async function showReadiness() {
+  openSettings('remote')
+  render(<Readiness />)
+  await settle()
+  return within(screen.getByRole('region', { name: 'When you’re away' }))
+}
+
+it('waits for login approval and refreshes once on return without another screen probe', async () => {
+  const settings = structuredClone(useSettingsStore.getState().settings)
+  settings.remote.preventSleep = 'ac'
+  useSettingsStore.setState({ settings })
+  login.mockResolvedValueOnce({ available: true, enabled: true, requiresApproval: true })
+  const group = await showReadiness()
+  expect(group.queryByText(connected)).toBeNull()
+  fireEvent.click(group.getByRole('button', { name: 'Approve in System Settings' }))
+  await settle()
+  expect(openLoginSettings).toHaveBeenCalledExactlyOnceWith()
+  expect(update).not.toHaveBeenCalled()
+  expect(login).toHaveBeenCalledTimes(1)
+  fireEvent.focus(window)
+  await settle()
+  expect(login).toHaveBeenCalledTimes(2)
+  expect(group.getByText(connected)).toBeTruthy()
+  login.mockRejectedValueOnce(new Error('Unavailable'))
+  fireEvent.focus(window)
+  await settle()
+  expect(group.queryByText(connected)).toBeNull()
+  expect(group.getByText('Couldn’t check')).toBeTruthy()
+  expect(request).toHaveBeenCalledExactlyOnceWith('remoteDesktop.probePermissions', {})
+})
+
+it('offers the checks only with remote access on at this computer', async () => {
+  const settings = structuredClone(useSettingsStore.getState().settings)
+  settings.remote.enabled = false
+  useSettingsStore.setState({ settings })
+  openSettings('remote')
+  const view = render(<Readiness />)
+  await settle()
+  expect(screen.queryByText('When you’re away')).toBeNull()
+  view.rerender(
+    <HostScopeContext.Provider value={{ ...LOCAL_SCOPE, hostId: 'elsewhere' }}>
+      <Readiness />
+    </HostScopeContext.Provider>,
+  )
+  act(() =>
+    useSettingsStore.setState({
+      settings: { ...settings, remote: { ...settings.remote, enabled: true } },
+    }),
+  )
+  fireEvent.focus(window)
+  await settle()
+  expect(screen.queryByText('When you’re away')).toBeNull()
+  expect(login).not.toHaveBeenCalled()
+})
+
+it('changes just the requested setting, rechecks login and links to the desktop switch', async () => {
+  const settings = structuredClone(useSettingsStore.getState().settings)
+  settings.general.openAtLogin = true
+  settings.remoteDesktop.enabled = false
+  useSettingsStore.setState({ settings })
+  login.mockResolvedValueOnce({ available: true, enabled: false, requiresApproval: false })
+  const group = await showReadiness()
+  fireEvent.click(group.getByRole('button', { name: 'Turn on' }))
+  await settle()
+  expect(group.queryByRole('button', { name: 'Turn on' })).toBeNull()
+  fireEvent.click(group.getByRole('button', { name: 'Keep awake when plugged in' }))
+  await settle()
+  expect(group.queryByRole('button', { name: 'Keep awake when plugged in' })).toBeNull()
+  expect(group.queryByText(connected)).toBeNull()
+  fireEvent.click(group.getByRole('button', { name: 'Go to setting' }))
+  expect(useViewStore.getState().settings.row).toBe('remote-desktop')
+  expect(update.mock.calls).toEqual([
+    [{ general: { openAtLogin: true } }],
+    [{ remote: { preventSleep: 'ac' } }],
+  ])
+})
+
+it.each(['screenRecording', 'accessibility'] as const)(
+  'links to the missing %s permission without requesting it',
+  async (permission) => {
+    const settings = structuredClone(useSettingsStore.getState().settings)
+    settings.remote.preventSleep = 'always'
+    useSettingsStore.setState({ settings })
+    status.permissions[permission] = false
+    status.permissionsReady = false
+    const group = await showReadiness()
+    expect(group.queryByText(connected)).toBeNull()
+    fireEvent.click(group.getByRole('button', { name: 'Go to setting' }))
+    expect(useViewStore.getState().settings.row).toBe(
+      permission === 'screenRecording'
+        ? 'remote-desktop-screen-recording'
+        : 'remote-desktop-accessibility',
+    )
+    expect(request).not.toHaveBeenCalledWith('remoteDesktop.requestPermission', expect.anything())
+    expect(update).not.toHaveBeenCalled()
+  },
+)
+
+it('does not assume missing login or screen status is a pass', async () => {
+  login.mockResolvedValueOnce({ available: true, enabled: null, requiresApproval: false })
+  request.mockRejectedValueOnce(new Error('Unavailable'))
+  const group = await showReadiness()
+  expect(group.getAllByText('Couldn’t check')).toHaveLength(2)
+  expect(group.queryByText(connected)).toBeNull()
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['darwin', ['System Settings › Energy', 'FileVault', 'Closing the lid']],
+  ['win32', ['BIOS', 'After a restart', 'Power Options']],
+  ['linux', ['After a restart']],
+] as const)('starts collapsed and only lists %s checks', async (platform, hints) => {
+  flags.platform = platform
+  const group = await showReadiness()
+  const toggle = group.getByRole('button', { name: 'Things to check yourself' })
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  expect(group.queryByRole('list')).toBeNull()
+  fireEvent.click(toggle)
+  const items = group.getAllByRole('listitem')
+  expect(items).toHaveLength(hints.length)
+  hints.forEach((hint, index) => expect(items[index].textContent).toContain(hint))
+  if (platform === 'linux') {
+    expect(group.queryByRole('button', { name: 'Go to setting' })).toBeNull()
+    expect(request).not.toHaveBeenCalled()
+  }
+})
 
 async function popover(label: string) {
   render(<ThisComputerStatusButton status={status} />)
