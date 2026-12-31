@@ -3,6 +3,7 @@
 
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
+import { nameOpenCodeModes } from './mode-names'
 import type { AgentInfo, CommandInfo, ModelInfo, ModelRef, SkillInfo } from './protocol'
 
 export const CONFIG = { model: 'model', effort: 'effort', mode: 'mode' } as const
@@ -106,5 +107,5 @@ export function configOptions(offer: Offer, chosen: Chosen): ConfigOption[] {
       })),
     })
   }
-  return options
+  return nameOpenCodeModes(options, 'opencode')
 }

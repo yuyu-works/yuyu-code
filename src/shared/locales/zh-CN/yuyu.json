@@ -166,6 +166,16 @@
     "signInOptional": "正在用模型服务商，登录是可选的",
     "readyFor": "已添加，{{agents}} 可以直接用了。"
   },
+  "yuyuMode": {
+    "build": "构建",
+    "goal": "目标",
+    "plan": "计划",
+    "ask": "问答",
+    "code": "编码",
+    "architect": "架构",
+    "debug": "调试",
+    "orchestrator": "编排"
+  },
   "turnRetry": {
     "offline": "连不上",
     "cut": "回复中断了",
