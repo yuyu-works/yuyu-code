@@ -78,6 +78,41 @@ async function reopenLegacy(pair: Awaited<ReturnType<typeof computers>>, item: M
   return open()
 }
 
+it.each(['pending', 'interrupted', 'rejected', 'superseded'])(
+  'recovers only matching undecided commands after upgrading the approval format (%s)',
+  async (status) => {
+    const { b, send, syncB, open, installed } = await computers()
+    const spec = { type: 'stdio' as const, command: 'notes', args: ['next'], env: [] }
+    const [card] = await send({ ...server, spec })
+    await syncB.dispose()
+
+    const gate = new ExecutableApprovalGate(join(b.dir, 'sync/acc/approvals.json'))
+    const args = status === 'superseded' ? ['newer'] : spec.args
+    const item = { kind: 'server', spec: { ...spec, args } }
+    const legacy = await gate.evaluate({
+      ...inspectExecutableCandidate('mcp', card!.itemId, item, 'dev-a')!,
+      fieldChecksums: undefined,
+      payload: { command: 'notes', args, runtime: null, envKeys: [] },
+    })
+    if (status === 'interrupted') await gate.approve([legacy.approval.id])
+    if (status === 'rejected') await gate.reject([legacy.approval.id])
+
+    const receiver = open()
+    expect(installed().spec).toEqual(server.spec)
+    const waiting = await receiver.listPendingApprovals()
+    if (status === 'rejected' || status === 'superseded') {
+      if (status === 'rejected') expect(waiting).toEqual([])
+      expect(await receiver.approveExecutables(waiting.map((entry) => entry.id))).toEqual([])
+      expect(installed().spec).toEqual(server.spec)
+      return
+    }
+    expect(waiting).toMatchObject([{ command: 'notes', args: ['next'] }])
+    expect(await receiver.approveExecutables([waiting[0]!.id])).toHaveLength(1)
+    expect(installed().spec).toEqual(spec)
+    expect(await receiver.listPendingApprovals()).toEqual([])
+  },
+)
+
 // yuyu: exercise the same incoming changes with both generations of approval records.
 async function listedServer(useLegacy: boolean, toolsOff?: string[]) {
   const item: MarketServer = {
