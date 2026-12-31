@@ -1185,7 +1185,7 @@ export function RemoteDesktopViewer({
                     className="k-rd-t k-rd-i k-rd-bar-readonly"
                     aria-pressed={mode === 'view'}
                     aria-label={readOnlyTooltip}
-                    disabled={phase !== 'live' || switching}
+                    disabled={phase !== 'live' || switching || !!otherController}
                     onClick={() => void handleToggleReadOnly()}
                   />
                 }
@@ -1284,7 +1284,7 @@ export function RemoteDesktopViewer({
                     {folded.includes('readOnly') && (
                       <DropdownMenuCheckboxItem
                         checked={mode === 'view'}
-                        disabled={phase !== 'live' || switching}
+                        disabled={phase !== 'live' || switching || !!otherController}
                         title={readOnlyTooltip}
                         onCheckedChange={() => void handleToggleReadOnly()}
                       >

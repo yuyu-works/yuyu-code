@@ -493,6 +493,28 @@ it('disconnects and reconnects in a standalone window without handing the screen
   expect(standalone.giveBack).not.toHaveBeenCalled()
 })
 
+it('carries a read-only choice across windows without taking control from another device', () => {
+  const target = {
+    hostId: 'studio',
+    hostName: 'Studio',
+    mode: 'view',
+    quality: 'auto',
+    routeKind: 'p2p',
+    watchOnly: 'user',
+    replaces: 'previous',
+  } as const
+  render(
+    <TooltipProvider>
+      <ScreenRoot target={target} />
+    </TooltipProvider>,
+  )
+  const options = vi.mocked(sessions.attachRemoteDesktopViewer).mock.lastCall![3]
+  expect(options).toMatchObject({ initialMode: 'view', watchOnly: 'user', replaces: 'previous' })
+  expect(options).not.toHaveProperty('takeOver', true)
+  patch({ phase: 'live', mode: 'view', viewerId: 'v', watchOnly: 'user' })
+  expect(standalone.taken).toHaveBeenLastCalledWith('user')
+})
+
 it('hands the first painted picture and the last thumbnail back to the standalone window', () => {
   const thumbnail = vi.fn()
   const drawImage = vi.fn()
@@ -521,6 +543,25 @@ it('hands the first painted picture and the last thumbnail back to the standalon
   expect(thumbnail).toHaveBeenCalledTimes(2)
   unmount()
   expect(sessions.detachRemoteDesktopViewer).toHaveBeenCalledWith('studio', jpeg, sink)
+})
+
+it('keeps the agent warning and requires the takeover banner when another device controls', async () => {
+  const takeover = vi.spyOn(sessions, 'takeOverRemoteDesktopSession').mockResolvedValue()
+  const toggle = vi.spyOn(sessions, 'toggleRemoteDesktopReadOnly').mockResolvedValue()
+  const { container } = mount({
+    mode: 'view',
+    activeController: { viewerId: 'b', deviceId: 'phone', deviceName: 'Phone', via: 'direct' },
+    agentOperator: { sessionId: 'a', agentName: 'Agent' },
+  })
+  expect(screen.getByText(/Phone is currently controlling/)).toBeTruthy()
+  expect(screen.getByText(/Agent is using Computer Use/)).toBeTruthy()
+  expect(button(/Read-only: watch/).hasAttribute('disabled')).toBe(true)
+  fireEvent.click(container.querySelector('canvas')!)
+  expect(toggle).not.toHaveBeenCalled()
+  expect(takeover).not.toHaveBeenCalled()
+  fireEvent.click(button('Take over'))
+  await settle()
+  expect(takeover).toHaveBeenCalledExactlyOnceWith('studio')
 })
 
 it('copies blocked text on demand and shows only the watched cursor in read-only mode', () => {

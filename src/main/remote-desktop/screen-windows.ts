@@ -52,6 +52,7 @@ export class ScreenWindows {
       requestId: target.requestId,
       hostName: target.hostName,
       taken,
+      watchOnly: target.watchOnly,
     }))
   }
 
@@ -112,9 +113,10 @@ export class ScreenWindows {
   }
 
   /** The page of `contents` is connected, so the main window lets go of the computer. */
-  setTaken(contents: WebContents): void {
+  setTaken(contents: WebContents, watchOnly?: ScreenHandover['watchOnly']): void {
     const entry = this.entryOf(contents)
-    if (!entry || entry.taken) return
+    if (!entry || (entry.taken && entry.target.watchOnly === watchOnly)) return
+    entry.target = { ...entry.target, watchOnly }
     entry.taken = true
     this.reveal(contents)
     this.changed()
@@ -263,7 +265,10 @@ export function registerScreenWindowIpc(
     if (hostId) screenWindows.close(hostId, requestId as string | undefined)
   })
   on('screen-window:needs-consent', (event) => screenWindows.reveal(event.sender))
-  on('screen-window:taken', (event) => screenWindows.setTaken(event.sender))
+  on('screen-window:taken', (event, value) => {
+    if (value === undefined || value === 'user' || value === 'owner')
+      screenWindows.setTaken(event.sender, value)
+  })
   on('screen-window:failed', (event, value) => {
     const error = parseScreenWindowError(value)
     if (error) screenWindows.reportFailed(event.sender, error)

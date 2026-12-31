@@ -3,11 +3,19 @@
 import { create } from 'zustand'
 import { useScreenWindowsStore } from './screen-window-list'
 import type { HostConnection } from '@shared/remote/hosts'
+import type { ScreenHandover } from '@shared/screen-window'
 import {
   isLostRemoteDesktopHost,
   isRemoteDesktopSessionAlive as isAlive,
   remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
+  handoverMode,
+  hostMode,
+  modeForOpen,
+  planHandoff,
+  takeHandoff,
+  type ManagedSession,
+  type RemoteDesktopCanvasSink,
   type RemoteDesktopAttachOptions,
   type RemoteDesktopCursorState,
   type RemoteDesktopLastConnection,
@@ -29,7 +37,6 @@ import {
   remoteDesktopNoticeAfter,
   repeatedRemoteDesktopModifier,
   supportsRemoteDesktopInput,
-  type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopCloseReason,
   type RemoteDesktopCodec,
   type RemoteDesktopEvent,
@@ -71,6 +78,7 @@ import {
   type ViewerCloseReason,
 } from './remote-desktop-snapshot'
 export {
+  type RemoteDesktopCanvasSink,
   remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   type RemoteDesktopActivityEntry,
@@ -84,66 +92,8 @@ export {
 export type RemoteDesktopSessionPhase = ViewerPhase | 'reconnecting-p2p'
 export interface RemoteDesktopSessionSnapshot extends Omit<ViewerSnapshot, 'phase'> {
   phase: RemoteDesktopSessionPhase
+  watchOnly?: ScreenHandover['watchOnly']
   lastConnection?: RemoteDesktopLastConnection | null
-}
-
-export interface RemoteDesktopCanvasSink {
-  canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
-  interactive?: boolean
-  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
-  captureThumbnail?(): string | null
-  resizeCanvas(width: number, height: number): void
-}
-
-interface DeferredVideoAck {
-  seq: number
-  recvAtUs: number
-  bytes: number
-}
-
-interface ManagedSession {
-  key: string
-  hostId: string | null
-  hostName: string
-  connectEpoch: number
-  pendingIntent: boolean
-  target: RemoteDesktopPictureTarget
-  activityId: string | null
-  sink: RemoteDesktopCanvasSink | null
-  binary: RemoteDesktopBinaryViewerHandle | null
-  binaryUnsub: (() => void) | null
-  rpcUnsub: (() => void) | null
-  openBuffer: RemoteDesktopOpenEventBuffer | null
-  decoder: VideoDecoder | null
-  decoderNeedsKey: boolean
-  /** Whether decoding in hardware failed, as it does without a decoder for it. */
-  hardwareDecodingFailed: boolean
-  decodeStartByTs: Map<number, { seq: number; display: number; startedAt: number; fresh: boolean }>
-  deferredAcks: DeferredVideoAck[]
-  metrics: FrameMetrics
-  jpeg: RemoteDesktopVideoPacket | null
-  lastKeyframeReqAt: number
-  retryPicture?: ReturnType<typeof setTimeout>
-  sleep: DisplaySleep
-  /** When the notice that the computer is locked came. */
-  lockedAt: number
-  pingSeq: number
-  privacyTimer?: ReturnType<typeof setTimeout>
-  pingTimer: ReturnType<typeof setInterval> | null
-  connectTimer: ReturnType<typeof setTimeout> | null
-  watchdogTimers: ReturnType<typeof setTimeout>[]
-  comeback: RemoteDesktopComeback
-  /** The picture's line broke, and none has come since. */
-  returning: boolean
-  returnTimer: ReturnType<typeof setTimeout> | null
-  idleTimer: ReturnType<typeof setTimeout> | null
-  documentHidden: boolean
-  moves: PointerMoves
-  pointer: DesktopCursor
-  keyTracker: RemoteDesktopKeyTracker
-  wheel?: ReturnType<typeof attachRemoteWheel>
-  clipboard: ViewerClipboard
-  snapshot: RemoteDesktopSessionSnapshot
 }
 
 export interface RemoteDesktopSessionsState {
@@ -989,16 +939,13 @@ function recoverDisplay(entry: ManagedSession, force = true): void {
 
 function startConnection(
   entry: ManagedSession,
-  options?: {
+  options?: RemoteDesktopAttachOptions & {
     bypassP2pBackoff?: boolean
-    initialMode?: RemoteDesktopMode
     /** Continues the dropped connection: its activity entry, start time and last picture stay. */
     automatic?: boolean
-    takeOver?: boolean
   },
 ): void {
-  // Reopening keeps the session's own mode, so a view-only session never regains input by itself.
-  const requestedMode: RemoteDesktopMode = options?.initialMode ?? entry.snapshot.mode
+  const { mode: requestedMode, watchOnly } = modeForOpen(entry, options)
   const lastFrameDataUrl = thumbnail(entry)
   const previous = options?.automatic ? {} : lastConnectionPatch(entry)
   teardownTransport(entry, true)
@@ -1025,6 +972,7 @@ function startConnection(
       privacy: options?.automatic ? entry.snapshot.privacy : null,
       relayConsent: undefined,
       mode: requestedMode,
+      watchOnly,
       cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },
       cursorIncluded: true,
       viewerId: null,
@@ -1115,10 +1063,8 @@ function startConnection(
           break
         case 'remoteDesktop.modeChanged':
           if (event.viewerId !== entry.snapshot.viewerId) return
-          commitSnapshot(entry, {
-            mode: event.mode,
-            activeController: event.activeController,
-          })
+          commitSnapshot(entry, hostMode(entry, event))
+          applyHandoff(entry)
           break
         case 'remoteDesktop.notice':
           if (event.viewerId !== entry.snapshot.viewerId) return
@@ -1148,7 +1094,6 @@ function startConnection(
         codec: requestedCodec,
         localCursor: true,
         cursorImages: true,
-        ...(options?.takeOver && requestedMode === 'control' ? { takeOver: true } : {}),
       })
       .then((res) => {
         if (entry.connectEpoch !== epoch) {
@@ -1204,6 +1149,12 @@ function startConnection(
         applyDisplays(entry, msg, {
           viewerId: msg.viewerId,
           ...(msg.mode ? { mode: msg.mode } : {}),
+          ...(msg.mode === 'view' &&
+          !msg.activeController &&
+          requestedMode === 'control' &&
+          (options?.automatic || options?.replaces)
+            ? { watchOnly: 'owner' }
+            : {}),
           codec: msg.codec,
           capabilities: knownRemoteDesktopCapabilities(msg.capabilities),
           ...updatePrivacy(entry, msg),
@@ -1214,6 +1165,7 @@ function startConnection(
             ? { resolution: { width: msg.width, height: msg.height } }
             : {}),
         })
+        applyHandoff(entry)
         break
       }
       case 'displays.changed':
@@ -1228,7 +1180,8 @@ function startConnection(
         break
       }
       case 'mode.changed':
-        commitSnapshot(entry, { mode: msg.mode, activeController: msg.activeController })
+        commitSnapshot(entry, hostMode(entry, msg))
+        applyHandoff(entry)
         break
       case 'privacy.changed':
         if (entry.snapshot.viewerId) commitSnapshot(entry, updatePrivacy(entry, msg))
@@ -1267,7 +1220,7 @@ function startConnection(
     localCursor: true,
     cursorImages: true,
     clipboard: true,
-    ...(options?.takeOver && requestedMode === 'control' ? { takeOver: true } : {}),
+    ...(options?.replaces ? { replaces: options.replaces } : {}),
     ...(options?.bypassP2pBackoff ? { bypassP2pBackoff: true } : {}),
     ...(options?.automatic
       ? { displayIndex: entry.snapshot.activeDisplayIndex, ...entry.comeback.params() }
@@ -1393,6 +1346,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
     hostName,
     connectEpoch: 0,
     pendingIntent: false,
+    paneView: false,
     target: new RemoteDesktopPictureTarget(),
     activityId: null,
     sink: null,
@@ -1447,6 +1401,7 @@ export function attachRemoteDesktopViewer(
   const phase = entry.snapshot.phase
 
   if (isRemoteDesktopSessionAlive(phase) && entry.connectEpoch > 0) {
+    planHandoff(entry, options)
     const resume = phase === 'paused'
     commitSnapshot(
       entry,
@@ -1473,7 +1428,12 @@ export function attachRemoteDesktopViewer(
     { attached: true, ...(options?.quality ? { quality: options.quality } : {}) },
     { setLastActive: true },
   )
-  startConnection(entry, { initialMode: options?.initialMode, takeOver: options?.takeOver })
+  startConnection(entry, options)
+}
+
+function applyHandoff(entry: ManagedSession): void {
+  const mode = takeHandoff(entry)
+  if (mode) void changeMode(entry, mode).catch(() => {})
 }
 
 // A hub card can connect before the page or window has mounted. If it never mounts,
@@ -1485,6 +1445,7 @@ function watchLive(entry: ManagedSession): void {
     entry.idleTimer = setTimeout(() => detachRemoteDesktopViewer(entry.hostId), 2_000)
     return
   }
+  applyHandoff(entry)
   startPingLoop(entry)
   if (entry.documentHidden) sendPause(entry, true)
   else if (!entry.snapshot.hasFirstFrame) scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
@@ -1598,16 +1559,26 @@ export function setRemoteDesktopLastFrame(
   commitSnapshot(entry, { lastFrameDataUrl: dataUrl })
 }
 
+/** Only replace our own controller. An ordinary open must never steal another device's. */
+export function remoteDesktopHandover(
+  session: RemoteDesktopSessionSnapshot,
+  fromCard = false,
+): Pick<ScreenHandover, 'mode' | 'watchOnly' | 'replaces'> {
+  return handoverMode(session, managed.get(session.key), fromCard)
+}
+
 /** Records that a screen window session ended, updating the card's last-connection summary. */
 export function recordRemoteDesktopWindowClosed(
   hostId: string,
   hostName: string,
   startedAt: number | null,
   routeKind: RemoteDesktopRouteKind | null,
+  watchOnly?: ScreenHandover['watchOnly'],
 ): void {
   if (startedAt === null) return
   const entry = getOrCreateEntry(hostId, hostName)
   commitSnapshot(entry, {
+    watchOnly,
     lastConnection: {
       startedAt,
       endedAt: transport.now(),
@@ -1697,10 +1668,18 @@ export async function setRemoteDesktopMode(
 ): Promise<void> {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry || entry.snapshot.phase !== 'live') return
-  if (entry.snapshot.mode !== targetMode) await changeMode(entry, targetMode)
+  entry.handoff = undefined
+  if (entry.snapshot.mode !== targetMode) {
+    entry.paneView = targetMode === 'view'
+    await changeMode(entry, targetMode, true)
+  }
 }
 
-async function changeMode(entry: ManagedSession, mode: RemoteDesktopMode): Promise<void> {
+async function changeMode(
+  entry: ManagedSession,
+  mode: RemoteDesktopMode,
+  pane = false,
+): Promise<void> {
   const { activeController, viewerId } = entry.snapshot
   if (entry.hostId) useScreenWindowsStore.getState().cancelMove?.(entry.hostId)
   if (mode === 'view') {
@@ -1708,7 +1687,8 @@ async function changeMode(entry: ManagedSession, mode: RemoteDesktopMode): Promi
     // A handover or reconnect can start before the mode acknowledgement.
     if (entry.binary) commitSnapshot(entry, { mode })
   } else if (activeController && activeController.viewerId !== viewerId) {
-    return takeOverRemoteDesktopSession(entry.hostId)
+    if (pane) await takeOver(entry)
+    return
   }
   if (entry.binary) return entry.binary.send({ type: 'session.setMode', mode })
   if (!viewerId) return
@@ -1878,6 +1858,13 @@ export function releaseRemoteDesktopInputs(hostId: string | null): void {
 export async function takeOverRemoteDesktopSession(hostId: string | null): Promise<void> {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
+  entry.handoff = undefined
+  entry.paneView = false
+  commitSnapshot(entry, { watchOnly: undefined })
+  return takeOver(entry)
+}
+
+async function takeOver(entry: ManagedSession): Promise<void> {
   if (entry.binary) {
     entry.binary.send({ type: 'session.takeOver' })
     return
@@ -1892,7 +1879,13 @@ export async function takeOverRemoteDesktopSession(hostId: string | null): Promi
 
 export async function toggleRemoteDesktopReadOnly(hostId: string | null): Promise<void> {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
-  if (entry) await changeMode(entry, entry.snapshot.mode === 'control' ? 'view' : 'control')
+  if (!entry || entry.snapshot.phase !== 'live') return
+  const { mode, activeController, viewerId } = entry.snapshot
+  if (mode === 'view' && activeController && activeController.viewerId !== viewerId) return
+  entry.handoff = undefined
+  entry.paneView = false
+  commitSnapshot(entry, { watchOnly: mode === 'control' ? 'user' : undefined })
+  await changeMode(entry, mode === 'control' ? 'view' : 'control')
 }
 
 export async function selectRemoteDesktopDisplay(

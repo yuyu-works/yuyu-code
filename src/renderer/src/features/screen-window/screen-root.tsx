@@ -5,6 +5,7 @@ import type { ScreenHandover } from '@shared/screen-window'
 import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
 import { hasCaptionButtons, isMac } from '@renderer/lib/platform'
 import {
+  remoteDesktopHandover,
   remoteDesktopSessionKey,
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
@@ -15,6 +16,8 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
   const { hostId, hostName } = target
   const key = remoteDesktopSessionKey(hostId)
   const phase = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.phase ?? null)
+  const watchOnly = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.watchOnly)
+  const reported = useRef(watchOnly)
   const viewerError = useRemoteDesktopSessionsStore((s) => s.byKey[key]?.viewerError ?? null)
   const takenRef = useRef(false)
   const failedRef = useRef(false)
@@ -33,9 +36,10 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
       return
     }
     if (phase === 'live') {
-      if (!takenRef.current) {
+      if (!takenRef.current || reported.current !== watchOnly) {
         takenRef.current = true
-        screenApi.screen.taken()
+        reported.current = watchOnly
+        screenApi.screen.taken(watchOnly)
       }
       return
     }
@@ -47,7 +51,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
         )
       }
     }
-  }, [phase, viewerError, t])
+  }, [phase, viewerError, watchOnly, t])
 
   const sendLastFrame = useCallback((dataUrl: string) => {
     screenApi.screen.saveLastFrame(dataUrl)
@@ -59,7 +63,9 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
     screenApi.screen.giveBack({
       hostId,
       hostName,
-      mode: session?.mode ?? target.mode,
+      ...(session
+        ? remoteDesktopHandover(session)
+        : { mode: target.mode, watchOnly: target.watchOnly }),
       quality: session?.quality ?? target.quality,
       routeKind: session?.routeKind ?? target.routeKind,
     })
@@ -67,7 +73,13 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
   useEffect(() => screenApi.screen.onAskedBack(giveBack), [giveBack])
 
   const attach = useMemo(
-    () => ({ initialMode: target.mode, quality: target.quality, takeOver: true }),
+    () => ({
+      initialMode: target.mode,
+      quality: target.quality,
+      handover: true,
+      watchOnly: target.watchOnly,
+      replaces: target.replaces,
+    }),
     [target],
   )
   return (

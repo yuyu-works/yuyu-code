@@ -5,6 +5,10 @@ import type {
   RemoteDesktopAgentOperator,
   RemoteDesktopBinaryViewerHandle,
   RemoteDesktopBinaryViewerOpenParams,
+  RemoteDesktopKeyTracker,
+  RemoteDesktopOpenEventBuffer,
+  RemoteDesktopPictureTarget,
+  RemoteDesktopVideoPacket,
   RemoteDesktopCloseReason,
   RemoteDesktopCodec,
   RemoteDesktopControllerInfo,
@@ -17,7 +21,15 @@ import type {
   RemoteDesktopSessionStats,
   RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
-import type { ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
+import type { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
+import type { PointerMoves } from '@shared/remote-desktop-moves'
+import type { ScreenHandover } from '@shared/screen-window'
+import type { RemoteDesktopSessionSnapshot as LiveSnapshot } from './remote-desktop-sessions'
+import type { DesktopCursor } from '@renderer/features/remote-desktop/desktop-cursor'
+import type { DisplaySleep } from '@renderer/features/remote-desktop/display-sleep'
+import type { FrameMetrics } from '@renderer/features/remote-desktop/frame-metrics'
+import type { attachRemoteWheel } from '@renderer/features/remote-desktop/remote-wheel'
+import type { ClipboardNotice, ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import type {
   requestRemoteDesktop,
   subscribeRemoteDesktop,
@@ -84,9 +96,65 @@ export interface RemoteDesktopSessionSnapshot {
 }
 
 export interface RemoteDesktopCanvasSink {
-  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): void
-  resizeCanvas(width: number, height: number): void
+  canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
+  interactive?: boolean
+  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
   captureThumbnail?(): string | null
+  resizeCanvas(width: number, height: number): void
+}
+
+interface DeferredVideoAck {
+  seq: number
+  recvAtUs: number
+  bytes: number
+}
+
+export interface ManagedSession {
+  key: string
+  hostId: string | null
+  hostName: string
+  connectEpoch: number
+  pendingIntent: boolean
+  /** Only a pane's own request to watch may be upgraded by opening the desktop. */
+  paneView: boolean
+  handoff?: RemoteDesktopMode
+  target: RemoteDesktopPictureTarget
+  activityId: string | null
+  sink: RemoteDesktopCanvasSink | null
+  binary: RemoteDesktopBinaryViewerHandle | null
+  binaryUnsub: (() => void) | null
+  rpcUnsub: (() => void) | null
+  openBuffer: RemoteDesktopOpenEventBuffer | null
+  decoder: VideoDecoder | null
+  decoderNeedsKey: boolean
+  /** Whether decoding in hardware failed, as it does without a decoder for it. */
+  hardwareDecodingFailed: boolean
+  decodeStartByTs: Map<number, { seq: number; display: number; startedAt: number; fresh: boolean }>
+  deferredAcks: DeferredVideoAck[]
+  metrics: FrameMetrics
+  jpeg: RemoteDesktopVideoPacket | null
+  lastKeyframeReqAt: number
+  retryPicture?: ReturnType<typeof setTimeout>
+  sleep: DisplaySleep
+  /** When the notice that the computer is locked came. */
+  lockedAt: number
+  pingSeq: number
+  privacyTimer?: ReturnType<typeof setTimeout>
+  pingTimer: ReturnType<typeof setInterval> | null
+  connectTimer: ReturnType<typeof setTimeout> | null
+  watchdogTimers: ReturnType<typeof setTimeout>[]
+  comeback: RemoteDesktopComeback
+  /** The picture's line broke, and none has come since. */
+  returning: boolean
+  returnTimer: ReturnType<typeof setTimeout> | null
+  idleTimer: ReturnType<typeof setTimeout> | null
+  documentHidden: boolean
+  moves: PointerMoves
+  pointer: DesktopCursor
+  keyTracker: RemoteDesktopKeyTracker
+  wheel?: ReturnType<typeof attachRemoteWheel>
+  clipboard: ViewerClipboard
+  snapshot: LiveSnapshot
 }
 
 export interface RemoteDesktopTransportAdapter {
@@ -111,8 +179,10 @@ export interface RemoteDesktopSessionsState {
 export interface RemoteDesktopAttachOptions {
   initialMode?: RemoteDesktopMode
   quality?: RemoteDesktopQuality
-  /** Takes the control from the viewer that has it, as another window of this app. */
-  takeOver?: boolean
+  /** The screen continues in another window of this app. */
+  handover?: boolean
+  replaces?: string
+  watchOnly?: ScreenHandover['watchOnly']
 }
 
 export function remoteDesktopSessionKey(hostId: string | null): string {
@@ -208,4 +278,79 @@ export function createEmptyRemoteDesktopSnapshot(
     lastFrameDataUrl: null,
     lastConnection: null,
   }
+}
+
+export function modeForOpen(
+  entry: ManagedSession,
+  options?: RemoteDesktopAttachOptions & { automatic?: boolean },
+) {
+  // Only an automatic retry continues the granted mode. A pane or a busy host did not set
+  // the user's preference. A handover continues the other window's actual session.
+  const watchOnly = options?.handover ? options.watchOnly : entry.snapshot.watchOnly
+  const requestedMode = options?.automatic
+    ? entry.snapshot.mode
+    : (options?.initialMode ?? (watchOnly ? 'view' : 'control'))
+  entry.handoff = undefined
+  if (!options?.automatic) entry.paneView = options?.initialMode === 'view' && !options.handover
+  return { mode: requestedMode, watchOnly }
+}
+
+export function hostMode(
+  { snapshot, paneView }: ManagedSession,
+  { mode, activeController }: Pick<LiveSnapshot, 'mode' | 'activeController'>,
+): Partial<LiveSnapshot> {
+  // Only a demotion without a new controller indicates the owner's Read-only action.
+  const demoted = snapshot.mode === 'control' && mode === 'view' && !activeController && !paneView
+  let watchOnly = snapshot.watchOnly
+  if (demoted && !watchOnly) watchOnly = 'owner'
+  if (mode === 'control' && watchOnly === 'owner') watchOnly = undefined
+  return { mode, activeController, watchOnly }
+}
+
+function mayControl(session: LiveSnapshot): boolean {
+  const holder = session.activeController
+  return (
+    !session.watchOnly &&
+    (!holder || holder.viewerId === session.viewerId) &&
+    !session.agentOperator
+  )
+}
+
+export function planHandoff(entry: ManagedSession, options?: RemoteDesktopAttachOptions): void {
+  entry.handoff = undefined
+  if (options?.handover) return
+  if (
+    options?.initialMode === 'view' ||
+    (!options?.initialMode && entry.snapshot.watchOnly === 'user')
+  ) {
+    entry.handoff = 'view'
+  } else if (!options?.initialMode && entry.paneView) {
+    entry.handoff = 'control'
+  }
+}
+
+export function takeHandoff(entry: ManagedSession): RemoteDesktopMode | undefined {
+  const { handoff, snapshot } = entry
+  if (!handoff || snapshot.phase !== 'live' || !snapshot.attached || !snapshot.viewerId) return
+  // A control grant for the departing page can arrive after the pane mounts.
+  if (handoff === 'view' && snapshot.mode === 'view') return
+  entry.handoff = undefined
+  entry.paneView = handoff === 'view'
+  if (snapshot.mode !== handoff && (handoff === 'view' || mayControl(snapshot))) return handoff
+}
+
+export function handoverMode(
+  session: LiveSnapshot,
+  entry: ManagedSession | undefined,
+  fromCard: boolean,
+): Pick<ScreenHandover, 'mode' | 'watchOnly' | 'replaces'> {
+  const { watchOnly } = session
+  const mode = watchOnly
+    ? 'view'
+    : fromCard && entry?.paneView && mayControl(session)
+      ? 'control'
+      : session.mode
+  const replaces =
+    session.mode === 'control' && (entry?.comeback.params().replaces ?? session.viewerId)
+  return { mode, ...(watchOnly ? { watchOnly } : {}), ...(replaces ? { replaces } : {}) }
 }

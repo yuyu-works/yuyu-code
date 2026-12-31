@@ -23,6 +23,10 @@ export interface ScreenHandover {
   hostName: string
   platform?: Platform
   mode: RemoteDesktopMode
+  /** Local state carried between the app's windows, never saved in settings. */
+  watchOnly?: 'user' | 'owner'
+  /** Continue this app's viewer without taking another device's control. */
+  replaces?: string
   quality: RemoteDesktopQuality
   /** How the computer was reached, to say until the new connection knows. */
   routeKind: RemoteDesktopRouteKind | null
@@ -58,6 +62,7 @@ export interface ScreenWindowState {
   hostName: string
   /** Whether it has connected, so the main window lets go of the computer. */
   taken: boolean
+  watchOnly?: ScreenHandover['watchOnly']
 }
 
 export interface ScreenWindowsPart {
@@ -110,7 +115,7 @@ export interface ScreenWindowSends {
   'screen-window:close': [hostId: string, requestId?: string]
   /** From such a window's own page. */
   'screen-window:needs-consent': []
-  'screen-window:taken': []
+  'screen-window:taken': [watchOnly?: ScreenHandover['watchOnly']]
   'screen-window:failed': [error: ScreenWindowError]
   'screen-window:last-frame': [dataUrl: string]
   'screen-window:give-back': [handover: ScreenHandover]
@@ -136,8 +141,8 @@ export interface ScreenWindowApi {
   remoteDesktop: Pick<RemoteDesktopApi, 'openBinaryViewer' | 'clipboard' | 'systemKeys'>
   screen: {
     target(): Promise<ScreenHandover | null>
-    /** Says that the window is connected. */
-    taken(): void
+    /** Says that the window is connected and keeps the main window's read-only state current. */
+    taken(watchOnly?: ScreenHandover['watchOnly']): void
     /** Reports that connecting failed before the window took over. */
     failed(error: ScreenWindowError): void
     /** Sends the last decoded thumbnail in memory so the hub card keeps showing it. */
@@ -182,6 +187,7 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     unknown
   >
   const requestId = (value as ScreenHandover).requestId
+  const { watchOnly, replaces } = value as ScreenHandover
   if (requestId !== undefined && !screenHostId(requestId)) return null
   const id = screenHostId(hostId)
   if (id === null || typeof hostName !== 'string') return null
@@ -190,6 +196,8 @@ export function parseScreenHandover(value: unknown): ScreenHandover | null {
     hostId: id,
     ...(requestId ? { requestId } : {}),
     hostName: hostName.slice(0, NAME_LIMIT),
+    ...(watchOnly === 'owner' || watchOnly === 'user' ? { watchOnly } : {}),
+    ...(screenHostId(replaces) ? { replaces } : {}),
     ...(platform === 'darwin' || platform === 'win32' || platform === 'linux' ? { platform } : {}),
     mode,
     quality,

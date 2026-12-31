@@ -12,6 +12,7 @@ import {
   isRemoteDesktopSessionAlive,
   recordRemoteDesktopConnectError,
   recordRemoteDesktopWindowClosed,
+  remoteDesktopHandover,
   remoteDesktopSessionKey,
   setRemoteDesktopLastFrame,
   useRemoteDesktopSessionsStore,
@@ -178,6 +179,7 @@ function receive(list: readonly ScreenWindowState[]): void {
         meta?.hostName ?? prev.hostName,
         meta?.startedAt ?? null,
         meta?.routeKind ?? null,
+        prev.watchOnly,
       )
     } else {
       // Closed before taking over (e.g. cancelled or failed).
@@ -260,7 +262,7 @@ export function moveScreenOut(hostId: string): void {
     hostId,
     hostName: session.hostName,
     platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
-    mode: session.mode,
+    ...remoteDesktopHandover(session),
     quality: session.quality,
     routeKind: session.routeKind,
     deferShow: true,
@@ -300,7 +302,8 @@ export function openScreenInOwnWindow(
       requestId,
       hostId,
       hostName: current.hostName || hostName,
-      mode: current.mode,
+      platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
+      ...remoteDesktopHandover(current, true),
       quality: current.quality,
       routeKind: current.routeKind ?? fallbackRouteKind,
       deferShow: true,
@@ -330,7 +333,8 @@ export function openScreenInOwnWindow(
         requestId: pending.requestId,
         hostId,
         hostName: session.hostName || hostName,
-        mode: session.mode,
+        platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
+        ...remoteDesktopHandover(session, true),
         quality: session.quality,
         routeKind: session.routeKind ?? fallbackRouteKind,
         deferShow: true,
@@ -380,7 +384,13 @@ export function takeScreenBack(handover: ScreenHandover): void {
   const win = useScreenWindowsStore.getState().windows.find((w) => w.hostId === hostId)
   if (requestId && win?.requestId !== requestId) return
   returns.get(hostId)?.()
-  const attach: RemoteDesktopAttachOptions = { initialMode: mode, quality, takeOver: true }
+  const attach: RemoteDesktopAttachOptions = {
+    initialMode: mode,
+    quality,
+    handover: true,
+    watchOnly: handover.watchOnly,
+    replaces: handover.replaces,
+  }
   useScreenWindowsStore.setState((s) => ({ returning: { ...s.returning, [hostId]: attach } }))
   let connecting = false
   const stop = useRemoteDesktopSessionsStore.subscribe(() => {

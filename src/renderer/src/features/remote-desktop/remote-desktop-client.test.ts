@@ -1515,6 +1515,177 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(useRemoteDesktopSessionsStore.getState().byKey['host-agent']?.phase).toBe('paused')
   })
 
+  describe('opening the desktop after watching it', () => {
+    function desktop() {
+      const lanes: ReturnType<typeof createFakeBinaryHandle>[] = []
+      const opens: RemoteDesktopBinaryViewerOpenParams[] = []
+      resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: (_, params) => {
+          opens.push(params!)
+          const lane = createFakeBinaryHandle()
+          lanes.push(lane)
+          return lane.handle
+        },
+        request: vi.fn().mockResolvedValue(makeStatus()),
+      })
+      const lane = () => lanes.at(-1)!
+      const ready = (mode: 'control' | 'view', busy = false) => {
+        lane().emit({
+          type: 'control',
+          message: {
+            type: 'session.ready',
+            mode,
+            viewerId: 'v',
+            activeController: busy
+              ? { viewerId: 'other', deviceId: 'd', deviceName: 'Other', via: 'direct' }
+              : null,
+            codec: 'jpeg',
+            hardware: false,
+            width: 800,
+            height: 600,
+            displays: [],
+            activeDisplayIndex: 0,
+          },
+        })
+        lane().emit({ type: 'phase', phase: 'live', routeKind: 'direct', viewerId: 'v' })
+      }
+      return {
+        opens,
+        lane,
+        ready,
+        panel: () => attachRemoteDesktopViewer('pc', 'PC', noopCanvasSink, { initialMode: 'view' }),
+        page: () => attachRemoteDesktopViewer('pc', 'PC', noopCanvasSink),
+        confirm: (mode: 'view' | 'control') =>
+          lane().emit({
+            type: 'control',
+            message: { type: 'mode.changed', viewerId: 'v', mode, activeController: null },
+          }),
+        requests: () =>
+          lane().sent.filter((m) => m.type === 'session.setMode' || m.type === 'session.takeOver'),
+      }
+    }
+
+    it.each(['page', 'card', 'retry'])(
+      'asks for control on a fresh %s after the pane closes',
+      (via) => {
+        const t = desktop()
+        t.panel()
+        t.ready('view')
+        detachRemoteDesktopViewer('pc')
+        disconnectRemoteDesktopSession('pc', 'idle_timeout')
+        if (via === 'page') t.page()
+        if (via === 'card') connectRemoteDesktopSession('pc', 'PC', { intent: 'page' })
+        if (via === 'retry') reconnectRemoteDesktopSession('pc')
+        expect(t.opens.map((p) => p.mode)).toEqual(['view', 'control'])
+        expect(t.opens[1]).not.toHaveProperty('takeOver')
+      },
+    )
+
+    it.each(['live', 'paused', 'connecting'])(
+      'asks once on a %s pane handoff and hands control back',
+      (phase) => {
+        const t = desktop()
+        t.panel()
+        if (phase !== 'connecting') t.ready('view')
+        if (phase === 'paused') detachRemoteDesktopViewer('pc')
+        t.page()
+        if (phase === 'connecting') t.ready('view')
+        t.page()
+        const request = { type: 'session.setMode', mode: 'control' }
+        expect(t.requests()).toEqual([request])
+        t.confirm('control')
+        t.panel()
+        expect(t.requests()).toEqual([request, { type: 'session.setMode', mode: 'view' }])
+        t.confirm('view')
+        t.page()
+        expect(t.requests().at(-1)).toEqual(request)
+        expect(t.opens).toHaveLength(1)
+      },
+    )
+
+    it('remembers only the viewer choice per computer even when the pane takes and returns control', async () => {
+      const t = desktop()
+      t.page()
+      t.ready('control')
+      await toggleRemoteDesktopReadOnly('pc')
+      disconnectRemoteDesktopSession('pc')
+      attachRemoteDesktopViewer('second', 'Another PC', noopCanvasSink)
+      expect(t.opens.at(-1)?.mode).toBe('control')
+      t.page()
+      t.ready('view')
+      t.panel()
+      await setRemoteDesktopMode('pc', 'control')
+      t.confirm('control')
+      await setRemoteDesktopMode('pc', 'view')
+      t.confirm('view')
+      t.page()
+      expect(t.requests().at(-1)).toMatchObject({ mode: 'view' })
+      await toggleRemoteDesktopReadOnly('pc')
+      disconnectRemoteDesktopSession('pc')
+      t.page()
+      expect(t.opens.map((p) => p.mode)).toEqual(['control', 'control', 'view', 'control'])
+    })
+
+    it('never takes a busy screen from a pane or retries when the other controller leaves', async () => {
+      const t = desktop()
+      t.panel()
+      t.ready('view', true)
+      t.page()
+      expect(t.requests()).toEqual([])
+      expect(useRemoteDesktopSessionsStore.getState().byKey.pc?.activeController?.deviceName).toBe(
+        'Other',
+      )
+      t.confirm('view')
+      t.page()
+      expect(t.requests()).toEqual([])
+      disconnectRemoteDesktopSession('pc')
+      t.page()
+      t.ready('view', true)
+      t.page()
+      expect(t.opens[1]?.mode).toBe('control')
+      await toggleRemoteDesktopReadOnly('pc')
+      expect(t.requests()).toEqual([])
+      await takeOverRemoteDesktopSession('pc')
+      expect(t.requests()).toEqual([{ type: 'session.takeOver' }])
+    })
+
+    it('respects a read-only reply on automatic return, including later pane handoffs', () => {
+      const t = desktop()
+      t.page()
+      t.ready('control')
+      t.lane().emit({ type: 'closed', transportDropped: true })
+      vi.advanceTimersByTime(1000)
+      expect(t.opens[1]).toMatchObject({ mode: 'control', replaces: 'v' })
+      t.ready('view')
+      t.page()
+      t.panel()
+      t.page()
+      expect(t.requests()).toEqual([])
+      t.lane().emit({ type: 'closed', transportDropped: true })
+      vi.advanceTimersByTime(2000)
+      expect(t.opens[2]).toMatchObject({ mode: 'view', replaces: 'v' })
+    })
+
+    it('returns a late control grant to the pane and never reclaims an owner demotion', () => {
+      const t = desktop()
+      t.panel()
+      t.ready('view')
+      t.page()
+      t.panel()
+      t.confirm('control')
+      expect(t.requests().at(-1)).toEqual({ type: 'session.setMode', mode: 'view' })
+      t.confirm('view')
+      t.page()
+      t.confirm('control')
+      t.confirm('view')
+      t.panel()
+      t.page()
+      expect(t.requests()).toHaveLength(3)
+      reconnectRemoteDesktopSession('pc')
+      expect(t.opens.at(-1)?.mode).toBe('view')
+    })
+  })
+
   describe.each(['view', 'control'] as const)('reconnecting a %s session (#8685)', (mode) => {
     const other = mode === 'view' ? 'control' : 'view'
 
@@ -5209,6 +5380,39 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       },
     }
   }
+
+  it('opens a pane in its own window without a forced takeover and remembers its choice on close', async () => {
+    const w = await windowHandover()
+    const id = 'host-pane'
+    try {
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink, { initialMode: 'view' })
+      w.live()
+      detachRemoteDesktopViewer(id)
+      w.screens.openScreenInOwnWindow(id, 'Studio')
+      const [target] = w.open.mock.calls[0]!
+      expect(target.mode).toBe('control')
+      w.hooks.changed?.([{ ...target, taken: true }])
+      w.hooks.changed?.([{ ...target, taken: true, watchOnly: 'user' }])
+      w.hooks.changed?.([])
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink)
+      expect(useRemoteDesktopSessionsStore.getState().byKey[id]?.mode).toBe('view')
+    } finally {
+      w.restore()
+    }
+  })
+
+  it('hands over the current line, not a blanket request to take over any controller', async () => {
+    const w = await windowHandover()
+    const id = 'host-transfer'
+    try {
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink)
+      w.lanes[0]!.emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'current' })
+      w.screens.moveScreenOut(id)
+      expect(w.open.mock.calls[0]![0]).toMatchObject({ mode: 'control', replaces: 'current' })
+    } finally {
+      w.restore()
+    }
+  })
 
   it('keeps a new move when the failed window closes late', async () => {
     const w = await windowHandover()

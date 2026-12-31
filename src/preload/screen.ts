@@ -52,7 +52,7 @@ const api: ScreenWindowApi = {
   },
   screen: {
     target: () => invoke('screen-window:target'),
-    taken: () => send('screen-window:taken'),
+    taken: (watchOnly) => send('screen-window:taken', watchOnly),
     failed: (error) => send('screen-window:failed', error),
     saveLastFrame: (dataUrl) => send('screen-window:last-frame', dataUrl),
     giveBack: (handover) => send('screen-window:give-back', handover),
