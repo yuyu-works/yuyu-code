@@ -1066,8 +1066,7 @@ public final class RemoteDesktopBinarySession: Sendable {
   func openAudio(for viewerId: String) async throws -> MuxStream {
     guard let path = audioPath, path.viewerId == viewerId else { throw CancellationError() }
     let stream = try await path.lane.openStream(
-      target: .plugin(
-        pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.audioChannel),
+      target: .plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.audioChannel),
       initWindow: 32_768, meta: ["viewerId": .string(path.viewerId), "v": 1])
     let accepted = state.withLock { state in
       guard !Task.isCancelled, !state.closed, !state.receivedServerClose, state.viewer?.path.viewerId == viewerId,

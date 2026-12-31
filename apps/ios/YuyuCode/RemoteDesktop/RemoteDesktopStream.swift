@@ -697,8 +697,7 @@ final class RemoteDesktopStream {
       guard let self else { return }
       do {
         let result = try await self.client.selectDisplay(viewerId: currentViewerId, displayIndex: index)
-        guard self.generation == gen, self.displaySwitch.acceptsReply(switchGen), self.viewerId == currentViewerId
-        else {
+        guard self.generation == gen, self.displaySwitch.acceptsReply(switchGen), self.viewerId == currentViewerId else {
           return
         }
         let update = self.displaySwitch.selected(result, foreground: self.sceneActive && !self.pausedByScene)
@@ -754,8 +753,7 @@ final class RemoteDesktopStream {
       listener.setActive(foreground)
       listener.onFailure = { [weak self] error in
         self?.showBriefly(
-          Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true)
-        )
+          Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true))
       }
       MediaAudioSessionCoordinator.shared.registerDesktop(listener, owner: soundOwner)
       sound = listener

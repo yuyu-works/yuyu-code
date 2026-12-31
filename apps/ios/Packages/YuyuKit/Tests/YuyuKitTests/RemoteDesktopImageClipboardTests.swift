@@ -59,6 +59,8 @@ private let png = Data(
   var audio: MuxStream?
   var clip: MuxStream?
   var refuse = false
+  var delay = false
+  var pending: MuxIncomingRequest?
   var window = 32 * 1024
   var holdCredit = false
   var withheld = 0
@@ -130,17 +132,22 @@ private let png = Data(
       #expect(request.meta == ["viewerId": viewer, "v": 1])
       #expect(request.initWindow == 32 * 1024)
       if refuse { return request.reject() }
-      let stream = request.accept(initWindow: window)
-      clip = stream
-      Task { [weak self] in
-        var decoder = RDClipDecoder()
-        for await event in stream.events {
-          guard let self, case .data(let data) = event else { return }
-          if holdCredit { withheld += data.count } else { stream.consume(data.count) }
-          do { frames += try decoder.push(data) } catch { Issue.record(error); return }
-        }
-      }
+      if delay { pending = request; return }
+      acceptClip(request)
     default: request.reject()
+    }
+  }
+
+  func acceptClip(_ request: MuxIncomingRequest) {
+    let stream = request.accept(initWindow: window)
+    clip = stream
+    Task { [weak self] in
+      var decoder = RDClipDecoder()
+      for await event in stream.events {
+        guard let self, case .data(let data) = event else { return }
+        if holdCredit { withheld += data.count } else { stream.consume(data.count) }
+        do { frames += try decoder.push(data) } catch { Issue.record(error); return }
+      }
     }
   }
 
@@ -183,7 +190,9 @@ private let png = Data(
       try await eventually { self.live }
     }
     if shares && images {
-      try await eventually { self.channels.contains("rd/clip") && (self.refuse || self.phone.connected) }
+      try await eventually {
+        self.channels.contains("rd/clip") && (self.refuse || self.pending != nil || self.phone.connected)
+      }
     }
   }
 
@@ -418,7 +427,10 @@ private let png = Data(
     let first = host.offers[0].id
     host.holdCredit = true
     try await host.send(.init(.want, first))
-    try await eventually { host.withheld > 0 && host.notices.contains(.progress(0)) }
+    try await eventually { host.withheld > 0 && !host.notices.isEmpty }
+    let received = host.frames.filter { $0.kind == .content && $0.id == first }.reduce(0) { $0 + $1.data.count }
+    let percent = received * 100 / host.offers[0].value
+    #expect(percent > 0 && host.notices.contains(.progress(percent)))
     try await host.exchange()
     host.phone.cancel()
     #expect(host.notices.last == .some(nil))
@@ -431,7 +443,10 @@ private let png = Data(
     #expect(next != first)
     try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(first)])
     try await host.send(.init(.want, next))
-    try await eventually { host.frames.filter { $0.kind == .content && $0.id == next }.count == 4 }
+    try await eventually {
+      host.frames.filter { $0.kind == .content && $0.id == next }.reduce(0) { $0 + $1.data.count }
+        == host.offers[1].value
+    }
     let chunks = host.frames.filter { $0.kind == .content && $0.id == next }
     #expect(chunks.allSatisfy { $0.encoded.count <= 8192 })
     #expect(chunks.reduce(Data()) { $0 + $1.data } == host.board.image)
@@ -574,5 +589,63 @@ private let png = Data(
     #expect(handle(.up, []))
     try await eventually { host.offers.count == 1 }
     #expect(pastes == 1 && keys.releaseAll().isEmpty)
+  }
+
+  @Test func aReceiptBeforeTheRequestCannotCompleteAPaste() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let id = host.offers[0].id
+    try await host.say(["type": "clipboard.image", "status": "pasted", "id": .int(id)])
+    #expect(host.phone.paste())
+    try await host.send(.init(.want, id))
+    try await eventually { host.frames.last?.kind == .content }
+    try await host.say(["type": "clipboard.image", "status": "pasted", "id": .int(id)])
+    #expect(!host.phone.paste())
+  }
+
+  @Test func cancellingWhileTheLastFrameWaitsDoesNotFinishIt() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.window = 4096
+    host.board.image = png + Data(repeating: 0, count: 5000)
+    try await host.open()
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let id = host.offers[0].id
+    host.holdCredit = true
+    try await host.send(.init(.want, id))
+    try await eventually { host.withheld > 0 }
+    host.phone.cancel()
+    host.holdCredit = false
+    host.clip?.consume(host.withheld)
+    try await eventually { host.cancels == [id] }
+    let delivered = host.frames.filter { $0.kind == .content }.reduce(0) { $0 + $1.data.count }
+    #expect(delivered < host.offers[0].value)
+  }
+
+  @Test(arguments: [true, false])
+  func pasteDuringOpenIsBoundToThatViewer(_ interrupted: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.delay = true
+    try await host.open()
+    #expect(host.phone.paste())
+    #expect(host.phone.paste())
+    host.session.send(.input(.text("later")))
+    if interrupted { host.phone.setActive(false) }
+    host.acceptClip(try #require(host.pending))
+    try await eventually { host.phone.connected }
+    if interrupted {
+      host.phone.setActive(true)
+      try await host.sendImage(8)
+      try await eventually { host.board.written == ["public.png"] }
+      #expect(host.offers.isEmpty && host.board.imageReads == 0)
+    } else {
+      try await eventually { host.offers.count == 1 }
+      #expect(!host.offers[0].paste && host.board.imageReads == 1)
+    }
   }
 }

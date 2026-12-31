@@ -188,6 +188,8 @@ extension RemoteDesktopClipboardShare {
     var offset = 0
     var announced = false
     var started = false
+    var sentLast = false
+    var focus = 0
 
     init(_ id: Int, change: Int? = nil) {
       self.id = id
@@ -254,8 +256,10 @@ extension RemoteDesktopClipboardShare {
       share.took(change: board.changeCount)
     case .control(.clipboardImage(let status, let id)):
       guard canTransfer else { return }
-      if status == .large && id == nil { return onNotice?(.large) ?? () }
-      guard let item = transfer, item.announced, let change = item.change, item.id == id else { return }
+      if status == .large && id == nil { onNotice?(.large); return }
+      guard let item = transfer, item.announced, let change = item.change, item.id == id,
+        status == .large || item.sentLast
+      else { return }
       if status != .large { share.took(change: change) }
       clear()
       if status == .stored { onNotice?(.stored) }
@@ -284,12 +288,19 @@ extension RemoteDesktopClipboardShare {
       }
       return true
     }
-    guard canTransfer, board.hasImages, !board.isPrivate else { return false }
+    guard images, !share.screenLocked, reader != nil, board.hasImages, !board.isPrivate else { return false }
     cancel()
     let item = Transfer(next, change: change)
     next = (next + 1) & 0xffff_ffff
+    item.focus = session.clipboardFocus
     start(item)
-    let focus = session.clipboardFocus
+    if stream != nil { prepare(item) }
+    return true
+  }
+
+  /// A paste while the optional stream opens must not paste the computer's old contents.
+  private func prepare(_ item: Transfer) {
+    guard canTransfer, let session, let change = item.change, board.changeCount == change else { return clear() }
     work = Task { [weak self, board] in
       do {
         guard let bytes = await board.readImage(change: change), !Task.isCancelled else { throw CancellationError() }
@@ -304,7 +315,8 @@ extension RemoteDesktopClipboardShare {
             guard let self, self.transfer === item else { return }
             guard sent, self.canTransfer, let body = try? JSONEncoder().encode(image) else { return self.clear() }
             item.announced = true
-            self.send(.init(.offer, item.id, value: item.total, paste: focus == session.clipboardFocus, data: body))
+            self.send(
+              .init(.offer, item.id, value: item.total, paste: item.focus == session.clipboardFocus, data: body))
           }
         }
       } catch {
@@ -313,7 +325,6 @@ extension RemoteDesktopClipboardShare {
         if case RDClipImage.Failure.large = error { self.onNotice?(.large) }
       }
     }
-    return true
   }
 
   private func connect() {
@@ -325,6 +336,7 @@ extension RemoteDesktopClipboardShare {
           return stream.cancel()
         }
         self?.stream = stream
+        if let item = self?.transfer, item.change != nil { self?.prepare(item) }
         var decoder = RDClipDecoder()
         for await event in stream.events {
           guard !Task.isCancelled, let self, self.stream === stream else { return }
@@ -410,15 +422,16 @@ extension RemoteDesktopClipboardShare {
 
   private func transmit(_ item: Transfer) {
     guard let stream else { return }
-    // Let a partially written frame finish if the user cancels. Cancelling a write in the
-    // middle would leave its remaining body ahead of the next header on this stream.
+    // Only hand the mux a frame that fits the available credit. Otherwise cancellation
+    // could leave the last frame waiting for credit and finish the paste after cancellation.
     Task { [weak self] in
       while let self, self.transfer === item, self.canTransfer, item.offset < item.total {
-        let end = min(item.total, item.offset + 8064)
-        let size = end - item.offset + 16
         try? await Task.sleep(for: .milliseconds(2))
         guard self.transfer === item, self.canTransfer else { return }
-        guard self.pace.allow(size) else { continue }
+        let count = min(item.total - item.offset, 8064, stream.sendCredit - 16)
+        guard count > 0, self.pace.allow(count + 16) else { continue }
+        let end = item.offset + count
+        item.sentLast = end == item.total
         let frame = RDClipFrame(.content, item.id, value: item.offset, data: item.bytes.subdata(in: item.offset..<end))
         do { try await stream.write(frame.encoded) } catch {
           if self.stream === stream { self.disconnect() }

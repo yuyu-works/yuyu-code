@@ -411,8 +411,7 @@ struct RemoteDesktopView: View {
   // MARK: - Connection / Restriction / Ended Card
 
   private var showsState: Bool {
-    stream.canWake || showsRouteCard || !stream.hasRenderedFrame || stream.phase == .reconnecting
-      || stream.phase.isEnded
+    stream.canWake || showsRouteCard || !stream.hasRenderedFrame || stream.phase == .reconnecting || stream.phase.isEnded
       || stream.isWaitingForHost
   }
 
