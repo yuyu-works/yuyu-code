@@ -576,8 +576,9 @@ import Testing
       h.context.containerSize = .init(width: 375, height: 667)
       let center = Point(x: 187.5, y: 333.5)
       func target() throws -> Point {
-        try #require(h.context.viewport.normalizedPoint(
-          for: center, videoSize: h.context.videoSize, containerSize: h.context.containerSize, clampToBounds: false))
+        try #require(
+          h.context.viewport.normalizedPoint(
+            for: center, videoSize: h.context.videoSize, containerSize: h.context.containerSize, clampToBounds: false))
       }
       func relayout() -> Bool {
         let layout = RemoteDesktopControlLayout(
@@ -1735,7 +1736,8 @@ import Testing
       var sticky = RemoteDesktopStickyModifiers()
       let events = h.actions.compactMap { action -> RemoteDesktopInputEvent? in
         guard case .directClick(let point, let order) = action else { return nil }
-        return buttons.event(.left, .click, at: point, order: order, modifiers: &sticky, canControl: h.context.canControl)
+        return buttons.event(
+          .left, .click, at: point, order: order, modifiers: &sticky, canControl: h.context.canControl)
       }
       #expect(events == [.mouseButton(button: .left, action: .click, x: 0.5, y: 0.5, clicks: counts ? 1 : nil)])
     }

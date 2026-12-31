@@ -61,7 +61,9 @@ struct RemoteDesktopShortcutEditor: View {
   }
 
   private var retry: some View {
-    Button { store.reload() } label: {
+    Button {
+      store.reload()
+    } label: {
       Text("Couldn’t read shortcuts. Try again.", tableName: "Yuyu")
         .frame(minHeight: 44)
         .contentShape(Rectangle())
@@ -71,7 +73,9 @@ struct RemoteDesktopShortcutEditor: View {
   private var header: some View {
     HStack(spacing: 4) {
       if editor.making {
-        Button { editor.making = false } label: {
+        Button {
+          editor.making = false
+        } label: {
           Image(icon: .arrowLeft).font(Typography.icon(22)).frame(width: 52, height: 44)
         }
         .accessibilityLabel(Text("Back"))
@@ -325,13 +329,16 @@ struct RemoteDesktopShortcutEditor: View {
 
   private func modifier(_ mod: RemoteDesktopModifier) -> some View {
     let on = editor.draft.modifiers.contains(mod)
-    let title: String = switch mod {
-    case .ctrl: "Control"
-    case .alt: "Option"
-    case .shift: "Shift"
-    case .meta: "Command"
-    }
-    return Button { editor.draft.toggle(mod) } label: {
+    let title: String =
+      switch mod {
+      case .ctrl: "Control"
+      case .alt: "Option"
+      case .shift: "Shift"
+      case .meta: "Command"
+      }
+    return Button {
+      editor.draft.toggle(mod)
+    } label: {
       VStack(spacing: 1) {
         Text(verbatim: mod.shortcutSymbol(isMac: mac)).font(.desktop(18, .medium))
         if mac { Text(verbatim: title).font(.desktop(11.5)).foregroundStyle(.white.opacity(on ? 0.9 : 0.58)) }
@@ -351,7 +358,9 @@ struct RemoteDesktopShortcutEditor: View {
       HStack(spacing: 6) {
         ForEach(keys, id: \.self) { code in
           let on = editor.draft.code == code
-          Button { editor.draft.select(code) } label: {
+          Button {
+            editor.draft.select(code)
+          } label: {
             special(code)
               .font(.desktop(15))
               .foregroundStyle(.white)
