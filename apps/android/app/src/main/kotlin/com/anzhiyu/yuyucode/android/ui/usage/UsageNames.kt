@@ -4,6 +4,7 @@ import androidx.compose.runtime.*
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -100,15 +101,15 @@ internal fun usageAliases(
     return result.first
 }
 
+internal fun Flow<HostUiState>.usageUpdates(): Flow<HostUiState> = distinctUntilChangedBy { h ->
+    listOf(h.agents, h.agentsEpoch, h.linkVisual, h.providers, h.agentProviders, h.name, h.platform)
+}
+
 @Composable
 internal fun usageHostStates(hosts: List<HostModel>): Map<String, HostUiState> = key(hosts) {
     val batch by produceState(hosts.associate { it.id to it.state.value }, hosts) {
         if (hosts.isEmpty()) return@produceState
-        combine(hosts.map { host ->
-            host.state.distinctUntilChangedBy { h ->
-                listOf(h.agents, h.agentsEpoch, h.linkVisual, h.providers, h.agentProviders, h.name, h.platform)
-            }
-        }) { states -> hosts.indices.associate { hosts[it].id to states[it] } }
+        combine(hosts.map { it.state.usageUpdates() }) { states -> hosts.indices.associate { hosts[it].id to states[it] } }
             .conflate().collect { latest ->
                 value = latest
                 delay(240)
