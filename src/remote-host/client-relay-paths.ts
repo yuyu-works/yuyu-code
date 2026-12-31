@@ -57,7 +57,8 @@ export class ClientRelayPaths {
     const regions = client.regions
     const account = this.host.account()
     const login = client.peer?.(client.main).login
-    const current = () => this.host.account() === account && login === client.peer?.(client.main).login
+    const current = () =>
+      this.host.account() === account && login === client.peer?.(client.main).login
     const guard = new Map(relays.map((entry) => [entry.url, relayGuard(entry, client.peer)]))
     const tokenFor =
       client.tokenFor &&

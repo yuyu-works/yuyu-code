@@ -355,7 +355,12 @@ export function relayDial(
       : await attempt(usable, signal)
     const busy =
       result.kind === 'refused' && (result.reason === 'too_many' || result.reason === 'timeout')
-    if (additional && tried && access && (busy || result.kind === 'unreachable' || result.kind === 'offline')) {
+    if (
+      additional &&
+      tried &&
+      access &&
+      (busy || result.kind === 'unreachable' || result.kind === 'offline')
+    ) {
       // A pairing refresh can add routes beyond the late named nodes. Share the original budget.
       await waitForDial(additional, deadline, signal, credentials?.login)
       if (performance.now() < deadline && credentials?.current?.() !== false) {
