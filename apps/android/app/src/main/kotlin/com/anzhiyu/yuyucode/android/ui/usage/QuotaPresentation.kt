@@ -17,6 +17,9 @@ internal data class AccountRow(
     val rings: PageRings, val date: String?, val message: String, val age: String?,
 ) {
     val id get() = card.cardKey
+    val previewRing = account.statusWindow?.let { window ->
+        PageRing(window.name, window.name, window.percent, window)
+    } ?: rings.show.maxByOrNull { it.percent }
     val failed get() = account.state == "failed"
     val unavailable get() = account.attention == "login" || account.attention == "stopped"
 }
@@ -62,17 +65,18 @@ private fun PageAccount.message(now: Double): String {
     }
 }
 
-private fun accountRow(card: PlanCardItem, name: String, now: Double, today: LocalDate, reading: Boolean): AccountRow {
+private fun PlanCardItem.readingState(reading: Boolean) = when {
+    status.errors.isNotEmpty() -> "failed"
+    limits.isNotEmpty() || staleLimits.isNotEmpty() || balances.isNotEmpty() -> "ready"
+    reading -> "reading"
+    else -> "notYet"
+}
+
+private fun accountRow(card: PlanCardItem, name: String, now: Double, today: LocalDate, state: String): AccountRow {
     val status = card.status
     val limits = card.limits.ifEmpty { card.staleLimits }
     val attention = status.attention(today) ?: PlanAttention.LOGIN.takeIf {
         PlanReadError.SIGN_IN in status.errors.values
-    }
-    val state = when {
-        status.errors.isNotEmpty() -> "failed"
-        limits.isNotEmpty() || card.balances.isNotEmpty() -> "ready"
-        reading -> "reading"
-        else -> "notYet"
     }
     val analyzed = limits.associateWith {
         analyzeQuotaWindow(it, now, card.balances.any { b -> b.amount > 0 },
@@ -110,8 +114,8 @@ private fun accountRow(card: PlanCardItem, name: String, now: Double, today: Loc
 @Composable
 internal fun accountRows(cards: List<PlanCardItem>, now: Double, reading: Boolean): List<AccountRow> {
     val language = LocalLanguageVersion.current
-    val previous = remember(now, language, reading) { mutableMapOf<String, AccountRow>() }
-    return remember(cards, previous) {
+    val previous = remember(now, language) { mutableMapOf<String, AccountRow>() }
+    return remember(cards, previous, reading) {
         val computers = cards.groupBy { it.title }.mapValues { (_, sameName) ->
             sameName.map { it.primaryHostId }.distinct().size
         }
@@ -121,8 +125,9 @@ internal fun accountRows(cards: List<PlanCardItem>, now: Double, reading: Boolea
                 listOfNotNull(card.title, card.hosts.firstOrNull { it.hostId == card.primaryHostId }?.hostName)
                     .joinToString(" · ")
             } else card.title
-            previous[card.cardKey]?.takeIf { it.card == card && it.name == name }
-                ?: accountRow(card, name, now, today, reading)
+            val state = card.readingState(reading)
+            previous[card.cardKey]?.takeIf { it.card == card && it.name == name && it.account.state == state }
+                ?: accountRow(card, name, now, today, state)
         }
         previous.clear()
         current.associateByTo(previous) { it.id }

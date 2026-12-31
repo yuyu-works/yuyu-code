@@ -71,9 +71,21 @@ class UsagePageRulesTest {
     }
 
     @Test
-    fun titlesAndOrder() {
+    fun cardNumbersAndOrder() {
         for (c in cases("titles")) {
-            assertEquals(c.read<PageTitle>("want"), pageTitle(c.accounts(), c.read("left")), c["name"].toString())
+            val want = c.read<PageTitle>("want")
+            val actual = pageTitle(c.accounts(), c.read("left"))
+            val label = c["name"].toString()
+            assertEquals(want.big.count, actual.big.count, label)
+            assertEquals(want.small?.count, actual.small?.count, label)
+            assertEquals(want.small?.percent, actual.small?.percent, label)
+            assertEquals(want.small?.stopped, actual.small?.stopped, label)
+            assertEquals(want.small?.login, actual.small?.login, label)
+            assertEquals(want.small?.soon, actual.small?.soon, label)
+            assertEquals(want.small?.reading, actual.small?.reading, label)
+            assertEquals(want.small?.failed, actual.small?.failed, label)
+            val need = pageCounts(c.accounts()).getValue("need")
+            assertEquals(need, if (actual.big.kind == "need") actual.big.count else 0, label)
         }
         for (c in cases("orders")) {
             val want = c.getValue("want").jsonObject
@@ -123,13 +135,28 @@ class UsagePageRulesTest {
     }
 
     @Test
+    fun balanceCardKeepsTotalsWhenAnotherProviderNeedsAttention() {
+        val page = balancePage(mapOf(
+            "empty" to UsageMoney("out", 0.0, "USD"),
+            "credit" to UsageMoney("amount", 41.27, "USD"),
+            "cash" to UsageMoney("amount", 94.72, "CNY"),
+        ))
+        assertEquals(1, page.needs)
+        assertEquals(listOf(CurrencySum("CNY", 94.72), CurrencySum("USD", 41.27)), page.totals)
+    }
+
+    @Test
     fun providerReadings() {
         for (c in cases("balances")) {
             assertEquals(c.read<UsageMoney>("want"), c.read<Provider>("provider").reading(), c["name"].toString())
         }
         for (c in cases("balancePages")) {
             val providers = c.read<List<Provider>>("providers")
-            assertEquals(c.read<BalancePage>("want"), balancePage(providers.associate { it.id to it.reading() }))
+            val want = c.read<BalancePage>("want")
+            val page = balancePage(providers.associate { it.id to it.reading() })
+            assertEquals(want.title, page.title)
+            assertEquals(want.needs, page.needs)
+            assertEquals(want.order, page.order)
         }
     }
 

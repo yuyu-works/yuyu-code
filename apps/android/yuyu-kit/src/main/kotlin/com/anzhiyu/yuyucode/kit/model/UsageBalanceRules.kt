@@ -56,7 +56,11 @@ data class BalanceTitle(
 data class BalanceOrder(val cards: List<String>, val none: List<String>)
 
 @Serializable
-data class BalancePage(val title: BalanceTitle, val needs: Int, val order: BalanceOrder)
+data class BalancePage(
+    val title: BalanceTitle, val needs: Int, val order: BalanceOrder,
+    // The card shows totals alongside alerts, even when the alert takes precedence in the title.
+    @kotlinx.serialization.Transient val totals: List<CurrencySum> = title.sums,
+)
 
 fun currencyRank(code: String) = when (code) {
     "CNY" -> 0
@@ -98,7 +102,7 @@ internal fun balancePage(providers: Map<String, UsageMoney>, readings: List<Usag
         count("unread") > 0 -> BalanceTitle("reading", failed)
         else -> BalanceTitle(if (entries.isEmpty()) "none" else "metered", failed)
     }
-    return BalancePage(title, out + key, order)
+    return BalancePage(title, out + key, order, cash.ifEmpty { quotas })
 }
 
 fun secondUsageTab(plans: Int?, providers: Int, last: String = "quota") = when {

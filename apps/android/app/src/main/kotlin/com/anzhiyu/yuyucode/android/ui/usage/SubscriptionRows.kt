@@ -265,10 +265,13 @@ internal fun PlanButton(
     pill: Boolean = false,
     onClick: () -> Unit,
 ) {
+    if (pill) {
+        UsagePill(label, Modifier.fillMaxWidth(), enabled, loading, onClick)
+        return
+    }
     val colors = Palette.colors
-    val shape = if (pill) RoundedCornerShape(50) else RoundedCornerShape(8.dp)
-    val surface = if (pill) Modifier.background(usageColors.track)
-        else Modifier.background(colors.card).border(1.dp, colors.lineStrong, shape)
+    val shape = RoundedCornerShape(8.dp)
+    val surface = Modifier.background(colors.card).border(1.dp, colors.lineStrong, shape)
     Row(Modifier.alpha(if (enabled || loading) 1f else 0.5f).clip(shape).then(surface)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .heightIn(min = 32.dp).padding(horizontal = 11.dp),
