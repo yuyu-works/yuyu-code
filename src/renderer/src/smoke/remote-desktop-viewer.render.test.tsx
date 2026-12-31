@@ -59,6 +59,8 @@ vi.mock('@shared/yuyu/features', async (original) => ({
   },
 }))
 
+MotionGlobalConfig.skipAnimations = true
+
 const store = sessions.useRemoteDesktopSessionsStore
 const initial = store.getState()
 const initialRestarts = useFleetUpdatesStore.getState().restartSessions
@@ -648,8 +650,6 @@ it.each([
 ] as const)(
   'takes files only on the controlling canvas after a handoff from %s to %s',
   async (from, to) => {
-    const skip = MotionGlobalConfig.skipAnimations
-    MotionGlobalConfig.skipAnimations = true
     const replicas = useThreadsStore.getState().replicas
     setPaneOwner('agent')
     vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
@@ -744,7 +744,6 @@ it.each([
     } finally {
       close()
       useThreadsStore.setState({ replicas })
-      MotionGlobalConfig.skipAnimations = skip
     }
   },
 )
