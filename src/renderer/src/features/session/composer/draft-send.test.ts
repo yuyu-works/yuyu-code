@@ -1738,38 +1738,58 @@ describe('sendOnce retry receipt checking', () => {
     expect(draft).toBe('')
   })
 
-  it('keeps a receipt that arrives before a same-id retry times out', async () => {
-    const { sendOnce, pendingSendRoute } = await import('@renderer/lib/send-once')
+  it('clears a restored handoff when its receipt arrives before the retry times out', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
     const retry = Promise.withResolvers<void>()
-    const onArrived = vi.fn()
     const send = vi.fn((_id: string, again: boolean) =>
       again ? retry.promise : Promise.reject(TIMEOUT),
     )
-    const options = {
-      place: 'diff-ask',
-      hostId: 'other',
-      scope: 's1',
-      sent: 'Explain',
-      send,
-      onArrived,
+    const box = { text: 'Explain', warning: false }
+    const submit = async (notify: () => void) => {
+      const taken = box.text
+      box.text = ''
+      try {
+        await sendOnce({
+          place: 'bot-handoff',
+          hostId: 'other',
+          scope: 'bot-1',
+          sent: ['s1', taken, []],
+          send,
+          onArrived: () => {
+            notify()
+            if (box.text === taken) box.text = ''
+            box.warning = false
+          },
+        })
+      } catch (error) {
+        expect(error).toBe(TIMEOUT)
+        box.text = taken
+        box.warning = true
+      }
     }
-    await expect(sendOnce(options)).rejects.toBe(TIMEOUT)
+
+    const first = vi.fn()
+    const second = vi.fn()
+    await submit(first)
+    expect(box).toEqual({ text: 'Explain', warning: true })
+    const pending = submit(second)
     const id = send.mock.calls[0]![0]
-    const second = sendOnce(options)
     arrived.add(id)
     await vi.advanceTimersByTimeAsync(2_000)
-    expect(onArrived).toHaveBeenCalledTimes(1)
-    const checks = asked.length
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).not.toHaveBeenCalled()
+    expect(box).toEqual({ text: '', warning: false })
+
     retry.reject(TIMEOUT)
-    await expect(second).rejects.toBe(TIMEOUT)
-    await vi.advanceTimersByTimeAsync(30_000)
+    await pending
+    expect(box).toEqual({ text: 'Explain', warning: true })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(box).toEqual({ text: '', warning: false })
+    expect(second).toHaveBeenCalledTimes(1)
     expect(send.mock.calls).toEqual([
       [id, false],
       [id, true],
     ])
-    expect(asked).toHaveLength(checks)
-    expect(onArrived).toHaveBeenCalledTimes(1)
-    expect(pendingSendRoute('diff-ask', 'other', 's1', 'Explain')).toBeUndefined()
   })
 
   it('merges callbacks without concurrent polling when retried mid-check, and preserves edited drafts', async () => {

@@ -71,7 +71,6 @@ interface KeptSend {
   pending: PendingSend
   onArrived: Set<() => void>
   checking: symbol | null
-  confirmed?: true
 }
 
 /** The sends without an answer, by what was sent and where from. */
@@ -89,7 +88,6 @@ function startReceiptCheck(hostId: string | null, key: string, keptEntry: KeptSe
     (arrived) => {
       if (keptEntry.checking === check) keptEntry.checking = null
       if (!arrived || kept.get(key) !== keptEntry) return
-      keptEntry.confirmed = true
       kept.delete(key)
       for (const notify of keptEntry.onArrived) notify()
     },
@@ -211,8 +209,6 @@ export function sendOnce<T>(options: {
         if (kept.get(key)?.pending === pending) kept.delete(key)
         throw error
       }
-      // An in-flight retry shares the receipt for the same request.
-      if (before?.confirmed && before.pending === pending) throw error
       const current = kept.get(key)
       if (current?.pending === pending) {
         for (const notify of onArrived) current.onArrived.add(notify)
