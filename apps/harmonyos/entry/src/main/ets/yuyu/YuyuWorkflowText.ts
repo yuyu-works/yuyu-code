@@ -179,6 +179,10 @@ export function brokenWorkflowOnComputerText(lang: string): string {
     : 'Remove this workflow file on that computer.';
 }
 
+export function withWorkflowEnabled(file: WorkflowFile, enabled: boolean): WorkflowFile {
+  return { ...file, entry: { ...file.entry, enabled } };
+}
+
 export function isBrokenWorkflowEntry(entry?: WorkflowEntry): boolean {
   return entry !== undefined && entry.workflow === undefined;
 }

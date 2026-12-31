@@ -16,6 +16,7 @@ import {
   parseMcpDiscoveryResult,
   parseMcpLibraryServersFromSettings,
 } from '../main/ets/state/McpProtocol.ts';
+import { buildWorkflowEnabledParams } from '../main/ets/state/MarketplaceProtocol.ts';
 import { openApp } from './app-store.mjs';
 
 const parts = workflowParts();
@@ -773,7 +774,7 @@ function validWorkflowRaw(overrides = {}) {
 
 function openMarketplaceBrokenWorkflow(options = {}) {
   const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
-  const { store } = openApp(new Map(), { accountSession });
+  const { store } = openApp(new Map(), { accountSession, buildWorkflowEnabledParams });
   const version = Object.hasOwn(options, 'hostVersion') ? options.hostVersion : '0.2.17';
   store.hosts = [{ ...store.hosts[0], version }];
   const client = store.clients.get('h1');
@@ -785,6 +786,7 @@ function openMarketplaceBrokenWorkflow(options = {}) {
   let backed = 0;
   let initialRaw = Object.hasOwn(options, 'initialRaw') ? options.initialRaw : brokenWorkflowRaw();
   let nextReadRaw = initialRaw;
+  let nextReadText = 'broken: [';
   let nextReadError = null;
   store.showToast = (message) => { toasts.push(message); };
 
@@ -793,7 +795,7 @@ function openMarketplaceBrokenWorkflow(options = {}) {
       reads.push({ req, current, mode });
       if (reads.length === 2) options.onVerify?.();
       if (nextReadError) throw nextReadError;
-      return client.wire.receive({ type: 'response', id: req.id, result: { entry: nextReadRaw, text: 'broken: [' } });
+      return client.wire.receive({ type: 'response', id: req.id, result: { entry: nextReadRaw, text: nextReadText } });
     }
     if (req.method === 'workflows.list') {
       refreshes.push({ req, current, mode });
@@ -848,7 +850,7 @@ function openMarketplaceBrokenWorkflow(options = {}) {
   return {
     store, client, page, reads, removes, refreshes, toasts, buttons, accountSession,
     backed: () => backed,
-    setNextReadRaw: value => { nextReadRaw = value; },
+    setNextReadRaw: (value, text = nextReadText) => { nextReadRaw = value; nextReadText = text; },
     setNextReadError: error => { nextReadError = error; },
   };
 }
@@ -1103,6 +1105,105 @@ test('background receipts wait for the original workflow page and are consumed e
       assert.equal(app.page.wfFile.entry.workflow?.name, 'Draft');
       assert.doesNotMatch(textOn(app.page), /Missing step name/);
     }
+  }
+});
+
+function holdWorkflowReplies(app, methods) {
+  const replies = new Map(methods.map(method => [method, Promise.withResolvers()]));
+  const sent = [];
+  const call = app.client.call;
+  app.client.call = async (request, ...args) => {
+    const reply = replies.get(request.method);
+    if (reply) {
+      sent.push(request);
+      await reply.promise;
+    }
+    return call(request, ...args);
+  };
+  return {
+    sent,
+    async release(method) {
+      replies.get(method).resolve();
+      await settle();
+      app.page.onStoreChanged();
+    },
+  };
+}
+
+function switchWorkflowOff(page) {
+  const [toggle] = all(page, 'Toggle');
+  assert.equal(toggle.enabled[0], true);
+  assert.equal(page.entry().enabled !== false, true);
+  toggle.onChange[0](false);
+}
+
+test('a late toggle cannot restore a removed file when the surviving detail arrives before the list', async () => {
+  const app = await removeFromDetail(app => {
+    leaveForeground(app);
+    return { remaining: true };
+  });
+  const good = validWorkflowRaw({ hash: 'b'.repeat(64), enabled: true });
+  app.setNextReadRaw(good, 'name: Draft');
+  const { sent, release } = holdWorkflowReplies(app, ['workflows.read', 'workflows.setEnabled', 'workflows.list']);
+  app.store.foreground = true;
+  app.page.hostForeground = true;
+  app.page.onForegroundChanged();
+  await settle();
+  assert.equal(app.page.entry().file, brokenWorkflowRaw().file);
+  switchWorkflowOff(app.page);
+  assert.deepEqual(sent.map(request => request.method), ['workflows.list', 'workflows.read', 'workflows.setEnabled']);
+  assert.deepEqual(sent[2].params, { workflowId: 'draft', enabled: false });
+  await release('workflows.read');
+  assert.equal(app.page.wfFile.entry.file, good.file);
+  assert.equal(app.page.togglingEnabled, true);
+  await release('workflows.setEnabled');
+  assert.equal(app.page.togglingEnabled, false);
+  const afterToggle = app.page.entry();
+  await release('workflows.list');
+  assert.equal(app.refreshes.length, 2);
+  for (const entry of [app.store.workflowFor('h1', 'draft'), app.page.wfFile.entry, afterToggle]) {
+    assert.equal(entry.file, good.file);
+    assert.equal(entry.hash, good.hash);
+    assert.equal(entry.workflow.name, 'Draft');
+    assert.equal(entry.enabled, good.enabled);
+    assert.deepEqual(entry.problems, []);
+  }
+  assert.equal(app.page.wfFile.text, 'name: Draft');
+  assert.doesNotMatch(textOn(app.page), /Missing step name|couldn’t be read/);
+  assert.equal(app.reads.length, 3);
+  assert.deepEqual(app.removes.map(item => item.req.method), ['workflows.removeBroken']);
+  assert.equal(app.backed(), 0);
+});
+
+test('a late toggle updates only enabled on the current revision of the same file', async () => {
+  const app = openMarketplaceBrokenWorkflow({ initialRaw: validWorkflowRaw() });
+  await app.page.loadFile();
+  const { release } = holdWorkflowReplies(app, ['workflows.setEnabled']);
+  switchWorkflowOff(app.page);
+  app.setNextReadRaw(validWorkflowRaw({ edited: true, changedAt: 123 }), 'name: Draft');
+  await app.page.loadFile();
+  const current = structuredClone(app.page.wfFile);
+  current.entry.enabled = false;
+  app.setNextReadRaw(validWorkflowRaw({ edited: true, changedAt: 123, enabled: false }));
+  await release('workflows.setEnabled');
+  assert.deepEqual(app.page.wfFile, current);
+});
+
+test('a late toggle cannot change a replacement at the same path or another account', async () => {
+  for (const change of ['hash', 'account']) {
+    const app = openMarketplaceBrokenWorkflow({ initialRaw: validWorkflowRaw({ enabled: true }) });
+    await app.page.loadFile();
+    const { release } = holdWorkflowReplies(app, ['workflows.setEnabled']);
+    switchWorkflowOff(app.page);
+    if (change === 'hash') {
+      app.setNextReadRaw(validWorkflowRaw({ hash: 'c'.repeat(64), enabled: true }));
+      await app.page.loadFile();
+    } else {
+      app.accountSession.sessionGeneration++;
+    }
+    const before = structuredClone(app.page.wfFile);
+    await release('workflows.setEnabled');
+    assert.deepEqual(app.page.wfFile, before, change);
   }
 });
 

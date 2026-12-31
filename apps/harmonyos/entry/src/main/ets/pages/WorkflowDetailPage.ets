@@ -78,6 +78,7 @@ import {
   workflowVersionNewLabel,
   workflowVersionStepCountsText,
   workflowVersionStepReviewLines,
+  withWorkflowEnabled,
 } from '../yuyu/YuyuWorkflowText';
 import type { BrokenWorkflowRemovalResult, BrokenWorkflowTarget } from '../yuyu/YuyuWorkflowText';
 import { ANSWER_WAIT_OPACITY } from '../components/AnswerSwitch';
@@ -880,42 +881,27 @@ export struct WorkflowDetailPage {
     .height('100%');
   }
 
-  private async handleToggleEnabled(e: WorkflowEntry, nextOn: boolean): Promise<void> {
+  private async handleToggleEnabled(target: WorkflowEntry, nextOn: boolean): Promise<void> {
     if (this.togglingEnabled) return;
+    const owner = this.fileOwner(target);
+    const current = (): boolean => {
+      if (!owner()) return false;
+      const entry = this.entry();
+      return entry !== undefined && entry.hostId === target.hostId && entry.id === target.id &&
+        entry.file === target.file && entry.hash === target.hash &&
+        isBrokenWorkflowEntry(entry) === isBrokenWorkflowEntry(target);
+    };
+    if (!current()) return;
     this.togglingEnabled = true;
     this.errorText = '';
     try {
-      await this.store.setWorkflowEnabled(this.hostId, e.id, nextOn);
-      if (this.wfFile !== undefined) {
-        const updatedEntry: WorkflowEntry = {
-          id: e.id,
-          hostId: e.hostId,
-          source: e.source,
-          workflow: e.workflow,
-          name: e.name,
-          problems: e.problems,
-          approval: e.approval,
-          hash: e.hash,
-          origin: e.origin,
-          file: e.file,
-          addedAt: e.addedAt,
-          approvedAt: e.approvedAt,
-          changedAt: e.changedAt,
-          enabled: nextOn,
-          edited: e.edited,
-          pending: e.pending,
-          replacedCopy: e.replacedCopy,
-          pins: e.pins,
-        };
-        this.wfFile = {
-          entry: updatedEntry,
-          text: this.wfFile.text,
-          approved: this.wfFile.approved,
-          pending: this.wfFile.pending,
-        };
+      await this.store.setWorkflowEnabled(target.hostId, target.id, nextOn);
+      // A replacement file already supplies the switch value through entry().
+      if (current() && this.wfFile !== undefined) {
+        this.wfFile = withWorkflowEnabled(this.wfFile, nextOn);
       }
     } catch (err) {
-      this.errorText = friendlyErrorWords(err, this.lang);
+      if (current()) this.errorText = friendlyErrorWords(err, this.lang);
     } finally {
       this.togglingEnabled = false;
     }
