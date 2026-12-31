@@ -327,3 +327,64 @@ struct TeamServerTests {
     }
   }
 }
+
+@MainActor
+struct HostedTeamGateTests {
+  @Test func explicitInvitationSurvivesSignInAndExpiration() {
+    let world = TeamWorld()
+    let sent = world.invite(world.somebody("唐棠"))
+    #expect(HostedTeamGate.acceptsInvite(sent.app))
+    #expect(HostedTeamGate.acceptsInvite(sent.web))
+    #expect(!HostedTeamGate.acceptsInvite(sent.code))
+    #expect(HostedTeamGate.inviteStep(signedIn: false, needsSignIn: false, official: nil) == .signIn)
+    #expect(HostedTeamGate.inviteStep(signedIn: true, needsSignIn: false, official: nil) == .load)
+    #expect(HostedTeamGate.inviteStep(signedIn: true, needsSignIn: true, official: nil) == .signIn)
+    #expect(HostedTeamGate.inviteStep(signedIn: true, needsSignIn: false, official: false) == .unsupported)
+  }
+
+  @Test func foregroundUsesOnlyTheRestOfTheMinute() {
+    let gate = HostedTeamGate()
+    gate.didRead(now: 100)
+    #expect(gate.resumeDelay(hasTeams: true, now: 145) == 15)
+    #expect(gate.resumeDelay(hasTeams: true, now: 160) == 0)
+    #expect(gate.resumeDelay(hasTeams: true, now: 180) == 0)
+    #expect(gate.resumeDelay(hasTeams: false, now: 180) == 600)
+  }
+
+  @Test func noTeamsUntilAllowed() async {
+    let wire = TestWire(.json(404, ""), .json(200, #"{"teams":[]}"#), .nothing, .json(404, ""))
+    let gate = HostedTeamGate()
+    var saved = Set<String>()
+    var opened = 0
+    func ask(_ id: String?, at second: Double, enabled: Bool = true) async {
+      guard gate.begin(id, enabled: enabled, now: second), let id else { return }
+      let answer = await wire.server().hostedListing()
+      if gate.finish(id, answer: answer, cached: saved.contains(id), remember: { allowed in
+        if allowed { saved.insert(id) } else { saved.remove(id) }
+      }) { opened += 1 }
+    }
+    #expect(YuyuBrand.HOSTED_TEAMS && !YuyuBrand.TEAM_INSTANCES)
+    await ask(nil, at: 0)
+    await ask("a", at: 0, enabled: false)
+    #expect(wire.asked.isEmpty)
+    await ask("a", at: 1)
+    await ask("a", at: 1800)
+    #expect(wire.asked.count == 1 && saved.isEmpty && opened == 0)
+    await ask("a", at: 1801)
+    await ask("a", at: 3601)
+    #expect(opened == 2 && saved.contains("a"))
+    await ask("b", at: 3602)
+    #expect(opened == 2 && saved.contains("a"))
+    await ask("a", at: 3603)
+    #expect(saved.isEmpty && wire.asked.count == 5)
+    #expect(wire.asked.allSatisfy { $0.url?.path == "/api/v1/teams" })
+  }
+
+  @Test func firstSyncConsumesTheSameList() async throws {
+    let wire = TestWire(.json(200, #"{"teams":[]}"#))
+    let api = wire.server()
+    let listing = await api.hostedListing()
+    let teams = try await api.withHostedListing(listing).teams()
+    #expect(teams.isEmpty && wire.asked.count == 1)
+  }
+}

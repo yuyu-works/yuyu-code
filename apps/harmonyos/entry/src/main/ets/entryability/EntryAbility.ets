@@ -22,7 +22,6 @@ import {
   normalizeIncomingShareRecords,
   readTeamInvitation,
   registerHarmonyCrypto,
-  TEAM_INSTANCES,
   resolveAdaptiveLayout,
   parseExternalDeepLink,
   parseIconShortcut,
@@ -66,7 +65,7 @@ import { relayRegions } from '../state/RelayRegionStore';
 import { systemColorMode } from '../state/SystemColorMode';
 import type { ColorModePort, ToldColorMode } from '../state/SystemColorMode';
 import { themeStore } from '../state/ThemeStore';
-import { initializeTeams, receiveTeamInvite, teamDesk } from '../state/TeamState';
+import { canOpenTeamInvite, initializeTeams, receiveTeamInvite, setTeamsInFront, teamDesk } from '../state/TeamState';
 import { classifyNetworkCost } from '../state/ThreadReadAhead';
 import type { HostNetworkCost } from '../state/ThreadReadAhead';
 import { followedFontScale, setSystemFontScale } from '../theme/Typography';
@@ -182,7 +181,7 @@ export default class EntryAbility extends UIAbility {
     initializeAccount(this.context.filesDir);
     crashReports.start(this.context.filesDir, launchParam);
     initializeDrafts(this.context, accountScopeKey() || 'official', accountSession.state);
-    initializeTeams(this.context.filesDir, TEAM_INSTANCES && this.isDemoLaunch(want));
+    initializeTeams(this.context.filesDir, this.isDemoLaunch(want));
     relayRegions.initialize(this.context.filesDir, this.context);
     this.observeNetwork();
     this.observeFoldStatus();
@@ -227,7 +226,7 @@ export default class EntryAbility extends UIAbility {
     void refreshAccount().then((): void => {
       if (before === null || accountSession.state.reading !== before) checked();
     });
-    void teamDesk()?.setInFront(true);
+    setTeamsInFront(true);
     relayRegions.setForeground(true);
   }
 
@@ -238,7 +237,7 @@ export default class EntryAbility extends UIAbility {
     securityLock.onBackground();
     relayRegions.setForeground(false);
     accountSession.setForeground(false);
-    void teamDesk()?.setInFront(false);
+    setTeamsInFront(false);
   }
 
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
@@ -616,7 +615,7 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     const uri = want.uri ?? '';
-    if (TEAM_INSTANCES && uri.includes('://')) {
+    if (uri.includes('://') && (uri.includes('/invite') || uri.includes('/join')) && canOpenTeamInvite()) {
       const invite = readTeamInvitation(uri);
       if (invite !== null) {
         receiveTeamInvite(invite);

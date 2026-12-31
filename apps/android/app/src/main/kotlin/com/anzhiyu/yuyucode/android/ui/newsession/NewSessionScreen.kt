@@ -102,6 +102,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.AppSection
@@ -215,8 +216,8 @@ import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuRole
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
+import com.anzhiyu.yuyucode.kit.model.NewSessionWorkspace
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
-import com.anzhiyu.yuyucode.kit.model.Pace
 import com.anzhiyu.yuyucode.kit.model.PathFilter
 import com.anzhiyu.yuyucode.kit.model.PluginMentionItem
 import com.anzhiyu.yuyucode.kit.model.PluginMentionRef
@@ -308,7 +309,6 @@ private class NewSessionFormState(
     var workflowList by mutableStateOf<List<WorkflowEntry>>(emptyList())
     var loadingWorkflows by mutableStateOf(false)
     var selectedWorkflowId by mutableStateOf<String?>(null)
-    var selectedPace by mutableStateOf(Pace.BALANCED)
     var stepPinsExpanded by mutableStateOf(false)
     val stepPins = mutableStateMapOf<String, StepPick>()
 
@@ -970,11 +970,38 @@ fun NewSessionScreen(
     val selectedWorkflow = remember(form.workflowList, form.selectedWorkflowId) {
         form.workflowList.firstOrNull { it.id == form.selectedWorkflowId }
     }
+    val selectedProject = remember(selectedHostState?.projects, form.effectiveProjectPath) {
+        val path = form.effectiveProjectPath ?: return@remember null
+        selectedHostState?.projects?.firstOrNull { it.path == path }
+    }
+    val inWorktree = remember(
+        form.worktree.picked,
+        selectedProject?.worktreeDefault,
+        selectedHostState?.newSessionWorkspace,
+        selectedHost?.id,
+        form.effectiveProjectPath,
+        form.gitStatus,
+    ) {
+        val path = form.effectiveProjectPath ?: return@remember false
+        val hostId = selectedHost?.id ?: return@remember false
+        val wanted = NewSessionWorkspace.inWorktree(
+            picked = form.worktree.picked,
+            project = selectedProject?.worktreeDefault,
+            computer = selectedHostState?.newSessionWorkspace,
+            remembered = app.newSessionWorkspaces.remembered(hostId, path),
+        )
+        startsInWorktree(wanted, form.gitStatus?.takeIf { it.projectPath == path })
+    }
     val customFullBranch = remember(form.worktree.customSlug, form.worktreeSettings.branchTemplate) {
         BranchName.named(form.worktree.customSlug.trim().ifEmpty { null }, form.worktreeSettings.branchTemplate)
     }
-    val branchError = remember(form.worktree.enabled, customFullBranch) {
-        if (form.worktree.enabled && customFullBranch != null) BranchName.problem(customFullBranch) else null
+    val worktreeBranchActive = if (form.composeKind == ComposeKind.Workflow) {
+        form.worktree.picked == true
+    } else {
+        inWorktree
+    }
+    val branchError = remember(worktreeBranchActive, customFullBranch) {
+        if (worktreeBranchActive && customFullBranch != null) BranchName.problem(customFullBranch) else null
     }
     val noAgent = selectedHost != null && isOnline && usableAgents.isEmpty() && form.composeKind == ComposeKind.Session
     val readyToSend = !attachmentsState.isBusy &&
@@ -999,6 +1026,7 @@ fun NewSessionScreen(
             selectedAgent = selectedAgent,
             isOnline = isOnline,
             form = form,
+            inWorktree = inWorktree,
             selectedWorkflow = selectedWorkflow,
             customFullBranch = customFullBranch,
             branchError = branchError,
@@ -1009,6 +1037,7 @@ fun NewSessionScreen(
                     form.draftFieldValue = programmaticDraftValue("")
                     form.pendingPluginMentions = emptyList()
                     form.documents = emptyList()
+                    form.worktree = form.worktree.copy(picked = null, customSlug = "")
                 }
             },
             onNavigate = onNavigate,
@@ -1080,6 +1109,7 @@ fun NewSessionScreen(
                     usableAgents = pickerAgents.usable,
                     allVisibleAgentsCount = pickerAgents.all.size,
                     noAgent = noAgent,
+                    inWorktree = inWorktree,
                     customFullBranch = customFullBranch,
                     branchError = branchError,
                     profileName = accountStatus.accountOrNull?.profile?.name,
@@ -1160,6 +1190,8 @@ fun NewSessionScreen(
         hostStates = hostStates,
         selectedHost = selectedHost,
         selectedHostState = selectedHostState,
+        selectedProject = selectedProject,
+        inWorktree = inWorktree,
         isOnline = isOnline,
         usableAgents = usableAgents,
         pickerAgents = pickerAgents,
@@ -1209,12 +1241,39 @@ private fun stagePickedUris(
     attachmentsController.addPickedRequests(requests = requests, onAdded = onAdded)
 }
 
+private const val GIT_STATUS_WAIT_MS = 5_000L
+
+/**
+ * What the page says and the send does. Until the folder's status is read, the choice stands. A
+ * folder known to have no repository or no commit is worked in as it is.
+ */
+internal fun startsInWorktree(wanted: Boolean, status: GitStatus?): Boolean =
+    wanted && NewSessionWorkspace.base(status) != null
+
+internal suspend fun newSessionWorktree(
+    inWorktree: Boolean,
+    choice: WorktreeChoice,
+    branch: String?,
+    knownStatus: GitStatus?,
+    readStatus: suspend () -> GitStatus?,
+): NewWorktree? {
+    if (!inWorktree) return null
+    val status = knownStatus ?: withTimeoutOrNull(GIT_STATUS_WAIT_MS) {
+        runCatching { readStatus() }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+    }
+    val defaultBase = NewSessionWorkspace.base(status) ?: return null
+    return NewWorktree(base = choice.base ?: defaultBase, branch = branch)
+}
+
 private fun submitNewSession(
     scope: CoroutineScope,
     host: HostModel?,
     selectedAgent: AgentStatus?,
     isOnline: Boolean,
     form: NewSessionFormState,
+    inWorktree: Boolean,
     selectedWorkflow: WorkflowEntry?,
     customFullBranch: String?,
     branchError: String?,
@@ -1268,7 +1327,8 @@ private fun submitNewSession(
     val effectiveProjectPath = form.effectiveProjectPath
     val composeKind = form.composeKind
     val worktreeSnapshot = form.worktree
-    val paceSnapshot = form.selectedPace
+    val inWorktreeSnapshot = inWorktree
+    val gitStatusSnapshot = form.gitStatus?.takeIf { effectiveProjectPath != null && it.projectPath == effectiveProjectPath }
     val pinsSnapshot = form.stepPins.toMap().takeIf { it.isNotEmpty() }
     val pluginRefsSnapshot = form.pendingPluginMentions
     val roleRef = form.activeRole?.ref
@@ -1291,6 +1351,15 @@ private fun submitNewSession(
         val (startOpts, candidateId, pickedOpts, usedConfig) = preparedController.optionsForStart(
             h, latestKey, agentId, draftProvider, roleRef, hints,
         )
+        val sessionWorktree = if (composeKind == ComposeKind.Session && effectiveProjectPath != null) {
+            newSessionWorktree(
+                inWorktree = inWorktreeSnapshot,
+                choice = worktreeSnapshot,
+                branch = customFullBranch,
+                knownStatus = gitStatusSnapshot,
+                readStatus = { h.client.gitStatus(effectiveProjectPath) },
+            )
+        } else null
         if (!stillSelected()) {
             form.submitting = false
             form.errorText = YuyuStrings.t("Choose an agent first.")
@@ -1307,7 +1376,7 @@ private fun submitNewSession(
                 form.submitting = false
                 return@launch
             }
-            val wt = if (worktreeSnapshot.enabled && worktreeSnapshot.base != null) {
+            val wt = if (worktreeSnapshot.picked == true && worktreeSnapshot.base != null) {
                 TaskStart.Worktree(base = worktreeSnapshot.base, branch = customFullBranch)
             } else null
             val hostState = h.state.value
@@ -1324,7 +1393,6 @@ private fun submitNewSession(
                 projectPath = effectiveProjectPath,
                 workflowId = selectedWorkflow.id,
                 text = promptText,
-                pace = paceSnapshot,
                 agentId = agentId,
                 options = workflowOpts,
                 pins = pinsSnapshot,
@@ -1347,9 +1415,7 @@ private fun submitNewSession(
                     form.submitting = false
                 }
         } else {
-            val wt = if (worktreeSnapshot.enabled && effectiveProjectPath != null && worktreeSnapshot.base != null) {
-                NewWorktree(base = worktreeSnapshot.base, branch = customFullBranch)
-            } else null
+            val wt = sessionWorktree
             val pendingItems = stagedSnapshot.items
             val effectiveDraftProvider = draftProvider?.takeUnless {
                 it is SessionProviderArg.Official && h.isOfficialDisabled(agentId)
@@ -1587,6 +1653,7 @@ private fun NewSessionBodyList(
     usableAgents: List<AgentStatus>,
     allVisibleAgentsCount: Int,
     noAgent: Boolean,
+    inWorktree: Boolean,
     customFullBranch: String?,
     branchError: String?,
     profileName: String?,
@@ -1689,13 +1756,14 @@ private fun NewSessionBodyList(
                     projectNeedsChoice = form.projectNeedsChoice,
                     workflowMode = form.composeKind == ComposeKind.Workflow,
                     gitStatus = form.gitStatus,
-                    inWorktree = form.worktree.enabled,
+                    inWorktree = inWorktree,
                     worktreeBase = form.worktree.base,
                     customFullBranch = customFullBranch,
                     branchError = branchError,
                     switchNote = form.projectSwitchNote,
                     onOpenProject = { form.activeSheet = NewSessionSheetKind.Project },
-                    onOpenWorktree = { form.activeSheet = NewSessionSheetKind.Worktree },
+                    // A session being started keeps the place it was sent with.
+                    onOpenWorktree = { if (!form.submitting) form.activeSheet = NewSessionSheetKind.Worktree },
                 )
             }
 
@@ -1748,8 +1816,6 @@ private fun NewSessionBodyList(
                         loading = form.loadingWorkflows,
                         selectedWorkflowId = form.selectedWorkflowId,
                         onSelectWorkflow = { form.selectedWorkflowId = it },
-                        pace = form.selectedPace,
-                        onSelectPace = { form.selectedPace = it },
                         agents = usableAgents,
                         pinsExpanded = form.stepPinsExpanded,
                         onTogglePins = { form.stepPinsExpanded = !form.stepPinsExpanded },
@@ -2299,6 +2365,8 @@ private fun NewSessionModalSheets(
     hostStates: Map<String, HostUiState>,
     selectedHost: HostModel?,
     selectedHostState: HostUiState?,
+    selectedProject: Project?,
+    inWorktree: Boolean,
     isOnline: Boolean,
     usableAgents: List<AgentStatus>,
     pickerAgents: NewSessionAgentGroups,
@@ -2386,13 +2454,32 @@ private fun NewSessionModalSheets(
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     containerColor = colors.card,
                 ) {
+                    val sheetInWorktree = if (form.composeKind == ComposeKind.Workflow) {
+                        form.worktree.picked == true
+                    } else {
+                        inWorktree
+                    }
                     NewSessionWorktreeSheetContent(
                         choice = form.worktree,
+                        inWorktree = sheetInWorktree,
                         settings = form.worktreeSettings,
                         branchList = form.branchList,
                         gitStatus = form.gitStatus,
                         loading = form.loadingBranches,
-                        onChange = { form.worktree = it },
+                        onChange = { next ->
+                            val prevPicked = form.worktree.picked
+                            form.worktree = next
+                            if (form.composeKind == ComposeKind.Session &&
+                                next.picked != null &&
+                                next.picked != prevPicked &&
+                                NewSessionWorkspace.keepsPick(
+                                    project = selectedProject?.worktreeDefault,
+                                    computer = selectedHostState?.newSessionWorkspace,
+                                )
+                            ) {
+                                app.newSessionWorkspaces.keep(selectedHost.id, path, next.picked)
+                            }
+                        },
                         onOpenWorktreeSettings = {
                             dismissSheet()
                             onNavigate(AppRoute.ProjectWorktreeSettings(selectedHost.id, path))
@@ -2745,8 +2832,6 @@ private fun WorkflowTaskConfigSection(
     loading: Boolean,
     selectedWorkflowId: String?,
     onSelectWorkflow: (String) -> Unit,
-    pace: Pace,
-    onSelectPace: (Pace) -> Unit,
     agents: List<AgentStatus>,
     pinsExpanded: Boolean,
     onTogglePins: () -> Unit,
@@ -2844,25 +2929,6 @@ private fun WorkflowTaskConfigSection(
                         }
                     }
                 }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = YuyuStrings.t("Pace"),
-                    style = YuyuType.section.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.ink3,
-                    modifier = Modifier.padding(horizontal = 2.dp),
-                )
-                YuyuSegmentedControl(
-                    options = listOf(
-                        Pace.QUICK to YuyuStrings.t("Quick"),
-                        Pace.BALANCED to YuyuStrings.t("Balanced"),
-                        Pace.THOROUGH to YuyuStrings.t("Thorough"),
-                    ),
-                    selected = pace,
-                    onSelect = onSelectPace,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
 
             if (agentSteps.isNotEmpty() && agents.isNotEmpty()) {

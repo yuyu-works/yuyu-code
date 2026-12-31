@@ -1,5 +1,5 @@
-import { ROUTINE_TIME_LIMITS } from '@yuyu/kit';
-import type { Routine } from '@yuyu/kit';
+import { ROUTINE_TIME_LIMITS, routineRunAgent } from '@yuyu/kit';
+import type { Routine, RoutineRunAgent } from '@yuyu/kit';
 import { optionValue } from '../../components/RoutineForm';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
@@ -39,6 +39,15 @@ export function projectTitle(rt: Routine, store: AppStore): string {
   if (!rt.projectPath) return '';
   return store.hostProjectsByHost[rt.hostId]?.find(project => project.path === rt.projectPath)?.name ||
     rt.projectPath.split(/[\\/]/).filter(part => part.length > 0).pop() || rt.projectPath;
+}
+
+export function resolvedRoutineRunAgent(store: AppStore, rt: Routine): RoutineRunAgent | undefined {
+  if (!rt.botId) return undefined;
+  const bot = store.botById(rt.hostId, rt.botId);
+  if (!bot) return undefined;
+  const targetAgent = rt.inheritBotAgent === true ? bot.agentId : rt.agentId;
+  const start = store.agentOptionsByHost[rt.hostId]?.find(opt => opt.agentId === targetAgent);
+  return routineRunAgent(bot.agentId, bot.model, bot.effort, rt.agentId, rt.options, rt.inheritBotAgent, start);
 }
 
 // Keep the native Toggle as the only accessibility action. The backing target covers its margins.
@@ -98,24 +107,34 @@ export struct YuyuRoutineSettings {
     return !!this.rt.botId && !supportsRoutineFullAccess(this.rt, this.store.hostWelcomeFeatures(this.rt.hostId));
   }
 
+  private ownRunner(): boolean {
+    const run = resolvedRoutineRunAgent(this.store, this.rt);
+    return run !== undefined && !run.followsBot;
+  }
+
   private model(): string {
     const r = this.rt;
-    const start = this.store.agentOptionsByHost[r.hostId]?.find(opt => opt.agentId === r.agentId);
+    const run = resolvedRoutineRunAgent(this.store, r);
+    const own = run !== undefined && !run.followsBot;
+    const agentId = run?.agentId ?? r.agentId;
+    const opts = run?.options ?? r.options;
+    const start = this.store.agentOptionsByHost[r.hostId]?.find(opt => opt.agentId === agentId);
     const key = start?.config.find(option => option.category === 'model')?.id ?? 'model';
-    const bot = r.botId ? this.store.botById(r.hostId, r.botId) : undefined;
-    const value = bot?.model || optionValue(r.options, key);
-    const title = value ? this.store.formatModelChoiceLabel(r.hostId, r.agentId, value) || value :
+    const bot = !own && r.botId ? this.store.botById(r.hostId, r.botId) : undefined;
+    const value = bot?.model || optionValue(opts, key);
+    const title = value ? this.store.formatModelChoiceLabel(r.hostId, agentId, value) || value :
       routineCopy(this.lang).fieldDefault;
-    const effort = this.store.selectableEffortOption(r.hostId, r.agentId, value || undefined);
-    const picked = bot?.effort || (effort ? optionValue(r.options, effort.id) : '');
+    const effort = this.store.selectableEffortOption(r.hostId, agentId, value || undefined);
+    const picked = bot?.effort || (effort ? optionValue(opts, effort.id) : '');
     if (!picked) return title;
-    return title + ' · ' + (this.store.formatEffortChoiceLabel(r.hostId, r.agentId, value, picked) || picked);
+    return title + ' · ' + (this.store.formatEffortChoiceLabel(r.hostId, agentId, value, picked) || picked);
   }
 
   private title(key: string): string {
     const c = routineCopy(this.lang);
     if (key === 'time') return c.schedTime;
-    if (key === 'agent') return this.rt.botId ? 'Bot' : c.fieldAgent;
+    if (key === 'bot') return 'Bot';
+    if (key === 'agent') return this.rt.botId && !this.ownRunner() ? 'Bot' : c.fieldAgent;
     if (key === 'model') return c.fieldModel;
     if (key === 'project') return c.fieldProject;
     if (key === 'computer') return c.fieldComputer;
@@ -125,7 +144,9 @@ export struct YuyuRoutineSettings {
   private value(key: string): string {
     const r = this.rt;
     if (key === 'time') return scheduleLine(r.trigger.schedule, this.lang, this.hour24, r.hostTimeZone);
-    if (key === 'agent') return this.bot() || routineAgentLabel(this.store, r, this.lang);
+    if (key === 'bot') return this.bot();
+    if (key === 'agent') return this.ownRunner() ? routineAgentLabel(this.store, r, this.lang) :
+      (this.bot() || routineAgentLabel(this.store, r, this.lang));
     if (key === 'model') return this.model();
     if (key === 'project') return projectTitle(r, this.store) || routineCopy(this.lang).fieldNoProject;
     if (key === 'computer') return this.hostName;
@@ -138,7 +159,8 @@ export struct YuyuRoutineSettings {
 
   private edit(key: string): void {
     if (!this.online || this.busy || key === 'computer') return;
-    const bot = (key === 'level' && this.botScope()) || (!!this.rt.botId && (key === 'model' || key === 'agent'));
+    const bot = key === 'bot' || (key === 'level' && this.botScope()) ||
+      (!!this.rt.botId && !this.ownRunner() && (key === 'model' || key === 'agent'));
     this.onEdit(bot ? 'bot' : key);
   }
 
@@ -151,9 +173,10 @@ export struct YuyuRoutineSettings {
   @Builder
   private Item(key: string, icon: string) {
     Row({ space: 10 }) {
-      if (key === 'agent') {
+      if (key === 'bot' || key === 'agent') {
         RoutineCardAvatar({ store: this.store, palette: this.palette, hostId: this.rt.hostId, agentId: this.rt.agentId,
-          botId: this.rt.botId ?? '', faceSize: 20, isDark: this.isDark, reduceMotion: this.store.reduceMotion });
+          botId: key === 'bot' || !this.ownRunner() ? (this.rt.botId ?? '') : '', faceSize: 20, isDark: this.isDark,
+          reduceMotion: this.store.reduceMotion });
       } else {
         YuyuIcon({ icon: icon, iconSize: 20, tint: this.palette.ink2 });
       }
@@ -197,6 +220,10 @@ export struct YuyuRoutineSettings {
       }.width('100%').backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.lineSubtle }).borderRadius(22);
       this.Heading(true);
       Column() {
+        if (this.ownRunner()) {
+          this.Item('bot', 'bot');
+          this.Line();
+        }
         this.Item('agent', 'bot');
         this.Line();
         this.Item('model', 'sliders');

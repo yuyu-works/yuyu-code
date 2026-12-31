@@ -1147,6 +1147,8 @@ export function AddAgentDialog({
                       t('agents.proxy.addFollowCustomHint', {
                         url: redactProxyCredentials(globalProxy.url),
                       })
+                    ) : globalProxy.mode === 'off' ? (
+                      t('agents.proxy.addFollowOffHint')
                     ) : (
                       t('agents.proxy.addFollowEnvironmentHint')
                     )

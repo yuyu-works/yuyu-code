@@ -368,6 +368,8 @@ async function signedInTo(server: MockCompanyServer, userDataPath: string) {
   await vi.waitFor(() => expect(manager.snapshot().accounts[instanceId]?.state).toBe('signed-in'), {
     timeout: 5_000,
   })
+  // It is signed in before what it keeps of that is on disk.
+  await manager.flush()
   return manager
 }
 

@@ -67,10 +67,10 @@ export interface TeamMembersPageProps {
 }
 
 export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
-  const { t } = useTeamWorkspaceText()
   const loaded = useTeamsStore((s) => s.loaded)
   const syncing = useTeamsStore((s) => s.syncing)
   const detail = useTeamDetail(teamId)
+  const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
   const [inviteTargetAccountId, setInviteTargetAccountId] = useState('')

@@ -11,6 +11,7 @@ import { Themed } from '@renderer/features/theme-components/themed'
 import { useWindowBottom } from '@renderer/features/theme-components/window-bottom-slot'
 import { useNow } from '@renderer/lib/use-now'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { openPlanQuota } from '@renderer/stores/usage'
 import { openUsage } from '@renderer/stores/view'
 import { TrayStyles } from './affect-styles'
 import { branchData, limitsData, placesPart, useAccountsData } from './foot-data'
@@ -78,7 +79,7 @@ function ThemedStartFoot({
           ...limitsData(limits, now),
           accounts,
         }}
-        actions={{ usage: openUsage, limits: openUsage }}
+        actions={{ usage: openUsage, limits: openPlanQuota }}
         parts={{
           place,
           branch: placesPart(of.template.children, 'mode') ? (

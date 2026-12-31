@@ -334,7 +334,7 @@ interface PickerTeamTarget {
 /** Recheck the owner, server and certificate before switching. Leave the page intact on refusal. */
 export function selectPickerTeam(serverId: string, teamId: string, read: () => PickerTeamState | null,
   verify: (origin: string) => void, store: AppStore, language: string): boolean {
-  if (!TEAM_INSTANCES || !serverId || !teamId || securityLock.isLocked) return false;
+  if (!serverId || !teamId || securityLock.isLocked) return false;
   const generation = accountSession.sessionGeneration;
   const locks = securityLock.lockCount;
   const active = instanceStore.activeInstance().id;
@@ -352,14 +352,14 @@ export function selectPickerTeam(serverId: string, teamId: string, read: () => P
     return { accountId: group.accountId, origin: server.origin, verify: state.certId === serverId };
   };
   const initial = read();
-  if (!initial || !current()) return false;
+  if (!initial || (!TEAM_INSTANCES && !initial.teams?.hosted) || !current()) return false;
   const target = resolve(initial);
   const allowed = instanceStore.canSelectInstance(serverId);
   if (!current()) return false;
   if (!allowed) return refuse(instanceStore.listInstances().some(record => record.id === serverId));
   if (!target) return refuse(false);
   const latest = read();
-  if (!latest) return false;
+  if (!latest || (!TEAM_INSTANCES && !latest.teams?.hosted)) return false;
   const checked = resolve(latest);
   if (!current()) return false;
   if (!checked || checked.accountId !== target.accountId || checked.origin !== target.origin) return refuse(false);
@@ -441,7 +441,7 @@ export struct ComputerPickerSheet {
 
   /** The ground of an icon in a row. */
   private tile(): string {
-    return TEAM_INSTANCES ? this.palette.card : this.palette.subtle;
+    return (TEAM_INSTANCES || this.teamState?.hosted) ? this.palette.card : this.palette.subtle;
   }
 
   private statusForCompany(record: SavedInstanceRecord): CompanyServerStatusDisplay {
@@ -782,7 +782,7 @@ export struct ComputerPickerSheet {
           .margin({ top: 10, bottom: 10 });
 
         Row({ space: 8 }) {
-          Text(TEAM_INSTANCES ? yuyuTeamCopy(this.lang).pickerTitle : projectStrings(this.lang).computersTitle)
+          Text((TEAM_INSTANCES || this.teamState?.hosted) ? yuyuTeamCopy(this.lang).pickerTitle : projectStrings(this.lang).computersTitle)
             .fontSize(scaledFont(17, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)
@@ -820,7 +820,7 @@ export struct ComputerPickerSheet {
 
         List({ space: 6 }) {
           // 1. Personal computers FIRST (people without company servers see their computers immediately).
-          if (TEAM_INSTANCES && (!this.isOnCompanyServer() || this.store.personalHosts.length > 0 ||
+          if ((TEAM_INSTANCES || this.teamState?.hosted) && (!this.isOnCompanyServer() || this.store.personalHosts.length > 0 ||
             this.instanceState.personalAllowed)) {
             ListItem() {
               Text(yuyuTeamCopy(this.lang).computers)
@@ -942,7 +942,7 @@ export struct ComputerPickerSheet {
           }
 
           // 2. "Teams" group below computers (hidden behind TEAM_INSTANCES default-off feature flag)
-          if (TEAM_INSTANCES) {
+          if (TEAM_INSTANCES || this.teamState?.hosted) {
             ListItem() {
               Row({ space: 8 }) {
                 Text(yuyuInstanceCopy(this.lang).teamsGroupTitle)
@@ -950,7 +950,7 @@ export struct ComputerPickerSheet {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink3)
                   .layoutWeight(1);
-                if (this.companyInstances().length > 0) {
+                if (TEAM_INSTANCES && this.companyInstances().length > 0) {
                   Text(yuyuInstanceCopy(this.lang).serverSwitcherTitle)
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
@@ -988,43 +988,45 @@ export struct ComputerPickerSheet {
             }, (place: PickerPlace): string => place.team !== null ? JSON.stringify(place.team) :
               `team:${place.server.id}:${place.server.name}:${this.instanceState.activeId}:${this.instanceState.rev}:${this.account.status}:${this.account.error}:${this.account.accessTrouble ?? ''}`);
 
-            ListItem() {
-              Row({ space: 12 }) {
-                Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'plus', iconSize: 17, tint: this.palette.control });
-                }
-                .width(38)
-                .height(38);
-
-                Column({ space: 2 }) {
-                  Text(yuyuInstanceCopy(this.lang).serverAddCompanyAction)
-                    .fontSize(scaledFont(15, this.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.control);
-                  if (this.instanceState.managedLocked) {
-                    Text(this.managedText(yuyuInstanceCopy(this.lang).serverManagedAddHint))
-                      .fontSize(scaledFont(12.5, this.textSizeIndex))
-                      .fontColor(this.palette.ink3)
-                      .maxLines(2)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (TEAM_INSTANCES) {
+              ListItem() {
+                Row({ space: 12 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    YuyuIcon({ icon: 'plus', iconSize: 17, tint: this.palette.control });
                   }
+                  .width(38)
+                  .height(38);
+
+                  Column({ space: 2 }) {
+                    Text(yuyuInstanceCopy(this.lang).serverAddCompanyAction)
+                      .fontSize(scaledFont(15, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.control);
+                    if (this.instanceState.managedLocked) {
+                      Text(this.managedText(yuyuInstanceCopy(this.lang).serverManagedAddHint))
+                        .fontSize(scaledFont(12.5, this.textSizeIndex))
+                        .fontColor(this.palette.ink3)
+                        .maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis });
+                    }
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1);
                 }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1);
+                .width('100%')
+                .padding({ left: 12, right: 14, top: 10, bottom: 10 })
+                .borderRadius(14)
+                .backgroundColor(this.palette.subtle)
+                .opacity(this.instanceState.managedLocked ? 0.5 : 1)
+                .accessibilityGroup(true)
+                .onClick((): void => {
+                  if (this.instanceState.managedLocked) {
+                    return;
+                  }
+                  this.onDismiss();
+                  this.onOpenAddCompanyServer();
+                });
               }
-              .width('100%')
-              .padding({ left: 12, right: 14, top: 10, bottom: 10 })
-              .borderRadius(14)
-              .backgroundColor(this.palette.subtle)
-              .opacity(this.instanceState.managedLocked ? 0.5 : 1)
-              .accessibilityGroup(true)
-              .onClick((): void => {
-                if (this.instanceState.managedLocked) {
-                  return;
-                }
-                this.onDismiss();
-                this.onOpenAddCompanyServer();
-              });
             }
           }
 
@@ -1053,7 +1055,7 @@ export struct ComputerPickerSheet {
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
         .padding({ left: 16, right: 16, bottom: 12 })
-        .constraintSize({ maxHeight: TEAM_INSTANCES ? 460 : 360 })
+        .constraintSize({ maxHeight: (TEAM_INSTANCES || this.teamState?.hosted) ? 460 : 360 })
         .width('100%');
 
         // Footer actions: Add a computer + Manage computers. Both are about the user's own service.

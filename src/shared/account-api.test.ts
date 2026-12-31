@@ -66,6 +66,55 @@ describe('AccountApi relay tokens', () => {
   const skewedLocalNow = serverNow + 2 * hour
   const grant = { token: 'kr1.a.b', expiresAt: serverNow + hour }
 
+  it('keeps separate relay and node validity windows on a skewed clock', async () => {
+    const { regionId, ordinary } = rdVector
+    const validUntil = serverNow + 12 * hour
+    const node = { token: ordinary, expiresAt: grant.expiresAt, validUntil: serverNow + 24 * hour }
+    const api = new AccountApi(
+      'https://accounts.example.test',
+      async () => json({ ...grant, expiresIn: 3600, validUntil, nodeTokens: { [regionId]: node } }),
+      () => skewedLocalNow,
+    )
+    expect(await api.relayToken('access')).toEqual({
+      token: grant.token,
+      expiresAt: skewedLocalNow + hour,
+      validUntil: skewedLocalNow + 12 * hour,
+      nodeTokens: { [regionId]: { ...node, localExpiresAt: skewedLocalNow + hour } },
+    })
+  })
+
+  it.each([
+    null,
+    '123',
+    true,
+    grant.expiresAt - 1,
+    grant.expiresAt + 0.5,
+    serverNow + 24 * hour + 1,
+  ])('ignores invalid relay and node validity %s without losing the tokens', async (validUntil) => {
+    const { regionId, ordinary } = rdVector
+    const node = { token: ordinary, expiresAt: grant.expiresAt }
+    const api = new AccountApi(
+      'https://accounts.example.test',
+      async () =>
+        json({ ...grant, validUntil, nodeTokens: { [regionId]: { ...node, validUntil } } }),
+      () => serverNow,
+    )
+    expect(await api.relayToken('access')).toEqual({
+      ...grant,
+      nodeTokens: { [regionId]: { ...node, localExpiresAt: grant.expiresAt } },
+    })
+  })
+
+  it('does not repeat a credential echoed by a failed relay exchange', async () => {
+    const secret = 'synthetic-relay-secret'
+    const api = new AccountApi('https://accounts.example.test', async () =>
+      json({ error: 'invalid_token', error_description: secret, reason: secret }, 401),
+    )
+    const error = await api.relayToken(secret).catch((error: unknown) => error)
+    expect(error).toMatchObject({ status: 401, code: 'invalid_token' })
+    expect(String(error) + JSON.stringify(error)).not.toContain(secret)
+  })
+
   describe.each([
     { skew: 10, unhinted: 50 },
     { skew: -10, unhinted: 60 },
@@ -156,6 +205,13 @@ describe('AccountApi relay tokens', () => {
     const api = new AccountApi('https://accounts.example.test', fetchMock, () => skewedLocalNow)
     expect((await api.relayToken('access')).expiresAt).toBe(skewedLocalNow + hour)
     expect(await api.relayToken('access')).toEqual(grant)
+  })
+
+  it('keeps Retry-After on a 429 with an interrupted response body', async () => {
+    const response = new Response(null, { status: 429, headers: { 'retry-after': '1800' } })
+    vi.spyOn(response, 'text').mockRejectedValue(new Error('disconnected'))
+    const api = new AccountApi('https://accounts.example.test', async () => response)
+    await expect(api.relayToken('access')).rejects.toMatchObject({ status: 429, retryAfter: 1800 })
   })
 
   it('reads retryAfter from a 429 body or Retry-After from a plain text refusal', async () => {

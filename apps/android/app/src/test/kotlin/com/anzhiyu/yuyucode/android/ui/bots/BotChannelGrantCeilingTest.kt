@@ -3,7 +3,15 @@ package com.anzhiyu.yuyucode.android.ui.bots
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.model.BotChannelCapabilities
+import com.anzhiyu.yuyucode.kit.model.BotChannelConnectionState
+import com.anzhiyu.yuyucode.kit.model.BotChannelConnectionView
+import com.anzhiyu.yuyucode.kit.model.BotChannelIdentity
+import com.anzhiyu.yuyucode.kit.model.BotChannelMode
+import com.anzhiyu.yuyucode.kit.model.BotChannelView
 import com.anzhiyu.yuyucode.kit.model.BotView
+import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -84,5 +92,78 @@ class BotChannelGrantCeilingTest {
         assertTrue(chatFile.isFile)
         val chatText = chatFile.readText()
         assertTrue("val accessRoute = botChatProjectsRoute(host.id, bot)" in chatText)
+    }
+
+    @Test
+    fun `private Bot channel subtitle shows only you for 1-to-1 direct channels and Off private otherwise`() {
+        val directConn = BotChannelConnectionView(
+            id = "c1",
+            botId = "b1",
+            identity = BotChannelIdentity(id = "u1", label = "@helper_bot"),
+            active = true,
+            state = BotChannelConnectionState.CONNECTED,
+        )
+        val directCh = BotChannelView(
+            channelKey = "plugin:tg:bot",
+            pluginId = "tg",
+            channelId = "bot",
+            capabilities = BotChannelCapabilities(direct = true),
+            mode = BotChannelMode.CONNECTIONS,
+            connections = listOf(directConn),
+        )
+        val noDirectCh = directCh.copy(capabilities = BotChannelCapabilities(direct = false))
+        val conflictCh = directCh.copy(connections = listOf(directConn.copy(conflict = true)))
+        val sharedCh = directCh.copy(mode = BotChannelMode.SHARED, connections = null)
+
+        assertEquals("@helper_bot", botSettingsChannelSubtitle(directCh, "b1", isPrivate = false, connected = true))
+        assertEquals(
+            "@helper_bot · ${YuyuStrings.t("only you")}",
+            botSettingsChannelSubtitle(directCh, "b1", isPrivate = true, connected = true),
+        )
+        assertEquals(
+            "${YuyuStrings.t("Connected")} · ${YuyuStrings.t("only you")}",
+            botSettingsChannelSubtitle(
+                directCh.copy(connections = listOf(directConn.copy(identity = null))),
+                "b1",
+                isPrivate = true,
+                connected = true,
+            ),
+        )
+        assertEquals(
+            YuyuStrings.t("Off, private"),
+            botSettingsChannelSubtitle(noDirectCh, "b1", isPrivate = true, connected = true),
+        )
+        assertEquals(
+            YuyuStrings.t("Off, private"),
+            botSettingsChannelSubtitle(sharedCh, "b1", isPrivate = true, connected = true),
+        )
+        assertEquals(
+            YuyuStrings.t("Credential conflict"),
+            botSettingsChannelSubtitle(conflictCh, "b1", isPrivate = true, connected = true),
+        )
+        assertEquals(
+            YuyuStrings.t("Not connected"),
+            botSettingsChannelSubtitle(sharedCh, "b1", isPrivate = true, connected = false),
+        )
+    }
+
+    @Test
+    fun `channel entry screen gates review-first immediate-reply note on choosesWhoAsks`() {
+        val entriesFile = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotEntriesAndWebhookScreens.kt")
+            .takeIf { it.exists() }
+            ?: File("app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/bots/BotEntriesAndWebhookScreens.kt")
+        val text = entriesFile.readText()
+        val expectedKey = "You, and people you set to “Act without asking” on the computer, are answered right away."
+        assertTrue("replyMode == BotChannelReplyModes.REVIEW_FIRST && binding?.choosesWhoAsks == true" in text)
+        assertTrue(expectedKey in text)
+        val prev = YuyuStrings.currentLocale
+        try {
+            YuyuStrings.currentLocale = "en"
+            assertEquals(expectedKey, YuyuStrings.t(expectedKey))
+            YuyuStrings.currentLocale = "zh-CN"
+            assertEquals("你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。", YuyuStrings.t(expectedKey))
+        } finally {
+            YuyuStrings.currentLocale = prev
+        }
     }
 }

@@ -406,6 +406,8 @@ public actor TeamSync {
     return time.now() < retry
   }
 
+  public private(set) var listUnavailable = false
+
   private func pass(timed: Bool) async -> Listing {
     guard !isOver, !Task.isCancelled else { return .unreached }
     load()
@@ -414,6 +416,7 @@ public actor TeamSync {
     let listed: [TeamWire.Team]
     do { listed = try await api.teams() } catch {
       guard !Task.isCancelled else { return .unreached }
+      if case .refused(let reason) = error, reason.status == 404 { listUnavailable = true }
       // Also when the server itself will not say: only a list that was read tells who is not in it.
       for id in order ?? [] { show(id, reach: TeamReach(error)) }
       return switch error {

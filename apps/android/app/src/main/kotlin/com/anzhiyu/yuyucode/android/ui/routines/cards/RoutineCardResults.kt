@@ -629,7 +629,7 @@ private fun FailedRunActions(
     open: (() -> Unit)?, navigate: (AppRoute) -> Unit, secondaryFill: Color = Palette.colors.card,
 ) {
     val why = run.failure()
-    val fix = tf("Ask %@ to fix it", host.state.value.agentName(routine.agentId))
+    val fix = tf("Ask %@ to fix it", host.state.value.agentName(host.state.value.runAgentId(routine)))
     val repair: () -> Unit = {
         if (host.isOnline) {
             val draft = routineRepairDraft(
@@ -637,7 +637,7 @@ private fun FailedRunActions(
             )
             navigate(AppRoute.NewSession(NewSessionTarget(
                 hostId = host.id, projectPath = routine.projectPath, noProject = routine.projectPath == null,
-                agentId = routine.agentId, draft = draft,
+                agentId = host.state.value.runAgentId(routine), draft = draft,
             )))
         }
     }

@@ -40,6 +40,7 @@ export type RelayDialResult =
 
 /** A relay to try: its origin, and the pin of its certificate when it is at an IP address. */
 export interface RelayEndpoint {
+  id?: string
   url: string
   pin?: string
   /** Overrides `options.token` for this endpoint (e.g. `null` for an own relay). */
@@ -74,11 +75,14 @@ export interface RelayDialOptions {
    * relay the host's owner runs, which takes none.
    */
   token: string | null
+  /** Recheck after a stagger or socket handshake. A withdrawn credential cancels this attempt. */
+  tokenFor?(relay: string): string | null
+  peer?: RelayPeer
   openSocket(url: string, pin?: string): WebSocket
   /** A relay's try ended: it joined, it could not be reached, or it answered without joining. */
   attempted?(relay: string, outcome: RelayAttempt): void
   /** A relay did not take the token given to it. */
-  refused?(relay: string): void
+  refused?(relay: string, token?: string): void
   /** The relay that joined says its region drains; the session should move. */
   drained?(relay: string): void
   /** Dialing strategy: `'priority'` dials tier-by-tier; `'auto'` (default) staggers across all relays. */
@@ -93,12 +97,29 @@ export interface RelayDialOptions {
   signal?: AbortSignal
 }
 
+export type RelayPeer = (url: string) => { login: number; id?: string; pin?: string }
+
+/** Capture before a stagger, including an absent certificate pin or an unlisted origin. */
+export function relayGuard(endpoint: RelayEndpoint, read?: RelayPeer): () => boolean {
+  if (!read || endpoint.own || endpoint.token === null) return () => true
+  const { url, pin } = endpoint
+  const original = read(url)
+  const id = endpoint.id ?? original.id
+  const login = original.login
+  const matches = original.id === id && original.pin === pin
+  return () => {
+    const current = read(url)
+    return matches && current.login === login && current.id === id && current.pin === pin
+  }
+}
+
 /** Joins the host through the first relay that can, or says why none did. */
 export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
   const { id, token, openSocket, timeoutMs, signal } = options
   const relays: RelayEndpoint[] = options.relays.map((relay) =>
-    typeof relay === 'string' ? { url: relay } : relay,
+    typeof relay === 'string' ? { url: relay } : { ...relay },
   )
+  const guards = new Map(relays.map((endpoint) => [endpoint, relayGuard(endpoint, options.peer)]))
   const mode = options.mode ?? 'auto'
   const stagger = options.staggerMs ?? RELAY_STAGGER_MS
   const tierStagger = options.tierStaggerMs ?? options.staggerMs ?? PRIORITY_TIER_STAGGER_MS
@@ -150,11 +171,26 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       }
       sockets.add(socket)
       let opened = false
+      let withdrawn = false
+      let sent: string | undefined
       const connectTimer = setTimeout(() => close(socket), CONNECT_TIMEOUT_MS + timeoutMs)
       const onMessage = (event: MessageEvent): void => {
         if (done || !isJoined(event.data)) return
         cleanup()
         options.attempted?.(relay, 'joined')
+        // Once joined, a forbidden close revokes the device's own grant. A revoked host
+        // appears offline. Only report the actual grant for this connection.
+        if (sent && options.tokenFor && options.refused) {
+          socket.addEventListener(
+            'close',
+            (event) => {
+              const reason = relayRefusal(event.code)
+              if (reason === 'unauthorized' || reason === 'forbidden')
+                options.refused?.(relay, sent)
+            },
+            { once: true },
+          )
+        }
         const { drained } = options
         if (drained) {
           const onDrain = (later: MessageEvent): void => {
@@ -167,11 +203,30 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
         finish({ kind: 'joined', socket, relay })
       }
       const onOpen = (): void => {
-        opened = true
+        if (done) return close(socket)
         // Enforce zero token leakage: self-hosted endpoints NEVER receive Kettu tokens.
-        const endpointToken =
-          endpoint.own === true ? null : endpoint.token !== undefined ? endpoint.token : token
-        socket.send(JSON.stringify(connectMessage(endpointToken)))
+        const own = endpoint.own === true || endpoint.token === null
+        if (!own && !guards.get(endpoint)?.()) {
+          withdrawn = true
+          return close(socket)
+        }
+        const endpointToken = own
+          ? null
+          : options.tokenFor
+            ? options.tokenFor(relay)
+            : (endpoint.token ?? token)
+        if (!own && options.tokenFor && !endpointToken) {
+          withdrawn = true
+          return close(socket)
+        }
+        if (socket.readyState !== socket.OPEN) return close(socket)
+        try {
+          socket.send(JSON.stringify(connectMessage(endpointToken)))
+          sent = endpointToken ?? undefined
+          opened = true
+        } catch {
+          close(socket)
+        }
       }
       const onClose = (event: CloseEvent): void => {
         cleanup()
@@ -179,11 +234,14 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
         if (opened) {
           const given = relayRefusal(event.code)
           const reason = endpoint.node && given === 'forbidden' ? 'unauthorized' : given
-          if (reason === 'unauthorized') options.refused?.(relay)
+          if (reason === 'unauthorized') {
+            if (options.tokenFor) options.refused?.(relay, sent)
+            else options.refused?.(relay)
+          }
           // A relay that closed without a reason answered, but said nothing of the host.
           refusals.push(reason ?? 'offline')
         }
-        if (!done) options.attempted?.(relay, opened ? 'answered' : 'unreachable')
+        if (!done && !withdrawn) options.attempted?.(relay, opened ? 'answered' : 'unreachable')
         unsettled--
         if (done) return
         if (unsettled === 0) return finish(verdict())

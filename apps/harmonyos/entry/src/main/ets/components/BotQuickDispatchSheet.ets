@@ -35,12 +35,11 @@ import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
-  botPermissionDetail,
-  botPermissionTitle,
   botPlural,
   botStrings,
 } from '../theme/BotStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { botDispatchWords } from '../yuyu/YuyuBotDispatchText';
 import { botCreationRefused } from '../yuyu/YuyuBotRefusalText';
 import { BotAvatarView } from './BotAvatarView';
 import { BotMiniTag } from './BotBadges';
@@ -75,7 +74,6 @@ interface QuickDispatchDraft {
   taskPrompt: string;
   customAgentId: string;
   customModel: string;
-  useWorktree: boolean;
 }
 
 // Checking the work list can mean leaving this sheet. Keep the original call across a reopen.
@@ -97,7 +95,6 @@ export struct BotQuickDispatchSheet {
   @State taskPrompt: string = '';
   @State customAgentId: string = '';
   @State customModel: string = '';
-  @State useWorktree: boolean = false;
   @State refreshingTargets: boolean = false;
   @State projectsSheetOpen: boolean = false;
   @State editorSheetOpen: boolean = false;
@@ -125,7 +122,6 @@ export struct BotQuickDispatchSheet {
       this.taskPrompt = params.prompt;
       this.customAgentId = params.agentId ?? '';
       this.customModel = params.model ?? '';
-      this.useWorktree = params.worktree === true;
       void this.followDispatch(pending);
     } else {
       this.attempts().delete(this.dispatchKey());
@@ -137,7 +133,6 @@ export struct BotQuickDispatchSheet {
         this.taskPrompt = saved.taskPrompt;
         this.customAgentId = saved.customAgentId;
         this.customModel = saved.customModel;
-        this.useWorktree = saved.useWorktree;
         if (this.authorizedTargets().length > 0) this.syncDefaultSelection(true);
       } else {
         this.syncDefaultSelection(false);
@@ -177,7 +172,6 @@ export struct BotQuickDispatchSheet {
       taskPrompt: this.taskPrompt,
       customAgentId: this.customAgentId,
       customModel: this.customModel,
-      useWorktree: this.useWorktree,
     });
   }
 
@@ -392,20 +386,6 @@ export struct BotQuickDispatchSheet {
     return botPlural(target.projects.length, 'project', 'projects', this.lang, '个项目');
   }
 
-  private ceilingColor(): string {
-    const lvl = this.capInfo().level;
-    if (lvl === 'read') return this.palette.info;
-    if (lvl === 'edit') return this.palette.primaryInk;
-    return this.palette.warning;
-  }
-
-  private ceilingBg(): string {
-    const lvl = this.capInfo().level;
-    if (lvl === 'read') return this.palette.infoTint;
-    if (lvl === 'edit') return this.palette.primaryBg;
-    return this.palette.warningTint;
-  }
-
   private handleDispatchResult(request: BotRequest): void {
     if (request.status === 'waiting_host') {
       this.failedRequest = undefined;
@@ -448,7 +428,6 @@ export struct BotQuickDispatchSheet {
       agentId: this.customAgentId.length > 0 ? this.customAgentId : undefined,
       hasModel: this.customAgentId.length > 0,
       model: this.customAgentId.length > 0 ? (this.customModel.length > 0 ? this.customModel : null) : undefined,
-      worktree: this.useWorktree,
     };
 
     await this.dispatch(params, sh.name);
@@ -727,49 +706,42 @@ export struct BotQuickDispatchSheet {
     } else {
       Scroll() {
         Column({ space: 0 }) {
-          // Blocker banner (paused or daily limit)
+          // Blocker banner (paused)
           if (this.capInfo().dispatchBlocker !== null) {
             Row({ space: 10 }) {
               YuyuIcon({
-                icon: this.capInfo().dispatchBlocker!.kind === 'paused' ? 'pause' : 'alert',
+                icon: 'pause',
                 iconSize: 15,
                 tint: this.palette.warning,
               });
               Column({ space: 2 }) {
-                Text(this.capInfo().dispatchBlocker!.kind === 'paused'
-                  ? botStrings(this.lang).botIsPaused : botStrings(this.lang).dailyLimitReached)
+                Text(botStrings(this.lang).botIsPaused)
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink);
-                Text(this.capInfo().dispatchBlocker!.kind === 'paused'
-                  ? botStrings(this.lang).botIsPausedBody
-                  : botStrings(this.lang).dailyLimitReachedBody
-                    .replace('{used}', `${this.capInfo().todayCount}`)
-                    .replace('{limit}', `${this.capInfo().dispatchBlocker!.limit ?? this.capInfo().maxDaily ?? 0}`))
+                Text(botStrings(this.lang).botIsPausedBody)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontColor(this.palette.ink2);
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start);
 
-              if (this.capInfo().dispatchBlocker!.kind === 'paused') {
-                Text(botStrings(this.lang).resume)
-                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.primaryInk)
-                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                  .backgroundColor(this.palette.primaryBg)
-                  .borderRadius(9)
-                  .enabled(this.store.isHostConnected(this.hostId) &&
-                    !this.store.isBotActionBusy(botPauseActionKey(this.hostId, this.liveBot().id)))
-                  .opacity(this.store.isHostConnected(this.hostId) &&
-                    !this.store.isBotActionBusy(botPauseActionKey(this.hostId, this.liveBot().id)) ? 1 : 0.45)
-                  .onClick((): void => {
-                    if (this.store.isHostConnected(this.hostId)) {
-                      void this.store.toggleBotPausedAction(this.hostId, this.liveBot().id, false, this.lang);
-                    }
-                  });
-              }
+              Text(botStrings(this.lang).resume)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.primaryInk)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .backgroundColor(this.palette.primaryBg)
+                .borderRadius(9)
+                .enabled(this.store.isHostConnected(this.hostId) &&
+                  !this.store.isBotActionBusy(botPauseActionKey(this.hostId, this.liveBot().id)))
+                .opacity(this.store.isHostConnected(this.hostId) &&
+                  !this.store.isBotActionBusy(botPauseActionKey(this.hostId, this.liveBot().id)) ? 1 : 0.45)
+                .onClick((): void => {
+                  if (this.store.isHostConnected(this.hostId)) {
+                    void this.store.toggleBotPausedAction(this.hostId, this.liveBot().id, false, this.lang);
+                  }
+                });
             }
             .width('calc(100% - 32vp)')
             .padding({ left: 13, right: 13, top: 11, bottom: 11 })
@@ -1026,9 +998,9 @@ export struct BotQuickDispatchSheet {
             }
           }
 
-          // Section 2: Permission ceiling
+          // Section 2: Access
           Row() {
-            Text(botStrings(this.lang).permissionCeiling)
+            Text(botDispatchWords(this.lang).accessHeader)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink3);
@@ -1048,70 +1020,32 @@ export struct BotQuickDispatchSheet {
           Column({ space: 8 }) {
             Row({ space: 8 }) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'shield-check', iconSize: 15, tint: this.ceilingColor() });
+                YuyuIcon({ icon: 'shield-check', iconSize: 15, tint: this.palette.ink3 });
               }
               .width(28)
               .height(28)
               .borderRadius(8)
-              .backgroundColor(this.ceilingBg());
+              .backgroundColor(this.palette.subtle);
 
-              Column({ space: 1.5 }) {
-                Text(botPermissionTitle(this.capInfo().level, this.lang))
-                  .fontSize(scaledFont(14, this.store.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.ink);
-                Text(botPermissionDetail(this.capInfo().level, this.lang))
-                  .fontSize(scaledFont(12, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink3);
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start);
+              Text(botDispatchWords(this.lang).levelNote)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .layoutWeight(1);
             }
             .width('100%');
 
-            Flex({ wrap: FlexWrap.Wrap }) {
+            if (this.capInfo().maxConcurrent !== null) {
               Row() {
                 BotMiniTag({
-                  text: this.capInfo().webAllowed ? botStrings(this.lang).webAccessOn : botStrings(this.lang).webAccessOff,
+                  text: this.lang === 'zh-CN'
+                    ? `最多 ${this.capInfo().maxConcurrent} 并发`
+                    : `Max ${this.capInfo().maxConcurrent} concurrent`,
                   palette: this.palette,
                   textSizeIndex: this.store.textSizeIndex,
                 });
-              }.margin({ right: 6, bottom: 6 });
-              if (this.capInfo().maxConcurrent !== null) {
-                Row() {
-                  BotMiniTag({
-                    text: this.lang === 'zh-CN'
-                      ? `最多 ${this.capInfo().maxConcurrent} 并发`
-                      : `Max ${this.capInfo().maxConcurrent} concurrent`,
-                    palette: this.palette,
-                    textSizeIndex: this.store.textSizeIndex,
-                  });
-                }.margin({ right: 6, bottom: 6 });
               }
-              if (this.capInfo().maxDaily !== null) {
-                Row() {
-                  BotMiniTag({
-                    text: this.lang === 'zh-CN'
-                      ? `今日 ${this.capInfo().todayCount}/${this.capInfo().maxDaily}`
-                      : `${this.capInfo().todayCount}/${this.capInfo().maxDaily} today`,
-                    palette: this.palette,
-                    textSizeIndex: this.store.textSizeIndex,
-                  });
-                }.margin({ right: 6, bottom: 6 });
-              }
-              if (this.capInfo().timeLimitMinutes !== null) {
-                Row() {
-                  BotMiniTag({
-                    text: this.lang === 'zh-CN'
-                      ? `限时 ${this.capInfo().timeLimitMinutes} 分钟`
-                      : `${this.capInfo().timeLimitMinutes}m limit`,
-                    palette: this.palette,
-                    textSizeIndex: this.store.textSizeIndex,
-                  });
-                }.margin({ bottom: 6 });
-              }
+              .width('100%');
             }
-            .width('100%');
 
             Text(botStrings(this.lang).approvalsStayInKettu)
               .fontSize(scaledFont(11.5, this.store.textSizeIndex))
@@ -1207,32 +1141,18 @@ export struct BotQuickDispatchSheet {
             .padding({ left: 14, right: 14, top: 11, bottom: 11 })
             .bindMenu(this.AgentPickerMenu);
 
-            Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
-
-            Row({ space: 12 }) {
-              Column({ space: 2 }) {
-                Text(botStrings(this.lang).isolateWorktree)
-                  .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink);
-                Text(botStrings(this.lang).isolateWorktreeBody)
-                  .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink3);
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start);
-
-              Toggle({ type: ToggleType.Switch, isOn: this.useWorktree })
-                .selectedColor(this.palette.switchOn)
-                .onChange((isOn: boolean): void => { this.useWorktree = isOn; });
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 11, bottom: 11 });
           }
           .width('calc(100% - 32vp)')
           .backgroundColor(this.palette.card)
           .borderRadius(18)
           .border({ width: 0.5, color: this.palette.line })
           .margin({ left: 16, right: 16 });
+
+          Text(botDispatchWords(this.lang).worktreeNote)
+            .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .width('100%')
+            .padding({ left: 20, right: 20, top: 8 });
 
           if (this.errorMessage.length > 0) {
             Column({ space: 8 }) {

@@ -1,3 +1,4 @@
+import { allowedTeamView, useHostedTeams } from '@renderer/stores/hosted-teams'
 import { memo, useDeferredValue, useEffect, useMemo, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { TEAM_TASKS } from '@shared/yuyu/features'
@@ -201,7 +202,7 @@ const MainAreaContent = memo(function MainAreaContent({
 }) {
   const projects = useProjectsStore((s) => s.projects)
   const activeTeam = useActiveTeamDetail()
-  const main = shownMain(chosen, activeTeam)
+  const main = allowedTeamView(shownMain(chosen, activeTeam), useHostedTeams())
   const activeCompany = useActiveCompanyInstance()
   const instancePolicy = useEffectiveInstancePolicy()
   const paths = useMemo(

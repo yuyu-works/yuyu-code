@@ -42,12 +42,14 @@ import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.kit.model.*
 import java.time.LocalDate
 
-internal fun PlanReadError.description(): String = t(when (this) {
-    PlanReadError.TIMEOUT -> "Reading limits timed out"
-    PlanReadError.OFFLINE -> "Could not reach the provider"
-    PlanReadError.DENIED -> "Access to limits was denied"
-    PlanReadError.OTHER -> "Could not read plan limits"
-})
+internal fun PlanReadError.description(): String = when (this) {
+    PlanReadError.TIMEOUT -> t("Reading limits timed out")
+    PlanReadError.OFFLINE -> t("Could not reach the provider")
+    PlanReadError.DENIED -> t("Access to limits was denied")
+    PlanReadError.SIGN_IN -> t("Plan: Sign in again")
+    PlanReadError.VERIFY -> words("Verify your account", "要验证账号")
+    PlanReadError.OTHER -> t("Could not read plan limits")
+}
 
 @Composable
 internal fun PlanAttentionSummary(cards: List<PlanCardItem>, today: LocalDate) {
@@ -248,10 +250,10 @@ private fun WindowLine(group: CardGroup, mode: PlanLimitDisplayMode, now: Double
 }
 
 @Composable
-internal fun PlanWebsiteButton(card: PlanCardItem) {
+internal fun PlanWebsiteButton(card: PlanCardItem, pill: Boolean = false) {
     val url = card.billingUrl ?: return
     val context = LocalContext.current
-    PlanButton(t("Plan: Open website"), external = true) { openExternalUrl(context, url) }
+    PlanButton(t("Plan: Open website"), external = true, pill = pill) { openExternalUrl(context, url) }
 }
 
 @Composable
@@ -260,12 +262,15 @@ internal fun PlanButton(
     enabled: Boolean = true,
     external: Boolean = false,
     loading: Boolean = false,
+    pill: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
-    val shape = RoundedCornerShape(8.dp)
-    Row(Modifier.alpha(if (enabled || loading) 1f else 0.5f).clip(shape).background(colors.card)
-        .border(1.dp, colors.lineStrong, shape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    val shape = if (pill) RoundedCornerShape(50) else RoundedCornerShape(8.dp)
+    val surface = if (pill) Modifier.background(usageColors.track)
+        else Modifier.background(colors.card).border(1.dp, colors.lineStrong, shape)
+    Row(Modifier.alpha(if (enabled || loading) 1f else 0.5f).clip(shape).then(surface)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .heightIn(min = 32.dp).padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (loading) DotMatrix(size = 14.dp, color = colors.ink3, animated = true)

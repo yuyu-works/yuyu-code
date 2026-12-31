@@ -1132,7 +1132,7 @@ export function parseWorkflowSuggestion(value: unknown): WorkflowSuggestionItem 
     approves: obj.approves === true,
     task: asString(obj.task),
     title: asOptionalString(obj.title),
-    pace: asString(obj.pace) || 'balanced',
+    pace: asOptionalString(obj.pace),
     paceReason: asOptionalString(obj.paceReason),
     agentId: asString(obj.agentId),
     tools,

@@ -276,6 +276,7 @@ fun ComputerScopeCapsule(
     app: AppModel,
     onNavigate: (AppRoute) -> Unit,
     modifier: Modifier = Modifier,
+    label: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
@@ -300,11 +301,11 @@ fun ComputerScopeCapsule(
         Box(
             modifier = Modifier
                 .yuyuPressScale(pressedScale = 0.95f)
-                .yuyuGlass(
+                .then(if (label != null) Modifier else Modifier.yuyuGlass(
                     shape = CircleShape,
                     style = YuyuGlassStyle.Surface,
                     shadowElevation = 4.dp,
-                )
+                ))
                 .combinedClickable(
                     onClick = { sheetOpen = true },
                     onLongClick = {
@@ -314,7 +315,7 @@ fun ComputerScopeCapsule(
                     },
                 ),
         ) {
-            Row(
+            if (label != null) label() else Row(
                 modifier = Modifier
                     .height(38.dp)
                     .padding(start = 11.dp, end = 10.dp),
@@ -686,7 +687,7 @@ internal fun ComputerPickerSheet(
                     modifier = Modifier.align(Alignment.CenterStart),
                 )
                 Text(
-                    text = if (YuyuBrand.TEAM_INSTANCES) {
+                    text = if (app.teamsVisible) {
                         YuyuTeamStrings.t("Computers & teams")
                     } else {
                         YuyuStrings.t("Computers")
@@ -726,7 +727,7 @@ internal fun ComputerPickerSheet(
 
                     // 范围选择合并卡：「全部」与所有电脑项收在同一分组卡内，1 台电脑也不再切碎。
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (YuyuBrand.TEAM_INSTANCES) PickerGroupTitle(YuyuTeamStrings.t("Computers"))
+                        if (app.teamsVisible) PickerGroupTitle(YuyuTeamStrings.t("Computers"))
                         YuyuCard(
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = PickerCardRadius,
@@ -975,8 +976,7 @@ internal fun ComputerPickerSheet(
                     }
                 }
 
-                // Teams & company servers section (gated behind default-off TEAM_INSTANCES flag)
-                if (YuyuBrand.TEAM_INSTANCES) {
+                if (app.teamsVisible) {
                     PickerTeams(app = app, hasComputers = hosts.isNotEmpty(), onDismiss = onDismiss, onNavigate = onNavigate)
                 }
 

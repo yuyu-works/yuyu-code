@@ -7,6 +7,19 @@ import Testing
 @testable import YuyuKit
 
 struct TeamSyncTests {
+  @Test func onlyMemberRequiresAnExplicitSelfAndCountsSuspendedMembers() {
+    var team = TeamDetail(id: "team")
+    let owner = TeamPerson(id: "owner", role: .owner, standing: .active, devices: 1, isMe: true)
+    let other = TeamPerson(id: "other", role: .member, standing: .suspended, devices: 0, isMe: false)
+    #expect(!team.onlyMemberIsMe)
+    team.people = [other]
+    #expect(!team.onlyMemberIsMe)
+    team.people = [owner]
+    #expect(team.onlyMemberIsMe)
+    team.people.append(other)
+    #expect(!team.onlyMemberIsMe)
+  }
+
   /// Lin Xiao's team, with Tang Tang in one of its two projects.
   private struct Setting {
     let world = TeamWorld()

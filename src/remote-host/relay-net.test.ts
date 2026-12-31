@@ -14,6 +14,17 @@ import {
 
 import { selfSigned } from './testing/certificate'
 
+it('preserves a 401 even if the response body is interrupted', async () => {
+  const response = new Response(null, { status: 401 })
+  vi.spyOn(response, 'text').mockRejectedValue(new Error('disconnected'))
+  const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(response)
+  try {
+    expect((await relayRequest('https://example.test', { timeoutMs: 500 })).status).toBe(401)
+  } finally {
+    request.mockRestore()
+  }
+})
+
 interface Server {
   port: number
   /** Every byte the server decrypted, from any connection. */

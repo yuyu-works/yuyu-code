@@ -673,7 +673,7 @@ async function lockable(timeoutMs, { waiting = permission(), enabled = true } = 
     ...names, securityLock: lock, accountSession: { state: { reading: null }, completeSignIn: async () => false, setForeground() {} },
     voiceVault: { afterForegroundCheck: () => () => {} },
     notificationController: app.controller, refreshAccount: async () => {}, relayRegions: { setForeground() {} },
-    instanceStore: { refreshPolicy() {} }, teamDesk: () => undefined,
+    instanceStore: { refreshPolicy() {} }, setTeamsInFront() {},
     inlineMathStore: { retryRetainedFailures() {} }, HOST_FOREGROUND_KEY: 'front', APP_INACTIVE_PRIVACY_KEY: 'veil',
   });
   const LockedPage = part('pages/Index.ets', '  private qualifyDeepLinkSessionId', '  private stepAdjacentSession', {

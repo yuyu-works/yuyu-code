@@ -9,6 +9,10 @@ import {
   diffPlanLines,
   parseMarkdown,
   planDiffStats,
+  saveStepNote,
+  stepNoteKey,
+  stepNoteSent,
+  taskNeedKey,
 } from '@yuyu/kit';
 import type {
   ArtifactCommentAnchor,
@@ -17,6 +21,7 @@ import type {
   ArtifactCommentThreadFull,
   PlanDiffLine,
   PlanDiffStats,
+  TaskNeedSummary,
 } from '@yuyu/kit';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { parseArtifactVersionEvent } from '../state/ArtifactsProtocol';
@@ -99,6 +104,7 @@ export struct TaskDocumentScreen {
   private pageId: number = 0;
   @State private opened: boolean = false;
   private owner: string = '';
+  private noteTouched: boolean = false;
   private stopWatching?: () => void;
 
   aboutToAppear(): void {
@@ -113,8 +119,27 @@ export struct TaskDocumentScreen {
     this.closeDocument();
   }
 
+  private reviewNoteKey(): string {
+    if (this.reviewRoundId.length === 0 || this.taskId.length === 0) return '';
+    const scope = this.store.overviewResolutionScope(this.hostId);
+    if (scope.length === 0) return '';
+    const view = this.store.taskViewFor(this.hostId, this.taskId);
+    if (view === undefined) return '';
+    const need = view.needs.find((item: TaskNeedSummary): boolean =>
+      item.kind === 'review' && item.roundId === this.reviewRoundId);
+    if (need === undefined) return '';
+    return stepNoteKey(this.hostId, scope, this.taskId, view.summary.createdAt, taskNeedKey(need));
+  }
+
+  private flushNoteRevision(): void {
+    if (!this.noteTouched) return;
+    this.noteTouched = false;
+    this.store.workflowNoteRevision++;
+  }
+
   private closeDocument(): void {
     this.opened = false;
+    this.flushNoteRevision();
     this.replyDrafts.clear();
     this.sentAwaitingRefresh.clear();
     this.pageId++;
@@ -146,6 +171,7 @@ export struct TaskDocumentScreen {
 
   private openDocument(): void {
     if (!this.opened) return;
+    this.flushNoteRevision();
     this.replyDrafts.clear();
     this.sentAwaitingRefresh.clear();
     this.pageId++;
@@ -162,6 +188,8 @@ export struct TaskDocumentScreen {
     this.replying = '';
     this.replyText = '';
     this.reviewNote = '';
+    const savedKey = this.reviewNoteKey();
+    if (savedKey.length > 0) this.reviewNote = this.store.inboxNotes.get(savedKey)?.text ?? '';
     this.obsolete = false;
     this.markdown = '';
     this.blocks = [];
@@ -416,11 +444,19 @@ export struct TaskDocumentScreen {
   private async submitReview(approve: boolean): Promise<void> {
     if (!this.sameDocument(this.pageId) || this.commentBusy || this.submitting || this.answersWait ||
       this.reviewRoundId.length === 0 || this.taskId.length === 0) return;
+    const noteKey = this.reviewNoteKey();
+    const sentNote = this.reviewNote;
     this.submitting = true;
     this.errorText = '';
     try {
-      const note = this.reviewNote.trim().length > 0 ? this.reviewNote.trim() : undefined;
+      const note = sentNote.trim().length > 0 ? sentNote.trim() : undefined;
       await this.store.reviewTaskRound(this.hostId, this.taskId, this.reviewRoundId, approve, note);
+      if (noteKey.length > 0) {
+        stepNoteSent(this.store.inboxNotes, noteKey, sentNote);
+        this.noteTouched = true;
+        // Left before the answer: the page below has already read the note again.
+        if (!this.opened) this.flushNoteRevision();
+      }
       if (this.onReviewed !== undefined) this.onReviewed();
       this.onBack();
     } catch (e) {
@@ -834,7 +870,14 @@ export struct TaskDocumentScreen {
           .backgroundColor(this.palette.subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .onChange((val: string): void => { this.reviewNote = val; });
+          .onChange((val: string): void => {
+            this.reviewNote = val;
+            if (!this.opened) return;
+            const key = this.reviewNoteKey();
+            if (key.length === 0 || (this.store.inboxNotes.get(key)?.text ?? '') === val) return;
+            saveStepNote(this.store.inboxNotes, key, val);
+            this.noteTouched = true;
+          });
 
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {

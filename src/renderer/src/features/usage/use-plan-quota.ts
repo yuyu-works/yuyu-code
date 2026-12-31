@@ -309,6 +309,40 @@ function cardUsesCreditsCoverage(card: UsageCard): boolean {
   return (card.balances ?? []).some((b) => b.currency === 'credits' && b.amount > 0)
 }
 
+// Account collection recreates containers even for untouched readings. Reuse
+// their analyses until a field changes or the clock advances.
+function sameReading(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (
+    !a ||
+    !b ||
+    typeof a !== 'object' ||
+    typeof b !== 'object' ||
+    Array.isArray(a) !== Array.isArray(b)
+  )
+    return false
+  const x = a as Record<string, unknown>,
+    y = b as Record<string, unknown>
+  const keys = Object.keys(x)
+  return (
+    keys.length === Object.keys(y).length &&
+    keys.every((k) => Object.hasOwn(y, k) && sameReading(x[k], y[k]))
+  )
+}
+
+function analysisCache(now: number) {
+  let previous = new Map<string, QuotaCardModel>()
+  return (inputs: UsageCard[]) => {
+    const next = new Map<string, QuotaCardModel>()
+    for (const input of inputs) {
+      const old = previous.get(input.key)
+      next.set(input.key, old && sameReading(old.card, input) ? old : analyzeCardModel(input, now))
+    }
+    previous = next
+    return [...next.values()]
+  }
+}
+
 export function analyzeCardModel(card: UsageCard, now: number): QuotaCardModel {
   const coveredByResourcePack = cardUsesResourcePackCoverage(card)
   const coveredByCredits = cardUsesCreditsCoverage(card)
@@ -390,6 +424,8 @@ export interface QuotaCardModel {
 }
 
 export interface PlanQuotaState {
+  providerHosts?: readonly (string | null)[]
+  walletCards?: UsageCard[]
   cards: QuotaCardModel[]
   /** External quota sections (plugins & HTTP Model Providers) after global N-to-1 deduplication. */
   externalSections: ExternalQuotaSectionModel[]
@@ -534,14 +570,16 @@ export function usePlanQuota(
   )
 
   const {
-    cards: rawCards,
+    cards: collected,
     unreported,
     limitsOff,
   } = useMemo(
-    () => usageCards(shownHosts, readings, used, reads, now, SUBSCRIPTION_ACCOUNTS),
+    () => usageCards(shownHosts, readings, used, reads, now, SUBSCRIPTION_ACCOUNTS, true),
     [shownHosts, readings, used, reads, now],
   )
 
+  const rawCards = useMemo(() => collected.filter((c) => !c.walletName), [collected])
+  const walletCards = useMemo(() => collected.filter((c) => c.walletName), [collected])
   const reconciled = useMemo(() => {
     const nativeInputs: NativeDedupCardInput[] = rawCards.map((card) => ({
       key: card.key,
@@ -569,10 +607,11 @@ export function usePlanQuota(
     })
   }, [rawCards, shownHostIds, externalByHost])
 
+  const analyze = useMemo(() => analysisCache(now), [now])
   const cards = useMemo(() => {
-    const analyzed: QuotaCardModel[] = rawCards.map((card) => {
+    const inputs = rawCards.map((card) => {
       const overlay = reconciled.nativeOverlays.get(card.key)
-      if (!overlay) return analyzeCardModel(card, now)
+      if (!overlay) return card
       const rings = cardRings(overlay.limits, now)
       const unmeasured = overlay.limits.filter(
         (l) => l.usedPercent === null && l.amount !== undefined,
@@ -593,22 +632,26 @@ export function usePlanQuota(
         provenance: overlay.provenance,
         mergedExternalCount: overlay.mergedExternalCount,
       }
-      return analyzeCardModel(mergedCard, now)
+      return mergedCard
     })
-    return sortQuotaCards(analyzed, sort, now, customOrder)
-  }, [rawCards, reconciled.nativeOverlays, now, sort, customOrder])
+    return sortQuotaCards(analyze(inputs), sort, now, customOrder)
+  }, [rawCards, reconciled.nativeOverlays, now, sort, customOrder, analyze])
 
-  const nextReads = away
-    ? EMPTY_LIMIT_WAYS
-    : selectPlanLimitReads({
-        away,
-        subscriptions: SUBSCRIPTION_ACCOUNTS,
-        shownHosts,
-        readings,
-        used,
-        waysByKey: onlineWays(),
-        requested,
-      })
+  const nextReads = useMemo(
+    () =>
+      away
+        ? EMPTY_LIMIT_WAYS
+        : selectPlanLimitReads({
+            away,
+            subscriptions: SUBSCRIPTION_ACCOUNTS,
+            shownHosts,
+            readings,
+            used,
+            waysByKey: onlineWays(),
+            requested,
+          }),
+    [away, shownHosts, readings, used, onlineWays, requested],
+  )
 
   // Decide once which newly requested cards will actually be read vs skipped, using the same
   // visible-key set for both the `reading` state and the effect dispatch below.
@@ -1082,7 +1125,7 @@ export function usePlanQuota(
     if (away) return
     const nowMs = Date.now()
     const waysByKey = onlineWays({ force: true })
-    const expandedCardKeys = expandWayKeys(rawCards.map((c) => c.key))
+    const expandedCardKeys = expandWayKeys(collected.map((c) => c.key))
     // Administrator-managed accounts have no card, so the button is their only way back to one.
     const managedKeys = new Set(
       shownHosts.flatMap(({ hostId, agents }) =>
@@ -1127,6 +1170,7 @@ export function usePlanQuota(
       nowMs,
     )
     setScopeState((prev) => (prev.hostKey === hostKey ? { ...prev, refreshing: true } : prev))
+    for (const id of externalHostsToRefresh) refreshHostProviderBalances(id)
     const tasks: Promise<unknown>[] = [
       ...ordered.map((item) => {
         const { tier, resetAt } = quotaReadPriority(item, nowMs)
@@ -1145,6 +1189,7 @@ export function usePlanQuota(
   }, [
     away,
     ensureBatcher,
+    collected,
     hostKey,
     onlineHosts,
     onlineWays,
@@ -1217,6 +1262,8 @@ export function usePlanQuota(
 
   return {
     cards,
+    providerHosts: shownHostIds,
+    walletCards,
     externalSections,
     hiddenMergedSources: reconciled.hiddenMergedSources,
     summaryCards,

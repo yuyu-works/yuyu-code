@@ -1,5 +1,5 @@
 import {
-  AccountViewState, DeferredWorkflowAnswerCoordinator, taskNeedKey, applyAgentInboxList, buildAgentInboxListParams, initialAccountState,
+  AccountViewState, DeferredWorkflowAnswerCoordinator, stepNoteKey, taskNeedKey, applyAgentInboxList, buildAgentInboxListParams, initialAccountState,
   isUnsupportedAgentInboxRpcError, parseAgentInboxListResponse, SECOND_TAP_MS, TEAM_INSTANCES, InboxDetailReadTracker,
 } from '@yuyu/kit';
 import type { AgentInboxStoreState, InboxSenderThread, TaskViewSummary, TeamDeskState } from '@yuyu/kit';
@@ -450,7 +450,7 @@ export struct YuyuNeedRoute {
   }
 
   private openTeam(teamId: string, requestId: string): void {
-    if (!TEAM_INSTANCES || !this.stop || !this.pageVisible || securityLock.snapshot().locked) return;
+    if ((!TEAM_INSTANCES && !this.teamState?.hosted) || !this.stop || !this.pageVisible || securityLock.snapshot().locked) return;
     if (teamOverviewRows(this.teamState, this.language).some(row => row.teamId === teamId && row.requestId === requestId)) {
       this.onOpenWaitingDevice(teamId, requestId);
     } else this.store.showToast(needWords(this.language).gone);
@@ -612,8 +612,8 @@ struct NeedTask {
 
   private noteKey(need: string): string {
     const host = this.item.hostId;
-    return host + '/task/' + JSON.stringify([this.store.overviewResolutionScope(host),
-      this.item.task?.id, this.item.task?.createdAt, need]);
+    return stepNoteKey(host, this.store.overviewResolutionScope(host),
+      this.item.task?.id, this.item.task?.createdAt, need);
   }
 
   private saveNote(need: string, text: string): void {
@@ -710,6 +710,7 @@ struct NeedTask {
       TaskDock({
         taskView: this.view, shownNeed: this.shown, hostId: this.item.hostId, hostOnline: this.item.hostOnline,
         busy: this.busy, palette: this.palette, lang: this.language, isDark: this.isDark,
+        notesRevision: this.store.workflowNoteRevision,
         readDraft: (need: string): string => this.store.inboxNotes.get(this.noteKey(need))?.text ?? '',
         onDraftChange: (need: string, text: string): void => this.saveNote(need, text),
         onReview: (round, approve, note) => this.answer(round, approve, '', note),

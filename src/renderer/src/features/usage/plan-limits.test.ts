@@ -4,9 +4,9 @@ import type { PlanLimit } from '@shared/agent-host'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { shortLimitScope, type LimitView } from '@shared/plan-limits'
 import { sortQuotaCards, summarizeQuotaCards } from '@shared/plan-quota'
-import { PlanRings, type PlanRing } from '@renderer/components/plan-rings'
+import { compactDial } from './yuyu-rings'
 import type { UsageCard } from './plan-cards'
-import type { PlanQuotaState, QuotaCardModel } from './use-plan-quota'
+import type { QuotaCardModel } from './use-plan-quota'
 
 // ---- Minimal React hooks test harness (no react-dom dependency) ----
 
@@ -405,36 +405,10 @@ function makeCardModel(
   return analyzeCardModelFn(card, NOW)
 }
 
-function makeQuotaState(summaryCards: QuotaCardModel[]): PlanQuotaState {
-  return {
-    cards: summaryCards,
-    externalSections: [],
-    hiddenMergedSources: [],
-    summaryCards,
-    summary: summarizeQuotaCards(summaryCards, NOW),
-    unreported: [],
-    limitsOff: [],
-    named: false,
-    readAt: NOW - 30_000,
-    reading: false,
-    sort: 'risk',
-    now: NOW,
-    refreshAll: vi.fn(),
-    retryCard: vi.fn(),
-    retryExternalSource: vi.fn(),
-    toggleExternalInRing: vi.fn(),
-    toggleExternalCollapsed: vi.fn(),
-  }
-}
-
-// ---- Test suite ----
-
-describe('QuotaSummaryTile', () => {
-  let QuotaSummaryTile: typeof import('./plan-limits').QuotaSummaryTile
+describe('Plan quota windows', () => {
   let PlanWindows: typeof import('./plan-window-rows').PlanWindows
 
   beforeAll(async () => {
-    ;({ QuotaSummaryTile } = await import('./plan-limits'))
     ;({ PlanWindows } = await import('./plan-window-rows'))
     ;({ analyzeCardModel: analyzeCardModelFn } = await import('./use-plan-quota'))
     ;({ cardRings: cardRingsFn } = await import('./plan-cards'))
@@ -444,36 +418,8 @@ describe('QuotaSummaryTile', () => {
     currentLimitView = 'used'
   })
 
-  function renderTile(cards: QuotaCardModel[]) {
-    const quota = makeQuotaState(cards)
-    return mountComponent(() =>
-      QuotaSummaryTile({
-        quota,
-        selected: true,
-        id: 'quota-tab',
-        panelId: 'quota-panel',
-        onSelect: vi.fn(),
-        onKeyDown: vi.fn(),
-      }),
-    )
-  }
-
-  /** The elements a component of the tile's renders, each time it is asked. */
-  function rendered(tree: ReactNode, name: string) {
-    return findElements(tree, (el) => typeof el.type === 'function' && el.type.name === name).map(
-      (el) => {
-        const component = el.type as (props: Record<string, unknown>) => ReactNode
-        return mountComponent(() => component(el.props)).current
-      },
-    )
-  }
-
-  const rings = (tree: ReactNode) =>
-    rendered(tree, 'AccountRing').map((ring) => ({
-      circles: findElements(ring, (el) => el.type === PlanRings)[0]!.props
-        .rings as readonly PlanRing[],
-      percent: textContent(findElements(ring, (el) => el.type === 'b')),
-    }))
+  const rings = (cards: QuotaCardModel[]) =>
+    cards.map((card) => compactDial(card.main, currentLimitView))
 
   it('draws the longest windows outside and the shorter ones inside, in the chosen view', () => {
     const pooled = makeCardModel('a', 'Pooled', [
@@ -484,8 +430,8 @@ describe('QuotaSummaryTile', () => {
     const usedUp = makeCardModel('b', 'Used up', [
       makeLimit({ window: 'seven_day', usedPercent: 100, state: 'reached' }),
     ])
-    const tile = renderTile([pooled, usedUp])
-    expect(rings(tile.current)).toMatchObject([
+    const models = [pooled, usedUp]
+    expect(rings(models)).toMatchObject([
       {
         circles: [
           { id: 'short', percent: 85, level: 'warn' },
@@ -497,8 +443,7 @@ describe('QuotaSummaryTile', () => {
     ])
 
     currentLimitView = 'left'
-    tile.rerender()
-    expect(rings(tile.current)).toMatchObject([
+    expect(rings(models)).toMatchObject([
       {
         circles: [
           { id: 'short', percent: 15, level: 'warn' },
@@ -508,24 +453,6 @@ describe('QuotaSummaryTile', () => {
       },
       { circles: [{ id: 'long', percent: 0, level: 'bad' }], percent: '0%' },
     ])
-  })
-
-  it('reads the account under the pointer, and counts those past the fifth place', () => {
-    const cards = Array.from({ length: 7 }, (_, i) =>
-      makeCardModel(`acc-${i}`, `Account ${i}`, [makeLimit({ usedPercent: 10 * (i + 1) })]),
-    )
-    currentLimitView = 'left'
-    const tile = renderTile(cards)
-    const found = findElements(
-      tile.current,
-      (el) => typeof el.type === 'function' && el.type.name === 'AccountRing',
-    )
-    expect(found).toHaveLength(4)
-    expect(textContent(tile.current)).toContain('+3')
-
-    ;(found[1]!.props.onRead as () => void)()
-    expect(textContent(tile.current)).toContain('Account 1')
-    expect(textContent(rendered(tile.current, 'AccountWindows'))).toContain('80%')
   })
 
   function renderPlanGroups(model: QuotaCardModel) {
@@ -601,8 +528,8 @@ describe('QuotaSummaryTile', () => {
       }),
     ])
 
-    const tile = renderTile([antigravity])
-    expect(rings(tile.current)).toMatchObject([
+    const models = [antigravity]
+    expect(rings(models)).toMatchObject([
       {
         circles: [
           { id: 'short', percent: 61, level: 'ok' },
@@ -661,8 +588,8 @@ describe('QuotaSummaryTile', () => {
       }),
     ])
 
-    const tile = renderTile([claude])
-    expect(rings(tile.current)).toMatchObject([
+    const models = [claude]
+    expect(rings(models)).toMatchObject([
       {
         circles: [
           { id: 'short', percent: 20, level: 'ok' },
@@ -779,15 +706,8 @@ describe('QuotaSummaryTile', () => {
     expect(balanceOnly.main).toEqual([])
     expect(failed.windows).toEqual([])
     expect(failed.main).toEqual([])
-    const tile = renderTile([balanceOnly, failed])
-    expect(
-      rendered(tile.current, 'AccountRing').map((ring) =>
-        textContent(findElements(ring, (el) => el.type === 'b')),
-      ),
-    ).toEqual(['—', '—'])
-    expect(textContent(rendered(renderTile([balanceOnly]).current, 'AccountWindows'))).toContain(
-      '12.5 USD',
-    )
+    expect(rings([balanceOnly, failed]).map((ring) => ring.percent)).toEqual(['—', '—'])
+    expect(balanceOnly.card.balances?.[0]).toMatchObject({ amount: 12.5, currency: 'USD' })
     expect(renderPlanGroups(balanceOnly)).toEqual([])
     expect(renderPlanGroups(failed)).toEqual([])
 

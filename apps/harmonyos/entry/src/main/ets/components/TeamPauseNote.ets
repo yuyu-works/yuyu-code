@@ -22,6 +22,7 @@ export struct TeamPauseNote {
   @Prop teamId: string = '';
   /** The project, or '' for the team itself. */
   @Prop scope: string = '';
+  @Prop hosted: boolean = false;
   @Prop palette: ThemePalette;
   @Prop language: string = '';
   @Prop textSizeIndex: number = 2;
@@ -36,7 +37,7 @@ export struct TeamPauseNote {
 
   private card(): TeamPauseCard {
     const none: TeamPause = { reason: '', at: 0, isStillWrong: false };
-    return teamPauseCard(this.pause() ?? none, this.scope.length > 0, this.language);
+    return teamPauseCard(this.pause() ?? none, this.scope.length > 0, this.language, this.hosted);
   }
 
   private isStillWrong(): boolean {

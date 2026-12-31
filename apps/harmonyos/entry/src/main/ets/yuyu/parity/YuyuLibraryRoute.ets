@@ -14,7 +14,8 @@ import { BarSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import type { YuyuStrings } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
-import { blockedReasonText, workflowCopy } from '../../theme/WorkflowStrings';
+import { workflowCopy } from '../../theme/WorkflowStrings';
+import { taskBlockedReasonText } from '../YuyuTaskStopText';
 import { catalogFailure, CatalogHost } from './YuyuCatalogHost';
 import { libraryBatches, libraryOwner, libraryRetry, updateLibraryComputer } from './YuyuLibraryActions';
 import type { LibraryBatch, LibraryRetry } from './YuyuLibraryActions';
@@ -440,8 +441,13 @@ export struct YuyuLibraryRoute {
     Column({ space: 8 }) {
       Text(target.title).fontColor(this.palette.ink).maxLines(2)
         .fontSize(scaledFont(TypeSize.row, this.store.textSizeIndex));
-      Text(target.need.blockedReason ? blockedReasonText(target.need.blockedReason, this.strings.language) :
-        target.need.detail ?? workflowCopy(this.strings.language).stuckDetail)
+      Text(target.need.blockedReason
+        ? taskBlockedReasonText(
+          target.need.blockedReason,
+          this.strings.language,
+          (id: string): string => this.store.agentDisplayName(target.hostId, id),
+        )
+        : target.need.detail ?? workflowCopy(this.strings.language).stuckDetail)
         .fontSize(scaledFont(TypeSize.detail, this.store.textSizeIndex)).fontColor(this.palette.ink2);
       if (target.need.kind === 'blocked') {
         TextInput({ text: this.note, placeholder: workflowCopy(this.strings.language).blockedNotePlaceholder })

@@ -54,6 +54,11 @@ public struct RoutineScheduleClock: Equatable, Sendable {
     return String(format: "%04d-%02d-%02dT", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0) + clock(date)
   }
 
+  /// The next full hour on this clock, where a new one-time run or interval starts.
+  public func nextHour(after date: Date = .now) -> Date {
+    calendar.nextDate(after: date, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? date
+  }
+
   public func dayDelta(_ date: Date, now: Date) -> Int {
     calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
   }

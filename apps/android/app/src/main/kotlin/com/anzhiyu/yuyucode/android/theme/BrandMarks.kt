@@ -428,7 +428,7 @@ fun rasterizeAgentMarkBitmap(
     inkArgb: Int,
 ): Bitmap? {
     val harness = agentId.substringBefore("~")
-    val art = AgentMarkArt.of(harness) ?: return null
+    val art = AgentMarkArt.of(harness) ?: ProviderMarkArt.of(harness) ?: return null
     return rasterizeAgentMarkCached(harness, art, pxSize, isDark, mono, inkArgb).bitmap
 }
 
@@ -577,7 +577,7 @@ fun AgentMark(
     dotRingColor: Color = Palette.colors.card,
 ) {
     val harness = remember(agentId) { agentId.substringBefore("~") }
-    val art = remember(harness) { AgentMarkArt.of(harness) }
+    val art = remember(harness) { AgentMarkArt.of(harness) ?: ProviderMarkArt.of(harness) }
     val colors = Palette.colors
     val tint = if (mono) LocalContentColor.current else colors.ink
     val dotColor = remember(color) { agentColorValue(color) }

@@ -14,6 +14,7 @@ import * as overviewNote from '../../../entry/src/main/ets/state/OverviewDecisio
 import * as swarmProtocol from '../../../entry/src/main/ets/state/SwarmProtocol.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
 import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
+import * as stopText from '../../../entry/src/main/ets/yuyu/YuyuTaskStopText.ts';
 import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts';
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
@@ -31,7 +32,7 @@ const { open, settled, realTimers: useRealTimers } = answerPageClock();
 const parts = {
   ownAnswers, formatCount, ...botFeedback, ...requestFeedback, ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
   ...needModel, needWords, securityLock: { lockCount: 0 }, popMenuOptions: () => ({}),
-  ...kit, ...overviewNote, ...swarmProtocol, ...serverCopy, ...teamText, pendingErrorMessage, formatFileCount, yuyuUiCopy, botAsksText, botWorkAskedInChats, QuestionCard, RequestDock, BotWorkRequestCard: QuestionCard, BotChannelReplyCard: QuestionCard, BotDeliveryCard: QuestionCard, $r: name => name,
+  ...kit, ...overviewNote, ...swarmProtocol, ...serverCopy, ...stopText, ...teamText, pendingErrorMessage, formatFileCount, yuyuUiCopy, botAsksText, botWorkAskedInChats, QuestionCard, RequestDock, BotWorkRequestCard: QuestionCard, BotChannelReplyCard: QuestionCard, BotDeliveryCard: QuestionCard, $r: name => name,
   LengthMetrics: { vp: n => n },
   scaledFont: size => size, stringsFor: () => ({}), showsAskedAccess: () => false,
   resolveProtectedPalette: () => ({ subtle: '#ffffff' }),
@@ -58,6 +59,7 @@ const { SwarmPanelPage } = load('pages/SwarmPanelPage.ets', {
 });
 const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', parts);
 const { RequestSheet } = load('components/RequestSheet.ets', parts);
+Object.assign(parts, load('yuyu/YuyuTaskPauseDock.ets', parts));
 const { TaskDock, taskNeedKey } = load('components/TaskDock.ets', parts);
 
 async function press(page, label) {

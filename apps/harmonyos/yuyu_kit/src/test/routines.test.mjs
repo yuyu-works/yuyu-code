@@ -628,6 +628,7 @@ test('NewRoutinePage creates a form copy once without enabled, follow-up disable
     RoutineWhereRows: () => {},
     ScheduleEditor: () => {},
     TurnDots: () => {},
+    zoneOffset: () => () => 0,
   });
   const source = parseRoutine({
     id: 'r-orig', name: 'Daily', prompt: 'Check', agentId: 'claude-code',
@@ -644,6 +645,7 @@ test('NewRoutinePage creates a form copy once without enabled, follow-up disable
       hosts: [{ id: 'h1', signal: 'connected' }],
       selectedHostId: 'h1',
       hostAgentsByHost: { h1: [{ id: 'claude-code' }] },
+      routineZoneByHost: {},
       isHostConnected: () => true,
       createRoutine: async (_hostId, draft) => {
         createdDrafts.push(draft);

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -260,6 +261,7 @@ private fun TaskNeedIcon(need: TaskNeed, size: Dp) {
 internal fun TaskReviewDock(
     view: TaskView,
     host: HostModel,
+    drafts: TaskScreenStateStore,
     agents: List<AgentStatus>,
     localeKey: String,
     busy: Boolean,
@@ -271,11 +273,11 @@ internal fun TaskReviewDock(
     onOpenSession: (sessionId: String) -> Unit,
     onOpenRemoteSession: ((hostId: String?, sessionId: String) -> Unit)? = null,
     onPickStep: (stepId: String) -> Unit,
-    onReviewRound: (roundId: String, approve: Boolean, note: String) -> Unit,
-    onAnswerStep: (roundId: String, outcome: String, note: String) -> Unit,
-    onRetryStep: (stepId: String, note: String) -> Unit,
+    onReviewRound: (roundId: String, approve: Boolean, note: String, sent: () -> Unit) -> Unit,
+    onAnswerStep: (roundId: String, outcome: String, note: String, sent: () -> Unit) -> Unit,
+    onRetryStep: (stepId: String, note: String, sent: () -> Unit) -> Unit,
     canExtendCircuitBreaker: Boolean = false,
-    onExtendCircuitBreaker: ((addRounds: Int?, addDurationMinutes: Int?, unlimited: Boolean, note: String) -> Unit)? = null,
+    onExtendCircuitBreaker: ((addRounds: Int?, addDurationMinutes: Int?, unlimited: Boolean, note: String, sent: () -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val needs = remember(view.status, view.needs) { activeTaskNeeds(view) }
@@ -296,8 +298,13 @@ internal fun TaskReviewDock(
     // Keep the step on screen by its key, so a list that changes elsewhere never swaps it.
     LaunchedEffect(needKey) { onShownKeyChange(needKey) }
 
-    var note by remember(needKey) { mutableStateOf("") }
-    var chosenOutcome by remember(needKey) { mutableStateOf<String?>(null) }
+    val ref = remember(host.id, view.id) { TaskRef(host.id, view.id) }
+    val draft = drafts.stepDraft(ref, needKey)
+    val note = draft.text
+    val chosenOutcome = draft.outcome
+    fun write(text: String) = drafts.writeStepDraft(ref, needKey, drafts.stepDraft(ref, needKey).copy(text = text))
+    // Lets go of what was typed once its answer went. An answer that did not go leaves it here.
+    val sent: () -> Unit = { drafts.stepDraftSent(ref, needKey, draft) }
     var openCommentCount by remember(needKey) { mutableStateOf<Int?>(null) }
 
     val colors = Palette.colors
@@ -503,7 +510,7 @@ internal fun TaskReviewDock(
 
                                 TaskDockNoteInput(
                                     value = note,
-                                    onValueChange = { note = it },
+                                    onValueChange = ::write,
                                     // With no document to open, this is the one place for a note either way.
                                     placeholder = if (doc == null) YuyuStrings.t("Review note (optional)…")
                                     else YuyuStrings.tf("What %@ should change, if you send it back", agentName),
@@ -540,7 +547,9 @@ internal fun TaskReviewDock(
                                                     color = if (selected) colors.control else colors.line,
                                                     shape = RoundedCornerShape(12.dp),
                                                 )
-                                                .clickable(enabled = !busy) { chosenOutcome = outcome.name }
+                                                .clickable(enabled = !busy) {
+                                                    drafts.writeStepDraft(ref, needKey, drafts.stepDraft(ref, needKey).copy(outcome = outcome.name))
+                                                }
                                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -583,7 +592,7 @@ internal fun TaskReviewDock(
                                 }
                                 TaskDockNoteInput(
                                     value = note,
-                                    onValueChange = { note = it },
+                                    onValueChange = ::write,
                                     placeholder = YuyuStrings.t("A note with your answer (optional)"),
                                 )
                             }
@@ -606,30 +615,28 @@ internal fun TaskReviewDock(
                         }
 
                         is TaskNeed.Blocked -> {
-                            val detail = when (val r = need.reason) {
-                                is BlockedReason.Limit -> {
-                                    val name = agents.firstOrNull { it.id == r.agentId }?.name ?: r.agentId
-                                    YuyuStrings.tf("%@ has reached its plan limit.", name)
-                                }
-                                is BlockedReason.Unusable -> {
-                                    val name = agents.firstOrNull { it.id == r.agentId }?.name ?: r.agentId
-                                    YuyuStrings.tf("%@ can't run: %@", name, r.why)
-                                }
-                                BlockedReason.NoAgent -> YuyuStrings.t("No available agent for this step.")
-                                BlockedReason.NoPicker -> YuyuStrings.t("No agent is allowed to pick who runs next.")
-                                is BlockedReason.Picking -> YuyuStrings.t("Waiting for the previous step to pick an agent.")
-                                BlockedReason.Unknown -> YuyuStrings.t("This step can't start yet.")
+                            val agentName: (String) -> String = { id ->
+                                agents.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() } ?: id
                             }
+                            val byAgent = step?.by == StepBy.AGENT
                             Text(
-                                text = detail,
+                                text = taskBlockedReasonText(need.reason, agentName = agentName, byAgent = byAgent),
                                 style = YuyuType.facts.copy(fontSize = 14.sp),
                                 color = colors.ink2,
                             )
-                            val retries = need.reason is BlockedReason.Unusable || need.reason is BlockedReason.NoAgent
+                            val elsewhere = taskBlockedElsewhereText(need.reason)
+                            if (elsewhere != null) {
+                                Text(
+                                    text = elsewhere,
+                                    style = YuyuType.facts.copy(fontSize = 14.sp),
+                                    color = colors.ink2,
+                                )
+                            }
+                            val retries = need.reason.canRetry
                             if (retries) {
                                 TaskDockNoteInput(
                                     value = note,
-                                    onValueChange = { note = it },
+                                    onValueChange = ::write,
                                     placeholder = YuyuStrings.t("A note for the step's agent (optional)"),
                                 )
                             }
@@ -665,7 +672,7 @@ internal fun TaskReviewDock(
                             }
                             TaskDockNoteInput(
                                 value = note,
-                                onValueChange = { note = it },
+                                onValueChange = ::write,
                                 placeholder = YuyuStrings.t("A note for the step's agent (optional)"),
                             )
                         }
@@ -697,7 +704,7 @@ internal fun TaskReviewDock(
                             }
                             TaskDockNoteInput(
                                 value = note,
-                                onValueChange = { note = it },
+                                onValueChange = ::write,
                                 placeholder = YuyuStrings.t("A note for the step's agent (optional)"),
                             )
                         }
@@ -716,7 +723,7 @@ internal fun TaskReviewDock(
                             if (need.reason != CircuitBreakerKind.UNKNOWN && canExtendCircuitBreaker && onExtendCircuitBreaker != null) {
                                 TaskDockNoteInput(
                                     value = note,
-                                    onValueChange = { note = it },
+                                    onValueChange = ::write,
                                     placeholder = YuyuStrings.t("A note for the step's agent (optional)"),
                                 )
                             }
@@ -749,7 +756,7 @@ internal fun TaskReviewDock(
                                     style = YuyuButtonStyle.Primary,
                                     enabled = !busy,
                                     maxLines = 2,
-                                    onClick = { onReviewRound(r.id, true, if (r.document == null) note else "") },
+                                    onClick = { onReviewRound(r.id, true, if (r.document == null) note else "", sent) },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 44.dp),
@@ -759,11 +766,7 @@ internal fun TaskReviewDock(
                                     icon = YuyuIcon.Reply,
                                     style = YuyuButtonStyle.Subtle,
                                     enabled = !busy,
-                                    onClick = {
-                                        val sending = note
-                                        note = ""
-                                        onReviewRound(r.id, false, sending)
-                                    },
+                                    onClick = { onReviewRound(r.id, false, note, sent) },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 44.dp),
@@ -783,10 +786,7 @@ internal fun TaskReviewDock(
                                 enabled = !busy && picked != null,
                                 onClick = {
                                     val sel = chosenOutcome ?: return@YuyuButton
-                                    val sending = note
-                                    note = ""
-                                    chosenOutcome = null
-                                    onAnswerStep(need.roundId, sel, sending)
+                                    onAnswerStep(need.roundId, sel, note, sent)
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -821,7 +821,7 @@ internal fun TaskReviewDock(
                     }
 
                     is TaskNeed.Blocked -> {
-                        val retries = need.reason is BlockedReason.Unusable || need.reason is BlockedReason.NoAgent
+                        val retries = need.reason.canRetry
                         val pinnable = step?.by == StepBy.AGENT && need.reason !is BlockedReason.Picking
                         if (retries || pinnable) {
                             Column(
@@ -834,11 +834,7 @@ internal fun TaskReviewDock(
                                         icon = YuyuIcon.Refresh,
                                         style = YuyuButtonStyle.Primary,
                                         enabled = !busy,
-                                        onClick = {
-                                            val sending = note
-                                            note = ""
-                                            onRetryStep(need.stepId, sending)
-                                        },
+                                        onClick = { onRetryStep(need.stepId, note, sent) },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 44.dp),
@@ -874,11 +870,7 @@ internal fun TaskReviewDock(
                                 icon = YuyuIcon.Refresh,
                                 style = YuyuButtonStyle.Primary,
                                 enabled = !busy,
-                                onClick = {
-                                    val sending = note
-                                    note = ""
-                                    onRetryStep(need.stepId, sending)
-                                },
+                                onClick = { onRetryStep(need.stepId, note, sent) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 44.dp),
@@ -919,11 +911,7 @@ internal fun TaskReviewDock(
                             icon = YuyuIcon.Refresh,
                             style = YuyuButtonStyle.Primary,
                             enabled = !busy,
-                            onClick = {
-                                val sending = note
-                                note = ""
-                                onRetryStep(need.stepId, sending)
-                            },
+                            onClick = { onRetryStep(need.stepId, note, sent) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 44.dp),
@@ -954,21 +942,21 @@ internal fun TaskReviewDock(
                                     enabled = !busy,
                                     maxLines = Int.MAX_VALUE,
                                     onClick = {
-                                        val sending = note
-                                        note = ""
                                         if (need.reason == CircuitBreakerKind.MAX_DURATION) {
                                             onExtendCircuitBreaker(
                                                 null,
                                                 WorkflowHostCapabilities.DEFAULT_EXTEND_DURATION_MINUTES,
                                                 false,
-                                                sending,
+                                                note,
+                                                sent,
                                             )
                                         } else {
                                             onExtendCircuitBreaker(
                                                 WorkflowHostCapabilities.DEFAULT_EXTEND_ROUNDS,
                                                 null,
                                                 false,
-                                                sending,
+                                                note,
+                                                sent,
                                             )
                                         }
                                     },
@@ -981,11 +969,7 @@ internal fun TaskReviewDock(
                                     style = YuyuButtonStyle.Subtle,
                                     enabled = !busy,
                                     maxLines = Int.MAX_VALUE,
-                                    onClick = {
-                                        val sending = note
-                                        note = ""
-                                        onExtendCircuitBreaker(null, null, true, sending)
-                                    },
+                                    onClick = { onExtendCircuitBreaker(null, null, true, note, sent) },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 44.dp),

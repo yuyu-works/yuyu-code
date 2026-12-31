@@ -1482,3 +1482,84 @@ test('standalone preset shows preset name and red warning, clears on any level i
   assert.deepEqual(botCase.writes, [{ scope: { level: 'read', web: false }, botFullAccess: false }]);
   assert.equal('permissionMode' in botCase.writes[0], false);
 });
+
+test('repair button label and draft agent follow the Bot when inheritBotAgent is true', async t => {
+  for (const inheritBotAgent of [true, false]) {
+    const repaired = [];
+    const run = { id: 'fail', routineId: 'daily', sessionId: 's', status: 'failed', error: { message: 'boom' }, startedAt: 1 };
+    const { page, store } = await detail(t, {
+      row: { agentId: 'codex', botId: 'bot', inheritBotAgent, projectPath: '/work/app' },
+      props: { onRepair: (hostId, projectPath) => repaired.push([hostId, projectPath]) },
+      read: async () => ({ runs: [run] }),
+    });
+    store.bots = [{
+      hostId: 'h1', id: 'bot', name: 'Ops', handle: 'ops', agentId: 'claude-code',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' }, updatedAt: 1,
+    }];
+    const agents = [
+      {
+        id: 'claude-code', name: 'Claude Code', state: 'ready', registered: true, available: true, enabled: true,
+        account: { id: 'acc-claude', signedIn: true, label: 'Work' },
+      },
+      {
+        id: 'codex', name: 'Codex', state: 'ready', registered: true, available: true, enabled: true,
+        account: { id: 'acc-codex', signedIn: true, label: 'Work' },
+      },
+    ];
+    store.hostAgentsByHost = { h1: agents };
+    store.allAgentsByHost = { h1: agents };
+    store.hostRichAgentsByHost = { h1: agents };
+
+    textOn(page);
+    await tick();
+    const after = textOn(page);
+    const expectedLabel = inheritBotAgent ? 'Ask Claude Code to fix it' : 'Ask Codex to fix it';
+    assert.ok(after.includes(expectedLabel), `expected ${expectedLabel} in: ${after}`);
+    controls(page).find(c => c.label === expectedLabel).press();
+    assert.deepEqual(repaired, [['h1', '/work/app']]);
+    assert.equal(store.draftOptions(store.newSessionDraftId)?.agentId, inheritBotAgent ? 'claude-code' : 'codex');
+  }
+});
+
+test('settings model row uses Bot agent options when following and hides stale routine model', async t => {
+  const agentOptions = [
+    {
+      agentId: 'claude-code',
+      config: [{
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'claude-sonnet-4-6',
+        choices: [{ value: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' }],
+      }],
+    },
+    {
+      agentId: 'codex',
+      config: [{
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gpt-5',
+        choices: [{ value: 'gpt-5', name: 'GPT-5' }],
+      }],
+    },
+  ];
+  const cases = [
+    { name: 'following with Bot model', inheritBotAgent: true, botModel: 'claude-sonnet-4-6', lang: 'en', expected: 'Claude Sonnet 4.6' },
+    { name: 'following without Bot model (en)', inheritBotAgent: true, botModel: undefined, lang: 'en', expected: 'Default' },
+    { name: 'following without Bot model (zh)', inheritBotAgent: true, botModel: undefined, lang: 'zh-CN', expected: '默认' },
+    { name: 'own override keeps routine model', inheritBotAgent: false, botModel: 'claude-sonnet-4-6', lang: 'en', expected: 'GPT-5' },
+  ];
+  for (const item of cases) {
+    const { page, store } = await detail(t, {
+      props: { lang: item.lang },
+      row: {
+        agentId: 'codex', botId: 'bot', inheritBotAgent: item.inheritBotAgent,
+        options: [{ id: 'model', value: 'gpt-5' }],
+      },
+    });
+    store.bots = [{
+      hostId: 'h1', id: 'bot', name: 'Ops', handle: 'ops', agentId: 'claude-code', model: item.botModel,
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' }, updatedAt: 1,
+    }];
+    store.agentOptionsByHost = { h1: agentOptions };
+    page.settings = true;
+    textOn(page);
+    const settings = mountedComponent(page, scope.YuyuRoutineSettings);
+    assert.equal(settings.value('model'), item.expected, item.name);
+  }
+});

@@ -22,6 +22,7 @@ final class TeamInvite {
     case newServer(origin: String?, official: Official?)
     /// It is the official service's, while a company server is in use.
     case elsewhere
+    case unsupported
     case blocked
     case signIn(ServerInstance)
     case loading
@@ -71,6 +72,9 @@ final class TeamInvite {
     guard let invitation else { return .paste }
     if let declined { return .declined(team: declined) }
     guard let server = server(of: invitation) else { return pageWithoutServer(of: invitation) }
+    if !app.companyServersEnabled && (!server.isOfficial || server.id != app.activeInstance.id) {
+      return .unsupported
+    }
     guard server.id == app.activeInstance.id else {
       return !server.isOfficial ? .signIn(server) : app.canUseOwnComputers ? .elsewhere : .blocked
     }
@@ -86,11 +90,24 @@ final class TeamInvite {
     case .server(let id):
       app.instances.first { $0.isOfficial ? isOfficials == true : $0.instanceId == id.lowercased() }
     case .site(let origin): app.instances.first { $0.origin == origin }
-    case .unsaid: app.instances.first { $0.id == chosen }
+    case .unsaid: app.companyServersEnabled ? app.instances.first { $0.id == chosen } : app.activeInstance
     }
   }
 
   private func pageWithoutServer(of invitation: TeamInvitation) -> Page {
+    // No server chooser, setup, switching or company policy pages in a hosted-only build.
+    if !app.companyServersEnabled {
+      guard app.activeInstance.isOfficial, case .server = invitation.place else { return .unsupported }
+      switch HostedTeamGate.inviteStep(
+        signedIn: app.account.isSignedIn, needsSignIn: obstacle == .signInNeeded, official: isOfficials
+      ) {
+      case .signIn: return .signIn(app.activeInstance)
+      case .unsupported: return .unsupported
+      case .load:
+        if let obstacle { return .stopped(obstacle) }
+        return .loading
+      }
+    }
     switch invitation.place {
     case .unsaid: return .whichServer
     case .site(let origin):
@@ -112,6 +129,7 @@ final class TeamInvite {
   /// A code is short of the server, and so of what a link says.
   var isCode: Bool { invitation?.place == .unsaid }
 
+  var needsSync: Bool { if case .loading = page { true } else { false } }
   /// The server in use can be asked now, for something that is not known yet.
   var isDue: Bool { if case .loading = page { app.teams.isReady } else { false } }
 
@@ -272,6 +290,9 @@ struct TeamInvitePages: View {
     }
     .task(id: invite.isDue) { if invite.isDue { await invite.look() } }
     .onAppear { invite.reopen() }
+    .onChange(of: invite.needsSync, initial: true) { _, needed in
+      if needed { app.teams.prepareInvite() }
+    }
     .onDisappear { invite.close() }
   }
 
@@ -302,6 +323,8 @@ struct TeamInvitePages: View {
         SteadyButton(title: yuyuText("Back to my computer"), kind: .primary) { app.useOwnComputers() }
         notNow
       }
+    case .unsupported:
+      TeamStep(reach: .cut, other: .users, title: yuyuText("This version only supports invites from Yuyu Code.")) { closeButton }
     case .blocked:
       TeamStep(
         reach: .cut, other: .users, title: yuyuText("Your company’s settings don’t allow this invite"),
@@ -464,6 +487,7 @@ struct TeamInvitePages: View {
         SteadyButton(title: yuyuText("Join team"), kind: .primary) {
           Task {
             guard let team = await invite.join() else { return }
+            app.teams.joined()
             if app.phase == .welcome { app.finishWelcome() }
             app.teams.open(team, on: app.activeInstance)
             go(.join(TeamJoin(team, again: false, teams: app.teams)))
@@ -496,18 +520,18 @@ struct TeamInvitePages: View {
       case .anotherTeam:
         TeamTrouble(
           title: yuyuText("This invite doesn’t match the team on the server"),
-          text: yuyuText(
+          text: app.activeInstance.isOfficial ? HostedTeamWords.badLink : yuyuText(
             "We stopped, and you haven’t joined. Don’t use this link again. Tell whoever invited you and your company’s IT."
           ))
       case .badRecord:
         TeamTrouble(
           title: yuyuText("The team record on the server didn’t pass the check"),
-          text: yuyuText("We stopped, and you haven’t joined. Tell whoever invited you and your company’s IT."))
+          text: app.activeInstance.isOfficial ? HostedTeamWords.badRecord : yuyuText("We stopped, and you haven’t joined. Tell whoever invited you and your company’s IT."))
       case .refused:
         TeamTrouble(
           title: yuyuText("Something went wrong on the server"),
-          text: yuyuText("Try again in a bit, and ask IT if it keeps happening."))
-      default: obstacle.trouble(in: yuyuText("the team"))
+          text: app.activeInstance.isOfficial ? HostedTeamWords.retry : yuyuText("Try again in a bit, and ask IT if it keeps happening."))
+      default: obstacle.trouble(in: yuyuText("the team"), hosted: app.activeInstance.isOfficial)
       }
     return TeamStep(reach: .cut, other: .users, title: trouble.title, text: trouble.text) {
       switch obstacle {
@@ -536,6 +560,7 @@ extension TeamPreview {
         note: isChecked ? yuyuText("Verified against the team record") : nil),
     ]
     if let project { facts.append(TeamFact(yuyuText("team.invite.project"), project)) }
+    guard !server.isOfficial else { return facts }
     facts.append(
       TeamFact(
         yuyuText("Who can decrypt"),

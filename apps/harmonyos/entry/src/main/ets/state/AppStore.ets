@@ -4,11 +4,12 @@ import { AgentUpdates } from '../yuyu/parity/YuyuAgentUpdates';
 import { forgetHomeModes } from '../yuyu/parity/YuyuHomeModeStore';
 import { parseDeviceActivityList } from './HostAdminProtocol';
 import { buildSessionsSnapshotParams } from './SwarmProtocol';
+import { withRoutineRuns } from './RoutineProtocol';
 import {
   activeWorkflow, canStopWorkflowImmediately, retargetPendingShareAfterSend, sameShareImportSnapshot,
   clearAllGenUiDrafts, clearGenUiDraftsForHost, clearGenUiDraftsForSession, workflowNoteSession,
 } from '@yuyu/kit';
-import type { ShareImportSnapshot } from '@yuyu/kit';
+import type { ShareImportSnapshot, TaskExtendLimit } from '@yuyu/kit';
 import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
@@ -1547,6 +1548,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   // Each active list read tracks the rows changed or removed since it started.
   private routineReads: Map<string, Set<string>> = new Map();
   routinesLoadedByHost: Record<string, boolean> = {};
+  /** Each computer's own time zone, as its list of routines says it. */
+  routineZoneByHost: Record<string, string> = {};
   routinesUnsupportedByHost: Record<string, boolean> = {};
   routinesErrorByHost: Record<string, string> = {};
   routineRunsByKey: Record<string, RoutineRun[]> = {};
@@ -4456,6 +4459,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       sessionOrder: p.sessionOrder,
       repositories: p.repositories,
       ignoreRepositories: p.ignoreRepositories,
+      worktreeDefault: p.worktreeDefault,
       isRepository: p.isRepository,
     };
     if (pinned && pinnedAt !== undefined) {
@@ -5451,36 +5455,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return this.routineRunsByKey[`${hostId}/${routineId}`] ?? [];
   }
 
-  private cloneRoutineWithRuns(routine: Routine, activeRun: RoutineRun | undefined, lastRun: RoutineRun | undefined): Routine {
-    const next: Routine = {
-      id: routine.id,
-      hostId: routine.hostId,
-      name: routine.name,
-      prompt: routine.prompt,
-      agentId: routine.agentId,
-      projectPath: routine.projectPath,
-      botId: routine.botId,
-      botFullAccess: routine.botFullAccess,
-      options: routine.options,
-      trigger: routine.trigger,
-      scope: routine.scope,
-      timeLimitMinutes: routine.timeLimitMinutes,
-      enabled: routine.enabled,
-      createdAt: routine.createdAt,
-      updatedAt: routine.updatedAt,
-      checkedThrough: routine.checkedThrough,
-      state: routine.state,
-      nextRunAt: routine.nextRunAt,
-      pause: routine.pause,
-      pausePercent: routine.pausePercent,
-      activeRun,
-      lastRun,
-      unseen: routine.unseen,
-      sessions: routine.sessions,
-    };
-    return next;
-  }
-
   private upsertRoutineLocal(routine: Routine): void {
     this.routineReads.get(routine.hostId)?.add(routine.id);
     const idx = this.routines.findIndex((r: Routine): boolean => r.hostId === routine.hostId && r.id === routine.id);
@@ -5503,10 +5477,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const routine = this.routineFor(hostId, run.routineId);
     if (routine !== undefined) {
       if (isRunActive(run.status)) {
-        this.upsertRoutineLocal(this.cloneRoutineWithRuns(routine, run, routine.lastRun));
+        this.upsertRoutineLocal(withRoutineRuns(routine, run, routine.lastRun));
       } else if (routine.activeRun === undefined || routine.activeRun.id === run.id) {
         const last = replacesLastRun(routine.lastRun, run) ? run : routine.lastRun;
-        this.upsertRoutineLocal(this.cloneRoutineWithRuns(routine, undefined, last));
+        this.upsertRoutineLocal(withRoutineRuns(routine, undefined, last));
       }
     }
     const key = `${hostId}/${run.routineId}`;
@@ -5542,6 +5516,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const res = await client.call(request, undefined, current);
       if (!valid()) return undefined;
       if (res.fullRoutines === undefined) throw new Error('Missing routines');
+      this.routineZoneByHost = res.routinesTimeZone
+        ? recordSet(this.routineZoneByHost, hostId, res.routinesTimeZone)
+        : recordDropKey(this.routineZoneByHost, hostId);
       const fresh = res.fullRoutines.filter((row: Routine): boolean => !changed.has(row.id));
       const newer = this.routines.filter((row: Routine): boolean => row.hostId === hostId && changed.has(row.id));
       report('ready');
@@ -5770,6 +5747,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       canSend ? 'noReplay' : undefined);
     if (res.taskView !== undefined) {
       // HostSessions already published this reply. A successful retry invalidates its own send guard.
+      if (canSend) return res.taskView;
+      this.upsertTask(res.taskView.summary);
+      this.upsertTaskView(hostId, res.taskView);
+      return res.taskView;
+    }
+    throw new Error('Missing task view');
+  }
+
+  async extendTaskLimit(hostId: string, taskId: string, by: TaskExtendLimit, note?: string,
+    canSend?: () => boolean): Promise<TaskViewSummary> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    const res = await client.call(client.wire.extendTaskLimit(taskId, by, note), undefined, canSend,
+      canSend ? 'noReplay' : undefined);
+    if (res.taskView !== undefined) {
       if (canSend) return res.taskView;
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);
@@ -14400,6 +14392,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.projectsLoadedHosts = {};
     this.hostOfflineSince = {};
     this.routines = [];
+    this.routineZoneByHost = {};
     this.routinesLoadedByHost = {};
     this.routinesUnsupportedByHost = {};
     this.routinesErrorByHost = {};
@@ -18918,6 +18911,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.hostDeviceIds.delete(hostId);
     this.workflowSuggestionsBySession = recordDropPrefix(this.workflowSuggestionsBySession, hostId + '/');
     this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId);
+    this.routineZoneByHost = recordDropKey(this.routineZoneByHost, hostId);
     this.routinesLoadedByHost = recordDropKey(this.routinesLoadedByHost, hostId);
     this.routinesUnsupportedByHost = recordDropKey(this.routinesUnsupportedByHost, hostId);
     this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);

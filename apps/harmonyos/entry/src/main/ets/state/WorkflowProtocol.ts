@@ -8,6 +8,7 @@ import type {
   ArrowView,
   ArtifactCommentItem,
   ArtifactCommentThread,
+  BlockedPoolIssue,
   BlockedReason,
   BranchInfo,
   BranchList,
@@ -127,7 +128,7 @@ function parseStepState(value: unknown): StepState {
 function parseNeedKind(value: unknown): TaskNeedKind {
   const s = str(value);
   if (s === 'person' || s === 'review' || s === 'asking' ||
-    s === 'blocked' || s === 'stuck' || s === 'end_merge') {
+    s === 'blocked' || s === 'stuck' || s === 'end_merge' || s === 'circuit_breaker') {
     return s;
   }
   return 'unknown';
@@ -157,7 +158,8 @@ function parseRoundState(value: unknown): RoundState {
 function parseStuckReason(value: unknown): StuckReason {
   const s = str(value);
   if (s === 'send_back_limit' || s === 'no_report' || s === 'no_pick' ||
-    s === 'picks_refused' || s === 'session_gone' || s === 'start_failed' || s === 'merge_failed') {
+    s === 'picks_refused' || s === 'session_gone' || s === 'start_failed' ||
+    s === 'merge_failed' || s === 'paths_outside') {
     return s;
   }
   return 'unknown';
@@ -877,6 +879,18 @@ function parsePickedBy(value: unknown): PickedBy {
   return { kind: 'unknown' };
 }
 
+function parseBlockedPoolIssues(value: unknown): BlockedPoolIssue[] {
+  const out: BlockedPoolIssue[] = [];
+  for (const item of asArr(value)) {
+    const obj = asObj(item);
+    if (obj === undefined) continue;
+    if (typeof obj.agentId === 'string' && typeof obj.model === 'string' && typeof obj.why === 'string') {
+      out.push({ agentId: obj.agentId, model: obj.model, why: obj.why });
+    }
+  }
+  return out;
+}
+
 function parseBlockedReason(value: unknown): BlockedReason | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
@@ -887,9 +901,43 @@ function parseBlockedReason(value: unknown): BlockedReason | undefined {
   if (kind === 'unusable') {
     return { kind: 'unusable', agentId: str(raw.agentId), why: str(raw.why) };
   }
+  if (kind === 'tools') {
+    const missing = strArray(raw.missing);
+    return missing.length > 0 ? { kind: 'tools', missing } : { kind: 'unknown' };
+  }
   if (kind === 'no_agent') return { kind: 'no_agent' };
   if (kind === 'no_picker') return { kind: 'no_picker' };
   if (kind === 'picking') return { kind: 'picking', roundId: str(raw.roundId) };
+  if (kind === 'host_offline') {
+    const host = optStr(raw.host);
+    return host !== undefined ? { kind: 'host_offline', host } : { kind: 'unknown' };
+  }
+  if (kind === 'host_unknown') {
+    const host = optStr(raw.host);
+    return host !== undefined ? { kind: 'host_unknown', host } : { kind: 'unknown' };
+  }
+  if (kind === 'project_unknown') {
+    const host = optStr(raw.host);
+    const project = optStr(raw.project);
+    return host !== undefined && project !== undefined
+      ? { kind: 'project_unknown', host, project }
+      : { kind: 'unknown' };
+  }
+  if (kind === 'pool_unavailable') {
+    const empty = raw.empty === true;
+    const issues = parseBlockedPoolIssues(raw.issues);
+    return empty || issues.length > 0 ? { kind: 'pool_unavailable', empty, issues } : { kind: 'unknown' };
+  }
+  if (kind === 'pool_conflict') {
+    const conflict = optStr(raw.conflict);
+    if (conflict === undefined) return { kind: 'unknown' };
+    const reason: BlockedReason = { kind: 'pool_conflict', conflict };
+    const agentId = optStr(raw.agentId);
+    const model = optStr(raw.model);
+    if (agentId !== undefined) reason.agentId = agentId;
+    if (model !== undefined) reason.model = model;
+    return reason;
+  }
   return { kind: 'unknown' };
 }
 
@@ -1136,6 +1184,20 @@ function parseTaskNeed(value: unknown): TaskNeedSummary | undefined {
     const error = optStr(raw.error);
     if (error !== undefined) need.error = error;
     need.errorMessage = hostMessage(raw.errorCode);
+  } else if (kind === 'circuit_breaker') {
+    const pauseKind = str(raw.reason);
+    const rounds = optNum(raw.rounds);
+    const elapsedMs = optNum(raw.elapsedMs);
+    const limit = optNum(raw.limit);
+    if ((pauseKind === 'max_rounds' || pauseKind === 'max_duration') &&
+      rounds !== undefined && elapsedMs !== undefined && limit !== undefined) {
+      need.pause = {
+        kind: pauseKind,
+        rounds: Math.trunc(rounds),
+        elapsedMs,
+        limit: Math.trunc(limit),
+      };
+    }
   }
   return need;
 }
@@ -1223,11 +1285,11 @@ export function encodeTaskStart(input: TaskStartInput): WireObj {
     projectPath: input.projectPath,
     workflowId: input.workflowId,
     text: input.text,
-    pace: input.pace,
     agentId: input.agentId,
     options: input.options,
   };
   if (input.title !== undefined && input.title.length > 0) params.title = input.title;
+  if (input.pace !== undefined) params.pace = input.pace;
   if (input.paceReason !== undefined && input.paceReason.length > 0) params.paceReason = input.paceReason;
   if (input.pins !== undefined) {
     const encodedPins: WireObj = {};
@@ -1236,7 +1298,9 @@ export function encodeTaskStart(input: TaskStartInput): WireObj {
     }
     params.pins = encodedPins;
   }
-  if (input.worktree !== undefined) {
+  if (input.worktree === false) {
+    params.worktree = false;
+  } else if (input.worktree !== undefined) {
     const wt: WireObj = { base: input.worktree.base };
     if (input.worktree.branch !== undefined && input.worktree.branch.length > 0) {
       wt.branch = input.worktree.branch;

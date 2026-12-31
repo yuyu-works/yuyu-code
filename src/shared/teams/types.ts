@@ -47,6 +47,9 @@ export type TeamErrorCode =
   | 'last_lead'
   | 'team_owner'
   | 'last_member'
+  | 'recovery_unknown'
+  | 'recovery_expired'
+  | 'recovery_missing_keys'
   | 'invalid_code'
   | 'wrong_device_code'
   | 'project_changed'
@@ -80,6 +83,8 @@ export type TeamActionResult<T = void> =
   | {
       ok: false
       code: TeamErrorCode
+      /** Ownership limit, when the server reports it on team creation. */
+      limit?: number
       message?: string
       /** Local owner recovery only. Keep the displayed replacement while the write is uncertain. */
       recoveryDraft?: 'discard' | 'pending'
@@ -161,6 +166,7 @@ export interface TeamSummary {
   myDeviceStatus: MyTeamDeviceStatus
   chainSeq: number
   keyEpoch: number
+  missingPreJoinKeys?: boolean
   rekeyPending: boolean
   /** This computer still has to verify its own recovery commit. */
   pendingRecovery?: true
@@ -359,6 +365,7 @@ export interface TeamProjectSummary {
   projectRecoveryCustodianName: string | null
   chainSeq: number
   keyEpoch: number
+  missingPreJoinKeys?: boolean
   rekeyPending: boolean
   /** The team has resumed writes but this project still needs its records compared. */
   restorePending?: boolean

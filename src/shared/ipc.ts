@@ -2635,6 +2635,10 @@ export interface YuyuApi
   }
   /** Team workspaces, device approvals, key handoff, recovery, repo binding, and plain-text resources. */
   teams?: TeamsApi
+  hostedInvites?: {
+    previewInvite?(rawLink: string): Promise<InvitePreviewResult>
+    declineInvite(rawLink: string): Promise<InviteDeclineResult>
+  }
   /** Tasks of a team, and their runs on this computer. */
   teamTasks?: TeamTasksApi
 }

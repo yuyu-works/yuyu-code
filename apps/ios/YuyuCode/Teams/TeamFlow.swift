@@ -109,7 +109,13 @@ extension AppModel {
 
   /// Takes a link to an invite. False for any other, and while teams are off.
   func openInvite(_ url: URL) -> Bool {
-    guard teamInstancesEnabled, url.scheme == YuyuBrand.urlScheme, url.host() == "team" else { return false }
+    let native = url.scheme == YuyuBrand.urlScheme && url.host() == "team"
+    guard native || url.scheme == "https" else { return false }
+    if companyServersEnabled {
+      guard native || TeamInvitation(url.absoluteString) != nil else { return false }
+    } else {
+      guard !isSample, HostedTeamGate.acceptsInvite(url.absoluteString) else { return false }
+    }
     switch teams.flow {
     case nil, .invite:
       interruptPairing()
@@ -149,7 +155,7 @@ struct TeamTrouble: Equatable {
 
 extension TeamObstacle {
   /// What to say of it wherever it comes up, on a page of its own.
-  func trouble(in team: String) -> TeamTrouble {
+  func trouble(in team: String, hosted: Bool) -> TeamTrouble {
     switch self {
     case .cannotKeep:
       TeamTrouble(
@@ -162,7 +168,7 @@ extension TeamObstacle {
           "Each person can have 20. Revoke one you don’t use on an approved device or on the web, then request again."))
     case .restoring:
       TeamTrouble(
-        title: yuyuText("Your company is restoring the server"),
+        title: hosted ? yuyuText("The team is being restored") : yuyuText("Your company is restoring the server"),
         text: yuyuText("You can read, but not change anything for now. It picks up on its own."))
     case .paused:
       TeamTrouble(
@@ -173,7 +179,7 @@ extension TeamObstacle {
     default:
       TeamTrouble(
         title: yuyuText("This can’t be done right now"),
-        text: yuyuText("Try again in a bit, and ask your company’s IT if it keeps happening."))
+        text: hosted ? HostedTeamWords.retry : yuyuText("Try again in a bit, and ask your company’s IT if it keeps happening."))
     }
   }
 }

@@ -89,7 +89,7 @@ struct TeamJoinCard: View {
         TeamTrouble(title: yuyuText("Waiting for \(name(of: checker)) to approve…"))
       }
     case .reviewing(let facts, _): TeamTrouble(title: yuyuText("Confirm this team"), text: facts.why)
-    case .over(let end): team.words(on: end)
+    case .over(let end): team.words(on: end, hosted: app.activeInstance.isOfficial)
     }
   }
 
@@ -98,7 +98,8 @@ struct TeamJoinCard: View {
       return yuyuText(
         "Can’t reach \(app.activeInstance.nameInText). Your request is still there and picks up once you’re back.")
     }
-    return obstacle?.note(server: app.activeInstance.nameInText, whileUpdating: "")
+    return obstacle?.note(
+      server: app.activeInstance.nameInText, whileUpdating: "", hosted: app.activeInstance.isOfficial)
   }
 
   private func name(of checker: TeamChecker) -> String {

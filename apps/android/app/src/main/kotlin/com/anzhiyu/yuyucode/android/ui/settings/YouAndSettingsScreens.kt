@@ -1502,7 +1502,7 @@ fun YouScreen(
                                 }
                             },
                             showChevron = true,
-                            onClick = { onNavigate(AppRoute.Usage(null)) },
+                            onClick = { onNavigate(AppRoute.Usage(quota = true.takeIf { fullestLimit.isNotEmpty() })) },
                         )
                         SettingsRowDivider()
                         SettingsItemRow(

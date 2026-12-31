@@ -3,9 +3,12 @@
 
 import {
   buildDuplicateRoutineDraft,
+  previewSchedule,
   resolveNewRoutineSubmitDraft,
-  scheduleProblem,
+  routineZone,
+  scheduleTimeZoneOf,
   STANDARD_PERMISSION_SCOPE,
+  withScheduleTimeZone,
 } from '@yuyu/kit';
 import type {
   HostSummary,
@@ -25,6 +28,7 @@ import { RoutineScopeRows, RoutineTimeLimitRow, RoutineWhereRows } from '../comp
 import type { RoutineWhereSelection } from '../components/RoutineForm';
 import { ScheduleEditor } from '../components/ScheduleEditor';
 import { TurnDots } from '../components/TurnDots';
+import { zoneOffset } from '../yuyu/parity/YuyuRoutineTimeSheet';
 
 @Component
 export struct NewRoutinePage {
@@ -94,11 +98,17 @@ export struct NewRoutinePage {
     }
   }
 
+  /** The clock the routine will run by: a copy keeps the zone it was given, others go by the computer. */
+  private zone(): string {
+    const own = this.copiedDraft === undefined ? undefined : scheduleTimeZoneOf(this.copiedDraft.schedule);
+    return routineZone(withScheduleTimeZone(this.schedule, own), this.store.routineZoneByHost[this.hostId]);
+  }
+
   private canSubmit(): boolean {
     if (this.saving) return false;
     if (this.hostId.length === 0 || !this.store.isHostConnected(this.hostId)) return false;
     if (this.prompt.trim().length === 0) return false;
-    if (scheduleProblem(this.schedule, Date.now()) !== undefined) return false;
+    if (previewSchedule(this.schedule, Date.now(), zoneOffset(this.zone())).problem !== undefined) return false;
     return true;
   }
 
@@ -240,6 +250,7 @@ export struct NewRoutinePage {
 
             ScheduleEditor({
               schedule: this.schedule,
+              zone: this.zone(),
               palette: this.palette,
               lang: this.lang,
               onChange: (next: RoutineSchedule): void => { this.schedule = next; },

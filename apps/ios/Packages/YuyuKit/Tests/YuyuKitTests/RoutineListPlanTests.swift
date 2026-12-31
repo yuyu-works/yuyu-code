@@ -43,6 +43,19 @@ import YuyuKit
     }
   }
 
+  @Test func newRoutinesUseTheComputersClock() throws {
+    let page = try Self.repoFile("YuyuCode/Routines/NewRoutinePage.swift")
+    let editor = try Self.repoFile("YuyuCode/Routines/ScheduleEditor.swift")
+    #expect(page.contains("ScheduleEditor(schedule: $schedule, clock: clock)"))
+    #expect(page.contains("ScheduleNote(schedule: schedule, clock: clock,"))
+    #expect(page.contains("clock.problem(schedule, now:"))
+    for source in [page, editor] {
+      #expect(!source.contains("schedule.problem(now:"))
+      #expect(!source.contains("schedule.nextRuns("))
+      #expect(!source.contains("Calendar.current"))
+    }
+  }
+
   @Test func libraryOpensTheCurrentRoutineListFromTheOverviewTabLayout() throws {
     let tabs = try Self.repoFile("YuyuCode/Main/RootTabs.swift")
     let library = try Self.repoFile("YuyuCode/Library/LibraryView.swift")
