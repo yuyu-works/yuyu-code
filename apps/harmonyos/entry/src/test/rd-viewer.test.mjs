@@ -751,7 +751,7 @@ for (const [reason, statusFirst] of [
   });
 }
 
-async function permissionLane(t, status) {
+async function permissionLane(t, status, before = 0) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await binary(t);
   f.ready();
@@ -761,6 +761,7 @@ async function permissionLane(t, status) {
   f.deny = () => f.control('notice', { viewerId: undefined, code: 'permission_lost', message: 'Permission lost' });
   f.tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
   f.requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+  f.tick(before);
   f.deny();
   return f;
 }
@@ -915,6 +916,74 @@ test('rd/control permission: a lock-screen picture can freeze too, but only expi
   f.tick(1);
   assert.equal(f.state.issue, 'permission');
 });
+
+for (const queued of [true, false]) {
+  test('rd/control permission: a capture failure that recovers restarts the check, queued=' + queued, async t => {
+    for (const recovers of [true, false]) {
+      const f = await permissionLane(t, () => { throw new Error('offline'); });
+      const inputs = () => f.messages.filter(m => m.type === 'input').length;
+      if (queued) f.video(2);
+      f.control('notice', { code: 'capture_failed' });
+      if (queued) f.presented();
+      f.tick(20000);
+      assert.equal(f.state.phase, 'live');
+      f.control('notice', { code: 'display_ready' });
+      f.viewer.input(enterKey);
+      assert.equal(inputs(), 0);
+      const before = f.requests();
+      f.tick(1500);
+      assert.equal(f.requests(), before + 1);
+      if (recovers) {
+        f.video(30000);
+        f.presented();
+        f.viewer.input(enterKey);
+        assert.equal(inputs(), 1);
+      }
+      f.tick(13500);
+      assert.equal(f.state.phase, recovers ? 'live' : 'stopped');
+      if (!recovers) assert.equal(f.state.issue, 'permission');
+      t.mock.restoreAll();
+      t.mock.timers.reset();
+    }
+  });
+}
+
+for (const end of ['denied', 'fresh picture', 'nothing']) {
+  test('rd/control permission: a picture from before the check only lifts an old lock, then ' + end, async t => {
+    const status = Promise.withResolvers();
+    const f = await permissionLane(t, () => status.promise, 1000);
+    const inputs = () => f.messages.filter(m => m.type === 'input').length;
+    f.control('notice', { code: 'screen_locked' });
+    f.tick(500);
+    f.video(2, 0, 'jpeg', 500000);
+    f.presented();
+    assert.equal(f.state.lockCover, false);
+    assert.equal(f.state.hasPicture, true);
+    f.viewer.input(enterKey);
+    assert.equal(inputs(), 0);
+    if (end === 'denied') {
+      status.resolve({ ...ready, permissionsReady: false, permissions: { screenRecording: false } });
+      await setImmediate();
+      assert.equal(f.state.issue, 'permission');
+      return;
+    }
+    status.reject(new Error('offline'));
+    await setImmediate();
+    f.tick(20000);
+    assert.equal(f.state.phase, 'live');
+    f.control('notice', { code: 'screen_unlocked' });
+    f.tick(1500);
+    if (end === 'fresh picture') {
+      f.video(3, 0, 'jpeg', 22000000);
+      f.presented();
+      f.viewer.input(enterKey);
+      assert.equal(inputs(), 1);
+    }
+    f.tick(13500);
+    assert.equal(f.state.phase, end === 'nothing' ? 'stopped' : 'live');
+    if (end === 'nothing') assert.equal(f.state.issue, 'permission');
+  });
+}
 
 test('live permission loss keeps video running and can be dismissed even when status arrives first', async t => {
   for (const statusFirst of [false, true]) {

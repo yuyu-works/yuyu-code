@@ -837,6 +837,11 @@ export class RemoteDesktopViewer {
     } else if (code === 'display_ready' && shown === 'capture_failed' && !this.closed && !this.missingDisplay) {
       if (!this.state.lockCover && !this.interruption?.awaitingDraw) this.interruption = undefined;
       if (!this.streaming() || this.presentation) this.deadline(15000);
+      else if (this.permissionCheck) {
+        // The draw this check waited for may have come during the failure.
+        this.permissionCheck.awaitingDraw = false;
+        this.waitForPermissionPicture();
+      }
     }
   }
 
@@ -945,10 +950,10 @@ export class RemoteDesktopViewer {
     const gap = this.interruption;
     const check = this.permissionCheck;
     const fresh = this.capture.watch(captureUs, now, gap ?? check);
-    if (check && !gap && !this.presentation && fresh && !check.awaitingDraw) {
+    if (check && fresh && !check.awaitingDraw) {
       check.awaitingDraw = true;
       // Keep the live surface and H.264 references, but exclude output queued before this packet.
-      this.output.resetDisplay(() => {
+      if (!gap && !this.presentation) this.output.resetDisplay(() => {
         if (this.permissionCheck !== check || !this.state.hasPicture) return;
         this.permissionCheck = undefined;
         this.timeout.stop();
@@ -1665,7 +1670,8 @@ export class RemoteDesktopViewer {
     const presented = (): void => {
       if (this.closed || this.missingDisplay || this.selecting !== undefined || this.presentation !== presented) return;
       if (this.interruption !== resuming || (this.state.lockCover && !this.pictureQueued)) return;
-      this.permissionCheck = undefined;
+      // An older host's lock lets a picture from before the check through. It proves nothing.
+      if (this.permissionCheck?.awaitingDraw) this.permissionCheck = undefined;
       this.state.lockCover = false;
       if (this.state.notice === 'screen_locked') this.state.notice = '';
       if (resuming) {
@@ -1686,6 +1692,7 @@ export class RemoteDesktopViewer {
       this.choices.displayId = unique;
       if (this.streaming() && !this.initialPicture) {
         this.timeout.stop();
+        if (this.permissionCheck) this.waitForPermissionPicture();
         this.publish();
         return;
       }
@@ -1695,6 +1702,7 @@ export class RemoteDesktopViewer {
       this.reportedScreen = this.state.screen;
       this.updateNotice('display_ready');
       this.live();
+      if (this.permissionCheck) this.waitForPermissionPicture();
     };
     this.presentation = presented;
     this.output.resetDisplay(presented, covering || resuming !== undefined);
