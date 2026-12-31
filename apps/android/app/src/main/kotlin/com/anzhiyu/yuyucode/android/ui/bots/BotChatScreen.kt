@@ -1924,8 +1924,8 @@ fun BotChatScreen(
                                 sending = preSessionState.sending || syncingGroup,
                                 onPickSuggestion = { promptText ->
                                     if (host.state.value.waitingForGroupPermissions(currentChat)) return@BotEmptyChatView
-                                    botComposer.updateDraft(promptText)
                                     botComposer.sendFirstChatMessage(
+                                        suggestion = promptText,
                                         bot = bot,
                                         chatId = activeChatId,
                                         agentOptions = hostState.agentOptions,
@@ -1980,9 +1980,8 @@ fun BotChatScreen(
                                 sending = isMainRunning || syncingGroup,
                                 onPickSuggestion = { promptText ->
                                     if (host.state.value.waitingForGroupPermissions(currentChat)) return@BotEmptyChatView
-                                    sessionModel.updateDraft(promptText)
                                     haptics.confirm()
-                                    sessionModel.send(steerNow = false)
+                                    sessionModel.sendSuggestion(promptText)
                                 },
                                 onAttachPhotos = { attachmentPickers.pickImages() },
                                 onAttachFiles = { attachmentPickers.pickFiles() },
@@ -3567,6 +3566,39 @@ fun BotChatScreen(
             onOpenArtifact = { artifactId -> onNavigate(AppRoute.Artifact(host.id, artifactId)) },
             onDismiss = { comparingDecision = null },
         )
+    }
+
+    val retryModeId by botComposer.retryModeId.collectAsState()
+    retryModeId?.let { id ->
+        val request = preSessionState.unsentStarts[id]
+        val agent = request?.agentId ?: request?.start?.agentId ?: bot.agentId
+        val option = hostState.agentOptions.singleOrNull { it.agentId == agent }?.config
+            ?.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
+        if (request == null || request.chatId != activeChatId || option == null ||
+            !hostOnline || syncingGroup || sessionModel != null
+        ) {
+            LaunchedEffect(id) { botComposer.dismissRetryMode() }
+        } else {
+            val previous = request.start?.mode
+            val limit = if (isOutsideGroup) bot.effectiveChatLevel(currentChat) else BotGrantLevel.FULL
+            PermissionModeSheet(
+                agentId = agent,
+                option = option.copy(value = ConfigValue.Text(previous.orEmpty())),
+                running = false,
+                isAllowed = { BotPermissionMode.isAllowed(agent, it, limit, hostState.effectiveVersion) },
+                footerNote = YuyuStrings.t("This choice applies only to the failed message. Tap Retry to send it."),
+                onSelect = { chosen ->
+                    val choice = option.choices.orEmpty().firstOrNull { it.value == chosen }
+                        ?: return@PermissionModeSheet
+                    scope.pickMode(host.app?.lock, agent, choice, previous) {
+                        if (!isOutsideGroup || groupConnection != null && host.botConnection === groupConnection) {
+                            botComposer.pickRetryMode(id, agent, option.id, chosen)
+                        }
+                    }
+                },
+                onDismiss = { botComposer.dismissRetryMode() },
+            )
+        }
     }
 
     val resend by botComposer.resend.collectAsState()

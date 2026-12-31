@@ -1054,6 +1054,7 @@ class BotAndSessionComposerParityTest {
         val bot = BotView(id = "bot-ops", name = "Ops", handle = "ops", agentId = "claude-code")
         val sendMainGate = CompletableDeferred<Unit>()
         val channel = FixtureChannel()
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
             .handle("bots.sendMain") {
                 sendMainGate.await()
                 YuyuJson.parseToJsonElement(

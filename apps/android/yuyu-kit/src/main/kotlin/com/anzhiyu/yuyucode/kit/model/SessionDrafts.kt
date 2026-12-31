@@ -91,6 +91,10 @@ data class BotUnsentStart(
     val start: BotChatStart? = null,
     /** Options set once the chat has its session. */
     val options: Map<String, ConfigValue> = emptyMap(),
+    /** Keep the original target even when start was implicit. */
+    val agentId: String? = null,
+    val modePick: BotModePick? = null,
+    val group: BotChatChannel? = null,
 )
 
 /** The native permission selector that supplied a first-message option. */

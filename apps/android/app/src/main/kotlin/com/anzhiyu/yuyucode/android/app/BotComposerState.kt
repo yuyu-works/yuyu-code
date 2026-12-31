@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentUploadRequest
 import com.anzhiyu.yuyucode.android.ui.composer.PendingComposerUpload
 import com.anzhiyu.yuyucode.android.ui.composer.formatAttachmentBatchError
@@ -402,8 +403,8 @@ class BotComposerController(
         val pending: PendingSend,
         val chatId: String?,
         val choices: String,
+        val start: BotUnsentStart,
         val unsentId: String? = null,
-        val start: BotUnsentStart? = null,
     ) {
         fun matches(cur: BotPreSessionState): Boolean = if (unsentId != null) {
             cur.unsent.any { it.id == unsentId && it.send == pending } && cur.unsentStarts[unsentId] == start
@@ -463,6 +464,11 @@ class BotComposerController(
                 if (receipt == SendReceipt.PROCESSING) {
                     if (!stillPolling(pending)) checkPendingSends()
                     onFailure(YuyuStrings.t("The computer is still processing your last message."))
+                    return@launch
+                }
+                val problem = firstSendProblem(host.state.value, attempt.start)
+                if (problem != null) {
+                    reportProblem(problem, attempt.unsentId, onFailure)
                     return@launch
                 }
                 // An explicit retry with identical choices can reuse the original id while
@@ -1033,16 +1039,95 @@ class BotComposerController(
         bot: BotView,
         chatId: String,
         agentOptions: List<AgentOptions>,
+        suggestion: String? = null,
         onSuccess: (sessionId: String) -> Unit = {},
         onFailure: (String) -> Unit = {},
     ) {
+        if (suggestion != null) {
+            val fingerprint = PendingSend.message(listOf(UserContent.Text(suggestion)))
+            val previous = state.value.unsent.firstOrNull {
+                it.send?.let { send -> send.unsure && send.message == fingerprint } == true
+            }
+            if (previous != null) {
+                retryUnsent(previous.id, onSuccess, onFailure)
+                return
+            }
+        }
         dispatchFirstSend(
             chatId = chatId,
             bot = bot,
             agentOptions = agentOptions,
+            suggestion = suggestion,
             onSuccess = onSuccess,
             onFailure = onFailure,
         )
+    }
+
+    private enum class FirstSendProblem(val key: String) {
+        OFFLINE("Computer is offline"),
+        SYNCING("Syncing group permissions"),
+        TARGET("This chat or agent has changed. Check the conversation before sending."),
+        MODE("This permission mode is unavailable in this chat. Choose another mode before sending."),
+    }
+
+    private val _retryModeId = MutableStateFlow<String?>(null)
+    internal val retryModeId = _retryModeId.asStateFlow()
+
+    internal fun dismissRetryMode() {
+        _retryModeId.value = null
+    }
+
+    private fun reportProblem(problem: FirstSendProblem, id: String?, onFailure: (String) -> Unit) {
+        if (id != null && problem == FirstSendProblem.MODE) _retryModeId.value = id
+        onFailure(YuyuStrings.t(problem.key))
+    }
+
+    private fun firstSendProblem(live: HostUiState, request: BotUnsentStart): FirstSendProblem? {
+        if (live.linkVisual != HostLinkVisual.Online) return FirstSendProblem.OFFLINE
+        val bot = live.bot(botId) ?: return if (
+            !live.hasSyncedBots && request.chatId == null && request.modePick == null &&
+            request.start?.mode == null && request.options.keys.none { it in legacyModeKeys }
+        ) null else FirstSendProblem.TARGET
+        val chat = request.chatId?.let(bot::chat)
+        val group = request.group
+        if (!live.hasSyncedBots && (group != null || chat?.isOutsideGroup == true)) return FirstSendProblem.SYNCING
+        if (request.chatId != null && request.chatId != "main" && chat == null) return FirstSendProblem.TARGET
+        if (group != null && (chat?.isOutsideGroup != true || chat.channel?.copy(chatTitle = null) != group)) {
+            return FirstSendProblem.TARGET
+        }
+        val agent = request.start?.agentId ?: bot.agentId
+        if (request.agentId != null && request.agentId != agent) return FirstSendProblem.TARGET
+        if (request.options.keys.any { it in legacyModeKeys || it == request.modePick?.optionId }) {
+            return FirstSendProblem.MODE
+        }
+        val mode = request.start?.mode
+        if (mode == null) return if (request.modePick == null) null else FirstSendProblem.MODE
+        val option = live.agentOptions.singleOrNull { it.agentId == agent }?.config
+            ?.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
+            ?: return FirstSendProblem.MODE
+        val limit = if (chat?.isOutsideGroup == true) bot.effectiveChatLevel(chat) else BotGrantLevel.FULL
+        val normalized = BotPermissionMode.normalizedPick(agent, mode, live.effectiveVersion)
+        return if ((request.modePick == null || request.modePick == BotModePick(agent, option.id)) &&
+            option.takes(ConfigValue.Text(normalized)) &&
+            BotPermissionMode.isAllowed(agent, normalized, limit, live.effectiveVersion)
+        ) null else FirstSendProblem.MODE
+    }
+
+    /** Change only this failed message, leaving the next draft and its picks alone. */
+    internal fun pickRetryMode(id: String, agentId: String, optionId: String, mode: String) {
+        _state.update { cur ->
+            val original = cur.unsentStarts[id] ?: return@update cur
+            val live = host.state.value
+            val agent = original.agentId ?: original.start?.agentId ?: live.bot(botId)?.agentId
+            if (agent != agentId || cur.sending) return@update cur
+            val updated = original.copy(
+                start = (original.start ?: BotChatStart(agentId = agentId)).copy(mode = mode),
+                modePick = BotModePick(agentId, optionId),
+                options = original.options.filterKeys { it !in legacyModeKeys && it != original.modePick?.optionId },
+            )
+            if (firstSendProblem(live, updated) != null) return@update cur
+            cur.copy(unsentStarts = cur.unsentStarts + (id to updated))
+        }
     }
 
     /** Retries a failed pre-session opening message via its original `bots.sendMain` / `bots.sendChat` route and start plan. */
@@ -1061,46 +1146,37 @@ class BotComposerController(
     ) {
         var target: UnsentMessage? = null
         var pending: BotUnsentStart? = null
-        var offline = false
         synchronized(uploadHandoffLock) {
             val cur = _state.value
             val found = cur.unsent.firstOrNull { it.id == id } ?: return
             val request = cur.unsentStarts[id] ?: return
             if (cur.sending || (checked != null && !checked.matches(cur))) return
-            val live = host.state.value
-            if (live.waitingForGroupPermissions(request.chatId?.let { live.bot(botId)?.chat(it) })) {
-                onFailure(YuyuStrings.t("Syncing group permissions"))
+            val prior = found.send
+            val choices = PendingSend.fingerprint(listOf(request.toString()))
+            if (prior?.unsure == true && checked == null) {
+                checkBeforeRetry(Resend(prior, request.chatId, choices, request, id), false, onSuccess, onFailure)
                 return
             }
-            if (!host.isOnline) {
-                offline = true
-            } else {
-                val prior = found.send
-                val choices = PendingSend.fingerprint(listOf(request.toString()))
-                if (prior?.unsure == true && checked == null) {
-                    checkBeforeRetry(Resend(prior, request.chatId, choices, id, request), false, onSuccess, onFailure)
-                    return
-                }
-                val send = prior?.takeIf { reuse } ?: PendingSend(
-                    scope = botId, message = PendingSend.message(found.content), options = choices,
-                )
-                target = found.copy(send = send)
-                pending = request
-                saveOnItsWay(
-                    cur.copy(unsent = cur.unsent.map { if (it.id == id) it.copy(send = send.copy(unsure = true)) else it }),
-                )
-                _state.update { latest ->
-                    latest.copy(
-                        unsent = latest.unsent.filterNot { it.id == id },
-                        unsentStarts = latest.unsentStarts - id,
-                        sending = true,
-                    )
-                }
+            val problem = firstSendProblem(host.state.value, request)
+            if (problem != null) {
+                reportProblem(problem, id, onFailure)
+                return
             }
-        }
-        if (offline) {
-            onFailure(YuyuStrings.t("Computer is offline"))
-            return
+            val send = prior?.takeIf { reuse } ?: PendingSend(
+                scope = botId, message = PendingSend.message(found.content), options = choices,
+            )
+            target = found.copy(send = send)
+            pending = request
+            saveOnItsWay(
+                cur.copy(unsent = cur.unsent.map { if (it.id == id) it.copy(send = send.copy(unsure = true)) else it }),
+            )
+            _state.update { latest ->
+                latest.copy(
+                    unsent = latest.unsent.filterNot { it.id == id },
+                    unsentStarts = latest.unsentStarts - id,
+                    sending = true,
+                )
+            }
         }
         val message = target ?: return
         val request = pending ?: return
@@ -1198,63 +1274,49 @@ class BotComposerController(
         onFailure: (String) -> Unit,
         checked: Resend? = null,
         reuse: Boolean = false,
+        suggestion: String? = null,
     ) {
-        var captured: Pair<BotPreSessionState, BotChatStartPlan>? = null
+        var captured: Pair<BotPreSessionState, BotUnsentStart>? = null
         var check: Resend? = null
-        var failure: String? = null
+        var problem: FirstSendProblem? = null
         synchronized(uploadHandoffLock) {
             _state.update { cur ->
                 captured = null
                 check = null
-                failure = null
+                problem = null
                 if (checked != null && !checked.matches(cur)) return@update cur
-                if (!cur.hasPayload || cur.sending || cur.uploading > 0) return@update cur
-                if (!host.isOnline) {
-                    failure = YuyuStrings.t("Computer is offline")
-                    return@update cur
-                }
+                val outgoing = if (suggestion == null) cur else cur.copy(
+                    draft = suggestion, attachments = emptyList(), pendingSend = null,
+                )
+                if (!outgoing.hasPayload || cur.sending || cur.uploading > 0) return@update cur
                 val live = host.state.value
-                val liveBot = live.bots.firstOrNull { it.id == botId }
-                val current = liveBot ?: bot
-                if (live.waitingForGroupPermissions(chatId?.let { current?.chat(it) ?: bot?.chat(it) })) {
-                    failure = YuyuStrings.t("Syncing group permissions")
-                    return@update cur
-                }
+                val current = live.bot(botId) ?: bot
                 val agent = current?.let { cur.effectiveAgentId(it) } ?: cur.agentId
                 val entries = live.agentOptions.takeIf { list -> list.any { it.agentId == agent } } ?: agentOptions
                 val plan = resolveStartPlan(cur, current, entries)
-                val message = PendingSend.message(cur.content())
+                val chat = chatId?.let { current?.chat(it) }
+                val modeKeys = cur.preSessionPicks.keys.filter { it in legacyModeKeys }
+                val request = BotUnsentStart(
+                    chatId = chatId,
+                    start = plan.start,
+                    options = plan.extraPostPicks,
+                    agentId = agent,
+                    modePick = cur.modePick ?: agent?.let { id -> modeKeys.firstOrNull()?.let { BotModePick(id, it) } },
+                    group = chat?.takeIf { it.isOutsideGroup }?.channel?.copy(chatTitle = null),
+                )
+                val message = PendingSend.message(outgoing.content())
                 val options = cur.picksFingerprint()
                 val awaiting = cur.pendingSend?.takeIf { it.unsure && it.scope == botId && it.message == message }
-                val mode = plan.start?.mode
-                val chat = chatId?.let { current?.chat(it) }
-                // A restored mode must be resolved as a start option, never deferred to a live session.
-                val allowed = when {
-                    mode == null -> cur.modePick == null && cur.preSessionPicks.keys.none { it in legacyModeKeys }
-                    liveBot == null || agent == null -> false
-                    chatId != null && chatId != "main" && chat == null -> false
-                    else -> {
-                        val option = live.agentOptions.singleOrNull { it.agentId == agent }?.config
-                            ?.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
-                        val limit = if (chat?.isOutsideGroup == true) liveBot.effectiveChatLevel(chat) else BotGrantLevel.FULL
-                        val normalized = BotPermissionMode.normalizedPick(agent, mode, live.effectiveVersion)
-                        option != null &&
-                            cur.preSessionPicks.keys.none { it in legacyModeKeys && it != option.id } &&
-                            (cur.modePick == null || cur.modePick == BotModePick(agent, option.id)) &&
-                            option.takes(ConfigValue.Text(normalized)) &&
-                            BotPermissionMode.isAllowed(agent, normalized, limit, live.effectiveVersion)
-                    }
-                }
                 if (awaiting != null && checked == null) {
-                    check = Resend(awaiting, chatId, options)
+                    check = Resend(awaiting, chatId, options, request)
                     return@update cur
                 }
-                if (!allowed) {
-                    failure = YuyuStrings.t("This permission mode is unavailable in this chat. Choose another mode before sending.")
-                    return@update cur
-                }
-                val send = PendingSend.next(cur.pendingSend.takeIf { reuse }, botId, message, options)
-                captured = cur.copy(pendingSend = send) to plan
+                problem = firstSendProblem(live, request)
+                if (modeKeys.any { it != request.modePick?.optionId }) problem = FirstSendProblem.MODE
+                if (problem != null) return@update cur
+                val send = PendingSend.next(outgoing.pendingSend.takeIf { reuse }, botId, message, options)
+                captured = outgoing.copy(pendingSend = send) to request
+                if (suggestion != null) return@update cur.copy(sending = true)
                 cur.copy(
                     draft = "",
                     attachments = emptyList(),
@@ -1264,34 +1326,35 @@ class BotComposerController(
                     sending = true,
                 )
             }
-            captured?.first?.let { saveOnItsWay(it.copy(pendingSend = it.pendingSend?.copy(unsure = true))) }
         }
         check?.let { checkBeforeRetry(it, false, onSuccess, onFailure) }
-        failure?.let { onFailure(it) }
-        val (sent, startPlan) = captured ?: return
-        val trimmed = sent.draft.trim()
-        val savedDraft = sent.draft
-        val savedAttachments = sent.attachments
-        val content = sent.content()
-        val unsentMessage = UnsentMessage(
-            text = trimmed,
-            content = content,
+        problem?.let { reportProblem(it, null, onFailure) }
+        val (sent, request) = captured ?: return
+        val message = UnsentMessage(
+            text = sent.draft.trim(),
+            content = sent.content(),
             createdAt = nowMs(),
             send = sent.pendingSend,
         )
+        synchronized(uploadHandoffLock) {
+            val pending = sent.pendingSend?.copy(unsure = true)
+            val saved = if (suggestion == null) sent.copy(pendingSend = pending) else _state.value.let {
+                it.copy(
+                    unsent = it.unsent + message.copy(send = pending),
+                    unsentStarts = it.unsentStarts + (message.id to request),
+                )
+            }
+            saveOnItsWay(saved)
+        }
         executeFirstSend(
             chatId = chatId,
-            text = trimmed,
-            content = content,
-            startPlan = startPlan,
-            unsentMessage = unsentMessage,
-            pendingRequest = BotUnsentStart(
-                chatId = chatId,
-                start = startPlan.start,
-                options = startPlan.extraPostPicks,
-            ),
-            restoreDraftIfEmpty = savedDraft,
-            restoreAttachmentsIfEmpty = savedAttachments,
+            text = message.text,
+            content = message.content,
+            startPlan = BotChatStartPlan(request.start, request.options),
+            unsentMessage = message,
+            pendingRequest = request,
+            restoreDraftIfEmpty = sent.draft.takeIf { suggestion == null },
+            restoreAttachmentsIfEmpty = sent.attachments,
             onSuccess = onSuccess,
             onFailure = onFailure,
         )

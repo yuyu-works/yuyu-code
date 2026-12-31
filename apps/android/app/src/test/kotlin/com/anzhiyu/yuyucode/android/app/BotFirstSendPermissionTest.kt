@@ -413,4 +413,136 @@ class BotFirstSendPermissionTest {
         assertTrue(sent.isEmpty())
         assertEquals(BotModePick("qoder", "__mode"), composer.state.value.modePick)
     }
+
+    private suspend fun revokeMode() {
+        options = modeOptions("codex", "mode", "read-only")
+        host.refreshAgentOptions().getOrThrow()
+    }
+
+    private fun suggest() {
+        composer.sendFirstChatMessage(groupBot, group.id, options, suggestion = "Suggestion")
+    }
+
+    @Test
+    fun invalidSuggestionKeepsTextAndAttachment() = withDraft {
+        pick("workspace-write")
+        revokeMode()
+        val before = composer.state.value
+        suggest()
+        assertTrue(sent.isEmpty())
+        assertEquals(before, composer.state.value)
+    }
+
+    @Test
+    fun suggestionHasNoEditorAttachmentAndMigratesTheDraft() = withDraft {
+        suggest()
+        val request = sent.single()
+        assertEquals("Suggestion", request.str("text"))
+        assertEquals(1, (request["content"] as kotlinx.serialization.json.JsonArray).size)
+        val migrated = host.sessionModel("s").state.value
+        assertEquals("Original", migrated.draft)
+        assertEquals(listOf(file), migrated.attachments)
+    }
+
+    private suspend fun failFirstSend() {
+        val sending = CompletableDeferred<Unit>()
+        channel.handle("bots.sendChat") {
+            sent.add(it)
+            sending.await()
+            throw HostRpcException("internal", "Refused")
+        }
+        pick("workspace-write")
+        send()
+        composer.updateDraft("Next")
+        sending.complete(Unit)
+        assertEquals(1, composer.state.value.unsent.size)
+    }
+
+    @Test
+    fun retryPreservesTheFailedItemUntilItHasItsOwnValidMode() = withDraft {
+        failFirstSend()
+        revokeMode()
+        val before = composer.state.value
+        val id = before.unsent.single().id
+        composer.retryUnsent(id)
+        assertEquals(1, sent.size)
+        assertEquals(before, composer.state.value)
+        assertEquals(id, composer.retryModeId.value)
+        composer.pickRetryMode(id, "codex", "mode", "read-only")
+        val updated = composer.state.value
+        assertEquals(before.preSessionPicks, updated.preSessionPicks)
+        assertEquals(before.unsent, updated.unsent)
+        assertEquals("Next", updated.draft)
+        composer.retryUnsent(id)
+        assertEquals(2, sent.size)
+        assertEquals("read-only", sent.last().obj("start").str("mode"))
+        assertEquals(sent.first()["content"], sent.last()["content"])
+    }
+
+    @Test
+    fun sendNowRechecksTheGroupLimit() = withDraft {
+        failFirstSend()
+        live = groupBot.copy(channels = mapOf("plugin:tg:bot" to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.READ)))
+        host.refreshBots().getOrThrow()
+        val before = composer.state.value
+        composer.retryNextUnsent()
+        assertEquals(1, sent.size)
+        assertEquals(before, composer.state.value)
+    }
+
+    @Test
+    fun retryChecksTheOriginalGroupEvenWhenAnotherUsesItsId() = withDraft {
+        failFirstSend()
+        live = groupBot.copy(chats = listOf(group.copy(channel = BotChatChannel("plugin:tg:bot", chatId = "other"))))
+        host.refreshBots().getOrThrow()
+        val before = composer.state.value
+        composer.retryNextUnsent()
+        assertEquals(1, sent.size)
+        assertEquals(before, composer.state.value)
+    }
+
+    @Test
+    fun uncertainFailedItemChecksReceiptBeforeReselecting() = withDraft {
+        val gate = CompletableDeferred<Unit>()
+        channel.handle("bots.sendChat") {
+            sent.add(it)
+            gate.await()
+            throw HostRpcException("timeout", "No answer")
+        }
+        pick("workspace-write")
+        send()
+        composer.updateDraft("Next")
+        gate.complete(Unit)
+        revokeMode()
+        val before = composer.state.value
+        val id = before.unsent.single().id
+        checks.clear()
+        composer.retryNextUnsent()
+        assertEquals(listOf(sent.single().str("requestId")), checks)
+        assertEquals(before, composer.state.value)
+        assertEquals(id, composer.retryModeId.value)
+        assertNull(composer.resend.value)
+        composer.pickRetryMode(id, "codex", "mode", "read-only")
+        composer.retryUnsent(id)
+        val prompt = requireNotNull(composer.resend.value)
+        channel.respondJson("sessions.checkSend", """{"sent":true}""")
+        composer.confirmResend(prompt)
+        assertTrue(composer.state.value.unsent.isEmpty())
+        assertEquals("Next", composer.state.value.draft)
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun repeatingAnUncertainSuggestionDoesNotBypassItsReceipt() = withDraft {
+        channel.handle("bots.sendChat") {
+            sent.add(it)
+            throw HostRpcException("timeout", "No answer")
+        }
+        channel.respondJson("sessions.checkSend", """{"sent":false,"pending":true}""")
+        suggest()
+        suggest()
+        assertEquals(1, sent.size)
+        assertEquals(sent.single().str("requestId"), composer.state.value.unsent.single().send?.requestId)
+        assertEquals("Original", composer.state.value.draft)
+    }
 }
