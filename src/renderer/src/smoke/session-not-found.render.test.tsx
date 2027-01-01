@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotUnavailable } from '@renderer/features/bots/bot-unavailable'
 import { BotDispatchEntry } from '@renderer/features/session/entries/bot-dispatch-entry'
+import { loadMarkdown } from '@renderer/features/session/markdown/preload'
+import { SafeMarkdown } from '@renderer/features/session/markdown/safe-markdown'
 import { SessionView } from '@renderer/features/session/session-view'
 import { openStepSession } from '@renderer/features/tasks/model'
 import { allPanes } from '@renderer/features/split/layout'
@@ -141,6 +143,57 @@ describe('SessionView missing and unknown-host recovery (#11158)', () => {
     expect(kind()).toBe('loading')
     act(() => useHostsStore.setState({ status: { ...status, hosts: null, keyFailed: true } }))
     expect(kind()).toBe('unavailable')
+  })
+
+  it('treats hostsReadFailed as unreadable across Bot, Session, and Markdown links without spinning', async () => {
+    await loadMarkdown()
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({ status: { ...status, hosts: null, hostsReadFailed: false } })
+
+    const { container } = render(
+      <TooltipProvider>
+        <BotUnavailable
+          hostId={HOST_A}
+          hostName="Box A"
+          offline={false}
+          hostLoading={false}
+          botsLoaded
+          retrying={false}
+          onRetry={() => {}}
+        />
+        <SessionView sessionId={`kettu-host:${HOST_A}:job`} embedded />
+        <div data-md-ref>
+          <SafeMarkdown markdown={`[Other](yuyu://session/${HOST_A}/job)`} inboxHostId={null} />
+        </div>
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const botKind = () =>
+      container.querySelector('[data-bot-unavailable]')?.getAttribute('data-bot-unavailable')
+    expect(botKind()).toBe('loading')
+
+    act(() =>
+      useHostsStore.setState({
+        status: { ...status, hosts: null, hostsReadFailed: true, keyFailed: false },
+      }),
+    )
+    await settle()
+
+    // Bot page stops spinning and falls back to unavailable with Retry.
+    expect(botKind()).toBe('unavailable')
+    expect(container.querySelector('[data-bot-unavailable]')?.textContent).toContain(
+      'Bot temporarily unavailable',
+    )
+    // Session page settles to an alert without claiming the computer is unpaired.
+    const alertText = screen.getByRole('alert').textContent ?? ''
+    expect(alertText).toContain("Couldn't open this session")
+    expect(alertText).not.toContain('not paired')
+    // Markdown link stays clickable rather than claiming not paired.
+    const mdRef = container.querySelector('[data-md-ref]')!
+    expect(mdRef.querySelector('[title*="not paired"]')).toBeNull()
+    expect(mdRef.querySelector('button')?.textContent).toBe('Other')
   })
 
   it('explains an unpaired session without probing another computer', async () => {
