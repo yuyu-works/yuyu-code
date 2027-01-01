@@ -163,6 +163,8 @@ final class HostModel: Identifiable {
   private(set) var cachedPermissionCountByProject: [String?: Int] = [:]
   private(set) var cachedOverviewBadge = 0
   private(set) var cachedReadyCount = 0
+  /// 当前宿主机上处于等待用户审批的 Bot 对话会话（`bot_main`，含已上报的 `bot_work_request` 与授权请求）。
+  private(set) var waitingBotMainSessions: [SessionSummary] = []
   private(set) var projects: [Project] = []
   /// The No project group's orders; nil until a host that keeps them has said.
   private(set) var noProject: NoProject?
@@ -457,11 +459,19 @@ final class HostModel: Identifiable {
       summaryRevision = cache.summaryRevision
       let before = summaries
       summaries = cache.summaries
+      var waitingBotMainTouched = false
       for id in changed ?? Set(before.keys).union(summaries.keys) where before[id] != summaries[id] {
         summaryById[id] = summaries[id]
         touched.insert(id)
+        if WaitingBotMainSessions.matches(before[id]) || WaitingBotMainSessions.matches(summaries[id]) {
+          waitingBotMainTouched = true
+        }
         if HomeTreeIndex.moves(before[id], summaries[id]) { moved = true }
         if let old = before[id], let new = summaries[id] { readAhead?.changed(from: old, to: new) }
+      }
+      if waitingBotMainTouched {
+        let nextWaiting = WaitingBotMainSessions.list(in: summaries)
+        if waitingBotMainSessions != nextWaiting { waitingBotMainSessions = nextWaiting }
       }
       if changed == nil {
         summaryMutationSeq += 1
@@ -1751,14 +1761,6 @@ final class HostModel: Identifiable {
   }
 
   // MARK: Bots
-
-  /// 当前宿主机上处于等待用户审批的 Bot 对话会话（`bot_main`，含已上报的 `bot_work_request` 与授权请求）。
-  var waitingBotMainSessions: [SessionSummary] {
-    summaries.values.filter {
-      $0.archivedAt == nil && $0.origin == .botMain && $0.waits
-    }
-    .sorted { $0.updatedAt > $1.updatedAt }
-  }
 
   func bot(_ id: String) -> BotView? {
     botById[id]
