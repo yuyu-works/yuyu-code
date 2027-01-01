@@ -157,7 +157,7 @@ export function inboxBotSenderName(
     const localName = (store.botById(hostId, resolved.id)?.name ?? '').trim();
     if (localName.length > 0) return localName;
   }
-  if (session !== undefined && botRef !== undefined) {
+  if (session !== undefined && botRef !== undefined && botRef.botId === resolved.id) {
     const remoteName = (store.resolveBotForSession(session.hostId, botRef)?.name ?? '').trim();
     if (remoteName.length > 0) return remoteName;
     const refName = botRef.botName?.trim() ?? '';

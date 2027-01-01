@@ -692,4 +692,23 @@ test('inbox list and detail show Bot name for local and cross-host Bot work with
     const detailItem = reviewMod.inboxReviewItem(store, 'a', store.inboxThreads()[0].latest);
     assert.equal(reviewMod.reviewItemSubtitle(detailItem, true), 'Codex · My task · Mac');
   }
+
+  // 6. Session belonging to a different Bot ID must not lend its live or saved botName.
+  {
+    const store = makeStore(
+      [{ id: 'a', name: 'Mac', signal: 'connected' }, { id: 'b', name: 'Linux', signal: 'connected' }],
+      [{ id: 'other-bot', hostId: 'a', name: 'Wrong Live Bot', agentId: 'claude-code' }],
+      [{
+        id: 'b/work-s', hostId: 'b', title: 'Remote work', origin: 'bot_work', phase: 'running',
+        updatedAt: 10, pendingRequestCount: 0,
+        bot: { botId: 'other-bot', role: 'work', homeHostId: 'a', botName: 'Wrong Saved Bot' },
+      }],
+      { b: [botMsg('m-mismatch')] },
+    );
+    const page = Object.assign(new NeedPage.struct(), { store, language: 'en' });
+    const [row] = page.read().messages;
+    assert.ok(row.detail.startsWith('Build release · Linux · '), row.detail);
+    const detailItem = reviewMod.inboxReviewItem(store, 'b', store.inboxThreads()[0].latest);
+    assert.equal(reviewMod.reviewItemSubtitle(detailItem, true), 'Codex · app · Linux');
+  }
 });
