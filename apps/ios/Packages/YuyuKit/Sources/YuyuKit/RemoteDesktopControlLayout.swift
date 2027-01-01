@@ -358,4 +358,31 @@ public enum RemoteDesktopShortcutCapLayout {
     let scale = bestMax <= limit || bestMax <= 0 ? 1 : max(minScale, min(1, limit / bestMax))
     return WindowsPlan(breakAt: bestBreak, scale: scale)
   }
+
+  /// Widens every cap uniformly by `0...maxExtra` when a horizontal row overflows so the last
+  /// visible cap peeks 30%–70% past the trailing edge as a scroll hint.
+  public static func stripWidths(
+    natural: [CGFloat],
+    room: CGFloat,
+    gap: CGFloat = 6,
+    padding: CGFloat = 8,
+    maxExtra: Int = 32
+  ) -> [CGFloat] {
+    guard !natural.isEmpty, room > 0 else { return natural }
+    let total = natural.reduce(0, +) + gap * CGFloat(natural.count - 1) + 2 * padding
+    if total <= room { return natural }
+    for step in 0...max(0, maxExtra) {
+      let extra = CGFloat(step)
+      var x = padding
+      for width in natural {
+        let widened = width + extra
+        guard widened > 0 else { continue }
+        let seen = (room - x) / widened
+        if (0.3...0.7).contains(seen) { return natural.map { $0 + extra } }
+        x += widened + gap
+        if x >= room { break }
+      }
+    }
+    return natural
+  }
 }

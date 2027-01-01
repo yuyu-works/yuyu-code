@@ -95,17 +95,19 @@ struct ShortcutKeyCapsView: View {
           macIcons(size: plan.iconSize, spacing: 1.5)
           Text(verbatim: mainFace)
             .font(mainFont)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: compactWidth)
         }
       } else {
         HStack(spacing: 1.5) {
           macIcons(size: plan.iconSize, spacing: 1.5)
           Text(verbatim: mainFace)
             .font(mainFont)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
         }
+        .frame(maxWidth: compactWidth)
       }
     } else {
       HStack(spacing: 3) {
@@ -142,16 +144,20 @@ struct ShortcutKeyCapsView: View {
       if let split = plan.breakAt {
         VStack(spacing: 1) {
           Text(verbatim: segments[..<split].joined())
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
           Text(verbatim: segments[split...].joined())
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
         }
         .font(scaledFont)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: compactWidth)
       } else {
         Text(verbatim: segments.joined())
           .font(scaledFont)
-          .multilineTextAlignment(.center)
-          .fixedSize(horizontal: false, vertical: true)
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+          .frame(maxWidth: compactWidth)
       }
     } else {
       Text(verbatim: key.symbol(isMac: false, space: space))
@@ -221,7 +227,10 @@ struct RemoteDesktopShortcutBar: View {
   var body: some View {
     let items = stream.shortcuts.handItems
     let mac = stream.hostIsMacOS
-    let stack = sideways ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+    let stack =
+      sideways
+      ? AnyLayout(VStackLayout(spacing: 6))
+      : AnyLayout(ShortcutStripRowLayout(room: bounds.width, gap: 6, padding: 8))
     ZStack(alignment: .topLeading) {
       if overPicture { ground.transition(.opacity) }
       ScrollView(sideways ? .vertical : .horizontal) {
@@ -241,7 +250,6 @@ struct RemoteDesktopShortcutBar: View {
             .accessibilityLabel(Text("Shortcut, \(spoken)", tableName: "Yuyu"))
           }
         }
-        .padding(.horizontal, sideways ? 0 : 8)
         .frame(minHeight: sideways ? nil : bounds.height)
       }
       .scrollBounceBehavior(.basedOnSize)
@@ -291,7 +299,7 @@ struct RemoteDesktopShortcutBar: View {
     } else {
       ShortcutItemFace(item: item, isMac: mac, fontSize: 14, iconSize: 17)
         .padding(.horizontal, 13)
-        .frame(minWidth: 60, minHeight: bounds.height)
+        .frame(minWidth: 60, maxWidth: .infinity, minHeight: bounds.height)
     }
   }
 }
@@ -311,5 +319,61 @@ private struct ShortcutKeyCapStyle: ButtonStyle {
       .contentShape(Rectangle())
       .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
       .animation(configuration.isPressed ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
+  }
+}
+
+/// Lays out the horizontal at-hand row using natural cap widths when everything fits, or widens
+/// every cap uniformly via `RemoteDesktopShortcutCapLayout.stripWidths` so the last visible cap
+/// peeks past the trailing edge as a scroll hint.
+private struct ShortcutStripRowLayout: Layout {
+  let room: CGFloat
+  var gap: CGFloat = 6
+  var padding: CGFloat = 8
+
+  struct Cache {
+    var widths: [CGFloat] = []
+    var height: CGFloat = 0
+  }
+
+  func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+    guard !subviews.isEmpty else {
+      cache = Cache()
+      return .zero
+    }
+    var natural: [CGFloat] = []
+    let proposedHeight = proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? 0
+    var maxHeight = proposedHeight
+    natural.reserveCapacity(subviews.count)
+    for subview in subviews {
+      let size = subview.sizeThatFits(.unspecified)
+      natural.append(size.width)
+      maxHeight = max(maxHeight, size.height)
+    }
+    let widths = RemoteDesktopShortcutCapLayout.stripWidths(
+      natural: natural, room: room, gap: gap, padding: padding)
+    cache = Cache(widths: widths, height: maxHeight)
+    let totalWidth = widths.reduce(0, +) + gap * CGFloat(widths.count - 1) + 2 * padding
+    return CGSize(width: totalWidth, height: maxHeight)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+    guard !subviews.isEmpty else { return }
+    let widths =
+      cache.widths.count == subviews.count
+      ? cache.widths
+      : RemoteDesktopShortcutCapLayout.stripWidths(
+        natural: subviews.map { $0.sizeThatFits(.unspecified).width },
+        room: room, gap: gap, padding: padding)
+    var x = bounds.minX + padding
+    for (index, subview) in subviews.enumerated() {
+      let width = widths[index]
+      subview.place(
+        at: CGPoint(x: x, y: bounds.midY),
+        anchor: .leading,
+        proposal: ProposedViewSize(width: width, height: bounds.height))
+      x += width + gap
+    }
   }
 }

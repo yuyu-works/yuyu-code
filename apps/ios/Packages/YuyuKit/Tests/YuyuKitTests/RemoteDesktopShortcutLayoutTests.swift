@@ -292,4 +292,59 @@ import Testing
     #expect(Cap.windowsSegments(for: .init(code: "MetaLeft"), space: "Space") == ["Win"])
     #expect(Cap.windows(segmentWidths: [80, 120], availableWidth: width) == .init(breakAt: 1, scale: 0.6))
   }
+
+  @Test func horizontalStripWidensOverflowingCapsToPeekAtEdge() {
+    typealias Cap = RemoteDesktopShortcutCapLayout
+    let gap: CGFloat = 6
+    let padding: CGFloat = 8
+    let rooms: [CGFloat] = [375, 393, 430]
+
+    func peekingFraction(widths: [CGFloat], room: CGFloat) -> CGFloat? {
+      var x = padding
+      for width in widths {
+        let seen = (room - x) / width
+        if seen > 0 && seen < 1 { return seen }
+        x += width + gap
+        if x >= room { break }
+      }
+      return nil
+    }
+
+    // 1 and 3 caps fit inside 375, 393, and 430 without changing any width.
+    let one: [CGFloat] = [84]
+    let three: [CGFloat] = [84, 112, 76]
+    for room in rooms {
+      #expect(Cap.stripWidths(natural: one, room: room, gap: gap, padding: padding) == one)
+      #expect(Cap.stripWidths(natural: three, room: room, gap: gap, padding: padding) == three)
+    }
+
+    // 5 caps on SE 375 where the 4th cap naturally sits flush at the right edge (~92% visible):
+    // stripWidths widens every cap uniformly so the trailing visible cap peeks 30%–70%.
+    let seFive: [CGFloat] = [84, 112, 76, 84, 84]
+    let seResult = Cap.stripWidths(natural: seFive, room: 375, gap: gap, padding: padding)
+    let seExtras = zip(seResult, seFive).map { $0 - $1 }
+    #expect(seExtras.allSatisfy { $0 == seExtras[0] && $0 > 0 && $0 <= 32 })
+    let seSeen = peekingFraction(widths: seResult, room: 375)
+    #expect(seSeen.map { (0.3...0.7).contains($0) } == true)
+
+    // 5 and 12 overflowing caps across 375, 393, and 430 widths: uniform 0...32 extra and 30%–70% peek.
+    let twelve: [CGFloat] = [84, 112, 76, 84, 84, 96, 68, 104, 80, 92, 72, 88]
+    for natural in [seFive, twelve] {
+      for room in rooms {
+        let fitted = Cap.stripWidths(natural: natural, room: room, gap: gap, padding: padding)
+        let extras = zip(fitted, natural).map { $0 - $1 }
+        #expect(extras.allSatisfy { $0 == extras[0] && $0 >= 0 && $0 <= 32 })
+        let seen = peekingFraction(widths: fitted, room: room)
+        #expect(seen.map { (0.3...0.7).contains($0) } == true)
+      }
+    }
+
+    // When natural widths already peek within 30%–70%, extra is 0 and widths stay untouched.
+    let alreadyPeeking: [CGFloat] = [90, 110, 100, 100, 80]
+    #expect(Cap.stripWidths(natural: alreadyPeeking, room: 375, gap: gap, padding: padding) == alreadyPeeking)
+
+    // When no extra in 0...32 can land in 30%–70%, falls back cleanly to natural widths.
+    let unfixable: [CGFloat] = [2000, 2000]
+    #expect(Cap.stripWidths(natural: unfixable, room: 375, gap: gap, padding: padding) == unfixable)
+  }
 }
