@@ -508,11 +508,18 @@ export async function installSkill(
       })
     } else if (!options?.silentToast) {
       const name = skillName(scope, entry)
-      const undo = () =>
-        void removeSkill(scope, entry.id, { quiet: true }).catch((e: unknown) =>
-          warn(t('toast.changeFailed', { name, error: errorMessage(e) })),
-        )
-      agentItemReady(scope, name, entry.agents, had ? undefined : undo)
+      if (!entry.on) {
+        readyToast(t('market.get.installed', { name }), t('market.is.off'), {
+          label: t('market.do.turnOn'),
+          onClick: () => void setSkillOn(scope, entry.id, true),
+        })
+      } else {
+        const undo = () =>
+          void removeSkill(scope, entry.id, { quiet: true }).catch((e: unknown) =>
+            warn(t('toast.changeFailed', { name, error: errorMessage(e) })),
+          )
+        agentItemReady(scope, name, entry.agents, had ? undefined : undo)
+      }
     }
     return true
   } catch (e) {

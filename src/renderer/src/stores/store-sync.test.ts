@@ -17441,6 +17441,57 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     )
 
+    it.each([false, true])(
+      'offers to turn on a reinstalled skill only when it is off (on: %s)',
+      async (on) => {
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const { applyListEdit } = await import('@shared/settings')
+        const { applyLanguage, i18n } = await import('@renderer/lib/i18n')
+        const { installSkill, keptSkills } = await import('@renderer/features/marketplace/actions')
+        const { readyWho } = await import('@renderer/features/marketplace/ready')
+        await applyLanguage('zh-CN')
+        const t = i18n.getFixedT(null, 'marketplace')
+        const kept: typeof notesSkill = {
+          ...notesSkill,
+          id: 'github:example/notes',
+          source: 'github',
+          origin: 'https://github.com/example/notes',
+          version: 'abc123',
+          projects: { mode: 'only', paths: ['/work'] },
+          on,
+        }
+        const { useSettingsStore } = LOCAL_SCOPE
+        const { settings } = useSettingsStore.getState()
+        useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...settings.marketplace, skills: [kept] } },
+          async update({ marketplace }) {
+            const skills = applyListEdit(keptSkills(LOCAL_SCOPE), marketplace!.skillsEdit!)
+            useSettingsStore.setState({
+              settings: { ...settings, marketplace: { ...settings.marketplace, skills } },
+            })
+          },
+        })
+        hostMock.mockResolvedValueOnce({ ...kept, projects: undefined, agents: 'all', on: true })
+        const source = { kind: 'github' as const, url: kept.origin }
+        expect(await installSkill(LOCAL_SCOPE, source, 'all', kept.origin)).toBe(true)
+        expect(keptSkills(LOCAL_SCOPE)).toEqual([kept])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const [title, action, notice] = toastMock.mock.calls[0]!
+        expect(title).toBe(t('market.get.installed', { name: kept.displayName }))
+        expect(notice.secondaryAction).toBeUndefined()
+        if (on) {
+          expect(notice.description).toBe(readyWho(null, kept.agents))
+          expect(action.label).toBe(t('market.get.tryIt'))
+          return
+        }
+        expect.soft(notice.description).toBe('已停用')
+        expect(action.label).toBe('启用')
+        action.onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(keptSkills(LOCAL_SCOPE)).toEqual([{ ...kept, on: true }])
+      },
+    )
+
     async function botWithTool(
       item: import('@shared/bot-tools').BotToolItem,
       writes: string[],
