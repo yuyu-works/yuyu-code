@@ -4,7 +4,7 @@ import * as names from '../main/ets/yuyu/parity/UsageNames.ts';
 import * as quota from '../main/ets/yuyu/parity/QuotaBoard.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
 import * as limits from '../main/ets/state/UsageLimitsModel.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
@@ -1016,4 +1016,129 @@ test('usageTileRing helpers format stopped, login, reading, unread, used and rem
     assert.equal(tileModel.usageTileRingEmpty(items[4]), true);
     assert.equal(tileModel.usageTileRingLabel(items[4], 'en'), '–');
   }
+});
+
+
+test('usage top tiles stretch side-by-side with minHeight 156, stack for large text, and render accessible spark and rings', async () => {
+  const store = storeFor([a], await reading([a]));
+  store.usageLimits.cards = fakeAccounts(15);
+  const page = open(usagePage(), { store, openQuota: true, palette: { limitOk: '#2A78D6', lineStrong: '#29000000' }, widthVp: 360 });
+  const text = textOn(page);
+  assert.match(text, /\+12/);
+  // Side-by-side Flex uses ItemAlign.Stretch and tiles enforce minHeight 156.
+  const flexNodes = all(page, 'Flex');
+  assert.ok(flexNodes.length >= 1);
+  const columns = all(page, 'Column');
+  const tileColumns = columns.filter(set => set.constraintSize?.[0]?.minHeight === 156 && set.accessibilitySelected !== undefined);
+  assert.equal(tileColumns.length, 2, 'both tiles must have minHeight 156');
+  assert.equal(tileColumns[0].justifyContent?.[0], 'FlexAlign.SpaceBetween');
+  assert.equal(tileColumns[1].justifyContent?.[0], 'FlexAlign.SpaceBetween');
+  // Sparkline canvas has accessibilityLevel no; rings container hides descendants from screen reader.
+  const sparkCanvas = all(page, 'Canvas').find(set => set.width?.[0] === '100%' && set.height?.[0] === 34);
+  assert.ok(sparkCanvas, 'usage sparkline Canvas (height 34) must be rendered');
+  assert.equal(sparkCanvas.accessibilityLevel?.[0], 'no');
+  const hiddenRingRow = all(page, 'Row').find(set => set.accessibilityLevel?.[0] === 'no-hide-descendants');
+  assert.ok(hiddenRingRow, 'quota rings row must hide descendants from screen reader');
+
+  // Stacked when textSizeIndex > 3 (step 5 at 360vp shows 5 rings + "+10").
+  page.textSizeIndex = 5;
+  assert.match(textOn(page), /\+10/);
+
+  // Hidden account names do not affect rings or leak account names.
+  page.textSizeIndex = 2;
+  page.toggleNames();
+  const masked = textOn(page);
+  assert.match(masked, /\+12/);
+  assert.doesNotMatch(masked, /Fixture|@example\.invalid/);
+
+  // Balance-only mode hides rings.
+  store.usageLimits = { cards: [], unreported: [] };
+  store.usageLimitsPhase = 'empty';
+  store.hostProvidersByHost = { a: [{ id: 'p', enabled: true, name: 'DeepSeek', balanceReader: 'deepseek',
+    balance: { total: 20, currency: 'CNY' } }] };
+  page.update();
+  assert.equal(page.lastBalance, true);
+  assert.equal(all(page, 'Row').find(set => set.accessibilityLevel?.[0] === 'no-hide-descendants'), undefined);
+
+  // Zero usage omits sparkline Canvas without leaving a placeholder.
+  const emptyPage = open(usagePage(), { store: storeFor([a], await reading([a], '', true)), palette: {}, widthVp: 360 });
+  assert.equal(all(emptyPage, 'Canvas').find(set => set.width?.[0] === '100%' && set.height?.[0] === 34), undefined);
+});
+
+test('quota tile rings show stopped, login, reading, unread, used and left states on the page', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const store = storeFor([a], await reading([a]));
+  const cards = fakeAccounts(5);
+  cards[0].subscription = { renews: false, stoppedAt: now };
+  cards[1].loginRequired = true;
+  cards[2].limits = [{ ...plan, usedPercent: 30, resetsAt: now + 3600000 }];
+  cards[3].state = 'reading';
+  cards[3].limits = [];
+  cards[4].state = 'failed';
+  cards[4].limits = [];
+  store.usageLimits.cards = cards;
+  const page = open(usagePage(), { store, openQuota: true, palette: {}, widthVp: 760, language: 'zh-CN' });
+  const zhText = textOn(page);
+  assert.match(zhText, /停了/);
+  assert.match(zhText, /登录/);
+  assert.match(zhText, /30%/);
+  assert.match(zhText, /…/);
+  assert.match(zhText, /–/);
+
+  // Switch to English + remaining display mode.
+  page.language = 'en';
+  store.planLimitDisplayMode = 'left';
+  page.update();
+  const enText = textOn(page);
+  assert.match(enText, /Ended/);
+  assert.match(enText, /Sign in/);
+  assert.match(enText, /70%/);
+  assert.match(enText, /…/);
+  assert.match(enText, /–/);
+  const marks = all(page, 'AgentMark');
+  assert.ok(marks.some(set => set.grayscale?.[0] === 1 && set.opacity?.[0] === 0.45), 'blocked ring icon must be gray and dimmed');
+  assert.ok(marks.some(set => set.grayscale?.[0] === 0 && set.opacity?.[0] === 1), 'normal ring icon must keep full color and opacity');
+});
+
+test('quota tile rings follow sort changes (reset and custom) and cache ordering for 1000 accounts', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const store = storeFor([a], await reading([a]));
+  const cards = fakeAccounts(4);
+  // Make risk order distinct from soonest-reset order and custom order.
+  cards[0].limits = [{ ...plan, usedPercent: 95, resetsAt: now + 4 * 3600000 }];
+  cards[1].limits = [{ ...plan, usedPercent: 15, resetsAt: now + 1 * 3600000 }];
+  cards[2].limits = [{ ...plan, usedPercent: 50, resetsAt: now + 3 * 3600000 }];
+  cards[3].limits = [{ ...plan, usedPercent: 30, resetsAt: now + 2 * 3600000 }];
+  store.usageLimits.cards = cards;
+  const page = open(usagePage(), { store, openQuota: true, palette: {}, widthVp: 760 });
+  assert.deepEqual(page.tileRings.map(item => item.id), page.cards().map(card => card.key));
+  assert.deepEqual(page.tileRings.map(item => item.id), [cards[0].key, cards[2].key, cards[3].key, cards[1].key]);
+
+  // Switch to soonest reset -> order follows reset time.
+  page.selectSort('reset');
+  assert.deepEqual(page.tileRings.map(item => item.id), [cards[1].key, cards[3].key, cards[2].key, cards[0].key]);
+
+  // Switch to custom order -> order follows saved keys.
+  page.ids = new Map(cards.map((card, i) => [card.key, 'id-' + i]));
+  page.saved = ['id-3', 'id-1', 'id-0', 'id-2'].join('\n');
+  page.selectSort('custom');
+  assert.deepEqual(page.tileRings.map(item => item.id), [cards[3].key, cards[1].key, cards[0].key, cards[2].key]);
+
+  // 1000 accounts: repeated renders do not re-sort quota.list.
+  const bigStore = storeFor([a], await reading([a]));
+  bigStore.usageLimits.cards = fakeAccounts(1000);
+  const bigPage = open(usagePage(), { store: bigStore, openQuota: true, palette: {}, widthVp: 360 });
+  let listCalls = 0;
+  const origList = bigPage.quota.list.bind(bigPage.quota);
+  bigPage.quota.list = (...args) => { listCalls++; return origList(...args); };
+  textOn(bigPage);
+  bigPage.widthVp = 390;
+  textOn(bigPage);
+  bigPage.changePart(true);
+  textOn(bigPage);
+  bigPage.changePart(false);
+  textOn(bigPage);
+  assert.equal(listCalls, 0, 'redraws without quota/sort/custom change must not re-sort 1000 accounts');
+  bigPage.selectSort('reset');
+  assert.ok(listCalls >= 1, 'sort change must recompute tile preview');
 });
