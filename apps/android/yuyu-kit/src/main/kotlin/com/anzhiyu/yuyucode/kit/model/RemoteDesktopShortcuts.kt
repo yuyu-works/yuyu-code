@@ -28,7 +28,7 @@ private val common = mapOf(
 )
 private val special = mapOf(
     "Tab" to ("⇥" to "Tab"),
-    "Escape" to ("⎋" to "Esc"),
+    "Escape" to ("Esc" to "Esc"),
     "Enter" to ("↩" to "Enter"),
     "Backspace" to ("⌫" to "Backspace"),
     "Delete" to ("⌦" to "Del"),
@@ -49,10 +49,14 @@ data class RemoteShortcutKey(
     val code: String,
     val modifiers: List<RemoteDesktopModifier> = emptyList(),
 ) {
-    /** Custom shortcuts never allow a standalone modifier such as MetaLeft. */
-    fun valid(): Boolean =
-        (code in common || code in special || otherCode.matches(code)) &&
-            modifiers.size <= 4 && modifiers.distinct().size == modifiers.size
+    /** Windows accepts a standalone Win key (`MetaLeft`, no modifiers); Mac rejects all bare modifiers. */
+    fun valid(mac: Boolean): Boolean =
+        if (code == "MetaLeft") {
+            !mac && modifiers.isEmpty()
+        } else {
+            (code in common || code in special || otherCode.matches(code)) &&
+                modifiers.size <= 4 && modifiers.distinct().size == modifiers.size
+        }
 
     fun sameCombo(other: RemoteShortcutKey): Boolean =
         code == other.code && modifiers.size == other.modifiers.size && modifiers.toSet() == other.modifiers.toSet()
@@ -178,7 +182,7 @@ sealed class RemoteShortcutEdit {
     data class Delete(val id: String) : RemoteShortcutEdit()
     data class Move(val id: String, val target: String, val after: Boolean) : RemoteShortcutEdit()
     data class Add(val item: RemoteShortcutEntry.Custom, val nameChanged: Boolean) : RemoteShortcutEdit()
-    data class Edit(val id: String, val item: RemoteShortcutEntry.Custom) : RemoteShortcutEdit()
+    data class Edit(val id: String, val item: RemoteShortcutEntry.Custom, val nameChanged: Boolean = true) : RemoteShortcutEdit()
 }
 
 private fun key(code: String, vararg held: RemoteDesktopModifier) = RemoteShortcutKey(code, held.toList())
@@ -277,6 +281,23 @@ object RemoteShortcut {
     fun validName(name: String): Boolean =
         name.none { it.isISOControl() } && name.codePointCount(0, name.length) <= NAME_LIMIT
 
+    /** Removes control characters and keeps at most [NAME_LIMIT] Unicode code points without splitting surrogate pairs. */
+    fun clipName(raw: String): String {
+        val out = StringBuilder(minOf(raw.length, NAME_LIMIT * 2))
+        var index = 0
+        var count = 0
+        while (index < raw.length && count < NAME_LIMIT) {
+            val cp = raw.codePointAt(index)
+            val step = Character.charCount(cp)
+            if (!Character.isISOControl(cp)) {
+                out.appendCodePoint(cp)
+                count++
+            }
+            index += step
+        }
+        return out.toString()
+    }
+
     private fun parseStrictName(raw: String?): Pair<Boolean, String?> {
         if (raw == null) return true to null
         if (raw.any { it.isISOControl() }) return false to null
@@ -288,8 +309,8 @@ object RemoteShortcut {
         return true to trimmed
     }
 
-    private fun validateCustom(entry: RemoteShortcutEntry.Custom): RemoteShortcutEntry.Custom? {
-        if (!customIdRegex.matches(entry.id) || !entry.key.valid()) return null
+    private fun validateCustom(entry: RemoteShortcutEntry.Custom, mac: Boolean): RemoteShortcutEntry.Custom? {
+        if (!customIdRegex.matches(entry.id) || !entry.key.valid(mac)) return null
         val (ok, label) = parseStrictName(entry.name)
         if (!ok) return null
         return RemoteShortcutEntry.Custom(entry.id, label, entry.key, entry.hand)
@@ -336,7 +357,7 @@ object RemoteShortcut {
             mods.add(parsed)
         }
         val combo = RemoteShortcutKey(code, mods)
-        if (!combo.valid()) return null
+        if (!combo.valid(mac)) return null
         val label: String? = if ("name" in obj) {
             val rawName = obj["name"].stringOrNull() ?: return null
             val (ok, cleaned) = parseStrictName(rawName)
@@ -473,25 +494,28 @@ object RemoteShortcut {
 
         when (edit) {
             is RemoteShortcutEdit.Add -> {
-                val item = validateCustom(edit.item) ?: return MutationResult.Invalid
+                val item = validateCustom(edit.item, mac) ?: return MutationResult.Invalid
                 val match = rows.firstOrNull { it.key.sameCombo(item.key) }
+                if (match != null && (!match.preset || edit.nameChanged || match.hand || !item.hand)) {
+                    return MutationResult.Duplicate
+                }
                 if (rows.size >= LIMIT) return MutationResult.AtLimit
                 val preset = presetsFor(mac).firstOrNull { it.resolve(mac)?.sameCombo(item.key) == true }
-                if (preset != null && !edit.nameChanged && (match == null || match.preset)) {
-                    if (match == null || !match.hand) {
-                        remove(preset.id)
-                        if (item.hand) items.add(RemoteShortcutEntry.Preset(preset.id, hand = true))
-                    }
+                if (preset != null && !edit.nameChanged) {
+                    remove(preset.id)
+                    if (item.hand) items.add(RemoteShortcutEntry.Preset(preset.id, hand = true))
                     return MutationResult.Ok(items)
                 }
-                if (match != null) return MutationResult.Duplicate
                 if (items.any { it.id == item.id }) return MutationResult.Invalid
                 items.add(item)
                 return MutationResult.Ok(items)
             }
             is RemoteShortcutEdit.Edit -> {
-                val item = validateCustom(edit.item) ?: return MutationResult.Invalid
+                val item = validateCustom(edit.item, mac) ?: return MutationResult.Invalid
                 val old = rows.firstOrNull { it.id == edit.id } ?: return MutationResult.Invalid
+                if (old.preset && !edit.nameChanged && old.key.sameCombo(item.key)) {
+                    return MutationResult.Ok(base)
+                }
                 val match = rows.firstOrNull { it.key.sameCombo(item.key) }
                 if (match != null && match.id != edit.id) return MutationResult.Duplicate
                 val updatedId = if (!old.preset) old.id else item.id
@@ -596,15 +620,6 @@ object RemoteShortcut {
         val visible = split.hand + split.others
         val current = visible.firstOrNull { it.id == targetId } ?: return MutationResult.Invalid
 
-        // Editing a preset without modifying its key or name only updates its hand placement.
-        if (current.preset && current.key.sameCombo(key) && !nameEdited) {
-            return when {
-                hand == current.hand -> MutationResult.Ok(entries)
-                hand -> applyEdit(entries, mac, RemoteShortcutEdit.Pin(targetId))
-                else -> applyEdit(entries, mac, RemoteShortcutEdit.Unpin(targetId))
-            }
-        }
-
         val normalized = key.normalized(mac)
         val existingIds = entries.mapTo(HashSet()) { it.id }
         var id = if (current.preset) nextId() else targetId
@@ -612,9 +627,10 @@ object RemoteShortcut {
             while (id in existingIds || id in presetsById) id = nextId()
         }
         val candidate = RemoteShortcutEntry.Custom(id = id, name = rawName, key = normalized, hand = current.hand)
-        val edited = applyEdit(entries, mac, RemoteShortcutEdit.Edit(targetId, candidate))
+        val edited = applyEdit(entries, mac, RemoteShortcutEdit.Edit(targetId, candidate, nameChanged = nameEdited))
         if (edited !is MutationResult.Ok || hand == current.hand) return edited
-        val moved = if (hand) RemoteShortcutEdit.Pin(id) else RemoteShortcutEdit.Unpin(id)
+        val movedId = if (current.preset && edited.entries === entries) targetId else id
+        val moved = if (hand) RemoteShortcutEdit.Pin(movedId) else RemoteShortcutEdit.Unpin(movedId)
         return applyEdit(edited.entries, mac, moved)
     }
 

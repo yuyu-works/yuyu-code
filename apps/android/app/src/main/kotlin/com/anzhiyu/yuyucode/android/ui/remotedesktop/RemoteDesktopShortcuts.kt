@@ -351,24 +351,24 @@ internal data class ShortcutDraft(
 ) {
     val isEditing: Boolean get() = targetId != null
 
-    fun currentKey(mac: Boolean): RemoteShortcutKey? =
-        code?.let { RemoteShortcutKey(it, modifiers).normalized(mac) }
+    fun currentKey(mac: Boolean): RemoteShortcutKey? = when {
+        code != null -> RemoteShortcutKey(code, modifiers).normalized(mac)
+        !mac && modifiers == listOf(RemoteDesktopModifier.META) -> RemoteShortcutKey("MetaLeft")
+        else -> null
+    }
 
     fun canSave(mac: Boolean): Boolean {
         val k = currentKey(mac) ?: return false
-        if (editingPreset && k.code == "MetaLeft" && k.modifiers.isEmpty() && !nameEdited) return true
-        return k.valid() && RemoteShortcut.validName(name)
+        return k.valid(mac) && RemoteShortcut.validName(name)
     }
 
     fun toggleModifier(modifier: RemoteDesktopModifier, mac: Boolean): ShortcutDraft {
         val nextMods = if (modifier in modifiers) modifiers - modifier else modifiers + modifier
         val normalizedMods = RemoteShortcutKey("KeyA", nextMods).normalized(mac).modifiers
         val nextCode = if (code == "MetaLeft") null else code
-        val nextKey = nextCode?.let { RemoteShortcutKey(it, normalizedMods) }
-        return copy(
-            modifiers = normalizedMods,
-            code = nextCode,
-            name = if (nameEdited) name else autoNameForCombo(nextKey, mac),
+        val next = copy(modifiers = normalizedMods, code = nextCode)
+        return next.copy(
+            name = if (nameEdited) name else autoNameForCombo(next.currentKey(mac), mac),
         )
     }
 
@@ -383,7 +383,14 @@ internal data class ShortcutDraft(
 
     fun applyExternalKey(key: RemoteShortcutKey, mac: Boolean): ShortcutDraft {
         val normalized = key.normalized(mac)
-        if (!normalized.valid()) return this
+        if (!normalized.valid(mac)) return this
+        if (!mac && normalized.code == "MetaLeft" && normalized.modifiers.isEmpty()) {
+            return copy(
+                code = null,
+                modifiers = listOf(RemoteDesktopModifier.META),
+                name = if (nameEdited) name else autoNameForCombo(normalized, mac),
+            )
+        }
         return copy(
             code = normalized.code,
             modifiers = normalized.modifiers,
@@ -392,19 +399,24 @@ internal data class ShortcutDraft(
         )
     }
 
-    fun editName(next: String): ShortcutDraft =
-        if (RemoteShortcut.validName(next)) copy(name = next, nameEdited = true) else this
+    fun editName(next: String): ShortcutDraft {
+        val clipped = RemoteShortcut.clipName(next)
+        return if (clipped == name) this else copy(name = clipped, nameEdited = true)
+    }
 
     companion object {
-        fun forEdit(item: RemoteShortcutItem, mac: Boolean): ShortcutDraft = ShortcutDraft(
-            targetId = item.id,
-            editingPreset = item.preset,
-            modifiers = item.key.modifiers,
-            code = item.key.code,
-            name = if (item.preset) item.label(mac) else item.name.orEmpty(),
-            nameEdited = false,
-            hand = item.hand,
-            tab = shortcutTabForCode(item.key.code),
-        )
+        fun forEdit(item: RemoteShortcutItem, mac: Boolean): ShortcutDraft {
+            val bareWin = !mac && item.key.code == "MetaLeft" && item.key.modifiers.isEmpty()
+            return ShortcutDraft(
+                targetId = item.id,
+                editingPreset = item.preset,
+                modifiers = if (bareWin) listOf(RemoteDesktopModifier.META) else item.key.modifiers,
+                code = if (bareWin) null else item.key.code,
+                name = if (item.preset) item.label(mac) else item.name.orEmpty(),
+                nameEdited = false,
+                hand = item.hand,
+                tab = shortcutTabForCode(if (bareWin) null else item.key.code),
+            )
+        }
     }
 }

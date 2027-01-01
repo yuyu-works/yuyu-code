@@ -38,6 +38,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -613,6 +614,112 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
+    fun presetDuplicateUntouchedEditStandaloneWinAndMacEscMatchSpec() = runTest {
+        assertEquals("⌥⌘Esc", presetItem("forceQuit", mac = true).symbol(true))
+
+        // Mac: duplicate preset additions, untouched preset edits (no write), and rejecting bare MetaLeft.
+        var macConfirmed = emptyList<RemoteShortcutEntry>()
+        val macChannel = FakeHostChannel()
+            .handle("settings.get") { _, _ -> settingsFor(macConfirmed, mac = true) }
+            .handle("settings.update") { _, params ->
+                macConfirmed = written(params, mac = true)
+                settingsFor(macConfirmed, mac = true)
+            }
+        val macHarness = createHarness(channel = macChannel)
+        try {
+            renderVideo(connect(macHarness))
+            val list = macHarness.list(mac = true)
+            list.open()
+            runCurrent()
+            val pasteKey = checkNotNull(RemoteShortcut.presetKey("paste", mac = true))
+            // Untouched preset edit does not write or convert preset to custom.
+            val untouched = list.editShortcut("paste", pasteKey, YuyuStrings.t("Paste"), hand = false, nameEdited = false)
+            assertTrue(untouched is RemoteShortcut.MutationResult.Ok)
+            runCurrent()
+            assertEquals(0, macChannel.count("settings.update"))
+            assertTrue(list.others.single { it.id == "paste" }.preset)
+
+            // Adding a preset already in Others with hand=false reports Duplicate without writing.
+            assertEquals(
+                RemoteShortcut.MutationResult.Duplicate,
+                list.addShortcut(pasteKey, YuyuStrings.t("Paste"), hand = false, nameEdited = false),
+            )
+            runCurrent()
+            assertEquals(0, macChannel.count("settings.update"))
+
+            // Adding a preset in Others with hand=true moves it to hand.
+            assertTrue(list.addShortcut(pasteKey, YuyuStrings.t("Paste"), hand = true, nameEdited = false) is RemoteShortcut.MutationResult.Ok)
+            runCurrent()
+            assertEquals(1, macChannel.count("settings.update"))
+            assertEquals(listOf("paste"), list.hand.map { it.id })
+
+            // Adding a preset already in hand reports Duplicate without writing.
+            assertEquals(
+                RemoteShortcut.MutationResult.Duplicate,
+                list.addShortcut(pasteKey, YuyuStrings.t("Paste"), hand = true, nameEdited = false),
+            )
+            runCurrent()
+            assertEquals(1, macChannel.count("settings.update"))
+
+            // Bare MetaLeft is invalid on Mac.
+            assertEquals(
+                RemoteShortcut.MutationResult.Invalid,
+                list.addShortcut(RemoteShortcutKey("MetaLeft"), "Command", hand = false, nameEdited = true),
+            )
+        } finally {
+            macHarness.tearDown()
+        }
+
+        // Windows: standalone Win (MetaLeft) untouched edit, rename, delete, restore, and custom add.
+        var winConfirmed: List<RemoteShortcutEntry> = listOf(RemoteShortcutEntry.Preset("startMenu", hand = true))
+        val winChannel = FakeHostChannel()
+            .handle("settings.get") { _, _ -> settingsFor(winConfirmed, mac = false) }
+            .handle("settings.update") { _, params ->
+                winConfirmed = written(params, mac = false)
+                settingsFor(winConfirmed, mac = false)
+            }
+        val winHarness = createHarness(channel = winChannel)
+        try {
+            renderVideo(connect(winHarness))
+            val list = winHarness.list(mac = false)
+            list.open()
+            runCurrent()
+            val winKey = RemoteShortcutKey("MetaLeft")
+            // Untouched startMenu edit writes nothing and keeps preset intact.
+            assertTrue(list.editShortcut("startMenu", winKey, YuyuStrings.t("Start menu"), hand = true, nameEdited = false) is RemoteShortcut.MutationResult.Ok)
+            runCurrent()
+            assertEquals(0, winChannel.count("settings.update"))
+            assertTrue(list.hand.single().preset)
+
+            // Renaming startMenu turns it into custom MetaLeft and marks startMenu off.
+            assertTrue(list.editShortcut("startMenu", winKey, "我的菜单", hand = true, nameEdited = true) is RemoteShortcut.MutationResult.Ok)
+            runCurrent()
+            assertEquals(1, winChannel.count("settings.update"))
+            assertFalse(list.hand.single().preset)
+            assertEquals("我的菜单", list.hand.single().name)
+            assertTrue(list.entries.any { it == RemoteShortcutEntry.Preset("startMenu", off = true) })
+
+            // Deleting the custom entry and adding bare Win without nameEdited restores startMenu.
+            list.deleteShortcut(list.hand.single().id)
+            runCurrent()
+            assertTrue(list.addShortcut(winKey, YuyuStrings.t("Start menu"), hand = false, nameEdited = false) is RemoteShortcut.MutationResult.Ok)
+            runCurrent()
+            assertTrue(list.entries.isEmpty())
+            assertTrue(list.others.any { it.id == "startMenu" && it.preset })
+
+            // Deleting startMenu and adding bare Win with an edited name creates custom MetaLeft with startMenu off.
+            list.deleteShortcut("startMenu")
+            runCurrent()
+            assertTrue(list.addShortcut(winKey, "自定义开始", hand = false, nameEdited = true) is RemoteShortcut.MutationResult.Ok)
+            runCurrent()
+            assertTrue(list.entries.any { it == RemoteShortcutEntry.Preset("startMenu", off = true) })
+            assertTrue(list.others.any { !it.preset && it.name == "自定义开始" && it.key == winKey })
+        } finally {
+            winHarness.tearDown()
+        }
+    }
+
+    @Test
     fun everySharedCaseEmitsExactKeyEdgesAndEnforcesLiteralControlOnMac() = runTest {
         val vectors = Json.parseToJsonElement(
             File("../../../src/shared/remote/rd-shortcut-vectors.json").readText(),
@@ -637,7 +744,8 @@ class RemoteDesktopShortcutsTest {
                 val entry = RemoteShortcut.read(JsonArray(listOf(row.getValue("item"))), mac).single()
                 val item = RemoteShortcut.groups(listOf(entry), mac).let { it.hand + it.others }
                     .single { it.id == entry.id }
-                val literal = item.key.needsLiteralControl(mac)
+                val literal = row.getValue("literal").jsonPrimitive.boolean
+                assertEquals(literal, item.key.needsLiteralControl(mac))
                 if (literal) macCtrlCount++
                 val before = session.sentMessages.size
                 assertTrue(withLiteral.controller.sendShortcut(input, item, mac = mac, locked = false))
@@ -690,7 +798,9 @@ class RemoteDesktopShortcutsTest {
                 val item = RemoteShortcut.groups(listOf(entry), mac).let { it.hand + it.others }
                     .single { it.id == entry.id }
                 val before = session.sentMessages.size
-                if (item.key.needsLiteralControl(mac)) {
+                val literal = row.getValue("literal").jsonPrimitive.boolean
+                assertEquals(literal, item.key.needsLiteralControl(mac))
+                if (literal) {
                     assertFalse(withoutLiteral.controller.sendShortcut(input, item, mac = mac, locked = false))
                     assertEquals(before, session.sentMessages.size)
                 } else {

@@ -101,6 +101,7 @@ internal fun ShortcutMaker(
     draft: ShortcutDraft,
     mac: Boolean,
     error: String? = null,
+    canDelete: Boolean = true,
     onChange: (ShortcutDraft) -> Unit,
     onDelete: (() -> Unit)? = null,
 ) {
@@ -123,7 +124,7 @@ internal fun ShortcutMaker(
             .onPreviewKeyEvent { event ->
                 if (nameFocused || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val key = externalKey(event.nativeKeyEvent, mac) ?: return@onPreviewKeyEvent false
-                if (!key.valid()) return@onPreviewKeyEvent false
+                if (!key.valid(mac)) return@onPreviewKeyEvent false
                 onChange(draft.applyExternalKey(key, mac))
                 true
             }
@@ -227,6 +228,7 @@ internal fun ShortcutMaker(
         if (onDelete != null) {
             ShortcutAction(
                 text = YuyuStrings.t("Delete (shortcut)"),
+                enabled = canDelete,
                 danger = true,
                 onClick = onDelete,
             )

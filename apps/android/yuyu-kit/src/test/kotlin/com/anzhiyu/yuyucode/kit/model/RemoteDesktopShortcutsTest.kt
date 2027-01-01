@@ -6,12 +6,15 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
@@ -51,6 +54,7 @@ class RemoteDesktopShortcutsTest {
             "edit" -> RemoteShortcutEdit.Edit(
                 id = obj.getValue("id").jsonPrimitive.content,
                 item = parseCustom(obj.getValue("item").jsonObject),
+                nameChanged = obj["nameChanged"]?.jsonPrimitive?.boolean ?: true,
             )
             else -> error("Unknown edit kind: $kind")
         }
@@ -63,24 +67,65 @@ class RemoteDesktopShortcutsTest {
         assertEquals(emptyList<RemoteShortcutEntry>(), RemoteShortcut.read(JsonArray(emptyList()), mac = true))
 
         val messy = vectors.getValue("normalize").jsonObject
-        val mac = messy.getValue("os").jsonPrimitive.content == "mac"
-        assertEquals(messy["expected"], RemoteShortcut.encode(RemoteShortcut.read(messy["input"], mac)))
+        assertEquals(messy["expected"], RemoteShortcut.encode(RemoteShortcut.read(messy["input"], mac = true)))
+        assertEquals(messy["expectedWindows"], RemoteShortcut.encode(RemoteShortcut.read(messy["input"], mac = false)))
 
+        // Bare Win (MetaLeft with no modifiers) is accepted only on Windows; all other bare modifiers are rejected.
+        val bareWin = RemoteShortcutEntry.Custom("u-single00", null, RemoteShortcutKey("MetaLeft"))
+        val bareRows = JsonArray(
+            listOf(
+                RemoteShortcut.encode(listOf(bareWin)).single(),
+                *listOf("ControlLeft", "AltLeft", "ShiftLeft", "MetaRight").mapIndexed { idx, code ->
+                    buildJsonObject {
+                        put("id", "u-single1$idx")
+                        put("key", buildJsonObject {
+                            put("code", code)
+                            put("modifiers", JsonArray(emptyList()))
+                        })
+                    }
+                }.toTypedArray(),
+                buildJsonObject {
+                    put("id", "u-single22")
+                    put("key", buildJsonObject {
+                        put("code", "MetaLeft")
+                        put("modifiers", JsonArray(listOf(JsonPrimitive("ctrl"))))
+                    })
+                },
+                buildJsonObject {
+                    put("id", "u-extra001")
+                    put("name", "Extra")
+                    put("unknownFutureField", true)
+                    put("key", buildJsonObject {
+                        put("code", "F12")
+                        put("modifiers", JsonArray(emptyList()))
+                        put("extraKeyField", "ignored")
+                    })
+                },
+            ),
+        )
+        val extraItem = RemoteShortcutEntry.Custom("u-extra001", "Extra", RemoteShortcutKey("F12"))
+        assertEquals(listOf(extraItem), RemoteShortcut.read(bareRows, mac = true))
+        assertEquals(listOf(bareWin, extraItem), RemoteShortcut.read(bareRows, mac = false))
+
+        val emoji24 = "🎨".repeat(24)
         val many = List(52) { index ->
             RemoteShortcutEntry.Custom(
                 id = "u-${index.toString().padStart(8, '0')}",
-                name = "🎨".repeat(24),
+                name = emoji24,
                 key = RemoteShortcutKey("F24"),
             )
         }
         assertTrue(List(20) { RemoteShortcut.newId() }.all { it.matches(Regex("u-[a-z0-9]{8}")) })
         assertEquals(many.take(50), RemoteShortcut.read(RemoteShortcut.encode(many), mac = true))
-        val overLimit = RemoteShortcutEntry.Custom(
-            id = "u-over0001",
-            name = "🎨".repeat(24) + "a",
-            key = RemoteShortcutKey("F12"),
-        )
-        assertEquals(emptyList<RemoteShortcutEntry>(), RemoteShortcut.read(RemoteShortcut.encode(listOf(overLimit)), mac = true))
+        assertEquals(many.take(50), RemoteShortcut.read(RemoteShortcut.encode(many), mac = false))
+        val overEmoji = RemoteShortcutEntry.Custom("u-over0001", emoji24 + "🎨", RemoteShortcutKey("F12"))
+        val overAscii = RemoteShortcutEntry.Custom("u-over0002", emoji24 + "a", RemoteShortcutKey("F12"))
+        assertEquals(emptyList<RemoteShortcutEntry>(), RemoteShortcut.read(RemoteShortcut.encode(listOf(overEmoji, overAscii)), mac = true))
+        assertEquals(emptyList<RemoteShortcutEntry>(), RemoteShortcut.read(RemoteShortcut.encode(listOf(overEmoji, overAscii)), mac = false))
+        assertEquals(emoji24, RemoteShortcut.clipName(emoji24))
+        assertEquals(emoji24, RemoteShortcut.clipName(emoji24 + "🎨"))
+        assertEquals("123456789012345678901234", RemoteShortcut.clipName("1234567890123456789012345"))
+        assertEquals("ab", RemoteShortcut.clipName("a\nb\u0007"))
     }
 
     @Test
@@ -139,6 +184,9 @@ class RemoteDesktopShortcutsTest {
                 assertTrue(result is RemoteShortcut.MutationResult.Ok) { "Expected Ok, got $result" }
                 val ok = result as RemoteShortcut.MutationResult.Ok
                 assertEquals(row.getValue("expected"), RemoteShortcut.encode(ok.entries))
+                if (row["noWrite"]?.jsonPrimitive?.boolean == true) {
+                    assertSame(input, ok.entries) { "Expected noWrite edit #$idx to return original list reference" }
+                }
             }
             assertEquals(before, RemoteShortcut.encode(input))
         }
@@ -175,6 +223,10 @@ class RemoteDesktopShortcutsTest {
                 .single { it.id == stored.id }
             val key = item.key
             assertEquals(row["key"], key.toJson())
+            val expectedLiteral = row.getValue("literal").jsonPrimitive.boolean
+            assertEquals(expectedLiteral, key.needsLiteralControl(mac))
+            assertEquals(!expectedLiteral, key.canSend(mac, supportsLiteral = false))
+            assertTrue(key.canSend(mac, supportsLiteral = true))
             if (item.preset) {
                 val preset = checkNotNull(RemoteShortcut.preset(item.id))
                 assertEquals(item.id, RemoteShortcut.recognize(key, mac)?.id)
@@ -189,6 +241,12 @@ class RemoteDesktopShortcutsTest {
                 if (event.getValue("modifiers").jsonArray.isEmpty()) JsonObject(event - "modifiers") else event
             }
             assertEquals(expected, events)
+            val sent = key.events(literal = expectedLiteral)
+            if (expectedLiteral) {
+                assertTrue(sent.all { it.literal && it.toJson()["literal"] == JsonPrimitive(true) })
+            } else {
+                assertTrue(sent.all { !it.literal && "literal" !in it.toJson() })
+            }
         }
     }
 
@@ -227,7 +285,6 @@ class RemoteDesktopShortcutsTest {
             val row = entry.jsonObject
             val keyObj = row.getValue("key").jsonObject
             val code = keyObj.getValue("code").jsonPrimitive.content
-            if (code == "MetaLeft") continue
             val mac = row.getValue("os").jsonPrimitive.content == "mac"
             val mods = keyObj.getValue("modifiers").jsonArray.map {
                 requireNotNull(RemoteDesktopModifier.fromRaw(it.jsonPrimitive.content))
