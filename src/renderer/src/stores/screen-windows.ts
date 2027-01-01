@@ -194,6 +194,7 @@ export function receiveScreenWindows(list: readonly ScreenWindowState[]): void {
       })
       const pending = clearPendingOpen(w.hostId)
       disconnectRemoteDesktopSession(w.hostId, 'moved')
+      smallScreens.getState()[w.hostId]?.dismiss()
       window.kettu.screenWindows?.soundReleased?.(w.hostId, w.requestId)
       if (pending?.second && pending.requestId === w.requestId)
         window.kettu.displayWindows?.send({ type: 'open', target: pending.second })
@@ -426,6 +427,7 @@ export function takeScreenBack(handover: ScreenHandover): void {
   guardViewChange(() => {
     const win = source()
     if (!win || win.requestId !== original.requestId) return
+    smallScreens.getState()[hostId]?.dismiss()
     startReturn(
       handover,
       win,

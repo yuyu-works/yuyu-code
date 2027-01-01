@@ -587,14 +587,21 @@ it('opens a second display without moving the first and closes only the requeste
       target: { ...target, displayIndex: 0 },
     })
   join(main, 'page', 0)
+  fake.show.mockClear()
+  fake.event.mockClear()
   openFirst()
-  expect(fake.show).toHaveBeenCalledOnce()
+  expect(fake.show).not.toHaveBeenCalled()
+  expect(fake.event).toHaveBeenCalledExactlyOnceWith(main, 'app:command', {
+    kind: 'open-remote-desktop',
+    hostId: 'a',
+  })
   expect(fake.create).toHaveBeenCalledTimes(2)
   fake.event.mockClear()
   join(main, 'page', null)
   const reopened = make()
   openFirst()
-  expect(fake.show).toHaveBeenCalledOnce()
+  expect(fake.show).not.toHaveBeenCalled()
+  expect(fake.event).not.toHaveBeenCalledWith(main, 'app:command', expect.anything())
   expect(fake.create).toHaveBeenCalledTimes(3)
   peers(['page'])
   expect(
@@ -977,12 +984,36 @@ it.each([
       windows.close('studio', windows.targetOf(remaining.sender)!.requestId)
       expect(windows.list()).toEqual([])
     } else if (action === 'main only') {
+      fake.show.mockClear()
+      fake.event.mockClear()
+      expect(windows.select(remaining.sender, 'studio', 0)).toBe(false)
+      expect(fake.show).not.toHaveBeenCalled()
+      expect(fake.event).toHaveBeenCalledExactlyOnceWith(main, 'app:command', {
+        kind: 'open-remote-desktop',
+        hostId: 'studio',
+      })
+      fake.event.mockClear()
+      remaining.send({ type: 'open', target: { ...target, displayIndex: 0 } })
+      expect(fake.show).not.toHaveBeenCalled()
+      expect(fake.event).toHaveBeenCalledExactlyOnceWith(main, 'app:command', {
+        kind: 'open-remote-desktop',
+        hostId: 'studio',
+      })
+      expect(windows.list()).toHaveLength(1)
+      fake.event.mockClear()
+      send({ type: 'open', target: { ...target, displayIndex: 0 } })
+      expect(fake.event).not.toHaveBeenCalled()
       windows.closeOf(remaining.sender)
       send({ ...live, displays: [{ id: 78, index: 0 }] })
       expect(windows.list()).toEqual([])
       fake.show.mockClear()
+      fake.event.mockClear()
       expect(windows.select(first.sender, 'studio', 0)).toBe(false)
-      expect(fake.show).toHaveBeenCalledOnce()
+      expect(fake.show).not.toHaveBeenCalled()
+      expect(fake.event).toHaveBeenCalledExactlyOnceWith(main, 'app:command', {
+        kind: 'open-remote-desktop',
+        hostId: 'studio',
+      })
     } else if (action.includes('lost display')) {
       const lostMain = action.startsWith('main')
       const displays = [{ id: lostMain ? 78 : 77, index: 0 }]
@@ -1112,3 +1143,80 @@ it('closes a direct small viewer normally on sign out without a host update', as
     child.emit('closed')
   }
 })
+
+it.each(['first-then-second', 'second-then-first', 'unthrottled'] as const)(
+  'keeps owner background throttling off until the last small window closes (%s)',
+  async (order) => {
+    const { prepareSmallWindow, openSmallWindow } = await import('./small-window')
+    let throttled = order !== 'unthrottled'
+    const setBackgroundThrottling = vi.fn((next: boolean) => {
+      throttled = next
+    })
+    const source = Object.assign(new EventEmitter(), {
+      setWindowOpenHandler: vi.fn(),
+      getBackgroundThrottling: vi.fn(() => throttled),
+      setBackgroundThrottling,
+    })
+    const owner = Object.assign(new EventEmitter(), {
+      webContents: source,
+      isDestroyed: () => false,
+      getBounds: () => ({}),
+    })
+    const makeChild = () =>
+      Object.assign(new EventEmitter(), {
+        webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() }),
+        isDestroyed: () => false,
+        setAspectRatio: vi.fn(),
+        setAlwaysOnTop: vi.fn(),
+        setVisibleOnAllWorkspaces: vi.fn(),
+        showInactive: vi.fn(),
+        getBounds: () => ({}),
+        close: vi.fn(),
+        destroy: vi.fn(),
+      })
+    fake.screen.getDisplayMatching.mockReturnValue(fake.screen.getPrimaryDisplay())
+    fake.screen.getAllDisplays.mockReturnValue([fake.screen.getPrimaryDisplay()])
+    const open = async () => {
+      const child = makeChild()
+      const frameName = await prepareSmallWindow(source as never, 1.6)
+      const result = openSmallWindow(
+        owner as never,
+        { url: 'about:blank', frameName: frameName! },
+        () => child as never,
+      )
+      if (result?.action !== 'allow') throw new Error('Small window unavailable')
+      result.createWindow!({})
+      return child
+    }
+    const first = await open()
+    const second = await open()
+    try {
+      if (order === 'unthrottled') {
+        expect(setBackgroundThrottling).not.toHaveBeenCalled()
+        first.emit('closed')
+        second.emit('closed')
+        expect(setBackgroundThrottling).not.toHaveBeenCalled()
+        expect(throttled).toBe(false)
+        return
+      }
+      expect(throttled).toBe(false)
+      expect(setBackgroundThrottling.mock.calls).toEqual([[false]])
+      if (order === 'first-then-second') {
+        first.emit('closed')
+        expect(throttled).toBe(false)
+        expect(setBackgroundThrottling.mock.calls).toEqual([[false]])
+        second.emit('closed')
+      } else {
+        second.emit('closed')
+        expect(throttled).toBe(false)
+        expect(setBackgroundThrottling.mock.calls).toEqual([[false]])
+        first.emit('closed')
+      }
+      expect(throttled).toBe(true)
+      expect(setBackgroundThrottling.mock.calls).toEqual([[false], [true]])
+    } finally {
+      first.emit('closed')
+      second.emit('closed')
+    }
+  },
+)

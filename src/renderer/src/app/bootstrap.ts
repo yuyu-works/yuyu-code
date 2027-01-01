@@ -73,6 +73,7 @@ import {
   setHostWindowHidden,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
+import { followUserPresence } from '@renderer/lib/view-attention'
 import { reconnectAvatars } from '@renderer/lib/use-avatar'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initScreenWindows } from '@renderer/stores/screen-windows-init'
@@ -1691,6 +1692,15 @@ export function bootstrap(): Promise<unknown> {
             listener(focused)
             if (focused) void recheckMissingProjects()
           })
+      : undefined,
+  )
+  const onDesktopPresence = !isWeb ? window.kettu.app?.onPresence : undefined
+  followUserPresence(
+    onDesktopPresence
+      ? (listener) => onDesktopPresence.call(window.kettu.app, listener)
+      : undefined,
+    !isWeb && window.kettu.app?.checkPresence
+      ? () => window.kettu.app.checkPresence?.()
       : undefined,
   )
   window.addEventListener('online', () => {

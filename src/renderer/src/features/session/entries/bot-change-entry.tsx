@@ -169,7 +169,7 @@ function BotChangeCard({
       ? (sessionHostName ?? hostId)
       : (sessionHostName ?? selfName ?? t('bots:thisComputer'))
   const limits = entry.bot.limits ?? DEFAULT_BOT_LIMITS
-  const agentLabel = (fields: Entry['bot']): string => {
+  const agentLabel = (fields: Pick<Entry['bot'], 'agentId' | 'model' | 'effort'>): string => {
     const labels = formatModelAndEffortLabels({
       agentId: fields.agentId,
       model: fields.model,
@@ -313,6 +313,7 @@ function BotChangeCard({
         agentId: entry.bot.agentId,
         model: entry.bot.model,
         effort: entry.bot.effort,
+        work: entry.bot.work,
         grants: proposedGrants,
         limits,
         description: entry.bot.description,
@@ -399,6 +400,11 @@ function BotChangeCard({
           </>,
         ),
       )
+    }
+    const workLabel = (bot: Entry['bot']) =>
+      bot.work ? agentLabel(bot.work) : t('bots:manage.followChat')
+    if (workLabel(before) !== workLabel(after)) {
+      row('work', t('bots:manage.workModel'), diff(workLabel(before), workLabel(after)))
     }
     const grants = grantChanges(before.grants ?? [], after.grants ?? [])
     if (grants.length > 0) {
@@ -668,6 +674,12 @@ function BotChangeCard({
                       <AgentMark agent={entry.bot.agentId} size={14} hostId={hostId} />
                       {agentLabel(entry.bot)}
                     </dd>
+                    {entry.bot.work && (
+                      <>
+                        <dt>{t('bots:manage.workModel')}</dt>
+                        <dd>{agentLabel(entry.bot.work)}</dd>
+                      </>
+                    )}
                     <dt>{t('bots:changeCard.fieldResources')}</dt>
                     <dd>
                       {proposedGrants.length === 0 ? (

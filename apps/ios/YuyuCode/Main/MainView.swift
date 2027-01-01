@@ -281,7 +281,9 @@ struct MainView: View {
     )
     .fullScreenCover(item: $app.remoteDesktop) { target in
       if let host = app.host(target.hostId) {
-        RemoteDesktopView(host: host) { app.remoteDesktop = nil }.progressViewStyle(.dots)
+        RemoteDesktopView(host: host, shortcutWindow: app.shortcutWindow) { app.remoteDesktop = nil }
+          .id(host.id)
+          .progressViewStyle(.dots)
       }
     }
     .onOpenURL { app.handle($0, regular: app.usesSplitSelection) }

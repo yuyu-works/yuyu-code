@@ -31,6 +31,7 @@ export function SmallPicture({
   source,
   close,
   restore,
+  onSink,
 }: {
   child: Window
   sound: ViewerSound
@@ -40,6 +41,7 @@ export function SmallPicture({
   source: HTMLCanvasElement
   close: () => void
   restore: () => void
+  onSink?: (sink: RemoteDesktopCanvasSink) => void
 }) {
   const { t } = useTranslation(['remoteDesktop', 'yuyu'])
   const { hostId, key } = initial
@@ -137,7 +139,9 @@ export function SmallPicture({
         sink.small?.mirror?.cover?.()
       },
       drawFrame(frame, width, height) {
-        sink.small?.mirror?.drawFrame(frame, width, height)
+        const mirror = sink.small?.mirror
+        if (mirror && mirror.drawFrame(frame, width, height) !== false)
+          sink.small?.mirrorPainted?.()
         const now = performance.now()
         const wait = 100 - (now - last)
         if (wait <= 0 || picture.width !== width || picture.height !== height) {
@@ -162,9 +166,10 @@ export function SmallPicture({
         return true
       },
     }
+    onSink?.(sink)
     attachRemoteDesktopViewer(hostId, initial.hostName, sink)
     return clear
-  }, [hostId, initial, source, sound])
+  }, [hostId, initial, source, sound, onSink])
   useEffect(() => {
     const resize = () => setStage({ width: child.innerWidth, height: child.innerHeight })
     child.addEventListener('resize', resize)

@@ -6,6 +6,7 @@ import {
   detachRemoteDesktopViewer,
   disconnectRemoteDesktopSession,
   useRemoteDesktopSessionsStore,
+  type RemoteDesktopCanvasSink,
   type RemoteDesktopSessionSnapshot,
 } from '@renderer/stores/remote-desktop-sessions'
 import type { ViewerSound } from './viewer-sound'
@@ -42,27 +43,72 @@ export async function shrinkScreen(
   if (!child) return
   const doc = child.document
   doc.title = current.hostName
-  for (const el of document.head.querySelectorAll('link[rel="stylesheet"],style'))
-    doc.head.append(el.cloneNode(true))
-  const theme = () => {
-    for (const attr of document.documentElement.attributes)
-      doc.documentElement.setAttribute(attr.name, attr.value)
+  const syncAttributes = (from: Element, to: Element) => {
+    for (const attr of Array.from(to.attributes)) {
+      if (!from.hasAttribute(attr.name)) to.removeAttribute(attr.name)
+    }
+    for (const attr of Array.from(from.attributes)) {
+      if (to.getAttribute(attr.name) !== attr.value) to.setAttribute(attr.name, attr.value)
+    }
   }
+  const clones = new Map<Element, Element>()
+  const syncStyles = () => {
+    const currentStyles = Array.from(document.head.querySelectorAll('link[rel="stylesheet"],style'))
+    const keep = new Set(currentStyles)
+    for (const [el, clone] of clones) {
+      if (!keep.has(el)) {
+        clone.remove()
+        clones.delete(el)
+      }
+    }
+    let prev: ChildNode | null = null
+    for (const el of currentStyles) {
+      let clone = clones.get(el)
+      if (!clone) {
+        clone = el.cloneNode(true) as Element
+        clones.set(el, clone)
+      } else {
+        if (el.tagName === 'STYLE' && clone.textContent !== el.textContent)
+          clone.textContent = el.textContent
+        syncAttributes(el, clone)
+      }
+      const before: ChildNode | null = prev ? prev.nextSibling : doc.head.firstChild
+      if (clone.parentNode !== doc.head || clone !== before) doc.head.insertBefore(clone, before)
+      prev = clone
+    }
+  }
+  const theme = () => syncAttributes(document.documentElement, doc.documentElement)
+  syncStyles()
   theme()
   const observer = new MutationObserver(theme)
   observer.observe(document.documentElement, { attributes: true })
+  const headObserver = new MutationObserver(syncStyles)
+  headObserver.observe(document.head, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+  })
   const root = createRoot(doc.body)
   let done = false
-  function finish(restore: boolean) {
+  let smallSink: RemoteDesktopCanvasSink | undefined
+  const onSink = (sink: RemoteDesktopCanvasSink) => {
+    smallSink = sink
+  }
+  function finish(mode: 'restore' | 'close' | 'dismiss') {
     if (done) return false
     done = true
     observer.disconnect()
+    headObserver.disconnect()
+    clones.clear()
     child!.removeEventListener('pagehide', close)
-    if (!restore) {
+    if (mode === 'close') {
       if (hostId) window.kettu.displayWindows?.send({ type: 'disconnect', hostId })
       disconnectRemoteDesktopSession(hostId)
       detachRemoteDesktopViewer(hostId)
       origin.close()
+    } else if (mode === 'dismiss') {
+      detachRemoteDesktopViewer(hostId, undefined, smallSink)
     }
     smallScreens.setState((s) => {
       const next = { ...s }
@@ -71,11 +117,14 @@ export async function shrinkScreen(
     }, true)
     root.unmount()
     if (!child!.closed) child!.close()
-    if (restore) window.focus()
+    if (mode === 'restore') window.focus()
     return true
   }
-  const restore = () => origin.restore(() => finish(true))
-  const close = () => finish(false)
+  const restore = () => origin.restore(() => finish('restore'))
+  const close = () => finish('close')
+  const dismiss = () => {
+    finish('dismiss')
+  }
   child.addEventListener('pagehide', close)
   flushSync(() =>
     root.render(
@@ -88,8 +137,9 @@ export async function shrinkScreen(
         platform={platform}
         restore={restore}
         close={close}
+        onSink={onSink}
       />,
     ),
   )
-  smallScreens.setState({ [key]: { restore, focus: () => child.focus() } })
+  smallScreens.setState({ [key]: { restore, focus: () => child.focus(), dismiss } })
 }

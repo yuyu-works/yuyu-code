@@ -16,6 +16,7 @@ import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { HOME_LIST_MAX_KEY, HOME_LIST_SHORT_KEY } from './YuyuHomeCountRows';
+import { HomeInputBox } from './YuyuHomeModel';
 import type { HomeAction, HomeInput, HomeMode, HomeTab, HomeTarget } from './YuyuHomeModel';
 import { YuyuHomePage } from './YuyuHomePage';
 import { homeCount, HomeModes, homeOffset } from './YuyuHomePreferences';
@@ -67,7 +68,9 @@ export struct YuyuHomeRoute {
   private source: HomeSource = new HomeSource();
   private modes: HomeModes = new HomeModes();
   private last?: HomeInput;
-  @State private input: HomeInput = emptyHome();
+  private inputBox: HomeInputBox = new HomeInputBox(emptyHome());
+  @State private inputVersion: number = 0;
+  @State private flatLayout: boolean = false;
   @State private version: number = 0;
 
   aboutToDisappear(): void {
@@ -93,11 +96,17 @@ export struct YuyuHomeRoute {
       this.initialOffset = homeOffset(scope);
     }
     if (this.modes.sync(this.store)) this.version++;
-    this.input = next;
+    this.inputBox.current = next;
+    this.flatLayout = next.layout === 'flat';
+    this.inputVersion++;
+  }
+
+  private currentInput(): HomeInput {
+    return this.inputBox.current;
   }
 
   private visible(id: string): boolean {
-    return !securityLock.snapshot().locked && this.input.hosts.some(h => h.id === id) &&
+    return !securityLock.snapshot().locked && this.currentInput().hosts.some(h => h.id === id) &&
       !!this.store.hostById(id) && (!this.store.selectedHostId || this.store.selectedHostId === id);
   }
 
@@ -122,7 +131,7 @@ export struct YuyuHomeRoute {
   }
 
   private openWork(id: string, bot: string, path: string, explicit?: string): void {
-    const owner = workOwner(this.input, id, bot, path, explicit);
+    const owner = workOwner(this.currentInput(), id, bot, path, explicit);
     if (owner && this.visible(id)) this.onOpenBotChats(owner, bot, 'sent', id, path);
   }
 
@@ -156,11 +165,11 @@ export struct YuyuHomeRoute {
   }
 
   private display(): void {
-    this.onDisplayOptions(this.modes.disclosure(this.input, this.maxCount, this.shortCount, false));
+    this.onDisplayOptions(this.modes.disclosure(this.currentInput(), this.maxCount, this.shortCount, false));
   }
 
   private toggleAll(): void {
-    if (this.modes.disclosure(this.input, this.maxCount, this.shortCount, true)) this.version++;
+    if (this.modes.disclosure(this.currentInput(), this.maxCount, this.shortCount, true)) this.version++;
   }
 
   private idleBots(): BotView[] {
@@ -182,7 +191,7 @@ export struct YuyuHomeRoute {
   }
 
   private movable(bot: BotView): string[] {
-    const scope = this.input.layout === 'flat' ? this.store.selectedHostId ?? '' : bot.hostId;
+    const scope = this.currentInput().layout === 'flat' ? this.store.selectedHostId ?? '' : bot.hostId;
     const pinned = !!this.store.botPinOf(bot.hostId, bot.id);
     return homeBots(this.store, scope).filter(b => !this.store.isPersonalBot(b) &&
       !!this.store.botPinOf(b.hostId, b.id) === pinned).map(b => homeBotOrderId(b.hostId, b.id));
@@ -234,7 +243,7 @@ export struct YuyuHomeRoute {
       return;
     }
     const session = this.store.findSession(target.sessionId ?? '');
-    const task = target.taskId ? this.input.tasks?.find(t => t.hostId === id && t.id === target.taskId) : undefined;
+    const task = target.taskId ? this.currentInput().tasks?.find(t => t.hostId === id && t.id === target.taskId) : undefined;
     const node = task ? buildHomeGroups([], [task], this.store.taskSessions, id) : undefined;
     const row = node ? node.needsYou.concat(node.running, node.recent)[0] : session ? workNode(session) : undefined;
     if (row && row.hostId === id) confirmNodeDelete(this.getUIContext(), this.store, this.language, this.palette,
@@ -245,7 +254,7 @@ export struct YuyuHomeRoute {
   @Builder
   private HomeBar() {
     if (this.topBar) {
-      if (this.input.layout === 'flat') {
+      if (this.flatLayout) {
         Row() {
           this.topBar();
         }.width('100%').gesture(LongPressGesture().onAction(() => this.display()));
@@ -258,7 +267,7 @@ export struct YuyuHomeRoute {
   build() {
     Stack() {
       YuyuHomePage({
-        input: this.input, palette: this.palette, language: this.language, isDark: this.isDark,
+        inputBox: this.inputBox, inputVersion: this.inputVersion, palette: this.palette, language: this.language, isDark: this.isDark,
         topInset: this.topInset, bottomInset: this.bottomInset, textSizeIndex: this.store.textSizeIndex,
         reduceMotion: this.store.reduceMotion, nowMs: this.nowMs, maxCount: this.maxCount, shortCount: this.shortCount,
         modesVersion: this.version, companyHome: this.companyHome, pendingShares: this.pendingShares,

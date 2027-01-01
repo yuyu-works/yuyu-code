@@ -16,6 +16,7 @@ import { harnessOf } from '@shared/agents'
 import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
 import { foldWal, foldWalToClose } from '../wal'
+import { prepareSpend, type SpendQuery } from './session-spend'
 import { bucketQuery, readBuckets } from './codex-fallback'
 import { SummaryHistory } from './summary-history'
 import { collectSummary, type PricedBucket } from './summary'
@@ -1082,6 +1083,7 @@ function prepareAll(db: DatabaseSync) {
       },
     ),
     distinctProjects: sql('SELECT DISTINCT project FROM buckets'),
+    spend: prepareSpend(db, PRICE_JOIN, COST, UNPRICED),
     totals: buckets(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
@@ -1740,6 +1742,10 @@ export class UsageDb {
       },
       { days: [], clock: [], models: [], projects: [], pricesAsOf: PRICES.asOf },
     )
+  }
+
+  sessionSpend(query: SpendQuery) {
+    return this.guard((sql) => sql.spend(query), null)
   }
 
   /** Each agent's sums over [from, to), for the counted sources. */

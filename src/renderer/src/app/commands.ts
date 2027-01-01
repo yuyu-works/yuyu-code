@@ -71,6 +71,7 @@ import {
   openBot,
   openMarketplace,
   openNewSession,
+  openRemoteDesktop,
   openRoutines,
   openSession,
   openSettings,
@@ -542,6 +543,10 @@ export function useAppCommands(): void {
           break
         case 'open-task':
           coordinator.submit(command)
+          break
+        case 'open-remote-desktop':
+          coordinator.cancel()
+          openRemoteDesktop(command.hostId, undefined, { showMain: true })
           break
         case 'show-screen':
           coordinator.cancel()

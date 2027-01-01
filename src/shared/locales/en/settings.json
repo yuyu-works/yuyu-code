@@ -2545,6 +2545,10 @@
       },
       "cacheNote": "Claude Code releases no later than prompt cache expiry; other agents follow the times above.",
       "never": "Idle sessions keep their agent until archived, deleted, switched, or quit.",
+      "compactBotMain": {
+        "name": "Compact main Bot chats while idle",
+        "description": "Claude Code only. At 120,000 tokens or more, an idle main chat compacts once just before the one-hour cache expires, so your next message uses less quota."
+      },
       "compact": {
         "name": "Compact context while idle",
         "description": "Compact once while idle before a long prompt cache expires (Claude Code only). Uses some quota; full history stays viewable.",

@@ -243,6 +243,8 @@ function parseIdleSessions(idle: WireObject | undefined): HostSettingsIdleSessio
     compactLeadMinutes: optNum(idle.compactLeadMinutes),
     compactShortCache: optBool(idle.compactShortCache),
   };
+  const compactBotMain = optBool(idle.compactBotMain);
+  if (compactBotMain !== undefined) settings.compactBotMain = compactBotMain;
   if (idle.enabled !== undefined) settings.enabled = bool(idle.enabled, true);
   if (idle.minutes !== undefined) settings.minutes = Math.round(num(idle.minutes, 30));
   if (idle.maxLive !== undefined) settings.maxLive = optNum(idle.maxLive);
@@ -505,6 +507,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.idleSessions.minutes !== undefined) idle.minutes = patch.idleSessions.minutes;
     if (patch.idleSessions.maxLive !== undefined) idle.maxLive = patch.idleSessions.maxLive;
     if (patch.idleSessions.compact !== undefined) idle.compact = patch.idleSessions.compact;
+    if (patch.idleSessions.compactBotMain !== undefined) idle.compactBotMain = patch.idleSessions.compactBotMain;
     if (patch.idleSessions.compactMinPercent !== undefined) idle.compactMinPercent = patch.idleSessions.compactMinPercent;
     if (patch.idleSessions.compactLeadMinutes !== undefined) idle.compactLeadMinutes = patch.idleSessions.compactLeadMinutes;
     if (patch.idleSessions.compactShortCache !== undefined) idle.compactShortCache = patch.idleSessions.compactShortCache;

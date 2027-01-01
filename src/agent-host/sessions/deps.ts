@@ -1,6 +1,7 @@
 // What the session manager is given: its timings and the parts of the host it calls.
 
 import type { BotTargets } from '../bots/bot-targets'
+import type { CompactChat } from '../bots/compact-chat'
 import type { HarnessId } from '@shared/agents'
 import type { PlanLimitNoticeLevel } from '@shared/plan-limits'
 import type { AttentionParts } from '@shared/attention-parts'
@@ -754,6 +755,7 @@ export interface SessionManagerDeps {
   ): Promise<BotGrantLevel | null>
   /** Returns the workspace-scoped permission boundary restored for one of a Bot's chats. */
   botMainScope?(botId: string, agentId: AgentId, sessionId: string): PermissionScope | null
+  botCompactChat?(botId: string, sessionId: string, chatId?: string): CompactChat | null
   /** The level one of a Bot's chats runs at, which a new agent taking it over starts at too. */
   botChatLevel?(botId: string, sessionId: string): BotGrantLevel | null
   /** 返回 Bot 对话的入口权限上限，用于群聊对话原生模式切换的安全校验。 */

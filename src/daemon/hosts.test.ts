@@ -442,6 +442,13 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
             result: { entries: [{ kind: 'agent', markdown: 'Remote agent answer' }] },
           })
           return
+        case 'usage.sessions':
+          remote.send({
+            type: 'response',
+            id: msg.id,
+            result: { costs: {}, tokens: 7, unpricedTokens: 7 },
+          })
+          return
         case 'sessions.requests':
           remote.send({
             type: 'response',
@@ -543,7 +550,11 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
       type: 'remote-host:hosts',
       hosts: [
         {
-          ...makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online'),
+          ...makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online', [
+            LOAD_FEATURE,
+            SESSION_SCOPE_FEATURE,
+            'bot-work-spend',
+          ]),
           version: BOT_MOVE_VERIFIED_SINCE ?? '99.0.0',
         },
         makeRemoteHost(HOST_OFFLINE, 'Sleepy Mac', 'offline'),
@@ -631,6 +642,13 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         hostId: HOST_ONLINE,
         op: 'versions',
         id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      },
+      session_spend: {
+        kind: 'session_spend',
+        hostId: HOST_ONLINE,
+        sessionIds: ['work-1'],
+        from: 1,
+        to: 2,
       },
       read_work_requests: {
         kind: 'read_work_requests',

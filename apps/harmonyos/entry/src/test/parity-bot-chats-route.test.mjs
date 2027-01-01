@@ -76,7 +76,7 @@ test('a device link or a matching request resolves remote work across Home, proj
     bot: { botId: 'bot', role: 'work', homeHostId: 'device-b', visibility: 'project', requestId: name } }));
   const extra = { bots: [helper('a'), helper('b')], hosts: [host('a'), host('b')], botSessions: jobs };
   const { parts, store, calls, render } = fixture('Home', extra);
-  const initial = render().input;
+  const initial = render().inputBox.current;
   const projectLines = home => parts.homeView(home).sections.flatMap(s => s.blocks)
     .find(block => block.kind === 'project').lines;
   const sent = (home, hostId) => botChatsView({ home, hostId, botId: 'bot', phase: 'ready' }, 'sent', '', 100, 'en');
@@ -88,7 +88,7 @@ test('a device link or a matching request resolves remote work across Home, proj
 
   const links = { a: { devices: [{ id: 'device-b', twoWayHostId: 'b' }] } };
   store.remoteAccessStatusByHost = links;
-  const home = render().input;
+  const home = render().inputBox.current;
   assert.notEqual(home, initial);
   assert.deepEqual(projectLines(home).map(line => [line.dispatchedBy?.hostId, line.batch]), [['b', 2]]);
   const list = parts.projectListView({ home, hostId: 'a', path: '/code', phase: 'ready' }, '', 100);
@@ -101,16 +101,16 @@ test('a device link or a matching request resolves remote work across Home, proj
   assert.equal(jobs[0].bot.homeHostId, 'device-b');
 
   store.remoteAccessStatusByHost = {};
-  assert.equal(sent(render().input, 'b').total, 0);
+  assert.equal(sent(render().inputBox.current, 'b').total, 0);
   store.botRequests = [{ id: 'x', hostId: 'b' }];
-  assert.equal(sent(render().input, 'b').total, 2);
+  assert.equal(sent(render().inputBox.current, 'b').total, 2);
   store.botSessions = [summary('a', 'default', {
     origin: 'bot_work', bot: { botId: 'bot', role: 'work', homeHostId: 'device-b', requestId: 'x' },
   })];
-  assert.equal(render().input.visibilityBySession['a/default'], 'project');
+  assert.equal(render().inputBox.current.visibilityBySession['a/default'], 'project');
   store.bots = [helper('a')];
-  assert.equal(render().input.visibilityBySession['a/default'], 'bot_private');
-  assert.equal(sent(render().input, 'b').total, 0);
+  assert.equal(render().inputBox.current.visibilityBySession['a/default'], 'bot_private');
+  assert.equal(sent(render().inputBox.current, 'b').total, 0);
 
   const chats = fixture('BotChats', { ...extra, remoteAccessStatusByHost: links });
   for (const id of ['a', 'b']) chats.store.clients.set(id, { ...chats.store.clients.get('h1') });

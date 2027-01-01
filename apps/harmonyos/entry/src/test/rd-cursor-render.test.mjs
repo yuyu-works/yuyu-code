@@ -384,7 +384,7 @@ test('DesktopStage swaps in late-arriving cursor images without waiting for move
     RemoteDesktopPanel: () => {},
   });
 
-  const store = { hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [], desktopConnection: () => ({
+  const store = { hostOnline: () => false, onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [], desktopConnection: () => ({
     observe: () => () => {},
   }) };
   const stage = open(DesktopStage, { store, hostId: 'h1', language: 'en', palette: {}, phone: true });

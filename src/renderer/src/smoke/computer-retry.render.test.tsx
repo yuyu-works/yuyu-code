@@ -41,14 +41,17 @@ import {
   answerUnsavedGuard,
 } from '@renderer/stores/unsaved-guard'
 import { useViewStore, guardViewChange, openRemoteDesktop } from '@renderer/stores/view'
-import { useScreenWindowsStore } from '@renderer/stores/screen-window-list'
+import { smallScreens, useScreenWindowsStore } from '@renderer/stores/screen-window-list'
 import {
   initScreenWindows,
   openScreenInOwnWindow,
   moveScreenOut,
+  receiveScreenWindows,
   takeScreenBack,
   resetScreenWindowsForTest,
 } from '@renderer/stores/screen-windows'
+import type { AppCommand } from '@shared/ipc'
+import { useAppCommands } from '@renderer/app/commands'
 import { seedStores, settle } from './fixtures'
 
 MotionGlobalConfig.skipAnimations = true
@@ -3066,17 +3069,19 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges]
         const giveBack = retryFirst || (handoff && kind !== 'handoff before owner')
         expect(t.modes()).toEqual(giveBack ? [returned] : [])
         await toggle(t.view.container.querySelector('.k-rd-stage')!)
-        const requests = [
-          ...(giveBack ? [returned] : []),
-          { type: 'session.setMode', mode: 'control' },
-        ]
+        const controlRequest = { type: 'session.setMode', mode: 'control' }
+        const requests = [...(giveBack ? [returned] : []), controlRequest]
         expect(t.modes()).toEqual(requests)
         attempt()
         expect(inputs()).toEqual([])
+        // Pausing now keeps display membership alive, so clicking the shared picture while still
+        // awaiting grant also requests control until the host confirms it.
+        const beforeGrant = retry ? requests : [...requests, controlRequest]
+        expect(t.modes()).toEqual(beforeGrant)
         t.change('control', myself)
         attempt()
         expect(inputs()).toEqual(['mouseButton', 'mouseButton', 'key'])
-        expect(t.modes()).toEqual(requests)
+        expect(t.modes()).toEqual(beforeGrant)
         return
       }
       if (quick) {
@@ -3119,7 +3124,7 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges]
         return
       }
       if (kind !== 'clicks') {
-        expect(group.find('host', 0)).toBe(kind === 'paused' ? undefined : 'main')
+        expect(group.find('host', 0)).toBe('main')
         expect(
           otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.displayPeers,
         ).toContain('v')
@@ -3759,3 +3764,936 @@ it('moves both displays from the main page after the first has taken over and re
   expect(window.kettu.screenWindows!.focus).toHaveBeenCalledWith('host')
   expect(bridge.open).toHaveBeenCalledOnce()
 })
+
+function DirtySmallWindowPage({ dirty }: { dirty: boolean }) {
+  useUnsavedGuard({ scope: 'main', dirty, name: 'Workflow', onSave: () => true })
+  return (
+    <TooltipProvider>
+      <UnsavedGuardHost />
+      <SmallWindowPage />
+    </TooltipProvider>
+  )
+}
+
+it.each(['page', 'hub', 'unsaved'] as const)(
+  'returns the second screen after the first was shrunk to a small window (%s)',
+  async (where) => {
+    const bridge = windowBridge()
+    const displaySend = vi.fn()
+    Object.defineProperty(window.kettu, 'displayWindows', {
+      value: { send: displaySend, subscribe: () => () => {} },
+    })
+    const child = new TestWindow() as unknown as Window & typeof globalThis
+    vi.spyOn(window, 'open').mockReturnValue(child)
+    const childClose = vi.spyOn(child, 'close').mockImplementation(() => {})
+    const childDraw = vi.fn()
+    const t = mountPane('you', undefined, <></>)
+    t.getContext.mockReturnValue({
+      drawImage: t.drawImage,
+      clearRect: t.clearRect,
+      isContextLost: () => false,
+    } as never)
+    vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+      this: HTMLCanvasElement,
+    ) {
+      return (
+        this.ownerDocument === child.document
+          ? { drawImage: childDraw }
+          : { drawImage: t.drawImage, clearRect: t.clearRect, isContextLost: () => false }
+      ) as never
+    })
+    try {
+      const win1: ScreenWindowState = {
+        hostId: 'host',
+        hostName: 'Remote',
+        requestId: 'win-1',
+        taken: true,
+      }
+      const win2: ScreenWindowState = {
+        hostId: 'host',
+        hostName: 'Remote',
+        requestId: 'win-2',
+        taken: true,
+        additional: true,
+      }
+      act(() => {
+        useViewStore.setState({ main: { kind: 'remote-desktop-hub' } })
+        receiveScreenWindows([win1, win2])
+      })
+      t.view.rerender(
+        <TooltipProvider>
+          <SmallWindowPage />
+        </TooltipProvider>,
+      )
+      act(() =>
+        takeScreenBack({
+          ...target,
+          requestId: 'win-1',
+          displayIndex: 0,
+        }),
+      )
+      expect(useScreenWindowsStore.getState().returning.host).toBeTruthy()
+      expect(t.opens).toHaveLength(1)
+      t.ready('control', myself, undefined, false, sharedControl, twoDisplays)
+      await t.live(0)
+      expect(bridge.close).toHaveBeenCalledExactlyOnceWith('host', 'win-1')
+      act(() => receiveScreenWindows([win2]))
+      expect(useScreenWindowsStore.getState().returning.host).toBeUndefined()
+
+      await shrinkViewer(t.view.container)
+      expect(smallScreens.getState().host).toBeTruthy()
+      await t.live(0)
+      if (where === 'hub') {
+        act(() => useViewStore.setState({ main: { kind: 'remote-desktop-hub' } }))
+      } else if (where === 'unsaved') {
+        act(() => useViewStore.setState({ main: { kind: 'remote-desktop-hub' } }))
+        t.view.rerender(<DirtySmallWindowPage dirty />)
+      }
+      displaySend.mockClear()
+      bridge.close.mockClear()
+
+      // Window 2 returns: main process promotes it, broadcasts windows, then sends show-screen.
+      act(() => receiveScreenWindows([{ ...win2, additional: false }]))
+      act(() =>
+        takeScreenBack({
+          ...target,
+          requestId: 'win-2',
+          displayIndex: 1,
+          replaces: 'win-2-viewer',
+        }),
+      )
+
+      expect(childClose).toHaveBeenCalledOnce()
+      expect(smallScreens.getState().host).toBeUndefined()
+      expect(displaySend).not.toHaveBeenCalledWith({ type: 'disconnect', hostId: 'host' })
+      if (where === 'unsaved') {
+        expect(getUnsavedGuardSnapshot().pending).toBeTruthy()
+        expect(bridge.close).not.toHaveBeenCalled()
+        await act(async () => {
+          fireEvent.click(t.view.getByRole('button', { name: 'Don’t save' }))
+        })
+      }
+      expect(useViewStore.getState().main).toMatchObject({
+        kind: 'remote-desktop',
+        hostId: 'host',
+      })
+      expect(t.opens).toHaveLength(2)
+      t.screen.activeDisplayIndex = 1
+      t.ready('control', myself, undefined, false, sharedControl, twoDisplays)
+      await t.live(1)
+      expect(bridge.close).toHaveBeenCalledExactlyOnceWith('host', 'win-2')
+      act(() => receiveScreenWindows([]))
+      expect(useScreenWindowsStore.getState().returning.host).toBeUndefined()
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+        phase: 'live',
+        activeDisplayIndex: 1,
+        hasFirstFrame: true,
+      })
+    } finally {
+      act(() => {
+        child.dispatchEvent(new Event('pagehide'))
+      })
+    }
+  },
+)
+
+it('syncs removed root attributes and style element changes to an open small window', async () => {
+  windowBridge()
+  const child = new TestWindow() as unknown as Window & typeof globalThis
+  vi.spyOn(window, 'open').mockReturnValue(child)
+  vi.spyOn(child, 'close').mockImplementation(() => {})
+  const childDraw = vi.fn()
+  const t = mountPane(
+    'you',
+    undefined,
+    <TooltipProvider>
+      <SmallWindowPage />
+    </TooltipProvider>,
+  )
+  t.getContext.mockReturnValue({
+    drawImage: t.drawImage,
+    clearRect: t.clearRect,
+    isContextLost: () => false,
+  } as never)
+  vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    return (
+      this.ownerDocument === child.document
+        ? { drawImage: childDraw }
+        : { drawImage: t.drawImage, clearRect: t.clearRect, isContextLost: () => false }
+    ) as never
+  })
+
+  const link = document.createElement('link')
+  link.rel = 'stylesheet'
+  link.href = '/small-sync-test.css'
+  const tokenStyle = document.createElement('style')
+  tokenStyle.setAttribute('data-kettu-theme-style', 'tokens')
+  tokenStyle.textContent = ':root { --night: #111; }'
+  const removableStyle = document.createElement('style')
+  removableStyle.setAttribute('data-small-sync-temp', '1')
+  removableStyle.textContent = '.tmp { opacity: 0.5; }'
+  const addedStyle = document.createElement('style')
+  addedStyle.setAttribute('data-kettu-theme-style', 'custom')
+  addedStyle.textContent = '.k-rd-small { color: red; }'
+
+  const savedAttrs = Array.from(document.documentElement.attributes, (a) => [a.name, a.value])
+  document.documentElement.setAttribute('data-theme', 'dark')
+  document.documentElement.setAttribute('data-installed-theme', '')
+  document.documentElement.setAttribute('data-ui-size', 'large')
+  document.documentElement.style.setProperty('--zoom', '1.1')
+  document.head.append(link, tokenStyle, removableStyle)
+
+  try {
+    act(() =>
+      useViewStore.setState({
+        main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+      }),
+    )
+    t.ready('control', myself)
+    await t.live()
+    await shrinkViewer(t.view.container)
+    await t.live()
+
+    const initialLink = child.document.head.querySelector('link[href="/small-sync-test.css"]')
+    expect(initialLink).toBeTruthy()
+    expect(child.document.documentElement.hasAttribute('data-installed-theme')).toBe(true)
+    expect(
+      child.document.head.querySelector('style[data-kettu-theme-style="tokens"]')?.textContent,
+    ).toBe(':root { --night: #111; }')
+    expect(child.document.head.querySelector('style[data-small-sync-temp="1"]')).toBeTruthy()
+
+    // Change theme, font size, colors, and style tags while the small window is open.
+    document.documentElement.setAttribute('data-theme', 'light')
+    document.documentElement.removeAttribute('data-installed-theme')
+    document.documentElement.setAttribute('data-ui-size', 'compact')
+    document.documentElement.style.setProperty('--zoom', '1')
+    tokenStyle.textContent = ':root { --night: #222; }'
+    removableStyle.remove()
+    document.head.append(addedStyle)
+    await settle()
+
+    expect(child.document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(child.document.documentElement.hasAttribute('data-installed-theme')).toBe(false)
+    expect(child.document.documentElement.getAttribute('data-ui-size')).toBe('compact')
+    expect(child.document.documentElement.style.getPropertyValue('--zoom')).toBe('1')
+    expect(child.document.head.querySelector('link[href="/small-sync-test.css"]')).toBe(initialLink)
+    expect(
+      child.document.head.querySelector('style[data-kettu-theme-style="tokens"]')?.textContent,
+    ).toBe(':root { --night: #222; }')
+    expect(child.document.head.querySelector('style[data-small-sync-temp="1"]')).toBeNull()
+    expect(
+      child.document.head.querySelector('style[data-kettu-theme-style="custom"]')?.textContent,
+    ).toBe('.k-rd-small { color: red; }')
+
+    // Closing disconnects observers cleanly.
+    act(() => {
+      child.dispatchEvent(new Event('pagehide'))
+    })
+    tokenStyle.textContent = ':root { --night: #333; }'
+    await settle()
+    expect(
+      child.document.head.querySelector('style[data-kettu-theme-style="tokens"]')?.textContent,
+    ).toBe(':root { --night: #222; }')
+  } finally {
+    act(() => {
+      child.dispatchEvent(new Event('pagehide'))
+    })
+    link.remove()
+    tokenStyle.remove()
+    removableStyle.remove()
+    addedStyle.remove()
+    for (const attr of Array.from(document.documentElement.attributes)) {
+      document.documentElement.removeAttribute(attr.name)
+    }
+    for (const [name, value] of savedAttrs) {
+      document.documentElement.setAttribute(name, value)
+    }
+  }
+})
+
+it('keeps the main window display reserved while paused so another window cannot take it', async () => {
+  windowBridge(true)
+  const { DisplayWindows } = await import('@shared/screen-window')
+  const updates = new Map<string, (update: DisplayUpdate) => void>()
+  const group = new DisplayWindows<string>((win, update) => updates.get(win)?.(update))
+  const showMain = vi.fn()
+  const connect = (win: string) => {
+    Object.defineProperty(window.kettu, 'displayWindows', {
+      configurable: true,
+      value: {
+        select: async (hostId: string, index: number) => {
+          const showing = group.find(hostId, index)
+          if (showing && showing !== win) {
+            if (showing === 'main') showMain()
+            return false
+          }
+          return true
+        },
+        send: (action: DisplayAction) => group.receive(win, action),
+        subscribe: (next: (update: DisplayUpdate) => void) => {
+          updates.set(win, next)
+          return () => {
+            updates.delete(win)
+          }
+        },
+      },
+    })
+  }
+  connect('main')
+  const t = mountPane('you', undefined, page)
+  t.ready('control', myself, undefined, false, sharedControl, twoDisplays)
+  await t.live(0, 'v')
+  expect(group.find('host', 0)).toBe('main')
+
+  // Main window leaves the Remote Desktop page (session pauses).
+  t.view.rerender(<></>)
+  expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('paused')
+  expect(group.find('host', 0)).toBe('main')
+
+  vi.resetModules()
+  const otherSessions = await import('@renderer/stores/remote-desktop-sessions')
+  const { ScreenRoot: Display } = await import('@renderer/features/screen-window/screen-root')
+  const { TooltipProvider: Tips } = await import('@renderer/components/ui/tooltip')
+  const fixtures = await import('./fixtures')
+  fixtures.seedStores()
+  connect('window')
+  const lane = viewerLane('second', 1)
+  otherSessions.resetRemoteDesktopSessionsForTest({
+    openBinaryViewer: lane.open,
+    supportsWebCodecs: () => false,
+  })
+  const second = render(
+    <Tips>
+      <Display
+        target={{ ...target, additional: true, displayIndex: 1, mode: 'view', replaces: undefined }}
+      />
+    </Tips>,
+  )
+  try {
+    lane.ready('view', myself, undefined, false, sharedControl, twoDisplays)
+    await lane.live(1, 'second')
+    expect(group.find('host', 1)).toBe('window')
+
+    // Window 2 tries to select display 0 while main is paused: must be rejected.
+    await act(async () => {
+      await otherSessions.selectRemoteDesktopDisplay('host', 0)
+    })
+    expect(showMain).toHaveBeenCalledOnce()
+    expect(lane.send).not.toHaveBeenCalledWith({ type: 'session.selectDisplay', displayIndex: 0 })
+    expect(
+      otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.activeDisplayIndex,
+    ).toBe(1)
+
+    // Main resumes: still on display 0, no overlap with window 2 on display 1.
+    connect('main')
+    t.view.rerender(page)
+    await t.live(0, 'v', 2)
+    expect(useRemoteDesktopSessionsStore.getState().byKey.host?.activeDisplayIndex).toBe(0)
+    expect(
+      otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.activeDisplayIndex,
+    ).toBe(1)
+  } finally {
+    second.unmount()
+    otherSessions.resetRemoteDesktopSessionsForTest()
+  }
+})
+
+it('labels the main page button to enlarge when a standalone window is shrunk', () => {
+  windowBridge()
+  const askBack = vi.fn()
+  Object.assign(window.kettu.screenWindows!, { askBack })
+  const t = mountPane('you', undefined, <></>)
+  act(() => {
+    receiveScreenWindows([
+      { hostId: 'host', hostName: 'Remote', requestId: 'win', taken: true, small: true },
+    ])
+  })
+  t.view.rerender(
+    <TooltipProvider>
+      <RemoteDesktopPage hostId="host" hostName="Remote" />
+    </TooltipProvider>,
+  )
+  expect(t.view.getByText('Watching in a small window')).toBeTruthy()
+  expect(t.view.queryByRole('button', { name: 'Bring back' })).toBeNull()
+  fireEvent.click(t.view.getByRole('button', { name: 'Back to large window' }))
+  expect(askBack).toHaveBeenCalledExactlyOnceWith('host')
+})
+
+it.each(['paints on retry', 'stays waiting without disconnecting'] as const)(
+  'retries keyframes for an unpainted sidebar mirror on a static desktop (%s)',
+  async (scenario) => {
+    windowBridge()
+    const child = new TestWindow() as unknown as Window & typeof globalThis
+    vi.spyOn(window, 'open').mockReturnValue(child)
+    vi.spyOn(child, 'close').mockImplementation(() => {})
+    const childDraw = vi.fn()
+    const paneLost = vi.fn(() => false)
+    const t = mountPane(
+      'you',
+      undefined,
+      <TooltipProvider>
+        <SmallWindowPage />
+      </TooltipProvider>,
+    )
+    t.getContext.mockReturnValue({
+      drawImage: t.drawImage,
+      clearRect: t.clearRect,
+      isContextLost: paneLost,
+    } as never)
+    vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+      this: HTMLCanvasElement,
+    ) {
+      return (
+        this.ownerDocument === child.document
+          ? { drawImage: childDraw }
+          : { drawImage: t.drawImage, clearRect: t.clearRect, isContextLost: paneLost }
+      ) as never
+    })
+    try {
+      act(() =>
+        useViewStore.setState({
+          main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+        }),
+      )
+      t.ready('control', myself)
+      await t.live()
+      await shrinkViewer(t.view.container)
+      await t.live()
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host?.hasFirstFrame).toBe(true)
+
+      vi.useFakeTimers()
+      t.send.mockClear()
+      const keyframes = () =>
+        t.send.mock.calls.filter(([m]) => m.type === 'video.requestKeyframe').length
+
+      t.view.rerender(pane)
+      expect(t.view.getByText('Waiting for first video frame…')).toBeTruthy()
+      expect(keyframes()).toBe(1)
+
+      // A frame that fails to draw onto the mirror canvas must not stop retries.
+      paneLost.mockReturnValue(true)
+      await t.live(0, undefined, 2)
+      paneLost.mockReturnValue(false)
+      expect(t.view.getByText('Waiting for first video frame…')).toBeTruthy()
+
+      act(() => vi.advanceTimersByTime(1000))
+      expect(keyframes()).toBe(2)
+
+      if (scenario === 'paints on retry') {
+        await t.live(0, undefined, 3)
+        expect(t.view.queryByText('Waiting for first video frame…')).toBeNull()
+        act(() => vi.advanceTimersByTime(5000))
+        expect(keyframes()).toBe(2)
+      } else {
+        act(() => vi.advanceTimersByTime(1000))
+        expect(keyframes()).toBe(3)
+        act(() => vi.advanceTimersByTime(15000))
+        expect(keyframes()).toBe(3)
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('live')
+        expect(t.view.getByText('Waiting for first video frame…')).toBeTruthy()
+      }
+    } finally {
+      vi.useRealTimers()
+      act(() => {
+        child.dispatchEvent(new Event('pagehide'))
+      })
+    }
+  },
+)
+
+function MainWindowRoute({ dirty }: { dirty: boolean }) {
+  useAppCommands()
+  useUnsavedGuard({ scope: 'main', dirty, name: 'Draft', onSave: () => true })
+  const main = useViewStore((s) => s.main)
+  return (
+    <TooltipProvider>
+      <UnsavedGuardHost />
+      {main.kind === 'remote-desktop' ? (
+        <RemoteDesktopPage hostId={main.hostId} hostName={main.hostName} />
+      ) : null}
+    </TooltipProvider>
+  )
+}
+
+it.each(['chat', 'hub', 'unsaved', 'same-page', 'small-window'] as const)(
+  'opens the main window screen when another window picks its display (%s)',
+  async (where) => {
+    windowBridge(true)
+    let sendCommand: ((command: AppCommand) => void) | undefined
+    Object.defineProperty(window.kettu, 'app', {
+      configurable: true,
+      value: Object.create(originalApi.app, {
+        onCommand: {
+          value: (listener: (command: AppCommand) => void) => {
+            sendCommand = listener
+            return () => {
+              if (sendCommand === listener) sendCommand = undefined
+            }
+          },
+        },
+      }),
+    })
+    const { DisplayWindows } = await import('@shared/screen-window')
+    const updates = new Map<string, (update: DisplayUpdate) => void>()
+    const group = new DisplayWindows<string>((win, update) => updates.get(win)?.(update))
+    const openOnMain = (hostId: string) => sendCommand?.({ kind: 'open-remote-desktop', hostId })
+    const connect = (win: string) => {
+      Object.defineProperty(window.kettu, 'displayWindows', {
+        configurable: true,
+        value: {
+          select: async (hostId: string, index: number) => {
+            const showing = group.find(hostId, index)
+            if (showing && showing !== win) {
+              if (showing === 'main') openOnMain(hostId)
+              return false
+            }
+            return true
+          },
+          send: (action: DisplayAction) => {
+            if (action.type === 'open' && action.target.displayIndex !== undefined) {
+              const showing = group.find(action.target.hostId, action.target.displayIndex)
+              if (showing === 'main' && win !== 'main') openOnMain(action.target.hostId)
+              return
+            }
+            group.receive(win, action)
+          },
+          subscribe: (next: (update: DisplayUpdate) => void) => {
+            updates.set(win, next)
+            return () => {
+              updates.delete(win)
+            }
+          },
+        },
+      })
+    }
+    connect('main')
+    const child = new TestWindow() as unknown as Window & typeof globalThis
+    vi.spyOn(window, 'open').mockReturnValue(child)
+    vi.spyOn(child, 'close').mockImplementation(() => {})
+    const childFocus = vi.spyOn(child, 'focus').mockImplementation(() => {})
+    const childDraw = vi.fn()
+    act(() =>
+      useViewStore.setState({
+        main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+      }),
+    )
+    const t = mountPane('you', undefined, <MainWindowRoute dirty={where === 'unsaved'} />)
+    t.getContext.mockReturnValue({
+      drawImage: t.drawImage,
+      clearRect: t.clearRect,
+      isContextLost: () => false,
+    } as never)
+    vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+      this: HTMLCanvasElement,
+    ) {
+      return (
+        this.ownerDocument === child.document
+          ? { drawImage: childDraw }
+          : { drawImage: t.drawImage, clearRect: t.clearRect, isContextLost: () => false }
+      ) as never
+    })
+    let second: ReturnType<typeof render> | undefined
+    let otherSessions: typeof import('@renderer/stores/remote-desktop-sessions') | undefined
+    try {
+      t.ready('control', myself, undefined, false, sharedControl, twoDisplays)
+      await t.live(0, 'v')
+      expect(t.opens).toHaveLength(1)
+      expect(group.find('host', 0)).toBe('main')
+
+      const chat = { kind: 'session', sessionId: 's1', projectPath: '/tmp/p' } as const
+      if (where === 'chat' || where === 'unsaved') {
+        act(() => useViewStore.setState({ main: chat }))
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('paused')
+      } else if (where === 'hub') {
+        act(() => useViewStore.setState({ main: { kind: 'remote-desktop-hub' } }))
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('paused')
+      } else if (where === 'small-window') {
+        await shrinkViewer(t.view.container)
+        await t.live(0)
+        expect(smallScreens.getState().host).toBeTruthy()
+        act(() => useViewStore.setState({ main: chat }))
+      }
+
+      vi.resetModules()
+      otherSessions = await import('@renderer/stores/remote-desktop-sessions')
+      const { ScreenRoot: Display } = await import('@renderer/features/screen-window/screen-root')
+      const { TooltipProvider: Tips } = await import('@renderer/components/ui/tooltip')
+      const fixtures = await import('./fixtures')
+      fixtures.seedStores()
+      connect('window')
+      const lane = viewerLane('second', 1)
+      otherSessions.resetRemoteDesktopSessionsForTest({
+        openBinaryViewer: lane.open,
+        supportsWebCodecs: () => false,
+      })
+      second = render(
+        <Tips>
+          <Display
+            target={{
+              ...target,
+              additional: true,
+              displayIndex: 1,
+              mode: 'view',
+              replaces: undefined,
+            }}
+          />
+        </Tips>,
+      )
+      lane.ready('view', myself, undefined, false, sharedControl, twoDisplays)
+      await lane.live(1, 'second')
+      expect(group.find('host', 1)).toBe('window')
+
+      const showMain = window.kettu.screenWindows!.showMain as ReturnType<typeof vi.fn>
+      showMain.mockClear()
+      childFocus.mockClear()
+
+      await act(async () => {
+        await otherSessions!.selectRemoteDesktopDisplay('host', 0)
+      })
+
+      expect(lane.send).not.toHaveBeenCalledWith({ type: 'session.selectDisplay', displayIndex: 0 })
+      expect(
+        otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.activeDisplayIndex,
+      ).toBe(1)
+
+      if (where === 'chat' || where === 'hub') {
+        expect(showMain).toHaveBeenCalledOnce()
+        expect(useViewStore.getState().main).toEqual({
+          kind: 'remote-desktop',
+          hostId: 'host',
+          hostName: 'Remote',
+        })
+        expect(t.opens).toHaveLength(1)
+        await t.live(0, 'v', 2)
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+          phase: 'live',
+          activeDisplayIndex: 0,
+          hasFirstFrame: true,
+        })
+      } else if (where === 'unsaved') {
+        expect(showMain).toHaveBeenCalledOnce()
+        expect(getUnsavedGuardSnapshot().pending).toBeTruthy()
+        expect(useViewStore.getState().main).toEqual(chat)
+        await act(async () => {
+          fireEvent.click(t.view.getByRole('button', { name: 'Cancel' }))
+        })
+        expect(getUnsavedGuardSnapshot().pending).toBeNull()
+        expect(useViewStore.getState().main).toEqual(chat)
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('paused')
+        expect(t.opens).toHaveLength(1)
+        expect(
+          otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.activeDisplayIndex,
+        ).toBe(1)
+      } else if (where === 'same-page') {
+        expect(showMain).toHaveBeenCalledOnce()
+        expect(getUnsavedGuardSnapshot().pending).toBeNull()
+        expect(useViewStore.getState().main).toEqual({
+          kind: 'remote-desktop',
+          hostId: 'host',
+          hostName: 'Remote',
+        })
+        expect(t.opens).toHaveLength(1)
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('live')
+      } else {
+        expect(childFocus).toHaveBeenCalledOnce()
+        expect(showMain).not.toHaveBeenCalled()
+        expect(smallScreens.getState().host).toBeTruthy()
+        expect(useViewStore.getState().main).toEqual(chat)
+        expect(t.opens).toHaveLength(1)
+      }
+    } finally {
+      second?.unmount()
+      otherSessions?.resetRemoteDesktopSessionsForTest()
+      act(() => {
+        child.dispatchEvent(new Event('pagehide'))
+      })
+    }
+  },
+)
+
+function openSmallWindowHarness() {
+  windowBridge()
+  const child = new TestWindow() as unknown as Window & typeof globalThis
+  vi.spyOn(window, 'open').mockReturnValue(child)
+  vi.spyOn(child, 'close').mockImplementation(() => {})
+  const childDraw = vi.fn()
+  const t = mountPane(
+    'you',
+    undefined,
+    <TooltipProvider>
+      <SmallWindowPage />
+    </TooltipProvider>,
+  )
+  t.getContext.mockReturnValue({
+    drawImage: t.drawImage,
+    clearRect: t.clearRect,
+    isContextLost: () => false,
+  } as never)
+  vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    return (
+      this.ownerDocument === child.document
+        ? { drawImage: childDraw }
+        : { drawImage: t.drawImage, clearRect: t.clearRect, isContextLost: () => false }
+    ) as never
+  })
+  return { t, child }
+}
+
+it('wakes a sleeping remote display from the side pane while a small window is open', async () => {
+  const { t, child } = openSmallWindowHarness()
+  const inputs = () =>
+    t.send.mock.calls.flatMap(([m]) => (m.type === 'input' ? [m.event.kind] : []))
+  const clickCanvas = (canvas: HTMLCanvasElement) => {
+    canvas.setPointerCapture = vi.fn()
+    canvas.releasePointerCapture = vi.fn()
+    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 20, clientY: 15 }
+    fireEvent.pointerDown(canvas, point)
+    fireEvent.mouseDown(canvas, { ...point, detail: 1 })
+    fireEvent.pointerUp(canvas, point)
+  }
+  try {
+    act(() =>
+      useViewStore.setState({
+        main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+      }),
+    )
+    t.ready('control', myself)
+    await t.live()
+    await shrinkViewer(t.view.container)
+    await t.live()
+
+    t.change('view', agentHolder)
+    t.setControl('agent')
+    t.view.rerender(pane)
+    await takePane(t)
+    t.change('control', myself)
+
+    // Side pane opens while unpainted and awake: must stay non-interactive.
+    const mirror = t.canvas()
+    expect(mirror.className).not.toContain('kp-cwin--interactive')
+    t.send.mockClear()
+    clickCanvas(mirror)
+    expect(inputs()).toEqual([])
+
+    // Paint the mirror, then put the remote display to sleep: side pane must stay interactive to wake.
+    await t.live(0, undefined, 2)
+    expect(mirror.className).toContain('kp-cwin--interactive')
+    act(() => {
+      t.emit({
+        type: 'control',
+        message: { type: 'notice', code: 'display_asleep', message: '' },
+      })
+    })
+    expect(t.view.getByText(/Move the mouse/)).toBeTruthy()
+    expect(mirror.className).toContain('kp-cwin--interactive')
+    t.send.mockClear()
+    clickCanvas(mirror)
+    expect(inputs()).toEqual(['mouseButton'])
+  } finally {
+    act(() => {
+      child.dispatchEvent(new Event('pagehide'))
+    })
+  }
+})
+
+it.each(['paints after unlock', 'retries up to three times after unlock'] as const)(
+  'pauses side-pane mirror keyframe retries while an old host is locked and resumes on unlock (%s)',
+  async (scenario) => {
+    const { t, child } = openSmallWindowHarness()
+    try {
+      act(() =>
+        useViewStore.setState({
+          main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+        }),
+      )
+      t.ready('control', myself)
+      await t.live()
+      await shrinkViewer(t.view.container)
+      await t.live()
+
+      vi.useFakeTimers()
+      const keyframes = () =>
+        t.send.mock.calls.filter(([m]) => m.type === 'video.requestKeyframe').length
+
+      act(() => {
+        t.emit({
+          type: 'control',
+          message: { type: 'notice', code: 'screen_locked', message: '' },
+        })
+      })
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+        locked: 'dark',
+        hasFirstFrame: true,
+      })
+
+      t.send.mockClear()
+      t.view.rerender(pane)
+      expect(keyframes()).toBe(0)
+      act(() => vi.advanceTimersByTime(5000))
+      expect(keyframes()).toBe(0)
+
+      act(() => {
+        t.emit({
+          type: 'control',
+          message: { type: 'notice', code: 'screen_unlocked', message: '' },
+        })
+      })
+      expect(keyframes()).toBe(1)
+      expect(t.view.getByText('Waiting for first video frame…')).toBeTruthy()
+
+      if (scenario === 'paints after unlock') {
+        await t.live(0, undefined, 2)
+        expect(t.view.queryByText('Waiting for first video frame…')).toBeNull()
+        act(() => vi.advanceTimersByTime(5000))
+        expect(keyframes()).toBe(1)
+      } else {
+        act(() => vi.advanceTimersByTime(1000))
+        expect(keyframes()).toBe(2)
+        act(() => vi.advanceTimersByTime(1000))
+        expect(keyframes()).toBe(3)
+        act(() => vi.advanceTimersByTime(15000))
+        expect(keyframes()).toBe(3)
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('live')
+        expect(t.view.getByText('Waiting for first video frame…')).toBeTruthy()
+      }
+    } finally {
+      vi.useRealTimers()
+      act(() => {
+        child.dispatchEvent(new Event('pagehide'))
+      })
+    }
+  },
+)
+
+it('stops side-pane mirror keyframe retries when the host locks half a second after opening', async () => {
+  const { t, child } = openSmallWindowHarness()
+  try {
+    act(() =>
+      useViewStore.setState({
+        main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+      }),
+    )
+    t.ready('control', myself)
+    await t.live()
+    await shrinkViewer(t.view.container)
+    await t.live()
+
+    vi.useFakeTimers()
+    const keyframes = () =>
+      t.send.mock.calls.filter(([m]) => m.type === 'video.requestKeyframe').length
+
+    t.send.mockClear()
+    t.view.rerender(pane)
+    expect(keyframes()).toBe(1)
+
+    act(() => vi.advanceTimersByTime(500))
+    act(() => {
+      t.emit({
+        type: 'control',
+        message: { type: 'notice', code: 'screen_locked', message: '' },
+      })
+    })
+    act(() => vi.advanceTimersByTime(5000))
+    expect(keyframes()).toBe(1)
+
+    act(() => {
+      t.emit({
+        type: 'control',
+        message: { type: 'notice', code: 'screen_unlocked', message: '' },
+      })
+    })
+    expect(keyframes()).toBe(2)
+    await t.live(0, undefined, 2)
+    act(() => vi.advanceTimersByTime(5000))
+    expect(keyframes()).toBe(2)
+  } finally {
+    vi.useRealTimers()
+    act(() => {
+      child.dispatchEvent(new Event('pagehide'))
+    })
+  }
+})
+
+it.each(['pictured lock', 'dark lock'] as const)(
+  'does not send extra keyframes when a numbered host locks and unlocks while a side-pane mirror is open (%s)',
+  async (scenario) => {
+    const { t, child } = openSmallWindowHarness()
+    try {
+      act(() =>
+        useViewStore.setState({
+          main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+        }),
+      )
+      t.ready('control', myself)
+      await t.live()
+      await shrinkViewer(t.view.container)
+      await t.live(0, undefined, 2)
+
+      vi.useFakeTimers()
+      const keyframes = () =>
+        t.send.mock.calls.filter(([m]) => m.type === 'video.requestKeyframe').length
+
+      if (scenario === 'pictured lock') {
+        t.view.rerender(pane)
+        await t.live(0, undefined, 3)
+        act(() => {
+          t.emit({
+            type: 'control',
+            message: { type: 'notice', code: 'screen_locked', message: '', afterSeq: 3 },
+          })
+        })
+        await t.live(0, undefined, 4)
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+          locked: 'pictured',
+          hasFirstFrame: true,
+        })
+        t.send.mockClear()
+        act(() => {
+          t.emit({
+            type: 'control',
+            message: { type: 'notice', code: 'screen_unlocked', message: '' },
+          })
+        })
+        expect(keyframes()).toBe(0)
+      } else {
+        act(() => {
+          t.emit({
+            type: 'control',
+            message: { type: 'notice', code: 'screen_locked', message: '', afterSeq: 2 },
+          })
+        })
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+          locked: 'dark',
+          hasFirstFrame: false,
+        })
+        t.send.mockClear()
+        t.view.rerender(pane)
+        expect(keyframes()).toBe(0)
+        act(() => vi.advanceTimersByTime(5000))
+        expect(keyframes()).toBe(0)
+
+        t.send.mockClear()
+        act(() => {
+          t.emit({
+            type: 'control',
+            message: { type: 'notice', code: 'screen_unlocked', message: '' },
+          })
+        })
+        // Only recoverDisplay requests once; resumeMirror must not double-request.
+        expect(keyframes()).toBe(1)
+        await t.live(0, undefined, 3)
+        act(() => vi.advanceTimersByTime(5000))
+        expect(keyframes()).toBe(1)
+      }
+    } finally {
+      vi.useRealTimers()
+      act(() => {
+        child.dispatchEvent(new Event('pagehide'))
+      })
+    }
+  },
+)

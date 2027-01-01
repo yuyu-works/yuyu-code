@@ -713,32 +713,47 @@ describe('createRedactor', () => {
 
   it('redacts 1 MB lines in linear time without catastrophic backtracking', () => {
     const oneMb = 1024 * 1024
-    const oneMbInputs = [
-      'a-'.repeat(oneMb / 2),
-      `${'a-'.repeat(oneMb / 2)} curl -xhttp://user:pw12345@proxy:8080`,
-      'token-'.repeat(Math.ceil(oneMb / 6)),
-      'cookie-'.repeat(Math.ceil(oneMb / 7)),
-      'passphrase-'.repeat(Math.ceil(oneMb / 11)),
-      'encryption-'.repeat(Math.ceil(oneMb / 11)),
-      'sshKeyPath-'.repeat(Math.ceil(oneMb / 11)),
-      'eyJaaaaaaaaaa-'.repeat(Math.ceil(oneMb / 14)),
-      'http://a:'.repeat(Math.ceil(oneMb / 9)),
-      `{"tokens":${'['.repeat(oneMb)}`,
-      `{"tokens":[${'"abc123456789",'.repeat(70_000)}"end"]}`,
+    const inputs = (size: number) => [
+      'a-'.repeat(size / 2),
+      `${'a-'.repeat(size / 2)} curl -xhttp://user:pw12345@proxy:8080`,
+      'token-'.repeat(Math.ceil(size / 6)),
+      'cookie-'.repeat(Math.ceil(size / 7)),
+      'passphrase-'.repeat(Math.ceil(size / 11)),
+      'encryption-'.repeat(Math.ceil(size / 11)),
+      'sshKeyPath-'.repeat(Math.ceil(size / 11)),
+      'eyJaaaaaaaaaa-'.repeat(Math.ceil(size / 14)),
+      'http://a:'.repeat(Math.ceil(size / 9)),
+      `{"tokens":${'['.repeat(size)}`,
+      `{"tokens":[${'"abc123456789",'.repeat((70_000 * size) / oneMb)}"end"]}`,
     ]
-    const started = performance.now()
-    for (const line of oneMbInputs) {
-      expect(line.length).toBeGreaterThanOrEqual(oneMb)
-      const out = redact(line)
-      if (line.includes('"abc123456789"')) {
-        expect(out).not.toContain('abc123456789')
-      }
-      if (line.includes('pw12345')) {
-        expect(out).not.toContain('pw12345')
-      }
+    // Count this worker's CPU time where available, excluding time waiting for a core.
+    const now = () => {
+      if (!process.threadCpuUsage) return performance.now()
+      const { user, system } = process.threadCpuUsage()
+      return (user + system) / 1000
     }
+    const measure = (size: number) => {
+      const lines = inputs(size)
+      const started = now()
+      for (const line of lines) {
+        expect(line.length).toBeGreaterThanOrEqual(size)
+        const out = redact(line)
+        if (line.includes('"abc123456789"')) {
+          expect(out).not.toContain('abc123456789')
+        }
+        if (line.includes('pw12345')) {
+          expect(out).not.toContain('pw12345')
+        }
+      }
+      return now() - started
+    }
+    const short = measure(oneMb / 4)
+    const full = measure(oneMb)
+    // Quadrupling the input should cost about 4x. Quadratic behavior would cost 16x.
+    expect(full).toBeLessThan(8 * short)
+    const started = now()
     const longJwtPrefix = `${'eyJaaaaaaaaaa-'.repeat(5000)}.eyJaaaaaaaaaa.tail12345678`
     expect(redact(longJwtPrefix)).toContain(REDACTED)
-    expect(performance.now() - started).toBeLessThan(8000)
+    expect(full + now() - started).toBeLessThan(8000)
   })
 })

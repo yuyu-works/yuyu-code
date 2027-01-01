@@ -125,6 +125,13 @@ ipcRenderer.on('window:focus', (_, focused: boolean) => {
   for (const listener of focusListeners) listener(lastFocused)
 })
 
+const presenceListeners = new Set<(present: boolean) => void>()
+let lastPresent: boolean | null = null
+ipcRenderer.on('app:presence', (_, present: boolean) => {
+  lastPresent = Boolean(present)
+  for (const listener of presenceListeners) listener(lastPresent)
+})
+
 const onSettingsChanged = subscribe('settings:changed')
 const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
@@ -262,6 +269,14 @@ const api: YuyuApi = {
         focusListeners.delete(listener)
       }
     },
+    onPresence: (listener) => {
+      presenceListeners.add(listener)
+      if (lastPresent !== null) listener(lastPresent)
+      return () => {
+        presenceListeners.delete(listener)
+      }
+    },
+    checkPresence: () => send('app:check-presence'),
     onAttention,
     reportInteractive: () => send('perf:interactive'),
     setUnsaved: (files) => send('app:set-unsaved', files),

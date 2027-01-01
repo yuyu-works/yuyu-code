@@ -2,7 +2,12 @@
 
 import type { PinnedSessionSortMode, SessionSummary } from './agent-host'
 import { isProjectPinned } from './session-pin'
-import { SIDEBAR_MIN_HIDDEN_ROWS, SIDEBAR_ROWS_SHOWN } from './sidebar-reveal'
+
+/** Number of top-level rows shown per project group before "Show N more". */
+export const SIDEBAR_ROWS_SHOWN = 5
+
+/** Minimum hidden rows required to fold a group; hiding 1 row behind a 1-row button saves no space. */
+export const SIDEBAR_MIN_HIDDEN_ROWS = 2
 import type { TaskSummary } from './workflow'
 import { allTaskStepSessionIds } from './workflow-step-rows'
 
@@ -602,7 +607,10 @@ export function prioritizeDraftRows<
   const drafted: TRow[] = []
   const rest: TRow[] = []
   for (const row of rows) {
-    if (row.kind === 'session' && isProjectPinned(row.node.summary)) {
+    if (
+      (row.kind === 'session' && isProjectPinned(row.node.summary)) ||
+      (row.kind === 'task' && isProjectPinned(row.task))
+    ) {
       pinned.push(row)
     } else if (rowHasDraft(row, draftedIds)) {
       drafted.push(row)
@@ -701,6 +709,7 @@ export function rowInSight(
   }
   const { task, origin } = row
   return (
+    isProjectPinned(task) ||
     task.id === shownId ||
     (origin !== undefined && keepInSight(origin, shownId, draftedIds)) ||
     (task.status === 'running' && (task.needsYou || task.running)) ||

@@ -162,6 +162,10 @@ export interface TrayPanelDeps {
   toggle(which: TraySwitch, action: TraySwitchAction): void
   /** Saves the panel's customized widget list to settings. */
   saveWidgets?(widgets: TrayWidgetItem[]): void
+  /** The panel is about to show: lets main refresh user presence immediately. */
+  onShow?(): void
+  /** Latest user presence to sync on load and reshow. */
+  isUserPresent?(): boolean
   /** The panel hid or its window closed: what main follows for it stops until it shows again. */
   onHidden?(): void
 }
@@ -294,6 +298,7 @@ export class TrayPanel {
 
   private show(): void {
     this.shown = true
+    this.deps.onShow?.()
     if (this.closing) clearTimeout(this.closing)
     this.closing = null
     let window = this.alive()
@@ -314,7 +319,10 @@ export class TrayPanel {
       this.place()
     }, SIZE_WAIT_MS)
     // A new page starts as shown; one kept from before draws what it had and says its height.
-    if (kept) liveContents(window)?.send('tray:shown', null)
+    if (kept) {
+      liveContents(window)?.send('tray:shown', null)
+      liveContents(window)?.send('app:presence', this.deps.isUserPresent?.() ?? true)
+    }
   }
 
   private stopWaiting(): void {
@@ -394,6 +402,11 @@ export class TrayPanel {
     })
     window.webContents.on('render-process-gone', () => {
       if (!window.isDestroyed()) window.destroy()
+    })
+    window.webContents.on('did-finish-load', () => {
+      if (this.shown) {
+        liveContents(window)?.send('app:presence', this.deps.isUserPresent?.() ?? true)
+      }
     })
     window.webContents.on('did-fail-load', (_event, code, description) =>
       log.error(`The panel did not load: ${code} ${description}`),

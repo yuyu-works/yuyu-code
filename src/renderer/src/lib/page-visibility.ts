@@ -64,16 +64,19 @@ export function setBackgroundMotion(on: boolean): void {
 }
 
 function syncWindowBlurred(unfocused: boolean, keepMotion: boolean): void {
-  if (typeof document === 'undefined' || !document.documentElement) return
   const paused = unfocused && !keepMotion
   const wasPaused = windowUnfocused && !backgroundMotion
   const changed = unfocused !== windowUnfocused || paused !== wasPaused
   windowUnfocused = unfocused
   backgroundMotion = keepMotion
   if (!changed) return
-  document.documentElement.toggleAttribute('data-window-blurred', paused)
-  document.documentElement.toggleAttribute('data-window-unfocused', unfocused)
-  for (const listener of blurListeners) listener(paused)
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.toggleAttribute('data-window-blurred', paused)
+    document.documentElement.toggleAttribute('data-window-unfocused', unfocused)
+  }
+  for (const listener of [...blurListeners]) {
+    if (blurListeners.has(listener)) listener(paused)
+  }
 }
 
 function isEmbeddedFrameFocused(): boolean {

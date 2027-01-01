@@ -74,7 +74,7 @@ function desktop(t, { devices = [], kept = {}, unavailable, noList, noWatch, lis
     RemoteDesktopControls: props => { f.controls = props; },
     RemoteDesktopPanel: props => { f.panel = props; },
   });
-  const store = { hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [],
+  const store = { hostOnline: () => false, onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }), hostPlugins: () => [],
     desktopConnection: () => ({ observe: () => () => {} }) };
   const stage = f.stage = open(DesktopStage, { store, hostId: 'mac', language: 'en', palette: {}, phone: true,
     getUIContext: () => ({ animateTo: (_, change) => change(), vp2px: value => value }) });

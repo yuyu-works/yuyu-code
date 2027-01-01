@@ -85,7 +85,7 @@ public struct RemoteDesktopHardwareKeys: Sendable {
     let event = self.event(
       usage: usage, action: action, special: special, letterOrDigit: letterOrDigit,
       modifiers: combined, composing: composing, canControl: canControl)
-    guard case .key(let code, let edge, let held)? = event else { return false }
+    guard case .key(let code, let edge, let held, _)? = event else { return false }
     if checkShortcut, code == "KeyV" { modifiedVUsage = usage }
     sendKey(code, edge, held)
     return true

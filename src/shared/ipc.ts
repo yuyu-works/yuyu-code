@@ -388,6 +388,8 @@ export type AppCommand =
   | { kind: 'report-problem'; span?: { from: number; to: number }; perf?: true }
   /** A computer's screen comes back from the window of its own that shows it. */
   | { kind: 'show-screen'; handover: screens.ScreenHandover }
+  /** Show a computer's screen that the main window already holds, or its small window. */
+  | { kind: 'open-remote-desktop'; hostId: string }
   /** An area capture finished, which `area-capture:take` hands over. */
   | { kind: 'area-captured' }
   /** Stop reporting foreground sessions. A window away only by focus is still on screen. */
@@ -1494,6 +1496,8 @@ export interface IpcEventContract
   'window:fullscreen': boolean
   /** The window gained or lost the system's focus. */
   'window:focus': boolean
+  /** Whether the user is at this computer (unlocked and recently active). */
+  'app:presence': boolean
   'report:recording-changed': ReportRecording | null
   'perf:sampling-changed': PerfEvents['perf:sampling-changed']
   'perf:recording-changed': PerfEvents['perf:recording-changed']
@@ -1618,6 +1622,8 @@ export interface IpcSendContract
   'app:set-unsaved-guards': [names: string[]]
   /** 渲染进程上报当前窗口页面的 document.hidden 状态，用于按窗口独立控制隐藏态推流节拍。 */
   'app:page-visibility': [hidden: boolean]
+  /** Asks main to re-check OS idle state when a window sees user input while marked away. */
+  'app:check-presence': []
   /** Windows 渲染端在主题翻转帧上报生效明暗模式，用于将 titleBarOverlay 符号色与页面过渡对齐。 */
   'window:color-mode': [mode: 'light' | 'dark']
   /** What the page shows, by kind only, for the log to name when it stops responding. */
@@ -1765,6 +1771,10 @@ export interface YuyuApi
     onFullScreen?(listener: (fullScreen: boolean) => void): () => void
     /** Whether the window has the system's focus, replayed to a new listener; desktop only. */
     onWindowFocus?(listener: (focused: boolean) => void): () => void
+    /** Whether the user is at this computer, replayed to a new listener; desktop only. */
+    onPresence?(listener: (present: boolean) => void): () => void
+    /** Re-checks OS idle state immediately after user input while away; desktop only. */
+    checkPresence?(): void
     /** A session's turn ended, failed or waits for the user while this window is in front. */
     onAttention(listener: (notice: AttentionNotice) => void): () => void
     reportInteractive(): void

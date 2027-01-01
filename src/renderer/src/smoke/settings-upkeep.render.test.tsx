@@ -157,6 +157,13 @@ describe('Settings › idle sessions', () => {
   })
 
   it('reveals configurable idle compaction parameters when enabled', async () => {
+    const initial = useSettingsStore.getState().settings
+    useSettingsStore.setState({
+      settings: {
+        ...initial,
+        idleSessions: { ...initial.idleSessions, compactBotMain: false },
+      },
+    })
     openSettings('agents')
     render(<SettingsContent />)
     await settle()

@@ -15,6 +15,7 @@ export * from './yuyu/HostMessage';
 export * from './yuyu/AskedAccess';
 export * from './yuyu/ReleaseNotesData';
 export * from './yuyu/StepNotes';
+export * from './yuyu/BotWorkSpend';
 export * from './crypto/BaseEncoding';
 export * from './crypto/Primitives';
 export * from './crypto/Noise';
@@ -223,6 +224,8 @@ export type { DesktopAudioError, DesktopAudioSink } from './remote-desktop/Remot
 export * from './remote-desktop/RemoteDesktopInput';
 export * from './remote-desktop/TrackpadViewport';
 export * from './remote-desktop/RemoteDesktopClipboard';
+export * from './remote-desktop/RemoteDesktopShortcuts';
+export * from './remote-desktop/RemoteDesktopShortcutList';
 export * from './remote-desktop/RemoteDesktopClient';
 export type { DesktopMediaEvent, DesktopMediaOptions, DesktopMediaPeer } from './remote-desktop/DesktopMediaLine';
 export * from './remote-desktop/RemoteDesktopPrivacy';

@@ -18,6 +18,8 @@ import type {
   SourceStats,
   UsageDbStatus,
 } from './db'
+import type { SessionSpend } from '@shared/bot-spend'
+import type { SpendQuery } from './session-spend'
 import type { StoredCost, UsageRow } from './model'
 import type { LogRemoval, OwnTurn, ScanRequest, UsageReply, UsageRequest } from './protocol'
 import type { RemoveLogsOutcome, ScanOutcome } from './service'
@@ -394,6 +396,10 @@ export class UsageStore {
   /** yuyu: The turns this app itself recorded in [from, to). */
   ownTurns(from: number, to: number): Promise<OwnTurn[]> {
     return this.request({ op: 'ownTurns', from, to })
+  }
+
+  sessionSpend(query: SpendQuery): Promise<SessionSpend | null> {
+    return this.request({ op: 'sessionSpend', query })
   }
 
   totals(

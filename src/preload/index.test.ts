@@ -103,3 +103,21 @@ it('makes signed invitation operations available without exposing company setup 
     invoke.mock.calls.flat().filter((name) => /^(teams|team-tasks|instances):/.test(name)),
   ).toEqual([])
 })
+
+it('replays user presence to late subscribers and forwards checkPresence', async () => {
+  const { app } = (await preload()) as YuyuApi
+  const onPresence = ipc.on.mock.calls.find(([channel]) => channel === 'app:presence')![1]
+  ;(onPresence as unknown as (event: unknown, present: boolean) => void)({}, false)
+  const seen: boolean[] = []
+  const off = app.onPresence!((present) => seen.push(present))
+  expect(seen).toEqual([false])
+  ;(onPresence as unknown as (event: unknown, present: boolean) => void)({}, true)
+  expect(seen).toEqual([false, true])
+  off()
+  ;(onPresence as unknown as (event: unknown, present: boolean) => void)({}, false)
+  expect(seen).toEqual([false, true])
+
+  ipc.send.mockClear()
+  app.checkPresence!()
+  expect(ipc.send).toHaveBeenCalledWith('app:check-presence')
+})

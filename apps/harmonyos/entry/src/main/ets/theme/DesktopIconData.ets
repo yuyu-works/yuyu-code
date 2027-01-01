@@ -53,6 +53,10 @@ export const DESKTOP_ICON_PATHS: Map<string, IconPathData[]> = new Map<string, I
   ['mac-shift', [
     { d: 'M12 4.5L4.5 12H8.5V18.5H15.5V12H19.5L12 4.5Z', strokeWidth: 1.7, filled: false },
   ]],
+  ['plus-circle', [
+    { d: 'M22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22C17.5228 22 22 17.5228 22 12Z', strokeWidth: 1.5, filled: false },
+    { d: 'M12 8V16M8 12H16', strokeWidth: 1.5, filled: false },
+  ]],
 ]);
 
 // A mouse seen from above, with one button marked.

@@ -34,6 +34,8 @@ export interface IdleSessionsSettings {
    * older than the setting, which would refuse a change to it.
    */
   compact?: boolean
+  /** Independent for Bot main chats. Defaults to true. Absent on hosts without this feature. */
+  compactBotMain?: boolean
   /**
    * Minimum share of the context window (%) required before idle compaction runs (defaults to 50).
    * Missing from hosts older than this setting.

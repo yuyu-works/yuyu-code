@@ -1592,6 +1592,22 @@ describe('removed automatic account switching on plan limits', () => {
 })
 
 describe('when idle sessions let their agent go', () => {
+  it('advertises Bot main compaction on upgrade and keeps its independent opt-out', async () => {
+    await save({ version: 1, idleSessions: { compact: false } })
+    const store = await SettingsStore.load(dir)
+    expect(hostSettings(store.get(), 'en').idleSessions.compactBotMain).toBe(true)
+    const patch = validateSettingsPatch({ idleSessions: { compactBotMain: false } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
+    store.update(patch)
+    store.update({ idleSessions: { compact: true } })
+    await store.flush()
+    const again = await SettingsStore.load(dir)
+    expect(hostSettings(again.get(), 'en').idleSessions).toMatchObject({
+      compact: true,
+      compactBotMain: false,
+    })
+  })
+
   it('keeps short caches for an old idle compact choice until explicitly disabled', async () => {
     await save({ version: 1, idleSessions: { compact: true } })
     const store = await SettingsStore.load(dir)
@@ -1627,6 +1643,7 @@ describe('when idle sessions let their agent go', () => {
       compactMinPercent: 50,
       compactLeadMinutes: 5,
       compactShortCache: false,
+      compactBotMain: true,
     })
     expect(hostSettings(store.get(), 'en').idleSessions).toEqual(store.get().idleSessions)
   })
@@ -1673,6 +1690,8 @@ describe('when idle sessions let their agent go', () => {
       { limit: 1.5 },
       { compact: 'on' },
       { compact: null },
+      { compactBotMain: 'yes' },
+      { compactBotMain: null },
       { compactMinPercent: 25 },
       { compactMinPercent: 55 },
       { compactMinPercent: '50' },
@@ -1698,6 +1717,7 @@ describe('when idle sessions let their agent go', () => {
       compactMinPercent: 50,
       compactLeadMinutes: 5,
       compactShortCache: false,
+      compactBotMain: true,
     })
     expect(splitSettingsPatch(patch)).toEqual({ host: patch, client: null })
   })
@@ -1716,6 +1736,7 @@ describe('when idle sessions let their agent go', () => {
       compactMinPercent: 50,
       compactLeadMinutes: 5,
       compactShortCache: false,
+      compactBotMain: true,
     })
     await save({ version: 1, idleSessions: 'never' })
     expect((await SettingsStore.load(dir)).get().idleSessions.release).toBe('auto')
