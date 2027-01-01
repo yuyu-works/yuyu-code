@@ -567,7 +567,7 @@ export struct YuyuNeedRoute {
             store: this.store, readings: this.readings, palette: this.palette, language: this.language,
             isWide: this.isWide, isDark: this.isDark, textSizeIndex: this.textSizeIndex, topInset: this.topInset,
             bottomInset: this.bottomInset, selectedHost: this.selected.hostId, selectedItem: this.selected.key,
-            actionGeneration: this.actionGeneration, onRefresh: () => this.refresh(), onRetry: id => this.refresh(id),
+            actionGeneration: this.actionGeneration, pageVisible: this.pageVisible, onRefresh: () => this.refresh(), onRetry: id => this.refresh(id),
             onOpenTeam: (teamId, requestId) => this.openTeam(teamId, requestId), onOpen: row => this.open(row),
             onMarkAllRead: ids => { void this.markAll(ids); },
             onThreadAction: (thread, action) => { void this.threadAction(thread, action); },
