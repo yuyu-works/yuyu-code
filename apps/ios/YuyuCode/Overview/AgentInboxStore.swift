@@ -226,8 +226,13 @@ final class AgentInboxStore {
     for read in reads { _ = await read.value }
   }
 
+  /// A reload in between replaces the request; the page waits for the one that took its place.
   func refreshForDetail(on host: HostModel) async -> ListResult {
-    await requestRefresh(on: host)?.value ?? .cancelled
+    while !Task.isCancelled, let request = requestRefresh(on: host) {
+      let result = await request.value
+      if result != .cancelled { return result }
+    }
+    return .cancelled
   }
 
   /// Closing the view that started a shared request must not cancel a reconnect waiting on it.
@@ -283,11 +288,13 @@ final class AgentInboxStore {
 
   func markAllReadHosts(in threads: [InboxSenderThread]) -> [HostModel] {
     guard let app, !app.lock.locked else { return [] }
-    let unread = Set(threads.compactMap { thread in
-      thread.latest.unread || thread.earlier.contains(where: \.unread) ? thread.hostId : nil
-    })
+    let unread = Set(
+      threads.compactMap { thread in
+        thread.latest.unread || thread.earlier.contains(where: \.unread) ? thread.hostId : nil
+      })
     return app.hosts.filter { host in
-      unread.contains(host.id) && host.state.isConnected && owns(host) && state.pendingMarkAllRead(hostId: host.id) == nil
+      unread.contains(host.id) && host.state.isConnected && owns(host)
+        && state.pendingMarkAllRead(hostId: host.id) == nil
     }
   }
 
@@ -516,7 +523,8 @@ final class AgentInboxStore {
     else { return false }
     errors[key] = nil
     guard host.state.isConnected else {
-      errors[key] = host.words(for: HostRequestError(code: "offline", message: ""))
+      errors[key] =
+        host.words(for: HostRequestError(code: "offline", message: ""))
         ?? String(localized: "Computer is offline")
       return false
     }
@@ -566,7 +574,8 @@ final class AgentInboxStore {
     else { return nil }
     let key = "\(host.id)/\(item.id)"
     guard host.state.isConnected else {
-      errors[key] = host.words(for: HostRequestError(code: "offline", message: ""))
+      errors[key] =
+        host.words(for: HostRequestError(code: "offline", message: ""))
         ?? String(localized: "Computer is offline")
       return nil
     }

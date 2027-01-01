@@ -213,6 +213,8 @@ private final class NotedHost: HostChannel {
       }
     }
     #expect(note.text == "Check the error copy" && note.unsure == nil && note.ready)
+    // The cleared pending mark is written on the draft store's own queue.
+    for _ in 0..<100 where self.note(on: "mac").unsure != nil { try? await Task.sleep(for: .milliseconds(10)) }
     #expect(self.note(on: "mac").unsure == nil)
     #expect(host.ran.isEmpty && remote.ran.isEmpty)
   }
