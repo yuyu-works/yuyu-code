@@ -194,8 +194,11 @@ struct AppActionBoundaryTests {
     #expect(listItem.contains("strike: task"))
     let quote = try source("Session/MarkdownText", from: "case .quote(let alert):", to: "case .rule:")
     #expect(quote.components(separatedBy: "splitBlock(").count == 3)
+    #expect(quote.components(separatedBy: "spaced: false").count == 3)
     let helper = try source("Session/MarkdownText", from: "private func splitBlock(", to: "private struct Drawn")
     #expect(helper.contains("TallText.parts(text, size: tallAt)"))
+    #expect(helper.contains("VStack(alignment: .leading, spacing: spaced ? spacing : 0)"))
+    #expect(helper.contains(".lineSpacing(spaced ? spacing : 0)"))
     #expect(helper.contains(".strikethrough(strike)"))
   }
 

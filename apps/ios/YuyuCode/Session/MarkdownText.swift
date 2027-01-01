@@ -358,11 +358,11 @@ struct MarkdownText: View {
   ) -> some View {
     if let tallAt {
       let parts = TallText.parts(text, size: tallAt)
-      VStack(alignment: .leading, spacing: spacing) {
+      VStack(alignment: .leading, spacing: spaced ? spacing : 0) {
         ForEach(parts.indices, id: \.self) { part in
           inline(parts[part], context, replyFont: replyFont)
             .font(font)
-            .lineSpacing(spacing)
+            .lineSpacing(spaced ? spacing : 0)
             .foregroundStyle(color ?? Palette.prose)
             .strikethrough(strike)
         }
