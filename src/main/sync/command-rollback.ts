@@ -9,8 +9,19 @@ import { computeSyncChecksum } from './merge'
 import type { SyncApplyBatch, SyncApplyItemOutcome, SyncRollbackItemRef } from './manager'
 import type { ExportedSyncItems } from './provider'
 
+interface CommandReceipt {
+  content: string
+  file: string
+}
+
 /** Null counts a write without allowing removal, including one over a file that was there. */
-export type CommandAdditions = Record<string, { content: string; file: string } | null>
+export type CommandAdditions = Record<string, CommandReceipt | null>
+
+/** What this sync adds, and the receipts of the syncs before it by their snapshots. */
+export interface CommandWrites {
+  added: CommandAdditions
+  earlier?: Record<string, CommandAdditions>
+}
 
 export interface CommandUndo {
   dir: string
@@ -27,15 +38,37 @@ async function fileIdentity(path: string): Promise<string> {
   return computeSyncChecksum([stat.dev, stat.ino, stat.mtimeNs, stat.ctimeNs].map(String))
 }
 
-export async function recordCommand(
-  writes: CommandAdditions,
+/** The receipt of a file with this text, or null when the file cannot be told from another. */
+async function receiptOf(path: string, text: string): Promise<CommandReceipt | null> {
+  const file = await fileIdentity(path).catch(() => null)
+  return file === null ? null : { file, content: computeSyncChecksum(text) }
+}
+
+/** Runs `write` and records whether its file is new, or is still the one an earlier sync added. */
+export async function writeCommand(
+  { added, earlier }: CommandWrites,
   path: string,
   stem: string,
-  content: string,
-  isNew: boolean,
+  text: string,
+  write: () => Promise<void>,
 ): Promise<void> {
-  const file = isNew ? await fileIdentity(path).catch(() => null) : null
-  writes[`command:${stem}`] = file ? { file, content: computeSyncChecksum(content) } : null
+  const id = `command:${stem}`
+  const isNew = await lstat(path).then(
+    () => false,
+    (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+  )
+  const old = await readFile(path, 'utf8').catch(() => null)
+  const before = old === null ? null : await receiptOf(path, old)
+  await write()
+  // By the text written, so an edit saved right after it is not taken for the sync's own.
+  const after = await receiptOf(path, text)
+  added[id] = isNew ? after : null
+  if (!before || !after) return
+  for (const receipts of Object.values(earlier ?? {})) {
+    const { file, content } = receipts[id] ?? {}
+    // A file the user has changed no longer matches, so its receipt stays as it was.
+    if (file === before.file && content === before.content) receipts[id] = after
+  }
 }
 
 /** What the sync of this snapshot and every later one added, by the newest receipt of each. */

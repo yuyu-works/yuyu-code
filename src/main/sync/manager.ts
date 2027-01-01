@@ -58,7 +58,7 @@ import {
 } from '../market-keys'
 import * as skillWrites from './skill-writes'
 import { readJsonFile, UnreadFileError } from '../json-file'
-import { additionsSince, type CommandAdditions, type CommandUndo } from './command-rollback'
+import { additionsSince, type CommandUndo, type CommandWrites } from './command-rollback'
 import { t } from '../i18n'
 import {
   folderScope,
@@ -292,7 +292,7 @@ const HOST_SCOPES: Partial<
 
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
 export interface SyncApplyBatch {
-  commandWrites?: CommandAdditions
+  commandWrites?: CommandWrites
   undoCommands?: CommandUndo
   settings: Record<string, unknown>
   upserts: Array<{
@@ -686,7 +686,7 @@ interface PersistedConflictCopy extends SyncConflictCopy {
 
 export interface PersistedSyncState {
   /** Local receipts for commands added by a particular snapshot's sync. */
-  commandAdditions?: Record<string, CommandAdditions>
+  commandAdditions?: CommandWrites['earlier']
   version: 1
   vaultGeneration: number
   cursor: number
@@ -2617,8 +2617,8 @@ export class ConfigSyncManager {
     if (!this.enabledDomains.has('commands-roles')) {
       return this.applyIncoming(round, first, incoming)
     }
-    const additions: CommandAdditions = {}
-    incoming.batch.commandWrites = additions
+    const additions: CommandWrites['added'] = {}
+    incoming.batch.commandWrites = { added: additions, earlier: round.state.commandAdditions }
     const latest = await this.applyIncoming(round, first, incoming)
     for (const id of Object.keys(additions)) {
       if (Object.hasOwn(first.exported['commands-roles'], id)) delete additions[id]

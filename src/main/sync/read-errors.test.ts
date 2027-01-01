@@ -1036,7 +1036,7 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
     const deploy = join(b.commandsDir, 'deploy.md')
     expect(await readFile(ship, 'utf8')).toBe('ship')
     expect(await readFile(deploy, 'utf8')).toBe('deploy')
-    return { b, id: backupCreated!.id, ship, deploy }
+    return { a, b, id: backupCreated!.id, ship, deploy }
   }
 
   const undoShip = {
@@ -1171,6 +1171,33 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
       await b.manager.rollback(ids[from === 'first' ? 0 : 1]!)
       expect(await fileExists(join(b.commandsDir, 'ship.md'))).toBe(from === 'second')
       expect(await fileExists(join(b.commandsDir, 'deploy.md'))).toBe(false)
+    },
+  )
+
+  it.each(['sync', 'user'] as const)(
+    'undoes an added command that a later sync updated, unless edited here (%s)',
+    async (by) => {
+      const { a, b, id, ship, deploy } = await firstCommands()
+      if (by === 'user') {
+        await writeFile(ship, 'my edit')
+        expect((await b.manager.sync()).status).toBe('ok')
+        expect((await a.manager.sync()).status).toBe('ok')
+      }
+      await writeFile(join(a.commandsDir, 'ship.md'), 'ship v2')
+      expect((await a.manager.sync()).status).toBe('ok')
+      expect((await b.manager.sync()).status).toBe('ok')
+      expect(await readFile(ship, 'utf8')).toBe('ship v2')
+      if (by === 'sync') {
+        await b.manager.rollback(id)
+        expect(await fileExists(ship)).toBe(false)
+      } else {
+        await expect(b.manager.rollback(id)).rejects.toMatchObject({
+          status: 'partial',
+          failed: [{ ...undoShip, reason: 'local_change' }],
+        })
+        expect(await readFile(ship, 'utf8')).toBe('ship v2')
+      }
+      expect(await fileExists(deploy)).toBe(false)
     },
   )
 
