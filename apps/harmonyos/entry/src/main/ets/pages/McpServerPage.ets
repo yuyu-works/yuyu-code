@@ -341,8 +341,12 @@ export struct McpServerPage {
       return;
     }
     this.displayServer(found);
-    if (found) void this.refreshKeys();
-    else this.forgetKeys();
+    if (!found) {
+      this.forgetKeys();
+      return;
+    }
+    void this.refreshKeys();
+    if (this.tab === 'calls') void this.loadCalls();
   }
 
   private async refreshSavedServer(): Promise<void> {

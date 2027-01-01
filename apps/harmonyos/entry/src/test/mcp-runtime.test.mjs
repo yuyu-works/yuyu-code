@@ -106,6 +106,32 @@ for (const command of ['example', 'updated']) {
   });
 }
 
+for (const [tab, mcp, reads] of [
+  ['calls', [{ id: 'example', name: 'Renamed', on: true, spec: { type: 'stdio', command: 'example' } }], 1],
+  ['overview', [{ id: 'example', name: 'Renamed', on: true, spec: { type: 'stdio', command: 'example' } }], 0],
+  ['calls', [], 0],
+]) {
+  test(`new settings read filtered calls ${reads} times on ${tab} with ${mcp.length} servers`, async t => {
+    const late = Promise.withResolvers();
+    const at = Date.UTC(2026, 11, 31);
+    const calls = t.mock.fn(async (_host, _id, failed, _since, query) =>
+      failed && query === 'read' ? [{ serverId: 'example', tool: 'read_file', at }] : []);
+    const { page, events } = inspector(t, { requestHost: () => late.promise, fetchMcpCalls: calls });
+    page.tab = tab;
+    page.callsFailedOnly = true;
+    page.callsQuery = 'read';
+    events.forEach(send => send('A', { type: 'settings.changed', raw: { settings: { marketplace: { mcp } } } }));
+    await settle();
+    late.resolve({ marketplace: { mcp: [{ id: 'example', name: 'Old', on: true, spec: { type: 'stdio', command: 'old' } }] } });
+    await settle();
+    assert.equal(page.server?.name, mcp[0]?.name);
+    const filtered = calls.mock.calls.filter(call => call.arguments[2] === true && call.arguments[4] === 'read');
+    assert.equal(filtered.length, reads);
+    assert.deepEqual(page.calls.map(call => call.tool), reads ? ['read_file'] : []);
+    assert.equal(page.callsLoading, false);
+  });
+}
+
 test('removing a server invalidates an unfinished initial inspector read', async t => {
   const late = Promise.withResolvers();
   const { page, events } = inspector(t, { requestHost: () => late.promise });
