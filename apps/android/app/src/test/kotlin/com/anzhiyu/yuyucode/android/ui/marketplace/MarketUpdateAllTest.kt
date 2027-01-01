@@ -428,31 +428,35 @@ class MarketUpdateAllTest {
             listOf(samplePlugin(availableUpdate = available))
         }
         val old = a.start()
-        assertEquals(listOf("check:p1"), a.events)
-        a.leave()
-        assertFalse(a.store.state.value.updatingAll)
-        b.check = { listOf(b.plugins.single().copy(availableUpdate = available)) }
-        b.applyUpdate = { b.plugins.single().copy(revision = "1.1.0") }
-        b.start().join()
-        assertEquals(
-            listOf("check:p2", "publish list", "apply:p2", "publish item", "theme:dddddddddd",
-                "Second · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(2, 0, 0)), "refresh"),
-            b.events,
-        )
-        b.leave()
-        a.selected = true
-        a.themes = listOf(shared.copy(marketplace = shared.marketplace!!.copy(version = "1.1.0")))
-        val newAnswer = CompletableDeferred<Unit>()
-        a.check = { newAnswer.await(); listOf(samplePlugin()) }
-        val next = a.start()
-        oldAnswer.complete(Unit)
-        old.join()
-        assertTrue(a.store.state.value.updatingAll)
-        assertEquals(listOf("check:p1", "check:p1"), a.events)
-        newAnswer.complete(Unit)
-        next.join()
-        assertEquals(listOf("check:p1", "check:p1", "publish list", "refresh"), a.events)
-        assertFalse(a.store.state.value.updatingAll)
+        try {
+            assertEquals(listOf("check:p1"), a.events)
+            a.leave()
+            assertFalse(a.store.state.value.updatingAll)
+            b.check = { listOf(b.plugins.single().copy(availableUpdate = available)) }
+            b.applyUpdate = { b.plugins.single().copy(revision = "1.1.0") }
+            b.start().join()
+            assertEquals(
+                listOf("check:p2", "publish list", "apply:p2", "publish item", "theme:dddddddddd",
+                    "Second · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(2, 0, 0)), "refresh"),
+                b.events,
+            )
+            b.leave()
+            a.selected = true
+            a.themes = listOf(shared.copy(marketplace = shared.marketplace!!.copy(version = "1.1.0")))
+            val newAnswer = CompletableDeferred<Unit>()
+            a.check = { newAnswer.await(); listOf(samplePlugin()) }
+            val next = a.start()
+            oldAnswer.complete(Unit)
+            old.join()
+            assertTrue(a.store.state.value.updatingAll)
+            assertEquals(listOf("check:p1", "check:p1"), a.events)
+            newAnswer.complete(Unit)
+            next.join()
+            assertEquals(listOf("check:p1", "check:p1", "publish list", "refresh"), a.events)
+            assertFalse(a.store.state.value.updatingAll)
+        } finally {
+            oldAnswer.complete(Unit)
+        }
     }
 
     @Test
@@ -461,12 +465,16 @@ class MarketUpdateAllTest {
         val answer = CompletableDeferred<Boolean>()
         a.verify = { withContext(NonCancellable) { answer.await() } }
         val pending = a.start()
-        assertTrue(a.store.state.value.updatingAll)
-        a.leave()
-        answer.complete(true)
-        pending.join()
-        assertTrue(a.events.isEmpty())
-        assertFalse(a.store.state.value.updatingAll)
+        try {
+            assertTrue(a.store.state.value.updatingAll)
+            a.leave()
+            answer.complete(true)
+            pending.join()
+            assertTrue(a.events.isEmpty())
+            assertFalse(a.store.state.value.updatingAll)
+        } finally {
+            answer.complete(true)
+        }
     }
 
     @Test
@@ -737,18 +745,22 @@ class MarketUpdateAllTest {
         val oldAnswer = CompletableDeferred<Boolean>()
         computer.verify = { withContext(NonCancellable) { oldAnswer.await() } }
         val old = computer.start()
-        computer.leave()
-        computer.selected = true
-        val nextAnswer = CompletableDeferred<Boolean>()
-        computer.verify = { nextAnswer.await() }
-        val next = computer.start()
-        oldAnswer.complete(true)
-        old.join()
-        assertTrue(computer.store.state.value.updatingAll)
-        assertTrue(computer.events.isEmpty())
-        nextAnswer.complete(false)
-        next.join()
-        assertFalse(computer.store.state.value.updatingAll)
+        try {
+            computer.leave()
+            computer.selected = true
+            val nextAnswer = CompletableDeferred<Boolean>()
+            computer.verify = { nextAnswer.await() }
+            val next = computer.start()
+            oldAnswer.complete(true)
+            old.join()
+            assertTrue(computer.store.state.value.updatingAll)
+            assertTrue(computer.events.isEmpty())
+            nextAnswer.complete(false)
+            next.join()
+            assertFalse(computer.store.state.value.updatingAll)
+        } finally {
+            oldAnswer.complete(true)
+        }
     }
 
     @Test

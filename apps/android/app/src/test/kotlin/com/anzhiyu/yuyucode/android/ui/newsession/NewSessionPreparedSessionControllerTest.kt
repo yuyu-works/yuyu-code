@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -305,13 +306,18 @@ class NewSessionPreparedSessionControllerTest {
             val sending = async(start = CoroutineStart.UNDISPATCHED) {
                 controller.optionsForStart(host, key, "claude-code", null, "writer", RoleSuggests(effort = "high"))
             }
-            assertFalse(sending.isCompleted)
-            gate.complete(Unit)
-            val start = sending.await()!!
-            assertEquals(listOf("mode", "model"), channel.setOptionCalls.map { it.optionId })
-            assertEquals(ConfigValue.Text("ask"), start.options["mode"])
-            assertEquals(ConfigValue.Text("sonnet"), start.options["model"])
-            assertEquals(ConfigValue.Text("high"), start.options["depth"])
+            try {
+                assertFalse(sending.isCompleted)
+                gate.complete(Unit)
+                val start = withTimeout(5_000) { sending.await()!! }
+                assertEquals(listOf("mode", "model"), channel.setOptionCalls.map { it.optionId })
+                assertEquals(ConfigValue.Text("ask"), start.options["mode"])
+                assertEquals(ConfigValue.Text("sonnet"), start.options["model"])
+                assertEquals(ConfigValue.Text("high"), start.options["depth"])
+            } finally {
+                gate.complete(Unit)
+                sending.cancel()
+            }
         }
     }
 
