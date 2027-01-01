@@ -256,6 +256,8 @@ const railScenarios = [
   'newer host',
   'cancelled',
   'left page',
+  'refreshed',
+  'refresh failed',
 ]
 it.each(railScenarios)(
   'chooses the current workflow in the computer rail before confirming (%s)',
@@ -265,6 +267,7 @@ it.each(railScenarios)(
     const id = 'host-rail'
     const nextId = 'host-next'
     const slow = ['newer host', 'cancelled', 'left page'].includes(scenario)
+    const overlapped = scenario === 'refreshed' || scenario === 'refresh failed'
     const read = Promise.withResolvers<void>()
     const key = workflowListingKey('flow')
     const scope = scopeOfHost(id)
@@ -307,14 +310,16 @@ it.each(railScenarios)(
         },
       })
     }
-    const failRead = (error: string) => {
+    const failRead = (error: string | null, loading = false) => {
       useWorkflowsStore.setState(({ byHost }) => ({
-        byHost: { ...byHost, [id]: { ...byHost[id]!, error } },
+        byHost: { ...byHost, [id]: { ...byHost[id]!, error, loading } },
       }))
     }
     library(scenario === 'unsupported' ? readable : first)
     vi.spyOn(useWorkflowsStore.getState(), 'load').mockImplementation(async (host) => {
       if (host !== id) return
+      // A refresh took the place of this read and is still under way.
+      if (overlapped) failRead(null, true)
       if (slow) {
         await read.promise
         if (scenario === 'left page') failRead('late failure')
@@ -370,7 +375,7 @@ it.each(railScenarios)(
       if (scenario === 'missing') library({ ...first, id: 'other' })
       if (scenario === 'changed source') library({ ...first, origin: null, source: 'file' })
       if (scenario === 'unsupported') library(first)
-      if (slow || scenario === 'failed once' || scenario === 'failed again') failRead('offline')
+      if (slow || overlapped || scenario.startsWith('failed')) failRead('offline')
     })
     await open()
     if (slow) {
@@ -414,19 +419,26 @@ it.each(railScenarios)(
       expect(request).not.toHaveBeenCalled()
       return
     }
-    if (scenario === 'missing' || scenario === 'changed source' || scenario === 'failed again') {
+    if (overlapped) {
+      expect(queryProtectedOverlayLayers('[role="dialog"]')).toHaveLength(0)
+      act(() => (scenario === 'refreshed' ? library(second) : failRead('link lost')))
+      await settle()
+    }
+    const failed = scenario === 'failed again' || scenario === 'refresh failed'
+    if (scenario === 'missing' || scenario === 'changed source' || failed) {
       expect(queryProtectedOverlayLayers('[role="dialog"]')).toHaveLength(0)
       expect(request).not.toHaveBeenCalled()
-      const warning = screen.queryByText(/Couldn’t read the workflows/, {
-        selector: '.ui-ts__title',
-      })
-      if (scenario === 'failed again') expect(warning?.textContent).toContain('still offline')
-      else expect(warning).toBeNull()
+      const selector = '.ui-ts__title'
+      if (failed) {
+        const why = overlapped ? 'link lost' : 'still offline'
+        const warning = screen.getByText(`Couldn’t read the workflows: ${why}`, { selector })
+        expect(warning.parentElement!.textContent).toContain('On Other Mac')
+      } else expect(screen.queryByText(/Couldn’t read the workflows/, { selector })).toBeNull()
       return
     }
     expect(queryProtectedOverlayLayers('[role="dialog"]')).toHaveLength(1)
     expect(request).not.toHaveBeenCalled()
-    await confirm(scenario === 'failed once' ? second : first)
+    await confirm(scenario === 'failed once' || scenario === 'refreshed' ? second : first)
     if (scenario === 'remaining') {
       await open()
       await confirm(second)

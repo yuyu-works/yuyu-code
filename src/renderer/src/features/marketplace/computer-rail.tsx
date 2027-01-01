@@ -107,6 +107,22 @@ function removalTarget(computer: ComputerFacts, read: ThingRead): RemovalTarget 
   return { computer, read, removal: workflowRemoval(entry) }
 }
 
+/** Reads a computer's workflows, waiting for the newer read that takes the place of this one. */
+async function readWorkflows(hostId: string | null): Promise<string | null> {
+  await useWorkflowsStore.getState().load(hostId)
+  const library = () => useWorkflowsStore.getState().byHost[workflowsKey(hostId)]
+  await new Promise<void>((resolve) => {
+    const settled = () => {
+      if (library()?.loading) return
+      off()
+      resolve()
+    }
+    const off = useWorkflowsStore.subscribe(settled)
+    settled()
+  })
+  return library()?.error ?? null
+}
+
 function RailRemoveDialog({ target, onClose }: { target: RemovalTarget; onClose: () => void }) {
   const { t } = useTranslation('marketplace')
   const { computer, read } = target
@@ -297,13 +313,15 @@ export function ComputerRail({
     if (target) return setRemoving(target)
     if (read.source.kind !== 'workflow') return
 
-    await useWorkflowsStore.getState().load(computer.id)
+    const error = await readWorkflows(computer.id)
     if (request !== removalRequest.current) return
     const refreshed = removalTarget(computer, read)
     if (refreshed) return setRemoving(refreshed)
-    const error = useWorkflowsStore.getState().byHost[workflowsKey(computer.id)]?.error
     if (error) {
-      toast(t('marketplace:workflow.readFailed', { error }), undefined, { tone: 'warning' })
+      toast(t('marketplace:workflow.readFailed', { error }), undefined, {
+        tone: 'warning',
+        description: t('marketplace:market.facts.here', { computer: computer.name }),
+      })
     }
   }
 
