@@ -2332,4 +2332,246 @@ describe('Inbox review fixes (items 2–13)', () => {
     }
     expect(computeInboxBadge(parityInput).badge).toEqual(buildInboxSenders(parityInput).badge)
   })
+
+  it.each(['one-host', 'two-hosts', 'three-hosts'] as const)(
+    'does not light a dispatched bot_work row when the Bot main chat turns unread (%s)',
+    async (topology) => {
+      const THIRD_HOST = 'c'.repeat(32)
+      const botRawId = 'release-bot'
+      const localBot = useBotsStore.getState().byId[botRawId]!
+      const baseMain = useSessionsStore.getState().byId['bot-main']!
+      const baseRunning = useSessionsStore.getState().byId.running!
+
+      const botHostId = topology === 'three-hosts' ? THIRD_HOST : null
+      const workHostId = topology === 'one-host' ? null : REMOTE_HOST
+      const homeBotId = botKey(botHostId, botRawId)
+      const mainSessionId = botHostId ? `kettu-host:${botHostId}:bot-main` : 'bot-main'
+      const workSessionId = workHostId ? `kettu-host:${workHostId}:work-1` : 'work-1'
+
+      const homeBot: BotView = {
+        ...localBot,
+        id: homeBotId,
+        mainSessionId,
+        chats: [{ ...botChats(localBot)[0]!, sessionId: mainSessionId }],
+        unread: false,
+      }
+      const mainSession = {
+        ...baseMain,
+        id: mainSessionId,
+        origin: 'bot_main' as const,
+        bot: { botId: homeBotId, role: 'main' as const },
+        attention: 'none' as const,
+      }
+      const workSession = {
+        ...baseRunning,
+        id: workSessionId,
+        origin: 'bot_work' as const,
+        bot: { botId: homeBotId, role: 'work' as const },
+        attention: 'none' as const,
+      }
+
+      useBotsStore.setState({
+        byId: { [homeBotId]: homeBot },
+        homes: { [homeBotId]: botHostId },
+      })
+      useSessionsStore.setState({
+        byId: { [mainSessionId]: mainSession, [workSessionId]: workSession },
+      })
+
+      const workItem = makeItem({
+        id: 'work-read',
+        sessionId: workSessionId,
+        botId: botKey(workHostId, botRawId),
+        sender: { kind: 'bot', id: botRawId },
+        title: 'Dispatched task finished',
+        unread: false,
+        createdAt: 2_000,
+        updatedAt: 2_000,
+      })
+      const homeItem = makeItem({
+        id: 'home-read',
+        sessionId: mainSessionId,
+        botId: homeBotId,
+        sender: { kind: 'bot', id: botRawId },
+        title: 'Main chat report',
+        unread: false,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      })
+
+      const byId: Record<string, AgentInboxItem> =
+        topology === 'one-host'
+          ? { [workItem.id]: workItem }
+          : { [workItem.id]: workItem, [homeItem.id]: homeItem }
+      const hosts: Record<string, string | null> =
+        topology === 'one-host'
+          ? { [workItem.id]: workHostId }
+          : { [workItem.id]: workHostId, [homeItem.id]: botHostId }
+
+      useAgentInboxStore.setState({
+        byId,
+        hosts,
+        mutedByHost: {},
+        supportsV2ByHost: { local: true },
+        loadedHosts: { local: true },
+        loaded: true,
+      })
+
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      const markSession = vi
+        .spyOn(sessions, 'markSessionUnread')
+        .mockImplementation(async (id, unread) => {
+          if (!unread && id === mainSessionId) {
+            useBotsStore.setState((s) => ({
+              byId: { ...s.byId, [homeBotId]: { ...s.byId[homeBotId]!, unread: false } },
+            }))
+            useSessionsStore.setState((s) => ({
+              byId: {
+                ...s.byId,
+                [mainSessionId]: { ...s.byId[mainSessionId]!, attention: 'none' },
+              },
+            }))
+          }
+        })
+
+      // Keep Inbox selection off the Bot's own row until we click it.
+      const workRowKey = inboxSenderHostKey(workHostId, { kind: 'bot', id: botRawId })
+      const homeRowKey = inboxSenderHostKey(botHostId, { kind: 'bot', id: botRawId })
+      useInboxUiStore.getState().selectSender(workRowKey)
+
+      function Badge() {
+        const badge = useInboxBadge()
+        return <span data-testid="badge">{`${badge.handOffs}:${badge.unread}`}</span>
+      }
+
+      const { container } = render(
+        <TooltipProvider>
+          <Badge />
+          <InboxSenderList variant="activity" />
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(screen.getByTestId('badge').textContent).toBe('0:0')
+
+      // Now the Bot's main chat becomes unread.
+      act(() => {
+        useBotsStore.setState((s) => ({
+          byId: { ...s.byId, [homeBotId]: { ...s.byId[homeBotId]!, unread: true } },
+        }))
+        useSessionsStore.setState((s) => ({
+          byId: {
+            ...s.byId,
+            [mainSessionId]: { ...s.byId[mainSessionId]!, attention: 'unread' },
+          },
+        }))
+      })
+      await settle()
+
+      const workRow = container.querySelector(`[data-inbox-sender="${workRowKey}"]`)!
+      expect(workRow.closest('[data-group]')?.getAttribute('data-group')).toBe('seen')
+      expect(workRow.querySelector('.k-ib-dot')).toBeNull()
+
+      if (topology === 'one-host') {
+        expect(screen.getByTestId('badge').textContent).toBe('0:0')
+        // Switching the row's latest message to the Bot's own chat lights it, and clicking clears it.
+        act(() => {
+          useAgentInboxStore.setState({
+            byId: { [homeItem.id]: homeItem },
+            hosts: { [homeItem.id]: null },
+          })
+          useInboxUiStore.getState().selectSender(null)
+          useInboxUiStore.setState({ allClearShown: true })
+        })
+        await settle()
+        const ownRow = container.querySelector(`[data-inbox-sender="${homeRowKey}"]`)!
+        expect(ownRow.querySelector('.k-ib-dot')).not.toBeNull()
+        expect(screen.getByTestId('badge').textContent).toBe('0:1')
+        fireEvent.click(ownRow)
+        await settle()
+        expect(shownBotId(useViewStore.getState())).toBe(homeBotId)
+        expect(markSession).toHaveBeenCalledWith(mainSessionId, false)
+        expect(screen.getByTestId('badge').textContent).toBe('0:0')
+        expect(container.querySelector(`[data-inbox-sender="${homeRowKey}"] .k-ib-dot`)).toBeNull()
+      } else {
+        // Two-host and three-host: Bot's own row lights up, work row does not, badge counts once.
+        const ownRow = container.querySelector(`[data-inbox-sender="${homeRowKey}"]`)!
+        expect(ownRow.closest('[data-group]')?.getAttribute('data-group')).toBe('news')
+        expect(ownRow.querySelector('.k-ib-dot')).not.toBeNull()
+        expect(screen.getByTestId('badge').textContent).toBe('0:1')
+
+        fireEvent.click(ownRow)
+        await settle()
+        expect(shownBotId(useViewStore.getState())).toBe(homeBotId)
+        expect(markSession).toHaveBeenCalledWith(mainSessionId, false)
+        expect(screen.getByTestId('badge').textContent).toBe('0:0')
+        expect(container.querySelector(`[data-inbox-sender="${homeRowKey}"] .k-ib-dot`)).toBeNull()
+      }
+    },
+  )
+
+  it('recomputes useInboxBadge when a watched session changes origin or a Bot chat is archived', async () => {
+    const bot = useBotsStore.getState().byId['release-bot']!
+    const baseMain = useSessionsStore.getState().byId['bot-main']!
+    useBotsStore.setState({
+      byId: { [bot.id]: { ...bot, unread: true } },
+    })
+    useSessionsStore.setState({
+      byId: {
+        'bot-main': { ...baseMain, origin: 'bot_main', bot: { botId: bot.id, role: 'main' } },
+      },
+    })
+    const item = makeItem({
+      id: 'watch-origin',
+      sessionId: 'bot-main',
+      botId: bot.id,
+      sender: { kind: 'bot', id: bot.id },
+      unread: false,
+    })
+    useAgentInboxStore.setState({
+      byId: { [item.id]: item },
+      hosts: { [item.id]: null },
+      loaded: true,
+    })
+
+    function Badge() {
+      const badge = useInboxBadge()
+      return <span data-testid="badge-watch">{`${badge.handOffs}:${badge.unread}`}</span>
+    }
+
+    render(<Badge />)
+    await settle()
+    expect(screen.getByTestId('badge-watch').textContent).toBe('0:1')
+
+    // Changing the watched session's origin to bot_work must recompute the badge to 0:0.
+    act(() => {
+      useSessionsStore.setState({
+        byId: {
+          'bot-main': { ...baseMain, origin: 'bot_work', bot: { botId: bot.id, role: 'work' } },
+        },
+      })
+    })
+    await settle()
+    expect(screen.getByTestId('badge-watch').textContent).toBe('0:0')
+
+    // Restoring bot_main lights it again; archiving the chat clears it again.
+    act(() => {
+      useSessionsStore.setState({
+        byId: {
+          'bot-main': { ...baseMain, origin: 'bot_main', bot: { botId: bot.id, role: 'main' } },
+        },
+      })
+    })
+    await settle()
+    expect(screen.getByTestId('badge-watch').textContent).toBe('0:1')
+
+    act(() => {
+      const mainChat = botChats(bot)[0]!
+      useBotsStore.setState({
+        byId: { [bot.id]: { ...bot, unread: true, chats: [{ ...mainChat, archived: true }] } },
+      })
+    })
+    await settle()
+    expect(screen.getByTestId('badge-watch').textContent).toBe('0:0')
+  })
 })
