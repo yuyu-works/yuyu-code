@@ -6,7 +6,8 @@ import YuyuKit
 struct RemoteDesktopLatencyLabel: View {
   let stream: RemoteDesktopStream
   let layout: RemoteDesktopLayout
-  var picture: CGRect? = nil
+  /// The computer's picture, from where this stands. Nil in the toolbar, which is over it.
+  let picture: CGRect?
   let onTap: () -> Void
 
   var body: some View {
@@ -25,7 +26,6 @@ struct RemoteDesktopLatencyLabel: View {
               .padding(.vertical, RemoteDesktopLayout.latencyMargin.height)
           }
         }
-        .frame(minWidth: layout.shortcutsEnabled ? 44 : nil, minHeight: layout.shortcutsEnabled ? 44 : nil)
         .background(Color.clear.contentShape(Around(picture: picture)))
       }
       .buttonStyle(RemoteDesktopPressStyle())

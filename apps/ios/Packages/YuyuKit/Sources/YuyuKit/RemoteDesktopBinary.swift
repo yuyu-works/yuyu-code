@@ -856,6 +856,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     var hasVideo: Bool { replacingVideo != nil || (video?.isClosed == false && video?.isRemoteEnded == false) }
     var offersAudio = false
     var offersMute = false
+    var offersLiteral = false
     var audio: MuxStream?
     var clip: MuxStream?
     var images = false
@@ -1090,7 +1091,8 @@ public final class RemoteDesktopBinarySession: Sendable {
     mediaSystem: (any RDMediaSystem)? = nil, mediaClock: RemoteDesktopWatchdogClock = .continuous,
     networkCost: @escaping NetworkCost = { (false, false) }
   ) -> RemoteDesktopBinarySession {
-    let session = RemoteDesktopBinarySession(log: { $0.write() }, mediaSystem: mediaSystem, mediaClock: mediaClock, networkCost: networkCost)
+    let session = RemoteDesktopBinarySession(
+      log: { $0.write() }, mediaSystem: mediaSystem, mediaClock: mediaClock, networkCost: networkCost)
     let task = Task<Void, Never> { [weak session] in
       guard let session else { return }
       do {
@@ -1123,13 +1125,13 @@ public final class RemoteDesktopBinarySession: Sendable {
       var item = Outbound(message: message)
       if case .input(let event) = message {
         switch event {
-        case .key(let code, .up, _):
+        case .key(let code, .up, _, _):
           state.viewer?.heldKeys[code] = nil
         case .mouseButton(_, .up, _, _, _, _):
           break
         default:
           item.inputGeneration = state.viewer?.inputGeneration
-          if case .key(let code, .down, _) = event {
+          if case .key(let code, .down, _, _) = event {
             let press = state.viewer?.heldKeys[code] ?? KeyPress()
             state.viewer?.heldKeys[code] = press
             item.press = press
@@ -1155,7 +1157,7 @@ public final class RemoteDesktopBinarySession: Sendable {
   public func releaseKeyboardKeys(_ releases: [RemoteDesktopInputEvent]) {
     state.withLock { state in
       for event in releases {
-        guard case .key(let code, .up, _) = event,
+        guard case .key(let code, .up, _, _) = event,
           state.viewer?.heldKeys.removeValue(forKey: code)?.needsRelease() == true
         else { continue }
         state.viewer?.send(Outbound(message: .input(event)))
@@ -1175,6 +1177,11 @@ public final class RemoteDesktopBinarySession: Sendable {
   var canSendShortcuts: Bool {
     guard let id = clipboardViewer else { return false }
     return state.withLock { $0.viewer?.path.viewerId == id && $0.viewer?.acceptsShortcuts == true }
+  }
+
+  /// Whether the active viewer's host advertised `input.literal`.
+  public var supportsLiteralInput: Bool {
+    state.withLock { $0.viewer?.offersLiteral == true }
   }
 
   /// Queue all edges for one viewer together, including the releases. Like other new input,
@@ -1216,7 +1223,8 @@ public final class RemoteDesktopBinarySession: Sendable {
       viewer.path.viewerId == id, viewer.images, viewer.clip == nil
     else { throw CancellationError() }
     let stream = try await viewer.path.lane.openStream(
-      target: .plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.clipChannel),
+      target: .plugin(
+        pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.clipChannel),
       initWindow: 32_768, meta: ["viewerId": .string(id), "v": 1])
     let accepted = state.withLock { state in
       guard !Task.isCancelled, !state.closed, !state.receivedServerClose, state.viewer?.path.viewerId == id,
@@ -1310,7 +1318,8 @@ public final class RemoteDesktopBinarySession: Sendable {
   func openAudio(for viewerId: String) async throws -> MuxStream {
     guard let path = audioPath, path.viewerId == viewerId else { throw CancellationError() }
     let stream = try await path.lane.openStream(
-      target: .plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.audioChannel),
+      target: .plugin(
+        pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.audioChannel),
       initWindow: 32_768, meta: ["viewerId": .string(path.viewerId), "v": 1])
     let accepted = state.withLock { state in
       guard !Task.isCancelled, !state.closed, !state.receivedServerClose, state.viewer?.path.viewerId == viewerId,
@@ -1566,7 +1575,9 @@ public final class RemoteDesktopBinarySession: Sendable {
       guard !state.closed, state.viewer != nil else { return false }
       state.viewer?.control = control
       state.viewer?.outbound = outbound
-      if let mode = state.mode, mode != state.viewer?.mode { state.viewer?.send(Outbound(message: .sessionSetMode(mode))) }
+      if let mode = state.mode, mode != state.viewer?.mode {
+        state.viewer?.send(Outbound(message: .sessionSetMode(mode)))
+      }
       for message in state.early { state.viewer?.send(Outbound(message: message)) }
       return true
     }
@@ -1581,14 +1592,16 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   private func binding(_ state: State) -> VideoBinding {
     let cost = networkCost()
-    let limited = state.viewer?.media != nil && (state.quality ?? .auto) == .auto && (cost.isExpensive || cost.isConstrained)
+    let limited =
+      state.viewer?.media != nil && (state.quality ?? .auto) == .auto && (cost.isExpensive || cost.isConstrained)
     return VideoBinding(limited: limited, displayGeneration: state.viewer?.displayGeneration ?? 0)
   }
 
   private func refreshVideo(forDisplayOf viewerId: String?) {
     state.withLock { state in
       guard !state.closed, !state.receivedServerClose, let viewer = state.viewer,
-        let media = viewer.media, viewer.closing == nil else { return }
+        let media = viewer.media, viewer.closing == nil
+      else { return }
       if let viewerId {
         guard viewer.path.viewerId == viewerId else { return }
         state.viewer?.displayGeneration += 1
@@ -1635,7 +1648,8 @@ public final class RemoteDesktopBinarySession: Sendable {
       if media != nil { meta["media"] = true }
       if requested.limited { meta["maxBitrateBps"] = 4_000_000 }
       let video = try await path.lane.openStream(
-        target: .plugin(pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.videoChannel),
+        target: .plugin(
+          pluginId: RemoteDesktopBinaryConstants.pluginId, channel: RemoteDesktopBinaryConstants.videoChannel),
         initWindow: RemoteDesktopBinaryConstants.videoInitWindow, meta: meta)
       var old: MuxStream?
       do {
@@ -1734,6 +1748,7 @@ public final class RemoteDesktopBinarySession: Sendable {
                 id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioListen)
               state.viewer?.offersMute =
                 id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioMute)
+              state.viewer?.offersLiteral = id == path.viewerId && capabilities.supportsLiteralInput
             }
           }
           if case .modeChanged(let id, let mode, _) = msg, id == path.viewerId {
@@ -1746,7 +1761,8 @@ public final class RemoteDesktopBinarySession: Sendable {
           if case .notice(let code, _, _, _) = msg {
             state.withLock {
               guard $0.viewer?.path.viewerId == path.viewerId else { return }
-              if code == .screenLocked || code == .permissionLost || code == .displayAsleep || code == .noActiveDisplay {
+              if code == .screenLocked || code == .permissionLost || code == .displayAsleep || code == .noActiveDisplay
+              {
                 $0.viewer?.shortcutRevision &+= 1
               }
               switch code {
@@ -1810,7 +1826,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       let message = media?.prepare(json) ?? json
       guard let encoded = try? RemoteDesktopBinaryCodec.encodeControlMessage(message) else { continue }
       do {
-        if let revision = item.shortcutRevision, case .input(.key(let code, let action, _)) = item.message {
+        if let revision = item.shortcutRevision, case .input(.key(let code, let action, _, _)) = item.message {
           let written: Bool
           if action == .down {
             written = try await stream.write(
@@ -2030,7 +2046,7 @@ extension RemoteDesktopViewerToHostControl {
   fileprivate var changesClipboardFocus: Bool {
     switch self {
     case .inputReleaseAll, .input(.text): true
-    case .input(.key(_, let edge, _)): edge != .up
+    case .input(.key(_, let edge, _, _)): edge != .up
     case .input(.mouseButton(_, let edge, _, _, _, _)): edge != .up
     default: false
     }

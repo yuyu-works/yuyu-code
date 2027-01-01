@@ -13,13 +13,14 @@ private extension HostClient {
   }
 }
 
-/// A missing shortcuts section identifies an older computer. A missing platform in a present
-/// section uses the five defaults, and an empty list is a deliberate choice.
+/// A missing `remoteDesktop.shortcuts` section identifies an older computer (0.2.14–0.2.20), which
+/// stores overrides locally under the same schema. A missing platform array means nothing is pinned at hand.
 @MainActor @Observable public final class RemoteDesktopShortcutStore {
   public struct Scope: Equatable, Sendable {
     private let instanceKey: String
     private let accountID: String?
     private let hostID: String
+    public let hostIsMacOS: Bool
     fileprivate let platform: String
     // A quiet welcome invalidates reads without changing who owns the editor.
     private let connection: Int
@@ -34,6 +35,7 @@ private extension HostClient {
       self.instanceKey = instanceKey
       self.accountID = accountID
       self.hostID = hostID
+      self.hostIsMacOS = hostIsMacOS
       platform = hostIsMacOS ? "mac" : "windows"
     }
 
@@ -47,7 +49,7 @@ private extension HostClient {
     fileprivate var localKey: String {
       func encode(_ value: String) -> String { Data(value.utf8).base64EncodedString() }
       let owner = accountID.map { "user-" + encode($0) } ?? "signed-out"
-      return ["remoteDesktop.shortcuts.v2", encode(instanceKey), owner, encode(hostID), platform].joined(separator: ".")
+      return ["remoteDesktop.shortcuts.v3", encode(instanceKey), owner, encode(hostID), platform].joined(separator: ".")
     }
   }
 
@@ -60,20 +62,51 @@ private extension HostClient {
 
   /// The draft belongs to one presentation, independent of settings reads.
   @MainActor @Observable public final class Editor: Identifiable {
-    public var making = false
+    public enum Mode: Equatable {
+      case list
+      case add
+      case edit(id: String, originalHand: Bool)
+    }
+
+    public var mode: Mode = .list
     public var draft = RemoteDesktopShortcutDraft()
     public var name = ""
+    public var nameEdited = false
+    public var atHand = true
+    public var tab: RemoteDesktopShortcutDraft.KeyTab = .lettersAndNumbers
+    public var validationError: RemoteDesktopShortcutList.EditError?
+
+    public var isComposing: Bool { mode != .list }
+    public var editingId: String? {
+      if case .edit(let id, _) = mode { return id }
+      return nil
+    }
   }
 
   public var editor: Editor?
-  public enum Failure { case read, save }
+  public enum Failure: Equatable { case read, save }
   public private(set) var failure: Failure?
-  public private(set) var items = RemoteDesktopShortcut.defaults
+  /// Confirmed stored overrides from the computer (or local fallback on older hosts).
+  public private(set) var items: [RemoteDesktopShortcut] = []
   public private(set) var isSaving = false
   public var isReading: Bool { reader != nil }
   public var isCurrent: Bool { scope != nil && scope == currentScope() }
   public var isReady: Bool { loaded && isCurrent && !isSaving && !isReading }
-  public var activeItems: [RemoteDesktopShortcut] { isReady ? items : [] }
+  public var hostIsMacOS: Bool { scope?.hostIsMacOS ?? true }
+
+  public var groups: RemoteDesktopShortcutList.Groups {
+    RemoteDesktopShortcutList.groups(from: items, isMac: hostIsMacOS)
+  }
+
+  /// Pinned shortcuts ready to show on the on-screen strip. Empty while loading or offline.
+  public var handItems: [RemoteDesktopShortcut] {
+    isReady ? groups.hand : []
+  }
+
+  /// Shortcuts shown in the Actions panel: fixed four first, then `hand`, then custom `others`.
+  public var panelItems: [RemoteDesktopShortcut] {
+    RemoteDesktopShortcutList.panelItems(from: items, isMac: hostIsMacOS, ready: isReady)
+  }
 
   private let client: HostClient
   private var scope: Scope?
@@ -103,36 +136,142 @@ private extension HostClient {
 
   public enum EditorPage: Equatable {
     case list, composer, loading, retry
-
-    public func startsRecording(after previous: Self) -> Bool {
-      previous == .list && self == .composer
-    }
   }
 
-  /// A refresh locks the actions that need a confirmed table, without replacing the form.
+  /// A refresh locks actions that need a confirmed table, without replacing an open composer form.
   public var editorPage: EditorPage {
-    if editor?.making == true { return .composer }
+    if editor?.isComposing == true { return .composer }
     if isSaving || isReady { return .list }
     return isReading ? .loading : .retry
   }
 
   public var draftKey: RemoteDesktopShortcut.Key? {
-    isReady && editor?.making == true ? editor?.draft.key : nil
-  }
-
-  public func addDraft() {
-    guard let editor, let key = draftKey, items.count < RemoteDesktopShortcut.limit,
-      let item = RemoteDesktopShortcut.custom(name: editor.name, key: key),
-      !items.contains(where: { $0.id == item.id })
-    else { return }
-    replace(items + [item])
-    editor.making = false
+    isReady && editor?.isComposing == true ? editor?.draft.key(isMac: hostIsMacOS) : nil
   }
 
   public func openEditor() {
     guard editor == nil else { return }
     editor = Editor()
     reload()
+  }
+
+  public func startAdding() {
+    guard let editor, !groups.isFull else { return }
+    editor.draft = RemoteDesktopShortcutDraft()
+    editor.name = ""
+    editor.nameEdited = false
+    editor.atHand = true
+    editor.tab = .lettersAndNumbers
+    editor.validationError = nil
+    editor.mode = .add
+  }
+
+  public func startEditing(_ item: RemoteDesktopShortcut, title: String) {
+    guard let editor else { return }
+    let key = item.key(isMac: hostIsMacOS)
+    editor.draft = RemoteDesktopShortcutDraft(key: key)
+    editor.name = item.isPreset ? title : (item.name ?? "")
+    editor.nameEdited = true
+    editor.atHand = item.isAtHand
+    editor.tab = RemoteDesktopShortcutDraft.tab(for: key.code)
+    editor.validationError = nil
+    editor.mode = .edit(id: item.id, originalHand: item.isAtHand)
+  }
+
+  @discardableResult
+  public func apply(_ edit: RemoteDesktopShortcutList.Edit) -> Result<Void, RemoteDesktopShortcutList.EditError> {
+    guard isReady, window.write == nil else { return .failure(.invalid) }
+    switch RemoteDesktopShortcutList.apply(edit, to: items, isMac: hostIsMacOS) {
+    case .failure(let error):
+      return .failure(error)
+    case .success(let next):
+      replace(next)
+      return .success(())
+    }
+  }
+
+  public func pin(_ id: String) { _ = apply(.pin(id: id)) }
+  public func unpin(_ id: String) { _ = apply(.unpin(id: id)) }
+  public func delete(_ id: String) { _ = apply(.delete(id: id)) }
+
+  public func moveInHand(from source: IndexSet, to destination: Int) {
+    guard let edit = RemoteDesktopShortcutList.moveEdit(in: groups.hand, from: source, to: destination) else { return }
+    _ = apply(edit)
+  }
+
+  @discardableResult
+  public func saveDraft(presetTitle: ((String) -> String)? = nil) -> Bool {
+    guard let editor, isReady, window.write == nil, let key = editor.draft.key(isMac: hostIsMacOS) else {
+      return false
+    }
+    let existing = Set(items.map(\.id))
+    switch editor.mode {
+    case .list:
+      return false
+    case .add:
+      guard
+        let custom = RemoteDesktopShortcut.custom(
+          name: editor.name, key: key, hand: editor.atHand, avoiding: existing)
+      else {
+        editor.validationError = .invalid
+        return false
+      }
+      switch apply(.add(item: custom, nameChanged: editor.nameEdited)) {
+      case .success:
+        editor.validationError = nil
+        editor.mode = .list
+        return true
+      case .failure(let error):
+        editor.validationError = error
+        return false
+      }
+
+    case .edit(let id, let originalHand):
+      let rows = groups.all
+      guard let old = rows.first(where: { $0.id == id }) else {
+        editor.validationError = .invalid
+        return false
+      }
+      let checkedName = RemoteDesktopShortcut.cleanName(editor.name)
+      if old.isPreset, checkedName.valid, key.matches(old.key(isMac: hostIsMacOS)),
+        let defaultName = presetTitle?(old.id), checkedName.cleaned == defaultName
+      {
+        if editor.atHand != originalHand {
+          _ = apply(editor.atHand ? .pin(id: old.id) : .unpin(id: old.id))
+        }
+        editor.validationError = nil
+        editor.mode = .list
+        return true
+      }
+      let candidateId = old.isCustom ? old.id : nil
+      let custom: RemoteDesktopShortcut? =
+        if let candidateId {
+          RemoteDesktopShortcut.custom(id: candidateId, name: editor.name, key: key, hand: originalHand)
+        } else {
+          RemoteDesktopShortcut.custom(name: editor.name, key: key, hand: originalHand, avoiding: existing)
+        }
+      guard let custom else {
+        editor.validationError = .invalid
+        return false
+      }
+      switch RemoteDesktopShortcutList.apply(.edit(id: id, item: custom), to: items, isMac: hostIsMacOS) {
+      case .failure(let error):
+        editor.validationError = error
+        return false
+      case .success(var next):
+        if editor.atHand != originalHand {
+          let targetId = old.isCustom ? old.id : custom.id
+          let pinEdit: RemoteDesktopShortcutList.Edit = editor.atHand ? .pin(id: targetId) : .unpin(id: targetId)
+          if case .success(let updated) = RemoteDesktopShortcutList.apply(pinEdit, to: next, isMac: hostIsMacOS) {
+            next = updated
+          }
+        }
+        replace(next)
+        editor.validationError = nil
+        editor.mode = .list
+        return true
+      }
+    }
   }
 
   /// The stream filters old generations and the RPC buffer filters other viewers.
@@ -204,7 +343,7 @@ private extension HostClient {
       reader?.cancel()
       reader = nil
       loaded = false
-      // An outstanding request follows the channel’s normal resume rules.
+      // An outstanding request follows the channel's normal resume rules.
     }
   }
 
@@ -251,8 +390,9 @@ private extension HostClient {
   }
 
   #if DEBUG
-    public func startGallery() {
+    public func startGallery(items: [RemoteDesktopShortcut] = []) {
       stop()
+      self.items = items
       local = true
       loaded = true
     }
@@ -262,7 +402,8 @@ private extension HostClient {
   /// computer replies, and a failed edit has nothing to undo or resend.
   public func replace(_ items: [RemoteDesktopShortcut]) {
     guard let scope, isReady, window.write == nil,
-      let next = RemoteDesktopShortcut.read(.array(items.map(\.json))), next != self.items
+      let next = RemoteDesktopShortcut.read(.array(items.map(\.json)), isMac: scope.hostIsMacOS),
+      next != self.items
     else { return }
     failure = nil
     if local {
@@ -304,8 +445,8 @@ private extension HostClient {
   private func localList() -> [RemoteDesktopShortcut] {
     guard let scope, let data = defaults.data(forKey: scope.localKey),
       let json = try? JSONDecoder().decode(JSONValue.self, from: data),
-      let saved = RemoteDesktopShortcut.read(json)
-    else { return RemoteDesktopShortcut.defaults }
+      let saved = RemoteDesktopShortcut.read(json, isMac: scope.hostIsMacOS)
+    else { return [] }
     return saved
   }
 
@@ -319,8 +460,8 @@ private extension HostClient {
     guard case .object = desktop else { throw invalidReply }
     guard let shortcuts = desktop["shortcuts"] else { return nil }
     guard case .object = shortcuts else { throw invalidReply }
-    guard let value = shortcuts[scope.platform] else { return RemoteDesktopShortcut.defaults }
-    guard let list = RemoteDesktopShortcut.read(value) else { throw invalidReply }
+    guard let value = shortcuts[scope.platform] else { return [] }
+    guard let list = RemoteDesktopShortcut.read(value, isMac: scope.hostIsMacOS) else { throw invalidReply }
     return list
   }
 }

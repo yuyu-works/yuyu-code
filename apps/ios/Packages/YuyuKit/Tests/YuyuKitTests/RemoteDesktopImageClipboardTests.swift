@@ -1387,12 +1387,18 @@ private let png = Data(
     try await host.open()
     host.board.text = "local"
     try await host.say(["type": "notice", "code": "screen_locked", "afterSeq": 0])
-    if pictureFirst { try await host.exchange() }
-    else { try await host.say(["type": "notice", "code": "screen_unlocked"]) }
+    if pictureFirst {
+      try await host.exchange()
+    } else {
+      try await host.say(["type": "notice", "code": "screen_unlocked"])
+    }
     try await host.say(["type": "clipboard", "id": 2, "part": 0, "parts": 1, "text": "early"])
     #expect(host.board.text == "local" && !host.phone.handlesKeyboardPaste)
-    if pictureFirst { try await host.say(["type": "notice", "code": "screen_unlocked"]) }
-    else { try await host.exchange() }
+    if pictureFirst {
+      try await host.say(["type": "notice", "code": "screen_unlocked"])
+    } else {
+      try await host.exchange()
+    }
     try await host.say(["type": "clipboard", "id": 4, "part": 0, "parts": 1, "text": "after"])
     #expect(host.board.text == "after" && host.phone.handlesKeyboardPaste)
   }
@@ -1702,14 +1708,15 @@ private let png = Data(
     let sent = host.messages.compactMap {
       $0["text"]?.stringValue ?? $0["event"]?["code"]?.stringValue ?? $0["event"]?["action"]?.stringValue
     }
-    let expected = switch order {
-    case "before": ["late", "click", "last"]
-    case "click": ["click", "late", "last"]
-    case "tab": ["click", "Tab", "last"]
-    case "keyFirst": ["Tab", "click", "last"]
-    case "twice": ["click", "click", "last"]
-    default: ["click", "last"]
-    }
+    let expected =
+      switch order {
+      case "before": ["late", "click", "last"]
+      case "click": ["click", "late", "last"]
+      case "tab": ["click", "Tab", "last"]
+      case "keyFirst": ["Tab", "click", "last"]
+      case "twice": ["click", "click", "last"]
+      default: ["click", "last"]
+      }
     #expect(sent == expected)
   }
 
@@ -2419,8 +2426,8 @@ private let png = Data(
     try await host.open()
     let input = RemoteDesktopShortcutInput(
       canControl: true, connection: .connected, foreground: true, session: host.session)
-    let save = try #require(RemoteDesktopShortcut(id: "save"))
-    let paste = try #require(RemoteDesktopShortcut(id: "paste"))
+    let save = try #require(RemoteDesktopShortcut.preset("save", isMac: true))
+    let paste = try #require(RemoteDesktopShortcut.preset("paste", isMac: true))
     #expect(input.enabled)
     switch reason {
     case "lock": try await host.say(["type": "notice", "code": "screen_locked", "message": "locked"])
@@ -2463,7 +2470,7 @@ private let png = Data(
   func lockingWhileTheControlStreamIsFullReleasesOnlySentKeys(sent: Int) async throws {
     let host = try ClipDesktop()
     defer { host.close() }
-    let key = try #require(RemoteDesktopShortcut(id: "screenshot")).key(isMac: false)
+    let key = try #require(RemoteDesktopShortcut.preset("screenshot", isMac: false)).key(isMac: false)
     let edges = key.events
     let fence = RemoteDesktopViewerToHostControl.input(.text("before"))
     let allowed = [fence] + edges.prefix(sent).map { RemoteDesktopViewerToHostControl.input($0) }
@@ -2472,7 +2479,7 @@ private let png = Data(
     let input = RemoteDesktopShortcutInput(
       canControl: true, connection: .connected, foreground: true, session: host.session)
     host.session.send(fence)
-    let queued = input.send(key) { _ in Issue.record("Unexpected RPC") }
+    let queued = input.send(key, isMac: false) { _ in Issue.record("Unexpected RPC") }
     #expect(queued)
     try await eventually { host.messages.count == allowed.count }
     #expect(host.messages == allowed.map(\.json))
@@ -2482,7 +2489,7 @@ private let png = Data(
     try await host.flushInput()
     let expected = Array(edges.prefix(sent)) + Array(edges.suffix(sent))
     #expect(host.keyEvents == expected.map(\.json))
-    let next = input.send(key) { _ in Issue.record("Unexpected RPC") }
+    let next = input.send(key, isMac: false) { _ in Issue.record("Unexpected RPC") }
     #expect(next)
     try await host.flushInput()
     #expect(host.keyEvents == (expected + edges).map(\.json))
@@ -2495,7 +2502,7 @@ private let png = Data(
     try await host.open()
     let input = RemoteDesktopShortcutInput(
       canControl: true, connection: .connected, foreground: true, session: host.session)
-    let paste = try #require(RemoteDesktopShortcut(id: "paste"))
+    let paste = try #require(RemoteDesktopShortcut.preset("paste", isMac: true))
     for _ in 0..<2 {
       let sent = input.send(paste, isMac: true, paste: { host.phone.paste() }) { _ in
         Issue.record("Unexpected RPC")

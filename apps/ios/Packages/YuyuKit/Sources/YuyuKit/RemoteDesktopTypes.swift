@@ -374,6 +374,8 @@ public struct RemoteDesktopHostStatus: Codable, Hashable, Sendable {
 public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
   /// Takes `clicks` on a `mouseButton` event.
   public static let clicks = "input.clicks"
+  /// Delivers a `key` event with `literal: true` without swapping Ctrl and Command on macOS.
+  public static let inputLiteral = "input.literal"
   public static let privacyScreen = "privacy.screen"
   public static let audioListen = "audio.listen"
   static let audioMute = "audio.mute"
@@ -402,6 +404,7 @@ public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
   }
 
   public var countsClicks: Bool { names.contains(Self.clicks) }
+  public var supportsLiteralInput: Bool { names.contains(Self.inputLiteral) }
 }
 
 /// Result returned by `remoteDesktop.open`.
@@ -596,7 +599,8 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
   /// Scroll wheel delta in logical pixels at an optional normalized position.
   case wheel(deltaX: Double, deltaY: Double, x: Double? = nil, y: Double? = nil)
   /// Standard W3C `KeyboardEvent.code` transition with optional modifiers.
-  case key(code: String, action: KeyAction, modifiers: [RemoteDesktopModifier] = [])
+  /// `literal` is sent only when true, keeping Ctrl unmapped on macOS hosts with `input.literal`.
+  case key(code: String, action: KeyAction, modifiers: [RemoteDesktopModifier] = [], literal: Bool = false)
   /// Atomic Unicode text injection (e.g. IME sentences or dictation).
   case text(String)
 
@@ -640,7 +644,7 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
         object["y"] = .double(Self.clampUnit(y))
       }
       return .object(object)
-    case .key(let code, let action, let modifiers):
+    case .key(let code, let action, let modifiers, let literal):
       var object: JSONObject = [
         "kind": "key",
         "code": .string(code),
@@ -648,6 +652,9 @@ public enum RemoteDesktopInputEvent: Hashable, Sendable {
       ]
       if !modifiers.isEmpty {
         object["modifiers"] = .array(modifiers.map { .string($0.rawValue) })
+      }
+      if literal {
+        object["literal"] = .bool(true)
       }
       return .object(object)
     case .text(let value):
@@ -1227,10 +1234,10 @@ public struct RemoteDesktopInputQueue: Sendable {
     while !waiting.isEmpty {
       let event = waiting.removeFirst()
       switch event {
-      case .key(let code, .down, _) where canControl:
+      case .key(let code, .down, _, _) where canControl:
         sentKeys.insert(code)
         return event
-      case .key(let code, .up, _):
+      case .key(let code, .up, _, _):
         sentKeys.remove(code)
         return event
       case .mouseButton(_, .up, _, _, _, _): return event
@@ -1243,9 +1250,9 @@ public struct RemoteDesktopInputQueue: Sendable {
   /// Discard only the unmatched tail. A queued up belongs to an earlier, complete pair.
   public mutating func releaseKeyboardKeys(_ releases: [RemoteDesktopInputEvent]) -> [RemoteDesktopInputEvent] {
     releases.filter { event in
-      guard case .key(let code, .up, _) = event else { return false }
+      guard case .key(let code, .up, _, _) = event else { return false }
       for index in waiting.indices.reversed() {
-        guard case .key(let key, let edge, _) = waiting[index], key == code else { continue }
+        guard case .key(let key, let edge, _, _) = waiting[index], key == code else { continue }
         if edge == .up { return false }
         if edge == .down { waiting.remove(at: index) }
       }
@@ -1676,8 +1683,6 @@ public struct RemoteDesktopViewport: Hashable, Sendable {
     public var right: Double
     /// Whether the unzoomed video gets smaller to fit between them, on a screen with room to spare.
     public var shrinksVideo: Bool
-    /// Keep the last fit decision through a pinch, even while another control hides the row.
-    var reservesShortcutRow: Bool?
 
     public init(
       top: Double = 0, left: Double = 0, bottom: Double = 0, right: Double = 0, shrinksVideo: Bool = false

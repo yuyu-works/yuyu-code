@@ -1,42 +1,77 @@
 import SwiftUI
+import UIKit
 import YuyuKit
 
-/// Only one edit can be outstanding. Keep the confirmed list still while the computer saves it.
+/// Manage sheet ("Shortcuts") and Add/Edit sheet ("Add a shortcut").
+/// Only one edit can be outstanding at a time; the confirmed table stays still while saving.
 struct RemoteDesktopShortcutEditor: View {
   private typealias Shortcut = RemoteDesktopShortcut
   let stream: RemoteDesktopStream
   @Environment(\.dismiss) private var dismiss
   @Bindable var editor: RemoteDesktopShortcutStore.Editor
-  @State private var typed = ""
   @FocusState private var focus: Field?
+  @State private var autoFilledName: String?
+  @State private var keyGridWidth: CGFloat = 0
 
-  private enum Field { case key, name }
+  private enum Field { case name }
 
   private var store: RemoteDesktopShortcutStore { stream.shortcuts }
   private var mac: Bool { stream.hostIsMacOS }
-  private var full: Bool { store.items.count >= Shortcut.limit }
-  private var canTry: Bool { store.editor === editor && store.draftKey != nil && stream.shortcutInput.enabled }
-  private var available: [Shortcut] {
-    Shortcut.presets.filter { preset in !store.items.contains(where: { $0.id == preset.id }) }
+  private var groups: RemoteDesktopShortcutList.Groups { store.groups }
+  private var full: Bool { groups.isFull }
+  private var accent: Color { Color(red: 0.498, green: 0.690, blue: 1) }
+
+  private var selectedKey: Shortcut.Key? {
+    editor.draft.key(isMac: mac)
+  }
+
+  private var isEditingPresetUnchangedKey: Bool {
+    guard case .edit(let id, _) = editor.mode,
+      let old = groups.all.first(where: { $0.id == id }),
+      old.isPreset,
+      let key = selectedKey,
+      key.matches(old.key(isMac: mac)),
+      let defaultName = Shortcut.localizedTitle(for: old.id),
+      Shortcut.cleanName(editor.name).valid,
+      Shortcut.cleanName(editor.name).cleaned == defaultName
+    else { return false }
+    return true
+  }
+
+  private var isDuplicateKey: Bool {
+    guard let key = selectedKey else { return false }
+    return RemoteDesktopShortcutList.isDuplicate(
+      key, in: store.items, isMac: mac, excluding: editor.editingId, nameChanged: editor.nameEdited)
+  }
+
+  private var canSaveDraft: Bool {
+    guard store.isReady, !store.isSaving, let key = selectedKey else { return false }
+    if editor.mode == .add && full { return false }
+    if isDuplicateKey { return false }
+    return key.isValid || isEditingPresetUnchangedKey
   }
 
   var body: some View {
     VStack(spacing: 0) {
       header
-      if store.isReady, store.failure == .save {
-        Text("Couldn’t save shortcuts. Try again.", tableName: "Yuyu").foregroundStyle(Palette.dangerStrong)
+      if !editor.isComposing, store.isReady, store.failure == .save {
+        Text("Couldn’t save. Try again.", tableName: "Yuyu")
+          .font(.desktop(13.5, .medium))
+          .foregroundStyle(Palette.dangerStrong)
+          .padding(.horizontal, 16)
+          .padding(.bottom, 6)
       }
       switch store.editorPage {
       case .composer:
         if store.isReading {
-          ProgressView().controlSize(.small)
+          ProgressView().controlSize(.small).padding(.bottom, 6)
         } else if !store.isReady {
           retry
         }
         composer
       case .list:
         list
-          .disabled(store.isSaving || !stream.shortcutInput.enabled)
+          .disabled(store.isSaving || !stream.canManageShortcuts)
           .allowsHitTesting(!store.isSaving)
           .opacity(store.isSaving ? 0.5 : 1)
           .overlay { if store.isSaving { ProgressView().controlSize(.small) } }
@@ -47,342 +82,646 @@ struct RemoteDesktopShortcutEditor: View {
         Spacer()
       }
     }
-    .padding(.top, 12)
-    .tint(Color(red: 0.44, green: 0.65, blue: 1))
+    .padding(.top, 8)
+    .tint(accent)
     .preferredColorScheme(.dark)
     .presentationBackground(Color(white: 0.11))
     .presentationCornerRadius(26)
     .presentationDragIndicator(.visible)
-    .presentationDetents([.fraction(0.88), .large])
+    .presentationDetents([.fraction(0.92), .large])
     .presentationCompactAdaptation(.sheet)
-    .onChange(of: store.editorPage) { previous, next in
-      if next.startsRecording(after: previous) { focus = .key }
-    }
   }
 
   private var retry: some View {
     Button {
       store.reload()
     } label: {
-      Text("Couldn’t read shortcuts. Try again.", tableName: "Yuyu")
+      Text("Couldn’t load. Try again.", tableName: "Yuyu")
+        .font(.desktop(15, .medium))
+        .foregroundStyle(accent)
         .frame(minHeight: 44)
+        .padding(.horizontal, 16)
         .contentShape(Rectangle())
     }
   }
 
+  // MARK: - Navigation Header
+
   private var header: some View {
-    HStack(spacing: 4) {
-      if editor.making {
+    HStack(spacing: 8) {
+      if editor.isComposing {
         Button {
-          editor.making = false
+          focus = nil
+          editor.mode = .list
         } label: {
-          Image(icon: .arrowLeft).font(Typography.icon(22)).frame(width: 52, height: 44)
+          Text("Cancel")
+            .foregroundStyle(accent)
+            .frame(minWidth: 48, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .accessibilityLabel(Text("Back"))
       } else {
-        Color.clear.frame(width: 52, height: 1)
+        Button {
+          dismiss()
+        } label: {
+          Text("Done")
+            .foregroundStyle(accent)
+            .frame(minWidth: 48, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
       }
+
       Group {
-        if editor.making { Text("Make your own", tableName: "Yuyu") } else { Text("Shortcuts") }
+        if editor.mode == .add {
+          Text("Add a shortcut", tableName: "Yuyu")
+        } else {
+          Text("Shortcuts")
+        }
       }
       .font(.desktop(17, .semibold))
       .foregroundStyle(.white)
       .multilineTextAlignment(.center)
+      .lineLimit(1)
+      .minimumScaleFactor(0.8)
       .frame(maxWidth: .infinity)
       .accessibilityAddTraits(.isHeader)
-      if editor.making {
+
+      if editor.isComposing {
         Button {
-          if canTry { store.addDraft() }
+          focus = nil
+          _ = store.saveDraft(presetTitle: Shortcut.localizedTitle(for:))
         } label: {
-          Text("Add (shortcut)", tableName: "Yuyu").frame(minWidth: 52, minHeight: 44)
+          Text("Save (shortcut)", tableName: "Yuyu")
+            .fontWeight(.semibold)
+            .foregroundStyle(canSaveDraft ? accent : .white.opacity(0.35))
+            .frame(minWidth: 48, minHeight: 44, alignment: .trailing)
+            .contentShape(Rectangle())
         }
-        .disabled(!canTry || full)
+        .disabled(!canSaveDraft)
       } else {
-        Button { dismiss() } label: { Text("Done").frame(minWidth: 52, minHeight: 44) }
+        Button {
+          autoFilledName = nil
+          store.startAdding()
+        } label: {
+          Text("Add one (shortcut)", tableName: "Yuyu")
+            .fontWeight(.semibold)
+            .foregroundStyle(store.isReady && !store.isSaving && !full ? accent : .white.opacity(0.35))
+            .frame(minWidth: 48, minHeight: 44, alignment: .trailing)
+            .contentShape(Rectangle())
+        }
+        .disabled(!store.isReady || store.isSaving || full)
       }
     }
-    .font(.desktop(16, .medium))
-    .padding(.horizontal, 10)
-    .frame(minHeight: 50)
+    .font(.desktop(16))
+    .padding(.horizontal, 16)
+    .frame(minHeight: 52)
   }
 
+  // MARK: - Manage List (Two Groups)
+
   private var list: some View {
-    let current = store.items
+    let hand = groups.hand
+    let others = groups.others
     return List {
-      if !store.items.isEmpty {
+      if full {
         Section {
-          ForEach(current) { item in
-            entry(item)
-              .listRowInsets(EdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 6))
-              .listRowBackground(Color(white: 0.17))
-          }
-          .onMove { indices, destination in
-            guard store.items == current else { return }
-            var next = current
-            guard indices.allSatisfy({ next.indices.contains($0) }), (0...next.count).contains(destination) else { return }
-            next.move(fromOffsets: indices, toOffset: destination)
-            store.replace(next)
-          }
+          Text("50 at most", tableName: "Yuyu")
+            .font(.desktop(13, .medium))
+            .foregroundStyle(.white.opacity(0.6))
+            .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
       }
-      Section {
-        VStack(alignment: .leading, spacing: 8) {
-          if full {
-            Text("Up to 24 shortcuts", tableName: "Yuyu")
-              .font(.desktop(13, .medium))
-              .foregroundStyle(.secondary)
-          } else {
-            if !available.isEmpty {
-              Text("Tap to add", tableName: "Yuyu")
-                .font(.desktop(13, .medium))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 4)
-              BotChipFlow(spacing: 8) {
-                ForEach(available) { item in chip(item) }
-              }
-            }
-            Button {
-              editor.draft = RemoteDesktopShortcutDraft()
-              typed = ""
-              editor.name = ""
-              editor.making = true
-            } label: {
-              largeButton(Text("Make your own", tableName: "Yuyu"))
-            }
-            .buttonStyle(RemoteDesktopPressStyle())
-            .padding(.top, 8)
+
+      if !hand.isEmpty {
+        Section {
+          ForEach(hand) { item in
+            row(item, atHand: true)
+              .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 8))
+              .listRowBackground(Color.white.opacity(0.07))
+              .deleteDisabled(true)
           }
+          .onMove { source, destination in
+            guard store.groups.hand == hand else { return }
+            store.moveInHand(from: source, to: destination)
+          }
+        } header: {
+          Text("At hand", tableName: "Yuyu")
+            .font(.desktop(13, .medium))
+            .foregroundStyle(.white.opacity(0.6))
+            .textCase(nil)
         }
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+      }
+
+      if !others.isEmpty {
+        Section {
+          ForEach(others) { item in
+            row(item, atHand: false)
+              .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 14))
+              .listRowBackground(Color.white.opacity(0.07))
+              .moveDisabled(true)
+              .deleteDisabled(true)
+          }
+        } header: {
+          Text("Others (shortcut group)", tableName: "Yuyu")
+            .font(.desktop(13, .medium))
+            .foregroundStyle(.white.opacity(0.6))
+            .textCase(nil)
+        }
       }
     }
     .environment(\.editMode, .constant(.active))
     .listStyle(.insetGrouped)
-    .listSectionSpacing(18)
-    .contentMargins(.top, 4, for: .scrollContent)
+    .listSectionSpacing(14)
+    .contentMargins(.top, 2, for: .scrollContent)
     .contentMargins(.horizontal, 16, for: .scrollContent)
     .scrollContentBackground(.hidden)
   }
 
-  private func entry(_ item: Shortcut) -> some View {
-    let title = item.title(mac: mac)
+  private func row(_ item: Shortcut, atHand: Bool) -> some View {
+    let spoken = item.spokenTitle(mac: mac)
     return HStack(spacing: 4) {
       Button {
-        store.replace(store.items.filter { $0.id != item.id })
+        if atHand { store.unpin(item.id) } else { store.pin(item.id) }
       } label: {
-        Image(icon: .minusCircle)
+        Image(icon: atHand ? .minusCircle : .plusCircle)
           .font(Typography.icon(22))
-          .foregroundStyle(Palette.dangerStrong)
+          .foregroundStyle(.white.opacity(0.5))
           .frame(width: 44, height: 44)
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityLabel(Text("Remove"))
-      .accessibilityValue(Text(verbatim: title))
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 8) { description(item, title: title) }.fixedSize(horizontal: true, vertical: false)
-        VStack(alignment: .leading, spacing: 3) { description(item, title: title) }
+      .accessibilityLabel(
+        atHand
+          ? Text("Remove from At hand", tableName: "Yuyu")
+          : Text("Keep at hand (action)", tableName: "Yuyu")
+      )
+      .accessibilityValue(Text(verbatim: spoken))
+
+      Button {
+        autoFilledName = nil
+        store.startEditing(item, title: spoken)
+      } label: {
+        HStack(spacing: 8) {
+          Text(verbatim: spoken)
+            .font(.desktop(16))
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 8)
+          ShortcutKeyCapsView(key: item.key(isMac: mac), isMac: mac, fontSize: 14, iconSize: 15)
+            .foregroundStyle(.white.opacity(0.55))
+        }
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+        .contentShape(Rectangle())
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .fixedSize(horizontal: false, vertical: true)
-      .padding(.vertical, 6)
+      .buttonStyle(.plain)
     }
-    .frame(minHeight: 50)
+    .frame(minHeight: 54)
   }
 
-  @ViewBuilder private func description(_ item: Shortcut, title: String) -> some View {
-    Text(verbatim: title).font(.desktop(16))
-    if item.name != nil || item.titleKey(isMac: mac) != nil {
-      Text(verbatim: item.symbol(mac: mac)).font(.desktop(15)).foregroundStyle(.secondary)
-    }
-  }
-
-  private func chip(_ item: Shortcut) -> some View {
-    Button { append(item) } label: {
-      HStack(spacing: 6) {
-        Image(icon: .plus).font(Typography.icon(18)).foregroundStyle(.tint)
-        Text(verbatim: item.title(mac: mac)).font(.desktop(15))
-        Text(verbatim: item.symbol(mac: mac)).font(.desktop(14)).foregroundStyle(.secondary)
-      }
-      .padding(.horizontal, 12)
-      .frame(minHeight: 44)
-      .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
-    }
-    .buttonStyle(RemoteDesktopPressStyle())
-  }
-
-  private func append(_ item: Shortcut) {
-    guard !full, store.isReady, !store.items.contains(where: { $0.id == item.id }) else { return }
-    store.replace(store.items + [item])
-  }
-
-  private func largeButton(_ text: Text) -> some View {
-    text.font(.desktop(16, .medium))
-      .foregroundStyle(.white)
-      .frame(maxWidth: .infinity, minHeight: 50)
-      .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
-      .contentShape(Rectangle())
-  }
+  // MARK: - Add / Edit Composer
 
   private var composer: some View {
     ScrollView {
-      VStack(spacing: 10) {
+      VStack(alignment: .leading, spacing: 12) {
         preview
+
+        if isDuplicateKey || editor.validationError == .duplicate {
+          Text("You already have this one", tableName: "Yuyu")
+            .font(.desktop(13, .medium))
+            .foregroundStyle(Palette.dangerStrong)
+            .padding(.horizontal, 4)
+        } else if (editor.mode == .add && full) || editor.validationError == .full {
+          Text("50 at most", tableName: "Yuyu")
+            .font(.desktop(13, .medium))
+            .foregroundStyle(Palette.dangerStrong)
+            .padding(.horizontal, 4)
+        }
+
+        sectionLabel(Text("Hold (shortcut)", tableName: "Yuyu"))
         HStack(spacing: 8) {
-          ForEach(RemoteDesktopShortcutDraft.order, id: \.self) { modifier($0) }
+          ForEach(RemoteDesktopShortcutDraft.pickerOrder, id: \.self) { modifierButton($0) }
         }
-        specials
-        HStack(spacing: 14) {
-          Text("Name (shortcut)", tableName: "Yuyu").foregroundStyle(.secondary)
-          TextField("", text: $editor.name)
-            .frame(minWidth: 44, minHeight: 44)
-            .accessibilityLabel(Text("Name (shortcut)", tableName: "Yuyu"))
-            .focused($focus, equals: .name)
-            .submitLabel(.done)
-            .onChange(of: editor.name) { _, text in
-              let clean = text.unicodeScalars.filter { $0.properties.generalCategory != .control }
-              let limited = String(String.UnicodeScalarView(clean.prefix(Shortcut.nameLimit)))
-              if limited != text { editor.name = limited }
-            }
+
+        sectionLabel(Text("Then press", tableName: "Yuyu"))
+        RemoteDesktopChoices(
+          selection: $editor.tab,
+          choices: [
+            .init(value: .lettersAndNumbers, name: Text("Letters and numbers", tableName: "Yuyu")),
+            .init(value: .functionKeys, name: Text("Function keys", tableName: "Yuyu")),
+            .init(value: .other, name: Text("Other")),
+          ])
+
+        keyPicker
+
+        nameRow
+        keepAtHandRow
+
+        if case .edit(let id, _) = editor.mode {
+          Button {
+            focus = nil
+            store.delete(id)
+            editor.mode = .list
+          } label: {
+            Text("Delete (shortcut)", tableName: "Yuyu")
+              .font(.desktop(16, .medium))
+              .foregroundStyle(Palette.dangerStrong)
+              .frame(maxWidth: .infinity, minHeight: 52)
+              .background(
+                Palette.dangerStrong.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+              )
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(RemoteDesktopPressStyle())
+          .disabled(!store.isReady || store.isSaving)
+          .padding(.top, 4)
         }
-        .font(.desktop(16))
-        .contentShape(Rectangle())
-        .onTapGesture { focus = .name }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 50)
-        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
-        Button {
-          guard canTry, let key = store.draftKey, stream.tryShortcut(key) else { return }
-          UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        } label: {
-          largeButton(Text("Try on the computer", tableName: "Yuyu"))
-        }
-        .buttonStyle(RemoteDesktopPressStyle())
-        .disabled(!canTry)
-        .opacity(canTry ? 1 : 0.45)
       }
       .padding(.horizontal, 16)
-      .padding(.vertical, 4)
+      .padding(.top, 4)
+      .padding(.bottom, 24)
     }
     .scrollDismissesKeyboard(.interactively)
+    .background {
+      HardwareShortcutCaptureView(active: editor.isComposing && focus != .name) { usage, modifiers in
+        guard editor.draft.recordHardwareKey(hidUsage: usage, modifiers: modifiers) else { return false }
+        if let code = editor.draft.code {
+          editor.tab = RemoteDesktopShortcutDraft.tab(for: code)
+        }
+        afterDraftKeyChanged()
+        return true
+      }
+      .frame(width: 0, height: 0)
+      .accessibilityHidden(true)
+    }
+  }
+
+  private func sectionLabel(_ text: Text) -> some View {
+    text
+      .font(.desktop(13, .medium))
+      .foregroundStyle(.white.opacity(0.6))
+      .padding(.horizontal, 4)
   }
 
   private var preview: some View {
-    Button { focus = .key } label: {
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 8) { keycaps }.fixedSize()
-        BotChipFlow(spacing: 8) { keycaps }
-      }
-      .padding(.vertical, 12)
-      .frame(maxWidth: .infinity, minHeight: 92)
-      .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
+    let modifiers = editor.draft.modifiers(isMac: mac)
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 8) { previewCaps(modifiers: modifiers) }.fixedSize()
+      BotChipFlow(spacing: 8) { previewCaps(modifiers: modifiers) }
     }
-    .buttonStyle(.plain)
-    .background { keyboardField }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 16)
+    .frame(maxWidth: .infinity, minHeight: 104)
+    .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .onTapGesture { focus = nil }
   }
 
-  @ViewBuilder private var keycaps: some View {
-    ForEach(editor.draft.modifiers, id: \.self) { mod in
-      cap(mod.shortcutSymbol(isMac: mac))
+  @ViewBuilder private func previewCaps(modifiers: [RemoteDesktopModifier]) -> some View {
+    ForEach(modifiers, id: \.self) { mod in
+      previewCap {
+        if mac {
+          Image(icon: mod.macIcon).font(.system(size: 28, weight: .medium))
+        } else {
+          Text(verbatim: mod.shortcutSymbol(isMac: false)).font(.desktop(20, .medium))
+        }
+      }
     }
     if let code = editor.draft.code {
-      cap(Shortcut.Key(code: code).symbol(isMac: mac, space: RemoteDesktopText.string("Space")))
-    } else {
-      Text("Press a key", tableName: "Yuyu")
-        .font(.desktop(14))
-        .padding(.horizontal, 10)
-        .frame(minHeight: 48)
-        .overlay {
-          RoundedRectangle(cornerRadius: 11)
-            .strokeBorder(.white.opacity(0.3), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-        }
+      let face = Shortcut.Key(code: code).visualMainFace(isMac: mac)
+      previewCap {
+        Text(verbatim: face)
+          .font(.desktop(face.count <= 2 ? 24 : 18, .medium))
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
+      }
+    } else if modifiers.isEmpty {
+      Text(verbatim: "—")
+        .font(.desktop(22, .medium))
+        .foregroundStyle(.white.opacity(0.35))
     }
   }
 
-  private var keyboardField: some View {
-    TextField("", text: $typed)
-      .keyboardType(.asciiCapable)
-      .textInputAutocapitalization(.never)
-      .autocorrectionDisabled()
-      .submitLabel(.done)
-      .focused($focus, equals: .key)
-      .onChange(of: typed) { _, text in
-        guard !text.isEmpty else { return }
-        editor.draft.type(text)
-        typed = ""
-      }
-      .frame(width: 1, height: 1)
-      .opacity(0.02)
-      .accessibilityHidden(true)
+  private func previewCap(@ViewBuilder _ content: () -> some View) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    return content()
+      .foregroundStyle(.white)
+      .padding(.horizontal, 12)
+      .frame(minWidth: 56, minHeight: 56)
+      .background(.white.opacity(0.14), in: shape)
+      .overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.75))
   }
 
-  private func cap(_ title: String) -> some View {
-    Text(verbatim: title)
-      .font(.desktop(20, .medium))
-      .padding(.horizontal, 10)
-      .frame(minWidth: 48, minHeight: 48)
-      .background(Color(white: 0.23), in: RoundedRectangle(cornerRadius: 11))
-      .shadow(color: .black.opacity(0.45), radius: 1, y: 1)
-  }
-
-  private func modifier(_ mod: RemoteDesktopModifier) -> some View {
-    let on = editor.draft.modifiers.contains(mod)
+  private func modifierButton(_ mod: RemoteDesktopModifier) -> some View {
+    let on = editor.draft.hasModifier(mod)
     let title: String =
       switch mod {
-      case .ctrl: "Control"
-      case .alt: "Option"
+      case .meta: mac ? "Command" : "Win"
+      case .alt: mac ? "Option" : "Alt"
+      case .ctrl: mac ? "Control" : "Ctrl"
       case .shift: "Shift"
-      case .meta: "Command"
       }
     return Button {
+      focus = nil
       editor.draft.toggle(mod)
+      afterDraftKeyChanged()
     } label: {
-      VStack(spacing: 1) {
-        Text(verbatim: mod.shortcutSymbol(isMac: mac)).font(.desktop(18, .medium))
-        if mac { Text(verbatim: title).font(.desktop(11.5)).foregroundStyle(.white.opacity(on ? 0.9 : 0.58)) }
+      VStack(spacing: 3) {
+        if mac {
+          Image(icon: mod.macIcon).font(.system(size: 20, weight: on ? .semibold : .medium))
+        }
+        Text(verbatim: title)
+          .font(.desktop(mac ? 11.5 : 14, on ? .semibold : .medium))
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
       }
-      .foregroundStyle(.white)
+      .foregroundStyle(on ? Palette.onFill : .white.opacity(0.75))
       .frame(maxWidth: .infinity, minHeight: 56)
-      .background(on ? Palette.switchOn : .white.opacity(0.08), in: RoundedRectangle(cornerRadius: 13))
+      .background(
+        on ? Palette.control : .white.opacity(0.12),
+        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+      )
+      .contentShape(Rectangle())
     }
     .buttonStyle(RemoteDesktopPressStyle())
     .accessibilityAddTraits(on ? .isSelected : [])
   }
 
-  private var specials: some View {
-    let keys = ["Escape", "Tab", "Space", "Enter", "Backspace", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]
-      + (1...12).map { "F\($0)" }
-    return ScrollView(.horizontal) {
-      HStack(spacing: 6) {
-        ForEach(keys, id: \.self) { code in
-          let on = editor.draft.code == code
-          Button {
-            editor.draft.select(code)
-          } label: {
-            special(code)
-              .font(.desktop(15))
-              .foregroundStyle(.white)
-              .padding(.horizontal, 12)
-              .frame(minWidth: 46, minHeight: 44)
-              .background(on ? Palette.switchOn : .white.opacity(0.08), in: RoundedRectangle(cornerRadius: 11))
+  // MARK: - Key Picker (3 Tabs)
+
+  @ViewBuilder private var keyPicker: some View {
+    switch editor.tab {
+    case .lettersAndNumbers:
+      lettersAndNumbersGrid
+    case .functionKeys:
+      functionKeysGrid
+    case .other:
+      otherKeysGrid
+    }
+  }
+
+  private static let qwertyRows: [[(code: String, face: String)]] = [
+    ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"].map { ("Digit\($0)", $0) },
+    ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"].map { ("Key\($0)", $0) },
+    ["A", "S", "D", "F", "G", "H", "J", "K", "L"].map { ("Key\($0)", $0) },
+    ["Z", "X", "C", "V", "B", "N", "M"].map { ("Key\($0)", $0) },
+  ]
+
+  private var lettersAndNumbersGrid: some View {
+    let usable = min(keyGridWidth > 0 ? keyGridWidth : 343, 480)
+    let keyWidth = max(24, floor((usable - 5 * 9) / 10))
+    return VStack(spacing: 8) {
+      ForEach(Array(Self.qwertyRows.enumerated()), id: \.offset) { _, row in
+        HStack(spacing: 5) {
+          ForEach(row, id: \.code) { key in
+            let on = editor.draft.code == key.code
+            Button {
+              focus = nil
+              editor.draft.select(key.code)
+              afterDraftKeyChanged()
+            } label: {
+              Text(verbatim: key.face)
+                .font(.desktop(19, on ? .semibold : .regular))
+                .foregroundStyle(on ? Palette.onFill : .white)
+                .frame(width: keyWidth, height: 44)
+                .background(
+                  on ? Palette.control : .white.opacity(0.12),
+                  in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(RemoteDesktopPressStyle())
+            .accessibilityAddTraits(on ? .isSelected : [])
           }
-          .buttonStyle(RemoteDesktopPressStyle())
-          .accessibilityAddTraits(on ? .isSelected : [])
         }
       }
     }
-    .scrollIndicators(.hidden)
+    .frame(maxWidth: .infinity)
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.width
+    } action: {
+      keyGridWidth = $0
+    }
   }
 
-  private func special(_ code: String) -> Text {
+  private var functionKeysGrid: some View {
+    let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 6)
+    return LazyVGrid(columns: columns, spacing: 8) {
+      ForEach(1...24, id: \.self) { n in
+        let code = "F\(n)"
+        let on = editor.draft.code == code
+        Button {
+          focus = nil
+          editor.draft.select(code)
+          afterDraftKeyChanged()
+        } label: {
+          Text(verbatim: code)
+            .font(.desktop(15, on ? .semibold : .medium))
+            .foregroundStyle(on ? Palette.onFill : .white)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(
+              on ? Palette.control : .white.opacity(0.12),
+              in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RemoteDesktopPressStyle())
+        .accessibilityAddTraits(on ? .isSelected : [])
+      }
+    }
+  }
+
+  private static let otherKeys: [String] = [
+    "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+    "Space", "Tab", "Escape", "Enter", "Backspace", "Delete",
+    "Home", "End", "PageUp", "PageDown",
+    "Backquote", "Minus", "Equal", "BracketLeft", "BracketRight",
+    "Backslash", "Semicolon", "Quote", "Comma", "Period", "Slash",
+  ]
+
+  private var otherKeysGrid: some View {
+    BotChipFlow(spacing: 6) {
+      ForEach(Self.otherKeys, id: \.self) { code in
+        let on = editor.draft.code == code
+        Button {
+          focus = nil
+          editor.draft.select(code)
+          afterDraftKeyChanged()
+        } label: {
+          otherKeyLabel(code)
+            .font(.desktop(15, on ? .semibold : .medium))
+            .foregroundStyle(on ? Palette.onFill : .white)
+            .padding(.horizontal, 12)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(
+              on ? Palette.control : .white.opacity(0.12),
+              in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RemoteDesktopPressStyle())
+        .accessibilityAddTraits(on ? .isSelected : [])
+      }
+    }
+  }
+
+  private func otherKeyLabel(_ code: String) -> Text {
     switch code {
-    case "Escape": Text(verbatim: "Esc")
     case "Space": Text("Space", tableName: "Yuyu")
+    case "Tab": Text(verbatim: "Tab")
+    case "Escape": Text(verbatim: "Esc")
     case "Enter": Text("Return")
-    case "Backspace": Text("Delete")
+    case "Backspace": Text("Backspace")
+    case "Delete": Text(verbatim: mac ? "⌦" : "Del")
     default: Text(verbatim: Shortcut.Key(code: code).symbol(isMac: mac, space: ""))
+    }
+  }
+
+  // MARK: - Name & Keep at Hand
+
+  private var nameRow: some View {
+    HStack(spacing: 14) {
+      Text("Name (shortcut)", tableName: "Yuyu")
+        .font(.desktop(15))
+        .foregroundStyle(.white.opacity(0.6))
+      TextField("", text: $editor.name)
+        .font(.desktop(16))
+        .foregroundStyle(.white)
+        .frame(minWidth: 44, minHeight: 44)
+        .accessibilityLabel(Text("Name (shortcut)", tableName: "Yuyu"))
+        .focused($focus, equals: .name)
+        .submitLabel(.done)
+        .onChange(of: editor.name) { _, text in
+          let clean = text.unicodeScalars.filter { $0.properties.generalCategory != .control }
+          let limited = String(String.UnicodeScalarView(clean.prefix(Shortcut.nameLimit)))
+          if limited != text {
+            editor.name = limited
+            return
+          }
+          if let auto = autoFilledName, text == auto {
+            autoFilledName = nil
+          } else {
+            autoFilledName = nil
+            editor.nameEdited = true
+          }
+        }
+    }
+    .contentShape(Rectangle())
+    .onTapGesture { focus = .name }
+    .padding(.horizontal, 14)
+    .frame(minHeight: 52)
+    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .padding(.top, 4)
+  }
+
+  private var keepAtHandRow: some View {
+    Button {
+      focus = nil
+      editor.atHand.toggle()
+    } label: {
+      HStack {
+        Text("Keep at hand", tableName: "Yuyu")
+          .font(.desktop(15))
+          .foregroundStyle(.white)
+        Spacer(minLength: 8)
+        Toggle(isOn: .constant(editor.atHand)) { EmptyView() }
+          .labelsHidden()
+          .tint(Palette.switchOn)
+          .allowsHitTesting(false)
+      }
+      .padding(.horizontal, 14)
+      .frame(minHeight: 52)
+      .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(RemoteDesktopPressStyle())
+    .accessibilityRepresentation {
+      Toggle(isOn: $editor.atHand) { Text("Keep at hand", tableName: "Yuyu") }
+    }
+  }
+
+  private func afterDraftKeyChanged() {
+    editor.validationError = nil
+    guard editor.mode == .add, !editor.nameEdited else { return }
+    let recognized = selectedKey.flatMap { Shortcut.recognizedTitle(for: $0, mac: mac) } ?? ""
+    if editor.name != recognized {
+      autoFilledName = recognized
+      editor.name = recognized
+    }
+  }
+}
+
+/// Captures external hardware keyboard presses on iPad/iPhone without bringing up the software keyboard.
+private struct HardwareShortcutCaptureView: UIViewRepresentable {
+  let active: Bool
+  let onKey: (Int, [RemoteDesktopModifier]) -> Bool
+
+  func makeUIView(context: Context) -> CaptureView {
+    CaptureView(onKey: onKey)
+  }
+
+  func updateUIView(_ view: CaptureView, context: Context) {
+    view.onKey = onKey
+    view.active = active
+    view.syncResponder()
+  }
+
+  final class CaptureView: UIView {
+    var active = false
+    var onKey: (Int, [RemoteDesktopModifier]) -> Bool
+
+    init(onKey: @escaping (Int, [RemoteDesktopModifier]) -> Bool) {
+      self.onKey = onKey
+      super.init(frame: .zero)
+      isUserInteractionEnabled = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var canBecomeFirstResponder: Bool { active }
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      syncResponder()
+    }
+
+    func syncResponder() {
+      if active, window != nil, !isFirstResponder {
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.active, self.window != nil, !self.isFirstResponder else { return }
+          _ = self.becomeFirstResponder()
+        }
+      } else if !active, isFirstResponder {
+        resignFirstResponder()
+      }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+      guard active else {
+        super.pressesBegan(presses, with: event)
+        return
+      }
+      var unhandled = Set<UIPress>()
+      for press in presses {
+        guard let key = press.key else {
+          unhandled.insert(press)
+          continue
+        }
+        let flags = key.modifierFlags
+        var modifiers: [RemoteDesktopModifier] = []
+        if flags.contains(.control) { modifiers.append(.ctrl) }
+        if flags.contains(.alternate) { modifiers.append(.alt) }
+        if flags.contains(.shift) { modifiers.append(.shift) }
+        if flags.contains(.command) { modifiers.append(.meta) }
+        if !onKey(Int(key.keyCode.rawValue), modifiers) {
+          unhandled.insert(press)
+        }
+      }
+      if !unhandled.isEmpty {
+        super.pressesBegan(unhandled, with: event)
+      }
     }
   }
 }

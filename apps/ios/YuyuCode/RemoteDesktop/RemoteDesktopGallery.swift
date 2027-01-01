@@ -27,6 +27,45 @@
       return CGSize(width: sides[0], height: sides[1])
     }
 
+    /// Sample stored shortcuts for staging gallery screenshots (`-KettuRemoteState shortcuts`).
+    static func shortcuts(isMac: Bool) -> [RemoteDesktopShortcut] {
+      guard has("shortcuts") || has("shortcuts12") else { return [] }
+      if has("shortcuts12") {
+        let presets = RemoteDesktopShortcut.presets(isMac: isMac).prefix(10).compactMap {
+          RemoteDesktopShortcut.preset($0.id, isMac: isMac, hand: true)
+        }
+        let reopen = RemoteDesktopShortcut.custom(
+          id: "u-00000001", name: nil,
+          key: .init(code: "KeyT", modifiers: isMac ? [.shift, .meta] : [.ctrl, .shift]), hand: true)
+        let build = RemoteDesktopShortcut.custom(
+          id: "u-00000002", name: "Build",
+          key: .init(code: "KeyB", modifiers: isMac ? [.meta] : [.ctrl]), hand: true)
+        return presets + [reopen, build].compactMap { $0 }
+      }
+      if isMac {
+        return [
+          RemoteDesktopShortcut.preset("switchApp", isMac: true, hand: true),
+          RemoteDesktopShortcut.preset("screenshot", isMac: true, hand: true),
+          RemoteDesktopShortcut.custom(
+            id: "u-00000001", name: nil, key: .init(code: "KeyT", modifiers: [.shift, .meta]), hand: true),
+          RemoteDesktopShortcut.preset("lockScreen", isMac: true, hand: true),
+          RemoteDesktopShortcut.preset("search", isMac: true, hand: true),
+          RemoteDesktopShortcut.custom(
+            id: "u-00000002", name: "Build", key: .init(code: "KeyB", modifiers: [.meta]), hand: false),
+        ].compactMap { $0 }
+      }
+      return [
+        RemoteDesktopShortcut.preset("switchApp", isMac: false, hand: true),
+        RemoteDesktopShortcut.preset("screenshot", isMac: false, hand: true),
+        RemoteDesktopShortcut.custom(
+          id: "u-00000001", name: nil, key: .init(code: "KeyT", modifiers: [.ctrl, .shift]), hand: true),
+        RemoteDesktopShortcut.preset("startMenu", isMac: false, hand: true),
+        RemoteDesktopShortcut.preset("taskView", isMac: false, hand: true),
+        RemoteDesktopShortcut.custom(
+          id: "u-00000002", name: "Build", key: .init(code: "KeyB", modifiers: [.ctrl]), hand: false),
+      ].compactMap { $0 }
+    }
+
     /// "privacy" adds the tile, "covered" selects it and "uncovered" shows the warning.
     static var privacy: RemoteDesktopPrivacy {
       var privacy = RemoteDesktopPrivacy()

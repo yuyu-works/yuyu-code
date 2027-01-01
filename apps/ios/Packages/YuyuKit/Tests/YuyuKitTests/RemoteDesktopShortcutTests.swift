@@ -5,11 +5,42 @@ import Testing
 
 @Suite(ShownLanguageScope("en")) struct RemoteDesktopShortcutTests {
   private typealias Shortcut = RemoteDesktopShortcut
+  private typealias List = RemoteDesktopShortcutList
 
   private struct Vectors: Decodable {
+    struct System: Decodable {
+      let presets: [String]
+      let menu: [String]
+    }
     struct Normalization: Decodable {
+      let os: String
       let input: JSONValue
       let expected: [JSONValue]
+    }
+    struct GroupCase: Decodable {
+      let os: String
+      let input: JSONValue
+      let hand: [String]
+      let others: [String]
+      let menu: [String]
+    }
+    struct EditCase: Decodable {
+      let os: String
+      let input: JSONValue
+      let edit: JSONValue
+      let expected: [JSONValue]?
+      let error: String?
+    }
+    struct KeySpec: Decodable {
+      let code: String
+      let modifiers: [String]
+    }
+    struct RecognizedCase: Decodable {
+      let os: String
+      let id: String
+      let key: KeySpec
+      let name: String
+      let nameEn: String
     }
     struct Example: Decodable {
       let os: String
@@ -21,8 +52,12 @@ import Testing
       let symbolEn: String
       let events: [JSONValue]
     }
-    let defaults: [JSONValue]
+    let version: Int
+    let systems: [String: System]
     let normalize: Normalization
+    let groups: [GroupCase]
+    let edits: [EditCase]
+    let recognized: [RecognizedCase]
     let cases: [Example]
   }
 
@@ -43,50 +78,160 @@ import Testing
     }
   }
 
-  @Test func sharedShortcutsUseTheAppCatalogsAndActualKeyMessages() throws {
+  private static func repoRoot() -> URL {
     var root = URL(fileURLWithPath: #filePath)
     for _ in 0..<7 { root.deleteLastPathComponent() }
-    let file = root.appending(path: "src/shared/remote/rd-shortcut-vectors.json")
-    let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: file))
+    return root
+  }
+
+  private static func loadVectors() throws -> Vectors {
+    let file = repoRoot().appending(path: "src/shared/remote/rd-shortcut-vectors.json")
+    return try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: file))
+  }
+
+  private static func loadCatalogs() throws -> [String: Catalog] {
+    let root = repoRoot()
     var tables: [String: Catalog] = [:]
     for table in ["Yuyu", "Localizable"] {
       let url = root.appending(path: "apps/ios/YuyuCode/Resources/\(table).xcstrings")
       tables[table] = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: url))
     }
-    let clean = try #require(Shortcut.read(vectors.normalize.input))
-    #expect(clean.map(\.json) == vectors.normalize.expected)
-    #expect(Shortcut.defaults.map(\.json) == vectors.defaults)
-    for os in ["mac", "windows"] {
-      let examples = vectors.cases.filter { $0.os == os }
-      #expect(examples.count == 14)
-      let presets = examples.filter { $0.item["key"] == nil }
-      #expect(Shortcut.presets.map(\.json) == presets.map(\.item))
+    return tables
+  }
+
+  private static func decodeEdit(_ raw: JSONValue, isMac: Bool) throws -> List.Edit {
+    let kind = try #require(raw["kind"]?.stringValue)
+    switch kind {
+    case "pin":
+      return .pin(id: try #require(raw["id"]?.stringValue))
+    case "unpin":
+      return .unpin(id: try #require(raw["id"]?.stringValue))
+    case "delete":
+      return .delete(id: try #require(raw["id"]?.stringValue))
+    case "move":
+      return .move(
+        id: try #require(raw["id"]?.stringValue),
+        target: try #require(raw["target"]?.stringValue),
+        after: try #require(raw["after"]?.boolValue))
+    case "add":
+      let item = try #require(Shortcut(json: try #require(raw["item"]), isMac: isMac))
+      let nameChanged = raw["nameChanged"]?.boolValue ?? false
+      return .add(item: item, nameChanged: nameChanged)
+    case "edit":
+      let id = try #require(raw["id"]?.stringValue)
+      let item = try #require(Shortcut(json: try #require(raw["item"]), isMac: isMac))
+      return .edit(id: id, item: item)
+    default:
+      Issue.record("Unknown edit kind: \(kind)")
+      return .delete(id: "")
     }
+  }
+
+  @Test func sharedVectorsCoverSystemsNormalizeGroupsEditsRecognizedAndCases() throws {
+    let vectors = try Self.loadVectors()
+    let tables = try Self.loadCatalogs()
+    let yuyu = try #require(tables["Yuyu"])
+    #expect(vectors.version == 2)
+
+    // 1. Systems: presets and desktop menu order for mac & windows
+    for (os, system) in vectors.systems {
+      let mac = os == "mac"
+      #expect(Shortcut.presets(isMac: mac).map(\.id) == system.presets)
+      #expect(List.desktopMenu(from: [], isMac: mac).map(\.id) == system.menu)
+    }
+
+    // 2. Normalization (24-char names, hand+off->off, invalid/wrong-OS drops, MetaLeft custom rejected)
+    let clean = try #require(Shortcut.read(vectors.normalize.input, isMac: vectors.normalize.os == "mac"))
+    #expect(clean.map(\.json) == vectors.normalize.expected)
+
+    // 3. Groups and desktop menu + mobile Actions panel ordering
+    for entry in vectors.groups {
+      let mac = entry.os == "mac"
+      let stored = try #require(Shortcut.read(entry.input, isMac: mac))
+      let split = List.groups(from: stored, isMac: mac)
+      #expect(split.hand.map(\.id) == entry.hand)
+      #expect(split.others.map(\.id) == entry.others)
+      #expect(List.desktopMenu(from: stored, isMac: mac).map(\.id) == entry.menu)
+
+      let panel = List.panelItems(from: stored, isMac: mac, ready: true)
+      #expect(Array(panel.prefix(4).map(\.id)) == List.panelFixedIds)
+      #expect(Set(panel.map(\.id)).count == panel.count)
+      let extraHand = split.hand.map(\.id).filter { !List.panelFixedIds.contains($0) }
+      let extraCustom = split.others.filter(\.isCustom).map(\.id).filter { !List.panelFixedIds.contains($0) }
+      #expect(panel.map(\.id) == List.panelFixedIds + extraHand + extraCustom)
+      #expect(List.panelItems(from: stored, isMac: mac, ready: false).map(\.id) == List.panelFixedIds)
+    }
+
+    // 4. All 17 edit vectors (pin, unpin, move, add, edit, delete, duplicate, full)
+    for (index, entry) in vectors.edits.enumerated() {
+      let mac = entry.os == "mac"
+      let base = try #require(Shortcut.read(entry.input, isMac: mac))
+      let edit = try Self.decodeEdit(entry.edit, isMac: mac)
+      let result = List.apply(edit, to: base, isMac: mac)
+      if let expectedError = entry.error {
+        #expect(result == .failure(try #require(List.EditError(rawValue: expectedError))), "edit[\(index)]")
+      } else {
+        let expected = try #require(entry.expected)
+        switch result {
+        case .success(let items):
+          #expect(items.map(\.json) == expected, "edit[\(index)]")
+        case .failure(let error):
+          Issue.record("edit[\(index)] unexpectedly failed with \(error)")
+        }
+      }
+    }
+
+    // 5. All 26 recognized shortcuts (including modifier-order insensitivity and zh/en catalog names)
+    for entry in vectors.recognized {
+      let mac = entry.os == "mac"
+      let modifiers = try entry.key.modifiers.map { try #require(RemoteDesktopModifier(rawValue: $0)) }
+      let key = Shortcut.Key(code: entry.key.code, modifiers: modifiers)
+      #expect(List.recognize(key, isMac: mac) == entry.id)
+      let reversed = Shortcut.Key(code: entry.key.code, modifiers: modifiers.reversed())
+      #expect(List.recognize(reversed, isMac: mac) == entry.id)
+      let titleKey = try #require(List.titleKey(for: entry.id))
+      let table = try #require(tables[titleKey.table])
+      #expect(try table.text(titleKey.key, in: "zh-Hans") == entry.name)
+      #expect(try table.text(titleKey.key, in: "en") == entry.nameEn)
+    }
+
+    // 6. All 27 cases: key, wire events (with literal check on Mac Ctrl), symbols, and zh/en titles
+    let mobileToolbarEnglish = ["allWindows": "All windows", "showDesktop": "Desktop"]
     for example in vectors.cases {
       try #require(example.os == "mac" || example.os == "windows")
       let mac = example.os == "mac"
-      let item = try #require(Shortcut.read([example.item])?.first)
+      let item = try #require(Shortcut.read([example.item], isMac: mac)?.first)
       #expect(item.json == example.item)
       let key = item.key(isMac: mac)
       #expect(key.json == example.key)
+
       let messages = try key.events.map { event -> JSONValue in
         var message = try #require(event.json.objectValue)
-        // The wire omits an empty modifiers array. The vectors spell it out.
         if message["modifiers"] == nil { message["modifiers"] = [] }
         return .object(message)
       }
       #expect(messages == example.events, "\(example.os) \(item.id)")
 
-      let label = item.titleKey(isMac: mac)
-      if !item.id.hasPrefix("u-") {
-        let windows = ["search": "searchWindows", "forceQuit": "taskManager"]
-        let expected = mac ? item.id : (windows[item.id] ?? item.id)
-        #expect(item.labelKey(isMac: mac) == expected)
-        #expect(label != nil)
+      // Mac Ctrl shortcuts must tag every down/up event with literal: true when sent.
+      if mac && key.modifiers.contains(.ctrl) {
+        #expect(key.needsLiteralControl(isMac: true))
+        let literalMessages = try key.events(literal: true).map { event -> JSONValue in
+          var message = try #require(event.json.objectValue)
+          if message["modifiers"] == nil { message["modifiers"] = [] }
+          return .object(message)
+        }
+        let expectedLiteral = try example.events.map { event -> JSONValue in
+          var message = try #require(event.objectValue)
+          message["literal"] = .bool(true)
+          return .object(message)
+        }
+        #expect(literalMessages == expectedLiteral, "literal \(example.os) \(item.id)")
       } else {
-        #expect(label == nil)
+        #expect(!key.needsLiteralControl(isMac: mac))
       }
-      let yuyu = try #require(tables["Yuyu"])
+
+      let label = item.titleKey(isMac: mac)
+      #expect((label != nil) == !item.id.hasPrefix("u-"))
       for language in ["zh-Hans", "en"] {
         let space = try yuyu.text("Space", in: language)
         let symbol = key.symbol(isMac: mac, space: space)
@@ -98,50 +243,62 @@ import Testing
         } else {
           title = item.name ?? symbol
         }
-        #expect(title == (language == "en" ? example.nameEn : example.name))
+        let expectedTitle =
+          if language == "en", let override = mobileToolbarEnglish[item.id] {
+            override
+          } else {
+            language == "en" ? example.nameEn : example.name
+          }
+        #expect(title == expectedTitle, "\(example.os) \(item.id) \(language)")
       }
     }
   }
 
-  @Test func missingEmptyAndMalformedListsStayDistinct() throws {
-    #expect(Shortcut.read(.null) == nil)
-    #expect(Shortcut.read(["mac": []]) == nil)
-    #expect(Shortcut.read([]) == [])
+  @Test func missingEmptyMalformedAndCustomLimitStayDistinct() throws {
+    #expect(Shortcut.read(.null, isMac: true) == nil)
+    #expect(Shortcut.read(["mac": []], isMac: true) == nil)
+    #expect(Shortcut.read([], isMac: true) == [])
     let entries: [JSONValue] = [
-      ["id": "copy", "key": .null], ["id": "paste", "name": .null],
+      ["id": "copy"],
+      ["id": "copy", "key": .null],
+      ["id": "paste", "name": .null],
+      ["id": "startMenu", "hand": true],
       ["id": "u-12345678", "key": ["code": "F1"]],
       ["id": "u-12345678", "name": .null, "key": ["code": "F1", "modifiers": []]],
       ["id": "u-12345678", "key": ["code": "F1", "modifiers": [false]]],
       ["id": "u-12345678", "key": ["code": "F1", "modifiers": ["meta", "ctrl", "alt", "shift", "ctrl"]]],
     ]
-    #expect(Shortcut.read(.array(entries)) == [])
-    let valid: [JSONValue] = (0..<30).map { index in
+    #expect(Shortcut.read(.array(entries), isMac: true) == [])
+    let valid: [JSONValue] = (0..<55).map { index in
       ["id": .string("u-\(10000000 + index)"), "key": ["code": "F1", "modifiers": []]]
     }
-    let items = try #require(Shortcut.read(.array(entries + [valid[0]] + valid)))
-    #expect(items.map(\.json) == Array(valid.prefix(24)))
+    let presetOverride: JSONValue = ["id": "copy", "off": true]
+    let items = try #require(Shortcut.read(.array(entries + [valid[0]] + valid + [presetOverride]), isMac: true))
+    #expect(items.map(\.json) == Array(valid.prefix(50)) + [presetOverride])
   }
 
-  @Test func namesUseUnicodeScalarsAndCustomKeysRoundTrip() throws {
+  @Test func namesUse24UnicodeScalarsAndCustomKeysRoundTrip() throws {
     let key = Shortcut.Key(code: "NumpadEnter", modifiers: [.alt, .ctrl])
-    let name = String(repeating: "🦊", count: 16)
-    let item = try #require(Shortcut.custom(name: "\u{FEFF} \(name)\n", key: key))
-    #expect(item.name == name)
-    let matches = item.id.wholeMatch(of: /u-[a-z0-9]{8}/) != nil
-    #expect(matches)
-    #expect(Shortcut.read([item.json]) == [item])
+    let name = String(repeating: "🦊", count: 24)
+    let item = try #require(Shortcut.custom(name: "\u{FEFF} \(name)", key: key, hand: true))
+    #expect(item.name == name && item.isAtHand)
+    #expect(item.id.wholeMatch(of: /u-[a-z0-9]{8}/) != nil)
+    #expect(Shortcut.read([item.json], isMac: true) == [item])
     #expect(item.key(isMac: true) == item.key(isMac: false))
-    #expect(Shortcut.custom(name: String(repeating: "e\u{301}", count: 9), key: key) == nil)
+    #expect(Shortcut.custom(name: String(repeating: "🦊", count: 25), key: key) == nil)
+    #expect(Shortcut.custom(name: String(repeating: "e\u{301}", count: 13), key: key) == nil)
+    #expect(Shortcut.custom(name: "Switch to previous input", key: key)?.name == "Switch to previous input")
+    #expect(Shortcut.custom(name: "Switch to previous inputs", key: key) == nil)
     #expect(Shortcut.custom(name: "A\nB", key: key) == nil)
     #expect(Shortcut.custom(name: "\u{85}A", key: key) == nil)
     let unnamed = try #require(Shortcut.custom(name: " \t", key: key))
-    #expect(unnamed.json["name"] == nil)
-    #expect(Shortcut(id: "copy", name: "") == nil)
-    #expect(Shortcut(id: "copy", key: key) == nil)
+    #expect(unnamed.name == nil && unnamed.json["name"] == nil)
   }
 
   @Test func validatesTheMainKeySeparatelyFromHeldModifiers() throws {
-    for code in ["F0", "F25", "F01", "Keya", "KeyK", "Digit10", "ControlLeft", "Numpad", "Numpad00"] {
+    for code in [
+      "F0", "F25", "F01", "Keya", "KeyK", "Digit10", "ControlLeft", "MetaLeft", "Numpad", "Numpad00",
+    ] {
       #expect(Shortcut.custom(name: "", key: .init(code: code)) == nil)
     }
     for code in ["F1", "F24", "Digit0", "Numpad0", "NumpadAdd", "PrintScreen", "CapsLock", "KeyK"] {
@@ -152,5 +309,104 @@ import Testing
     let single = Shortcut.Key(code: "BracketRight")
     #expect(single.symbol(isMac: true, space: "Space") == "]")
     #expect(single.events == [.key(code: "BracketRight", action: .down), .key(code: "BracketRight", action: .up)])
+
+    let startMenu = try #require(Shortcut.preset("startMenu", isMac: false, hand: true))
+    #expect(Shortcut.preset("startMenu", isMac: true) == nil)
+    #expect(
+      startMenu.key(isMac: false).events == [
+        .key(code: "MetaLeft", action: .down, modifiers: [.meta]),
+        .key(code: "MetaLeft", action: .up, modifiers: []),
+      ])
+  }
+
+  @Test func macCtrlShortcutsRequireLiteralCapabilityAndTagEveryEdge() throws {
+    let allWindows = try #require(Shortcut.preset("allWindows", isMac: true, hand: true))
+    let lockScreen = try #require(Shortcut.preset("lockScreen", isMac: true, hand: true))
+    let customCtrl = try #require(
+      Shortcut.custom(id: "u-0az19t5k", key: .init(code: "ArrowUp", modifiers: [.ctrl, .alt])))
+    let inputSource = try #require(
+      Shortcut.custom(id: "u-11111111", name: "Switch input source", key: .init(code: "Space", modifiers: [.ctrl])))
+    let macCopy = try #require(Shortcut.preset("copy", isMac: true, hand: true))
+    let winTaskManager = try #require(Shortcut.preset("taskManager", isMac: false, hand: true))
+
+    let oldHost = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: nil, supportsLiteralInput: false)
+    let literalHost = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: nil, supportsLiteralInput: true)
+
+    for item in [allWindows, lockScreen, customCtrl, inputSource] {
+      #expect(!oldHost.canSend(item, isMac: true))
+      var blocked: [RemoteDesktopInputEvent] = []
+      #expect(!oldHost.send(item, isMac: true, paste: { false }, legacy: { blocked.append($0) }))
+      #expect(blocked.isEmpty)
+
+      #expect(literalHost.canSend(item, isMac: true))
+      var sent: [RemoteDesktopInputEvent] = []
+      #expect(literalHost.send(item, isMac: true, paste: { false }, legacy: { sent.append($0) }))
+      #expect(sent == item.key(isMac: true).events(literal: true))
+      #expect(sent.allSatisfy { $0.json["literal"] == .bool(true) })
+    }
+
+    // Non-Ctrl Mac shortcuts and Windows Ctrl shortcuts never require or emit literal: true.
+    for (item, mac) in [(macCopy, true), (winTaskManager, false), (customCtrl, false)] {
+      #expect(oldHost.canSend(item, isMac: mac))
+      #expect(literalHost.canSend(item, isMac: mac))
+      var events: [RemoteDesktopInputEvent] = []
+      #expect(literalHost.send(item, isMac: mac, paste: { false }, legacy: { events.append($0) }))
+      #expect(events == item.key(isMac: mac).events)
+      #expect(events.allSatisfy { $0.json["literal"] == nil })
+    }
+  }
+
+  @Test func draftOrdersModifiersMapsTabsAndRecordsHardwareKeyboardPresses() throws {
+    var draft = RemoteDesktopShortcutDraft()
+    draft.toggle(.meta)
+    draft.toggle(.shift)
+    draft.toggle(.ctrl)
+    #expect(draft.modifiers(isMac: true) == [.ctrl, .shift, .meta])
+    #expect(draft.modifiers(isMac: false) == [.meta, .ctrl, .shift])
+    #expect(draft.key(isMac: true) == nil)
+
+    draft.select("KeyK")
+    #expect(draft.key(isMac: true) == .init(code: "KeyK", modifiers: [.ctrl, .shift, .meta]))
+    draft.select("KeyK")
+    #expect(draft.key(isMac: true) == nil)
+
+    // External hardware keyboard capture (e.g. iPad Smart Keyboard): ignores pure modifiers.
+    #expect(!draft.recordHardwareKey(hidUsage: 0xE0, modifiers: [.ctrl]))
+    #expect(!draft.recordHardwareKey(hidUsage: 0xE3, modifiers: [.meta]))
+    #expect(draft.recordHardwareKey(hidUsage: 0x04, modifiers: [.meta, .shift]))
+    #expect(draft.key(isMac: true) == .init(code: "KeyA", modifiers: [.shift, .meta]))
+    #expect(draft.recordHardwareKey(hidUsage: 0x27, modifiers: [.ctrl]))
+    #expect(draft.key(isMac: false) == .init(code: "Digit0", modifiers: [.ctrl]))
+    #expect(draft.recordHardwareKey(hidUsage: 0x3A, modifiers: []))
+    #expect(draft.code == "F1")
+    #expect(draft.recordHardwareKey(hidUsage: 0x73, modifiers: [.alt]))
+    #expect(draft.code == "F24")
+    #expect(draft.recordHardwareKey(hidUsage: 0x52, modifiers: [.ctrl]))
+    #expect(draft.code == "ArrowUp")
+
+    #expect(RemoteDesktopShortcutDraft.tab(for: "KeyZ") == .lettersAndNumbers)
+    #expect(RemoteDesktopShortcutDraft.tab(for: "Digit9") == .lettersAndNumbers)
+    #expect(RemoteDesktopShortcutDraft.tab(for: "F1") == .functionKeys)
+    #expect(RemoteDesktopShortcutDraft.tab(for: "F24") == .functionKeys)
+    #expect(RemoteDesktopShortcutDraft.tab(for: "Space") == .other)
+    #expect(RemoteDesktopShortcutDraft.tab(for: "ArrowUp") == .other)
+    #expect(RemoteDesktopShortcutDraft.tab(for: "Slash") == .other)
+  }
+
+  @Test func moveEditMapsListDragIndices() throws {
+    let a = try #require(Shortcut.preset("copy", isMac: true, hand: true))
+    let b = try #require(Shortcut.preset("paste", isMac: true, hand: true))
+    let c = try #require(Shortcut.preset("save", isMac: true, hand: true))
+    let hand = [a, b, c]
+    #expect(List.moveEdit(in: hand, from: IndexSet(integer: 0), to: 0) == nil)
+    #expect(List.moveEdit(in: hand, from: IndexSet(integer: 0), to: 1) == nil)
+    #expect(
+      List.moveEdit(in: hand, from: IndexSet(integer: 0), to: 3) == .move(id: "copy", target: "save", after: true))
+    #expect(
+      List.moveEdit(in: hand, from: IndexSet(integer: 2), to: 0) == .move(id: "save", target: "copy", after: false))
+    #expect(
+      List.moveEdit(in: hand, from: IndexSet(integer: 2), to: 1) == .move(id: "save", target: "paste", after: false))
   }
 }

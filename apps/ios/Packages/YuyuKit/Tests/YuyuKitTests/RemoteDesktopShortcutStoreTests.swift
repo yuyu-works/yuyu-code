@@ -90,8 +90,9 @@ import Testing
 
 @MainActor @Suite(ShownLanguageScope("en")) final class RemoteDesktopShortcutStoreTests {
   private let domain = "DesktopShortcuts." + UUID().uuidString
-  private let copy = RemoteDesktopShortcut(id: "copy")!
-  private let save = RemoteDesktopShortcut(id: "save")!
+  private let copy = RemoteDesktopShortcut.preset("copy", isMac: true, hand: true)!
+  private let save = RemoteDesktopShortcut.preset("save", isMac: true, hand: true)!
+  private let winCopy = RemoteDesktopShortcut.preset("copy", isMac: false, hand: true)!
 
   deinit { UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain) }
 
@@ -112,7 +113,7 @@ import Testing
     try #require(ready(), sourceLocation: location)
   }
 
-  @Test func defaultsEmptyAndExplicitEditsAreDistinct() async throws {
+  @Test func emptyDefaultOverridesAndExplicitEditsAreDistinct() async throws {
     let host = ShortcutComputer(["windows": []])
     let mac = viewer(host)
     let windows = viewer(host, mac: false)
@@ -121,28 +122,129 @@ import Testing
       windows.stop()
     }
     try await wait { mac.isReady && windows.isReady }
-    #expect(mac.items == RemoteDesktopShortcut.defaults && windows.items.isEmpty)
-    let custom = try #require(RemoteDesktopShortcut(id: "u-1234abcd", name: "Build", key: .init(code: "KeyB")))
+    // Nothing saved means At hand is empty, and Others holds all OS presets in factory order.
+    #expect(mac.items.isEmpty && mac.handItems.isEmpty && windows.items.isEmpty && windows.handItems.isEmpty)
+    #expect(mac.groups.others.map(\.id) == RemoteDesktopShortcut.presets(isMac: true).map(\.id))
+    #expect(mac.panelItems.map(\.id) == RemoteDesktopShortcutList.panelFixedIds)
+
+    let custom = try #require(
+      RemoteDesktopShortcut.custom(id: "u-1234abcd", name: "Build", key: .init(code: "KeyB"), hand: true))
     mac.replace([save, custom, save])
-    #expect(!mac.isReady && mac.items == RemoteDesktopShortcut.defaults)
+    #expect(!mac.isReady && mac.items.isEmpty)
     try await wait { mac.isReady && windows.isReady && mac.items == [save, custom] }
-    windows.replace([copy])
-    try await wait { windows.isReady && windows.items == [copy] }
+    #expect(mac.handItems == [save, custom])
+    #expect(mac.panelItems.map(\.id) == ["copy", "paste", "undo", "switchApp", "save", "u-1234abcd"])
+
+    windows.replace([winCopy])
+    try await wait { windows.isReady && windows.items == [winCopy] }
     let expected: [JSONValue] = [
       ["patch": ["remoteDesktop": ["shortcuts": ["mac": [save.json, custom.json]]]]],
-      ["patch": ["remoteDesktop": ["shortcuts": ["windows": [copy.json]]]]],
+      ["patch": ["remoteDesktop": ["shortcuts": ["windows": [winCopy.json]]]]],
     ]
     #expect(host.writes == expected)
     let otherPhone = viewer(host)
     defer { otherPhone.stop() }
     try await wait { otherPhone.isReady }
     #expect(otherPhone.items == [save, custom])
-    host.shortcuts = ["mac": [nil, save.json, ["id": "unknown"], save.json, copy.json], "windows": [copy.json]]
+    host.shortcuts = [
+      "mac": [.null, save.json, ["id": "unknown"], save.json, copy.json], "windows": [winCopy.json],
+    ]
     host.broadcast()
     try await wait { mac.items == [save, copy] && otherPhone.items == [save, copy] }
     mac.replace([])
     try await wait { !mac.isSaving && otherPhone.items.isEmpty }
-    #expect(host.shortcuts == ["mac": [], "windows": [copy.json]])
+    #expect(host.shortcuts == ["mac": [], "windows": [winCopy.json]])
+  }
+
+  @Test func manageActionsPinUnpinMoveAddEditDeleteAndPanelDeduplicate() async throws {
+    let host = ShortcutComputer(["mac": []])
+    let phone = viewer(host)
+    defer { phone.stop() }
+    try await wait { phone.isReady }
+    phone.openEditor()
+    try await wait { phone.isReady }
+
+    // Pin two presets and verify order + move
+    phone.pin("save")
+    try await wait { phone.isReady && phone.handItems.map(\.id) == ["save"] }
+    phone.pin("search")
+    try await wait { phone.isReady && phone.handItems.map(\.id) == ["save", "search"] }
+    phone.moveInHand(from: IndexSet(integer: 1), to: 0)
+    try await wait { phone.isReady && phone.handItems.map(\.id) == ["search", "save"] }
+
+    // Add a custom shortcut kept in Others (atHand = false) -> appears at end of panelItems
+    let editor = try #require(phone.editor)
+    phone.startAdding()
+    editor.draft.toggle(.meta)
+    editor.draft.select("KeyB")
+    editor.name = "Build"
+    editor.nameEdited = true
+    editor.atHand = false
+    #expect(phone.saveDraft())
+    try await wait { phone.isReady && phone.groups.others.first?.name == "Build" }
+    let buildId = try #require(phone.groups.others.first?.id)
+    #expect(phone.panelItems.map(\.id) == ["copy", "paste", "undo", "switchApp", "search", "save", buildId])
+
+    // Duplicate key rejected without sending a write
+    let writesBeforeDup = host.writes.count
+    phone.startAdding()
+    editor.draft.toggle(.meta)
+    editor.draft.select("KeyB")
+    editor.name = "Build 2"
+    editor.nameEdited = true
+    #expect(!phone.saveDraft())
+    #expect(editor.validationError == .duplicate && host.writes.count == writesBeforeDup)
+
+    // Edit preset with unchanged key + default name only unpins without converting to custom
+    let saveItem = try #require(phone.groups.hand.first(where: { $0.id == "save" }))
+    phone.startEditing(saveItem, title: "Save")
+    editor.atHand = false
+    #expect(phone.saveDraft(presetTitle: { $0 == "save" ? "Save" : $0 }))
+    try await wait { phone.isReady && phone.handItems.map(\.id) == ["search"] }
+    #expect(!phone.items.contains(where: { $0.id == "save" && $0.isOff }))
+
+    // Edit preset's name converts it to custom + marks preset off while preserving At hand
+    let searchItem = try #require(phone.groups.hand.first(where: { $0.id == "search" }))
+    phone.startEditing(searchItem, title: "Spotlight")
+    editor.name = "Quick find"
+    #expect(phone.saveDraft(presetTitle: { $0 == "search" ? "Spotlight" : $0 }))
+    try await wait { phone.isReady && phone.items.contains(where: { $0.id == "search" && $0.isOff }) }
+    #expect(phone.handItems.count == 1 && phone.handItems[0].name == "Quick find")
+
+    // Delete preset marks it off; re-adding its key without changing name restores & pins it
+    phone.delete("copy")
+    try await wait { phone.isReady && phone.items.contains(where: { $0.id == "copy" && $0.isOff }) }
+    #expect(!phone.groups.all.contains(where: { $0.id == "copy" }))
+    phone.startAdding()
+    editor.draft.toggle(.meta)
+    editor.draft.select("KeyC")
+    editor.name = "Copy"
+    editor.nameEdited = false
+    editor.atHand = true
+    #expect(phone.saveDraft())
+    try await wait { phone.isReady && phone.handItems.map(\.id).contains("copy") }
+    #expect(!phone.items.contains(where: { $0.id == "copy" && $0.isOff }))
+
+    // Unpinning a preset removes its override; deleting a custom removes it completely
+    phone.unpin("copy")
+    try await wait { phone.isReady && !phone.items.contains(where: { $0.id == "copy" }) }
+    phone.delete(buildId)
+    try await wait { phone.isReady && !phone.items.contains(where: { $0.id == buildId }) }
+  }
+
+  @Test func editingWindowsStartMenuCanPinAndUnpinWithoutBecomingCustom() async throws {
+    let host = ShortcutComputer(["windows": []])
+    let phone = viewer(host, mac: false)
+    defer { phone.stop() }
+    phone.openEditor()
+    try await wait { phone.isReady }
+    let startMenu = try #require(phone.groups.others.first(where: { $0.id == "startMenu" }))
+    let editor = try #require(phone.editor)
+    phone.startEditing(startMenu, title: "Start menu")
+    editor.atHand = true
+    #expect(phone.saveDraft(presetTitle: { $0 == "startMenu" ? "Start menu" : $0 }))
+    try await wait { phone.isReady && phone.handItems.map(\.id) == ["startMenu"] }
+    #expect(phone.items == [RemoteDesktopShortcut.preset("startMenu", isMac: false, hand: true)!])
   }
 
   @Test func oldComputersKeepSeparateLocalEditsUntilTheyOfferSharedSettings() async throws {
@@ -151,7 +253,8 @@ import Testing
     let first = viewer(host)
     let second = viewer(secondHost, id: "two")
     try await wait { first.isReady && second.isReady }
-    first.replace([])
+    #expect(first.items.isEmpty && second.items.isEmpty)
+    first.replace([copy])
     second.replace([save, copy])
     first.stop()
     second.stop()
@@ -162,11 +265,11 @@ import Testing
       other.stop()
     }
     try await wait { reopened.isReady && other.isReady }
-    #expect(reopened.items.isEmpty && other.items == [save, copy])
+    #expect(reopened.items == [copy] && other.items == [save, copy])
     #expect(host.writes.isEmpty && secondHost.writes.isEmpty)
     host.shortcuts = [:]
     host.broadcast()
-    try await wait { reopened.items == RemoteDesktopShortcut.defaults }
+    try await wait { reopened.items.isEmpty }
     reopened.replace([copy])
     try await wait { !reopened.isSaving && host.writes.count == 1 }
     #expect(other.items == [save, copy])
@@ -174,7 +277,8 @@ import Testing
 
   @Test func localShortcutsSeparateAccountsAndSignedOutUse() async throws {
     let host = ShortcutComputer(nil)
-    let custom = try #require(RemoteDesktopShortcut(id: "u-abcdefgh", name: "Build", key: .init(code: "F6")))
+    let custom = try #require(
+      RemoteDesktopShortcut.custom(id: "u-abcdefgh", name: "Build", key: .init(code: "F6"), hand: true))
     var account: String? = "a"
     func open() async throws -> RemoteDesktopShortcutStore {
       let store = viewer(host, account: { account })
@@ -184,19 +288,19 @@ import Testing
     let first = try await open()
     first.replace([custom])
     account = "b"
-    #expect(!first.isReady && first.activeItems.isEmpty)
+    #expect(!first.isReady && first.handItems.isEmpty)
     first.replace([copy])
     first.stop()
     let second = try await open()
-    #expect(second.items == RemoteDesktopShortcut.defaults)
-    second.replace([])
+    #expect(second.items.isEmpty)
+    second.replace([copy])
     second.stop()
     account = nil
     let guest = try await open()
-    #expect(guest.items == RemoteDesktopShortcut.defaults)
+    #expect(guest.items.isEmpty)
     guest.replace([save])
     guest.stop()
-    let cases: [(String?, [RemoteDesktopShortcut])] = [("a", [custom]), ("b", []), (nil, [save])]
+    let cases: [(String?, [RemoteDesktopShortcut])] = [("a", [custom]), ("b", [copy]), (nil, [save])]
     for (id, expected) in cases {
       account = id
       let reopened = try await open()
@@ -210,7 +314,7 @@ import Testing
     ]
     for other in others {
       try await wait { other.isReady }
-      #expect(other.items == RemoteDesktopShortcut.defaults)
+      #expect(other.items.isEmpty)
       other.stop()
     }
     #expect(host.writes.isEmpty)
@@ -228,7 +332,7 @@ import Testing
     let next = viewer(host, account: { account })
     defer { next.stop() }
     try await wait { next.isReady }
-    #expect(old.activeItems.isEmpty && next.items == [save])
+    #expect(old.handItems.isEmpty && next.items == [save])
     old.replace([copy])
     #expect(host.writes.isEmpty)
     next.replace([copy])
@@ -274,7 +378,7 @@ import Testing
     phone.replace([])
     phone.replace([save, copy])
     #expect(phone.isSaving && !phone.isReady && phone.items == [copy])
-    #expect(phone.activeItems.isEmpty && host.writes.count == 1 && host.reads == 1)
+    #expect(phone.handItems.isEmpty && host.writes.count == 1 && host.reads == 1)
     host.shortcuts = ["mac": [save.json]]
     host.broadcast(["type": "settings.changed"])
     host.resume()
@@ -338,7 +442,7 @@ import Testing
     phone.openEditor()
     try await wait { phone.isReady }
     let editor = try #require(phone.editor)
-    editor.making = ending != "video" && ending != "offline"
+    if ending != "video" && ending != "offline" { phone.startAdding() }
     editor.name = "Half"
     phone.foregrounded()
     try await wait { phone.isReady }
@@ -423,7 +527,7 @@ import Testing
     try await wait { phone.isReady }
     let editor = try #require(phone.editor)
     editor.name = "Half"
-    editor.draft.type("c")
+    editor.draft.select("KeyC")
     let reads = host.reads
     host.rejectHeldWrite = true
     phone.replace([save])
@@ -593,23 +697,23 @@ import Testing
       host.resume()
       phone.stop()
     }
-    #expect(phone.activeItems.isEmpty)
+    #expect(phone.handItems.isEmpty)
     try await wait { phone.isReady }
-    #expect(phone.activeItems == [save])
+    #expect(phone.handItems == [save])
     phone.setConnected(false)
     host.shortcuts = ["mac": []]
     host.hold = "settings.get"
     phone.setConnected(true)
     try await wait { host.waiting }
-    #expect(phone.activeItems.isEmpty)
+    #expect(phone.handItems.isEmpty)
     host.resume()
     try await wait { phone.isReady }
-    #expect(!phone.activeItems.contains(save))
+    #expect(!phone.handItems.contains(save))
     host.shortcuts = ["mac": [copy.json]]
     host.broadcast()
-    try await wait { phone.activeItems == [copy] }
+    try await wait { phone.handItems == [copy] }
     phone.stop()
-    #expect(phone.activeItems.isEmpty)
+    #expect(phone.handItems.isEmpty)
   }
 
   @Test func hiddenShortcutsNeverSubscribeOrReportALateReadFailure() async throws {
@@ -680,11 +784,11 @@ import Testing
     try await wait { next.isReady }
     connection = nil
     next.replace([])
-    #expect(!next.isCurrent && next.activeItems.isEmpty && host.writes.count == 1)
+    #expect(!next.isCurrent && next.handItems.isEmpty && host.writes.count == 1)
   }
 
-  @Test(arguments: ["settings", "foreground", "retry"], [true, false])
-  func readingSettingsKeepsTheActiveComposerField(trigger: String, naming: Bool) async throws {
+  @Test(arguments: ["settings", "foreground", "retry"])
+  func readingSettingsKeepsTheActiveComposerForm(trigger: String) async throws {
     let host = ShortcutComputer(["mac": [copy.json]])
     let phone = viewer(host)
     defer {
@@ -694,57 +798,38 @@ import Testing
     phone.openEditor()
     try await wait { phone.isReady }
     let editor = try #require(phone.editor)
-    var page = phone.editorPage
-    var recording = false
-    func updatePage() {
-      let next = phone.editorPage
-      if next.startsRecording(after: page) { recording = true }
-      page = next
-    }
-    #expect(page == .list)
-    editor.making = true
-    updatePage()
-    #expect(recording)
-    if naming { recording = false }
-    editor.draft.toggle(.meta)
-    editor.draft.type("c")
-    editor.name = "File"
+    #expect(phone.editorPage == .list)
+    phone.startAdding()
     #expect(phone.editorPage == .composer)
+    editor.draft.toggle(.meta)
+    editor.draft.select("KeyK")
+    editor.name = "File"
+    editor.nameEdited = true
+    editor.atHand = true
     let original = try #require(phone.draftKey)
     host.shortcuts = ["mac": [save.json]]
     host.hold = "settings.get"
     if trigger == "retry" { host.refuse = host.hold }
     if trigger == "foreground" { phone.foregrounded() } else { host.broadcast() }
     try await wait { host.waiting }
-    updatePage()
-    #expect(phone.isReading && page == .composer && phone.draftKey == nil)
-    phone.addDraft()
-    #expect(host.writes.isEmpty && editor.making)
-    #expect(editor.name == "File" && editor.draft.key == original)
+    #expect(phone.isReading && phone.editorPage == .composer && phone.draftKey == nil)
+    #expect(!phone.saveDraft())
+    #expect(host.writes.isEmpty && editor.isComposing)
+    #expect(editor.name == "File" && editor.draft.key(isMac: true) == original)
     host.resume()
     if trigger == "retry" {
       try await wait { phone.failure == .read }
-      updatePage()
-      #expect(page == .composer && phone.draftKey == nil)
+      #expect(phone.editorPage == .composer && phone.draftKey == nil)
       host.refuse = nil
       phone.reload()
-      updatePage()
-      #expect(page == .composer && phone.draftKey == nil)
+      #expect(phone.editorPage == .composer && phone.draftKey == nil)
     }
     try await wait { phone.isReady }
-    updatePage()
-    #expect(phone.editor === editor && page == .composer && phone.items == [save])
-    if recording { editor.draft.type("s") } else { editor.name += "s" }
-    #expect(editor.name == (naming ? "Files" : "File"))
+    #expect(phone.editor === editor && phone.editorPage == .composer && phone.items == [save])
     let key = try #require(phone.draftKey)
-    let input = RemoteDesktopShortcutInput(canControl: true, connection: .connected, foreground: true, session: nil)
-    var events: [RemoteDesktopInputEvent] = []
-    input.send(key) { events.append($0) }
-    #expect(events == RemoteDesktopShortcut.Key(code: naming ? "KeyC" : "KeyS", modifiers: [.meta]).events)
-    #expect(host.writes.isEmpty)
-    phone.addDraft()
+    #expect(phone.saveDraft())
     try await wait { phone.isReady && phone.items.count == 2 }
-    #expect(phone.items.first == save && phone.items.last?.name == editor.name)
+    #expect(phone.items.first == save && phone.items.last?.name == "File")
     #expect(phone.items.last?.key(isMac: true) == key && host.writes.count == 1)
   }
 
@@ -760,7 +845,7 @@ import Testing
     host.hold = "settings.get"
     phone.reload()
     try await wait { host.waiting }
-    #expect(phone.isReading && !phone.isReady && phone.activeItems.isEmpty)
+    #expect(phone.isReading && !phone.isReady && phone.handItems.isEmpty)
     phone.replace([])
     host.resume()
     try await wait { phone.isReady }
@@ -785,7 +870,7 @@ import Testing
     try await wait { !phone.isReading && !phone.isSaving }
     #expect(host.reads == 2 && host.writes.count == 1)
     if readFails {
-      #expect(phone.failure == .read && !phone.isReady && phone.activeItems.isEmpty)
+      #expect(phone.failure == .read && !phone.isReady && phone.handItems.isEmpty)
       phone.replace([save])
       #expect(!phone.isSaving && host.writes.count == 1)
       host.refuse = nil
@@ -844,7 +929,7 @@ import Testing
     defer { phone.stop() }
     try await wait { phone.failure == .read }
     phone.replace([])
-    #expect(!phone.isReady && host.writes.isEmpty && phone.activeItems.isEmpty)
+    #expect(!phone.isReady && host.writes.isEmpty && phone.handItems.isEmpty)
     host.refuse = "settings.update"
     phone.reload()
     #expect(phone.isReading && phone.failure == nil)
@@ -855,6 +940,6 @@ import Testing
     let old = viewer(ShortcutComputer(nil))
     defer { old.stop() }
     try await wait { old.isReady }
-    #expect(old.items == RemoteDesktopShortcut.defaults)
+    #expect(old.items.isEmpty)
   }
 }

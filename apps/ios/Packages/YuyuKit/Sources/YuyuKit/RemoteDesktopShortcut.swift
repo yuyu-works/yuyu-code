@@ -20,10 +20,12 @@ extension RemoteDesktopModifier {
   }
 }
 
-/// A preset follows the computer's keyboard. A custom shortcut always uses its recorded keys.
+/// A preset follows the controlled computer's platform. A custom shortcut keeps its recorded keys.
+/// Stored lists record only overrides from factory defaults: pinned presets (`hand: true`),
+/// hidden presets (`off: true`), and custom entries (`u-xxxxxxxx`).
 public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
-  public static let limit = 24
-  public static let nameLimit = 16
+  public static let limit = 50
+  public static let nameLimit = 24
 
   public struct Key: Hashable, Sendable {
     public let code: String
@@ -38,7 +40,7 @@ public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
       ["code": .string(code), "modifiers": .array(modifiers.map { .string($0.rawValue) })]
     }
 
-    /// The accepted codes and their legends come from the same table. Space is localized.
+    /// The accepted non-modifier codes and their legends. Space is localized.
     private static let faces: [String: (mac: String, windows: String)] = {
       var faces: [String: (mac: String, windows: String)] = [
         "Tab": ("⇥", "Tab"), "Escape": ("⎋", "Esc"), "Enter": ("↩", "Enter"),
@@ -65,12 +67,30 @@ public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
       return faces
     }()
 
-    fileprivate var isValid: Bool {
+    /// Custom shortcuts may never select a modifier key alone.
+    public var isValid: Bool {
       code.utf8.allSatisfy { $0 < 128 } && (code == "Space" || Self.faces[code] != nil)
         && modifiers.count <= 4 && Set(modifiers).count == modifiers.count
     }
 
+    /// Only the built-in Windows Start menu preset uses standalone `MetaLeft`.
+    fileprivate var isValidForPreset: Bool {
+      isValid || (code == "MetaLeft" && modifiers.isEmpty)
+    }
+
+    /// Key equivalence ignores modifier ordering.
+    public func matches(_ other: Key) -> Bool {
+      code == other.code && modifiers.count == other.modifiers.count
+        && modifiers.allSatisfy { other.modifiers.contains($0) }
+    }
+
+    /// macOS maps Control to Command by default unless `literal: true` is sent.
+    public func needsLiteralControl(isMac: Bool) -> Bool {
+      isMac && modifiers.contains(.ctrl)
+    }
+
     public func symbol(isMac: Bool, space: String) -> String {
+      if code == "MetaLeft" { return RemoteDesktopModifier.meta.shortcutSymbol(isMac: isMac) }
       let face = Self.faces[code]
       let main = code == "Space" ? space : (isMac ? face?.mac : face?.windows) ?? code
       let held = modifiers.map { $0.shortcutSymbol(isMac: isMac) }
@@ -78,161 +98,252 @@ public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
     }
 
     /// Each message carries the modifiers held immediately after that transition.
-    public var events: [RemoteDesktopInputEvent] {
-      guard isValid else { return [] }
+    public var events: [RemoteDesktopInputEvent] { events(literal: false) }
+
+    public func events(literal: Bool) -> [RemoteDesktopInputEvent] {
+      guard isValidForPreset else { return [] }
       var held: [RemoteDesktopModifier] = []
       var messages: [RemoteDesktopInputEvent] = []
       for modifier in modifiers {
         held.append(modifier)
-        messages.append(.key(code: modifier.shortcutCode, action: .down, modifiers: held))
+        messages.append(.key(code: modifier.shortcutCode, action: .down, modifiers: held, literal: literal))
       }
-      messages.append(.key(code: code, action: .down, modifiers: held))
-      messages.append(.key(code: code, action: .up, modifiers: held))
+      if code == "MetaLeft" { held.append(.meta) }
+      messages.append(.key(code: code, action: .down, modifiers: held, literal: literal))
+      if code == "MetaLeft" { _ = held.popLast() }
+      messages.append(.key(code: code, action: .up, modifiers: held, literal: literal))
       while let modifier = held.popLast() {
-        messages.append(.key(code: modifier.shortcutCode, action: .up, modifiers: held))
+        messages.append(.key(code: modifier.shortcutCode, action: .up, modifiers: held, literal: literal))
       }
       return messages
     }
   }
 
-  public let id: String
-  public let name: String?
-  private let binding: Binding
+  fileprivate struct PresetSpec: Sendable {
+    let id: String
+    let mac: Key?
+    let windows: Key?
+    let inDesktopMenu: Bool
+  }
 
   private enum Binding: Hashable, Sendable {
-    case preset(mac: Key, windows: Key)
+    case preset(mac: Key?, windows: Key?)
     case custom(Key)
   }
 
-  private init(_ id: String, _ mac: Key, _ windows: Key) {
-    self.id = id
-    name = nil
-    binding = .preset(mac: mac, windows: windows)
+  public let id: String
+  public let name: String?
+  public let isAtHand: Bool
+  public let isOff: Bool
+  private let binding: Binding
+
+  public var isCustom: Bool {
+    if case .custom = binding { return true }
+    return false
   }
 
-  public static let presets: [Self] = {
+  public var isPreset: Bool { !isCustom }
+
+  private init(id: String, name: String?, isAtHand: Bool, isOff: Bool, binding: Binding) {
+    self.id = id
+    self.name = name
+    self.isAtHand = isAtHand
+    self.isOff = isOff
+    self.binding = binding
+  }
+
+  static let presetSpecs: [PresetSpec] = {
     func key(_ code: String, _ modifiers: RemoteDesktopModifier...) -> Key {
       Key(code: code, modifiers: modifiers)
     }
-    func primary(_ id: String, _ code: String) -> Self {
-      Self(id, key(code, .meta), key(code, .ctrl))
+    func primary(_ id: String, _ code: String, menu: Bool = false) -> PresetSpec {
+      PresetSpec(id: id, mac: key(code, .meta), windows: key(code, .ctrl), inDesktopMenu: menu)
     }
     return [
       primary("copy", "KeyC"),
       primary("paste", "KeyV"),
       primary("undo", "KeyZ"),
-      Self("switchApp", key("Tab", .meta), key("Tab", .alt)),
-      Self("screenshot", key("Digit4", .shift, .meta), key("KeyS", .meta, .shift)),
+      PresetSpec(id: "switchApp", mac: key("Tab", .meta), windows: key("Tab", .alt), inDesktopMenu: true),
+      PresetSpec(id: "search", mac: key("Space", .meta), windows: nil, inDesktopMenu: true),
+      PresetSpec(id: "startMenu", mac: nil, windows: key("MetaLeft"), inDesktopMenu: true),
+      PresetSpec(id: "allWindows", mac: key("ArrowUp", .ctrl), windows: nil, inDesktopMenu: true),
+      PresetSpec(id: "taskView", mac: nil, windows: key("Tab", .meta), inDesktopMenu: true),
+      PresetSpec(id: "showDesktop", mac: key("F11"), windows: key("KeyD", .meta), inDesktopMenu: true),
+      PresetSpec(
+        id: "screenshot", mac: key("Digit4", .shift, .meta), windows: key("KeyS", .meta, .shift), inDesktopMenu: true),
+      PresetSpec(id: "forceQuit", mac: key("Escape", .alt, .meta), windows: nil, inDesktopMenu: true),
+      PresetSpec(id: "taskManager", mac: nil, windows: key("Escape", .ctrl, .shift), inDesktopMenu: true),
+      PresetSpec(id: "lockScreen", mac: key("KeyQ", .ctrl, .meta), windows: nil, inDesktopMenu: true),
       primary("selectAll", "KeyA"),
       primary("save", "KeyS"),
-      Self("closeWindow", key("KeyW", .meta), key("F4", .alt)),
-      primary("newTab", "KeyT"),
-      Self("search", key("Space", .meta), key("KeyS", .meta)),
-      Self("inputSource", key("Space", .ctrl), key("Space", .meta)),
-      Self("forceQuit", key("Escape", .alt, .meta), key("Escape", .ctrl, .shift)),
     ]
   }()
 
-  public static let defaults = Array(presets.prefix(5))
+  private static let presetById: [String: PresetSpec] = Dictionary(
+    uniqueKeysWithValues: presetSpecs.map { ($0.id, $0) })
+
+  /// All built-in presets available for the computer's OS, in factory order.
+  public static func presets(isMac: Bool) -> [Self] {
+    presetSpecs.compactMap { spec in
+      guard (isMac ? spec.mac : spec.windows) != nil else { return nil }
+      return Self(
+        id: spec.id, name: nil, isAtHand: false, isOff: false, binding: .preset(mac: spec.mac, windows: spec.windows))
+    }
+  }
+
+  public static func preset(_ id: String, isMac: Bool, hand: Bool = false, off: Bool = false) -> Self? {
+    guard let spec = presetById[id], (isMac ? spec.mac : spec.windows) != nil else { return nil }
+    return Self(
+      id: spec.id, name: nil, isAtHand: !off && hand, isOff: off,
+      binding: .preset(mac: spec.mac, windows: spec.windows))
+  }
 
   // Match ECMAScript trim, including the byte order mark but excluding the NEL control.
   private static let spaces = CharacterSet.whitespacesAndNewlines
     .union(CharacterSet(charactersIn: "\u{feff}"))
     .subtracting(CharacterSet(charactersIn: "\u{85}\u{200b}"))
 
-  public init?(id: String, name: String? = nil, key: Key? = nil) {
-    if let preset = Self.presets.first(where: { $0.id == id }) {
-      guard name == nil, key == nil else { return nil }
-      self = preset
+  public static func cleanName(_ raw: String?) -> (valid: Bool, cleaned: String?) {
+    guard let raw else { return (true, nil) }
+    guard !raw.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
+      return (false, nil)
+    }
+    let label = raw.trimmingCharacters(in: spaces)
+    guard label.unicodeScalars.count <= nameLimit else { return (false, nil) }
+    return (true, label.isEmpty ? nil : label)
+  }
+
+  /// Creates a validated custom shortcut with an explicit `u-xxxxxxxx` identifier.
+  public static func custom(id: String, name: String? = nil, key: Key, hand: Bool = false) -> Self? {
+    guard id.utf8.count == 10, id.wholeMatch(of: /u-[a-z0-9]{8}/) != nil, key.isValid else { return nil }
+    let checked = cleanName(name)
+    guard checked.valid else { return nil }
+    return Self(id: id, name: checked.cleaned, isAtHand: hand, isOff: false, binding: .custom(key))
+  }
+
+  /// Creates a validated custom shortcut with a freshly generated `u-xxxxxxxx` identifier.
+  public static func custom(name: String, key: Key, hand: Bool = false, avoiding existing: Set<String> = []) -> Self? {
+    let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+    for _ in 0..<16 {
+      let suffix = String((0..<8).map { _ in alphabet[Int.random(in: alphabet.indices)] })
+      let id = "u-" + suffix
+      if !existing.contains(id) {
+        return custom(id: id, name: name, key: key, hand: hand)
+      }
+    }
+    return nil
+  }
+
+  func with(hand: Bool) -> Self {
+    if isPreset {
+      return Self(id: id, name: nil, isAtHand: hand, isOff: false, binding: binding)
+    }
+    return Self(id: id, name: name, isAtHand: hand, isOff: false, binding: binding)
+  }
+
+  func with(off: Bool) -> Self {
+    guard isPreset else { return self }
+    return Self(id: id, name: nil, isAtHand: false, isOff: off, binding: binding)
+  }
+
+  func with(id newId: String, hand: Bool) -> Self {
+    Self(id: newId, name: name, isAtHand: hand, isOff: false, binding: binding)
+  }
+
+  static func isInDesktopMenu(_ id: String) -> Bool {
+    presetById[id]?.inDesktopMenu == true
+  }
+
+  public init?(json: JSONValue, isMac: Bool) {
+    guard case .object(let obj) = json, let id = obj["id"]?.stringValue else { return nil }
+    let hand = obj["hand"] == .bool(true)
+    let off = obj["off"] == .bool(true)
+    if let spec = Self.presetById[id] {
+      guard (isMac ? spec.mac : spec.windows) != nil, obj["name"] == nil, obj["key"] == nil else { return nil }
+      if off {
+        self.init(
+          id: spec.id, name: nil, isAtHand: false, isOff: true,
+          binding: .preset(mac: spec.mac, windows: spec.windows))
+        return
+      }
+      guard hand else { return nil }
+      self.init(
+        id: spec.id, name: nil, isAtHand: true, isOff: false,
+        binding: .preset(mac: spec.mac, windows: spec.windows))
       return
     }
-    guard id.utf8.count == 10, id.wholeMatch(of: /u-[a-z0-9]{8}/) != nil, let key, key.isValid else { return nil }
-    let label = name?.trimmingCharacters(in: Self.spaces) ?? ""
-    guard label.unicodeScalars.count <= Self.nameLimit,
-      !label.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+    guard id.utf8.count == 10, id.wholeMatch(of: /u-[a-z0-9]{8}/) != nil else { return nil }
+    guard let rawKey = obj["key"], case .object = rawKey,
+      let code = rawKey["code"]?.stringValue,
+      case .array(let held)? = rawKey["modifiers"], held.count <= 4
     else { return nil }
-    self.id = id
-    self.name = label.isEmpty ? nil : label
-    binding = .custom(key)
-  }
-
-  public static func custom(name: String, key: Key) -> Self? {
-    let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789")
-    let suffix = String((0..<8).map { _ in alphabet[Int.random(in: alphabet.indices)] })
-    return Self(id: "u-" + suffix, name: name, key: key)
-  }
-
-  private init?(json: JSONValue) {
-    guard let id = json["id"]?.stringValue else { return nil }
-    let name = json["name"]?.stringValue
-    guard json["name"] == nil || name != nil else { return nil }
-    var key: Key?
-    if let raw = json["key"] {
-      guard let code = raw["code"]?.stringValue, case .array(let held)? = raw["modifiers"], held.count <= 4
-      else { return nil }
-      var modifiers: [RemoteDesktopModifier] = []
-      for value in held {
-        guard let text = value.stringValue, let modifier = RemoteDesktopModifier(rawValue: text) else { return nil }
-        modifiers.append(modifier)
-      }
-      key = Key(code: code, modifiers: modifiers)
+    var modifiers: [RemoteDesktopModifier] = []
+    for value in held {
+      guard let text = value.stringValue, let modifier = RemoteDesktopModifier(rawValue: text) else { return nil }
+      modifiers.append(modifier)
     }
-    self.init(id: id, name: name, key: key)
+    let key = Key(code: code, modifiers: modifiers)
+    guard key.isValid else { return nil }
+    let rawName: String?
+    if let value = obj["name"] {
+      guard let text = value.stringValue else { return nil }
+      rawName = text
+    } else {
+      rawName = nil
+    }
+    let checked = Self.cleanName(rawName)
+    guard checked.valid else { return nil }
+    self.init(id: id, name: checked.cleaned, isAtHand: hand, isOff: false, binding: .custom(key))
   }
 
-  /// A missing list uses the defaults. An empty list is an explicit choice.
-  public static func read(_ raw: JSONValue) -> [Self]? {
+  /// Normalizes a stored OS array: drops unknown/invalid/default-only entries, keeps the first
+  /// valid occurrence of each ID, and caps custom items at 50 while keeping preset overrides.
+  public static func read(_ raw: JSONValue, isMac: Bool) -> [Self]? {
     guard case .array(let entries) = raw else { return nil }
     var items: [Self] = []
     var seen: Set<String> = []
+    var customCount = 0
     for entry in entries {
-      guard let item = Self(json: entry), seen.insert(item.id).inserted else { continue }
+      guard let item = Self(json: entry, isMac: isMac), !seen.contains(item.id) else { continue }
+      if item.isCustom {
+        customCount += 1
+        if customCount > limit { continue }
+      }
+      seen.insert(item.id)
       items.append(item)
-      if items.count == limit { break }
     }
     return items
   }
 
   public var json: JSONValue {
     var object: JSONObject = ["id": .string(id)]
-    if case .custom(let key) = binding { object["key"] = key.json }
-    if let name { object["name"] = .string(name) }
+    switch binding {
+    case .preset:
+      if isOff {
+        object["off"] = .bool(true)
+      } else if isAtHand {
+        object["hand"] = .bool(true)
+      }
+    case .custom(let key):
+      if isAtHand { object["hand"] = .bool(true) }
+      if let name { object["name"] = .string(name) }
+      object["key"] = key.json
+    }
     return .object(object)
   }
 
   public func key(isMac: Bool) -> Key {
     switch binding {
-    case .preset(let mac, let windows): isMac ? mac : windows
-    case .custom(let key): key
+    case .preset(let mac, let windows):
+      (isMac ? mac ?? windows : windows ?? mac) ?? Key(code: "")
+    case .custom(let key):
+      key
     }
   }
 
-  public func labelKey(isMac: Bool) -> String {
-    switch (isMac, id) {
-    case (false, "search"): "searchWindows"
-    case (false, "forceQuit"): "taskManager"
-    default: id
-    }
-  }
-
-  /// Look up the title in the app's current language. Custom keys use their name or symbol.
+  /// Look up the preset's title in the app's current language. Custom keys use their name or symbol.
   public func titleKey(isMac: Bool) -> (table: String, key: String)? {
-    switch labelKey(isMac: isMac) {
-    case "copy": ("Localizable", "Copy")
-    case "paste": ("Localizable", "Paste")
-    case "undo": ("Localizable", "Undo")
-    case "switchApp": ("Localizable", "Switch app")
-    case "screenshot": ("Yuyu", "Screenshot")
-    case "selectAll": ("Localizable", "Select all")
-    case "save": ("Localizable", "Save")
-    case "closeWindow": ("Yuyu", "Close window")
-    case "newTab": ("Yuyu", "New tab")
-    case "search": ("Yuyu", "Search (Mac shortcut)")
-    case "searchWindows": ("Localizable", "Search")
-    case "inputSource": ("Yuyu", "Input source")
-    case "forceQuit": ("Yuyu", "Force quit")
-    case "taskManager": ("Yuyu", "Task Manager")
-    default: nil
-    }
+    guard isPreset else { return nil }
+    return RemoteDesktopShortcutList.titleKey(for: id)
   }
 }

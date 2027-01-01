@@ -15,8 +15,6 @@ struct RemoteDesktopView: View {
   @AppStorage(RemoteDesktopMouseKeysPreference.pointerKey) private var showsPointerMouseKeys = true
   @AppStorage(RemoteDesktopMouseKeysPreference.touchKey) private var showsTouchMouseKeys = false
   @AppStorage("remoteDesktop.latency") private var showsLatency = true
-  @AppStorage("remoteDesktop.shortcuts.portrait") private var portraitShortcuts = true
-  @AppStorage("remoteDesktop.shortcuts.landscape") private var landscapeShortcuts = true
   @State private var stream: RemoteDesktopStream
   /// Until the window tells, both sides stay clear of a camera cutout.
   @State private var cutoutOnRight = true
@@ -29,7 +27,6 @@ struct RemoteDesktopView: View {
   @State private var orientationToken = UUID()
   @State private var rotationRefused = false
   @State private var explainsPermission = false
-  @State private var lastCovers = RemoteDesktopViewport.Covers()
 
   /// A word on why a button did nothing, which goes by itself.
   private struct Hint: Equatable {
@@ -51,12 +48,6 @@ struct RemoteDesktopView: View {
       GeometryReader { proxy in
         let layout = layout(in: proxy)
         screen(layout)
-          .onChange(of: layout.covers, initial: true) { _, covers in
-            if lastCovers != covers { lastCovers = covers }
-          }
-          .onChange(of: layout.shortcuts != nil || shortcuts.editor != nil, initial: true) { _, visible in
-            stream.showShortcuts(visible)
-          }
           .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
           .ignoresSafeArea()
       }
@@ -78,6 +69,7 @@ struct RemoteDesktopView: View {
       UIApplication.shared.isIdleTimerDisabled = true
       stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
       stream.start()
+      stream.showShortcuts(true)
     }
     .onDisappear {
       stream.stop()
@@ -102,6 +94,9 @@ struct RemoteDesktopView: View {
     }
     .onChange(of: stream.shortcutScope) { _, _ in
       stream.shortcutScopeChanged()
+    }
+    .onChange(of: stream.canManageShortcuts) { _, allowed in
+      if !allowed { stream.shortcuts.editor = nil }
     }
     .onChange(of: stream.activeDisplayIndex) { _, _ in
       stream.stopScrollGlide()
@@ -148,30 +143,22 @@ struct RemoteDesktopView: View {
 
   private var motion: Animation? { reduceMotion ? nil : .snappy(duration: 0.24) }
 
-  private func shortcutsPreference(for size: CGSize) -> Binding<Bool> {
-    size.width > size.height ? $landscapeShortcuts : $portraitShortcuts
-  }
-
   private func layout(in proxy: GeometryProxy) -> RemoteDesktopLayout {
     let safe = proxy.safeAreaInsets
     let size = CGSize(
       width: proxy.size.width + safe.leading + safe.trailing, height: proxy.size.height + safe.top + safe.bottom)
     let video = stream.pictureSize ?? CGSize(width: 1920, height: 1080)
-    let position = stream.hasRenderedFrame ? stream.position : .init()
-    let viewport = position.viewport(
-      video: .init(width: video.width, height: video.height),
-      container: .init(width: size.width, height: size.height),
-      covers: lastCovers
-    )
-    // Position the toolbar as it was before opening Actions. The layout hides the strip itself.
-    let eligible = !showsState
+    let eligible =
+      !showsState
       && stream.shortcutInput.visible(typing: typing, dictating: dictating, panelOpen: false)
     return RemoteDesktopLayout(
       size: size,
       safe: .init(top: safe.top, left: safe.leading, bottom: safe.bottom, right: safe.trailing),
       video: video, cutoutOnRight: cutoutOnRight,
-      showsLatency: showsLatency, showsShortcuts: shortcutsPreference(for: size).wrappedValue,
-      viewport: viewport, showsMouseKeys: showsMouseKeys, panelOpen: panelOpen, eligible: eligible)
+      showsLatency: showsLatency, hasShortcuts: !stream.shortcuts.handItems.isEmpty,
+      shortcutHeight: max(
+        RemoteDesktopLayout.shortcutRowHeight, Font.desktopSpace(RemoteDesktopLayout.shortcutRowHeight)),
+      showsMouseKeys: showsMouseKeys, panelOpen: panelOpen, eligible: eligible)
   }
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
@@ -227,32 +214,22 @@ struct RemoteDesktopView: View {
       }
 
       if let bounds = layout.shortcuts {
-        RemoteDesktopShortcutBar(stream: stream, bounds: bounds, sideways: sideways)
-          .transition(.opacity)
+        RemoteDesktopShortcutBar(
+          stream: stream, layout: layout, bounds: bounds,
+          overPicture: layout.shortcutsCoversPicture(in: viewport)
+        )
+        .transition(.opacity)
       }
 
       if panelOpen { wakeSurface(panelCloser) }
 
-      if showsLatency, !showsRouteCard,
-        let room = layout.latencyRoom(
-          in: viewport, mouseVisible: mouseVisible, keyboardTop: keyboardTop, cursorY: stream.cursor.y)
-      {
-        Group {
-          if layout.shortcutsEnabled {
-            ViewThatFits {
-              RemoteDesktopLatencyLabel(stream: stream, layout: layout, onTap: toggleDiagnostics)
-                .fixedSize()
-              Color.clear.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
-            }
-            .frame(width: room.width, height: room.height, alignment: .topLeading)
-          } else {
-            RemoteDesktopLatencyLabel(
-              stream: stream, layout: layout,
-              picture: layout.pictureUnderLatency(in: viewport, typing: typing || dictating), onTap: toggleDiagnostics)
-          }
-        }
+      if showsLatency, !showsRouteCard {
+        RemoteDesktopLatencyLabel(
+          stream: stream, layout: layout,
+          picture: layout.pictureUnderLatency(in: viewport, typing: typing || dictating), onTap: toggleDiagnostics
+        )
         .disabled(dictating)
-        .offset(x: room.minX, y: room.minY)
+        .offset(x: layout.latency.minX, y: layout.latency.minY)
         // Sideways it is on the toolbar's ground.
         .zIndex(sideways ? 1 : 0)
       }
@@ -269,8 +246,7 @@ struct RemoteDesktopView: View {
         if panelOpen {
           RemoteDesktopPanel(
             host: host, layout: layout, stream: stream, touchMode: $touchMode, pointerSpeed: $pointerSpeed,
-            showsMouseKeys: showsMouseKeysBinding, showsLatency: $showsLatency,
-            showsShortcuts: shortcutsPreference(for: layout.size), showsDiagnostics: $showsDiagnostics,
+            showsMouseKeys: showsMouseKeysBinding, showsLatency: $showsLatency, showsDiagnostics: $showsDiagnostics,
             onFit: viewport.scale > 1.01 ? { stream.position = .init() } : nil, onRotate: rotate, onVoice: dictate,
             onDisconnect: disconnectAndClose, onClose: closePanel
           )

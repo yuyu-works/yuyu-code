@@ -85,7 +85,7 @@ public struct RemoteDesktopHardwareKeys: Sendable {
     let event = self.event(
       usage: usage, action: action, special: special, letterOrDigit: letterOrDigit,
       modifiers: combined, composing: composing, canControl: canControl)
-    guard case .key(let code, let edge, let held)? = event else { return false }
+    guard case .key(let code, let edge, let held, _)? = event else { return false }
     if checkShortcut, code == "KeyV" { modifiedVUsage = usage }
     sendKey(code, edge, held)
     return true
@@ -100,7 +100,8 @@ public struct RemoteDesktopHardwareKeys: Sendable {
       if action == .up { pasteUsage = nil }
       return true
     }
-    guard action == .down, canControl, !composing, !held.contains(where: { $0.usage == usage }), letterOrDigit == "KeyV",
+    guard action == .down, canControl, !composing, !held.contains(where: { $0.usage == usage }),
+      letterOrDigit == "KeyV",
       modifiers == [.meta] || modifiers == [.ctrl]
     else { return false }
     pasteUsage = usage

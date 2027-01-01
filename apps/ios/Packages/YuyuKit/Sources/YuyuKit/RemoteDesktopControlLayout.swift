@@ -1,7 +1,8 @@
 import CoreGraphics
 
 /// Hit targets and the uncovered part of the remote desktop share the same coordinate system.
-/// Keep the toolbar and mouse controls where they are when the shortcuts are hidden.
+/// The bottom four buttons and video geometry never shift for shortcuts; when nothing is kept at
+/// hand every rect matches the base layout bit-for-bit.
 public struct RemoteDesktopControlLayout: Equatable, Sendable {
   public enum Form: Equatable, Sendable {
     case upright
@@ -30,6 +31,9 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
   public static let wheelArea: CGFloat = 48
   public static let latencyWidth: CGFloat = 212
   public static let latencyHeight: CGFloat = 40
+  public static let shortcutRowHeight: CGFloat = 44
+  public static let shortcutRowGap: CGFloat = 8
+  public static let shortcutSideWidth: CGFloat = 64
 
   public let size: CGSize
   public let safe: Insets
@@ -38,7 +42,7 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
   public let toolbar: CGRect
   /// The part of the toolbar its buttons keep to, clear of a camera cutout and of the delay.
   public let toolbarContent: CGRect
-  /// The screen clear of the cutouts, toolbar and any space set aside above a shortcut row.
+  /// The screen clear of the cutouts and toolbar.
   public let free: CGRect
   public let covers: RemoteDesktopViewport.Covers
   public let leftKey: CGPoint
@@ -50,17 +54,21 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
   public let latency: CGRect
   /// The most room the panel may take; upright it is only as tall as what it holds.
   public let panel: CGRect
-
-  /// Bounds of the scrolling row or column, already inset from the screen edges.
+  /// Bounds of the on-screen at-hand shortcut strip, or nil when hidden or empty.
   public let shortcuts: CGRect?
-  public let shortcutsEnabled: Bool
 
   public init(
-    size: CGSize, safe: Insets, video: CGSize, cutoutOnRight: Bool, showsLatency: Bool,
-    showsShortcuts: Bool = false, viewport: RemoteDesktopViewport = .init(), shortcutHeight: CGFloat = 44,
-    showsMouseKeys: Bool = true, panelOpen: Bool = false, eligible: Bool = true
+    size: CGSize,
+    safe: Insets,
+    video: CGSize,
+    cutoutOnRight: Bool,
+    showsLatency: Bool,
+    hasShortcuts: Bool = false,
+    shortcutHeight: CGFloat = 44,
+    showsMouseKeys: Bool = true,
+    panelOpen: Bool = false,
+    eligible: Bool = true
   ) {
-    shortcutsEnabled = showsShortcuts
     self.size = size
     self.safe = safe
     self.video = video
@@ -76,74 +84,56 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
       toolbarContent = toolbar
     case .sideways:
       let clear = cutoutOnRight ? safe.right : min(safe.right, 8)
-      // With shortcuts enabled, keep the same four targets while the first picture
-      // arrives, the host changes resolution or the latency reading disappears.
-      let width: CGFloat
-      if showsShortcuts {
-        width = 76
-      } else {
-        let black = (size.width - Self.picture(of: video, in: size).width) / 2 - clear
-        width = min(76, max(64, black))
-      }
+      let black = (size.width - Self.picture(of: video, in: size).width) / 2 - clear
+      let width = min(76, max(64, black))
       toolbar = CGRect(x: size.width - clear - width, y: 0, width: width + clear, height: size.height)
       // The delay goes above the buttons, low enough to clear the screen's round corner. When the
       // toolbar hugs the round right edge, reserve the full bottom safe inset so the bottom label
       // clears the corner curve under display zoom and large text.
-      let reserveLatency = showsShortcuts || showsLatency
-      let preferredTop = reserveLatency ? max(8, safe.right / 2) + Self.latencyHeight + 4 : 0
-      let bottom = cutoutOnRight ? (reserveLatency ? safe.bottom / 2 : 0) : safe.bottom
-      let top = showsShortcuts && size.height - bottom - preferredTop < 4 * 44 ? 0 : preferredTop
+      let top = showsLatency ? max(8, safe.right / 2) + Self.latencyHeight + 4 : 0
+      let bottom = cutoutOnRight ? (showsLatency ? safe.bottom / 2 : 0) : safe.bottom
       toolbarContent = CGRect(x: toolbar.minX, y: top, width: width, height: size.height - top - bottom)
     case .roomy:
       let width = min(480, size.width - safe.left - safe.right - 32)
-      let centered = (size.width - width) / 2
-      let left = showsShortcuts ? max(centered, safe.left + 112) : centered
-      let room = showsShortcuts ? min(width, size.width - safe.right - left - 16) : width
-      // Leave space for a large-text row even while Actions covers it.
-      let bottom = size.height - max(safe.bottom, 8) - (showsShortcuts ? 8 : 0)
-      toolbar = CGRect(x: left, y: bottom - 64, width: room, height: 64)
+      toolbar = CGRect(
+        x: (size.width - width) / 2, y: size.height - max(safe.bottom, 8) - 64, width: width, height: 64)
       toolbarContent = toolbar
     }
+    self.toolbar = toolbar
+    self.toolbarContent = toolbarContent
+
     let edge = size.width - safe.right
     let middle = size.width / 2
     let right = form == .sideways ? toolbar.minX : edge
     let bottom = form == .sideways ? size.height - safe.bottom : toolbar.minY
-    var free = CGRect(x: safe.left, y: safe.top, width: right - safe.left, height: bottom - safe.top)
+    let free = CGRect(x: safe.left, y: safe.top, width: right - safe.left, height: bottom - safe.top)
+    self.free = free
     let covers = Self.covers(of: size, around: free, shrinksVideo: form == .roomy)
+    self.covers = covers
     let picture = Self.picture(of: video, in: size, clearOf: covers)
-    let mayShow = showsShortcuts && eligible && !panelOpen
-    let hasRow = showsShortcuts && form != .sideways
-    let reserveRow = hasRow && (viewport.scale == 1 ? mayShow : viewport.covers.reservesShortcutRow ?? true)
+
     var strip: CGRect?
-    if mayShow || reserveRow {
-      let height = max(44, shortcutHeight)
+    if hasShortcuts && eligible && !panelOpen {
       switch form {
-      case .upright:
-        let row = CGRect(x: safe.left + 8, y: toolbar.minY - 10 - height, width: free.width - 16, height: height)
-        let room = (showsLatency ? Self.touch : 0) + (showsMouseKeys ? Self.wheel.height + 12 : 0)
-        if row.width >= 44, row.minY >= safe.top + room {
+      case .upright, .roomy:
+        let height = max(Self.shortcutRowHeight, shortcutHeight)
+        let row = CGRect(
+          x: toolbar.minX, y: toolbar.minY - Self.shortcutRowGap - height, width: toolbar.width, height: height)
+        if row.width >= Self.shortcutRowHeight, row.minY >= safe.top {
           strip = row
         }
       case .sideways:
-        // Only use black to the left of the actual picture, even when zoomed or panned.
-        let current = Self.picture(of: video, in: size, clearOf: covers, viewport: viewport)
-        let left = cutoutOnRight ? min(safe.left, 8) : safe.left
-        let firstButton = min(middle - 48, toolbar.minX - 88) - Self.keyArea / 2
-        let space = min(current.minX, showsMouseKeys ? firstButton : toolbar.minX) - left
-        let inset = max(8, safe.top, safe.bottom)
-        if space >= 66, size.height - 2 * inset >= 48 {
-          strip = CGRect(
-            x: left + min(5, (space - 58) / 2), y: inset, width: 58, height: size.height - 2 * inset)
+        let width = Self.shortcutSideWidth
+        let leftClear = cutoutOnRight ? min(safe.left, 8) : safe.left
+        let topInset = max(8, safe.top, safe.bottom)
+        let bottomInset = max(8, safe.bottom)
+        let height = size.height - topInset - bottomInset
+        if height >= Self.shortcutRowHeight, leftClear + width <= toolbar.minX {
+          strip = CGRect(x: leftClear, y: topInset, width: width, height: height)
         }
-      case .roomy:
-        // Even a narrow tablet window gets room to scroll beside the four toolbar buttons.
-        let row = CGRect(
-          x: safe.left + 8, y: toolbar.midY - height / 2, width: toolbar.minX - safe.left - 16, height: height)
-        if row.minY > safe.top { strip = row }
       }
     }
-    self.toolbar = toolbar
-    self.toolbarContent = toolbarContent
+    self.shortcuts = strip
 
     if form == .sideways {
       leftKey = CGPoint(x: middle - 48, y: size.height - 64)
@@ -169,12 +159,11 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
       let lowestPair = toolbar.minY - Self.keyArea / 2 - 2
       var row = min(picture.maxY + 12, toolbar.minY - 8 - Self.wheel.height)
       if stacked { row = min(row, lowestPair - Self.keyArea - Self.key / 2) }
-      var pairY = stacked ? max(toolbar.minY - 60, row + Self.key / 2 + Self.keyArea) : toolbar.minY - 60
-      var pairX = middle
       var middleY = row + Self.key / 2
-      if form == .upright, let strip {
-        pairY -= strip.height + 8
-        // Keep each of the other controls still unless its own hit area would meet the strip.
+      var pairY = stacked ? max(toolbar.minY - 60, middleY + Self.keyArea) : toolbar.minY - 60
+      var pairX = middle
+      if let strip {
+        pairY -= strip.height + Self.shortcutRowGap
         let limit = strip.minY - 2
         row = min(row, limit - Self.wheel.height)
         middleY = min(middleY, limit - Self.keyArea / 2)
@@ -183,7 +172,6 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
           pairX = min(pairX, edge - 32 - Self.wheelArea / 2 - reach)
         }
         if pairY - middleY < Self.keyArea {
-          // Shift the pair left on narrow phones. In a still narrower window, stack the rows.
           let beside = middleX - Self.keyArea / 2 - reach
           if beside - reach >= safe.left {
             pairX = min(pairX, beside)
@@ -199,34 +187,12 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
         x: edge - 32 - Self.wheel.width / 2, y: row, width: Self.wheel.width, height: Self.wheel.height)
     }
 
-    if reserveRow, let strip {
-      var end = min(strip.minY - 6, toolbar.minY)
-      if showsMouseKeys {
-        let top = min(leftKey.y, middleKey.y) - Self.keyArea / 2
-        end = min(end, top - 6, wheelStrip.minY - 6)
-      }
-      free.size.height = max(0, end - free.minY)
-    }
-    self.free = free
-    var fitted = Self.covers(of: size, around: free, shrinksVideo: form == .roomy || (reserveRow && strip != nil))
-    if hasRow { fitted.reservesShortcutRow = reserveRow }
-    self.covers = fitted
-
-    if !mayShow {
-      strip = nil
-    } else if let row = strip, form != .sideways, viewport.scale > 1 {
-      // A pinch can start while typing, with no space set aside for the row.
-      let current = Self.picture(of: video, in: size, clearOf: fitted, viewport: viewport)
-      if current.height > free.height || current.maxY > row.minY { strip = nil }
-    }
-    self.shortcuts = strip
-
     // The delay goes into the black at the top left. A wide tablet has black beside the toolbar. A phone
     // held sideways has none that is wide enough for most computers, so there it is in the toolbar.
     if form == .sideways {
       latency = CGRect(x: toolbar.minX, y: 0, width: toolbarContent.width, height: toolbarContent.minY)
     } else {
-      let isBeside = strip == nil && form == .roomy && toolbar.minX - safe.left >= Self.latencyWidth
+      let isBeside = form == .roomy && toolbar.minX - safe.left >= Self.latencyWidth
       latency = CGRect(
         x: safe.left + 4, y: isBeside ? toolbar.midY - Self.touch / 2 : safe.top,
         width: Self.latencyWidth, height: Self.touch)
@@ -255,16 +221,16 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
     Self.picture(of: video, in: size, clearOf: covers, viewport: viewport)
   }
 
-  /// How far the picture moves up while the keyboard and its keys start at `top`: all of it while it
-  /// fits above them, else just enough to keep the pointer in sight.
-  public static func lift(above top: CGFloat, below safeTop: CGFloat, pointer: CGFloat, picture: CGRect) -> CGFloat {
-    let whole = max(0, picture.maxY + 8 - top)
-    let room = max(0, picture.minY - safeTop - 4)
-    let near = min(56, max(16, (top - safeTop) / 3))
-    return min(whole, max(room, pointer + near - top))
+  /// The shortcut strip covers some of the picture as it is zoomed (or on a narrow landscape margin),
+  /// so it needs a dark backdrop just like the toolbar.
+  public func shortcutsCoversPicture(in viewport: RemoteDesktopViewport) -> Bool {
+    guard let shortcuts else { return false }
+    let covered = shortcuts.intersection(picture(in: viewport))
+    return covered.width > 1 && covered.height > 1
   }
 
-  /// Without shortcuts, keep the original hit area around the text, minus the computer's picture.
+  /// Where a finger around the delay is the computer's, from where the delay stands: nowhere while it is
+  /// in the toolbar.
   public func pictureUnderLatency(in viewport: RemoteDesktopViewport, typing: Bool) -> CGRect? {
     var picture = self.picture(in: viewport)
     if form == .sideways {
@@ -272,38 +238,6 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
       picture = picture.union(CGRect(x: picture.minX, y: 0, width: picture.width, height: 0))
     }
     return picture.offsetBy(dx: -latency.minX, dy: -latency.minY)
-  }
-
-  /// Space for the complete latency button, including padding. Keep the toolbar's cells
-  /// reserved even when a panel hides the other controls. The canvas uses the same lift.
-  public func latencyRoom(
-    in viewport: RemoteDesktopViewport, mouseVisible: Bool, keyboardTop: CGFloat? = nil, cursorY: Double = 0.5
-  ) -> CGRect? {
-    guard shortcutsEnabled else { return latency }
-    var picture = self.picture(in: viewport)
-    if let keyboardTop {
-      let y = cursorY.isFinite ? min(1, max(0, cursorY)) : 0.5
-      let lift = Self.lift(
-        above: keyboardTop, below: free.minY, pointer: picture.minY + CGFloat(y) * picture.height, picture: picture)
-      picture = picture.offsetBy(dx: 0, dy: -lift)
-    }
-    var room = latency
-    if form != .sideways { room.size.width = size.width - safe.right - room.minX }
-    var obstacles = [picture, toolbarContent]
-    if let shortcuts { obstacles.append(shortcuts) }
-    if mouseVisible {
-      obstacles.append(wheelHit)
-      obstacles += [leftKey, rightKey, middleKey].map { Self.area(around: $0) }
-    }
-    for obstacle in obstacles {
-      let overlap = room.intersection(obstacle)
-      guard overlap.width > 0, overlap.height > 0 else { continue }
-      if form == .sideways { return nil }
-      room.size.width = obstacle.minX - room.minX - 1
-      if room.size.width < 44 { return nil }
-    }
-    guard room.width >= 44, room.height >= 44, room.maxY <= (keyboardTop ?? size.height) else { return nil }
-    return room
   }
 
   /// The wheel's strip as wide as a finger needs.

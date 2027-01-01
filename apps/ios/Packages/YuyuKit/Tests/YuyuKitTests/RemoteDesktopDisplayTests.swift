@@ -737,13 +737,18 @@ import Testing
     let first = UUID()
     let second = UUID()
     let ready = try binary("session.ready", index: 0, id: 1)
-    let paste = try #require(RemoteDesktopShortcut(id: "paste"))
+    let paste = try #require(RemoteDesktopShortcut.preset("paste", isMac: true))
     func check(_ allowed: Bool) {
       let input = RemoteDesktopShortcutInput(
         canControl: display.allowsShortcuts && surface.ready, connection: .connected, foreground: true, session: nil)
       var events: [RemoteDesktopInputEvent] = []
       var pastes = 0
-      let tapped = input.send(paste, isMac: true, paste: { pastes += 1; return true }) { events.append($0) }
+      let tapped = input.send(
+        paste, isMac: true,
+        paste: {
+          pastes += 1; return true
+        }
+      ) { events.append($0) }
       let tried = input.send(.init(code: "KeyK")) { events.append($0) }
       #expect(input.visible(typing: false, dictating: false, panelOpen: false) == allowed)
       #expect(tapped == allowed && tried == allowed && pastes == (allowed ? 1 : 0))
@@ -1287,7 +1292,9 @@ import Testing
       screen.rendered()
       #expect(!screen.needsPicture && screen.unavailable == nil)
       let locked = try notice(.screenLocked, rpc: false, screen: &screen)
-      #expect(locked.releaseInput && !screen.allowsShortcuts && screen.needsPicture && !screen.canWake(hasControl: true, foreground: true))
+      #expect(
+        locked.releaseInput && !screen.allowsShortcuts && screen.needsPicture
+          && !screen.canWake(hasControl: true, foreground: true))
       _ = try notice(code, rpc: true, screen: &screen)
       #expect(screen.canWake(hasControl: true, foreground: true) == (code == .displayAsleep))
     }

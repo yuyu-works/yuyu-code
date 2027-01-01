@@ -6,97 +6,217 @@ extension RemoteDesktopShortcut {
     key(isMac: mac).symbol(isMac: mac, space: RemoteDesktopText.string("Space"))
   }
 
-  func title(mac: Bool) -> String {
-    guard let preset = titleKey(isMac: mac) else { return name ?? symbol(mac: mac) }
-    return ShownLanguage.resources(of: .main).localizedString(forKey: preset.key, value: nil, table: preset.table)
+  /// Localized preset title or user-entered custom name; nil for unnamed custom shortcuts.
+  func title(mac: Bool) -> String? {
+    if let preset = titleKey(isMac: mac) {
+      return ShownLanguage.resources(of: .main).localizedString(forKey: preset.key, value: nil, table: preset.table)
+    }
+    return name
+  }
+
+  func spokenTitle(mac: Bool) -> String {
+    title(mac: mac) ?? symbol(mac: mac)
+  }
+
+  static func localizedTitle(for knownId: String) -> String? {
+    guard let entry = RemoteDesktopShortcutList.titleKey(for: knownId) else { return nil }
+    return ShownLanguage.resources(of: .main).localizedString(forKey: entry.key, value: nil, table: entry.table)
+  }
+
+  static func recognizedTitle(for key: Key, mac: Bool) -> String? {
+    guard let knownId = RemoteDesktopShortcutList.recognize(key, isMac: mac) else { return nil }
+    return localizedTitle(for: knownId)
   }
 }
 
-/// Keep the controls in their own scroll view so a swipe across the strip never steers the pointer.
-struct RemoteDesktopShortcutBar: View {
-  let stream: RemoteDesktopStream
-  let bounds: CGRect
-  let sideways: Bool
+extension RemoteDesktopModifier {
+  var macIcon: ImageResource {
+    switch self {
+    case .meta: .keyCommand
+    case .alt: .keyOption
+    case .ctrl: .keyControl
+    case .shift: .keyShift
+    }
+  }
+}
+
+extension RemoteDesktopShortcut.Key {
+  /// Readable single-key legend used beside Mac vector modifier icons in the mobile UI.
+  func visualMainFace(isMac: Bool) -> String {
+    if code == "MetaLeft" { return RemoteDesktopModifier.meta.shortcutSymbol(isMac: isMac) }
+    if code == "Space" { return RemoteDesktopText.string("Space") }
+    switch code {
+    case "Tab": return "Tab"
+    case "Escape": return "Esc"
+    case "Enter": return isMac ? "↩" : "Enter"
+    case "Backspace": return isMac ? "⌫" : "Backspace"
+    case "Delete": return isMac ? "⌦" : "Del"
+    default: return RemoteDesktopShortcut.Key(code: code).symbol(isMac: isMac, space: RemoteDesktopText.string("Space"))
+    }
+  }
+}
+
+/// Renders a key chord using crisp Mac modifier icons (matching the keyboard bar) or Windows text.
+struct ShortcutKeyCapsView: View {
+  let key: RemoteDesktopShortcut.Key
+  let isMac: Bool
+  let fontSize: CGFloat
+  let iconSize: CGFloat
+  var compact = false
 
   var body: some View {
-    let stack = sideways ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
-    ScrollView(sideways ? .vertical : .horizontal) {
-      stack {
-        ForEach(stream.shortcuts.activeItems) { item in
-          let title = item.title(mac: stream.hostIsMacOS)
-          Button {
-            guard stream.shortcuts.editor == nil, stream.sendShortcut(item) else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-          } label: {
-            label(title)
-          }
-          .buttonStyle(ShortcutPressStyle())
-          .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in edit() })
-          .accessibilityLabel(Text("Shortcut, \(title)", tableName: "Yuyu"))
-          .accessibilityAction(named: Text("Edit shortcuts", tableName: "Yuyu")) { edit() }
+    if isMac {
+      HStack(spacing: compact ? 1.5 : 3) {
+        ForEach(key.modifiers, id: \.self) { mod in
+          Image(icon: mod.macIcon)
+            .font(.system(size: iconSize, weight: .medium))
+            .accessibilityHidden(true)
         }
-        Button(action: edit) {
-          Image(icon: .plus)
-            .font(Typography.icon(22))
-            .foregroundStyle(.white.opacity(0.72))
-            .frame(width: sideways ? bounds.width : 48, height: sideways ? 48 : bounds.height)
-            .overlay {
-              RoundedRectangle(cornerRadius: 11)
-                .strokeBorder(.white.opacity(0.28), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(ShortcutPressStyle(add: true))
-        .accessibilityLabel(Text("Edit shortcuts", tableName: "Yuyu"))
+        Text(verbatim: key.visualMainFace(isMac: true))
+          .font(.desktop(fontSize, .medium))
+          .lineLimit(1)
+          .minimumScaleFactor(compact ? 0.75 : 1)
+          .fixedSize(horizontal: !compact, vertical: true)
       }
-      .frame(minHeight: bounds.height)
-    }
-    .scrollBounceBehavior(.basedOnSize)
-    .scrollIndicators(.hidden)
-    .frame(width: bounds.width, height: bounds.height)
-    .contentShape(Rectangle())
-    .offset(x: bounds.minX, y: bounds.minY)
-  }
-
-  @ViewBuilder private func label(_ title: String) -> some View {
-    if sideways {
-      let twoRows = title.count == 4 && title.allSatisfy { !$0.isASCII }
-      let text = twoRows ? String(title.prefix(2)) + "\n" + String(title.suffix(2)) : title
-      Text(verbatim: text)
-        .font(.desktop(14, .medium))
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, 2)
-        .padding(.vertical, 4)
-        .frame(width: bounds.width)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(minHeight: 48)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text(verbatim: key.symbol(isMac: true, space: RemoteDesktopText.string("Space"))))
     } else {
-      Text(verbatim: title)
-        .font(.desktop(14.5, .medium))
-        .fixedSize()
-        .padding(.horizontal, 12)
-        .frame(minWidth: 52, minHeight: bounds.height)
+      Text(verbatim: key.symbol(isMac: false, space: RemoteDesktopText.string("Space")))
+        .font(.desktop(fontSize, .medium))
+        .multilineTextAlignment(.center)
+        .lineLimit(compact ? 2 : 1)
+        .minimumScaleFactor(compact ? 0.75 : 1)
+        .fixedSize(horizontal: !compact, vertical: true)
     }
-  }
-
-  private func edit() {
-    guard stream.shortcutInput.enabled else { return }
-    stream.stopScrollGlide()
-    stream.releaseHeldButtons()
-    stream.shortcuts.openEditor()
   }
 }
 
-private struct ShortcutPressStyle: ButtonStyle {
-  var add = false
+/// Displays a shortcut's name when present, or its keycaps for an unnamed custom shortcut.
+struct ShortcutItemFace: View {
+  let item: RemoteDesktopShortcut
+  let isMac: Bool
+  let fontSize: CGFloat
+  let iconSize: CGFloat
+  var multiline = false
+
+  var body: some View {
+    if let title = item.title(mac: isMac) {
+      if multiline {
+        Text(verbatim: title)
+          .font(.desktop(fontSize, .medium))
+          .multilineTextAlignment(.center)
+          .minimumScaleFactor(0.85)
+          .fixedSize(horizontal: false, vertical: true)
+      } else {
+        Text(verbatim: title)
+          .font(.desktop(fontSize, .medium))
+          .fixedSize()
+      }
+    } else {
+      ShortcutKeyCapsView(
+        key: item.key(isMac: isMac), isMac: isMac, fontSize: fontSize, iconSize: iconSize, compact: multiline)
+    }
+  }
+}
+
+/// On-screen strip of shortcuts pinned "At hand". Only mounted when at least one shortcut is pinned.
+/// Uses its own scroll view so dragging across keys never steers the pointer; sliding off a pressed
+/// key cancels the tap without sending.
+struct RemoteDesktopShortcutBar: View {
+  let stream: RemoteDesktopStream
+  let layout: RemoteDesktopLayout
+  let bounds: CGRect
+  let overPicture: Bool
+
+  private var sideways: Bool { layout.form == .sideways }
+
+  var body: some View {
+    let items = stream.shortcuts.handItems
+    let mac = stream.hostIsMacOS
+    let stack = sideways ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+    ZStack(alignment: .topLeading) {
+      if overPicture { ground.transition(.opacity) }
+      ScrollView(sideways ? .vertical : .horizontal) {
+        stack {
+          ForEach(items) { item in
+            let usable = stream.canSendShortcut(item)
+            let spoken = item.spokenTitle(mac: mac)
+            Button {
+              guard stream.shortcuts.editor == nil, usable, stream.sendShortcut(item) else { return }
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: {
+              capFace(item, mac: mac)
+            }
+            .buttonStyle(ShortcutKeyCapStyle())
+            .disabled(!usable)
+            .opacity(usable ? 1 : 0.38)
+            .accessibilityLabel(Text("Shortcut, \(spoken)", tableName: "Yuyu"))
+          }
+        }
+        .padding(.horizontal, sideways ? 0 : 8)
+        .frame(minHeight: sideways ? nil : bounds.height)
+      }
+      .scrollBounceBehavior(.basedOnSize)
+      .scrollIndicators(.hidden)
+      .frame(width: bounds.width, height: bounds.height)
+      .contentShape(Rectangle())
+      .offset(x: bounds.minX, y: bounds.minY)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .animation(.easeOut(duration: 0.2), value: overPicture)
+  }
+
+  /// Dark backdrop when zoomed or when a narrow landscape black bar lets the picture pass behind.
+  @ViewBuilder private var ground: some View {
+    switch layout.form {
+    case .upright:
+      let top = max(0, bounds.minY - 6)
+      let height = max(bounds.height, layout.toolbar.minY - top)
+      Rectangle()
+        .fill(.black.opacity(0.7))
+        .frame(width: layout.size.width, height: height)
+        .offset(x: 0, y: top)
+    case .roomy:
+      let box = bounds.insetBy(dx: -4, dy: -4)
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .fill(.black.opacity(0.7))
+        .frame(width: box.width, height: box.height)
+        .offset(x: box.minX, y: box.minY)
+    case .sideways:
+      Rectangle()
+        .fill(.black.opacity(0.7))
+        .frame(width: bounds.maxX + 4, height: layout.size.height)
+        .offset(x: 0, y: 0)
+    }
+  }
+
+  @ViewBuilder private func capFace(_ item: RemoteDesktopShortcut, mac: Bool) -> some View {
+    if sideways {
+      ShortcutItemFace(item: item, isMac: mac, fontSize: 12.5, iconSize: 15, multiline: true)
+        .padding(.horizontal, 3)
+        .padding(.vertical, 4)
+        .frame(width: bounds.width)
+        .frame(minHeight: 44)
+    } else {
+      ShortcutItemFace(item: item, isMac: mac, fontSize: 14, iconSize: 17)
+        .padding(.horizontal, 13)
+        .frame(minWidth: 60, minHeight: bounds.height)
+    }
+  }
+}
+
+private struct ShortcutKeyCapStyle: ButtonStyle {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func makeBody(configuration: Configuration) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
     configuration.label
       .foregroundStyle(.white)
       .background(
-        configuration.isPressed ? Color(red: 0.36, green: 0.60, blue: 1) : .white.opacity(add ? 0 : 0.13),
-        in: RoundedRectangle(cornerRadius: 11))
+        configuration.isPressed ? Color(red: 0.36, green: 0.60, blue: 1) : .white.opacity(0.12),
+        in: shape
+      )
+      .overlay(shape.strokeBorder(.white.opacity(configuration.isPressed ? 0.5 : 0.14), lineWidth: 0.75))
       .contentShape(Rectangle())
       .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
       .animation(configuration.isPressed ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)

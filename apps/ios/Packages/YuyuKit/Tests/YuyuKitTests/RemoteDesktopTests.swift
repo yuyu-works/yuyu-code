@@ -451,9 +451,10 @@ private final class RemoteDesktopStubChannel: HostChannel {
 
   @Test func blankUnknownNoticeDoesNotReplaceCaptureFailure() throws {
     let known = try #require(RemoteDesktopNoticeCode(rawValue: "capture_failed"))
-    let wire = try #require(RemoteDesktopHostToViewerControl(json: [
-      "type": "notice", "code": "future_display_code", "message": "",
-    ]))
+    let wire = try #require(
+      RemoteDesktopHostToViewerControl(json: [
+        "type": "notice", "code": "future_display_code", "message": "",
+      ]))
     let rpc = try RemoteDesktopEvent(json: [
       "type": "remoteDesktop.notice", "viewerId": "v", "code": "future_display_code", "message": "",
     ])
@@ -467,10 +468,11 @@ private final class RemoteDesktopStubChannel: HostChannel {
   }
 
   @Test func openingAndLosingPermissionExplainTheSameRetry() throws {
-    let error = HostRequestError.from(hostError: [
-      "code": "forbidden", "message": "Permissions missing",
-      "data": ["reason": "rd_permissions_missing", "errorReason": "permissions_missing"],
-    ], fallbackMessage: "")
+    let error = HostRequestError.from(
+      hostError: [
+        "code": "forbidden", "message": "Permissions missing",
+        "data": ["reason": "rd_permissions_missing", "errorReason": "permissions_missing"],
+      ], fallbackMessage: "")
     let lost = RemoteDesktopNoticeCode.permissionLost
     let text = try #require(lost.pictureMessage(hasControl: false))
     // macOS 27 and 27.3 each call Accessibility something else, and a phone cannot tell which one runs.
@@ -641,7 +643,8 @@ private final class RemoteDesktopStubChannel: HostChannel {
 }
 
 @Suite struct RemoteDesktopVideoAndFlowTests {
-  @MainActor @Test(arguments: ["first", "reconnect", "route", "resume", "switch", "jpeg", "live", "lock", "remount", "home"])
+  @MainActor
+  @Test(arguments: ["first", "reconnect", "route", "resume", "switch", "jpeg", "live", "lock", "remount", "home"])
   func queuedKeyframeReachesTheRendererBeforeInput(_ path: String) async throws {
     var picture = RemoteDesktopDisplaySwitch()
     var watchdog = RemoteDesktopFirstFrameWatchdogState()
@@ -1339,9 +1342,9 @@ private final class RemoteDesktopStubChannel: HostChannel {
     let channel = HeldShortcutChannel()
     let client = RemoteDesktopClient(channel: channel)
     let input = RemoteDesktopShortcutInput(canControl: true, connection: .connected, foreground: true, session: nil)
-    let key = try #require(RemoteDesktopShortcut(id: "screenshot")).key(isMac: false)
+    let key = try #require(RemoteDesktopShortcut.preset("screenshot", isMac: false)).key(isMac: false)
     var queue = RemoteDesktopInputQueue()
-    input.send(key) { queue.add($0) }
+    input.send(key, isMac: false) { queue.add($0) }
     let first = queue.next()
     let event = try #require(first)
     let sending = Task { try await client.input(viewerId: "viewer", event: event) }
@@ -1368,67 +1371,51 @@ private final class RemoteDesktopStubChannel: HostChannel {
     let channel = RemoteDesktopStubChannel()
     let client = RemoteDesktopClient(channel: channel)
     let input = RemoteDesktopShortcutInput(canControl: true, connection: .connected, foreground: true, session: nil)
-    let item = try #require(RemoteDesktopShortcut(id: "switchApp"))
+    let item = try #require(RemoteDesktopShortcut.preset("switchApp", isMac: false))
     let key = item.key(isMac: false)
     var queue = RemoteDesktopInputQueue()
-    let sent = input.send(key) { queue.add($0) }
+    let sent = input.send(key, isMac: false) { queue.add($0) }
     #expect(sent)
     while let event = queue.next() { try await client.input(viewerId: "viewer", event: event) }
     #expect(channel.requests.compactMap { $0.params["event"] } == key.events.map(\.json))
     #expect(channel.requests.count == 4)
   }
 
-  @Test(arguments: ["?", "+", "!"], [true, false])
-  func replacingASymbolOnlyDropsItsAutomaticShift(symbol: String, manual: Bool) throws {
-    var draft = RemoteDesktopShortcutDraft()
-    let code = symbol == "?" ? "Slash" : symbol == "+" ? "Equal" : "Digit1"
-    let plain = symbol == "?" ? "/" : symbol == "+" ? "=" : "1"
-    draft.toggle(.meta)
-    if manual { draft.toggle(.shift) }
-    draft.type(symbol)
-    #expect(draft.key == .init(code: code, modifiers: [.shift, .meta]))
-    draft.type(plain)
-    let held: [RemoteDesktopModifier] = manual ? [.shift, .meta] : [.meta]
-    #expect(draft.key == .init(code: code, modifiers: held))
-    let key = try #require(draft.key)
-    let input = RemoteDesktopShortcutInput(canControl: true, connection: .connected, foreground: true, session: nil)
-    var events: [RemoteDesktopInputEvent] = []
-    input.send(key) { events.append($0) }
-    #expect(events == RemoteDesktopShortcut.Key(code: code, modifiers: held).events)
-    draft.type(symbol)
-    draft.type("k")
-    #expect(draft.key == .init(code: "KeyK", modifiers: held))
-    draft.type(symbol)
-    draft.select("Tab")
-    #expect(draft.key == .init(code: "Tab", modifiers: held))
-    draft.type(symbol)
-    draft.type("")
-    #expect(draft.key == nil && draft.modifiers == held)
-    draft.type(symbol)
-    draft.toggle(.shift)
-    #expect(draft.key == .init(code: code, modifiers: [.meta]))
-    draft.toggle(.shift)
-    draft.type(plain)
-    #expect(draft.key == .init(code: code, modifiers: [.shift, .meta]))
-    draft.type("汉")
-    #expect(draft.key == nil)
+  @Test func legacyMacCtrlShortcutSendsLiteralEdgesOnlyWhenSupported() async throws {
+    let channel = RemoteDesktopStubChannel()
+    let client = RemoteDesktopClient(channel: channel)
+    let lockScreen = try #require(RemoteDesktopShortcut.preset("lockScreen", isMac: true))
+    let key = lockScreen.key(isMac: true)
+
+    let unsupported = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: nil, supportsLiteralInput: false)
+    var queue = RemoteDesktopInputQueue()
+    #expect(!unsupported.send(key, isMac: true) { queue.add($0) })
+    #expect(queue.isEmpty)
+
+    let supported = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: nil, supportsLiteralInput: true)
+    #expect(supported.send(key, isMac: true) { queue.add($0) })
+    while let event = queue.next() { try await client.input(viewerId: "viewer", event: event) }
+    let expected = key.events(literal: true).map(\.json)
+    #expect(channel.requests.compactMap { $0.params["event"] } == expected)
+    #expect(expected.count == 6 && expected.allSatisfy { $0["literal"] == .bool(true) })
   }
 
-  @Test func composingAKeyUsesOneLetterOrDigitAndCanonicalModifiers() {
+  @Test func composingAKeyUsesCanonicalModifiersPerPlatform() {
     var draft = RemoteDesktopShortcutDraft()
     draft.toggle(.meta)
     draft.toggle(.shift)
-    #expect(draft.key == nil)
-    draft.type("提交")
-    #expect(draft.key == nil)
-    draft.type("k")
-    #expect(draft.key == .init(code: "KeyK", modifiers: [.shift, .meta]))
+    #expect(draft.key(isMac: true) == nil)
+    draft.select("KeyK")
+    #expect(draft.key(isMac: true) == .init(code: "KeyK", modifiers: [.shift, .meta]))
+    #expect(draft.key(isMac: false) == .init(code: "KeyK", modifiers: [.meta, .shift]))
     draft.toggle(.shift)
-    draft.type("9")
-    #expect(draft.key == .init(code: "Digit9", modifiers: [.meta]))
+    draft.select("Digit9")
+    #expect(draft.key(isMac: true) == .init(code: "Digit9", modifiers: [.meta]))
     draft.select("ArrowUp")
-    #expect(draft.key?.code == "ArrowUp")
+    #expect(draft.key(isMac: true)?.code == "ArrowUp")
     draft.select("ArrowUp")
-    #expect(draft.key == nil)
+    #expect(draft.key(isMac: true) == nil)
   }
 }

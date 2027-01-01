@@ -266,7 +266,8 @@ import Testing
     var capped = RemoteDesktopScroll()
     capped.release(speed: Point(x: 0, y: -50.0), at: 1.0)
     let first = capped.glide(at: 1.016)
-    let maxStep = RemoteDesktopScroll.fastest * (1 - exp(-RemoteDesktopScroll.friction * 16)) / RemoteDesktopScroll.friction
+    let maxStep =
+      RemoteDesktopScroll.fastest * (1 - exp(-RemoteDesktopScroll.friction * 16)) / RemoteDesktopScroll.friction
     #expect(abs(-first.y - maxStep) < 1e-6)
 
     #expect(capped.stop() == true)
@@ -583,13 +584,11 @@ import Testing
       func relayout() -> Bool {
         let layout = RemoteDesktopControlLayout(
           size: CGSize(width: 375, height: 667), safe: .init(), video: video, cutoutOnRight: false,
-          showsLatency: true, showsShortcuts: enabled, viewport: h.context.viewport)
+          showsLatency: true, hasShortcuts: enabled)
         h.context.viewport.covers = layout.covers
         return layout.shortcuts != nil
       }
-      var visible = relayout()
-      #expect(visible == enabled)
-      var changes = 0
+      #expect(relayout() == enabled)
       var last = try target()
       h.down(Harness.pair(x: center.x, y: center.y, span: 100))
       let steps = Array(101...210)
@@ -597,19 +596,16 @@ import Testing
         h.wait(0.01)
         h.move(Harness.pair(x: center.x, y: center.y, span: 110 * Double(percent) / 100))
         let before = try target()
-        let shown = relayout()
-        if visible != shown { changes += 1 }
-        visible = shown
+        #expect(relayout() == enabled)
         let after = try target()
         #expect(abs(before.y - after.y) < 0.000001)
         #expect(abs(last.y - after.y) < 0.01)
         #expect(abs(after.x - 0.5) < 0.000001)
-        if !enabled && !portrait { #expect(abs(after.y - 0.5) < 0.000001) }
+        if !portrait { #expect(abs(after.y - 0.5) < 0.000001) }
         last = after
       }
       h.up()
-      #expect(changes == (enabled ? 2 : 0))
-      #expect(visible == enabled && h.wheels.isEmpty)
+      #expect(relayout() == enabled && h.wheels.isEmpty)
     }
   }
 
@@ -621,7 +617,7 @@ import Testing
     func layout(typing: Bool) -> RemoteDesktopControlLayout {
       RemoteDesktopControlLayout(
         size: CGSize(width: 375, height: 667), safe: .init(), video: CGSize(width: 1920, height: 1080),
-        cutoutOnRight: false, showsLatency: true, showsShortcuts: true, viewport: h.context.viewport, eligible: !typing)
+        cutoutOnRight: false, showsLatency: true, hasShortcuts: true, eligible: !typing)
     }
     func target() throws -> Point {
       try #require(
@@ -631,7 +627,7 @@ import Testing
     let fit = layout(typing: false)
     h.context.viewport.covers = fit.covers
     let typing = layout(typing: true)
-    #expect(typing.shortcuts == nil && typing.free.maxY == 603)
+    #expect(typing.shortcuts == nil && typing.free.maxY == 603 && typing.covers == fit.covers)
     h.context.viewport.covers = typing.covers
     let original = try target()
     h.down(Harness.pair(x: center.x, y: center.y, span: 100))
@@ -649,7 +645,8 @@ import Testing
     h.wait(0.02)
     h.move(Harness.pair(x: center.x, y: center.y, span: 231))
     let larger = layout(typing: false)
-    #expect(larger.covers == typing.covers && larger.shortcuts == nil)
+    #expect(larger.covers == typing.covers && larger.shortcuts != nil)
+    #expect(larger.shortcutsCoversPicture(in: h.context.viewport))
     h.up()
     h.context.viewport.reset()
     let reset = layout(typing: false)
@@ -657,7 +654,7 @@ import Testing
   }
 
   @Test(arguments: [true, false])
-  func pinchContinuesWhenTheShortcutStripRelayouts(isTrackpad: Bool) {
+  func pinchContinuesWhenTheShortcutStripOverlaysZoomedPicture(isTrackpad: Bool) {
     for landscape in [false, true] {
       var h = Harness(isTrackpad: isTrackpad)
       let size = landscape ? CGSize(width: 844, height: 390) : CGSize(width: 390, height: 844)
@@ -667,21 +664,20 @@ import Testing
       func relayout() -> Bool {
         let layout = RemoteDesktopControlLayout(
           size: size, safe: .init(bottom: 28), video: CGSize(width: 1920, height: 1080),
-          cutoutOnRight: false, showsLatency: true, showsShortcuts: true, viewport: h.context.viewport)
+          cutoutOnRight: false, showsLatency: true, hasShortcuts: true)
         h.context.viewport.covers = layout.covers
-        return layout.shortcuts != nil
+        return layout.shortcutsCoversPicture(in: h.context.viewport)
       }
-      #expect(relayout())
+      _ = relayout()
       h.down(pair(100))
-      var hidden = false
+      var covered = false
       for span in [121.0, 220, 300, 330, 220, 100] {
         h.slide(to: pair(span), duration: 0.12)
-        if !relayout() { hidden = true }
+        if relayout() { covered = true }
         #expect(abs(h.context.viewport.scale - max(1, span / 110)) < 0.0001)
       }
       h.up()
-      #expect(hidden && h.wheels.isEmpty)
-      #expect(relayout())
+      #expect(covered && h.wheels.isEmpty)
     }
   }
 
@@ -780,9 +776,10 @@ import Testing
     padQuick.up()
     let movedX = padQuick.actions.reduce(0.0) { sum, action in
       guard case .trackpad(let steps) = action else { return sum }
-      return sum + steps.reduce(0.0) { s, step in
-        if case .move(let dx, _, _) = step { s + dx } else { s }
-      }
+      return sum
+        + steps.reduce(0.0) { s, step in
+          if case .move(let dx, _, _) = step { s + dx } else { s }
+        }
     }
     #expect(abs(movedX - 50.0) < 1e-6)
   }
@@ -930,7 +927,8 @@ import Testing
       #expect(!h.engine.isGliding, "\(name)")
       let countAfterStop = h.actions.count
       h.wait(5.0)
-      #expect(h.actions.count == countAfterStop, "\(name) emitted events after stop: \(h.actions.dropFirst(countAfterStop))")
+      #expect(
+        h.actions.count == countAfterStop, "\(name) emitted events after stop: \(h.actions.dropFirst(countAfterStop))")
     }
   }
 
@@ -1745,13 +1743,21 @@ import Testing
       .init(
         size: CGSize(width: 1024, height: 768), safe: .init(top: 24, bottom: 20),
         video: CGSize(width: 1920, height: 1080), cutoutOnRight: false, showsLatency: true,
-        showsShortcuts: scenario != "off", showsMouseKeys: true, panelOpen: open)
+        hasShortcuts: scenario != "off", showsMouseKeys: true, panelOpen: open)
     }
     let before = layout(open: false)
     let after = layout(open: true)
-    h.context.viewport.covers = before.covers
-    let center = Point(x: 512, y: before.picture(in: .init()).midY)
-    #expect(center.y == (scenario == "off" ? 384 : 284))
+    #expect(before.covers == after.covers)
+    let shifted = RemoteDesktopViewport.Covers(top: 24, bottom: 200, shrinksVideo: true)
+    h.context.viewport.covers = scenario == "off" ? before.covers : shifted
+    let center = Point(
+      x: 512,
+      y: h.context.viewport.videoRect(
+        videoSize: h.context.videoSize, containerSize: h.context.containerSize
+      ).y
+        + h.context.viewport.videoRect(videoSize: h.context.videoSize, containerSize: h.context.containerSize).height
+        / 2)
+    #expect(center.y == (scenario == "off" ? 384 : 296))
     let finger = Finger(id: 1, point: center)
     h.down([finger])
     h.wait(0.05)
@@ -1830,9 +1836,10 @@ import Testing
     padBuffered.settleTap()
     let movedX = padBuffered.actions.reduce(0.0) { sum, action in
       guard case .trackpad(let steps) = action else { return sum }
-      return sum + steps.reduce(0.0) { s, step in
-        if case .move(let dx, _, _) = step { s + dx } else { s }
-      }
+      return sum
+        + steps.reduce(0.0) { s, step in
+          if case .move(let dx, _, _) = step { s + dx } else { s }
+        }
     }
     #expect(abs(movedX - 30.0) < 1e-6)
     #expect(padBuffered.engine.isTrackpadFollowing && padBuffered.canvasTrackpadFollowing)
