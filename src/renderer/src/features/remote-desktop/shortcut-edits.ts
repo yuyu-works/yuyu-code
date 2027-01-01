@@ -110,11 +110,11 @@ export function createShortcutList(
   }
   function watch() {
     void load()
-    window.addEventListener('focus', reload)
+    globalThis.window?.addEventListener('focus', reload)
     const stop = source.subscribe?.(reload)
     return () => {
       revision++
-      window.removeEventListener('focus', reload)
+      globalThis.window?.removeEventListener('focus', reload)
       stop?.()
       store.setState({}, true)
     }
