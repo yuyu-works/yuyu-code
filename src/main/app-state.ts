@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { SignedOutReason } from '@shared/account'
+import { isRemoteDesktopQuality, type RemoteDesktopQuality } from '@shared/remote-desktop'
 import { normalizeReleaseVersion } from '@shared/updates'
 import {
   JsonFileWriter,
@@ -62,6 +63,7 @@ export interface AppState {
   dismissedBrowserExtensionUpdate: string | null // offline browser extension version dismissed locally
   hostedTeamAccess?: Record<string, boolean>
   desktopSound?: Record<string, boolean>
+  desktopQuality?: Record<string, RemoteDesktopQuality>
   lastSignedOut: PersistedSignedOut | null // last passive account sign-out reason preserved across restarts
   localStateMoved: boolean // whether the window's local storage is at the app's scheme by now
 }
@@ -161,6 +163,7 @@ function parseAppState(raw: unknown): AppState | null {
     dismissedBrowserExtensionUpdate = null,
     hostedTeamAccess,
     desktopSound,
+    desktopQuality,
     lastSignedOut = null,
     localStateMoved = false,
   } = raw as Record<string, unknown>
@@ -206,6 +209,13 @@ function parseAppState(raw: unknown): AppState | null {
           desktopSound: Object.fromEntries(
             Object.entries(desktopSound).filter(([, v]) => typeof v === 'boolean'),
           ) as Record<string, boolean>,
+        }
+      : {}),
+    ...(desktopQuality && typeof desktopQuality === 'object' && !Array.isArray(desktopQuality)
+      ? {
+          desktopQuality: Object.fromEntries(
+            Object.entries(desktopQuality).filter(([, v]) => isRemoteDesktopQuality(v)),
+          ) as Record<string, RemoteDesktopQuality>,
         }
       : {}),
     lastSignedOut: parsePersistedSignedOut(lastSignedOut),
@@ -345,6 +355,7 @@ export class AppStateStore {
       next.dismissedBrowserExtensionUpdate === this.state.dismissedBrowserExtensionUpdate &&
       next.hostedTeamAccess === this.state.hostedTeamAccess &&
       next.desktopSound === this.state.desktopSound &&
+      next.desktopQuality === this.state.desktopQuality &&
       samePersistedSignedOut(next.lastSignedOut, this.state.lastSignedOut) &&
       next.localStateMoved === this.state.localStateMoved
     ) {
@@ -384,6 +395,9 @@ export class AppStateStore {
       ...this.heldUpdates,
       ...(this.heldUpdates.desktopSound
         ? { desktopSound: { ...disk.desktopSound, ...this.heldUpdates.desktopSound } }
+        : {}),
+      ...(this.heldUpdates.desktopQuality
+        ? { desktopQuality: { ...disk.desktopQuality, ...this.heldUpdates.desktopQuality } }
         : {}),
       askedClients: mergeAskedClients(disk.askedClients, this.heldUpdates.askedClients),
     }

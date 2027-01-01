@@ -323,7 +323,7 @@ export function openScreenInOwnWindow(
         hostName: session.hostName || hostName,
         platform: hostPlatformById(useHostPlatformsStore.getState(), hostId),
         ...remoteDesktopHandover(session, upgrade),
-        quality: session.quality,
+        ...(session.quality ? { quality: session.quality } : {}),
         routeKind: session.routeKind ?? fallbackRouteKind,
         deferShow: true,
       })
@@ -429,7 +429,7 @@ function startReturn(handover: ScreenHandover, win: ScreenWindowState, changed: 
     get replaces() {
       return mode === 'control' ? handover.replaces : undefined
     },
-    quality,
+    ...(quality ? { quality } : {}),
     handover: true,
     stop() {
       unsubscribe?.()

@@ -33,7 +33,7 @@ export interface RemoteDesktopSessionSnapshot {
   ownLane: boolean
   viewerId: string | null
   mode: RemoteDesktopMode
-  quality: RemoteDesktopQuality
+  quality?: RemoteDesktopQuality
   codec: RemoteDesktopCodec
   displays: RemoteDesktopDisplay[]
   activeDisplayIndex: number
@@ -51,6 +51,8 @@ export interface RemoteDesktopSessionSnapshot {
   clipboardNotice: ClipboardNotice | null
   /** The computer is locked: with pictures of it still coming, or with none since. */
   locked: 'pictured' | 'dark' | null
+  /** The host unlocked, but its next picture has not reached the canvas. */
+  unlocking?: boolean
   /** Absent for older computers that cannot identify a fresh lock screen. */
   lockAfterSeq?: number
   closedReason: ViewerCloseReason | null
@@ -99,7 +101,6 @@ export function createEmptySnapshot(
     ownLane: false,
     viewerId: null,
     mode: 'control',
-    quality: 'auto',
     codec,
     displays: [],
     activeDisplayIndex: 0,

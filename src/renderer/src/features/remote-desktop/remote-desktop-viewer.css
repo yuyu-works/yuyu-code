@@ -129,32 +129,10 @@
   flex: none;
 }
 
-.k-rd-stats {
-  display: inline-flex;
-  align-items: center;
+/* The size and states are the other bar buttons' (.k-rd-t). */
+.k-rd-stats-wrap > .k-rd-stats {
   gap: 8px;
-  height: 24px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  font-size: var(--text-caption);
-  font-weight: var(--weight-normal);
-  line-height: 18px;
   font-variant-numeric: tabular-nums;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  flex: none;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    color 140ms ease;
-}
-
-.k-rd-stats:hover,
-.k-rd-stats[aria-expanded='true'] {
-  background: var(--bg-selected);
-  color: var(--text-primary);
 }
 
 .k-rd-route {
@@ -464,6 +442,14 @@
   place-items: start center;
 }
 
+.k-rd-drop-hint {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 10;
+  justify-self: stretch;
+  pointer-events: none;
+}
+
 .k-rd-viewport {
   position: relative;
   isolation: isolate;
@@ -693,6 +679,10 @@
 
 .k-rd-overlay[data-soft] {
   background: transparent;
+}
+
+.k-rd-overlay .k-rd-retry {
+  align-self: flex-start;
 }
 
 /* One line on the last picture, which stays until the next one comes. */

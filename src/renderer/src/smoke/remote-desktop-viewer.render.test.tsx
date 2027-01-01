@@ -37,6 +37,11 @@ import * as view from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 const standalone = vi.hoisted(() => ({
+  online: new Set<() => void>(),
+  onHostOnline(listener: () => void): () => void {
+    standalone.online.add(listener)
+    return () => standalone.online.delete(listener)
+  },
   taken: vi.fn(),
   failed: vi.fn(),
   giveBack: vi.fn(),
@@ -98,9 +103,9 @@ function mount(update: Partial<Snapshot> = {}, props: Partial<RemoteDesktopViewe
   )
 }
 
-function patch(update: Partial<Snapshot>) {
+function patch(update: Partial<Snapshot>, id = key) {
   act(() => {
-    store.setState({ byKey: { [key]: { ...store.getState().byKey[key]!, ...update } } })
+    store.setState({ byKey: { [id]: { ...store.getState().byKey[id]!, ...update } } })
   })
 }
 
@@ -122,6 +127,7 @@ function renderViewerStyles() {
 type FileSurface = 'page' | 'standalone' | 'pane'
 
 function fileSession(inspect: PageFileCall) {
+  const skip = MotionGlobalConfig.skipAnimations
   vi.mocked(sessions.attachRemoteDesktopViewer).mockRestore()
   vi.mocked(sessions.detachRemoteDesktopViewer).mockRestore()
   const writeClip = vi.fn<ClipWrite>(async () => {})
@@ -159,7 +165,29 @@ function fileSession(inspect: PageFileCall) {
   } as never)
 
   let seq = 0
+  const ready = (surface: FileSurface) => {
+    if (!fresh) return
+    fresh = false
+    emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    emit({
+      type: 'control',
+      message: {
+        type: 'session.ready',
+        viewerId: 'v',
+        mode: surface === 'pane' ? 'view' : 'control',
+        codec: 'jpeg',
+        hardware: false,
+        width: 800,
+        height: 600,
+        displays: [],
+        activeDisplayIndex: 0,
+        clipboard: true,
+        capabilities: ['clipboard.image', 'clipboard.files'],
+      },
+    })
+  }
   const mount = async (surface: FileSurface) => {
+    if (surface === 'pane') MotionGlobalConfig.skipAnimations = true
     const { container } = render(
       <TooltipProvider>
         {surface === 'pane' ? (
@@ -180,26 +208,7 @@ function fileSession(inspect: PageFileCall) {
       </TooltipProvider>,
     )
     await act(async () => {
-      if (fresh) {
-        fresh = false
-        emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
-        emit({
-          type: 'control',
-          message: {
-            type: 'session.ready',
-            viewerId: 'v',
-            mode: surface === 'pane' ? 'view' : 'control',
-            codec: 'jpeg',
-            hardware: false,
-            width: 800,
-            height: 600,
-            displays: [],
-            activeDisplayIndex: 0,
-            clipboard: true,
-            capabilities: ['clipboard.image', 'clipboard.files'],
-          },
-        })
-      }
+      ready(surface)
       emit({
         type: 'video',
         packet: {
@@ -222,6 +231,7 @@ function fileSession(inspect: PageFileCall) {
   }
   const close = () => {
     cleanup()
+    MotionGlobalConfig.skipAnimations = skip
     sessions.resetRemoteDesktopSessionsForTest()
     Object.assign(window.kettu, { remoteDesktop: api })
     vi.unstubAllGlobals()
@@ -230,6 +240,7 @@ function fileSession(inspect: PageFileCall) {
     writeClip,
     send,
     mount,
+    ready,
     close,
     clearRect,
     offer: (id: number) => {
@@ -335,6 +346,55 @@ it.each(['confirmFiles', 'files'] as const)('keeps confirmation keys local for %
   expect(document.activeElement).toBe(input)
 })
 
+it('returns focus before a click replaces Send with progress', () => {
+  vi.spyOn(sessions, 'ownsClipboard').mockReturnValue(true)
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  const { container } = mount()
+  const input = container.querySelector('textarea')!
+  const accept = vi.fn(() => {
+    expect.soft(document.activeElement).toBe(input)
+    patch({ clipboardNotice: { kind: 'fileProgress' } })
+  })
+  input.focus()
+  patch({ clipboardNotice: { kind: 'confirmFiles', count: 1, total: 1, accept, cancel: vi.fn() } })
+  fireEvent.keyDown(input, { key: 'Tab', code: 'Tab' })
+  const submit = button('Send')
+  fireEvent.keyUp(submit, { key: 'Tab', code: 'Tab' })
+  expect(document.activeElement).toBe(submit)
+  fireEvent.mouseDown(submit)
+  fireEvent.click(submit)
+  expect(accept).toHaveBeenCalledOnce()
+  expect(document.activeElement).toBe(input)
+  fireEvent.keyDown(document.activeElement!, { key: 'a', code: 'KeyA' })
+  fireEvent.keyUp(document.activeElement!, { key: 'a', code: 'KeyA' })
+  expect(send.mock.calls.map(([, action]) => action)).toEqual(['down', 'up'])
+})
+
+it('leaves composing keys to the input method while confirming a send', () => {
+  vi.spyOn(sessions, 'ownsClipboard').mockReturnValue(true)
+  const { container } = mount()
+  const input = container.querySelector('textarea')!
+  const cancel = vi.fn()
+  input.focus()
+  patch({ clipboardNotice: { kind: 'confirmFiles', count: 1, total: 1, accept: vi.fn(), cancel } })
+  const compose = (type: string, data: string) =>
+    fireEvent(input, Object.assign(new Event(type, { bubbles: true }), { data }))
+  compose('compositionstart', 'n')
+  expect(input.hasAttribute('data-composing')).toBe(true)
+  for (const key of ['Escape', 'Tab']) {
+    const event = { key, code: key, isComposing: true }
+    expect.soft(fireEvent.keyDown(input, event)).toBe(true)
+    fireEvent.keyUp(input, event)
+  }
+  expect(document.activeElement).toBe(input)
+  expect(cancel).not.toHaveBeenCalled()
+  compose('compositionend', '')
+  expect(input.hasAttribute('data-composing')).toBe(false)
+  fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' })
+  fireEvent.keyUp(input, { key: 'Escape', code: 'Escape' })
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
 it('keeps shortcut capture while tabbing into a confirmation, then releases it at the toolbar', () => {
   vi.spyOn(sessions, 'ownsClipboard').mockReturnValue(true)
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
@@ -369,6 +429,42 @@ it('keeps shortcut capture while tabbing into a confirmation, then releases it a
   }
 })
 
+it.each([
+  ['a missing display', { notice: { code: 'no_active_display', message: '' } }],
+  ['a legacy lock', { locked: 'dark' }],
+  ['a lost permission', { notice: { code: 'permission_lost', message: '' } }],
+] as const)('lets go of system keys while %s covers the picture', (reason, covered) => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const api = window.kettu.remoteDesktop
+  const stop = vi.fn()
+  const capture = vi.fn(() => stop)
+  Object.assign(window.kettu, { remoteDesktop: { ...api, systemKeys: { capture } } })
+  try {
+    const { container } = mount()
+    fireEvent.click(container.querySelector('.k-rd-bar-shortcuts')!)
+    container.querySelector('textarea')!.focus()
+    expect(capture).toHaveBeenCalledOnce()
+    // The last painted picture stays known under the cover.
+    patch(covered)
+    expect(store.getState().byKey[key]!.hasFirstFrame).toBe(true)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(capture).toHaveBeenCalledOnce()
+    if (reason === 'a lost permission') {
+      fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Dismiss' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(document.activeElement).toBe(container.querySelector('textarea'))
+      expect(capture).toHaveBeenCalledOnce()
+    }
+    patch({ notice: null, locked: null })
+    expect(capture).toHaveBeenCalledTimes(2)
+    // A sleeping display still takes the key that wakes it.
+    patch({ hasFirstFrame: false, notice: { code: 'display_asleep', message: '' } })
+    expect(capture.mock.calls.length - stop.mock.calls.length).toBe(1)
+  } finally {
+    Object.assign(window.kettu, { remoteDesktop: api })
+  }
+})
+
 it('distinguishes a lock frame boundary of zero from a legacy host', () => {
   mount({ locked: 'dark', hasFirstFrame: false })
   expect(screen.getByText(/Unlock it at the computer itself/)).toBeTruthy()
@@ -398,7 +494,7 @@ it('names the selected display and quality and closes their individual menus on 
   })
   for (const [name, option] of [
     ['Display 1', 'Display 2'],
-    ['Quality, Auto', 'Crisp'],
+    ['Quality', 'Crisp'],
   ] as const) {
     const trigger = button(name)
     fireEvent.keyDown(trigger, { key: 'ArrowDown' })
@@ -436,6 +532,7 @@ it.each(['page', 'standalone'] as const)(
     try {
       const container = await mount(surface)
       const stage = container.querySelector('.k-rd-stage')!
+      renderViewerStyles()
       const dataTransfer = { files: [new File(['x'], 'a')], types: ['Files'], dropEffect: 'none' }
       const drop = () => {
         const event = new Event('drop', { bubbles: true, cancelable: true })
@@ -453,7 +550,10 @@ it.each(['page', 'standalone'] as const)(
       lane(true, true)
       const over = () => fireEvent.dragOver(stage, { dataTransfer })
       expect(over()).toBe(false)
-      expect(screen.getByText(hint)).toBeTruthy()
+      const overlay = screen.getByText(hint)
+      expect.soft(stage.contains(overlay)).toBe(true)
+      expect.soft(getComputedStyle(overlay).position).toBe('absolute')
+      expect.soft(getComputedStyle(overlay).pointerEvents).toBe('none')
       fireEvent.dragLeave(stage)
       expect(screen.queryByText(hint)).toBeNull()
       over()
@@ -503,6 +603,111 @@ it.each(['page', 'standalone'] as const)(
   },
 )
 
+function setPaneOwner(owner: 'you' | 'agent') {
+  const computer = {
+    app: null,
+    ask: null,
+    control: owner,
+    remoteHost: { hostId: 'studio', hostName: 'Studio' },
+  }
+  useThreadsStore.setState({
+    replicas: {
+      running: { state: { session: { computer, turnStartedAt: 1 }, order: [], byId: {} } },
+    } as never,
+  })
+}
+
+it('keeps Space on the pane retry and cancel buttons local', async () => {
+  const replicas = useThreadsStore.getState().replicas
+  setPaneOwner('you')
+  vi.spyOn(sessions, 'canControlPane').mockReturnValue(true)
+  vi.spyOn(sessions, 'ownsClipboard').mockReturnValue(true)
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  const { mount, close } = fileSession(async () => null)
+  try {
+    const container = await mount('pane')
+    patch({
+      mode: 'control',
+      clipboardNotice: {
+        kind: 'fileRetry',
+        failure: 'unreachable',
+        retry: vi.fn(),
+        cancel: vi.fn(),
+      },
+    })
+    const space = (target: Element) => {
+      fireEvent.keyDown(target, { key: ' ', code: 'Space' })
+      fireEvent.keyUp(target, { key: ' ', code: 'Space' })
+    }
+    for (const name of ['Try again', 'Cancel']) {
+      const action = within(container).getByRole('button', { name })
+      action.focus()
+      space(action)
+    }
+    expect(send).not.toHaveBeenCalled()
+    const input = container.querySelector('textarea')!
+    input.focus()
+    space(input)
+    space(container.querySelector('canvas')!)
+    expect(send.mock.calls.map(([, action]) => action)).toEqual(['down', 'up', 'down', 'up'])
+  } finally {
+    close()
+    useThreadsStore.setState({ replicas })
+  }
+})
+
+it.each([
+  ['page', 'en'],
+  ['page', 'zh-CN'],
+  ['pane', 'en'],
+  ['pane', 'zh-CN'],
+  ['standalone', 'en'],
+] as const)(
+  'distinguishes numbered locks, unlock and legacy locks in the %s (%s)',
+  async (surface, language) => {
+    await applyLanguage(language)
+    const zh = language === 'zh-CN'
+    const waiting = zh ? '正在等锁屏画面' : 'Waiting for the lock screen'
+    const legacy = zh ? /请到电脑前解锁/ : /Unlock it at the computer itself/
+    const replicas = useThreadsStore.getState().replicas
+    if (surface === 'pane') setPaneOwner('agent')
+    const { mount, ready, emit, close } = fileSession(async () => null)
+    const notice = (code: 'screen_locked' | 'screen_unlocked', afterSeq?: number) =>
+      act(() => emit({ type: 'control', message: { type: 'notice', code, message: '', afterSeq } }))
+    try {
+      const container = await mount(surface)
+      const cover = () => container.querySelector('[data-locked]')
+      notice('screen_locked', 0)
+      expect(store.getState().byKey[key]?.locked).toBe('pictured')
+      if (surface !== 'pane')
+        expect(
+          screen.getByText(zh ? '对方电脑已锁屏' : 'The other computer is locked'),
+        ).toBeTruthy()
+      expect(screen.queryByText(legacy)).toBeNull()
+
+      act(() => sessions.reconnectRemoteDesktopSession('studio', 'Studio'))
+      expect(store.getState().byKey[key]?.lockAfterSeq).toBeUndefined()
+      act(() => ready(surface))
+      notice('screen_locked', 0)
+      expect(store.getState().byKey[key]?.lockAfterSeq).toBe(0)
+      expect(cover()?.textContent).toContain(waiting)
+      expect(screen.queryByText(legacy)).toBeNull()
+      notice('screen_unlocked')
+      expect(cover()?.textContent).toBe(zh ? '正在等新画面' : 'Waiting for a new picture')
+
+      notice('screen_locked', 0)
+      expect(cover()?.textContent).toContain(waiting)
+      notice('screen_locked')
+      expect(store.getState().byKey[key]?.lockAfterSeq).toBeUndefined()
+      expect(cover()?.textContent).toMatch(legacy)
+      expect(screen.queryByText(waiting)).toBeNull()
+    } finally {
+      close()
+      useThreadsStore.setState({ replicas })
+    }
+  },
+)
+
 it.each([
   ['page', 'pane'],
   ['standalone', 'pane'],
@@ -511,23 +716,8 @@ it.each([
 ] as const)(
   'takes files only on the controlling canvas after a handoff from %s to %s',
   async (from, to) => {
-    const skip = MotionGlobalConfig.skipAnimations
-    MotionGlobalConfig.skipAnimations = true
     const replicas = useThreadsStore.getState().replicas
-    const control = (owner: 'you' | 'agent') => {
-      const computer = {
-        app: null,
-        ask: null,
-        control: owner,
-        remoteHost: { hostId: 'studio', hostName: 'Studio' },
-      }
-      useThreadsStore.setState({
-        replicas: {
-          running: { state: { session: { computer, turnStartedAt: 1 }, order: [], byId: {} } },
-        } as never,
-      })
-    }
-    control('agent')
+    setPaneOwner('agent')
     vi.spyOn(hostApi, 'host').mockResolvedValue(undefined)
     const { mount, emit, offer, writeClip, close, clearRect, lock } = fileSession(async () => null)
     const wants = () =>
@@ -546,7 +736,7 @@ it.each([
         )
         offer(8)
         expect(take(container)).toBeNull()
-        act(() => control('you'))
+        act(() => setPaneOwner('you'))
         if (store.getState().byKey[key]?.mode !== 'control')
           act(() =>
             emit({
@@ -620,7 +810,6 @@ it.each([
     } finally {
       close()
       useThreadsStore.setState({ replicas })
-      MotionGlobalConfig.skipAnimations = skip
     }
   },
 )
@@ -813,6 +1002,11 @@ it('keeps only the diagnostics icon until a picture is available and after it en
   expectIconOnly()
   patch({ hasFirstFrame: true, fps: 30 })
   expect(stats.textContent).toContain('30 fps')
+  const quality = document.querySelector('.k-rd-bar-quality')!
+  for (const property of ['height', 'fontSize'] as const) {
+    expect(getComputedStyle(stats)[property]).toBe(getComputedStyle(quality)[property])
+  }
+  expect(getComputedStyle(stats).height).toBe('28px')
   expect(getComputedStyle(stats.querySelector('svg')!).display).toBe('none')
   patch({ phase: 'closed', fps: 0 })
   expectIconOnly()
@@ -866,7 +1060,7 @@ function link(connection: HostConnection) {
   act(() => useHostsStore.setState({ status: { ...status, hosts } }))
 }
 
-function watchStudio(hostId: string) {
+function watchStudio(hostId: string, ownWindow = false) {
   function Availability() {
     useRemoteDesktopAvailability()
     return null
@@ -891,13 +1085,29 @@ function watchStudio(hostId: string) {
   })
   const mounted = render(
     <TooltipProvider>
-      <Availability />
-      <RemoteDesktopPage hostId={hostId} hostName="Studio" />
+      {ownWindow ? (
+        <ScreenRoot
+          target={{
+            hostId,
+            hostName: 'Studio',
+            mode: 'control',
+            quality: 'auto',
+            routeKind: 'p2p',
+          }}
+        />
+      ) : (
+        <>
+          <Availability />
+          <RemoteDesktopPage hostId={hostId} hostName="Studio" />
+        </>
+      )}
     </TooltipProvider>,
   )
   act(() => emit({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'rd_1' }))
   return {
     open,
+    closeWindow: mounted.unmount,
+    receive: (event: RemoteDesktopViewerInbound) => act(() => emit(event)),
     drop: () => act(() => emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })),
     unmount() {
       mounted.unmount()
@@ -905,6 +1115,52 @@ function watchStudio(hostId: string) {
     },
   }
 }
+
+it.each(['waiting', 'opening', 'disconnect', 'kicked', 'refused', 'unmount'])(
+  'uses a computer return once during standalone recovery (%s)',
+  async (state) => {
+    vi.useFakeTimers()
+    const viewer = watchStudio('studio', true)
+    // IPC dispatch snapshots its listeners before a retry can subscribe again.
+    const online = () => act(() => [...standalone.online].forEach((notify) => notify()))
+    const pass = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+    }
+    try {
+      viewer.drop()
+      await pass(0)
+      expect(viewer.open).toHaveBeenCalledTimes(2)
+      if (state === 'opening') {
+        online()
+        expect(viewer.open).toHaveBeenCalledTimes(2)
+      }
+      if (state === 'kicked') viewer.receive({ type: 'closed', reason: 'kicked_by_owner' })
+      else if (state === 'refused') {
+        viewer.receive({ type: 'error', error: { code: 'forbidden', message: '' } })
+      } else {
+        viewer.receive({ type: 'error', error: { code: 'host_offline', message: '' } })
+        if (state === 'disconnect') act(() => sessions.disconnectRemoteDesktopSession('studio'))
+        if (state === 'unmount') viewer.closeWindow()
+      }
+      if (state === 'opening') expect(viewer.open).toHaveBeenCalledTimes(3)
+      await pass(900)
+      if (state !== 'opening') online()
+      const count = state === 'waiting' || state === 'opening' ? 3 : 2
+      expect(viewer.open).toHaveBeenCalledTimes(count)
+      if (count === 3)
+        viewer.receive({ type: 'phase', phase: 'live', routeKind: 'p2p', viewerId: 'rd_2' })
+      expect(standalone.online.size).toBe(0)
+      online()
+      await pass(100)
+      expect(viewer.open).toHaveBeenCalledTimes(count)
+    } finally {
+      viewer.unmount()
+      vi.useRealTimers()
+    }
+  },
+)
 
 it.each([
   ['removed', 'Studio 移除了这台电脑'],
@@ -1109,6 +1365,69 @@ it('keeps a web home computer’s stopping notice through failed dials', () => {
   ).toBeTruthy()
 })
 
+it.each(['desktop', 'web'])('shows only measured latency for %s', (client) => {
+  const web = client === 'web'
+  const id = web ? sessions.remoteDesktopSessionKey(null) : key
+  const initial = { rttMs: null, hostStats: null, decodeMs: 6, fps: 30 }
+  if (web) {
+    applyLanguage('zh-CN')
+    useWebHostStore.setState({ host: home })
+    waitingPage(null, {
+      ...initial,
+      phase: 'live',
+      hasFirstFrame: true,
+      heldFrame: false,
+      routeKind: 'p2p',
+    })
+  } else mount(initial)
+  const stats = button(web ? '画面与传输诊断' : 'Stream diagnostics')
+  const route = web ? 'P2P 直连' : 'P2P Direct'
+  function headline(latency?: string) {
+    const parts = latency ? [route, latency, '30 fps'] : [route, '30 fps']
+    expect.soft(stats.textContent).toBe(parts.join(''))
+    expect.soft(stats.getAttribute('aria-description')).toBe(parts.join(' · '))
+  }
+  headline()
+  fireEvent.click(stats)
+  const hud = within(screen.getByRole('dialog'))
+  expect(hud.getByText(web ? '端到端延迟' : 'E2E RTT').nextElementSibling?.textContent).toBe('—')
+  expect(hud.getByText(web ? '解码耗时' : 'Decode').nextElementSibling?.textContent).toBe('6 ms')
+  fireEvent.click(stats)
+
+  const hostStats = {
+    rttMs: 0,
+    decodeMs: 6,
+    fps: 30,
+    bitrateBps: 0,
+    estimatedBandwidthBps: 0,
+    width: 1280,
+    height: 720,
+    minRttMs: 0,
+    queueDelayMs: 0,
+    inFlightFrames: 0,
+    inFlightBytes: 0,
+    droppedFrames: 0,
+    keyframesLastMinute: 0,
+    idrReasons: { initial: 0, reconfigure: 0, viewerRequest: 0, postEncodeDrop: 0 },
+    timing: { captureToEncodeMs: 0, encodeMs: 0, encodeToSendMs: 0, sendMs: 0 },
+    hardware: false,
+    localCursor: true,
+  }
+  patch({ decodeMs: null, hostStats }, id)
+  headline()
+  patch({ hostStats: { ...hostStats, rttMs: 32.6 } }, id)
+  headline('33 ms')
+  patch({ rttMs: 47 }, id)
+  headline('47 ms')
+  patch({ ...initial, phase: 'reconnecting', hasFirstFrame: false, heldFrame: true }, id)
+  headline()
+  patch({ heldFrame: false }, id)
+  expect(stats.textContent).toBe('')
+  expect(stats.hasAttribute('aria-description')).toBe(false)
+  patch({ phase: 'live', hasFirstFrame: true }, id)
+  headline()
+})
+
 it('distinguishes the session from the video path and opens routing and measurement tools', async () => {
   const settings = vi.spyOn(view, 'openSettingsRow').mockReturnValue(undefined)
   const measure = vi.spyOn(topology, 'openTopology').mockReturnValue(undefined)
@@ -1171,6 +1490,41 @@ it('names the fallback relay only once when a connection fails in Chinese', () =
   ).toBeTruthy()
 })
 
+it.each(['en', 'zh-CN'] as const)(
+  'explains capture failure over a picture and offers reconnect in %s',
+  (lang) => {
+    applyLanguage(lang)
+    const reconnect = vi.spyOn(sessions, 'reconnectRemoteDesktopSession').mockReturnValue(undefined)
+    const { container } = mount({ notice: { code: 'capture_failed', message: '' } })
+    const retry = lang === 'en' ? 'Reconnect' : '重新连接'
+    const dismiss = lang === 'en' ? 'Dismiss' : '关闭提示'
+    const message = lang === 'en' ? /Retrying automatically/ : /正在自动重试/
+    expect(screen.getByText(message)).toBeTruthy()
+    expect(container.querySelector('canvas')).toBeTruthy()
+    fireEvent.click(button(dismiss))
+    expect(screen.queryByText(message)).toBeNull()
+    expect(reconnect).not.toHaveBeenCalled()
+    patch({ notice: { code: 'capture_failed', message: '' } })
+    expect(screen.getByText(message)).toBeTruthy()
+    fireEvent.click(button(retry))
+    expect(reconnect).toHaveBeenCalledWith('studio', 'Studio')
+    patch({ locked: 'dark' })
+    expect(screen.queryByText(message)).toBeNull()
+    expect(container.querySelector('[data-locked]')).toBeTruthy()
+    patch({ locked: null, notice: null })
+    expect(screen.queryByText(message)).toBeNull()
+    patch({ notice: { code: 'permission_lost', message: '' } })
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toMatch(lang === 'en' ? /its System Settings/ : /它的系统设置/)
+    fireEvent.click(within(alert).getByRole('button', { name: dismiss }))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(store.getState().byKey[key]!.notice?.code).toBe('permission_lost')
+    patch({ notice: { code: 'permission_lost', message: '' } })
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: retry }))
+    expect(reconnect).toHaveBeenCalledTimes(2)
+  },
+)
+
 it('shows wake progress on a stationary tap without waiting for pointer motion', () => {
   applyLanguage('zh-CN')
   const { container } = mount({
@@ -1182,6 +1536,17 @@ it('shows wake progress on a stationary tap without waiting for pointer motion',
   fireEvent.pointerDown(canvas, { button: 0, pointerId: 1 })
   expect(screen.getByText('正在等电脑亮屏…')).toBeTruthy()
   fireEvent.pointerUp(canvas, { button: 0, pointerId: 1 })
+})
+
+it('keeps the wake hint on a sleeping legacy lock screen', () => {
+  const { container } = mount({
+    hasFirstFrame: false,
+    notice: { code: 'display_asleep', message: '' },
+  })
+  patch({ locked: 'dark' })
+  expect(screen.getByText(/Move the mouse/)).toBeTruthy()
+  fireEvent.pointerDown(container.querySelector('canvas')!, { button: 0, pointerId: 1 })
+  expect(screen.getByText(/Waiting for the screen to wake/)).toBeTruthy()
 })
 
 it('marks the agent control warning with an icon', () => {
@@ -1204,6 +1569,7 @@ it('shows wake progress, a display wait, and the localized first-frame timeout',
   expect(screen.getByText('正在等待这块显示器的画面…')).toBeTruthy()
   patch({ phase: 'error', viewerError: { code: 'frame_timeout', message: 'Raw message' } })
   expect(screen.getByText('未能及时收到画面，请重试。')).toBeTruthy()
+  expect(screen.getByRole('button', { name: '重新连接' })).toBeTruthy()
 })
 
 it.each(['a display change', 'a reconnect'])(
@@ -1242,6 +1608,33 @@ it('uses the toolbar icon size for the shortcut permission button', () => {
   expect(getComputedStyle(access).height).toBe('28px')
 })
 
+it.each(['toolbar', 'More'])(
+  'leaves quality unchecked until Auto is chosen via %s',
+  async (where) => {
+    const pick = vi.spyOn(sessions, 'changeRemoteDesktopQuality').mockResolvedValue()
+    mount()
+    const trigger = button('Quality')
+    expect(trigger.textContent).toBe('Quality')
+    const menu = async () => {
+      if (where === 'More') return within(await narrow())
+      fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+      await settle()
+      return within(screen.getByRole('menu'))
+    }
+    const items = await menu()
+    for (const name of ['Auto', 'Smooth', 'Crisp', 'Native'])
+      expect(items.getByRole('menuitemradio', { name, checked: false })).toBeTruthy()
+    fireEvent.click(items.getByRole('menuitemradio', { name: 'Auto' }))
+    expect(pick).toHaveBeenCalledExactlyOnceWith('studio', 'auto')
+    patch({ quality: 'auto' })
+    await settle()
+    expect(trigger.textContent).toBe('Auto')
+    expect(button('Quality, Auto')).toBe(trigger)
+    fireEvent.click((await menu()).getByRole('menuitemradio', { name: 'Auto', checked: true }))
+    expect(pick).toHaveBeenCalledOnce()
+  },
+)
+
 it('keeps the shortcut permission, quality and displays reachable from More with the keyboard', async () => {
   vi.spyOn(systemKeys, 'useSystemKeys').mockReturnValue(true)
   const select = vi.spyOn(sessions, 'selectRemoteDesktopDisplay').mockResolvedValue()
@@ -1259,7 +1652,7 @@ it('keeps the shortcut permission, quality and displays reachable from More with
   })
   expect(button(/Allow Accessibility/)).toBeTruthy()
   expect(button('Display 1')).toBeTruthy()
-  expect(button('Quality, Auto')).toBeTruthy()
+  expect(button('Quality')).toBeTruthy()
   const menu = within(await narrow())
   expect(document.querySelector('header')!.dataset.fold?.split(' ')).toContain('shortcuts')
   expect(menu.getByText(/Allow Accessibility/)).toBeTruthy()
@@ -1316,7 +1709,7 @@ it.each([false, true])('offers the speaker before preferences load (saved: %s)',
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
     const visibility = vi.spyOn(sessions, 'setRemoteDesktopDocumentHidden')
     mount({ mode: 'view', ownLane: true, capabilities: [] })
-    expect(visibility).toHaveBeenCalledWith('studio', true)
+    expect(visibility).toHaveBeenCalledWith('studio', true, expect.any(Object))
     await settle()
     expect(screen.queryByRole('button', { name })).toBeNull()
     patch({ ownLane: false, capabilities: ['audio.listen'] })
@@ -1346,7 +1739,7 @@ it.each([false, true])('offers the speaker before preferences load (saved: %s)',
     fireEvent(document, new Event('visibilitychange'))
     hidden.mockReturnValue(true)
     fireEvent(document, new Event('visibilitychange'))
-    expect(visibility).toHaveBeenLastCalledWith('studio', true)
+    expect(visibility).toHaveBeenLastCalledWith('studio', true, sink)
     expect(close).not.toHaveBeenCalled()
     expect(resume).toHaveBeenCalledTimes(1)
     expect(listen).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number))
@@ -1509,6 +1902,28 @@ it('retains the painted frame and thumbnail across automatic reconnection', () =
   expect(thumbnail).toHaveBeenCalledTimes(1)
 })
 
+it('applies current window visibility to the attached standalone canvas', () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const visibility = vi.spyOn(sessions, 'setRemoteDesktopDocumentHidden')
+  const target = {
+    hostId: 'studio',
+    hostName: 'Studio',
+    mode: 'view',
+    quality: 'auto',
+    routeKind: null,
+  } as const
+  render(
+    <TooltipProvider>
+      <ScreenRoot target={target} />
+    </TooltipProvider>,
+  )
+  const sink = vi.mocked(sessions.attachRemoteDesktopViewer).mock.lastCall![2]
+  expect(visibility).toHaveBeenCalledWith('studio', true, sink)
+  hidden.mockReturnValue(false)
+  fireEvent(document, new Event('visibilitychange'))
+  expect(visibility).toHaveBeenLastCalledWith('studio', false, sink)
+})
+
 it('disconnects and reconnects in a standalone window without handing the screen back', () => {
   const disconnect = vi.spyOn(sessions, 'disconnectRemoteDesktopSession').mockReturnValue(undefined)
   const reconnect = vi.spyOn(sessions, 'reconnectRemoteDesktopSession').mockReturnValue(undefined)
@@ -1530,7 +1945,7 @@ it('disconnects and reconnects in a standalone window without handing the screen
   expect(standalone.taken).toHaveBeenCalledOnce()
   act(() => useHostsStore.setState({ status: null }))
   patch({ phase: 'reconnecting', hasFirstFrame: false, heldFrame: true })
-  expect(screen.getByRole('status').textContent).toBe('Reconnecting…')
+  expect(screen.getByRole('status').textContent).toBe('Reconnecting automatically…')
   patch({ phase: 'live', hasFirstFrame: true, heldFrame: false })
   fireEvent.click(button('Stream diagnostics'))
   expect(screen.queryByRole('button', { name: 'Dedicated route' })).toBeNull()
@@ -1544,6 +1959,12 @@ it('disconnects and reconnects in a standalone window without handing the screen
   expect(standalone.taken).toHaveBeenCalledOnce()
   expect(standalone.failed).not.toHaveBeenCalled()
   expect(standalone.giveBack).not.toHaveBeenCalled()
+})
+
+it('says in Chinese that a standalone window reconnects by itself', () => {
+  applyLanguage('zh-CN')
+  mount({ phase: 'reconnecting', hasFirstFrame: false }, { reconnectHint: 'automatic' })
+  expect(screen.getByRole('status').textContent).toBe('正在自动重连')
 })
 
 it('carries a read-only choice across windows without taking control from another device', () => {
@@ -2063,24 +2484,21 @@ it('lets a pointer open the handle without moving focus into the toolbar', () =>
   }
 })
 
-it.each(['Stream diagnostics', 'Quality, Auto'])(
-  'keeps the toolbar visible while %s is open',
-  (name) => {
-    const { header, restore } = fullscreenViewer()
-    try {
-      fireEvent(document, new Event('fullscreenchange'))
-      const control = button(name)
-      if (name === 'Quality, Auto') fireEvent.keyDown(control, { key: 'ArrowDown' })
-      else fireEvent.click(control, { detail: 1 })
-      fireEvent.pointerOut(header)
-      advance(2100)
-      expect(control.getAttribute('aria-expanded')).toBe('true')
-      expect(header.hasAttribute('data-hidden')).toBe(false)
-    } finally {
-      restore()
-    }
-  },
-)
+it.each(['Stream diagnostics', 'Quality'])('keeps the toolbar visible while %s is open', (name) => {
+  const { header, restore } = fullscreenViewer()
+  try {
+    fireEvent(document, new Event('fullscreenchange'))
+    const control = button(name)
+    if (name === 'Quality') fireEvent.keyDown(control, { key: 'ArrowDown' })
+    else fireEvent.click(control, { detail: 1 })
+    fireEvent.pointerOut(header)
+    advance(2100)
+    expect(control.getAttribute('aria-expanded')).toBe('true')
+    expect(header.hasAttribute('data-hidden')).toBe(false)
+  } finally {
+    restore()
+  }
+})
 
 it('keeps keyboard focus on the toolbar when entering full screen without a pointer', () => {
   const original = Object.getOwnPropertyDescriptor(document, 'fullscreenEnabled')

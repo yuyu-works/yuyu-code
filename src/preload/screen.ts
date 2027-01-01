@@ -35,6 +35,7 @@ const api: ScreenWindowApi = {
   },
   window: { onFullScreen: subscribe('window:fullscreen') },
   remoteDesktop: {
+    qualityPreference: (hostId, value) => invoke('screen-window:quality', hostId, value),
     soundPreference: (hostId, value) => invoke('screen-window:sound', hostId, value),
     clipboard: ownClipboard,
     systemKeys,
@@ -53,6 +54,7 @@ const api: ScreenWindowApi = {
   },
   screen: {
     target: () => invoke('screen-window:target'),
+    onHostOnline: subscribe('screen-window:host-online'),
     taken: (watchOnly, choiceAt) => send('screen-window:taken', watchOnly, choiceAt),
     failed: (error) => send('screen-window:failed', error),
     saveLastFrame: (dataUrl) => send('screen-window:last-frame', dataUrl),

@@ -473,6 +473,7 @@
     "saved": "已保存",
     "reconnecting": "连接断了，正在重连…",
     "verifying": "正在核对文件…",
+    "cancelBatch": "取消 {{name}} 和同一批的其余文件",
     "retry": "重试",
     "failure": {
       "connection_lost": "连接断了，一直没连回来。",

@@ -133,7 +133,11 @@ import type { PrivacyPass } from './privacy-cover'
 import { PrivacyScreen } from './privacy-screen'
 import { RemoteDrag } from './window-drag'
 import { AgentPicture } from './agent-picture'
+import { missingDisplay, NoPicture, snapshotBlock } from './no-picture'
 import {
+  displayChanges,
+  invalidateCachedConfig,
+  updateDisplayConfig,
   viewerStats,
   type AgentOpenOutcome,
   type AgentVisionSession,
@@ -154,8 +158,6 @@ const DEFAULT_MAC_WAKE_RETRY_DELAYS_MS: readonly number[] = [150, 250, 400, 500,
 // The Windows helper reports display changes every 3 s, so an empty list that outlives one report is
 // not just a display mode switch.
 const NO_ACTIVE_DISPLAY_CONFIRM_MS = 3_500
-const DISPLAY_ASLEEP_NOTICE_MESSAGE = 'Host display is asleep and could not be woken.'
-const NO_ACTIVE_DISPLAY_NOTICE_MESSAGE = 'No active display is available on the host computer.'
 /** Modifier key codes released after regular keys during synthetic key-up flushes. */
 const MODIFIER_KEY_CODES = new Set([
   'ShiftLeft',
@@ -751,8 +753,9 @@ export class RemoteDesktopHostService {
     if (postStartDisallowed) return postStartDisallowed
     if (turnChanged()) return sessionEnded()
 
-    const perms = this.effectivePermissions()
-    if (this.platform === 'darwin' && (!perms.screenRecording || !perms.accessibility)) {
+    const permissionFailure = () => {
+      const perms = this.effectivePermissions()
+      if (this.platform !== 'darwin' || (perms.screenRecording && perms.accessibility)) return
       const missing: string[] = []
       if (!perms.screenRecording) missing.push('Screen Recording')
       if (!perms.accessibility) missing.push(macControlPermission('en'))
@@ -763,34 +766,34 @@ export class RemoteDesktopHostService {
         'os_permission',
       )
     }
-
+    const denied = permissionFailure()
+    if (denied) return denied
     if (this.userHoldsWindow()) return agentWindowBusy()
     if (
       this.platform === 'darwin' &&
       !(parsed.tool === 'computer_screen_act' && parsed.action === 'ask_user')
     ) {
-      const existingSession = this.agentSessions.get(key)
-      const existingViewer = existingSession
-        ? this.viewers.get(existingSession.viewerId)
-        : undefined
-      const needsFreshProbe =
-        wasAlreadyRunning && (!existingViewer || existingViewer.closing || existingViewer.paused)
-      const wake = await this.ensureMacDisplaysAwake({ forceProbe: needsFreshProbe })
-      const postWakeDisallowed = beforeOpen()
-      if (postWakeDisallowed) return postWakeDisallowed
-      if (turnChanged()) return sessionEnded()
-      const freshPerms = this.effectivePermissions()
-      if (!freshPerms.screenRecording || !freshPerms.accessibility) {
-        const missing: string[] = []
-        if (!freshPerms.screenRecording) missing.push('Screen Recording')
-        if (!freshPerms.accessibility) missing.push(macControlPermission('en'))
-        return agentFailure(
-          'unavailable',
-          `Remote Desktop on “${hostLabel}” needs ${missing.join(' and ')} permission. Grant it locally on “${hostLabel}” in System Settings first.`,
-          null,
-          'os_permission',
-        )
+      const existing = this.agentSessions.get(key)
+      const existingViewer = existing && this.viewers.get(existing.viewerId)
+      let wake: MacDisplayWakeResult
+      if (existingViewer?.noPicture?.asleep) {
+        // Only a new picture may clear sleep. A passive retry never joins a wake request.
+        const snapshot = parsed.tool === 'computer_screen_snapshot'
+        const reason = await snapshotBlock(snapshot ? this.inspectDisplayState : undefined)
+        if (reason) return agentFailure('unavailable', reason)
+        const fresh = await this.bridge.probe().catch(() => null)
+        if (existingViewer.closing || turnChanged()) return sessionEnded()
+        if (!fresh) return agentFailure('unavailable', 'Could not check the display.')
+        this.pluginState = fresh
+        wake = { displays: fresh.displays, displayState: 'active' }
+      } else {
+        const forceProbe =
+          wasAlreadyRunning && (!existingViewer || existingViewer.closing || existingViewer.paused)
+        wake = await this.ensureMacDisplaysAwake({ forceProbe })
       }
+      const disallowed = beforeOpen() ?? permissionFailure()
+      if (disallowed) return disallowed
+      if (turnChanged()) return sessionEnded()
       if (wake.displays.length === 0) {
         return agentFailure(
           'unavailable',
@@ -1420,6 +1423,7 @@ export class RemoteDesktopHostService {
     const active = [...this.viewers.values()]
     for (const viewer of active) {
       viewer.closing = true
+      viewer.noPicture?.cancel()
       viewer.capture?.pause()
     }
     const hadRemoteController = active.some(
@@ -1643,7 +1647,7 @@ export class RemoteDesktopHostService {
         const qualityChanged = viewer.quality !== record.quality
         viewer.quality = record.quality
         if (qualityChanged) {
-          this.invalidateCachedConfig(viewer)
+          invalidateCachedConfig(viewer)
           viewer.dataLaneVideo?.limits?.(viewer.quality)
         }
         await this.sendPluginControl(viewer, {
@@ -2354,6 +2358,7 @@ export class RemoteDesktopHostService {
     if (parsed.type === 'input.releaseAll' || parsed.type === 'clipboard.cancel')
       viewer.clip?.blur()
     if (parsed.type === 'clipboard.cancel') return viewer.clip?.link.cancel()
+    if (parsed.type === 'input' && this.sleepInput(viewer, parsed.event)) return
     if ((parsed.type === 'input' || parsed.type === 'clipboard') && !this.canInput(viewer)) return
     if (target.paste && (parsed.type === 'input' || parsed.type === 'input.releaseAll')) {
       if (!current()) return
@@ -2449,7 +2454,7 @@ export class RemoteDesktopHostService {
         const qualityChanged = viewer.quality !== parsed.quality
         viewer.quality = parsed.quality
         if (qualityChanged) {
-          this.invalidateCachedConfig(viewer)
+          invalidateCachedConfig(viewer)
           viewer.dataLaneVideo?.limits?.(viewer.quality)
         }
         await this.sendPluginControl(viewer, {
@@ -2888,13 +2893,6 @@ export class RemoteDesktopHostService {
     }
   }
 
-  private invalidateCachedConfig(viewer: ViewerRecord): void {
-    viewer.lastConfigPacket = null
-    viewer.dataLaneConfigPending = null
-    viewer.dataLaneNeedsConfig = true
-    viewer.needsConfigReplay = true
-  }
-
   private reportDisplays(viewer: ViewerRecord, displays: RemoteDesktopDisplay[]): void {
     const change = { displays, activeDisplayIndex: viewer.displayIndex }
     this.emitToViewer(viewer, {
@@ -2925,10 +2923,11 @@ export class RemoteDesktopHostService {
     const removed = displays.length > 0 && !display
     const replaced = known && viewer.displayId !== undefined && viewer.displayId !== id
     if (switched || removed || replaced) {
+      if (!renumbered && (switched || replaced)) viewer.noPicture?.cancel()
       if (renumbered) viewer.capture?.discard()
       else viewer.capture?.pause()
       this.agentByViewerId.get(viewer.viewerId)?.picture.changed()
-      this.invalidateCachedConfig(viewer)
+      invalidateCachedConfig(viewer)
       if (viewer.mode === 'control') void this.releaseViewerInputs(viewer, true)
     }
     if (known || switched) viewer.displayId = known ? id : undefined
@@ -2986,6 +2985,13 @@ export class RemoteDesktopHostService {
     }
   }
 
+  private sleepInput(viewer: ViewerRecord, event: RemoteDesktopInputEvent): boolean {
+    if (!viewer.noPicture?.asleep) return false
+    const current = !this.windowController && this.activeControllerId === viewer.viewerId
+    const allowed = current && this.privacy.cover.canOperate
+    return viewer.noPicture.consume(viewer, event, allowed, this.wakeDisplay)
+  }
+
   private canInput(viewer: ViewerRecord): boolean {
     if (!viewer.capture) return !this.bridge.capturePause
     if (!this.privacy.cover.canOperate || this.activeControllerId !== viewer.viewerId) return false
@@ -3004,6 +3010,14 @@ export class RemoteDesktopHostService {
   }
 
   private wirePluginStreams(viewer: ViewerRecord): void {
+    viewer.noPicture = new NoPicture(
+      () => {
+        const p = this.effectivePermissions()
+        if (viewer.closing || this.screenLock.locked !== false) return false
+        return this.pluginState.displays.length > 0 && p.screenRecording && p.accessibility
+      },
+      (code, message) => this.emitNoticeToViewer(viewer, code, message),
+    )
     const requestKey = () =>
       void this.sendPluginControl(viewer, { type: 'video.requestKeyframe' }).catch(() => {})
     const output = (packet: RemoteDesktopVideoPacket, bytes?: Uint8Array) => {
@@ -3011,6 +3025,8 @@ export class RemoteDesktopHostService {
         deliverDataLaneVideoBytes(viewer, bytes, requestKey, packet)
         return
       }
+      if (packet.kind !== 'config' && packet.displayIndex === viewer.displayIndex)
+        viewer.noPicture?.picture()
       const agent = this.agentByViewerId.get(viewer.viewerId)
       if (agent) this.deliverAgentVideoPacket(agent, viewer, packet)
       else
@@ -3027,10 +3043,12 @@ export class RemoteDesktopHostService {
         case 'capture.paused':
           if (!viewer.capture) break
           this.pauseCapture(viewer, msg.reason)
+          viewer.noPicture?.paused(msg.reason)
           if (msg.reason === 'locked' && !this.screenLock.locked) this.screenLock.changed(true)
           break
         case 'capture.resumed':
           if (!viewer.capture) break
+          viewer.noPicture?.picture()
           viewer.capture.resumed(msg)
           if (!msg.locked && this.screenLock.locked !== false) void this.screenLock.ask()
           break
@@ -3066,45 +3084,10 @@ export class RemoteDesktopHostService {
           break
 
         case 'displays.changed': {
-          const prevDisplays = new Map(this.pluginState.displays.map((d) => [d.index, d]))
-          const nextDisplays = new Map(msg.displays.map((d) => [d.index, d]))
-          const changedDisplayIndices = new Set<number>()
-          for (const [idx, prev] of prevDisplays) {
-            const next = nextDisplays.get(idx)
-            if (
-              !next ||
-              next.id !== prev.id ||
-              next.width !== prev.width ||
-              next.height !== prev.height
-            ) {
-              changedDisplayIndices.add(idx)
-            }
-          }
+          const change = displayChanges(this.pluginState.displays, msg.displays)
           this.setViewerDisplay(viewer, msg.activeDisplayIndex, msg.displays)
-          if (
-            viewer.capture &&
-            (changedDisplayIndices.size || nextDisplays.size !== prevDisplays.size)
-          ) {
-            this.privacy.cover.refresh()
-          }
-          const nextActive = nextDisplays.get(msg.activeDisplayIndex)
-          if (nextActive) {
-            viewer.width = nextActive.width
-            viewer.height = nextActive.height
-          }
-          if (
-            viewer.lastConfigPacket !== null &&
-            viewer.lastConfigPacket.displayIndex !== msg.activeDisplayIndex
-          ) {
-            this.invalidateCachedConfig(viewer)
-          }
-          if (changedDisplayIndices.size > 0) {
-            for (const activeViewer of this.viewers.values()) {
-              if (changedDisplayIndices.has(activeViewer.displayIndex)) {
-                this.invalidateCachedConfig(activeViewer)
-              }
-            }
-          }
+          if (viewer.capture && change.layoutChanged) this.privacy.cover.refresh()
+          updateDisplayConfig(viewer, msg.activeDisplayIndex, change, this.viewers.values())
           this.pluginState = {
             ...this.pluginState,
             displays: structuredClone(msg.displays),
@@ -3143,6 +3126,7 @@ export class RemoteDesktopHostService {
 
         case 'notice':
           if (msg.code === 'permission_lost' && this.platform === 'darwin') {
+            viewer.noPicture?.cancel()
             void this.handleMacPermissionLostNotice(viewer, msg.message)
           } else {
             this.emitNoticeToViewer(viewer, msg.code, msg.message)
@@ -3219,6 +3203,7 @@ export class RemoteDesktopHostService {
   ): Promise<void> {
     if (viewer.closing) return
     viewer.closing = true
+    viewer.noPicture?.cancel()
     viewer.capture?.pause()
 
     const wasController = this.activeControllerId === viewer.viewerId
@@ -4104,7 +4089,7 @@ export class RemoteDesktopHostService {
     viewer: ViewerRecord,
     input: RemoteDesktopInputEvent,
   ): Promise<void> {
-    if (!this.canInput(viewer)) return
+    if (this.sleepInput(viewer, input) || !this.canInput(viewer)) return
     // A release can arrive in the same control packet. Only yield for a real handoff.
     const generation = viewer.inputGeneration
     const pause = this.pauseAgentComputerUseIfNeeded()
@@ -4327,11 +4312,6 @@ export class RemoteDesktopHostService {
     return run
   }
 
-  /**
-   * Re-probes macOS TCC permissions and active displays when the program emits `permission_lost`.
-   * Reclassifies 0-active-display failures with intact TCC permissions to `display_asleep` or
-   * `no_active_display` so viewers do not display a false permission-revoked banner.
-   */
   private async handleMacPermissionLostNotice(
     viewer: ViewerRecord,
     originalMessage: string,
@@ -4349,31 +4329,12 @@ export class RemoteDesktopHostService {
 
     const permsOk = freshState.permissions.screenRecording && freshState.permissions.accessibility
     if (permsOk && freshState.displays.length === 0) {
-      const displayState = await Promise.resolve(this.inspectDisplayState(0)).catch(
-        () => 'unknown' as const,
-      )
-      if (this.disposed || viewer.closing) return
-      const code: RemoteDesktopNoticeCode =
-        displayState === 'asleep' ? 'display_asleep' : 'no_active_display'
-      const message =
-        displayState === 'asleep' ? DISPLAY_ASLEEP_NOTICE_MESSAGE : NO_ACTIVE_DISPLAY_NOTICE_MESSAGE
-      this.log.warn(
-        `Reclassified macOS permission_lost notice to ${code} (permissions intact, 0 active displays, state=${displayState})`,
-      )
-      this.emitNoticeToViewer(viewer, code, message)
-      this.rejectAgentFrameWaiters(viewer.viewerId, message)
-      return
-    }
-
-    this.emitNoticeToViewer(viewer, 'permission_lost', originalMessage)
-    this.rejectAgentFrameWaiters(viewer.viewerId, originalMessage)
+      const { code, message } = await missingDisplay(this.inspectDisplayState)
+      if (!this.disposed && !viewer.closing && !this.pluginState.displays.length)
+        this.emitNoticeToViewer(viewer, code, message)
+    } else this.emitNoticeToViewer(viewer, 'permission_lost', originalMessage)
   }
 
-  /**
-   * Tells viewers of a Windows host that it has no active display, and every notified viewer when
-   * one is back. Only the helper's display list counts: it still names the displays while capture
-   * fails for another reason, such as the lock screen or a permission prompt.
-   */
   private syncNoActiveDisplayNotice(): void {
     const { displays } = this.pluginState
     if (displays.length > 0) {
@@ -4389,17 +4350,23 @@ export class RemoteDesktopHostService {
       return
     }
 
-    if (this.platform !== 'win32' || this.disposed || this.noActiveDisplayTimer) return
+    for (const v of this.viewers.values()) v.noPicture?.cancel()
+    const mac = this.platform === 'darwin' && this.bridge.capturePause
+    if ((!mac && this.platform !== 'win32') || this.disposed || this.noActiveDisplayTimer) return
     if (![...this.viewers.values()].some((v) => !v.noActiveDisplayNotified)) return
-    this.noActiveDisplayTimer = setTimeout(() => {
+    const timer = setTimeout(async () => {
+      const result = await missingDisplay(mac ? this.inspectDisplayState : undefined)
+      if (this.noActiveDisplayTimer !== timer) return
       this.noActiveDisplayTimer = null
       if (this.disposed || this.pluginState.displays.length > 0) return
-      for (const viewer of this.viewers.values()) {
-        if (viewer.noActiveDisplayNotified || viewer.closing) continue
-        this.emitNoticeToViewer(viewer, 'no_active_display', NO_ACTIVE_DISPLAY_NOTICE_MESSAGE)
+      for (const v of this.viewers.values()) {
+        if (v.noActiveDisplayNotified || v.closing || v.noPicture?.ignoreProbe(result.empty))
+          continue
+        this.emitNoticeToViewer(v, result.code, result.message)
       }
     }, NO_ACTIVE_DISPLAY_CONFIRM_MS)
-    this.noActiveDisplayTimer.unref?.()
+    this.noActiveDisplayTimer = timer
+    timer.unref?.()
   }
 
   private clearNoActiveDisplayTimer(): void {
@@ -4436,6 +4403,9 @@ export class RemoteDesktopHostService {
       ...notice,
     })
     this.sendDataLaneControl(viewer, { type: 'notice', ...notice })
+    viewer.noPicture?.notice(code, message, !!viewer.capture)
+    if (['display_asleep', 'no_active_display', 'permission_lost', 'capture_failed'].includes(code))
+      this.rejectAgentFrameWaiters(viewer.viewerId, message || 'Screen capture is unavailable.')
   }
 
   private rejectAgentFrameWaiters(viewerId: string, message: string): void {

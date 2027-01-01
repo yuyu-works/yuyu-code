@@ -149,6 +149,28 @@ describe('parseIoregDisplayPowerState', () => {
 })
 
 describe('inspectMacDisplayState', () => {
+  it.each([
+    [0, 'asleep'],
+    [1, 'active'],
+  ] as const)(
+    'checks power independently of the display list for a passive retry (%s)',
+    async (power, state) => {
+      const result = await inspectMacDisplayState({
+        platform: 'darwin',
+        execFile: async (file) => ({
+          stdout: file.endsWith('system_profiler')
+            ? JSON.stringify({
+                SPDisplaysDataType: [
+                  { spdisplays_ndrvs: [{ spdisplays_online: 'spdisplays_yes' }] },
+                ],
+              })
+            : `"IOPowerManagement" = {"MaxPowerState"=1,"CurrentPowerState"=${power}}`,
+        }),
+      })
+      expect(result).toBe(state)
+    },
+  )
+
   it('distinguishes active, online-asleep, headless none, and ioreg fallback states', async () => {
     expect(await inspectMacDisplayState({ platform: 'darwin', activeDisplayCount: 1 })).toBe(
       'active',
