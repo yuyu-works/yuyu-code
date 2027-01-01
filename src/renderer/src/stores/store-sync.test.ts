@@ -17658,6 +17658,54 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     )
 
+    it.each(['removed', 'disabled'])(
+      'downloads a skill again on reinstall retry after it was rolled back and %s',
+      async (change) => {
+        const { LOCAL_SCOPE: scope } = await import('./host-scope')
+        const { installSkill } = await import('@renderer/features/marketplace/actions')
+        const { id, origin } = githubNotes
+        const cached = { ...githubNotes, on: true }
+        const { settings } = scope.useSettingsStore.getState()
+        const update = vi
+          .fn()
+          .mockRejectedValueOnce(new Error('offline'))
+          .mockResolvedValue(undefined)
+        scope.useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...settings.marketplace, skills: [cached] } },
+          update,
+        })
+        const removed = change === 'removed'
+        const get = async () => ({
+          marketplace: { skills: removed ? [] : [{ ...githubNotes, on: false }] },
+        })
+        Object.assign(window.kettu, { settings: { get } })
+        const fresh = { ...cached, version: '3' }
+        const add = vi
+          .fn()
+          .mockResolvedValueOnce({ ...cached, version: '2' })
+          .mockResolvedValue(fresh)
+        hostMock.mockImplementation(async (method) => {
+          if (method === 'market.addSkill') return add()
+          if (method === 'market.skillUsage')
+            return { trackedSince: 0, usage: {}, recentUpdates: [] }
+          throw Error(method)
+        })
+        expect(await installSkill(scope, { kind: 'github', url: origin }, 'all', id)).toBe(false)
+        expect(update).toHaveBeenCalledOnce()
+        toastMock.mock.calls[0]![1].onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(add).toHaveBeenCalledTimes(2)
+        expect(scope.useSettingsStore.getState().settings.marketplace.skills[0]?.on).toBe(true)
+        expect(update).toHaveBeenLastCalledWith({
+          marketplace: {
+            skillsEdit: {
+              put: [{ ...fresh, on: removed, agents: removed ? 'all' : cached.agents }],
+            },
+          },
+        })
+      },
+    )
+
     it.each(['update', 'reinstall', 'reinstall without rollback'])(
       'retries a skill against the current files after a failed settings write (%s)',
       async (mode) => {

@@ -491,7 +491,7 @@ export async function installSkill(
 ): Promise<boolean> {
   const busy = busyKey('skill', busyId)
   const market = scope.useMarketplaceStore
-  let added: { skill: MarketSkill; at: number } | undefined
+  let added: { skill: MarketSkill; at: number; kept?: boolean } | undefined
 
   async function download() {
     const skill = await scope.request('market.addSkill', { source })
@@ -518,12 +518,13 @@ export async function installSkill(
       let had = await current(added.skill.id, retry)
       if (
         (retry && had && had.version !== added.skill.version) ||
-        (!had && Date.now() - added.at > UNSAVED_SKILL_MS)
+        (!had && (added.kept || Date.now() - added.at > UNSAVED_SKILL_MS))
       ) {
         added = undefined
         added = await download()
-        had = await current(added.skill.id)
+        had = await current(added.skill.id, retry)
       }
+      if (had) added.kept = true
       const { skill } = added
       const entry: MarketSkill = had
         ? servedAs(skill, had)
