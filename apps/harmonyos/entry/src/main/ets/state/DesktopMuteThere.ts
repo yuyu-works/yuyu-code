@@ -72,13 +72,14 @@ export class DesktopMuteThere {
 
   sync(context: DesktopMuteContext): DesktopMuteStep {
     const wasVisible = this.visible;
+    const wasListening = this.listening;
     const hadControl = this.control;
     this.listening = context.listening;
     this.control = context.control;
     this.capable = context.capable;
     const nowVisible = this.visible;
     if (!nowVisible) {
-      if (wasVisible || (hadControl && !this.control) || !this.capable) {
+      if (wasVisible || (wasListening && !this.listening) || (hadControl && !this.control) || !this.capable) {
         this.requested = false;
         this.pendingTarget = undefined;
         this.autoSent = false;

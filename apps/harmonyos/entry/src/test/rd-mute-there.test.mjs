@@ -1153,3 +1153,54 @@ test('accepts a mute request after local when host first replies local/true befo
   });
   assert.equal(m.remembered, true);
 });
+
+test('clears requested when listening stops while hidden so re-entering never appears lit and saved still auto-sends', () => {
+  // Unsaved: controlling + listening -> toggle ON -> immediately view-only -> late on/true arrives
+  // -> stop listening -> regain control + resume listening -> must not start lit.
+  const unsaved = new DesktopMuteThere(false);
+  assert.deepEqual(unsaved.sync({ listening: true, control: true, capable: true }), {
+    visible: true, active: false, pending: false,
+  });
+  assert.deepEqual(unsaved.toggle(), { visible: true, active: false, pending: true, send: true });
+  assert.deepEqual(unsaved.sync({ listening: true, control: false, capable: true }), {
+    visible: false, active: false, pending: false,
+  });
+  assert.deepEqual(unsaved.receive({ state: 'on', requested: true, denied: false }), {
+    visible: false, active: false, pending: false,
+  });
+  assert.deepEqual(unsaved.sync({ listening: false, control: false, capable: true }), {
+    visible: false, active: false, pending: false,
+  });
+  assert.deepEqual(unsaved.sync({ listening: false, control: true, capable: true }), {
+    visible: false, active: false, pending: false,
+  });
+  assert.deepEqual(unsaved.sync({ listening: true, control: true, capable: true }), {
+    visible: true, active: false, pending: false,
+  });
+
+  // Saved: controlling + listening -> toggle ON -> immediately view-only -> late on/true arrives
+  // -> stop listening -> regain control + resume listening -> starts unlit and auto-sends ON once.
+  const saved = new DesktopMuteThere(true);
+  assert.deepEqual(saved.sync({ listening: true, control: true, capable: true }), {
+    visible: true, active: false, pending: true, send: true,
+  });
+  assert.deepEqual(saved.receive({ state: 'off', requested: false, denied: true }), {
+    visible: true, active: false, pending: false, notice: 'denied',
+  });
+  assert.deepEqual(saved.toggle(), { visible: true, active: false, pending: true, send: true });
+  assert.deepEqual(saved.sync({ listening: true, control: false, capable: true }), {
+    visible: false, active: false, pending: false,
+  });
+  assert.deepEqual(saved.receive({ state: 'on', requested: true, denied: false }), {
+    visible: false, active: false, pending: false,
+  });
+  assert.deepEqual(saved.sync({ listening: false, control: false, capable: true }), {
+    visible: false, active: false, pending: false,
+  });
+  assert.deepEqual(saved.sync({ listening: false, control: true, capable: true }), {
+    visible: false, active: false, pending: false,
+  });
+  assert.deepEqual(saved.sync({ listening: true, control: true, capable: true }), {
+    visible: true, active: false, pending: true, send: true,
+  });
+});
