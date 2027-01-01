@@ -416,8 +416,7 @@ internal class NewSessionFormState(
     var gitTarget: NewSessionGitTarget? = null
 
     var composeKind by mutableStateOf(ComposeKind.Session)
-    var workflowList by mutableStateOf<List<WorkflowEntry>>(emptyList())
-    var loadingWorkflows by mutableStateOf(false)
+    var workflows by mutableStateOf<NewSessionWorkflows?>(null)
     var selectedWorkflowId by mutableStateOf<String?>(null)
     var stepPinsExpanded by mutableStateOf(false)
     val stepPins = mutableStateMapOf<String, StepPick>()
@@ -618,6 +617,7 @@ internal class NewSessionFormState(
         activeRole = null
         roleHints = null
         stepPins.clear()
+        stepPinsExpanded = false
         gitTarget = null
         resetGitState()
         uploadedAttachments.discardAll()
@@ -1135,19 +1135,25 @@ private fun NewSessionEditor(
         )
     }
 
-    LaunchedEffect(form.composeKind, selectedHost?.id, isOnline) {
+    var workflowReloadToken by remember { mutableIntStateOf(0) }
+    LaunchedEffect(
+        form.composeKind,
+        selectedHost?.id,
+        isOnline,
+        selectedHostState?.onlineEpoch,
+        workflowReloadToken,
+    ) {
         val h = selectedHost ?: return@LaunchedEffect
         if (form.composeKind != ComposeKind.Workflow || !isOnline) return@LaunchedEffect
-        form.loadingWorkflows = true
-        runCatching { h.client.workflows() }
-            .onSuccess { entries ->
-                val usable = entries.filter { it.usable }
-                form.workflowList = usable
-                if (form.selectedWorkflowId == null || usable.none { it.id == form.selectedWorkflowId }) {
-                    form.selectedWorkflowId = usable.firstOrNull()?.id
-                }
-            }
-        form.loadingWorkflows = false
+        loadNewSessionWorkflows(
+            hostId = h.id,
+            isCurrent = { form.composeKind == ComposeKind.Workflow && form.selectedHostId == h.id },
+            currentWorkflows = { form.workflows },
+            currentSelectedWorkflowId = { form.selectedWorkflowId },
+            fetch = { h.client.workflows() },
+            onWorkflows = { form.workflows = it },
+            onSelectedWorkflowId = { form.selectedWorkflowId = it },
+        )
     }
 
     LaunchedEffect(selectedHost?.id, isOnline, ui.starDismissed) {
@@ -1182,8 +1188,11 @@ private fun NewSessionEditor(
             includeMode = form.composeKind == ComposeKind.Session,
         )
     }
-    val selectedWorkflow = remember(form.workflowList, form.selectedWorkflowId) {
-        form.workflowList.firstOrNull { it.id == form.selectedWorkflowId }
+    val currentWorkflows = remember(form.workflows, selectedHost?.id) {
+        form.workflows.forHost(selectedHost?.id)
+    }
+    val selectedWorkflow = remember(currentWorkflows, form.selectedWorkflowId) {
+        currentWorkflows?.entries?.firstOrNull { it.id == form.selectedWorkflowId }
     }
     val selectedProject = remember(selectedHostState?.projects, form.effectiveProjectPath) {
         val path = form.effectiveProjectPath ?: return@remember null
@@ -1341,6 +1350,15 @@ private fun NewSessionEditor(
                     onSwitchHost = { next ->
                         val nextState = hostStates[next.id] ?: next.state.value
                         form.switchHost(next, selectedHost?.id, selectedHostState, nextState)
+                    },
+                    onRetryWorkflows = {
+                        val h = selectedHost
+                        if (h != null && isOnline) {
+                            if (form.workflows?.hostId == h.id && form.workflows?.entries == null) {
+                                form.workflows = null
+                            }
+                            workflowReloadToken++
+                        }
                     },
                     onBack = onBack,
                     onNavigate = onNavigate,
@@ -1912,6 +1930,7 @@ private fun NewSessionBodyList(
     regionSnapshot: RelayRegionService.Snapshot,
     listBottomPadding: Dp,
     onSwitchHost: (HostModel) -> Unit,
+    onRetryWorkflows: () -> Unit,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
     modifier: Modifier = Modifier,
@@ -2064,10 +2083,10 @@ private fun NewSessionBodyList(
                         WorkflowTaskConfigSection(
                             host = selectedHost,
                             hostUi = selectedHostState,
-                            workflows = form.workflowList,
-                            loading = form.loadingWorkflows,
+                            workflows = form.workflows.forHost(selectedHost.id),
                             selectedWorkflowId = form.selectedWorkflowId,
                             onSelectWorkflow = { form.selectedWorkflowId = it },
+                            onRetryWorkflows = onRetryWorkflows,
                             agents = usableAgents,
                             pinsExpanded = form.stepPinsExpanded,
                             onTogglePins = { form.stepPinsExpanded = !form.stepPinsExpanded },
@@ -3107,10 +3126,10 @@ internal fun newSessionStepPin(agentId: String, workflowPin: StepPick?): StepPic
 private fun WorkflowTaskConfigSection(
     host: HostModel?,
     hostUi: HostUiState?,
-    workflows: List<WorkflowEntry>,
-    loading: Boolean,
+    workflows: NewSessionWorkflows?,
     selectedWorkflowId: String?,
     onSelectWorkflow: (String) -> Unit,
+    onRetryWorkflows: () -> Unit,
     agents: List<AgentStatus>,
     pinsExpanded: Boolean,
     onTogglePins: () -> Unit,
@@ -3118,7 +3137,8 @@ private fun WorkflowTaskConfigSection(
     onNavigateMarketplace: () -> Unit,
 ) {
     val colors = Palette.colors
-    val selectedEntry = workflows.firstOrNull { it.id == selectedWorkflowId }
+    val entries = workflows?.entries
+    val selectedEntry = entries?.firstOrNull { it.id == selectedWorkflowId }
     val agentSteps = selectedEntry?.workflow?.steps?.filter { it.by == StepBy.AGENT }.orEmpty()
 
     Column(
@@ -3134,7 +3154,7 @@ private fun WorkflowTaskConfigSection(
             modifier = Modifier.padding(horizontal = 2.dp),
         )
 
-        if (loading) {
+        if (workflows == null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3143,7 +3163,31 @@ private fun WorkflowTaskConfigSection(
                 DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                 Text(text = YuyuStrings.t("Loading workflows…"), style = YuyuType.facts, color = colors.ink3)
             }
-        } else if (workflows.isEmpty()) {
+        } else if (entries == null) {
+            YuyuCard(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = YuyuStrings.t("Couldn't read the workflows"),
+                    style = YuyuType.rowTitle,
+                    color = colors.ink,
+                )
+                val problem = workflows.problem
+                if (!problem.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = problem,
+                        style = YuyuType.facts,
+                        color = colors.ink3,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                YuyuButton(
+                    text = YuyuStrings.t("Try again"),
+                    style = YuyuButtonStyle.Subtle,
+                    onClick = onRetryWorkflows,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else if (entries.isEmpty()) {
             YuyuCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = YuyuStrings.t("No workflows installed yet"),
@@ -3168,7 +3212,7 @@ private fun WorkflowTaskConfigSection(
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                workflows.forEach { entry ->
+                entries.forEach { entry ->
                     val active = entry.id == selectedWorkflowId
                     val (wfName, wfDesc) = entry.workflow?.text() ?: (entry.name to "")
                     YuyuCard(
