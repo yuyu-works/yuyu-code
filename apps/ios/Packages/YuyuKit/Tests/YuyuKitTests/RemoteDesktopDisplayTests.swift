@@ -560,6 +560,47 @@ import Testing
   }
 
   @Test(arguments: [false, true])
+  func lockingReleasesHeldInputOnceAndAllowsNewPresses(legacy: Bool) throws {
+    var screen = try shownSide()
+    var pointer = RemoteDesktopHardwarePointer()
+    var keys = RemoteDesktopHardwareKeys()
+    var sticky = RemoteDesktopStickyModifiers()
+    typealias Event = RemoteDesktopInputEvent
+    func button(_ action: Event.MouseAction) -> Event? {
+      pointer.fingerButton(
+        .right, action, at: nil, order: .first, onKey: true, modifiers: &sticky, canControl: !screen.needsPicture)
+    }
+    func key(_ action: Event.KeyAction) -> Event? {
+      keys.event(
+        usage: 80, action: action, special: "ArrowLeft", modifiers: [], composing: false,
+        canControl: !screen.needsPicture)
+    }
+    sticky.lock(.shift)
+    #expect(button(.down) == .mouseButton(button: .right, action: .down, modifiers: [.shift]))
+    #expect(key(.down) == .key(code: "ArrowLeft", action: .down))
+    let change = try notice(.screenLocked, rpc: legacy, screen: &screen, afterSeq: legacy ? nil : 1)
+    var queue = RemoteDesktopInputQueue()
+    if change.releaseInput {
+      for event in pointer.fingers.releaseAll(at: nil) + keys.releaseAll() { queue.add(event) }
+      sticky.clear()
+    }
+    #expect(queue.next(canControl: !screen.needsPicture) == .mouseButton(button: .right, action: .up))
+    #expect(queue.next(canControl: !screen.needsPicture) == .key(code: "ArrowLeft", action: .up))
+    #expect(queue.isEmpty && !sticky.hasActiveModifiers && !screen.canTimeout)
+    let next = try frame(2, kind: .key, rpc: legacy)
+    try #require(screen.accepts(next))
+    screen.rendered()
+    #expect(button(.up) == nil && key(.up) == nil)
+    for unlock in [false, true] {
+      if unlock { _ = try notice(.screenUnlocked, rpc: legacy, screen: &screen) }
+      #expect(button(.down) == .mouseButton(button: .right, action: .down))
+      #expect(key(.down) == .key(code: "ArrowLeft", action: .down))
+      #expect(button(.up) == .mouseButton(button: .right, action: .up))
+      #expect(key(.up) == .key(code: "ArrowLeft", action: .up))
+    }
+  }
+
+  @Test(arguments: [false, true])
   func lockWarningStaysUntilTheCoverLifts(legacy: Bool) throws {
     var screen = try shownSide()
     _ = try notice(.screenLocked, rpc: legacy, screen: &screen)
