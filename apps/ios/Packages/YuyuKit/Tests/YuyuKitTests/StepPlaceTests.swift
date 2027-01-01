@@ -536,6 +536,60 @@ import Testing
     #expect(clock.recordedDurations == [.seconds(15)])
     #expect(channel.methods == ["tasks.get", "tasks.retry"])
   }
+
+  private func appSource(_ file: String, from start: String, to end: String) throws -> Substring {
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let text = try String(contentsOf: root.appendingPathComponent("YuyuCode/\(file).swift"), encoding: .utf8)
+    let first = try #require(text.range(of: start), "Missing \(start) in \(file)")
+    let last = try #require(text[first.upperBound...].range(of: end), "Missing \(end) in \(file)")
+    return text[first.lowerBound..<last.lowerBound]
+  }
+
+  @Test func askingStepButtonsRouteThroughStepHost() throws {
+    let overview = try appSource(
+      "Overview/OverviewDetailPage", from: "case .asking(_, _, let sessionId, _):", to: "default:")
+    #expect(overview.contains("app.stepHost(for: sessionId, in: view, summary: view.summary, from: host)"))
+    #expect(
+      overview.contains("app.open(SessionRef(hostId: target.id, sessionId: sessionId), regular: splitCanDockColumns)"))
+    #expect(overview.contains("app.showComputerNotPaired()"))
+
+    let needParts = try appSource(
+      "Requests/NeedParts", from: "case .asking(_, _, let sessionId, let question):", to: "default: openTask")
+    #expect(needParts.contains("app.stepHost(for: sessionId, in: view, summary: task, from: host)"))
+    #expect(
+      needParts.contains(
+        "app.open(SessionRef(hostId: target.id, sessionId: sessionId), regular: app.usesSplitSelection)"))
+    #expect(needParts.contains("app.showComputerNotPaired()"))
+  }
+
+  @Test func remoteStepMatchBelongsOnlyToItsSessionAndHost() {
+    let match = RemoteStepMatch(
+      sessionHostId: "host-b", sessionId: "s-1", taskHostId: "host-a",
+      ref: SessionTaskRef(taskId: "t-1", stepId: "build", roundId: "r-1"))
+    #expect(match.isFor(sessionHostId: "host-b", sessionId: "s-1"))
+    #expect(!match.isFor(sessionHostId: "host-c", sessionId: "s-1"))
+    #expect(!match.isFor(sessionHostId: "host-b", sessionId: "s-2"))
+  }
+
+  @Test func sessionTasksModifierGuardsRemoteMatchForCurrentSession() throws {
+    let key = try appSource(
+      "Session/SessionScreen", from: "private var stepWatchKey:", to: "func body(content: Content)")
+    #expect(key.contains("remoteMatch.isFor(sessionHostId: model.host.id, sessionId: model.id)"))
+    #expect(key.contains("ObjectIdentifier(taskHost)"))
+
+    let taskAndChange = try appSource(
+      "Session/SessionScreen", from: ".task(id: stepWatchKey)",
+      to: ".task(id: drawnLive == model.id && model.callsWorkflow)")
+    let onChangeSplit = try #require(taskAndChange.range(of: ".onChange(of: remoteMatch)"))
+    let watchTask = taskAndChange[..<onChangeSplit.lowerBound]
+    let onChange = taskAndChange[onChangeSplit.lowerBound...]
+    #expect(watchTask.contains("remoteMatch.isFor(sessionHostId: model.host.id, sessionId: model.id)"))
+    #expect(watchTask.contains("app.host(remoteMatch.taskHostId)"))
+    #expect(onChange.contains("next.isFor(sessionHostId: model.host.id, sessionId: model.id)"))
+    #expect(onChange.contains("step?.session === model"))
+  }
 }
 
 private func suspendUntilCancelled() async throws {

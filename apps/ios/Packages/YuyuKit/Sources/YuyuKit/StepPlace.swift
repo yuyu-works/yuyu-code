@@ -77,3 +77,22 @@ public func remoteStep(in tasks: some Collection<TaskSummary>, sessionHostId: St
   }
   return best
 }
+
+/// A remote workflow step matched to a specific session on its executing computer.
+public struct RemoteStepMatch: Hashable, Sendable {
+  public let sessionHostId: String
+  public let sessionId: String
+  public let taskHostId: String
+  public let ref: SessionTaskRef
+
+  public init(sessionHostId: String, sessionId: String, taskHostId: String, ref: SessionTaskRef) {
+    self.sessionHostId = sessionHostId
+    self.sessionId = sessionId
+    self.taskHostId = taskHostId
+    self.ref = ref
+  }
+
+  public func isFor(sessionHostId: String, sessionId: String) -> Bool {
+    self.sessionHostId == sessionHostId && self.sessionId == sessionId
+  }
+}

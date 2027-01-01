@@ -20,10 +20,11 @@ extension HostClient {
   /// Older hosts ignore the initial switch. Keep their receipt visible even if the second write fails.
   public func duplicateRoutine(
     _ source: Routine, name: String, isolation: isolated (any Actor)? = #isolation,
+    create: ((RoutineDraft) async throws -> Routine)? = nil,
     isCurrent: () -> Bool, apply: (Routine) -> Void
   ) async throws -> RoutineCopyStatus {
     let draft = source.duplicateDraft(name: name)
-    let copy = try await createRoutine(draft)
+    let copy = if let create { try await create(draft) } else { try await createRoutine(draft) }
     guard !copy.id.isEmpty, copy.id != source.id else { return .mayBeEnabled }
     guard isCurrent() else { return copy.enabled ? .mayBeEnabled : .disabled }
     apply(copy)
