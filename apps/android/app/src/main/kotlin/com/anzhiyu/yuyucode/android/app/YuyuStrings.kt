@@ -397,7 +397,6 @@ object YuyuStrings {
             this["Every %@ (routine)"] = "Every %@"
             this["Every agent gets it when a session starts. Harnesses’ own memory is off in Kettu’s sessions."] = "Every agent gets it when a session starts. Harnesses’ own memory is off in Yuyu Code’s sessions."
             this["Every backup is encrypted, its key kept in the keychain."] = "Every backup is encrypted, its key kept in the system’s secure storage."
-            this["Excluding %@ (spend)"] = "Excluding %@"
             this["executor (change)"] = "executor"
             this["External provider entries are not included in Kettu Cloud Sync."] = "The external provider stores these memories."
             this["Failed (Home)"] = "Failed"
@@ -1348,7 +1347,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(29150).apply {
+        HashMap<String, String>(29152).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -6533,7 +6532,6 @@ object YuyuStrings {
         m["Everything made is kept, and you can keep chatting here."] = "做好的都留着，这个会话照常聊。"
         m["Examples"] = "示例模板"
         m["Except these"] = "以下除外"
-        m["Excluding %@ (spend)"] = "没算 %@"
         m["Exec"] = "执行"
         m["Executable path"] = "可执行文件路径"
         m["executor (change)"] = "执行者"
@@ -13091,6 +13089,8 @@ object YuyuStrings {
         m["Speed"] = "速度"
         m["SPEED"] = "速度"
         m["Speed %lld of 5, quality %lld of 5, cost %lld of 5"] = "速度 %1\$lld/5，质量 %2\$lld/5，费用 %3\$lld/5"
+        m["Spend on %@ isn’t included"] = "%@ 那边花的没算进来"
+        m["Spend on %lld computers, including %@, isn’t included"] = "%2\$@ 等 %1\$lld 台电脑那边花的没算进来"
         m["Sponsored · Supports Remote Desktop"] = "赞助 · 可传远程桌面"
         m["Spreadsheet"] = "表格"
         m["SSE"] = "SSE"

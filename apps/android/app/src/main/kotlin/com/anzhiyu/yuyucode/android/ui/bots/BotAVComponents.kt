@@ -112,7 +112,7 @@ fun BotAVProfileHeader(
     isPersonalAgent: Boolean = false,
     modifier: Modifier = Modifier,
     waitingLabel: String = YuyuStrings.t("Waiting for you (board)"),
-    todaySpendSegments: List<String> = emptyList(),
+    todaySpend: BotSpendDisplay = BotSpendDisplay.EMPTY,
 ) {
     val colors = Palette.colors
     val avatarSize = if (compact) 54.dp else 64.dp
@@ -255,8 +255,8 @@ fun BotAVProfileHeader(
             )
         }
 
-        if (todaySpendSegments.isNotEmpty()) {
-            BotSpendSummaryLine(segments = todaySpendSegments)
+        if (!todaySpend.isEmpty) {
+            BotSpendSummaryLine(display = todaySpend)
         }
     }
 }
@@ -1602,7 +1602,7 @@ fun BotColumnSheet(
     val taskSections = remember(botRequests) { BotTaskSections.build(botRequests) }
     val handedOff = remember(bot, hostState.botRequests) { handedOffJobs(bot, hostState.botRequests) }
     val memoryProposals = hostState.botMemoryProposals[botId].orEmpty()
-    val todaySpendSegments = rememberBotTodaySpendSegments(
+    val todaySpend = rememberBotTodaySpendDisplay(
         app = app,
         host = host,
         hostState = hostState,
@@ -1671,7 +1671,7 @@ fun BotColumnSheet(
                 activeCount = activeCount,
                 compact = true,
                 waitingLabel = botWaitingLabel(bot, taskSections.needsYou, handedOff.needsYou, hostState.botRequests),
-                todaySpendSegments = todaySpendSegments,
+                todaySpend = todaySpend,
             )
 
             BotAVSegmentedBar(

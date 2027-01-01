@@ -1,9 +1,12 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -11,8 +14,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -80,34 +86,61 @@ internal fun formatSessionSpendAmount(spend: SessionSpend): String? {
     }
 }
 
+/** Formatted daily Bot spend for the header: amount segments on the first line and an optional missing-computer note below. */
+@Immutable
+data class BotSpendDisplay(
+    val amountSegments: List<String> = emptyList(),
+    val missingNote: String? = null,
+) {
+    val isEmpty: Boolean get() = amountSegments.isEmpty() && missingNote.isNullOrBlank()
+
+    companion object {
+        val EMPTY: BotSpendDisplay = BotSpendDisplay()
+    }
+}
+
+/** Formats the neutral missing-computer note shown beneath daily Bot spend. */
+internal fun formatBotSpendMissingNote(missingHosts: List<String>): String? {
+    if (missingHosts.isEmpty()) return null
+    val first = missingHosts.first()
+    return if (missingHosts.size == 1) {
+        YuyuStrings.tf("Spend on %@ isn’t included", first)
+    } else {
+        YuyuStrings.tf(
+            "Spend on %lld computers, including %@, isn’t included",
+            missingHosts.size.toLong(),
+            first,
+        )
+    }
+}
+
 /**
- * Formats a [BotSpend] snapshot into display segments for the Bot header line.
- * Returns an empty list when nothing was used today and no computer was missed.
+ * Formats a [BotSpend] snapshot into amount segments and a separate missing-computer note.
+ * When nothing was used locally and computers are missing, only the missing note is populated.
  */
-internal fun formatBotSpendSegments(
+internal fun formatBotSpendDisplay(
     spend: BotSpend,
     resolveHostName: (String) -> String = { it },
-): List<String> {
+): BotSpendDisplay {
     val totalText = formatSessionSpendAmount(spend.total)
     val chatText = formatSessionSpendAmount(spend.chat)
     val workText = formatSessionSpendAmount(spend.work)
     val missing = spend.cleanMissingHosts
         .map { raw -> resolveHostName(raw).trim().ifEmpty { raw } }
         .distinct()
-    if (totalText == null && missing.isEmpty()) return emptyList()
-    val segments = mutableListOf<String>()
-    if (totalText != null) {
-        segments += YuyuStrings.tf("Today %@", totalText)
-        if (chatText != null) segments += YuyuStrings.tf("Chat %@ (spend)", chatText)
-        if (workText != null) segments += YuyuStrings.tf("Dispatched work %@ (spend)", workText)
+    val amountSegments = if (totalText != null) {
+        buildList {
+            add(YuyuStrings.tf("Today %@", totalText))
+            if (chatText != null) add(YuyuStrings.tf("Chat %@ (spend)", chatText))
+            if (workText != null) add(YuyuStrings.tf("Dispatched work %@ (spend)", workText))
+        }
     } else {
-        segments += YuyuStrings.t("Today")
+        emptyList()
     }
-    if (missing.isNotEmpty()) {
-        val separator = if (YuyuStrings.isChinese()) "、" else ", "
-        segments += YuyuStrings.tf("Excluding %@ (spend)", missing.joinToString(separator))
-    }
-    return segments
+    return BotSpendDisplay(
+        amountSegments = amountSegments,
+        missingNote = formatBotSpendMissingNote(missing),
+    )
 }
 
 /** Resolves a missing host entry (name or host ID) to a readable computer name. */
@@ -238,13 +271,13 @@ internal class BotSpendPollController(
 }
 
 @Composable
-internal fun rememberBotTodaySpendSegments(
+internal fun rememberBotTodaySpendDisplay(
     app: AppModel,
     host: HostModel,
     hostState: HostUiState,
     botId: String,
     isOnline: Boolean,
-): List<String> {
+): BotSpendDisplay {
     val langVersion = LocalLanguageVersion.current
     val scope = rememberCoroutineScope()
     val controller = remember { BotSpendPollController() }
@@ -266,11 +299,11 @@ internal fun rememberBotTodaySpendSegments(
         }
     }
 
-    if (!supported) return emptyList()
+    if (!supported) return BotSpendDisplay.EMPTY
     val spend = displayState
         .takeIf { it.hostId == host.id && it.botId == botId }
         ?.spend
-        ?: return emptyList()
+        ?: return BotSpendDisplay.EMPTY
 
     val knownHostNames = remember(appState.hosts, hostState.id, hostState.name) {
         buildMap {
@@ -283,41 +316,59 @@ internal fun rememberBotTodaySpendSegments(
     }
 
     return remember(spend, knownHostNames, hostState.botTargets, langVersion) {
-        formatBotSpendSegments(spend) { raw ->
+        formatBotSpendDisplay(spend) { raw ->
             resolveMissingSpendHostName(raw, knownHostNames, hostState.botTargets)
         }
     }
 }
 
 /**
- * Daily Bot spend summary line shown beneath the Bot header profile.
- * Wraps cleanly at segment boundaries without truncation, dots, icons, or color blocks.
+ * Daily Bot spend summary shown beneath the Bot header profile.
+ * Wraps amounts cleanly at segment boundaries and places any missing-computer note on a separate caption line below.
  */
 @Composable
 internal fun BotSpendSummaryLine(
-    segments: List<String>,
+    display: BotSpendDisplay,
     modifier: Modifier = Modifier,
 ) {
-    if (segments.isEmpty()) return
+    if (display.isEmpty) return
     val colors = Palette.colors
     val style = YuyuType.tag.tabular
+    val noteStyle = YuyuType.tag.copy(fontWeight = FontWeight.Normal, lineHeight = 15.sp)
     val measurer = rememberTextMeasurer()
-    BoxWithConstraints(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        val availablePx = with(LocalDensity.current) { maxWidth.roundToPx() }
-        val text = remember(segments, availablePx, style, measurer) {
-            wrapSpendSegmentsToLines(segments, availablePx) { candidate ->
-                measurer.measure(candidate, style = style, softWrap = false).size.width
-            }.joinToString("\n")
+        if (display.amountSegments.isNotEmpty()) {
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                val availablePx = with(LocalDensity.current) { maxWidth.roundToPx() }
+                val text = remember(display.amountSegments, availablePx, style, measurer) {
+                    wrapSpendSegmentsToLines(display.amountSegments, availablePx) { candidate ->
+                        measurer.measure(candidate, style = style, softWrap = false).size.width
+                    }.joinToString("\n")
+                }
+                Text(
+                    text = text,
+                    style = style,
+                    color = colors.ink3,
+                    textAlign = TextAlign.Center,
+                    softWrap = true,
+                )
+            }
         }
-        Text(
-            text = text,
-            style = style,
-            color = colors.ink3,
-            textAlign = TextAlign.Center,
-            softWrap = true,
-        )
+        display.missingNote?.takeIf { it.isNotBlank() }?.let { note ->
+            Text(
+                text = note,
+                style = noteStyle,
+                color = colors.ink3,
+                textAlign = TextAlign.Center,
+                softWrap = true,
+            )
+        }
     }
 }

@@ -373,7 +373,7 @@ fun BotPageScreen(
         hostState.modelLabel(bot.agentId, bot.model)
             ?: ModelLabel(null, hostState.agents.firstOrNull { it.id == bot.agentId }?.name ?: bot.agentId)
     }
-    val todaySpendSegments = rememberBotTodaySpendSegments(
+    val todaySpend = rememberBotTodaySpendDisplay(
         app = app,
         host = host,
         hostState = hostState,
@@ -453,7 +453,7 @@ fun BotPageScreen(
                             activeCount = runningTasksCount + taskSections.queued.size,
                             isPersonalAgent = hostState.isPersonalBot(bot.id),
                             waitingLabel = botWaitingLabel(bot, taskSections.needsYou, handedOff.needsYou, hostState.botRequests),
-                            todaySpendSegments = todaySpendSegments,
+                            todaySpend = todaySpend,
                         )
                     }
 

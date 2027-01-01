@@ -157,13 +157,13 @@ class BotWorkSpendUiLogicTest {
         )
         YuyuStrings.currentLocale = "zh-CN"
         assertEquals(
-            listOf("今天 $12.30", "对话 $8.10", "派出去的活 $4.20"),
-            formatBotSpendSegments(single),
+            BotSpendDisplay(amountSegments = listOf("今天 $12.30", "对话 $8.10", "派出去的活 $4.20")),
+            formatBotSpendDisplay(single),
         )
         YuyuStrings.currentLocale = "en"
         assertEquals(
-            listOf("Today $12.30", "Chat $8.10", "Work $4.20"),
-            formatBotSpendSegments(single),
+            BotSpendDisplay(amountSegments = listOf("Today $12.30", "Chat $8.10", "Work $4.20")),
+            formatBotSpendDisplay(single),
         )
 
         // 2. Multi-currency stays separate, never summed across currencies.
@@ -173,8 +173,8 @@ class BotWorkSpendUiLogicTest {
         )
         YuyuStrings.currentLocale = "zh-CN"
         assertEquals(
-            listOf("今天 ¥12.00 + $10.10", "对话 $8.10", "派出去的活 ¥12.00 + $2.00"),
-            formatBotSpendSegments(multi),
+            BotSpendDisplay(amountSegments = listOf("今天 ¥12.00 + $10.10", "对话 $8.10", "派出去的活 ¥12.00 + $2.00")),
+            formatBotSpendDisplay(multi),
         )
 
         // 3. Unpriced models show token counts and never $0.00 or 0 currency.
@@ -183,11 +183,14 @@ class BotWorkSpendUiLogicTest {
             work = SessionSpend(),
         )
         YuyuStrings.currentLocale = "zh-CN"
-        val zhUnpriced = formatBotSpendSegments(unpriced)
-        assertEquals(listOf("今天 125.0K token", "对话 125.0K token"), zhUnpriced)
-        assertTrue(zhUnpriced.none { "$0" in it || "¥0" in it })
+        val zhUnpriced = formatBotSpendDisplay(unpriced)
+        assertEquals(BotSpendDisplay(amountSegments = listOf("今天 125.0K token", "对话 125.0K token")), zhUnpriced)
+        assertTrue(zhUnpriced.amountSegments.none { "$0" in it || "¥0" in it })
         YuyuStrings.currentLocale = "en"
-        assertEquals(listOf("Today 125.0K tokens", "Chat 125.0K tokens"), formatBotSpendSegments(unpriced))
+        assertEquals(
+            BotSpendDisplay(amountSegments = listOf("Today 125.0K tokens", "Chat 125.0K tokens")),
+            formatBotSpendDisplay(unpriced),
+        )
 
         // 4. Mixed priced + unpriced keeps both visible.
         val mixed = BotSpend(
@@ -195,36 +198,81 @@ class BotWorkSpendUiLogicTest {
         )
         YuyuStrings.currentLocale = "en"
         assertEquals(
-            listOf("Today $3.50 + 40.0K tokens", "Chat $3.50 + 40.0K tokens"),
-            formatBotSpendSegments(mixed),
+            BotSpendDisplay(amountSegments = listOf("Today $3.50 + 40.0K tokens", "Chat $3.50 + 40.0K tokens")),
+            formatBotSpendDisplay(mixed),
         )
 
-        // 5. Empty spend with no missing hosts hides the entire row.
-        assertTrue(formatBotSpendSegments(BotSpend.EMPTY).isEmpty())
+        // 5. Empty spend with no missing hosts hides the entire block.
+        assertTrue(formatBotSpendDisplay(BotSpend.EMPTY).isEmpty)
 
-        // 6. Missing hosts with zero local spend still shows and never treats missing as 0.
-        val missingOnly = BotSpend(missingHosts = listOf("h2", "Linux Box"))
+        // 6. Missing hosts: one computer and multiple computers, both with amounts and alone without amounts.
         val resolved: (String) -> String = { raw ->
             resolveMissingSpendHostName(
                 raw = raw,
-                knownHostNamesById = mapOf("h2" to "Mac Mini"),
+                knownHostNamesById = mapOf("h2" to "Mac mini"),
                 botTargets = listOf(BotHostTarget(hostId = "h3", name = "Workstation")),
             )
         }
-        YuyuStrings.currentLocale = "zh-CN"
-        val zhMissingOnly = formatBotSpendSegments(missingOnly, resolved)
-        assertEquals(listOf("今天", "没算 Mac Mini、Linux Box"), zhMissingOnly)
-        assertTrue(zhMissingOnly.none { "$0" in it || "0 token" in it })
-        YuyuStrings.currentLocale = "en"
-        assertEquals(listOf("Today", "Excluding Mac Mini, Linux Box"), formatBotSpendSegments(missingOnly, resolved))
 
-        // 7. Missing host alongside real spend appends the exclusion note.
-        val withMissing = single.copy(missingHosts = listOf("h3"))
+        // 6a. One missing computer alongside amounts keeps the amount line separate from the note below.
+        val oneMissingWithSpend = single.copy(missingHosts = listOf("h3"))
         YuyuStrings.currentLocale = "zh-CN"
         assertEquals(
-            listOf("今天 $12.30", "对话 $8.10", "派出去的活 $4.20", "没算 Workstation"),
-            formatBotSpendSegments(withMissing, resolved),
+            BotSpendDisplay(
+                amountSegments = listOf("今天 $12.30", "对话 $8.10", "派出去的活 $4.20"),
+                missingNote = "Workstation 那边花的没算进来",
+            ),
+            formatBotSpendDisplay(oneMissingWithSpend, resolved),
         )
+        YuyuStrings.currentLocale = "en"
+        assertEquals(
+            BotSpendDisplay(
+                amountSegments = listOf("Today $12.30", "Chat $8.10", "Work $4.20"),
+                missingNote = "Spend on Workstation isn’t included",
+            ),
+            formatBotSpendDisplay(oneMissingWithSpend, resolved),
+        )
+
+        // 6b. Multiple missing computers alongside amounts.
+        val manyMissingWithSpend = single.copy(missingHosts = listOf("h2", "Linux Box"))
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals(
+            BotSpendDisplay(
+                amountSegments = listOf("今天 $12.30", "对话 $8.10", "派出去的活 $4.20"),
+                missingNote = "Mac mini 等 2 台电脑那边花的没算进来",
+            ),
+            formatBotSpendDisplay(manyMissingWithSpend, resolved),
+        )
+        YuyuStrings.currentLocale = "en"
+        assertEquals(
+            BotSpendDisplay(
+                amountSegments = listOf("Today $12.30", "Chat $8.10", "Work $4.20"),
+                missingNote = "Spend on 2 computers, including Mac mini, isn’t included",
+            ),
+            formatBotSpendDisplay(manyMissingWithSpend, resolved),
+        )
+
+        // 6c. Missing hosts with zero local spend show only the note (no amounts, no Today, no $0).
+        val oneMissingOnly = BotSpend(missingHosts = listOf("h2"))
+        YuyuStrings.currentLocale = "zh-CN"
+        val zhOneMissingOnly = formatBotSpendDisplay(oneMissingOnly, resolved)
+        assertFalse(zhOneMissingOnly.isEmpty)
+        assertTrue(zhOneMissingOnly.amountSegments.isEmpty())
+        assertEquals("Mac mini 那边花的没算进来", zhOneMissingOnly.missingNote)
+        YuyuStrings.currentLocale = "en"
+        val enOneMissingOnly = formatBotSpendDisplay(oneMissingOnly, resolved)
+        assertTrue(enOneMissingOnly.amountSegments.isEmpty())
+        assertEquals("Spend on Mac mini isn’t included", enOneMissingOnly.missingNote)
+
+        val manyMissingOnly = BotSpend(missingHosts = listOf("h2", "Linux Box", "h3"))
+        YuyuStrings.currentLocale = "zh-CN"
+        val zhManyMissingOnly = formatBotSpendDisplay(manyMissingOnly, resolved)
+        assertTrue(zhManyMissingOnly.amountSegments.isEmpty())
+        assertEquals("Mac mini 等 3 台电脑那边花的没算进来", zhManyMissingOnly.missingNote)
+        YuyuStrings.currentLocale = "en"
+        val enManyMissingOnly = formatBotSpendDisplay(manyMissingOnly, resolved)
+        assertTrue(enManyMissingOnly.amountSegments.isEmpty())
+        assertEquals("Spend on 3 computers, including Mac mini, isn’t included", enManyMissingOnly.missingNote)
     }
 
     @Test
