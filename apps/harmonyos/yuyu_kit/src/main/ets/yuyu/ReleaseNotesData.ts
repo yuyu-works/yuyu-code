@@ -12,6 +12,7 @@ export const HARMONY_RELEASE_NOTES: HarmonyReleaseNote[] = [
     version: "0.2.20",
     date: "2027-01-02",
     en: [
+      "Turn on Sound under Controls in Remote Desktop to hear what’s playing on the computer (the computer needs 0.2.20)",
       "In Remote Desktop, paste images from your phone onto the computer or copy them back to your phone (the computer needs 0.2.20)",
       "In Overview, choose Allow once or Deny for several low-risk permission requests at once",
       "Stop a workflow step or send it a message and it’ll wait for you to choose Keep going or Stop workflow (the computer needs 0.2.20)",
@@ -23,6 +24,7 @@ export const HARMONY_RELEASE_NOTES: HarmonyReleaseNote[] = [
       "The welcome screen no longer freezes when you open the app offline",
     ],
     zh: [
+      "在远程桌面的「操作」里打开「声音」，就能听到电脑正在播放的声音（电脑要 0.2.20）",
       "在远程桌面里，可以把手机上的图片贴到电脑上，也能从电脑复制回来（电脑要 0.2.20）",
       "「总览」里的低风险授权请求可以多选，一起「允许一次」或「拒绝」",
       "停下工作流的某一步或给它发消息后，这一步会等你选「接着做」或「停止工作流」（电脑要 0.2.20）",

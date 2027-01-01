@@ -3,6 +3,7 @@
     "version": "0.2.20",
     "date": "2027-01-02",
     "en": [
+      "In Remote Desktop, tap Controls and turn on Sound to hear audio from the computer (the computer needs 0.2.20)",
       "Copy and paste images between your Android device and your computer in Remote Desktop (the computer needs 0.2.20)",
       "Connect a mouse or trackpad to your tablet to move the pointer, right-click and scroll in Remote Desktop",
       "If you stop a workflow step or send it a message, it waits for you to choose Keep going or Stop workflow (the computer needs 0.2.20)",
@@ -14,6 +15,7 @@
       "When the quota runs out, choose Continue after reset or Stop for each agent"
     ],
     "zh": [
+      "在远程桌面里点「操作」，打开「声音」就能听到那台电脑的声音（电脑要 0.2.20）",
       "在远程桌面里，手机或平板可以和电脑互相复制粘贴图片（电脑要 0.2.20）",
       "平板接上鼠标或触控板，就能在远程桌面里移动指针、点右键和滚动",
       "在工作流里停下某一步或给它发消息，它会等你选「接着做」或「停止工作流」（电脑要 0.2.20）",
