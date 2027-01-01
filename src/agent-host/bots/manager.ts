@@ -1139,6 +1139,7 @@ export class BotManager {
       autoArchivingWork: this.autoArchivingWork,
       cleanedUndeliveredWorktrees: this.cleanedUndeliveredWorktrees,
       deliveryCleanupFailures: this.deliveryCleanupFailures,
+      deliveryRechecks: this.deliveryRechecks,
       lastWorkTurnEndedAt: this.lastWorkTurnEndedAt,
       goesOn: (request) => this.goesOn(request),
       isSessionUnreadable: (request) => this.isSessionUnreadable(request),
@@ -1933,11 +1934,13 @@ export class BotManager {
       this.siblingOpeningTurns.add(sessionId)
     }
     this.deliveryActions.heldCleanups.restore(runtime.heldCleanups)
+    this.deliveryActions.restoreRechecks(runtime.deliveryRechecks)
   }
 
   private runtimeSnapshot(): BotRuntimeState {
     const byBot = <T, U>(map: Map<string, T>, pick: (value: T) => U): Record<string, U> =>
       Object.fromEntries([...map.entries()].map(([key, value]) => [key, pick(value)]))
+    const deliveryRechecks = this.deliveryActions.snapshotRechecks()
     return {
       pendingReports: byBot(this.pendingReports, (items) => items.map((r) => r.id)),
       unattendedRounds: byBot(this.unattendedRounds, (n) => n),
@@ -1955,6 +1958,7 @@ export class BotManager {
       siblingBriefs: byBot(this.siblingBriefs, (value) => ({ ...value })),
       siblingOpeningTurns: [...this.siblingOpeningTurns],
       heldCleanups: this.deliveryActions.heldCleanups.snapshot(),
+      ...(Object.keys(deliveryRechecks).length > 0 ? { deliveryRechecks } : {}),
     }
   }
 
@@ -2061,11 +2065,9 @@ export class BotManager {
     this.deliverySweepTimer = null
     if (this.finishedWorkTimer) clearTimeout(this.finishedWorkTimer)
     this.finishedWorkTimer = null
-    this.deliveryActions.clearRetryState()
     this.deliveryActions.heldCleanups.stop()
     this.deliveryTriage.clearAll()
     this.targets.invalidateRemoteTargets()
-    this.deliveryCleanupFailures.clear()
     this.finishingRequests.clear()
     this.reportingRequests.clear()
     this.autoArchivingWork.clear()
@@ -2095,6 +2097,8 @@ export class BotManager {
     if (flushRuntime) {
       void this.saveRuntimeNow({ force: true, webhookDeliveries: olderCalls })
     }
+    this.deliveryActions.clearRetryState()
+    this.deliveryCleanupFailures.clear()
     this.pendingReports.clear()
     this.channelReplies.clear()
     this.temporaryGrants.clear()
@@ -7448,7 +7452,7 @@ export class BotManager {
         this.heldAnswers.delete(reqId)
         this.pendingRework.delete(reqId)
         this.wakeBoundaries.delete(reqId)
-        this.deliveryCleanupFailures.delete(reqId)
+        this.deliveryActions.forgetRequest(reqId)
         this.requests.delete(reqId)
       }
     }
@@ -14195,6 +14199,7 @@ export class BotManager {
     this.wakeBoundaries.delete(request.id)
     this.lastWaitingProbeFailure.delete(request.id)
     this.cleanedUndeliveredWorktrees.delete(request.id)
+    this.deliveryActions.resetRequest(request.id)
     this.releaseStartupAutoResumeSlot(request.id)
     delete request.delivery
     delete request.worktreeBase
@@ -14698,7 +14703,7 @@ export class BotManager {
   async retryPending(requestId: string): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([requestId])
-    this.deliveryCleanupFailures.delete(requestId)
+    this.deliveryActions.resetRequest(requestId)
     const request = this.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
     if (request.pendingRemoteStop) await this.remoteReconciler.ensureSaved()
@@ -15545,6 +15550,7 @@ export class BotManager {
     }
     this.lastWaitingProbeFailure.delete(request.id)
     this.cleanedUndeliveredWorktrees.delete(request.id)
+    this.deliveryActions.resetRequest(request.id)
     this.releaseStartupAutoResumeSlot(request.id)
 
     const wasRunningUnarchived =
@@ -16373,6 +16379,7 @@ export class BotManager {
     this.reportingRequests.delete(req.id)
     this.autoArchivingWork.delete(req.id)
     this.cleanedUndeliveredWorktrees.delete(req.id)
+    this.deliveryActions.forgetRequest(req.id)
     this.lastWorkTurnEndedAt.delete(req.id)
     this.requests.delete(req.id)
     return releasedStartupSlot
@@ -20274,6 +20281,7 @@ export class BotManager {
           this.knownTurnEnd(request) ?? (request.targetHostId === null ? request.endedAt : null)
         if (prevEnded === null || update.lastTurnEndedAt > prevEnded) {
           this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
+          this.deliveryActions.resetRequest(request.id)
           if (
             request.delivery &&
             request.delivery.cleanedAt === undefined &&
@@ -20770,6 +20778,7 @@ export class BotManager {
       this.syncMainDispatchCard(bot, request)
       if (request.delivery) this.syncDeliveryCard(bot, request)
       this.emitRequest(request)
+      this.deliveryActions.resetRequest(request.id)
       if (request.delivery) void this.deliveryActions.cleanUpDelivery(request)
       else if (request.worktree) {
         void this.deliveryActions.cleanUpUndelivered(
@@ -21015,6 +21024,7 @@ export class BotManager {
     const delivery = deliveryFromReport(previous, report, change, this.now(), fallbackBase)
     if (delivery.base && !request.worktreeBase) request.worktreeBase = delivery.base
     request.delivery = delivery
+    this.deliveryActions.resetRequest(request.id)
     this.deliveryTriage.clear(request.id)
     this.touchRequest(request)
     this.workStall.syncWorkStallMonitor(request, { deliveryReported: true })
@@ -21127,6 +21137,7 @@ export class BotManager {
       ...(prior?.stoppedAt !== undefined ? { stoppedAt: prior.stoppedAt } : {}),
       ...(keepTriaging ? { triaging: true as const } : {}),
     }
+    this.deliveryActions.resetRequest(latest.id)
     if (resolvedBase && !latest.worktreeBase) latest.worktreeBase = resolvedBase
     this.touchRequest(latest)
     await this.persistRequests()
@@ -21194,6 +21205,7 @@ export class BotManager {
       ) {
         return 'gone'
       }
+      options.onRemoteFailure?.(answer)
       if (answer.code !== 'not_found' && answer.code !== 'outdated') options.onUnread?.()
       return 'kept'
     }
@@ -21206,43 +21218,24 @@ export class BotManager {
     return 'kept'
   }
 
-  /**
-   * Local recheck of other uncleaned delivered cards in the same project. It inspects each of
-   * their worktrees, so work that ends meanwhile gets one more pass instead of one beside it.
-   */
-  private async recheckProjectDeliveries(
+  /** Coalesced, throttled recheck of other uncleaned deliveries in the same project. */
+  private recheckProjectDeliveries(
     projectPath: string,
     targetHostId: string | null,
     excludeRequestId?: string,
   ): Promise<void> {
-    if (this.disposed || !projectPath) return
-    const key = `${targetHostId ?? ''}\0${pathKey(projectPath, this.deps.platform)}`
-    if (this.deliveryRechecks.has(key)) {
-      this.deliveryRechecks.set(key, true)
-      return
-    }
-    this.deliveryRechecks.set(key, false)
-    try {
-      await this.recheckProjectDeliveriesOnce(projectPath, targetHostId, excludeRequestId)
-      while (this.deliveryRechecks.get(key) && !this.disposed) {
-        this.deliveryRechecks.set(key, false)
-        await this.recheckProjectDeliveriesOnce(projectPath, targetHostId)
-      }
-    } finally {
-      this.deliveryRechecks.delete(key)
-    }
-  }
-
-  private async recheckProjectDeliveriesOnce(
-    projectPath: string,
-    targetHostId: string | null,
-    excludeRequestId?: string,
-  ): Promise<void> {
-    await this.deliveryActions.recheckProjectDeliveriesOnce(
+    return this.deliveryActions.recheckProjectDeliveries(
       projectPath,
       targetHostId,
       excludeRequestId,
     )
+  }
+
+  /** Immediately checks one delivery regardless of backoff. */
+  async recheckDelivery(requestId: string): Promise<BotRequest | null> {
+    await this.load()
+    await this.requests.recall([requestId])
+    return this.deliveryActions.recheckDelivery(requestId, { fresh: true })
   }
 
   /** Tells a work session on another computer what the user answered on its delivery card. */

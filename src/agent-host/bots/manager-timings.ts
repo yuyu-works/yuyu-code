@@ -20,6 +20,38 @@ export const RUNTIME_SAVE_MS = 200
 /** How often delivered work is checked for a merged change whose worktree can go. */
 export const DELIVERY_SWEEP_EVERY_MS = 15 * 60_000
 
+/** Backoff steps after a delivery check sees the change is still kept with no state change. */
+export const DELIVERY_KEPT_BACKOFF_MS = [
+  15 * 60_000,
+  60 * 60_000,
+  4 * 60 * 60_000,
+  24 * 60 * 60_000,
+] as const
+
+/** Backoff steps when the work's peer computer is offline; never stops permanently. */
+export const DELIVERY_OFFLINE_BACKOFF_MS = [
+  5 * 60_000,
+  15 * 60_000,
+  60 * 60_000,
+  4 * 60 * 60_000,
+] as const
+
+/** Backoff steps when the peer reports the work session is missing. */
+export const DELIVERY_NOT_FOUND_BACKOFF_MS = [
+  60 * 60_000,
+  4 * 60 * 60_000,
+  24 * 60 * 60_000,
+] as const
+
+/** Minimum interval between turn-end sibling rechecks for the same project and host. */
+export const DELIVERY_PROJECT_RECHECK_COOLDOWN_MS = 5 * 60_000
+
+/** How many overdue/untracked deliveries may be checked immediately on startup before staggering. */
+export const DELIVERY_RESTART_STAGGER_BATCH = 5
+
+/** Upper bound on startup stagger delay so overdue work is still checked well within a day. */
+export const DELIVERY_RESTART_STAGGER_MAX_MS = 6 * 60 * 60_000
+
 /** How often a cleanup something held up is checked for the end of that. */
 export const HELD_CLEANUP_CHECK_MS = 5_000
 

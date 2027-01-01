@@ -820,7 +820,7 @@ describe('work merged into another branch than the project sits on', () => {
     expect(h.left(work)).toEqual(KEPT)
 
     project.mergeInto('dev', work.branch, how)
-    await h.round()
+    await h.round(HOUR)
     expect(h.left(work)).toEqual(GONE)
     expect((await h.request(work)).archivedAt).not.toBeNull()
     expect(git(project.repo, 'show', 'origin/dev:work.txt')).toBe('work')
@@ -837,7 +837,7 @@ describe('work merged into another branch than the project sits on', () => {
     await h.round()
     expect(inspect).toHaveBeenCalledOnce()
     project.mergeInto('dev', work.branch)
-    await h.round()
+    await h.round(HOUR)
     expect(h.left(work)).toEqual(GONE)
     expect(botDeliveryMerged((await h.request(work)).delivery)).toBe(true)
   })
@@ -1245,7 +1245,7 @@ describe('work merged into another branch than the project sits on', () => {
     const { entries } = await h.sessions.snapshot(work.sessionId)
     expect(entries.filter((entry) => entry.kind === 'notice')).toHaveLength(1)
     await plugIn()
-    await h.round()
+    await h.round(4 * HOUR)
     expect(h.left(work)).toEqual(GONE)
   })
 
@@ -1275,14 +1275,14 @@ describe('work merged into another branch than the project sits on', () => {
 
     // Merging only one repository still keeps the multi-repo worktree.
     project.mergeInto('api', 'dev', work.branch)
-    await h.round()
+    await h.round(HOUR)
     expect(h.left(work)).toEqual(KEPT)
     expect(botDeliveryMerged((await h.request(work)).delivery)).toBe(false)
 
     // Once every repository is merged on its remote, one sweep fetches both, removes the worktree,
     // and marks the delivery merged and cleaned.
     project.mergeInto('web', 'dev', work.branch)
-    await h.round()
+    await h.round(4 * HOUR)
     expect(h.left(work)).toEqual(GONE)
     const settled = await h.request(work)
     expect(botDeliveryMerged(settled.delivery)).toBe(true)

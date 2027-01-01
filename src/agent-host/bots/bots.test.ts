@@ -63,6 +63,7 @@ import { parseStoredAvatarRig } from '@shared/avatar-rig'
 import { AvatarPackStore } from './avatar-packs'
 import { QuietBotManager as BotManager } from '../testing/bot-manager'
 import type { ChannelInbound } from './channel-inbound'
+import { DELIVERY_SWEEP_EVERY_MS } from './manager-timings'
 import { legacyView } from './grants'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { BotStorage, expectedMoveChecks } from './storage'
@@ -17153,10 +17154,12 @@ describe('Bot cross-agent model fallback guard (#5092)', () => {
       { base: string; added: number; removed: number; files: number; uncommitted: number }
     >()
     const removeCalls: Array<{ sessionId: string; why: string }> = []
+    let clock = Date.UTC(2027, 0, 1, 10, 0, 0)
     const mgr = new BotManager({
       userDataPath: tmp,
       platform: 'darwin',
       hostName: () => 'Local Mac',
+      now: () => clock,
       settings: () => makeHostSettings(),
       projects: () => [
         {
@@ -17224,7 +17227,8 @@ describe('Bot cross-agent model fallback guard (#5092)', () => {
       expect(botDeliveryMerged(latestA.delivery)).toBe(false)
 
       // 2. Work B runs in the same project, cherry-picks A, merges to main, and reports merge: done.
-      // Work A's worktree is kept due to another open session (`merged_kept`), yet Work A converges immediately!
+      // Once Work A's first backoff elapses, Work A's worktree is kept (`merged_kept`), yet Work A converges!
+      clock += DELIVERY_SWEEP_EVERY_MS
       const workB = await mgr.dispatch({
         botId: bot.id,
         targetHostId: null,

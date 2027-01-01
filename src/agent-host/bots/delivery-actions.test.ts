@@ -263,6 +263,7 @@ async function startHost(
     ...(options.fetchProject ? { fetchProject: options.fetchProject } : {}),
     emit: () => {},
     log: () => {},
+    now: () => Date.now() + elapsed,
     reportDebounceMs: 1,
   })
   await sessions.load()
@@ -591,8 +592,9 @@ describe(
       expect(h.sessions.summary(w1.sessionId).archivedAt).toBeNull()
       expect(h.sessions.summary(w2.sessionId).archivedAt).toBeNull()
 
-      // 2. Once fetch succeeds, one sweep fetches the project at most once and settles both worktrees.
+      // 2. Once fetch succeeds, the next sweep fetches the project at most once and settles both worktrees.
       shouldFailFetch = false
+      h.pass(DELIVERY_SWEEP_EVERY_MS)
       fetchProject.mockClear()
       await h.sweepDeliveries()
       expect(fetchProject).toHaveBeenCalledTimes(1)

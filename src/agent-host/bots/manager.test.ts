@@ -2115,7 +2115,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     expect(internal.requests.get('req-timeout')?.delivery?.cleanedAt).toBe(clock)
   })
 
-  it('runs one recheck per project at a time, with one more pass for those asked meanwhile (#8965)', async () => {
+  it('coalesces concurrent project rechecks into a single pass without repeating kept deliveries (#8965)', async () => {
     const clock = 1_500_000_000
     let release = (): void => {}
     const gate = new Promise<void>((resolve) => {
@@ -2184,7 +2184,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     expect(removeCalls).toEqual(['sess-one'])
     release()
     await Promise.all(passes)
-    expect(removeCalls).toEqual(['sess-one', 'sess-two', 'sess-one', 'sess-two'])
+    expect(removeCalls).toEqual(['sess-one', 'sess-two'])
   })
 
   it('stops retrying immediately on permanent errors while healthy projects continue sweeping', async () => {
@@ -2894,6 +2894,7 @@ describe('BotManager auto-archive finished Bot work (#7038)', () => {
 
     // Once merged and worktree removed via sweepDeliveries, it auto-archives automatically.
     worktreeOutcomes.set(pendingSid, 'removed')
+    clock += DELIVERY_SWEEP_EVERY_MS
     await (
       manager as unknown as { deliveryActions: { sweepDeliveries: () => Promise<void> } }
     ).deliveryActions.sweepDeliveries()
