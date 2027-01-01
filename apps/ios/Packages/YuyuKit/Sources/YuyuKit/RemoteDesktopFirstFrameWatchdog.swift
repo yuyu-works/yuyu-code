@@ -373,7 +373,7 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     }
     let target = selection ?? preferred(in: list)
     let correction = target == index ? nil : target
-    if correction == activeIndex, awaitingFrame, !missing,
+    if correction == activeIndex, awaitingFrame, pendingReply != nil, !missing,
       previous?.id == list.first(where: { $0.index == activeIndex })?.id
     {
       displays = list
