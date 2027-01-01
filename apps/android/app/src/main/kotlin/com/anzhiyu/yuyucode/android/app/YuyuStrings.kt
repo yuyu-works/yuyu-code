@@ -1344,7 +1344,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(29116).apply {
+        HashMap<String, String>(29118).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -14453,6 +14453,7 @@ object YuyuStrings {
         m["This spreadsheet has no sheets yet."] = "这个表格还没有工作表。"
         m["This step can't start yet."] = "此步骤暂无法开始。"
         m["This step changed. Review it before allowing another round."] = "步骤有变化，请核对后再允许退回。"
+        m["This step has changed"] = "这一步已经变了"
         m["This step is blocked"] = "此步骤受阻"
         m["This step is pinned to %@ (%@), which is outside this task's locked Auto candidate pool. Adjust the pool, pin an in-pool model, or switch this step back to Auto."] = "该步骤固定了 %1\$@（%2\$@），但不在本次任务锁定的 Auto 候选池中。请调整候选池、改选池内模型或切回 Auto。"
         m["This step is stuck"] = "此步骤已卡住"
@@ -14560,10 +14561,10 @@ object YuyuStrings {
         m["To connect without the relay, Kettu talks to your computer directly on this Wi-Fi or VPN. iOS will ask to allow that next."] = "为了不经过中继连接，鱼鱼 Code 会在这个 Wi-Fi 或 VPN 中直接与你的电脑通信。接下来 iOS 会询问是否允许。"
         m["To do"] = "待做"
         m["to everyone"] = "发给所有人"
-        m["To fix the flaky streak test"] = "为了修好时好时坏的连续天数测试"
     }
 
     private fun fillChunk52(m: MutableMap<String, String>) {
+        m["To fix the flaky streak test"] = "为了修好时好时坏的连续天数测试"
         m["To ignore the limit and continue, use your computer."] = "要忽略限额继续，请到电脑上处理。"
         m["To kettu.page, following each new version"] = "自动发布每个新版本"
         m["To look at"] = "可以看看"
@@ -14813,10 +14814,10 @@ object YuyuStrings {
         m["UDP traffic appears to be blocked by a firewall or network policy (no STUN responses were received)."] = "检测到当前网络可能封锁了 UDP 出站流量（未收到任何 STUN 响应）。"
         m["Ultracode"] = "Ultracode"
         m["Unable to install app"] = "无法安装应用"
-        m["Unable to open install permission settings on this device."] = "无法在此设备上打开安装未知应用权限设置。"
     }
 
     private fun fillChunk53(m: MutableMap<String, String>) {
+        m["Unable to open install permission settings on this device."] = "无法在此设备上打开安装未知应用权限设置。"
         m["Unable to open remote desktop."] = "无法打开远程桌面。"
         m["Unable to prepare APK for installation."] = "无法准备 APK 安装文件。"
         m["Unable to share file"] = "无法分享文件"
@@ -15066,10 +15067,10 @@ object YuyuStrings {
         m["Upload allowed"] = "已允许上传"
         m["Upload denied"] = "已拒绝上传"
         m["Upload failed"] = "上传失败"
-        m["Upload files to the host"] = "选择一个或多个文件上传到电脑"
     }
 
     private fun fillChunk54(m: MutableMap<String, String>) {
+        m["Upload files to the host"] = "选择一个或多个文件上传到电脑"
         m["Upload local files"] = "上传本地文件"
         m["upload local files to"] = "上传本地文件到"
         m["Upload local files to %@"] = "上传本地文件到 %@"
@@ -15319,10 +15320,10 @@ object YuyuStrings {
         m["View public page"] = "查看公开主页"
         m["View pull request"] = "查看 pull request"
         m["View raw JSON"] = "查看原始 JSON"
-        m["View repository"] = "查看仓库"
     }
 
     private fun fillChunk55(m: MutableMap<String, String>) {
+        m["View repository"] = "查看仓库"
         m["View result"] = "查看结果"
         m["View running now"] = "查看正在工作"
         m["View update"] = "查看更新"
@@ -15572,10 +15573,10 @@ object YuyuStrings {
         m["What it made"] = "做好的东西"
         m["What it may do"] = "它可以做什么"
         m["What it needs"] = "需要什么"
-        m["What it runs"] = "运行方式"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["What it runs"] = "运行方式"
         m["What it tells agents"] = "它给智能体的说明"
         m["What its runs may do without asking. Nothing runs until you create the routine."] = "它的运行不用问就能做的事。创建定时任务之前什么都不会运行。"
         m["What its script can do"] = "它的脚本可以做什么"
@@ -15825,10 +15826,10 @@ object YuyuStrings {
         m["Works on %@ in the project folder"] = "在项目文件夹里的 %@ 上工作"
         m["Works on its own branch and folder."] = "在自己的分支和文件夹里工作。"
         m["Works on its own branch and folder. Kettu names the branch when you send."] = "在自己的分支和文件夹里工作。发送时鱼鱼 Code 会给分支命名。"
-        m["Works once, for %@ more"] = "仅可使用一次，剩余 %@"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["Works once, for %@ more"] = "仅可使用一次，剩余 %@"
         m["Works right away for the agents you choose."] = "你选的智能体马上就能用。"
         m["Works with"] = "适用于"
         m["Works with the computers you pair"] = "可配合你配对的电脑使用"
@@ -16078,10 +16079,10 @@ object YuyuStrings {
         m["Your name, photo and email are changed on kettu.sh."] = "你的名字、头像和邮箱在 code.anzhiyu.com 上修改。"
         m["Your next message creates a new worktree from the latest default branch"] = "下一条消息会基于最新默认分支自动新建工作树继续"
         m["Your note"] = "你的批注"
-        m["Your other computers show up here once the relay answers."] = "中继有回应后，你的其他电脑会显示在这里。"
     }
 
     private fun fillChunk58(m: MutableMap<String, String>) {
+        m["Your other computers show up here once the relay answers."] = "中继有回应后，你的其他电脑会显示在这里。"
         m["Your other computers show up here while the Kettu relay is on for this %@."] = "这台 %@ 开着鱼鱼 Code 中继时，你的其他电脑会显示在这里。"
         m["Your other computers show up here while the Kettu relay is on for this device."] = "当这台设备开启鱼鱼 Code 中继时，你的其他电脑会显示在这里。"
         m["Your other devices find this computer, and it asks you each time"] = "你的其他设备能找到这台电脑，每次都会先问你"
