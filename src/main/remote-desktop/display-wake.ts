@@ -10,6 +10,7 @@ import {
   type SpawnOptions,
 } from 'node:child_process'
 import { promisify } from 'node:util'
+import type { ViewerRecord } from './host-viewer'
 
 const execFileAsync = promisify(nodeExecFile)
 
@@ -35,6 +36,53 @@ export interface DisplaySleepBlocker {
   start(): number
   stop(id: number): void
   isStarted?(id: number): boolean
+}
+
+/** Hold one power assertion while at least one viewer is streaming. */
+export class ViewerDisplaySleep {
+  private id: number | null = null
+
+  constructor(
+    private readonly viewers: ReadonlyMap<
+      string,
+      Pick<ViewerRecord, 'viewerId' | 'closing' | 'paused'>
+    >,
+    private readonly blocker?: DisplaySleepBlocker,
+  ) {}
+
+  hasActiveUnpausedViewer(excludeViewerId?: string): boolean {
+    for (const viewer of this.viewers.values()) {
+      if (excludeViewerId && viewer.viewerId === excludeViewerId) continue
+      if (!viewer.closing && !viewer.paused) return true
+    }
+    return false
+  }
+
+  sync(disposed: boolean): void {
+    if (!this.blocker) return
+    const shouldHold = !disposed && this.hasActiveUnpausedViewer()
+    if (shouldHold) {
+      if (this.id === null) {
+        try {
+          this.id = this.blocker.start()
+        } catch {
+          // Never fail viewer streaming if the OS power-save assertion cannot be acquired.
+        }
+      }
+      return
+    }
+    if (this.id !== null) {
+      const id = this.id
+      this.id = null
+      try {
+        if (!this.blocker.isStarted || this.blocker.isStarted(id)) {
+          this.blocker.stop(id)
+        }
+      } catch {
+        // Ignore power-save release failures during teardown.
+      }
+    }
+  }
 }
 
 export type DisplayWakeSpawn = (

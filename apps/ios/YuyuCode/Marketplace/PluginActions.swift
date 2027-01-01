@@ -322,6 +322,15 @@ extension MarketplaceModel {
     }
     let outcome: Result<CheckResult, Error> =
       await runPluginSerial(plugin.id) {
+        @MainActor func resolveUncertain(_ error: Error) -> Result<CheckResult, Error> {
+          guard batch?.current != false, PendingSend.mayHaveArrived(error) else { return .failure(error) }
+          let latest = self.kettuPlugins.plugin(plugin.id)
+          let resolved = MarketUpdateOutcome.forPluginUpdate(before: plugin, after: latest)
+          if resolved == .needsConfirmation || resolved == .updated {
+            return .success(CheckResult(plugin: latest, outcome: resolved))
+          }
+          return .failure(error)
+        }
         do {
           guard batch?.current != false else { throw CancellationError() }
           if batch != nil, let latest = self.kettuPlugins.plugin(plugin.id), latest.held != nil {
@@ -349,7 +358,8 @@ extension MarketplaceModel {
             }
             self.kettuPlugins.keep(applied)
             return .success(
-              CheckResult(plugin: applied, outcome: MarketUpdateOutcome.forPluginUpdate(before: plugin, after: applied)))
+              CheckResult(plugin: applied, outcome: MarketUpdateOutcome.forPluginUpdate(before: plugin, after: applied))
+            )
           } catch let error as HostRequestError where error.code == "conflict" || error.code == "restricted" {
             guard batch?.current != false else { throw CancellationError() }
             await self.kettuPlugins.load(batch: batch)
@@ -361,10 +371,10 @@ extension MarketplaceModel {
             }
             return .failure(error)
           } catch {
-            return .failure(error)
+            return resolveUncertain(error)
           }
         } catch {
-          return .failure(error)
+          return resolveUncertain(error)
         }
       }
     do {

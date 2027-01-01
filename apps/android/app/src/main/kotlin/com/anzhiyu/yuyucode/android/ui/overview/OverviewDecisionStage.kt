@@ -64,6 +64,8 @@ import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.canOpenBotOnHost
+import com.anzhiyu.yuyucode.android.app.isUnpairedTaskQuestionReply
 import com.anzhiyu.yuyucode.android.app.permissionOptionId
 import com.anzhiyu.yuyucode.android.app.work
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -84,6 +86,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
+import com.anzhiyu.yuyucode.android.ui.common.ProvideThreadRefs
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
@@ -108,6 +111,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
 import com.anzhiyu.yuyucode.android.ui.requests.rememberCardScrollState
 import com.anzhiyu.yuyucode.android.ui.session.rememberLinkedText
 import com.anzhiyu.yuyucode.android.ui.tasks.checkTaskAnswer
+import com.anzhiyu.yuyucode.android.ui.workflow.conversationRoute
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
@@ -280,13 +284,15 @@ internal fun OverviewDecisionStage(
     var busy by remember(item.key) { mutableStateOf(false) }
     var inlineError by remember(item.key) { mutableStateOf<String?>(null) }
 
-    val row = remember(item, allHostStates, requestSnapshot, answersByHost) {
+    val botHomeSnapshots = rememberBotHomeHostSnapshots(allHostStates)
+    val row = remember(item, allHostStates, requestSnapshot, answersByHost, botHomeSnapshots) {
         buildReviewRowPresentation(
             item = item,
             allHostStates = allHostStates,
             snapshot = requestSnapshot,
             answersByHost = answersByHost,
             showHost = allHostStates.size > 1,
+            botHomeSnapshots = botHomeSnapshots,
         )
     }
 
@@ -307,7 +313,21 @@ internal fun OverviewDecisionStage(
         is OverviewReviewItem.BotWorktreeDelivery -> item.request.projectPath
         is OverviewReviewItem.InboxMessage -> item.item.projectPath.orEmpty()
     }
-    val sessionOutputs: SessionOutputs? = sessionId?.let { outputsByHost[item.host.id]?.get(it) }
+    val deliveryHost = if (item is OverviewReviewItem.BotWorktreeDelivery) {
+        resolveDeliverySessionHost(item, allHostStates, app::hostById)
+    } else {
+        null
+    }
+    val contextHost: HostModel? = if (deliveryHost != null) deliveryHost.host else item.host
+    val contextHostState: HostUiState? = if (deliveryHost != null) deliveryHost.hostState else item.hostState
+    val extraContextOutputs = if (contextHost != null && contextHost.id !in outputsByHost) {
+        contextHost.sessionOutputs.collectAsState().value
+    } else {
+        null
+    }
+    val sessionOutputs: SessionOutputs? = sessionId?.let { sid ->
+        contextHost?.let { target -> (outputsByHost[target.id] ?: extraContextOutputs)?.get(sid) }
+    }
     val cachedTaskView: TaskView? = taskId?.let { requestSnapshot.taskViewFor(item.host.id, it) }
 
     val contextArtifacts: List<AgentInboxArtifact> = remember(item, sessionOutputs, cachedTaskView) {
@@ -345,10 +365,14 @@ internal fun OverviewDecisionStage(
     }
     val hasThread = sessionId != null || taskId != null
 
-    val contextSubject = remember(item, sessionId, taskId, projectPath, contextArtifacts, deliveryInfo) {
+    val contextSubject: OverviewContextSubject? = remember(
+        item, contextHost, contextHostState, sessionId, taskId, projectPath, contextArtifacts, deliveryInfo,
+    ) {
+        val targetHost = contextHost ?: return@remember null
+        val targetState = contextHostState ?: return@remember null
         OverviewContextSubject(
-            host = item.host,
-            hostState = item.hostState,
+            host = targetHost,
+            hostState = targetState,
             sessionId = sessionId,
             taskId = taskId,
             projectPath = projectPath,
@@ -359,52 +383,58 @@ internal fun OverviewDecisionStage(
     }
 
     val langVersion = LocalLanguageVersion.current
-    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(item, allHostStates, requestSnapshot, langVersion) {
+    val openSourceLabelAndAction: Pair<String, () -> Unit>? = remember(
+        item, allHostStates, requestSnapshot, langVersion, deliveryHost,
+    ) {
         when (item) {
             is OverviewReviewItem.Blocking -> {
                 val taskKind = item.entry.needItem.kind as? NeedItem.Kind.Task
                 val taskView = taskKind?.let { requestSnapshot.taskViewFor(item.host.id, it.task.id) }
-                val route = item.entry.needItem.openRoute(allHostStates, taskView)
-                val label = when (item.entry.needItem.kind) {
-                    is NeedItem.Kind.Task -> {
-                        val isQuestionReply = route is AppRoute.Session
-                        if (isQuestionReply) YuyuStrings.t("Open session to reply") else YuyuStrings.t("Open task")
+                if (item.entry.needItem.isUnpairedTaskQuestionReply(allHostStates, taskView)) {
+                    YuyuStrings.t("Open session to reply") to {
+                        app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
                     }
-                    is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
-                    else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) {
-                        YuyuStrings.t("Open Bot")
-                    } else {
-                        YuyuStrings.t("Open session")
+                } else {
+                    val route = item.entry.needItem.openRoute(allHostStates, taskView)
+                    val label = when (item.entry.needItem.kind) {
+                        is NeedItem.Kind.Task -> {
+                            val isQuestionReply = route is AppRoute.Session
+                            if (isQuestionReply) YuyuStrings.t("Open session to reply") else YuyuStrings.t("Open task")
+                        }
+                        is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
+                        else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates[it.hostId].canOpenBotOnHost(it.botId) } == true) {
+                            YuyuStrings.t("Open Bot")
+                        } else {
+                            YuyuStrings.t("Open session")
+                        }
                     }
+                    label to { onNavigate(route) }
                 }
-                label to { onNavigate(route) }
             }
             is OverviewReviewItem.BotWorktreeDelivery -> {
-                val req = item.request
-                val sid = req.sessionId
-                val route = if (sid != null) {
-                    AppRoute.Session(SessionRef(item.host.id, sid))
-                } else {
-                    AppRoute.BotPage(item.host.id, req.botId)
+                val (label, action) = resolveDeliverySourceAction(item, allHostStates, app::hostById)
+                label to {
+                    when (action) {
+                        is OverviewSourceAction.Navigate -> onNavigate(action.route)
+                        OverviewSourceAction.UnpairedTarget ->
+                            app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+                        OverviewSourceAction.None -> Unit
+                    }
                 }
-                val label = if (sid != null) YuyuStrings.t("Open session") else YuyuStrings.t("Open Bot")
-                label to { onNavigate(route) }
             }
             is OverviewReviewItem.InboxMessage -> {
-                val msg = item.item
-                val msgTaskId = msg.taskId
-                val msgBotId = msg.botId
-                val route = when {
-                    !msgTaskId.isNullOrBlank() -> AppRoute.Task(TaskRef(item.host.id, msgTaskId))
-                    msg.sessionId.isNotBlank() -> AppRoute.Session(SessionRef(item.host.id, msg.sessionId))
-                    !msgBotId.isNullOrBlank() -> AppRoute.BotPage(item.host.id, msgBotId)
-                    else -> null
+                resolveInboxMessageSourceAction(item) { host, session ->
+                    app.conversationRoute(host, session)
+                }?.let { (label, action) ->
+                    label to {
+                        when (action) {
+                            is OverviewSourceAction.Navigate -> onNavigate(action.route)
+                            OverviewSourceAction.UnpairedTarget ->
+                                app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+                            OverviewSourceAction.None -> Unit
+                        }
+                    }
                 }
-                val label = when {
-                    !msgTaskId.isNullOrBlank() -> YuyuStrings.t("Open task")
-                    else -> YuyuStrings.t("Open session")
-                }
-                label to { route?.let(onNavigate) }
             }
         }
     }
@@ -449,7 +479,7 @@ internal fun OverviewDecisionStage(
 
     fun openLink(url: String) {
         contextSheetTab = null
-        app.openOverviewLink(url, item.host.id) { pendingExternalUrl = it }
+        app.openOverviewLink(url, contextHost?.id ?: item.host.id) { pendingExternalUrl = it }
     }
 
     val writing by rememberImeVisibleState()
@@ -463,6 +493,7 @@ internal fun OverviewDecisionStage(
     )
 
     val folds = remember(item.key) { RequestFolds() }
+    ProvideThreadRefs(app = app, host = item.host, onNavigate = onNavigate) {
     RequestFoldsScope(folds) {
     Column(
         modifier = modifier
@@ -475,11 +506,11 @@ internal fun OverviewDecisionStage(
             embeddedInSplit = embeddedInSplit,
             currentIndex = currentIndex,
             totalCount = totalCount,
-            openSourceLabel = openSourceLabelAndAction.first,
+            openSourceLabel = openSourceLabelAndAction?.first,
             onBack = onBack,
             onPrev = { onStep(-1) },
             onNext = { onStep(1) },
-            onOpenSource = openSourceLabelAndAction.second,
+            onOpenSource = openSourceLabelAndAction?.second,
         )
 
         // Single flat scrollable reading surface
@@ -514,7 +545,7 @@ internal fun OverviewDecisionStage(
                     isBusy = { busy },
                     onBusyChange = { busy = it },
                     onError = { inlineError = it },
-                    onOpenSource = openSourceLabelAndAction.second,
+                    onOpenSource = openSourceLabelAndAction?.second ?: {},
                     onOpenLink = ::openLink,
                     onNavigate = onNavigate,
                     onResolved = { label, undoSid ->
@@ -564,7 +595,7 @@ internal fun OverviewDecisionStage(
             if (item is OverviewReviewItem.InboxMessage && thread != null) {
                 InboxDetailPage(
                     app, item, thread, tracker, onSelectMessage, ::openLink,
-                    openSourceLabelAndAction.second, onShowToast, nowMs,
+                    openSourceLabelAndAction?.second, onShowToast, nowMs,
                 )
             }
 
@@ -573,19 +604,21 @@ internal fun OverviewDecisionStage(
             }
 
             // Context chips row (Changes diff / Artifacts / Recent thread)
-            ReviewContextChipsRow(
-                diffFileCount = diffFileCount,
-                diffAdded = diffAdded,
-                diffRemoved = diffRemoved,
-                artifacts = contextArtifacts,
-                hasThread = hasThread,
-                onOpenDiff = { contextSheetTab = OverviewContextTab.Diff },
-                onOpenArtifact = { artId ->
-                    contextSheetArtifactId = artId
-                    contextSheetTab = OverviewContextTab.Artifact
-                },
-                onOpenThread = { contextSheetTab = OverviewContextTab.Thread },
-            )
+            if (contextSubject != null) {
+                ReviewContextChipsRow(
+                    diffFileCount = diffFileCount,
+                    diffAdded = diffAdded,
+                    diffRemoved = diffRemoved,
+                    artifacts = contextArtifacts,
+                    hasThread = hasThread,
+                    onOpenDiff = { contextSheetTab = OverviewContextTab.Diff },
+                    onOpenArtifact = { artId ->
+                        contextSheetArtifactId = artId
+                        contextSheetTab = OverviewContextTab.Artifact
+                    },
+                    onOpenThread = { contextSheetTab = OverviewContextTab.Thread },
+                )
+            }
 
             Spacer(Modifier.height(8.dp))
         }
@@ -597,7 +630,7 @@ internal fun OverviewDecisionStage(
                 when (req) {
                     is ThreadRequest.Permission -> PermissionStickyDock(
                         request = req,
-                        onOpenSession = openSourceLabelAndAction.second,
+                        onOpenSession = openSourceLabelAndAction?.second ?: {},
                         connected = connected,
                         busy = busy,
                         note = draft.text,
@@ -827,13 +860,15 @@ internal fun OverviewDecisionStage(
                                         if (totalCount > 1) onStep(1) else if (!embeddedInSplit) onBack()
                                     },
                                 )
-                                YuyuButton(
-                                    text = openSourceLabelAndAction.first,
-                                    icon = YuyuIcon.External,
-                                    style = YuyuButtonStyle.Subtle,
-                                    compact = true,
-                                    onClick = openSourceLabelAndAction.second,
-                                )
+                                if (openSourceLabelAndAction != null) {
+                                    YuyuButton(
+                                        text = openSourceLabelAndAction.first,
+                                        icon = YuyuIcon.External,
+                                        style = YuyuButtonStyle.Subtle,
+                                        compact = true,
+                                        onClick = openSourceLabelAndAction.second,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1000,12 +1035,14 @@ internal fun OverviewDecisionStage(
         }
     }
     }
+    }
 
     // Half-screen native ModalBottomSheet context preview
     val activeSheetTab = contextSheetTab
-    if (activeSheetTab != null) {
+    val activeContextSubject = contextSubject
+    if (activeSheetTab != null && activeContextSubject != null) {
         OverviewContextBottomSheet(
-            subject = contextSubject,
+            subject = activeContextSubject,
             initialTab = activeSheetTab,
             initialArtifactId = contextSheetArtifactId,
             sessionOutputs = sessionOutputs,
@@ -1033,11 +1070,11 @@ private fun StageTopBar(
     embeddedInSplit: Boolean,
     currentIndex: Int,
     totalCount: Int,
-    openSourceLabel: String,
+    openSourceLabel: String?,
     onBack: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
-    onOpenSource: () -> Unit,
+    onOpenSource: (() -> Unit)?,
 ) {
     val colors = Palette.colors
     val canStep = totalCount > 1
@@ -1083,23 +1120,25 @@ private fun StageTopBar(
                 )
             }
             Spacer(Modifier.weight(1f))
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.subtle)
-                    .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onOpenSource)
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = openSourceLabel,
-                    style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                YuyuIconView(icon = YuyuIcon.External, size = 12.dp, tint = colors.ink2)
+            if (openSourceLabel != null && onOpenSource != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.subtle)
+                        .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenSource)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = openSourceLabel,
+                        style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    YuyuIconView(icon = YuyuIcon.External, size = 12.dp, tint = colors.ink2)
+                }
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -1615,7 +1654,7 @@ private fun BlockingStageBody(
 private fun openSourceLabel(needItem: NeedItem, allHostStates: Map<String, HostUiState>): String = when (needItem.kind) {
     is NeedItem.Kind.Task -> YuyuStrings.t("Open task")
     is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
-    else -> if (needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
+    else -> if (needItem.bot(allHostStates)?.let { allHostStates[it.hostId].canOpenBotOnHost(it.botId) } == true) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
 }
 
 @Composable

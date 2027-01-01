@@ -164,7 +164,9 @@ struct BotTypesV2Tests {
       #expect(bot.effectiveChatLevel(for: group) == ceiling)
       #expect(bot.chatCeiling(for: direct) == .full)
       #expect(bot.chatCeiling(for: BotChat(id: "u", kind: .user)) == .full)
-      #expect(BotPermissionMode.isAllowed(agentId: bot.agentId, mode: "bypassPermissions", ceiling: ceiling) == !sample.readOnly)
+      #expect(
+        BotPermissionMode.isAllowed(agentId: bot.agentId, mode: "bypassPermissions", ceiling: ceiling) == !sample
+          .readOnly)
       let shown = BotPermissionMode.resolveEmptyMode(
         agentId: bot.agentId, bot: bot, chat: group, choices: choices, explicitMode: "bypassPermissions",
         agentStartMode: nil, fallbackValue: "bypassPermissions")
@@ -354,11 +356,12 @@ struct BotTypesV2Tests {
     delivery.steps.append(BotDeliveryStep(kind: .merge, state: .done))
     #expect(!delivery.canAct(workActive: false))
 
-    let client = HostClient(channel: V2RecordingChannel { method, params in
-      #expect(method == "bots.deliveryAction")
-      #expect(params == ["requestId": "req-1", "action": "push_pr"])
-      return try JSONValue(encoding: BotRequest(id: "req-1", botId: "b1", title: "Retry", status: .delivered))
-    })
+    let client = HostClient(
+      channel: V2RecordingChannel { method, params in
+        #expect(method == "bots.deliveryAction")
+        #expect(params == ["requestId": "req-1", "action": "push_pr"])
+        return try JSONValue(encoding: BotRequest(id: "req-1", botId: "b1", title: "Retry", status: .delivered))
+      })
     _ = try await client.botDeliveryAction(requestId: "req-1", action: .pushPr)
   }
 
@@ -1037,7 +1040,8 @@ struct BotTypesV2Tests {
     )
 
     // Bot settings: Follow agent default confirmation, disabled while unloaded, and Full access guard.
-    func options(agentId: String, modeValue: String, choices: [ConfigOption.Choice], startMode: String?) -> AgentOptions {
+    func options(agentId: String, modeValue: String, choices: [ConfigOption.Choice], startMode: String?) -> AgentOptions
+    {
       AgentOptions(
         agentId: agentId,
         config: [
@@ -1052,8 +1056,10 @@ struct BotTypesV2Tests {
       )
     }
 
-    let claudeFullOpts = options(agentId: "claude-code", modeValue: "default", choices: claudeChoices, startMode: "bypassPermissions")
-    let claudeAskOpts = options(agentId: "claude-code", modeValue: "default", choices: claudeChoices, startMode: "default")
+    let claudeFullOpts = options(
+      agentId: "claude-code", modeValue: "default", choices: claudeChoices, startMode: "bypassPermissions")
+    let claudeAskOpts = options(
+      agentId: "claude-code", modeValue: "default", choices: claudeChoices, startMode: "default")
     let kimiAutoOpts = options(agentId: "kimi~work", modeValue: "auto", choices: kimiChoices, startMode: nil)
 
     // Unloaded agentOptions blocks switching to Follow agent default.
@@ -1411,7 +1417,9 @@ struct BotTypesV2Tests {
     }
     #expect(regEntry.registerProjectOnly)
     #expect(!regEntry.canPromoteLocalFolderToProject)
-    if case .allowed(let permanent, _, let paths, let level, let promotedProject, let incompleteRegistration) = regEntry.outcome {
+    if case .allowed(let permanent, _, let paths, let level, let promotedProject, let incompleteRegistration) = regEntry
+      .outcome
+    {
       #expect(permanent)
       #expect(paths == ["/Users/me/scratch"])
       #expect(level == .write)
@@ -1799,17 +1807,31 @@ struct BotTypesV2Tests {
 
     // Desktop #1237 example: one running, one delivered, one cancelled -> 2.
     let desktopExample = [
-      BotRequest(id: "works", botId: "b1", title: "Works", status: .running, createdAt: nowMs - 60_000, updatedAt: nowMs, startedAt: nowMs - 50_000),
-      BotRequest(id: "done", botId: "b1", title: "Done", status: .delivered, createdAt: nowMs - 60_000, updatedAt: nowMs, endedAt: nowMs),
-      BotRequest(id: "cancelled", botId: "b1", title: "Cancelled", status: .cancelled, createdAt: nowMs - 60_000, updatedAt: nowMs, endedAt: nowMs),
+      BotRequest(
+        id: "works", botId: "b1", title: "Works", status: .running, createdAt: nowMs - 60_000, updatedAt: nowMs,
+        startedAt: nowMs - 50_000),
+      BotRequest(
+        id: "done", botId: "b1", title: "Done", status: .delivered, createdAt: nowMs - 60_000, updatedAt: nowMs,
+        endedAt: nowMs),
+      BotRequest(
+        id: "cancelled", botId: "b1", title: "Cancelled", status: .cancelled, createdAt: nowMs - 60_000,
+        updatedAt: nowMs, endedAt: nowMs),
     ]
-    #expect(BotTaskSections.build(from: desktopExample, now: now, calendar: calendar).todayCount(now: now, calendar: calendar) == 2)
+    #expect(
+      BotTaskSections.build(from: desktopExample, now: now, calendar: calendar).todayCount(now: now, calendar: calendar)
+        == 2)
 
     // Two delivered and one cancelled today -> Today is 2, matching the two listed below.
     let twoDoneOneCancelled = [
-      BotRequest(id: "d1", botId: "b1", title: "Done 1", status: .delivered, createdAt: nowMs - 120_000, updatedAt: nowMs - 60_000, endedAt: nowMs - 60_000),
-      BotRequest(id: "d2", botId: "b1", title: "Done 2", status: .delivered, createdAt: nowMs - 90_000, updatedAt: nowMs - 30_000, endedAt: nowMs - 30_000),
-      BotRequest(id: "c1", botId: "b1", title: "Cancelled", status: .cancelled, createdAt: nowMs - 80_000, updatedAt: nowMs - 10_000, endedAt: nowMs - 10_000),
+      BotRequest(
+        id: "d1", botId: "b1", title: "Done 1", status: .delivered, createdAt: nowMs - 120_000,
+        updatedAt: nowMs - 60_000, endedAt: nowMs - 60_000),
+      BotRequest(
+        id: "d2", botId: "b1", title: "Done 2", status: .delivered, createdAt: nowMs - 90_000,
+        updatedAt: nowMs - 30_000, endedAt: nowMs - 30_000),
+      BotRequest(
+        id: "c1", botId: "b1", title: "Cancelled", status: .cancelled, createdAt: nowMs - 80_000,
+        updatedAt: nowMs - 10_000, endedAt: nowMs - 10_000),
     ]
     let sections = BotTaskSections.build(from: twoDoneOneCancelled, now: now, calendar: calendar)
     #expect(sections.todayDone.count == 2)
@@ -1819,13 +1841,24 @@ struct BotTypesV2Tests {
     // Yesterday's running job is excluded; yesterday's job delivered today counts; retries collapse;
     // archived delivered work leaves Tasks' Today count but stays in doneTodayCount.
     let mixed = [
-      BotRequest(id: "old-run", botId: "b1", title: "Old run", status: .running, createdAt: yesterdayMs, updatedAt: nowMs, startedAt: yesterdayMs),
-      BotRequest(id: "old-done", botId: "b1", title: "Old done", status: .delivered, createdAt: yesterdayMs, updatedAt: nowMs - 5_000, endedAt: nowMs - 5_000),
-      BotRequest(id: "retry-1", botId: "b1", title: "Retry 1", status: .failed, createdAt: nowMs - 40_000, updatedAt: nowMs - 35_000, endedAt: nowMs - 35_000, taskId: "t-retry", attempt: 1, supersededBy: "retry-2"),
-      BotRequest(id: "retry-2", botId: "b1", title: "Retry 2", status: .delivered, createdAt: nowMs - 30_000, updatedAt: nowMs - 20_000, endedAt: nowMs - 20_000, taskId: "t-retry", attempt: 2),
-      BotRequest(id: "archived", botId: "b1", title: "Archived", status: .delivered, createdAt: nowMs - 50_000, updatedAt: nowMs - 45_000, endedAt: nowMs - 45_000, archivedAt: nowMs - 1_000),
+      BotRequest(
+        id: "old-run", botId: "b1", title: "Old run", status: .running, createdAt: yesterdayMs, updatedAt: nowMs,
+        startedAt: yesterdayMs),
+      BotRequest(
+        id: "old-done", botId: "b1", title: "Old done", status: .delivered, createdAt: yesterdayMs,
+        updatedAt: nowMs - 5_000, endedAt: nowMs - 5_000),
+      BotRequest(
+        id: "retry-1", botId: "b1", title: "Retry 1", status: .failed, createdAt: nowMs - 40_000,
+        updatedAt: nowMs - 35_000, endedAt: nowMs - 35_000, taskId: "t-retry", attempt: 1, supersededBy: "retry-2"),
+      BotRequest(
+        id: "retry-2", botId: "b1", title: "Retry 2", status: .delivered, createdAt: nowMs - 30_000,
+        updatedAt: nowMs - 20_000, endedAt: nowMs - 20_000, taskId: "t-retry", attempt: 2),
+      BotRequest(
+        id: "archived", botId: "b1", title: "Archived", status: .delivered, createdAt: nowMs - 50_000,
+        updatedAt: nowMs - 45_000, endedAt: nowMs - 45_000, archivedAt: nowMs - 1_000),
     ]
-    #expect(BotTaskSections.build(from: mixed, now: now, calendar: calendar).todayCount(now: now, calendar: calendar) == 2)
+    #expect(
+      BotTaskSections.build(from: mixed, now: now, calendar: calendar).todayCount(now: now, calendar: calendar) == 2)
     #expect(BotTaskSections.doneTodayCount(from: mixed, now: now, calendar: calendar) == 3)
 
     // Handed-off jobs created today (still running) or completed today count in handoff todayCount.
@@ -1833,7 +1866,8 @@ struct BotTypesV2Tests {
       id: "b-pa", name: "Assistant", handle: "assistant", todayCount: 5,
       handoffs: [
         BotHandoffView(id: "ho-run", toBotId: "b-dev", status: .running, createdAt: nowMs - 30_000),
-        BotHandoffView(id: "ho-done", toBotId: "b-dev", status: .completed, createdAt: nowMs - 90_000, endedAt: nowMs - 20_000),
+        BotHandoffView(
+          id: "ho-done", toBotId: "b-dev", status: .completed, createdAt: nowMs - 90_000, endedAt: nowMs - 20_000),
         BotHandoffView(id: "ho-old", toBotId: "b-dev", status: .running, createdAt: yesterdayMs),
       ]
     )
@@ -1861,9 +1895,12 @@ struct BotTypesV2Tests {
       #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "normal", ceiling: .read, hostVersion: oldVersion))
       #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-low", ceiling: .read, hostVersion: oldVersion))
       #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-low", ceiling: .write, hostVersion: oldVersion))
-      #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-medium", ceiling: .write, hostVersion: oldVersion))
-      #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .write, hostVersion: oldVersion))
-      #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .commands, hostVersion: oldVersion))
+      #expect(
+        BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-medium", ceiling: .write, hostVersion: oldVersion))
+      #expect(
+        BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .write, hostVersion: oldVersion))
+      #expect(
+        BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .commands, hostVersion: oldVersion))
       #expect(BotPermissionMode.isAllowed(agentId: "doubao", mode: "default", ceiling: .read, hostVersion: oldVersion))
       #expect(BotPermissionMode.isAllowed(agentId: "doubao", mode: "plan", ceiling: .read, hostVersion: oldVersion))
       #expect(!BotPermissionMode.isAllowed(agentId: "doubao", mode: "auto", ceiling: .read, hostVersion: oldVersion))
@@ -2092,6 +2129,57 @@ struct BotTypesV2Tests {
       capabilities: BotChannelCapabilities(direct: true, group: true),
       mode: .shared, connections: [conn])
     #expect(!sharedChannel.takesPrivateChats(for: "b1"))
+  }
+
+  @Test func botWorkSessionTargetResolvesLocalPairedAndUnpairedComputers() {
+    let paired: Set<String> = ["host-a", "host-b"]
+    #expect(
+      BotWorkSessionTarget.resolve(
+        sessionId: "s1", targetHostId: nil, fallbackHostId: "host-a", isPaired: paired.contains)
+        == .open(hostId: "host-a", sessionId: "s1"))
+    #expect(
+      BotWorkSessionTarget.resolve(
+        sessionId: "s1", targetHostId: "", fallbackHostId: "host-a", isPaired: paired.contains)
+        == .open(hostId: "host-a", sessionId: "s1"))
+    #expect(
+      BotWorkSessionTarget.resolve(
+        sessionId: "s1", targetHostId: "host-a", fallbackHostId: "host-a", isPaired: paired.contains)
+        == .open(hostId: "host-a", sessionId: "s1"))
+    #expect(
+      BotWorkSessionTarget.resolve(
+        sessionId: "s1", targetHostId: "host-b", fallbackHostId: "host-a", isPaired: paired.contains)
+        == .open(hostId: "host-b", sessionId: "s1"))
+    #expect(
+      BotWorkSessionTarget.resolve(
+        sessionId: "s1", targetHostId: "host-unpaired", fallbackHostId: "host-a", isPaired: paired.contains)
+        == .computerNotPaired)
+    #expect(
+      BotWorkSessionTarget.resolve(
+        sessionId: nil, targetHostId: "host-unpaired", fallbackHostId: "host-a", isPaired: paired.contains)
+        == nil)
+    #expect(
+      BotWorkSessionTarget.resolve(
+        sessionId: "", targetHostId: "host-b", fallbackHostId: "host-a", isPaired: paired.contains)
+        == nil)
+  }
+
+  @Test func waitingWorkWebhookOnUnpairedHostResolvesToComputerNotPaired() {
+    let bot = BotView(id: "b1", name: "Ops", handle: "ops")
+    let request = BotRequest(
+      id: "req-hook", botId: bot.id, title: "Hook", source: .init(kind: .webhook),
+      targetHostId: "host-unpaired", sessionId: "s-hook", status: .waitingUser,
+      escalatedEntryId: "permission")
+    let board = BotTaskBoard(
+      bot: bot, requests: [request], handed: BotHandoffSections(), bots: [bot],
+      summary: { _, _ in nil })
+    #expect(board.waitingWork.map(\.id) == ["req-hook"])
+    let paired: Set<String> = ["host-home"]
+    let target = BotWorkSessionTarget.resolve(
+      sessionId: board.waitingWork.first?.sessionId,
+      targetHostId: board.waitingWork.first?.targetHostId,
+      fallbackHostId: "host-home",
+      isPaired: paired.contains)
+    #expect(target == .computerNotPaired)
   }
 }
 

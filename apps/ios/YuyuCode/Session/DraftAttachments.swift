@@ -19,7 +19,7 @@ final class DraftAttachments {
       let account = host?.app?.account
       // Observe status for redraws, but use the same identity as the connection during a transition.
       _ = account?.status
-      let accountId = account?.signedInId.value
+      let accountId = newSessionOwner == nil ? account?.signedInId.value : newSessionOwner?.id
       return storedItems.filter { $0.sharedFile?.belongs(to: accountId) != false }
     }
     set { storedItems = newValue }
@@ -51,7 +51,10 @@ final class DraftAttachments {
   /// A draft this device keeps on disk, whose attachments the host keeps for it when this goes.
   private let kept: Bool
 
-  init(host: HostModel, kept: Bool = false) {
+  let newSessionOwner: DraftStore.NewSessionOwner?
+
+  init(host: HostModel, kept: Bool = false, newSessionOwner: DraftStore.NewSessionOwner? = nil) {
+    self.newSessionOwner = newSessionOwner
     self.host = host
     self.kept = kept
     previewMemory.setOnChange { [weak self] in
@@ -326,7 +329,7 @@ final class DraftAttachments {
   /// `confirmRestored` asks whether it still does.
   @discardableResult
   func restore(_ saved: SessionDraft) -> SessionDraft {
-    let draft = saved.restoring(for: host?.app?.account.signedInId.value)
+    let draft = saved.restoring(for: newSessionOwner == nil ? host?.app?.account.signedInId.value : newSessionOwner?.id)
     previewMemory.didSendAll()
     let tiles = draft.items.map { DraftAttachment(saved: $0, host: host) }
     unconfirmed = Set(tiles.map(\.id))

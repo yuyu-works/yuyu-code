@@ -326,6 +326,10 @@ export interface DesktopControlsStrings {
   audioUnsupported: string;
   audioDenied: string;
   audioFailed: string;
+  muteRemote: string;
+  muteLocal: string;
+  muteUnsupported: string;
+  muteDenied: string;
   voicePreview: string;
   voiceRetry: string;
   voiceSend: string;
@@ -394,6 +398,10 @@ const EN_CONTROLS: DesktopControlsStrings = {
   audioUnsupported: "This computer can't share its sound",
   audioDenied: "Allow audio recording in that computer's system settings",
   audioFailed: 'The sound stopped. Tap to try again',
+  muteRemote: 'Mute remote',
+  muteLocal: "Someone there changed the sound, so it's no longer muted.",
+  muteUnsupported: "That computer can't be muted on its own.",
+  muteDenied: 'Take control to mute that computer.',
   voicePreview: 'Preview before sending to computer',
   voiceRetry: 'Retry',
   voiceSend: 'Send',
@@ -463,6 +471,10 @@ const ZH_CONTROLS: DesktopControlsStrings = {
   audioUnsupported: '那台电脑还听不了声音',
   audioDenied: '那台电脑还没允许录制声音，在它的系统设置里打开',
   audioFailed: '声音断了，再点一次试试',
+  muteRemote: '那边静音',
+  muteLocal: '那边有人调了声音，已恢复现场的设置',
+  muteUnsupported: '那台电脑不支持单独静音',
+  muteDenied: '要先接管，才能让那边静音',
   voicePreview: '发送到电脑前预览',
   voiceRetry: '重录',
   voiceSend: '发送',

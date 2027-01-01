@@ -29,14 +29,19 @@ function systemLocale(): Locale {
 
 const onShown = subscribe('tray:shown')
 const onHidden = subscribe('tray:hidden')
+const onPresence = subscribe('app:presence')
 const onHostAgentsChanged = subscribe('tray:host-agents-changed')
 
 // A new page starts as shown. It can hide before the page listens, which then hears of it at once.
 let shown = true
+let lastPresent: boolean | null = null
 onShown(() => (shown = true))
 onHidden(() => {
   shown = false
   agents.disconnect()
+})
+onPresence((present) => {
+  lastPresent = Boolean(present)
 })
 
 const api: TrayPanelApi = {
@@ -81,6 +86,11 @@ const api: TrayPanelApi = {
       if (!shown) queueMicrotask(listener)
       return onHidden(() => listener())
     },
+    onPresence: (listener) => {
+      if (lastPresent !== null) listener(lastPresent)
+      return onPresence((present) => listener(Boolean(present)))
+    },
+    checkPresence: () => send('app:check-presence'),
     hostAgents: () => invoke('tray:host-agents'),
     onHostAgentsChanged,
   },

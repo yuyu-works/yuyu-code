@@ -18,6 +18,8 @@ export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[num
 export const REMOTE_DESKTOP_MAX_CLICKS = 9;
 /** A host that names this takes `clicks` on a `mouseButton` event. */
 export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks';
+/** A Mac host that names this keeps `ctrl` literal when a key event carries `literal: true`. */
+export const REMOTE_DESKTOP_LITERAL_CAPABILITY = 'input.literal';
 
 export const REMOTE_DESKTOP_KEY_ACTIONS = ['down', 'up', 'press'] as const;
 export type RemoteDesktopKeyAction = (typeof REMOTE_DESKTOP_KEY_ACTIONS)[number];
@@ -41,6 +43,8 @@ export type RemoteDesktopInputEvent =
       code: string;
       action: RemoteDesktopKeyAction;
       modifiers?: RemoteDesktopModifier[];
+      /** A shortcut already expressed in the host's keys needs no keyboard remapping. */
+      literal?: true;
     }
   | { kind: 'text'; text: string };
 
@@ -151,6 +155,7 @@ export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopIn
         kind: 'key',
         code: value.code,
         action: value.action as RemoteDesktopKeyAction,
+        ...(value.literal === true ? { literal: true as const } : {}),
         ...(modifiers !== undefined ? { modifiers } : {}),
       };
     }
@@ -335,6 +340,8 @@ interface TrackedPressedKey {
   modKind: RemoteDesktopModifier | null;
   /** Whether the initial down event reported this modifier active in DOM modifier flags. */
   reportedInModifiers: boolean;
+  /** Whether the down event bypassed Mac Ctrl->Command remapping. */
+  literal?: boolean;
 }
 
 /**
@@ -413,6 +420,7 @@ export class RemoteDesktopKeyTracker {
         this.pressed.set(event.code, {
           modKind,
           reportedInModifiers: modKind !== null && (event.modifiers?.includes(modKind) ?? false),
+          literal: event.literal === true,
         });
       }
     } else if (event.action === 'up') {
@@ -423,13 +431,14 @@ export class RemoteDesktopKeyTracker {
   /** Releases every currently tracked pressed key in reverse press order (keys before modifiers). */
   releaseAll(): RemoteDesktopKeyInputEvent[] {
     if (this.pressed.size === 0) return [];
-    const codes = [...this.pressed.keys()].reverse();
+    const entries = [...this.pressed.entries()].reverse();
     this.pressed.clear();
-    return codes.map((code) => ({
+    return entries.map(([code, tracked]) => ({
       kind: 'key',
       code,
       action: 'up',
       modifiers: [],
+      ...(tracked.literal ? { literal: true as const } : {}),
     }));
   }
 

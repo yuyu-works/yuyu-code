@@ -3,7 +3,7 @@ import { TEAM_INSTANCES } from '@yuyu/kit';
 import type { HostSummary, InboxSenderThread, TeamDeskState } from '@yuyu/kit';
 import { GlassButton } from '../../components/GlassParts';
 import {
-  buildUnifiedReviewItems, hostDisplayNameOf, inboxMessageReviewKey, reviewItemRevision,
+  buildUnifiedReviewItems, hostDisplayNameOf, inboxBotSenderName, inboxMessageReviewKey, reviewItemRevision,
   reviewItemSubtitle, reviewItemTagLabel, reviewItemTitle, reviewItemTone,
 } from '../../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../../components/OverviewReviewTypes';
@@ -22,7 +22,7 @@ import { scaledFont } from '../../theme/Typography';
 import { teamOverviewRows } from '../YuyuTeamViewText';
 import type { TeamOverviewRow } from '../YuyuTeamViewText';
 import { homeWaitingCount } from '../YuyuWaitingText';
-import { inboxRowDetail, needKey, needView } from './YuyuNeedModel';
+import { inboxRowDetail, inboxThreadRevision, needKey, needView, sameNeedView } from './YuyuNeedModel';
 import type { NeedHost, NeedNotice, NeedRead, NeedReview, NeedView } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
 
@@ -33,6 +33,7 @@ export struct YuyuNeedPage {
   @Prop @Watch('update') readings: NeedRead[] = [];
   @Prop @Watch('dismissMenu') actionGeneration: number = 0;
   @Prop @Watch('update') language: AppLanguage = 'en';
+  @Prop @Watch('visibilityChanged') pageVisible: boolean = true;
   @Prop palette: ThemePalette;
   @Prop isWide: boolean = false;
   @Prop isDark: boolean = false;
@@ -52,6 +53,7 @@ export struct YuyuNeedPage {
     hosts: [], hostsUnread: true, readings: [], teams: [], reviews: [], done: [], pending: {},
   });
   @State private menuKey: string = '';
+  private dirty: boolean = false;
 
   aboutToAppear(): void {
     this.update();
@@ -59,6 +61,10 @@ export struct YuyuNeedPage {
 
   private dismissMenu(): void {
     this.menuKey = '';
+  }
+
+  private visibilityChanged(): void {
+    if (this.pageVisible && this.dirty) this.update();
   }
 
   private hostsUnread(): boolean {
@@ -80,14 +86,15 @@ export struct YuyuNeedPage {
     const latest = inboxRowDetail(thread) ?? thread.latest;
     const w = needWords(this.language);
     const unread = thread.allItems.some(m => m.unread);
-    const sender = latest.taskTitle || latest.agentName || latest.agentId || '';
+    const sender = inboxBotSenderName(this.store, thread.hostId, latest, thread.sender) ||
+      latest.taskTitle || latest.agentName || latest.agentId || '';
     const name = hostDisplayNameOf(this.store, thread.hostId);
     const time = formatRelativeTimestamp(latest.done?.at ?? latest.createdAt, this.language);
     const status = thread.isMuted ? w.muted : (thread.hasWaitingHandOff ? w.waiting : (unread ? w.unread : ''));
     return {
       hostId: thread.hostId, key: inboxMessageReviewKey(thread.hostId, latest.id), kind: 'message',
       title: latest.title, detail: [sender, name, time].filter(s => !!s).join(' · '),
-      at: latest.createdAt, revision: JSON.stringify(thread), unread, thread,
+      at: latest.createdAt, revision: inboxThreadRevision(thread), unread, thread,
       messageId: latest.id, status, danger: !thread.isMuted && latest.kind === 'failed' && latest.unread,
     };
   }
@@ -107,8 +114,13 @@ export struct YuyuNeedPage {
   }
 
   private update(): void {
+    if (!this.pageVisible) {
+      this.dirty = true;
+      return;
+    }
+    this.dirty = false;
     const next = this.read();
-    if (JSON.stringify(next) !== JSON.stringify(this.view)) this.view = next;
+    if (!sameNeedView(this.view, next)) this.view = next;
   }
 
   private note(row: NeedNotice): string {
@@ -215,17 +227,17 @@ export struct YuyuNeedPage {
       ForEach(this.view.teams, (row: TeamOverviewRow) => {
         TeamWaitingCard({ row: row, palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
           onOpen: (): void => this.onOpenTeam(row.teamId, row.requestId) });
-      }, (row: TeamOverviewRow): string => JSON.stringify(row));
+      }, (row: TeamOverviewRow): string => `${row.teamId}\u0001${row.requestId}\u0001${row.kind}\u0001${row.isMine ? '1' : '0'}\u0001${row.askedAt}\u0001${row.person.length}:${row.person}\u0001${row.title.length}:${row.title}\u0001${row.detail}`);
       ForEach(this.view.waiting, (row: NeedReview) => {
         this.Line(row);
-      }, (row: NeedReview): string => JSON.stringify([needKey(row), row.revision, row.detail]));
+      }, (row: NeedReview): string => `${needKey(row)}\u0001${row.revision}\u0001${row.detail}`);
     }
     if (this.view.messages.length) {
       Text(needWords(this.language).reminders).fontSize(scaledFont(TypeSize.title, this.textSizeIndex))
         .fontColor(this.palette.ink2).fontWeight(FontWeight.Medium).margin({ top: 6 });
       ForEach(this.view.messages, (row: NeedReview) => {
         this.Line(row);
-      }, (row: NeedReview): string => JSON.stringify([needKey(row), row.revision, row.detail, this.actionGeneration]));
+      }, (row: NeedReview): string => `${needKey(row)}\u0001${row.revision}\u0001${row.detail}\u0001${this.actionGeneration}`);
     }
   }
 
@@ -258,7 +270,7 @@ export struct YuyuNeedPage {
             .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button })
             .accessibilityRole(note.state === 'failed' ? AccessibilityRoleType.BUTTON : AccessibilityRoleType.TEXT)
             .enabled(note.state === 'failed').onClick((): void => this.onRetry(note.host.id));
-        }, (note: NeedNotice): string => JSON.stringify([note.host.id, this.note(note)]));
+        }, (note: NeedNotice): string => `${note.host.id}\u0001${this.note(note)}`);
         if (this.view.empty) {
           Column({ space: 10 }) {
             YuyuIcon({ icon: 'check', iconSize: 32, tint: this.palette.ink2 }).accessibilityLevel('no-hide-descendants');

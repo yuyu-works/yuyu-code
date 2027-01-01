@@ -2327,3 +2327,89 @@ test('SessionUsage and LiveSessions apply autoCompactWindow as the effective con
   });
   assert.equal(Math.round(summaryRes.sessions[0].contextPercent), 93);
 });
+
+test('LiveSessions skips malformed session rows and removed IDs without dropping valid updates, preserves existing full-list rows with readable IDs, and still rejects non-list replies', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+
+  // 1. Full list with 3 rows where 1 is corrupt -> receives the 2 valid rows.
+  const req1 = wire.listSessions();
+  const res1 = wire.receive({
+    type: 'response',
+    id: req1.id,
+    result: {
+      revision: 10,
+      full: true,
+      changed: [
+        { id: 's1', agentId: 'claude', title: 'First', status: 'ready', updatedAt: 100 },
+        { id: 's-bad', agentId: '', status: 'ready', updatedAt: 110 },
+        { id: 's2', agentId: 'codex', title: 'Second', status: 'running', updatedAt: 120 },
+      ],
+      removed: [],
+    },
+  });
+  assert.equal(wire.listRevision, 10);
+  assert.deepEqual(res1.sessions.map(s => s.id).sort(), ['s1', 's2']);
+
+  // 2. Full reload where an existing session (s2) is malformed but its id is readable -> preserved instead of deleted; unreadable row skipped.
+  const req2 = wire.listSessions();
+  const res2 = wire.receive({
+    type: 'response',
+    id: req2.id,
+    result: [
+      { id: 's1', agentId: 'claude', title: 'First v2', status: 'ready', updatedAt: 130 },
+      { id: 's2', agentId: 'codex', usage: 'corrupt', updatedAt: 140 },
+      null,
+      { agentId: 'claude', title: 'No id' },
+    ],
+  });
+  assert.deepEqual(res2.sessions.map(s => s.id).sort(), ['s1', 's2']);
+  assert.equal(res2.sessions.find(s => s.id === 's1')?.title, 'First v2');
+  assert.equal(res2.sessions.find(s => s.id === 's2')?.title, 'Second');
+
+  // 3. Delta with 1 malformed row and 1 malformed removed id -> valid change updates, valid removal deletes, revision advances.
+  const req3 = wire.listSessions(10);
+  const res3 = wire.receive({
+    type: 'response',
+    id: req3.id,
+    result: {
+      revision: 12,
+      full: false,
+      changed: [
+        { id: 's1', agentId: 'claude', title: 'First v3', status: 'closed', updatedAt: 150 },
+        { id: 's3', agentId: 'claude', usage: 42 },
+        'not-an-object',
+      ],
+      removed: ['s2', null, '', 99],
+    },
+  });
+  assert.equal(wire.listRevision, 12);
+  assert.deepEqual(res3.sessions.map(s => s.id), ['s1']);
+  assert.equal(res3.sessions[0].title, 'First v3');
+  assert.deepEqual(res3.sessionListRemovedIds, ['s2']);
+
+  // 4. Whole reply is not a valid session list -> still throws and keeps existing sessions untouched.
+  for (const badResult of [
+    null,
+    'oops',
+    123,
+    {},
+    { full: 'yes', revision: 13, changed: [] },
+    { full: false, revision: 'bad', changed: [] },
+    { full: false, revision: 13, changed: 'not-array' },
+    { full: false, revision: 13, changed: [], removed: 'not-array' },
+  ]) {
+    const badReq = wire.listSessions(12);
+    const badRes = wire.receive({ type: 'response', id: badReq.id, result: badResult });
+    assert.equal(badRes?.error?.method, 'sessions.list');
+    assert.equal(badRes?.sessions, undefined);
+    assert.equal(wire.needsSessionsSync, true);
+  }
+  // Existing valid session list stays intact after malformed list replies.
+  const checkReq = wire.listSessions();
+  const checkRes = wire.receive({
+    type: 'response',
+    id: checkReq.id,
+    result: { revision: 13, full: false, changed: [], removed: [] },
+  });
+  assert.deepEqual(checkRes.sessions.map(s => s.id), ['s1']);
+});

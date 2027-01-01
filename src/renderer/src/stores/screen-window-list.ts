@@ -3,6 +3,25 @@
 import { create } from 'zustand'
 import type { ScreenChoice, ScreenWindowState } from '@shared/screen-window'
 import type { RemoteDesktopAttachOptions } from './remote-desktop-sessions'
+import { remoteDesktopSessionKey } from './remote-desktop-session-model'
+
+// A viewer can leave its display group temporarily while reconnecting or changing routes.
+export function mainScreenEnded(hostId: string | null): void {
+  if (hostId && typeof window !== 'undefined' && window.kettu?.screenWindows)
+    window.kettu.displayWindows?.send({ type: 'ended', hostId })
+}
+
+interface SmallScreen {
+  restore(): void
+  focus(): void
+  dismiss(): void
+}
+
+export const smallScreens = create<Record<string, SmallScreen>>(() => ({}))
+
+export function useSmallScreen(hostId: string | null) {
+  return smallScreens((s) => s[remoteDesktopSessionKey(hostId)])
+}
 
 export interface ScreenReturn extends RemoteDesktopAttachOptions {
   stop(): void
@@ -13,6 +32,7 @@ interface ScreenWindowsStore {
   pruneWindows?: (kept: ReadonlySet<string>) => void
   cancelMove?: (hostId: string) => void
   windows: readonly ScreenWindowState[]
+  additional?: readonly ScreenWindowState[]
   /** The screens coming back to the main window, by computer, and how it connects to them. */
   returning: Readonly<Record<string, ScreenReturn>>
   /** Computers currently opening into a window of their own from the hub card. */
@@ -37,7 +57,10 @@ export function useScreenWindowOpening(hostId: string | null): boolean {
 
 /** How many windows of their own are connected to a computer. */
 export function useScreenWindowCount(): number {
-  return useScreenWindowsStore((s) => s.windows.filter((w) => w.taken).length)
+  return useScreenWindowsStore(
+    (s) =>
+      s.windows.filter((w) => w.taken).length + (s.additional?.filter((w) => w.taken).length ?? 0),
+  )
 }
 
 /** How the main window connects to a screen that comes back to it, or null. */

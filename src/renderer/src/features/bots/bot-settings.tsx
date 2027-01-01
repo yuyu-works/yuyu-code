@@ -133,6 +133,7 @@ import {
 } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { AgentModelPicker } from './agent-model-picker'
+import { WorkModelRow } from './work-model-row'
 import { BotAvatar } from './bot-avatar'
 import { BotDescriptionField } from './bot-description-field'
 import {
@@ -1047,6 +1048,13 @@ function ModelSection({ bot, home }: { bot: BotView; home: string | null }) {
           className="kbs-agent-field"
         />
       </PlainRow>
+      <WorkModelRow
+        home={home}
+        owner={bot.name}
+        chat={bot}
+        work={bot.work}
+        onChange={(work) => void save({ work })}
+      />
       <PlainRow name={t('manage.chatLevel')} line={t('manage.chatLevelHint')}>
         <SettingSelect<ChatLevelChoice>
           label={t('manage.chatLevel')}

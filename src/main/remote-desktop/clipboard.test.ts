@@ -183,6 +183,23 @@ describe('ClipboardShare', () => {
     expect(clipboard.reads).toBe(reads)
   })
 
+  it('looks for a copy after a shortcut or a click, not after typing', async () => {
+    const { clipboard, share } = await setUp()
+    const readsAfter = async (...events: RemoteDesktopInputEvent[]) => {
+      const { reads } = clipboard
+      for (const event of events) {
+        share.noteInput(event)
+        await vi.advanceTimersByTimeAsync(2_000)
+      }
+      return clipboard.reads - reads
+    }
+    const typed = { ...COPY, modifiers: [] }
+    expect(await readsAfter(...Array<typeof typed>(10).fill(typed))).toBe(0)
+    expect(await readsAfter({ ...typed, modifiers: ['meta'] })).toBe(4)
+    expect(await readsAfter({ ...typed, code: 'MetaLeft' }, COPY)).toBe(4)
+    expect(await readsAfter({ kind: 'mouseButton', action: 'up', button: 'left' })).toBe(4)
+  })
+
   it('keeps what is private, and says so of what is too long', async () => {
     const { clipboard, share, sent } = await setUp()
     clipboard.held = { kind: 'private' }

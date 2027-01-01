@@ -118,6 +118,7 @@ export const TRAY_BROADCASTS = [
   'themes:changed',
   'remote:changed',
   'island:changed',
+  'app:presence',
 ] as const satisfies readonly IpcEventChannel[]
 
 /**
@@ -184,6 +185,10 @@ export interface TrayPanelApi {
     onShown(listener: () => void): () => void
     /** The panel hid: the page stops following anything until it shows again. */
     onHidden(listener: () => void): () => void
+    /** Whether the user is at this computer, replayed to a new listener. */
+    onPresence?(listener: (present: boolean) => void): () => void
+    /** Re-checks OS idle state immediately after user input while away. */
+    checkPresence?(): void
     /** Other connected hosts' agents, for picking each account's newest plan limit reading. */
     hostAgents(): Promise<TrayHostAgents[]>
     onHostAgentsChanged(listener: (hosts: TrayHostAgents[]) => void): () => void

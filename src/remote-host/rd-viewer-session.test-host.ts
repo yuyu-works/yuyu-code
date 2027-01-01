@@ -14,6 +14,7 @@ import {
   type RemoteDesktopHostToViewerControl,
   type RemoteDesktopMode,
   type RemoteDesktopViewerToHostControl,
+  type RemoteDesktopModifier,
 } from '@shared/remote-desktop'
 import { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
 import type { ClipEvent } from '@shared/remote-desktop-clip-lane'
@@ -192,6 +193,30 @@ export class Host {
     },
   ): void {
     const id = meta.viewerId
+    if (this.controlHost && this.images && (channel === 'rd/clip' || channel === 'rd/video')) {
+      const via = stream.line.routeKind === 'lan-direct' ? 'direct' : 'relay'
+      this.controlHost.connectDataLanePort(
+        { deviceId: '8'.repeat(32), deviceName: 'Laptop', via, role: 'owner' },
+        channel,
+        meta,
+        {
+          send: (message) => {
+            if (message.type === 'lane.data') stream.send(message.data)
+            if (message.type === 'lane.ack' && !message.ok) stream.end(message.error)
+          },
+          onMessage: (receive) => {
+            stream.write = async (data) => {
+              await passing(stream.line.delay)
+              if (!stream.closed) receive({ type: 'lane.data', data })
+            }
+          },
+          onClose: (close) => {
+            stream.gone = close
+          },
+          close: () => stream.end(),
+        },
+      )
+    }
     if (channel === 'rd/clip') {
       this.viewers.get(id)!.clip = stream
       return
@@ -205,7 +230,11 @@ export class Host {
     if (channel !== REMOTE_DESKTOP_CONTROL_CHANNEL) {
       const viewer = this.viewers.get(id)!
       viewer.video = stream
-      stream.gone = () => (viewer.video = null)
+      const close = stream.gone
+      stream.gone = () => {
+        viewer.video = null
+        close()
+      }
       if (!stream.line.dark) for (const kind of ['config', 'key'] as const) this.frame(id, kind)
       return
     }
@@ -497,8 +526,11 @@ export function open(
         message.phase === 'live' ? [`${message.routeKind} at ${at}`] : [],
       ),
     viewers: () => [...host.viewers.values()],
-    type: (code: string, action: 'down' | 'up' | 'press' = 'press') =>
-      session.control({ type: 'input', event: { kind: 'key', code, action } }),
+    type: (
+      code: string,
+      action: 'down' | 'up' | 'press' = 'press',
+      modifiers?: RemoteDesktopModifier[],
+    ) => session.control({ type: 'input', event: { kind: 'key', code, action, modifiers } }),
   }
 }
 
@@ -527,6 +559,21 @@ function connectHost(host: Host, shareClipboard: boolean) {
     getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true, shareClipboard }),
     isScreenLocked: async () => false,
     clipboard: {
+      ...(host.images
+        ? {
+            sequence: async () => writes.length,
+            readImage: async () => null,
+            writeImage: async (
+              _bytes: Uint8Array,
+              _signal?: AbortSignal,
+              _stamp?: number | null,
+              committed?: () => void,
+            ) => {
+              writes.push((held = 'image'))
+              committed?.()
+            },
+          }
+        : {}),
       read: async () => ({ kind: 'text', text: held }),
       write: async (text) => {
         writes.push(text)
@@ -644,22 +691,26 @@ export async function until(met: () => boolean): Promise<void> {
   expect(met()).toBe(true)
 }
 
-export async function sharing(shareClipboard = true, clipboard = true) {
+export async function sharing(shareClipboard = true, clipboard = true, images = false) {
   const plan: Plan = { relay: { at: 0 } }
   let local = 'already here'
   const t = open(plan, { clipboard }, true, {
     onControl: (message) => {
       if (message.type === 'clipboard') void viewer.receive(message)
+      if (message.type === 'clipboard.image') viewer.imageStatus(message.status, message.id)
     },
+    onClip: (event) => viewer.lane(event, (id, data) => t.session.writeClip(id, data)),
   })
+  t.host.images = images
   const viewer = new ViewerClipboard({
     own: {
-      read: async () => ({ kind: 'text', text: local }),
+      read: async () => (images ? { kind: 'none' } : { kind: 'text', text: local }),
       write: async (text) => {
         local = text
       },
     },
     send: (part) => t.session.control(part),
+    aim: (id) => t.session.control({ type: 'clipboard.target', id }),
     type: () => {},
     say: () => {},
   })
@@ -674,6 +725,7 @@ export async function sharing(shareClipboard = true, clipboard = true) {
   return {
     ...t,
     ...plugin,
+    viewer,
     ready: () => messages().flatMap((m) => (m.type === 'session.ready' ? [m.clipboard] : [])),
     received: () => messages().flatMap((m) => (m.type === 'clipboard' ? [m.text] : [])),
     click: (action: 'down' | 'up') =>
@@ -688,7 +740,7 @@ export async function sharing(shareClipboard = true, clipboard = true) {
     },
     copyOnHost: async (text: string, wait = 500) => {
       plugin.copied(text)
-      t.type('KeyC')
+      t.type('KeyC', 'press', ['ctrl'])
       await passed(wait)
     },
     move: async (dark = false) => {

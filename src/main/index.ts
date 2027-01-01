@@ -280,7 +280,7 @@ import {
   newRelayKey,
   OwnRelayAccessKeysStore,
 } from './remote-identity'
-import { watchPresence } from './presence'
+import { attachWindowPresence, isUserPresent, recheckPresence, watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from './own-relay'
@@ -1079,6 +1079,8 @@ async function start(): Promise<void> {
           saveWidgets: (widgets) => {
             settings.update({ appearance: { trayWidgets: widgets } })
           },
+          onShow: () => recheckPresence(),
+          isUserPresent,
           onHidden: () => trayHostAgents?.deactivate(),
         })
       : null
@@ -1160,6 +1162,7 @@ async function start(): Promise<void> {
   const hostSessionsRef: { current: HostSessions | null } = { current: null }
   let remoteBrowserRef: RemoteBrowser | null = null
   let remoteHostRef: RemoteHost | null = null
+  let screenWindowsRef: ScreenWindows | null = null
   const browserSessionHostOf = (sessionId: string): string | null =>
     hostOfSessionKey(sessionId) ??
     remoteBrowserRef?.hostOf(sessionId) ??
@@ -1641,6 +1644,7 @@ async function start(): Promise<void> {
     isScreenLocked: () =>
       resolveScreenLocked({ screenLocked, suspended, lockedAt }, hostSystem.isScreenLocked),
     socketDir: join(nativePluginsDir, '.sockets'),
+    dataDir: userDataPath,
     log: createLogger('remote-desktop'),
   })
   remoteDesktopRef = remoteDesktop
@@ -2252,6 +2256,7 @@ async function start(): Promise<void> {
   })
   /** The sign-in changed: the relay's token, groups, and the direct connections it holds on without one. */
   function accountChanged(): void {
+    screenWindowsRef?.hostsChanged(null)
     relayToken.update()
     remoteHost.accountChanged()
     remoteHost.relayChanged()
@@ -2620,7 +2625,7 @@ async function start(): Promise<void> {
     const status = hostsStatus(lastRemoteHostNames)
     const currentHosts = status.hosts
     hostSessions.connections(currentHosts)
-    screenWindows.hostsChanged(status.hostsReadFailed ? null : currentHosts)
+    screenWindowsRef?.hostsChanged(status.hostsReadFailed ? null : currentHosts)
     island.remoteHosts(
       (currentHosts ?? [])
         .filter((host) => !host.removed)
@@ -2857,7 +2862,8 @@ async function start(): Promise<void> {
     hostClosed: (hostId, port) => hostSessions.closed(hostId, port),
   })
   remoteHostRef = remoteHost
-  const screenWindows = new ScreenWindows({ systemLocale, appState, account, remoteHost })
+  const screenWindows = new ScreenWindows({ systemLocale, appState, account, remoteHost, cloudOn })
+  screenWindowsRef = screenWindows
   const userForwardsStatus = (): UserForwardsStatus => ({
     enabled: settings.get().remote.allowUserForwards,
     activeTunnels: remoteHost.activeUserForwards,
@@ -3345,6 +3351,7 @@ async function start(): Promise<void> {
     },
     onBeforeHideWindows: () => windowState.captureAll(),
     onExitCommitted: () => {
+      screenWindows.closeAll()
       clearThemeStabilityTimer()
       themeSafeGuard.markCleanExit()
       markCleanExit()
@@ -3578,6 +3585,7 @@ async function start(): Promise<void> {
     runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
     remoteDesktopSupported,
+    canChangeSettings: (id) => !remoteDesktop.isWatchingOnly(id),
     diagnostics: mainDiagnosticsApi.admin,
     storage: storageCleanup,
     themes,
@@ -3771,6 +3779,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('cloud') || transition.effectiveCloudChanged) {
       reconcileDesktopAccountChange(account, next, transition)
+      screenWindowsRef?.hostsChanged(null)
       relayToken.update()
       remoteHost.accountChanged()
       remoteHost.relayChanged()
@@ -4009,6 +4018,7 @@ async function start(): Promise<void> {
     windowsSessionEnd?.stop()
     browserExtensionUpdater.stop()
     void externalBrowser.shutdown()
+    screenWindows.closeAll()
     browserViews.closeAll()
   })
 
@@ -4115,6 +4125,7 @@ async function start(): Promise<void> {
     artifacts.watchWindow(contents)
     genUiFrames.watch(contents)
     guardGenUiFrames(contents)
+    attachWindowPresence(window)
     window.once('show', () => applyBadgeTo(window))
     window.on('focus', () => cancelPendingSessionEnd())
     const wakeWindow = (): void => {
@@ -4227,7 +4238,10 @@ async function start(): Promise<void> {
   }
   // After the paired devices are read, which an offer depends on.
   void remoteHost.setEnabled(settings.get().remote.enabled).finally(() => remoteOffers.start())
-  watchPresence((present) => remoteHost.setPresent(present))
+  watchPresence((present) => {
+    remoteHost.setPresent(present)
+    broadcast('app:presence', present)
+  })
   await windowPageReady
   const window = createMainWindow(start)
   let shortcutSyncScheduled = false

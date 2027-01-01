@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,6 +64,8 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.directOnlyHostPageHint
 import com.anzhiyu.yuyucode.android.ui.live.HostTerminalScreen
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.shouldApplyDeferredNavigation
@@ -170,6 +173,7 @@ fun HostDashboardScreen(
 ) {
     val langVersion = LocalLanguageVersion.current
     val _recomposeGuard = langVersion
+    val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
     val hostUi by host.state.collectAsState()
     val regionSnapshot by app.regionSnapshot.collectAsState()
     val colors = Palette.colors
@@ -558,14 +562,8 @@ fun HostDashboardScreen(
                 // 离线提示横幅（非更新重启期展示）
                 if (!online) {
                     item {
-                        val notice = hostUi.displayNotice()
-                        val bannerText = if (!notice.isNullOrBlank()) {
-                            "$notice\n${YuyuStrings.tf("You can still read saved sessions. Management actions wait until %@ is back.", hostUi.name)}"
-                        } else {
-                            YuyuStrings.tf("You can still read saved sessions. Management actions wait until %@ is back.", hostUi.name)
-                        }
                         HostBanner(
-                            text = bannerText,
+                            text = hostDashboardOfflineBannerText(hostUi, isTablet = isTablet),
                             icon = YuyuIcon.WifiOff,
                             tone = "warn",
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -3189,4 +3187,18 @@ fun ArchivedSessionsScreen(
             },
         )
     }
+}
+
+internal fun hostDashboardOfflineBannerText(
+    hostUi: HostUiState,
+    isTablet: Boolean,
+    nowMs: Long = System.currentTimeMillis(),
+): String {
+    val notice = directOnlyHostPageHint(hostUi, isTablet = isTablet, nowMs = nowMs)
+        ?: hostUi.displayNotice()
+    val savedNote = YuyuStrings.tf(
+        "You can still read saved sessions. Management actions wait until %@ is back.",
+        hostUi.name,
+    )
+    return if (!notice.isNullOrBlank()) "$notice\n$savedNote" else savedNote
 }

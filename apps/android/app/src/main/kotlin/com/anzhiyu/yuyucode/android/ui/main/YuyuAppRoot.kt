@@ -175,7 +175,8 @@ import com.anzhiyu.yuyucode.android.app.dockSection
 import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.ui.overview.OverviewScreen
 import com.anzhiyu.yuyucode.android.ui.overview.computeOverviewBadgeState
-import com.anzhiyu.yuyucode.android.ui.overview.waitingMessage
+import com.anzhiyu.yuyucode.android.ui.overview.inboxCounts
+import com.anzhiyu.yuyucode.android.ui.overview.rememberInboxNow
 import com.anzhiyu.yuyucode.android.ui.overview.countOverviewBlockingEntries
 import com.anzhiyu.yuyucode.android.ui.overview.resolveScopedHosts
 import com.anzhiyu.yuyucode.android.ui.overview.scopeWaitingEntries
@@ -198,7 +199,6 @@ import com.anzhiyu.yuyucode.android.ui.teams.TeamErrandPages
 import com.anzhiyu.yuyucode.android.ui.teams.TeamHome
 import com.anzhiyu.yuyucode.android.ui.teams.devicesToApprove
 import com.anzhiyu.yuyucode.android.ui.teams.homePlace
-import com.anzhiyu.yuyucode.android.ui.teams.rememberNow
 import com.anzhiyu.yuyucode.android.ui.welcome.WelcomeScreen
 import com.anzhiyu.yuyucode.android.ui.workbench.SessionWorkbenchArtifactsPane
 import com.anzhiyu.yuyucode.android.ui.workbench.SessionWorkbenchContent
@@ -1278,11 +1278,10 @@ internal fun OverviewTabBadge(app: AppModel, modifier: Modifier) {
     val (_, filter) = resolveScopedHosts(ui.hosts, ui.hostFilter) { it.id }
     val threads = remember(inbox, states, filter) { inbox.visibleInboxThreads(states, filter) }
     val blocking = countOverviewBlockingEntries(scopeWaitingEntries(entries, filter))
-    val now = rememberNow()
-    val waiting = blocking + app.devicesToApprove(now).size + threads.count {
-        it.waitingMessage(now, states[it.hostId]) != null
-    }
-    val badge = computeOverviewBadgeState(waiting, threads.count { it.hasUnread })
+    val now = rememberInboxNow(inbox, states)
+    val (waitingSenders, unreadSenders) = threads.inboxCounts(now, states)
+    val waiting = blocking + app.devicesToApprove(now).size + waitingSenders
+    val badge = computeOverviewBadgeState(waiting, unreadSenders)
     if (!badge.visible) return
     val colors = Palette.colors
     Text(

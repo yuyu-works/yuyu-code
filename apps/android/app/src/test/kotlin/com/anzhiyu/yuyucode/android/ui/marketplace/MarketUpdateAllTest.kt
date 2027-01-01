@@ -41,7 +41,9 @@ import com.anzhiyu.yuyucode.kit.model.YuyuThemeDefinition
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest
@@ -426,31 +428,35 @@ class MarketUpdateAllTest {
             listOf(samplePlugin(availableUpdate = available))
         }
         val old = a.start()
-        assertEquals(listOf("check:p1"), a.events)
-        a.leave()
-        assertFalse(a.store.state.value.updatingAll)
-        b.check = { listOf(b.plugins.single().copy(availableUpdate = available)) }
-        b.applyUpdate = { b.plugins.single().copy(revision = "1.1.0") }
-        b.start().join()
-        assertEquals(
-            listOf("check:p2", "publish list", "apply:p2", "publish item", "theme:dddddddddd",
-                "Second · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(2, 0, 0)), "refresh"),
-            b.events,
-        )
-        b.leave()
-        a.selected = true
-        a.themes = listOf(shared.copy(marketplace = shared.marketplace!!.copy(version = "1.1.0")))
-        val newAnswer = CompletableDeferred<Unit>()
-        a.check = { newAnswer.await(); listOf(samplePlugin()) }
-        val next = a.start()
-        oldAnswer.complete(Unit)
-        old.join()
-        assertTrue(a.store.state.value.updatingAll)
-        assertEquals(listOf("check:p1", "check:p1"), a.events)
-        newAnswer.complete(Unit)
-        next.join()
-        assertEquals(listOf("check:p1", "check:p1", "publish list", "refresh"), a.events)
-        assertFalse(a.store.state.value.updatingAll)
+        try {
+            assertEquals(listOf("check:p1"), a.events)
+            a.leave()
+            assertFalse(a.store.state.value.updatingAll)
+            b.check = { listOf(b.plugins.single().copy(availableUpdate = available)) }
+            b.applyUpdate = { b.plugins.single().copy(revision = "1.1.0") }
+            b.start().join()
+            assertEquals(
+                listOf("check:p2", "publish list", "apply:p2", "publish item", "theme:dddddddddd",
+                    "Second · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(2, 0, 0)), "refresh"),
+                b.events,
+            )
+            b.leave()
+            a.selected = true
+            a.themes = listOf(shared.copy(marketplace = shared.marketplace!!.copy(version = "1.1.0")))
+            val newAnswer = CompletableDeferred<Unit>()
+            a.check = { newAnswer.await(); listOf(samplePlugin()) }
+            val next = a.start()
+            oldAnswer.complete(Unit)
+            old.join()
+            assertTrue(a.store.state.value.updatingAll)
+            assertEquals(listOf("check:p1", "check:p1"), a.events)
+            newAnswer.complete(Unit)
+            next.join()
+            assertEquals(listOf("check:p1", "check:p1", "publish list", "refresh"), a.events)
+            assertFalse(a.store.state.value.updatingAll)
+        } finally {
+            oldAnswer.complete(Unit)
+        }
     }
 
     @Test
@@ -459,12 +465,16 @@ class MarketUpdateAllTest {
         val answer = CompletableDeferred<Boolean>()
         a.verify = { withContext(NonCancellable) { answer.await() } }
         val pending = a.start()
-        assertTrue(a.store.state.value.updatingAll)
-        a.leave()
-        answer.complete(true)
-        pending.join()
-        assertTrue(a.events.isEmpty())
-        assertFalse(a.store.state.value.updatingAll)
+        try {
+            assertTrue(a.store.state.value.updatingAll)
+            a.leave()
+            answer.complete(true)
+            pending.join()
+            assertTrue(a.events.isEmpty())
+            assertFalse(a.store.state.value.updatingAll)
+        } finally {
+            answer.complete(true)
+        }
     }
 
     @Test
@@ -518,6 +528,157 @@ class MarketUpdateAllTest {
             a.events,
         )
         assertEquals(held, a.plugins.single().held)
+    }
+
+    @Test
+    fun pluginTimeoutAfterHoldOrInstallNotificationResolvesFromLiveState() = runTest {
+        // 1. Hold notification arrives during checkPluginUpdates, then RPC times out -> needs confirmation.
+        run {
+            val a = Computer("First", this)
+            a.check = {
+                a.plugins = listOf(samplePlugin(held = held))
+                throw HostRpcException("timeout", "Timed out")
+            }
+            a.applyUpdate = { error("unexpected apply") }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 1, 0)), "refresh"),
+                a.events,
+            )
+            assertEquals(held, a.plugins.single().held)
+        }
+
+        // 2. Hold notification arrives during applyPluginUpdate, then coroutine times out -> needs confirmation.
+        run {
+            val a = Computer("First", this)
+            a.applyUpdate = {
+                a.plugins = listOf(samplePlugin(held = held))
+                withTimeout(10) { awaitCancellation() }
+            }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1", "publish list", "apply:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 1, 0)), "refresh"),
+                a.events,
+            )
+            assertEquals(held, a.plugins.single().held)
+        }
+
+        // 3. Notification shows plugin already installed before applyPluginUpdate times out -> updated.
+        run {
+            val a = Computer("First", this)
+            a.applyUpdate = {
+                a.plugins = listOf(samplePlugin(version = "1.1.0"))
+                throw HostRpcException("timeout", "Timed out")
+            }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1", "publish list", "apply:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(1, 0, 0)), "refresh"),
+                a.events,
+            )
+        }
+
+        // 4. Notification shows plugin already installed before checkPluginUpdates times out -> updated.
+        run {
+            val a = Computer("First", this)
+            a.check = {
+                a.plugins = listOf(samplePlugin(version = "1.1.0"))
+                withTimeout(10) { awaitCancellation() }
+            }
+            a.applyUpdate = { error("unexpected apply") }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(1, 0, 0)), "refresh"),
+                a.events,
+            )
+        }
+    }
+
+    @Test
+    fun pluginTimeoutWithoutNotificationStillCountsAsFailed() = runTest {
+        // 1. checkPluginUpdates times out without any notification updating plugin state -> failed.
+        run {
+            val a = Computer("First", this)
+            a.check = { throw HostRpcException("timeout", "Timed out") }
+            a.applyUpdate = { error("unexpected apply") }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 0, 1)), "refresh"),
+                a.events,
+            )
+        }
+
+        // 2. applyPluginUpdate times out without any notification updating plugin state -> failed.
+        run {
+            val a = Computer("First", this)
+            a.applyUpdate = { withTimeout(10) { awaitCancellation() } }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1", "publish list", "apply:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 0, 1)), "refresh"),
+                a.events,
+            )
+        }
+
+        // 3. Session switched before timeout must still count as failed even if state shows held.
+        run {
+            val routes = MarketRouteCache()
+            var live = routes
+            val plugin = samplePlugin()
+            var plugins = listOf(plugin)
+            val result = runMarketUpdateAll(
+                candidates = listOf(InstalledUpdateCandidate.PluginUpdate(plugin, "1.1.0")),
+                expectedSession = routes,
+                latestState = {
+                    MarketUpdateAllSnapshot(
+                        plugins = plugins,
+                        skills = emptyList(),
+                        skillUpdates = emptyList(),
+                        communityInstalled = CommunityInstalled(standings = mapOf("aaaaaaaaaa" to listed)),
+                        workflows = emptyList(),
+                        installedThemes = emptyList(),
+                        session = live,
+                    )
+                },
+                checkPluginUpdates = {
+                    plugins = listOf(samplePlugin(held = held))
+                    live = MarketRouteCache()
+                    throw HostRpcException("timeout", "Timed out")
+                },
+                applyPluginUpdate = { error("unexpected apply") },
+                reloadPlugins = { error("unexpected reload") },
+                addSkill = { error("unexpected") },
+                reloadSkill = { error("unexpected") },
+                addCommunityWorkflow = { error("unexpected") },
+                installTheme = { _, _ -> error("unexpected") },
+            )
+            assertEquals(listOf(MarketUpdateOutcome.FAILED), result.outcomes)
+        }
+
+        // 4. Non-timeout failure with held notification still counts as failed.
+        run {
+            val a = Computer("First", this)
+            a.check = {
+                a.plugins = listOf(samplePlugin(held = held))
+                throw HostRpcException("internal", "boom")
+            }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 0, 1)), "refresh"),
+                a.events,
+            )
+        }
     }
 
     @Test
@@ -584,18 +745,22 @@ class MarketUpdateAllTest {
         val oldAnswer = CompletableDeferred<Boolean>()
         computer.verify = { withContext(NonCancellable) { oldAnswer.await() } }
         val old = computer.start()
-        computer.leave()
-        computer.selected = true
-        val nextAnswer = CompletableDeferred<Boolean>()
-        computer.verify = { nextAnswer.await() }
-        val next = computer.start()
-        oldAnswer.complete(true)
-        old.join()
-        assertTrue(computer.store.state.value.updatingAll)
-        assertTrue(computer.events.isEmpty())
-        nextAnswer.complete(false)
-        next.join()
-        assertFalse(computer.store.state.value.updatingAll)
+        try {
+            computer.leave()
+            computer.selected = true
+            val nextAnswer = CompletableDeferred<Boolean>()
+            computer.verify = { nextAnswer.await() }
+            val next = computer.start()
+            oldAnswer.complete(true)
+            old.join()
+            assertTrue(computer.store.state.value.updatingAll)
+            assertTrue(computer.events.isEmpty())
+            nextAnswer.complete(false)
+            next.join()
+            assertFalse(computer.store.state.value.updatingAll)
+        } finally {
+            oldAnswer.complete(true)
+        }
     }
 
     @Test

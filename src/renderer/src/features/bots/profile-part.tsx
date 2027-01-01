@@ -15,6 +15,8 @@ import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { BotAvatar, type BotAvatarSize } from './bot-avatar'
 
+export { BotProfileSpend } from './profile-spend'
+
 const WORD = {
   offline: 'profile.offline',
   paused: 'profile.paused',

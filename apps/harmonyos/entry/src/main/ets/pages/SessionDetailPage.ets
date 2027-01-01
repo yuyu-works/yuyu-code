@@ -6,6 +6,7 @@ import { accountSession } from '../state/AccountState';
 import { securityLock } from '../state/SecurityLockStore';
 import { showAppAlert } from '../state/AppAlert';
 import type {
+  AgentProvidersConfig,
   AnswerCheck,
   AskedRequest,
   ArtifactSummary,
@@ -19,6 +20,7 @@ import type {
   DecisionEntry,
   EditFromFacts,
   GitPanelStatus,
+  HostModelProvider,
   HostSignal,
   HostSummary,
   ImageBlobRef,
@@ -38,8 +40,11 @@ import type {
   QueueMoveOutcome,
   SessionCommand,
   SessionConfig,
+  SessionOrigin,
   SessionProviderView,
+  SessionStatus,
   SessionSummary,
+  SessionThread,
   SessionViewer,
   StepCheckPickItem,
   StepHoldBarState,
@@ -94,7 +99,9 @@ import {
   mediaFileSourceKey,
   needsRewindConfirmation,
   newestWorkflow,
+  normalizeProjectPathKey,
   rawSessionIdOf,
+  remoteStepTask,
   resolveBackupRetryExecution,
   resolveBotWorkFailure,
   resolveSessionStartFailure,
@@ -111,6 +118,7 @@ import {
   sessionContinuesAtOf,
   showingPendingModel,
   stepCheckDataOf,
+  stepSessionKey,
   AnswerNotShown,
   AnswerPause,
   askedRequestOf,
@@ -136,7 +144,7 @@ import { sessionWorktreeQuestion } from '../state/WorktreeQuestions';
 import { resolveThreadRefBotChat, ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { scrollOffsetToShowField } from '../state/ThreadFieldScroll';
 import { usageLimitsBarName } from '../state/UsageLimitsFormat';
-import type { UsageLimitsCardWindow, UsageLimitsWindow } from '../state/UsageLimitsModel';
+import type { UsageLimitsCardWindow, UsageLimitsHost, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import { resolveLimitBackupAccount } from '../state/LimitBackupAccount';
 import type { LimitBackupAccount } from '../state/LimitBackupAccount';
 import {
@@ -267,11 +275,16 @@ type ActiveSheetKind =
   | 'switchAgent'
   | 'threadRef';
 
+const STEP_HOLD_TIMEOUT_MS: number = 15000;
+
 interface HeldStep {
   key: string;
+  stableKey: string;
+  roundId: string;
   hostId: string;
   taskId: string;
   stepId: string;
+  projectPath: string;
   bar: StepHoldBarState;
   source?: string;
 }
@@ -289,11 +302,63 @@ export interface ThreadVisit {
   consume: (entry: string, request: string) => void;
 }
 
+const EMPTY_STRING_SET: Set<string> = new Set<string>();
+const EMPTY_CARRIED_REFS: CarriedContentRef[] = [];
+const EMPTY_AGENT_OPTIONS: AgentStartOptions[] = [];
+const EMPTY_PROVIDERS: HostModelProvider[] = [];
+const EMPTY_HOST_AGENTS: LiveAgent[] = [];
+
+interface EditableEntryIdsCache {
+  live: boolean;
+  rewind: boolean;
+  archived: boolean;
+  thread: SessionThread;
+  entries: ThreadEntry[];
+  entriesLen: number;
+  origin: SessionOrigin | undefined;
+  noRewind: boolean | undefined;
+  status: SessionStatus | undefined;
+  ids: Set<string>;
+}
+
+interface SwitchAgentChoicesCache {
+  providersRevision: number;
+  hostId: string;
+  currentAgentId: string;
+  summary: SessionSummary | undefined;
+  botWorkBackup: BotWorkBackup | undefined;
+  rawAll: LiveAgentStatus[] | undefined;
+  rawAllLen: number;
+  rawLive: LiveAgent[] | undefined;
+  rawLiveLen: number;
+  rawOpts: AgentStartOptions[] | undefined;
+  rawOptsLen: number;
+  providers: HostModelProvider[];
+  providersLen: number;
+  agentProviders: Record<string, AgentProvidersConfig> | undefined;
+  language: string;
+  base: SwitchAgentChoices;
+  usageLimitHosts: UsageLimitsHost[] | undefined;
+  usageLimitHostsLen: number;
+  backupCheckedAt: number;
+  result: SwitchAgentChoices;
+}
+
+interface CachedCarriedRefs {
+  carriedRefs: CarriedContentRef[];
+  carriedRefsLen: number;
+  hasImages: boolean;
+  result: CarriedContentRef[];
+}
+
 @Component
 export struct SessionDetailPage {
   threadVisit?: ThreadVisit;
   private restoreOffset?: number;
   private lastOffset?: number;
+  private editableCache?: EditableEntryIdsCache;
+  private switchChoicesCache?: SwitchAgentChoicesCache;
+  private carriedRefsCache?: WeakMap<ThreadEntry, CachedCarriedRefs>;
   private closed: boolean = false;
   private linkVisit: number = 0;
   private editor: TextAreaController = new TextAreaController();
@@ -406,8 +471,11 @@ export struct SessionDetailPage {
   @State forkTargetEntryId: string = '';
   /** The workflow the user is asked about before it stops. */
   @State private stopTaskId: string = '';
+  @State private stopHostId: string = '';
   @State private stepBusy: boolean = false;
   private stepStopGuard?: (view?: TaskViewSummary) => boolean;
+  private stepTaskRead: string = '';
+  private cancelStepAction?: () => void;
   @State compareDecision: DecisionEntry | null = null;
   @State compareInitialOptionId: string = '';
   @State continueCancelledLocally: boolean = false;
@@ -571,7 +639,9 @@ export struct SessionDetailPage {
     if (this.stepStopGuard && !this.stepStopGuard()) {
       this.stepStopGuard = undefined;
       this.stopTaskId = '';
+      this.stopHostId = '';
     }
+    this.ensureHeldStepView();
     if (this.currentSearch) {
       const paused = this.searchPausedAt !== undefined;
       if (!this.holdSearch() && paused) this.scheduleSearch();
@@ -692,6 +762,11 @@ export struct SessionDetailPage {
     this.seenChangesKey = '';
     this.seenArtifactsCount = -1;
     this.suppressedDockSignature = '';
+    this.cancelStepAction?.();
+    this.stopTaskId = '';
+    this.stopHostId = '';
+    this.stepStopGuard = undefined;
+    this.stepTaskRead = '';
     this.dockPlace.open();
     this.onStoreChanged();
     this.hasNewBelow = false;
@@ -707,8 +782,6 @@ export struct SessionDetailPage {
     this.mentionFilesFolder = '';
     this.forkChoiceOpen = false;
     this.forkTargetEntryId = '';
-    this.stopTaskId = '';
-    this.stepStopGuard = undefined;
     this.written = '';
     this.compareDecision = null;
     this.compareInitialOptionId = '';
@@ -776,6 +849,7 @@ export struct SessionDetailPage {
     clearTimeout(this.findTimer);
     clearTimeout(this.toastTimer);
     clearTimeout(this.mentionSearchTimer);
+    this.cancelStepAction?.();
     this.pending.dispose();
     this.releasePanelWatch();
     this.store.dropArtifactLink(this.artifactLink);
@@ -1456,67 +1530,143 @@ export struct SessionDetailPage {
     );
   }
 
+  private providersOrEmpty(hostId: string): HostModelProvider[] {
+    const list = this.store.providersForHost(hostId);
+    return list.length > 0 ? list : EMPTY_PROVIDERS;
+  }
+
+  private needsAgentMetadata(entry: ThreadEntry | undefined): boolean {
+    if (entry === undefined) return false;
+    return entry.kind === 'notice' || (entry.kind === 'tool' && stepCheckDataOf(entry) !== undefined);
+  }
+
   private switchAgentChoices(): SwitchAgentChoices {
-    const _rev = this.store.providersRevision;
-    void _rev;
+    const providersRevision = this.store.providersRevision;
     const hId = this.resolvedHostId();
-    const rawAll: LiveAgentStatus[] = this.store.allAgentsByHost[hId] ?? [];
-    const allAgents: SwitchAgentCandidate[] = [];
-    for (let i = 0; i < rawAll.length; i++) {
-      const a = rawAll[i];
-      allAgents.push({
-        id: a.id,
-        name: a.name,
-        state: a.state,
-        registered: a.registered,
-        uninstalled: a.uninstalled,
-        disabled: a.disabled,
-        hidden: a.hidden,
-        signIn: a.signIn,
-        credentialExpired: a.credentialExpired,
-        subscriptionStopped: a.subscriptionStopped,
-        cliTooOld: a.cliTooOld,
-        accountEmail: a.accountEmail,
+    const currentAgentId = this.resolvedAgentId();
+    const summary = this.store.activeSummary;
+    const botWorkBackup = summary?.botWorkBackup;
+    const rawAll: LiveAgentStatus[] | undefined = this.store.allAgentsByHost[hId];
+    const rawAllLen = rawAll !== undefined ? rawAll.length : 0;
+    const rawLive: LiveAgent[] | undefined = this.store.hostAgentsByHost[hId];
+    const rawLiveLen = rawLive !== undefined ? rawLive.length : 0;
+    const rawOpts: AgentStartOptions[] | undefined = this.store.agentOptionsByHost[hId];
+    const rawOptsLen = rawOpts !== undefined ? rawOpts.length : 0;
+    const providers = this.providersOrEmpty(hId);
+    const providersLen = providers.length;
+    const agentProviders: Record<string, AgentProvidersConfig> | undefined = this.store.agentProvidersByHost[hId];
+    const language = this.strings.language;
+    const cached = this.switchChoicesCache;
+    const baseHit = cached !== undefined &&
+      cached.providersRevision === providersRevision &&
+      cached.hostId === hId &&
+      cached.currentAgentId === currentAgentId &&
+      cached.summary === summary &&
+      cached.botWorkBackup === botWorkBackup &&
+      cached.rawAll === rawAll &&
+      cached.rawAllLen === rawAllLen &&
+      cached.rawLive === rawLive &&
+      cached.rawLiveLen === rawLiveLen &&
+      cached.rawOpts === rawOpts &&
+      cached.rawOptsLen === rawOptsLen &&
+      cached.providers === providers &&
+      cached.providersLen === providersLen &&
+      cached.agentProviders === agentProviders &&
+      cached.language === language;
+
+    let base: SwitchAgentChoices;
+    if (baseHit && cached !== undefined) {
+      base = cached.base;
+    } else {
+      const allAgents: SwitchAgentCandidate[] = [];
+      if (rawAll !== undefined) {
+        for (let i = 0; i < rawAllLen; i++) {
+          const a = rawAll[i];
+          allAgents.push({
+            id: a.id,
+            name: a.name,
+            state: a.state,
+            registered: a.registered,
+            uninstalled: a.uninstalled,
+            disabled: a.disabled,
+            hidden: a.hidden,
+            signIn: a.signIn,
+            credentialExpired: a.credentialExpired,
+            subscriptionStopped: a.subscriptionStopped,
+            cliTooOld: a.cliTooOld,
+            accountEmail: a.accountEmail,
+          });
+        }
+      }
+      const liveAgents: SwitchAgentBasic[] = [];
+      if (rawLive !== undefined) {
+        for (let i = 0; i < rawLiveLen; i++) {
+          liveAgents.push({
+            id: rawLive[i].id,
+            name: rawLive[i].name,
+            accountEmail: rawLive[i].accountEmail,
+          });
+        }
+      }
+      const agentOptions: SwitchAgentStartOptions[] = [];
+      if (rawOpts !== undefined) {
+        for (let i = 0; i < rawOptsLen; i++) {
+          agentOptions.push({
+            agentId: rawOpts[i].agentId,
+            config: rawOpts[i].config,
+            remembered: rawOpts[i].remembered,
+          });
+        }
+      }
+      base = resolveSwitchAgentTargets({
+        summary,
+        currentAgentId,
+        allAgents,
+        liveAgents,
+        agentOptions,
+        providers,
+        agentProviders: agentProviders ?? {},
+        language,
       });
     }
-    const rawLive: LiveAgent[] = this.store.hostAgentsByHost[hId] ?? [];
-    const liveAgents: SwitchAgentBasic[] = [];
-    for (let i = 0; i < rawLive.length; i++) {
-      liveAgents.push({
-        id: rawLive[i].id,
-        name: rawLive[i].name,
-        accountEmail: rawLive[i].accountEmail,
-      });
+
+    if (base.backup === null) {
+      if (!baseHit) {
+        this.switchChoicesCache = {
+          providersRevision, hostId: hId, currentAgentId, summary, botWorkBackup,
+          rawAll, rawAllLen, rawLive, rawLiveLen, rawOpts, rawOptsLen,
+          providers, providersLen, agentProviders, language,
+          base, usageLimitHosts: undefined, usageLimitHostsLen: 0, backupCheckedAt: 0, result: base,
+        };
+      }
+      return base;
     }
-    const rawOpts: AgentStartOptions[] = this.store.agentOptionsByHost[hId] ?? [];
-    const agentOptions: SwitchAgentStartOptions[] = [];
-    for (let i = 0; i < rawOpts.length; i++) {
-      agentOptions.push({
-        agentId: rawOpts[i].agentId,
-        config: rawOpts[i].config,
-        remembered: rawOpts[i].remembered,
-      });
+
+    const usageLimitHosts = this.store.usageLimitHosts;
+    const usageLimitHostsLen = usageLimitHosts.length;
+    const now = Date.now();
+    if (baseHit && cached !== undefined &&
+      cached.usageLimitHosts === usageLimitHosts &&
+      cached.usageLimitHostsLen === usageLimitHostsLen &&
+      cached.backupCheckedAt === now) {
+      return cached.result;
     }
-    const choices = resolveSwitchAgentTargets({
-      summary: this.store.activeSummary,
-      currentAgentId: this.resolvedAgentId(),
-      allAgents,
-      liveAgents,
-      agentOptions,
-      providers: this.store.providersForHost(hId),
-      agentProviders: this.store.agentProvidersByHost[hId] ?? {},
-      language: this.strings.language,
-    });
-    if (choices.backup !== null && !isBackupAccountAvailable(
-      this.store.usageLimitHosts,
+
+    const available = isBackupAccountAvailable(
+      usageLimitHosts,
       hId,
-      choices.backup,
-      rawOpts,
-      Date.now(),
-    )) {
-      return { targets: choices.targets, backup: null };
-    }
-    return choices;
+      base.backup,
+      rawOpts ?? EMPTY_AGENT_OPTIONS,
+      now,
+    );
+    const result: SwitchAgentChoices = available ? base : { targets: base.targets, backup: null };
+    this.switchChoicesCache = {
+      providersRevision, hostId: hId, currentAgentId, summary, botWorkBackup,
+      rawAll, rawAllLen, rawLive, rawLiveLen, rawOpts, rawOptsLen,
+      providers, providersLen, agentProviders, language,
+      base, usageLimitHosts, usageLimitHostsLen, backupCheckedAt: now, result,
+    };
+    return result;
   }
 
   private activeBackupName(): string {
@@ -1792,10 +1942,36 @@ export struct SessionDetailPage {
   }
 
   private editableEntryIdSet(): Set<string> {
-    if (!this.store.isLive(this.sessionId)) return new Set<string>();
+    const live = this.store.isLive(this.sessionId);
+    if (!live) {
+      this.editableCache = undefined;
+      return EMPTY_STRING_SET;
+    }
     const caps = this.store.agentCapabilitiesFor(this.resolvedHostId(), this.resolvedAgentId());
+    const rewind = caps?.rewind === true;
     const archived = this.store.activeSummary?.archivedAt !== undefined;
-    return editableEntryIds(this.store.activeThread.entries, this.store.activeThread, caps, archived);
+    const thread = this.store.activeThread;
+    const entries = thread.entries;
+    const entriesLen = entries.length;
+    const origin = thread.origin;
+    const noRewind = thread.noRewind;
+    const status = thread.status;
+    const cached = this.editableCache;
+    if (cached !== undefined &&
+      cached.live === live &&
+      cached.rewind === rewind &&
+      cached.archived === archived &&
+      cached.thread === thread &&
+      cached.entries === entries &&
+      cached.entriesLen === entriesLen &&
+      cached.origin === origin &&
+      cached.noRewind === noRewind &&
+      cached.status === status) {
+      return cached.ids;
+    }
+    const ids = editableEntryIds(entries, thread, caps, archived);
+    this.editableCache = { live, rewind, archived, thread, entries, entriesLen, origin, noRewind, status, ids };
+    return ids;
   }
 
   private startEditFromHere(entryId: string): void {
@@ -2077,77 +2253,216 @@ export struct SessionDetailPage {
     if (this.onOpenTask !== undefined) this.onOpenTask(hostId, taskId, this.readingPlace());
   }
 
+  private ensureHeldStepView(): void {
+    if (this.closed || !this.sessionId) return;
+    const session = this.store.activeSummary;
+    if (!session || session.archivedAt !== undefined || session.id !== this.sessionId || !session.hostId ||
+      this.store.activeThread.sessionId !== this.sessionId) return;
+    let task: TaskSummary | undefined;
+    if (session.task !== undefined) {
+      const prefix = session.hostId + '/';
+      const taskId = session.task.taskId.startsWith(prefix)
+        ? session.task.taskId.substring(prefix.length) : session.task.taskId;
+      if (!taskId || taskId.includes('/')) return;
+      task = this.store.tasks.find((t: TaskSummary): boolean => t.hostId === session.hostId && t.id === taskId);
+    } else {
+      const remote = remoteStepTask(this.store.tasks, session.hostId, this.sessionId);
+      if (remote === undefined) return;
+      if (!this.store.hosts.some((h: HostSummary): boolean => h.id === remote.task.hostId)) return;
+      task = remote.task;
+    }
+    if (task === undefined || task.archivedAt !== undefined) return;
+    if (!this.store.hostOnline(task.hostId)) {
+      this.stepTaskRead = '';
+      return;
+    }
+    const cached = this.store.taskViewFor(task.hostId, task.id);
+    if (cached !== undefined && cached.summary.updatedAt >= task.updatedAt) return;
+    const key = JSON.stringify([this.sessionId, task.hostId, task.id, task.updatedAt]);
+    if (this.stepTaskRead === key) return;
+    this.stepTaskRead = key;
+    void this.store.loadTaskView(task.hostId, task.id, task.updatedAt);
+  }
+
   /** Bind the buttons to the displayed round, even when a retry reuses its session. */
   private heldStep(fresh?: TaskViewSummary): HeldStep | undefined {
     const session = this.store.activeSummary;
-    const ref = session?.task;
-    if (!session || !ref || session.archivedAt !== undefined || session.id !== this.sessionId || !session.hostId ||
+    if (!session || session.archivedAt !== undefined || session.id !== this.sessionId || !session.hostId ||
       this.store.activeThread.sessionId !== this.sessionId || this.pendingDockRequests().length > 0) return undefined;
-    const hostId = session.hostId;
-    const prefix = hostId + '/';
-    if (!this.sessionId.startsWith(prefix)) return undefined;
-    const taskId = ref.taskId.startsWith(prefix) ? ref.taskId.substring(prefix.length) : ref.taskId;
-    if (!taskId || taskId.includes('/')) return undefined;
-    const listed = this.store.tasks.find((t: TaskSummary): boolean => t.hostId === hostId && t.id === taskId);
+    const sessionHostId = session.hostId;
+    const sessionPrefix = sessionHostId + '/';
+    if (!this.sessionId.startsWith(sessionPrefix)) return undefined;
+    const ref = session.task;
+    let hostId: string;
+    let taskId: string;
+    let stepId: string;
+    let listed: TaskSummary | undefined;
+    if (ref !== undefined) {
+      hostId = sessionHostId;
+      taskId = ref.taskId.startsWith(sessionPrefix) ? ref.taskId.substring(sessionPrefix.length) : ref.taskId;
+      if (!taskId || taskId.includes('/')) return undefined;
+      stepId = ref.stepId;
+      listed = this.store.tasks.find((t: TaskSummary): boolean => t.hostId === hostId && t.id === taskId);
+    } else {
+      const remote = remoteStepTask(this.store.tasks, sessionHostId, this.sessionId);
+      if (remote === undefined) return undefined;
+      hostId = remote.task.hostId;
+      if (!this.store.hosts.some((h: HostSummary): boolean => h.id === hostId)) return undefined;
+      taskId = remote.task.id;
+      stepId = remote.step.id;
+      listed = remote.task;
+    }
     const cached = fresh ?? this.store.taskViewFor(hostId, taskId);
     // The list can advance before the details of the new round arrive.
     const view = cached && cached.summary.hostId === hostId && cached.summary.id === taskId &&
       (!listed || cached.summary.updatedAt >= listed.updatedAt) ? cached : undefined;
     const task = view?.summary ?? listed;
     if (!task || task.archivedAt !== undefined) return undefined;
-    const step = task.steps.find((s: TaskStepSummary): boolean => s.id === ref.stepId);
+    const step = task.steps.find((s: TaskStepSummary): boolean => s.id === stepId);
     if (!step) return undefined;
+    if (ref === undefined && step.sessionRound !== undefined && step.sessionRound !== step.rounds) return undefined;
     const round = latestWorkflowRound(view, step.id) ?? latestStepRound(step.id, view);
-    const rawSession = this.sessionId.substring(prefix.length);
-    const matches = (id?: string): boolean => id === rawSession || id === this.sessionId;
+    if (ref === undefined && round && round.n !== step.rounds) return undefined;
+    const matches = (id?: string): boolean => id !== undefined && id.length > 0 && stepSessionKey(hostId, id) === this.sessionId;
     if (fresh && (!view || !round || !matches(step.sessionId) || !round.heldByUser)) return undefined;
     if (task.status === 'running') {
       if (step.sessionId && !matches(step.sessionId)) return undefined;
       if (round && (!matches(round.sessionId) || (round.state !== 'working' && round.state !== 'picking'))) return undefined;
       // A send-back can reuse the session while its reference still names the first round.
-      if (round && ref.roundId && ref.roundId !== round.id && !view?.rounds.some(r =>
+      if (round && ref !== undefined && ref.roundId && ref.roundId !== round.id && !view?.rounds.some(r =>
         r.id === ref.roundId && r.stepId === step.id && matches(r.sessionId) && r.n < round.n)) return undefined;
+    } else if (ref === undefined) {
+      if (!matches(step.sessionId)) return undefined;
+      if (round && !matches(round.sessionId)) return undefined;
     }
-    const roundId = round?.id ?? ref.roundId;
+    const roundId = round?.id ?? ref?.roundId ?? '';
     const source = workflowSourceId(task);
+    const canReturnToOrigin = source !== undefined &&
+      (hostId === sessionHostId || this.store.hosts.some((h: HostSummary): boolean => h.id === hostId));
     const status = this.store.activeThread.status ?? session.status;
     const bar = resolveStepHoldBarState({
       taskStatus: task.status,
-      heldByUser: resolveStepHeldByUser(task, view, this.sessionId, step.id, roundId),
+      heldByUser: resolveStepHeldByUser(task, view, this.sessionId, step.id, roundId || undefined),
       isSessionRunning: status === 'running' || status === 'awaiting_permission' || status === 'starting',
       stepName: workflowStepName(view, step, this.strings.language),
-      canReturnToOrigin: source !== undefined,
+      canReturnToOrigin,
     });
     if (!bar) return undefined;
-    const key = JSON.stringify([this.sessionId, taskId, task.createdAt, step.id, roundId,
+    const stableKey = JSON.stringify([this.sessionId, hostId, taskId, task.createdAt, step.id,
       step.rounds, step.roundStartedAt, bar.kind, source, this.store.workflowOwner(), accountSession.sessionGeneration]);
-    return { key, hostId, taskId, stepId: step.id, bar, source };
+    const key = JSON.stringify([stableKey, roundId]);
+    return { key, stableKey, roundId, hostId, taskId, stepId: step.id, projectPath: task.projectPath ?? '', bar, source };
   }
 
-  private stepCurrent(step: HeldStep, view?: TaskViewSummary): boolean {
+  private sameHeldStep(shown: HeldStep, live: HeldStep | undefined): boolean {
+    return live !== undefined && live.stableKey === shown.stableKey &&
+      (shown.roundId.length === 0 || live.roundId.length === 0 || live.roundId === shown.roundId);
+  }
+
+  private isTaskProjectArchived(hostId: string, projectPath: string): boolean {
+    if (projectPath.length === 0) return false;
+    const projects = this.store.hostProjectsByHost[hostId];
+    if (projects === undefined) return false;
+    const target = normalizeProjectPathKey(projectPath);
+    if (target.length === 0) return false;
+    for (let i = 0; i < projects.length; i++) {
+      const p = projects[i];
+      if (p.archivedAt === undefined) continue;
+      if (normalizeProjectPathKey(p.path) === target) return true;
+      if (p.folders !== undefined) {
+        for (let j = 0; j < p.folders.length; j++) {
+          if (normalizeProjectPathKey(p.folders[j]) === target) return true;
+        }
+      }
+      if (p.repositories !== undefined) {
+        for (let j = 0; j < p.repositories.length; j++) {
+          if (normalizeProjectPathKey(p.repositories[j].path) === target) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private canKeepGoingStep(step: HeldStep): boolean {
+    return this.store.hostOnline(this.resolvedHostId()) &&
+      !this.isTaskProjectArchived(step.hostId, step.projectPath);
+  }
+
+  private stepCurrent(step: HeldStep, view?: TaskViewSummary, requireKeepGoing: boolean = false): boolean {
     return !this.closed && !securityLock.isLocked && this.store.activeSessionId === this.sessionId &&
-      this.store.hostOnline(step.hostId) && this.heldStep(view)?.key === step.key;
+      this.store.hostOnline(step.hostId) && (!requireKeepGoing || this.canKeepGoingStep(step)) &&
+      this.sameHeldStep(step, this.heldStep(view));
   }
 
   private async actOnStep(step: HeldStep, stop: boolean): Promise<void> {
-    if (this.stepBusy || this.stopTaskId || !this.stepCurrent(step)) return;
+    if (this.stepBusy || this.stopTaskId || !this.stepCurrent(step, undefined, !stop)) return;
     if (stop && step.bar.kind === 'talking') {
-      this.stepStopGuard = (view?: TaskViewSummary): boolean => this.stepCurrent(step, view);
+      let target = step;
+      this.stepStopGuard = (view?: TaskViewSummary): boolean => {
+        if (!this.stepCurrent(target, view, false)) return false;
+        if (view !== undefined && target.roundId.length === 0) {
+          const resolved = this.heldStep(view);
+          if (resolved !== undefined) target = resolved;
+        }
+        return true;
+      };
+      this.stopHostId = step.hostId;
       this.stopTaskId = step.taskId;
       return;
     }
     this.stepBusy = true;
-    try {
+    let target = step;
+    let timedOut = false;
+    const deadline = Date.now() + STEP_HOLD_TIMEOUT_MS;
+    const remaining = (): number => Math.max(1, deadline - Date.now());
+    let timer: number = -1;
+    const run = async (): Promise<void> => {
       const current = await this.store.checkStepHold(step.hostId, step.taskId,
-        (view?: TaskViewSummary): boolean => this.stepBusy && this.stepCurrent(step, view));
-      if (!current()) return;
-      if (stop) await this.store.cancelTask(step.hostId, step.taskId, current);
-      else await this.store.retryTaskStep(step.hostId, step.taskId, step.stepId, undefined, current);
+        (view?: TaskViewSummary): boolean => {
+          if (timedOut || !this.stepBusy || !this.stepCurrent(target, view, !stop)) return false;
+          if (view !== undefined && target.roundId.length === 0) {
+            const resolved = this.heldStep(view);
+            if (resolved !== undefined) target = resolved;
+          }
+          return true;
+        }, remaining());
+      if (timedOut || !current()) return;
+      const guarded = (): boolean => !timedOut && current();
+      if (stop) await this.store.cancelTask(step.hostId, step.taskId, guarded, remaining());
+      else await this.store.retryTaskStep(step.hostId, step.taskId, step.stepId, undefined, guarded, remaining());
+    };
+    try {
+      await new Promise<void>((resolve, reject): void => {
+        let settled = false;
+        let cancel: () => void = (): void => {};
+        const finish = (err?: Error): void => {
+          if (settled) return;
+          settled = true;
+          if (timer !== -1) {
+            clearTimeout(timer);
+            timer = -1;
+          }
+          if (this.cancelStepAction === cancel) this.cancelStepAction = undefined;
+          if (err !== undefined) reject(err);
+          else resolve();
+        };
+        cancel = (): void => {
+          timedOut = true;
+          finish();
+        };
+        this.cancelStepAction = cancel;
+        timer = setTimeout((): void => {
+          timedOut = true;
+          finish(new Error('Request timed out'));
+        }, STEP_HOLD_TIMEOUT_MS);
+        run().then((): void => finish(), (err: Object): void => finish(err as Error));
+      });
     } catch (e) {
-      if (!this.closed && this.heldStep()?.key === step.key) {
+      if (!this.closed && this.sameHeldStep(target, this.heldStep())) {
         this.store.showToast(rpcFailureWords(e as Error, this.strings.language), '', undefined, 'alert');
       }
     } finally {
+      if (timer !== -1) clearTimeout(timer);
       this.stepBusy = false;
     }
   }
@@ -2162,12 +2477,13 @@ export struct SessionDetailPage {
     ForEach(this.stepRows(), (step: HeldStep) => {
       StepHoldRow({
         kind: step.bar.kind, stepName: step.bar.stepName, canReturnToOrigin: step.bar.canReturnToOrigin,
-        online: this.store.hostOnline(step.hostId), busy: this.stepBusy || this.stopTaskId.length > 0,
+        online: this.store.hostOnline(step.hostId), canKeepGoing: this.canKeepGoingStep(step),
+        busy: this.stepBusy || this.stopTaskId.length > 0,
         palette: this.palette, lang: this.strings.language, textSizeIndex: this.store.textSizeIndex,
         onKeepGoing: (): void => { void this.actOnStep(step, false); },
         onStopWorkflow: (): void => { void this.actOnStep(step, true); },
         onReturnToOrigin: (): void => {
-          if (!this.closed && step.source && this.heldStep()?.key === step.key) this.onOpenSession(step.source);
+          if (!this.closed && step.source && this.sameHeldStep(step, this.heldStep())) this.onOpenSession(step.source);
         },
       });
     }, (step: HeldStep): string => JSON.stringify([step.key, step.bar.stepName]));
@@ -2178,13 +2494,13 @@ export struct SessionDetailPage {
     if (this.stopTaskId.length > 0) {
       WorkflowStopDialog({
         store: this.store,
-        hostId: this.resolvedHostId(),
+        hostId: this.stopHostId || this.resolvedHostId(),
         taskId: this.stopTaskId,
         palette: this.palette,
         lang: this.strings.language,
         canStop: this.stepStopGuard,
         onReturn: (source: string): void => { if (source !== this.sessionId) this.onOpenSession(source); },
-        onClose: (): void => { this.stepStopGuard = undefined; this.stopTaskId = ''; },
+        onClose: (): void => { this.stepStopGuard = undefined; this.stopHostId = ''; this.stopTaskId = ''; },
       });
     }
   }
@@ -2484,7 +2800,10 @@ export struct SessionDetailPage {
 
   private canOpenActiveBot(): boolean {
     const botRef = this.store.activeSummary?.bot;
-    return botRef !== undefined && botRef.botId.length > 0 && this.store.hasPairedHost(this.activeBotHomeHostId());
+    if (botRef === undefined || botRef.botId.length === 0) return false;
+    const homeHostId = this.activeBotHomeHostId();
+    if (!this.store.hasPairedHost(homeHostId)) return false;
+    return this.store.botById(homeHostId, botRef.botId) !== undefined || !this.store.hasCurrentBotList(homeHostId);
   }
 
   private activeBotName(): string {
@@ -2736,6 +3055,7 @@ export struct SessionDetailPage {
     const homeHostId = this.activeBotHomeHostId();
     if (!this.store.hasPairedHost(homeHostId)) return;
     const bot = this.store.botById(homeHostId, botRef.botId);
+    if (bot === undefined && this.store.hasCurrentBotList(homeHostId)) return;
     let chatId: string | undefined;
     if (bot !== undefined) {
       const jobs = this.store.requestsForBot(homeHostId, bot.id);
@@ -3321,15 +3641,33 @@ export struct SessionDetailPage {
   }
 
   private nonDuplicateCarriedRefs(entry: ThreadEntry | undefined): CarriedContentRef[] {
-    if (entry === undefined || entry.carriedRefs === undefined || entry.carriedRefs.length === 0) return [];
+    if (entry === undefined || entry.carriedRefs === undefined || entry.carriedRefs.length === 0) {
+      return EMPTY_CARRIED_REFS;
+    }
+    const carriedRefs = entry.carriedRefs;
+    const carriedRefsLen = carriedRefs.length;
     const hasImages = (entry.images?.length ?? 0) > 0 || (entry.imageBlobs?.length ?? 0) > 0;
+    let cache = this.carriedRefsCache;
+    if (cache === undefined) {
+      cache = new WeakMap<ThreadEntry, CachedCarriedRefs>();
+      this.carriedRefsCache = cache;
+    }
+    const cached = cache.get(entry);
+    if (cached !== undefined &&
+      cached.carriedRefs === carriedRefs &&
+      cached.carriedRefsLen === carriedRefsLen &&
+      cached.hasImages === hasImages) {
+      return cached.result;
+    }
     const out: CarriedContentRef[] = [];
-    for (let i = 0; i < entry.carriedRefs.length; i++) {
-      const ref = entry.carriedRefs[i];
+    for (let i = 0; i < carriedRefsLen; i++) {
+      const ref = carriedRefs[i];
       if (ref.kind === 'image' && hasImages) continue;
       out.push(ref);
     }
-    return out;
+    const result = out.length > 0 ? out : EMPTY_CARRIED_REFS;
+    cache.set(entry, { carriedRefs, carriedRefsLen, hasImages, result });
+    return result;
   }
   private coversVoiceInput(): boolean {
     return this.sheetOpen || this.jobSheetOpen || this.compareDecision !== null;
@@ -3626,7 +3964,7 @@ export struct SessionDetailPage {
                     onOpenNewBot: (hostId: string, prefill: NewBotPrefill): void => this.onOpenNewBot(hostId, prefill),
                     onOpenRoutine: this.onOpenRoutine,
                     onContinueWorkflow: (): void => this.continueWorkflow(),
-                    onAskStop: (taskId: string): void => { this.stopTaskId = taskId; },
+                    onAskStop: (taskId: string): void => { this.stopHostId = this.resolvedHostId(); this.stopTaskId = taskId; },
                     onOpenTask: (hostId: string, taskId: string): void => this.openWorkflow(hostId, taskId),
                     onOpenTaskDocument: this.onOpenTaskDocument,
                     onOpenArtifact: (art: ArtifactSummary, resultSessionId?: string): void =>
@@ -3673,11 +4011,21 @@ export struct SessionDetailPage {
                       ? this.noticeActionsFor(row.entries[0].id)
                       : undefined,
                     noticeActionBusy: this.noticeActionBusy,
-                    noticeCanSwitchAgent: this.switchAgentChoices().targets.length > 0,
-                    noticeBackupName: this.switchAgentChoices().backup?.name ?? '',
-                    agentOptions: this.store.agentOptionsByHost[this.resolvedHostId()] ?? [],
-                    providers: this.store.providersForHost(this.resolvedHostId()),
-                    hostAgents: this.store.hostAgentsByHost[this.resolvedHostId()] ?? [],
+                    noticeCanSwitchAgent: row.entries[0]?.kind === 'notice'
+                      ? this.switchAgentChoices().targets.length > 0
+                      : false,
+                    noticeBackupName: row.entries[0]?.kind === 'notice'
+                      ? (this.switchAgentChoices().backup?.name ?? '')
+                      : '',
+                    agentOptions: this.needsAgentMetadata(row.entries[0])
+                      ? (this.store.agentOptionsByHost[this.resolvedHostId()] ?? EMPTY_AGENT_OPTIONS)
+                      : EMPTY_AGENT_OPTIONS,
+                    providers: this.needsAgentMetadata(row.entries[0])
+                      ? this.providersOrEmpty(this.resolvedHostId())
+                      : EMPTY_PROVIDERS,
+                    hostAgents: this.needsAgentMetadata(row.entries[0])
+                      ? (this.store.hostAgentsByHost[this.resolvedHostId()] ?? EMPTY_HOST_AGENTS)
+                      : EMPTY_HOST_AGENTS,
                     onRetryNotice: (failure?: RetryTarget): void => { void this.handleRetryNotice(failure); },
                     onResumeNotice: (): void => { void this.handleResumeNotice(); },
                     onSwitchAgentNotice: (failure?: RetryTarget): void => this.openSwitchAgentPicker('notice_card', failure),

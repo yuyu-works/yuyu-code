@@ -257,6 +257,7 @@ internal fun TestScope.createHarness(
     onToast: (String) -> Unit = {},
     mainExecutor: (() -> Unit) -> Unit = { it() },
     attachSurface: Boolean = true,
+    hostKey: ByteArray = ByteArray(32) { 0x11 },
     decoderExecutor: DecoderExecutor = InlineDecoderExecutor(),
     media: RemoteDesktopMediaFactory? = null,
     metered: () -> Boolean = { false },
@@ -264,11 +265,14 @@ internal fun TestScope.createHarness(
     paused: Boolean = false,
     place: RemoteDesktopReturn = RemoteDesktopReturn(),
     qualityChoice: DesktopQualityChoice? = null,
+    muteChoice: DesktopMuteChoice? = null,
     confirm: suspend (String) -> Boolean = { false },
+    cursorPicturesFactory: (CoroutineScope, MutableStateFlow<RemoteDesktopSessionUiState>) -> RemoteDesktopCursorPictures =
+        { s, u -> RemoteDesktopCursorPictures(s, u) },
 ): ControllerHarness {
     val dispatcher = StandardTestDispatcher(testScheduler)
     val host = HostModel(
-        knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 0x11 }),
+        knownHost = KnownHost(name = "Studio", publicKey = hostKey),
         channel = channel,
         deviceCache = null,
         dispatcher = dispatcher,
@@ -283,6 +287,7 @@ internal fun TestScope.createHarness(
         pausedByLifecycle = paused,
         place = place,
         qualityChoice = qualityChoice,
+        muteChoice = muteChoice,
         confirmRdRelay = confirm,
         remoteTransport = transport,
         mainExecutor = mainExecutor,
@@ -295,6 +300,7 @@ internal fun TestScope.createHarness(
         decoderExecutor = decoderExecutor,
         codecFactory = codecFactory,
         phoneClipboard = phoneClipboard,
+        cursorPicturesFactory = cursorPicturesFactory,
     )
     if (attachSurface) {
         controller.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)

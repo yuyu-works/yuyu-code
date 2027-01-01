@@ -31,6 +31,14 @@ export function range(o: Fields): { from: number; to: number } {
   return { from, to }
 }
 
+export function spendRange(o: Fields) {
+  const span = range(o)
+  if (span.to === span.from || span.to - span.from > 25 * 3_600_000) {
+    throw invalidParams('Expected one day of usage')
+  }
+  return span
+}
+
 // Two changes of the clocks a year over fifty years, with room to spare.
 const CLOCK_ZONES = 256
 

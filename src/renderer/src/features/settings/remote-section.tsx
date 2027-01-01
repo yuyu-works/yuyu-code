@@ -40,6 +40,7 @@ import { DevicesCliGuide } from './remote-cli-guide'
 import { useWebRemoteAdmin } from './remote-web-admin'
 import { DeviceIcon, DeviceTile, RemoteBooleanPill, ThisBrowserBadge } from './remote-parts'
 import { RelaySignIn, RetryRelay } from './remote-relay'
+import { useWindowsFirewall } from './use-windows-firewall'
 import { useRelayLine } from './relay-text'
 import { daysToRemoval, daysUnseen, focusDirectPort, kindLabel, lastSeen } from './remote-text'
 import { EmptyRow, GroupNote, ItemLine, ItemRow } from './rows'
@@ -172,8 +173,9 @@ function RemoteStatusLine({ on }: { on: boolean }) {
 
 /** The status line while remote access is on: whether it runs, and the devices online. */
 export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'yuyu'])
   const relay = useRelayLine(status)
+  const firewall = useWindowsFirewall(status)
   if (!status || status.state === 'starting' || status.state === 'off') {
     return (
       <StatusLine>
@@ -232,6 +234,42 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
       <StatusLine>
         <LoadingDots decorative className="size-3" />
         {relay.connecting}
+      </StatusLine>
+    )
+  }
+  if (firewall) {
+    const busy = firewall.warning === 'confirming'
+    return (
+      <StatusLine
+        failed
+        hint={
+          firewall.warning === 'failed'
+            ? t('yuyu:windowsFirewall.failed')
+            : relay.connecting
+              ? undefined
+              : relay.part
+                ? t('yuyu:windowsFirewall.relay')
+                : t('yuyu:windowsFirewall.noRelay')
+        }
+        actions={
+          <>
+            {relay.signInHint && <RelaySignIn />}
+            <SetButton
+              icon={busy ? <Icon icon={RefreshIcon} size={14} /> : undefined}
+              loading={busy}
+              onClick={() => void firewall.act()}
+            >
+              {busy
+                ? t('yuyu:windowsFirewall.confirm')
+                : firewall.settings
+                  ? t('yuyu:windowsFirewall.open')
+                  : t('hosts.twoWay.allow')}
+            </SetButton>
+          </>
+        }
+      >
+        <Icon icon={AlertCircleIcon} size={14} />
+        {t('yuyu:windowsFirewall.blocked')}
       </StatusLine>
     )
   }

@@ -35,6 +35,7 @@ async function desktop(t, {
   hostId = 'one', saved = new Map(), choices = new DesktopChoices(), retry = false,
   capabilities = ['audio.listen'], supported = () => true, mode = 'control',
   node, route = node ? 'rdRelay' : 'direct', early = false, asleep = false, output = true, system, voice,
+  platform = 'darwin', settings = { remoteDesktop: { shortcuts: {} } },
 } = {}) {
   const f = { opens: [], controls: [], frames: [], players: [], notices: [], upstream: [], held: [], peak: 0 };
   const decoder = new RemoteDesktopControlDecoder();
@@ -174,9 +175,17 @@ async function desktop(t, {
     options: { host: { id: hostId } }, allowed: () => true, observe: () => () => {}, dispose() {},
   };
   if (system) {
-    const parts = { ...kit, ...layout, ...system.prefs, ...load('yuyu/RemoteDesktopStrings.ets'), $r: name => name };
+    const rdStrings = load('yuyu/RemoteDesktopStrings.ets');
+    const parts = {
+      ...kit, ...layout, ...system.prefs, ...rdStrings,
+      ...load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...rdStrings }), $r: name => name,
+    };
     const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
       ...parts, ...load('components/RemoteDesktopPanel.ets', parts),
+      ...load('state/DesktopShortcutSettings.ets', { ...parts, currentHostStorageScope: () => 'official',
+        accountSession: { state: { status: 'signedOut' } } }),
+      desktopHaptic: () => { f.taps = (f.taps ?? 0) + 1; }, backSteps: new BackSteps(),
+      ...load('state/DesktopCursorPictures.ets', { ...kit }),
       ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
       AppStorage: { get: key => ({ foreground: true, inactive: false, security: { locked: false } })[key] },
       HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
@@ -194,8 +203,16 @@ async function desktop(t, {
       ...voice?.parts,
     });
     const store = {
-      hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding,
-      hostConnectionGeneration: () => 1,
+      hostById: () => ({ name: 'Test', platform }), hostPlugins: () => [], desktopConnection: () => binding,
+      hostPairingKey: () => hostId, hostOnline: () => true, onHostEvent: () => () => {},
+      async requestHost(id, method, params) {
+        assert.equal(id, hostId);
+        if (method === 'settings.get') return settings;
+        assert.equal(method, 'settings.update');
+        f.patch = params.patch;
+        return settings;
+      },
+      onHostConnectionChange: () => () => {}, hostConnectionGeneration: () => 1,
     };
     f.stage = open(DesktopStage, { store, hostId, language: 'en', palette: {}, phone: true, choices, retry });
     if (voice) {
@@ -219,6 +236,139 @@ async function desktop(t, {
   if (node) assert.equal(f.id, phone.nodeViewerId);
   return f;
 }
+
+for (const [platform, os] of [['darwin', 'mac'], ['win32', 'windows']]) {
+  test('the ' + os + ' hand strip and panel send independent chords through the live desktop session', async t => {
+    const pinned = os === 'mac'
+      ? [{ id: 'switchApp', hand: true }, { id: 'screenshot', hand: true }]
+      : [{ id: 'startMenu', hand: true }, { id: 'taskManager', hand: true }];
+    const custom = {
+      id: 'u-24abcd89', name: 'Build',
+      key: { code: 'KeyB', modifiers: os === 'mac' ? ['shift', 'meta'] : ['ctrl', 'shift'] },
+      hand: true,
+    };
+    const f = await desktop(t, {
+      system: soundSystem(), platform,
+      settings: { remoteDesktop: { shortcuts: { [os]: pinned } } },
+    });
+    const stage = f.stage;
+    const received = () => f.controls.filter(m => m.type === 'input').map(m => m.event);
+    assert.deepEqual(stage.shortcutItems, pinned);
+    assert.ok(stage.displayedPlan().shortcuts);
+    stage.sticky.tap('alt', 1, true);
+    stage.sticky.tap('ctrl', 2, true);
+    const expected = [];
+    for (const item of stage.handShortcuts()) {
+      stage.pressShortcut(item, false);
+      expected.push(...kit.shortcutEvents(kit.shortcutKey(item, os)));
+    }
+    stage.openPanel();
+    assert.equal(stage.displayedPlan().shortcuts, undefined);
+    stage.pressShortcut({ id: 'copy' }, true);
+    expected.push(...kit.shortcutEvents(kit.shortcutKey({ id: 'copy' }, os)));
+    stage.editShortcuts();
+    assert.equal(stage.panel, false);
+    assert.ok(stage.shortcutStep);
+    await setImmediate();
+    stage.shortcutSettings.update([custom]);
+    assert.deepEqual(f.patch, { remoteDesktop: { shortcuts: { [os]: [custom] } } });
+    stage.closeShortcuts();
+    await setImmediate();
+    assert.deepEqual(received(), expected);
+    assert.equal(f.taps, 3);
+    assert.equal(stage.sticky.modeOf('ctrl'), 'locked');
+    assert.equal(stage.sticky.modeOf('alt'), 'locked');
+    f.viewer.disconnected('cut');
+    stage.pressShortcut(custom, false);
+    await setImmediate();
+    assert.deepEqual(received(), expected);
+    assert.equal(stage.shortcutSettings, undefined);
+  });
+}
+
+test('Mac Ctrl shortcuts tag every event with literal: true when input.literal is supported, and are blocked otherwise', async t => {
+  const vectors = JSON.parse(readFileSync(
+    new URL('../../../../../src/shared/remote/rd-shortcut-vectors.json', import.meta.url),
+    'utf8',
+  ));
+  const macCtrl = vectors.cases.filter(c => c.os === 'mac' && c.key.modifiers.includes('ctrl'));
+  assert.ok(macCtrl.length >= 3);
+  const pinned = [
+    { id: 'allWindows', hand: true },
+    { id: 'lockScreen', hand: true },
+    { id: 'u-0az19t5k', key: { code: 'ArrowUp', modifiers: ['ctrl', 'alt'] }, hand: true },
+    { id: 'screenshot', hand: true },
+  ];
+
+  // 1. New Mac WITH input.literal capability: Ctrl shortcuts send literal: true on every down/up; non-Ctrl sends without literal.
+  const modern = await desktop(t, {
+    system: soundSystem(), platform: 'darwin',
+    capabilities: ['input.literal'],
+    settings: { remoteDesktop: { shortcuts: { mac: pinned } } },
+  });
+  assert.equal(modern.stage.info.literalKeys, true);
+  const expected = [];
+  for (const item of modern.stage.handShortcuts()) {
+    modern.stage.pressShortcut(item, false);
+    const key = kit.shortcutKey(item, 'mac');
+    const literal = key.modifiers.includes('ctrl');
+    const base = kit.shortcutEvents(key);
+    expected.push(...(literal ? base.map(ev => ({ ...ev, literal: true })) : base));
+  }
+  await setImmediate();
+  const modernEvents = modern.controls.filter(m => m.type === 'input').map(m => m.event);
+  assert.deepEqual(modernEvents, expected);
+  assert.ok(modernEvents.some(ev => ev.literal === true));
+  assert.ok(modernEvents.some(ev => ev.code === 'Digit4' && !('literal' in ev)));
+
+  // 2. Old Mac WITHOUT input.literal capability: Ctrl shortcuts are blocked (no input, no haptic); non-Ctrl still sends.
+  const oldMac = await desktop(t, {
+    system: soundSystem(), platform: 'darwin',
+    capabilities: [],
+    settings: { remoteDesktop: { shortcuts: { mac: pinned } } },
+  });
+  assert.equal(oldMac.stage.info.literalKeys, false);
+  for (const item of pinned.slice(0, 3)) {
+    oldMac.stage.pressShortcut(item, false);
+    oldMac.stage.openPanel();
+    oldMac.stage.pressShortcut(item, true);
+    oldMac.stage.panel = false;
+  }
+  // Direct viewer.shortcut with literal events is also rejected without input.literal.
+  oldMac.viewer.shortcut(kit.shortcutEvents({ code: 'ArrowUp', modifiers: ['ctrl'] }, true));
+  await setImmediate();
+  assert.deepEqual(oldMac.controls.filter(m => m.type === 'input'), []);
+  assert.equal(oldMac.taps ?? 0, 0);
+  // Non-Ctrl Mac shortcut still works on old Mac without literal.
+  oldMac.stage.pressShortcut({ id: 'screenshot', hand: true }, false);
+  await setImmediate();
+  assert.deepEqual(
+    oldMac.controls.filter(m => m.type === 'input').map(m => m.event),
+    kit.shortcutEvents(kit.shortcutKey({ id: 'screenshot' }, 'mac')),
+  );
+
+  // 3. Windows Ctrl shortcuts never require input.literal and never attach literal: true.
+  const win = await desktop(t, {
+    system: soundSystem(), platform: 'win32',
+    capabilities: [],
+    settings: { remoteDesktop: { shortcuts: { windows: [{ id: 'taskManager', hand: true }] } } },
+  });
+  win.stage.pressShortcut({ id: 'taskManager', hand: true }, false);
+  await setImmediate();
+  const winEvents = win.controls.filter(m => m.type === 'input').map(m => m.event);
+  assert.deepEqual(winEvents, kit.shortcutEvents(kit.shortcutKey({ id: 'taskManager' }, 'windows')));
+  assert.equal(winEvents.some(ev => 'literal' in ev), false);
+});
+
+test('a live view-only desktop never exposes or sends shortcut keys', async t => {
+  const f = await desktop(t, { system: soundSystem(), mode: 'view' });
+  assert.equal(f.stage.displayedPlan().shortcuts, undefined);
+  assert.equal(f.stage.shortcutSettings, undefined);
+  f.stage.pressShortcut({ id: 'copy' }, false);
+  f.stage.pressShortcut({ id: 'copy' }, true);
+  await setImmediate();
+  assert.equal(f.controls.filter(m => m.type === 'input').length, 0);
+});
 
 for (const pause of ['worker', 'callback', 'renderer']) {
   for (const pattern of ['middle', 'loss', 'tail', 'loud']) {
@@ -1893,3 +2043,87 @@ test('background, local lock and leaving the real page stop sound and release th
     assert.deepEqual(f.notices, []);
   }
 });
+
+test('the hand strip and panel both wait for the current surface after a missing display or replacement', async t => {
+  const f = await desktop(t, {
+    system: soundSystem(), platform: 'win32',
+    settings: { remoteDesktop: { shortcuts: { windows: [{ id: 'copy', hand: true }] } } },
+  });
+  const stage = f.stage;
+  const keys = () => f.controls.filter(m => m.type === 'input' && m.event.kind === 'key');
+  const blocked = async () => {
+    stage.pressShortcut({ id: 'copy' }, false);
+    stage.openPanel();
+    stage.pressShortcut({ id: 'copy' }, true);
+    stage.panel = false;
+    stage.editShortcuts();
+    await setImmediate();
+    assert.equal(stage.info.hasPicture, false);
+    assert.equal(stage.shortcutStep, 0);
+    assert.equal(keys().length, 0);
+  };
+  for (const code of ['no_active_display', 'screen_locked', 'screen_unlocked']) {
+    await f.controlMessage({ type: 'notice', viewerId: f.id, code });
+    await blocked();
+  }
+  await f.controlMessage({ type: 'displays.changed', viewerId: f.id, displays, activeDisplayIndex: 0 });
+  await blocked();
+  await f.draw();
+  assert.ok(stage.info.hasPicture);
+  stage.video.onSurfaceLost();
+  await blocked();
+  await f.draw();
+  await setImmediate();
+  stage.pressShortcut({ id: 'copy' }, false);
+  stage.openPanel();
+  stage.pressShortcut({ id: 'copy' }, true);
+  await setImmediate();
+  assert.equal(keys().length, 8);
+});
+
+for (const focusFirst of [true, false]) {
+  for (const result of ['success', 'write failed', 'both failed']) {
+    test('surface replacement keeps the edit result: ' + result + ', focus first=' + focusFirst, async t => {
+      const f = await desktop(t, { system: soundSystem(), platform: 'win32' });
+      const stage = f.stage;
+      stage.language = 'zh-CN';
+      stage.editShortcuts();
+      await setImmediate();
+      const step = stage.shortcutStep;
+      assert.ok(step);
+      const reply = Promise.withResolvers();
+      const calls = [];
+      stage.store.requestHost = async (id, method) => {
+        calls.push(method);
+        if (method === 'settings.update') {
+          await reply.promise;
+          if (result !== 'success') throw new Error('write failed');
+        }
+        if (result === 'both failed') throw new Error('read failed');
+        return { remoteDesktop: { shortcuts: { windows: [{ id: result === 'success' ? 'save' : 'copy', hand: true }] } } };
+      };
+      stage.shortcutSettings.update([{ id: 'save', hand: true }]);
+      stage.inactive = true;
+      stage.checkVisibility();
+      stage.video.onSurfaceLost();
+      reply.resolve();
+      await setImmediate();
+      assert.deepEqual(calls, ['settings.update']);
+      if (!focusFirst) await f.draw();
+      stage.inactive = false;
+      stage.checkVisibility();
+      if (focusFirst) {
+        assert.equal(stage.shortcutStep, step);
+        stage.pressShortcut({ id: 'copy' }, false);
+        assert.equal(f.controls.filter(m => m.type === 'input').length, 0);
+        await f.draw();
+      }
+      await setImmediate();
+      assert.equal(stage.shortcutStep, step);
+      assert.deepEqual(calls, ['settings.update', 'settings.get']);
+      assert.deepEqual(f.notices, result === 'write failed' ? ['没存上，再试一次'] : []);
+      assert.equal(stage.shortcutStatus, result === 'both failed' ? 'failed' : 'ready');
+      if (result !== 'both failed') assert.deepEqual(stage.shortcutItems, [{ id: result === 'success' ? 'save' : 'copy', hand: true }]);
+    });
+  }
+}

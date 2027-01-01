@@ -323,6 +323,8 @@ export class RemoteHost {
   private readonly activeWslPids = new Set<number>()
   private changes: Promise<void> = Promise.resolve()
   private latest: RemoteHostStatus | null = null
+  /** Start of continuous listening on the current port, including time before Settings opens. */
+  listeningSince = 0
   private ownKey: string | null = null
   private ownHostId: string | null = null
   private direct: string | null = null
@@ -848,7 +850,7 @@ export class RemoteHost {
   /** Starts a failed transfer again, which goes on from what the remote host kept of it. */
   retryFileTransfer(transferId: string): boolean {
     const message = this.fileTransfers.get(transferId)
-    return message !== undefined && this.startFileTransfer(message)
+    return message !== undefined && this.startFileTransfer({ ...message, retry: true })
   }
 
   /** 取消正在进行的内置文件/目录传输任务。 */
@@ -2604,6 +2606,13 @@ export class RemoteHost {
           if (this.enabled) this.notices.flush()
           if (!this.latest && this.expiry) this.attention(this.expiry)
           if (!this.latest && this.onlineExpiry) host.post(this.onlineExpiry)
+          const direct = message.status.direct
+          if (
+            direct.state === 'listening' &&
+            (this.latest?.direct.state !== 'listening' || this.latest.direct.port !== direct.port)
+          ) {
+            this.listeningSince = Date.now()
+          }
           this.latest = message.status
           this.paired = message.status.devices
           this.ownKey = message.status.publicKey

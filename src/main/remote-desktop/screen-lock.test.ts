@@ -249,7 +249,10 @@ describe('remote desktop recovery from missed unlock or wake events', () => {
     expect(clipboard.held).toEqual({ kind: 'text', text: 'from-remote-after-recheck' })
 
     await vi.advanceTimersByTimeAsync(300)
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({
+      type: 'input',
+      event: { kind: 'key', code: 'KeyC', action: 'down', modifiers: ['meta'] },
+    })
     clipboard.held = { kind: 'text', text: 'from-host-after-recheck' }
     await vi.advanceTimersByTimeAsync(200)
     expect(came()).toContainEqual(

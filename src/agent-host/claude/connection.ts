@@ -79,6 +79,7 @@ import { GATEWAY_TOOL } from '../tool-gateway'
 import { activeConfigModel, nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
 import { applyClaudeAnswerOverrides, resolvedClaudeAnswerModel } from './side-answer'
 import { versionAtLeast } from '../versions'
+import { compactHooks } from './compact-hooks'
 import {
   autoCompactWindow,
   compactWindows,
@@ -2071,6 +2072,13 @@ export class ClaudeConnection implements AgentConnection {
     if (!options.providerLaunch && !options.officialProviderIsolation && !hidden && !held) {
       gatewayModels = this.context.hooks.gatewayModels?.()
     }
+    const cliVersion = cli === this.cli ? this.cliVersion : null
+    const compaction = compactHooks(
+      flags,
+      cliVersion,
+      sessionId,
+      hidden || how.quiet || settings.values.disableAllHooks ? undefined : options.onCompactSummary,
+    )
     // Written last, so nothing that could still fail leaves them behind.
     const launchFiles: string[] = []
     let settingsFile: string | null = null
@@ -2092,7 +2100,6 @@ export class ClaudeConnection implements AgentConnection {
     const STDERR_TAIL_LIMIT = 4 * 1024
     let stderrTail = ''
     const stderrCleanup: (() => void)[] = []
-    const cliVersion = cli === this.cli ? this.cliVersion : null
     // Gate native Claude Code promptSuggestions on CLI >= 2.1.280 so backgrounded sessions can
     // always be paused via `set_prompt_suggestions_paused`; older or unproven CLIs stay off.
     const promptSuggestions =
@@ -2177,6 +2184,7 @@ export class ClaudeConnection implements AgentConnection {
       onElicitation: (request, { signal, requestId }) =>
         this.elicit(session, request, requestId, signal),
       hooks: {
+        ...compaction,
         ...(preToolUseHooks.length > 0 ? { PreToolUse: preToolUseHooks } : {}),
         ...(bare ? {} : { PostToolUse: [noteHook(() => session.turn)] }),
         PostModelSwitch: [
@@ -2396,7 +2404,14 @@ export class ClaudeConnection implements AgentConnection {
     try {
       for await (const message of query) {
         if (session.query !== query) break
-        this.context.hooks.traffic('in', message)
+        // Claude repeats the compact summary as a synthetic user message after the boundary.
+        if (
+          !session.options.onCompactSummary ||
+          message.type !== 'user' ||
+          !(message as UserMessage).isSynthetic
+        ) {
+          this.context.hooks.traffic('in', message)
+        }
         const replayed = this.gate.released(session.id)
         if (replayed) await replayed
         if (session.query !== query) break

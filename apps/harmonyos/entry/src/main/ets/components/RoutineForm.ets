@@ -32,6 +32,7 @@ import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { stringsFor } from '../theme/Strings';
+import { scaledFont } from '../theme/Typography';
 import {
   formatTimeLimitMinutes,
   routineCopy,
@@ -42,6 +43,7 @@ import { routinePermissionModeLabel, yuyuRoutineText } from '../yuyu/YuyuRoutine
 import { YuyuIcon } from './YuyuIcon';
 import { ProjectIconMark } from './ProjectIconMark';
 import { ModelNameLine } from './ComposerParts';
+import { TurnDots } from './TurnDots';
 
 export interface RoutineWhereSelection {
   hostId: string;
@@ -144,6 +146,8 @@ export struct RoutineWhereRows {
   @Prop projectPath: string | null = null;
   @Prop agentId: string = '';
   @Prop noAgents: boolean = false;
+  @Prop agentsLoadStatus: 'idle' | 'retrying' | 'failed' = 'idle';
+  onRetryAgents?: () => void;
   @Prop options: RoutineOption[] = [];
   @Prop botName: string = '';
   @Prop botId: string = '';
@@ -484,6 +488,43 @@ export struct RoutineWhereRows {
           .fontSize(13)
           .fontColor(this.palette.ink2)
           .padding({ left: 14, right: 14, bottom: 10 });
+      }
+
+      if (this.agentsLoadStatus !== 'idle') {
+        Row({ space: 10 }) {
+          Text(yuyuRoutineText(this.lang).agentsLoadFailed)
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .layoutWeight(1);
+          if (this.agentsLoadStatus === 'retrying') {
+            Row({ space: 6 }) {
+              TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12 });
+            }
+            .constraintSize({ minWidth: 48, minHeight: 48 })
+            .justifyContent(FlexAlign.End)
+            .alignItems(VerticalAlign.Center)
+            .accessibilityGroup(true)
+            .accessibilityText(yuyuRoutineText(this.lang).agentsRetrying)
+            .enabled(false);
+          } else {
+            Text(stringsFor(this.lang).retry)
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontWeight(600)
+              .fontColor(this.disabled ? this.palette.disabled : this.palette.control)
+              .constraintSize({ minWidth: 48, minHeight: 48 })
+              .textAlign(TextAlign.End)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .enabled(!this.disabled && this.onRetryAgents !== undefined)
+              .onClick((): void => {
+                if (!this.disabled && this.onRetryAgents !== undefined) {
+                  this.onRetryAgents();
+                }
+              });
+          }
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, bottom: 10 })
+        .alignItems(VerticalAlign.Center);
       }
 
       if (this.expandedPicker === 'agent') {

@@ -71,6 +71,7 @@ import {
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useSmallScreen } from '@renderer/stores/screen-window-list'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openRemoteDesktop, panelSession } from '@renderer/stores/view'
 import './computer-pane.css'
@@ -283,6 +284,7 @@ function RemoteScreenWatch({
   const { t } = useTranslation(['session', 'yuyu'])
   const { t: trd } = useTranslation(['remoteDesktop', 'yuyu'])
   const sessionKey = remoteDesktopSessionKey(hostId)
+  const small = useSmallScreen(hostId)
   const session = useRemoteDesktopSessionsStore((s) => s.byKey[sessionKey] ?? null)
 
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -294,9 +296,11 @@ function RemoteScreenWatch({
   const [box, setBox] = useState<{ width: number; height: number; radius: number } | null>(null)
   const [intrinsicSize, setIntrinsicSize] = useState<{ width: number; height: number } | null>(null)
 
+  const [paintedMirror, setPaintedMirror] = useState<typeof small>()
   const askId = control.kind === 'asks' ? control.ask.id : undefined
   const asleep = session?.phase === 'live' && session.notice?.code === 'display_asleep'
   const interactive =
+    (!small || paintedMirror === small || asleep) &&
     !readOnly &&
     (control.kind === 'you' || control.kind === 'asks') &&
     session?.phase === 'live' &&
@@ -346,10 +350,11 @@ function RemoteScreenWatch({
       }
       if (!ctx || ctx.isContextLost?.()) return false
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+      if (small && drawnCanvasRef.current !== canvas) setPaintedMirror(small)
       drawnCanvasRef.current = canvas
       return true
     },
-    [],
+    [small],
   )
 
   const resizeCanvas = useCallback((width: number, height: number) => {
@@ -405,6 +410,7 @@ function RemoteScreenWatch({
       },
       cover() {
         drawnCanvasRef.current = null
+        setPaintedMirror(undefined)
         const canvas = canvasRef.current
         if (!canvas) return
         const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
@@ -426,17 +432,17 @@ function RemoteScreenWatch({
   }, [hostId, hostName, drawFrameToCanvas, resizeCanvas])
 
   // Keep viewer mode aligned with take-over / asks / hand-back transitions (including composer dock Done).
-  const prevControlKindRef = useRef<ActiveControl['kind']>(control.kind)
+  const wasOperating = useRef(false)
   useEffect(() => {
-    const prev = prevControlKindRef.current
-    prevControlKindRef.current = control.kind
+    const previous = wasOperating.current
+    wasOperating.current = control.kind !== 'agent' && (!small || interactive)
     if (!session || session.phase !== 'live') return
     if (!readOnly && (control.kind === 'you' || control.kind === 'asks')) {
       alignComputerPane(hostId, canvasRef.current, pointer.id, turn, askId)
-    } else if (control.kind === 'agent' && prev !== 'agent') {
+    } else if (control.kind === 'agent' && previous) {
       void setRemoteDesktopMode(hostId, 'view')
     }
-  }, [askId, control, hostId, pointer.id, readOnly, session, turn])
+  }, [askId, control, hostId, interactive, pointer.id, readOnly, session, turn, small])
 
   const resolutionWidth = session?.resolution?.width ?? intrinsicSize?.width ?? 1600
   const resolutionHeight = session?.resolution?.height ?? intrinsicSize?.height ?? 1000
@@ -553,11 +559,14 @@ function RemoteScreenWatch({
       ? session.notice
       : null
   const showCover = asleep || lockedDark || !!failure
-  const awaitsFrame = !showErrorState && !showCover && !session?.hasFirstFrame
+  const awaitingMirror = !!small && paintedMirror !== small
+  const awaitsFrame = !showErrorState && !showCover && (!session?.hasFirstFrame || awaitingMirror)
   const waitingMessage =
     phase === 'live' && !session?.locked && session?.notice?.code === 'display_waiting'
       ? trd('yuyu:remoteDesktop.displayWaiting')
-      : null
+      : awaitingMirror && phase === 'live'
+        ? trd('viewer.waitingFrame')
+        : null
   const showStatus =
     awaitsFrame && (session?.heldFrame || (waitingMessage && session?.lastFrameDataUrl))
   const showConnecting = awaitsFrame && !showStatus && !session?.lastFrameDataUrl
@@ -735,6 +744,7 @@ export default function ComputerPane({ panel }: { panel: string }) {
   const rdSession = useRemoteDesktopSessionsStore((s) =>
     remoteHost ? (s.byKey[remoteDesktopSessionKey(remoteHost.hostId)] ?? null) : null,
   )
+  const small = useSmallScreen(remoteHost?.hostId ?? null)
 
   const control = (method: 'computer.takeOver' | 'computer.handBack') => {
     if (!sessionId || readOnly) return
@@ -796,8 +806,12 @@ export default function ComputerPane({ panel }: { panel: string }) {
       />
     )
   } else if (remoteHost) {
+    // The floating viewer can keep painting while this pane changes computers or displays.
+    const index = small ? rdSession?.activeDisplayIndex : undefined
+    const displayId = rdSession?.displays.find((d) => d.index === index)?.id
     body = (
       <RemoteScreenWatch
+        key={JSON.stringify([remoteHost.hostId, index, displayId])}
         hostId={remoteHost.hostId}
         hostName={remoteHost.hostName}
         control={activeControl}
@@ -1008,7 +1022,16 @@ export default function ComputerPane({ panel }: { panel: string }) {
           <p className="kp-cnote">
             <PaneIcon icon={ViewIcon} size={13} />
             {remoteHost
-              ? !readOnly && paused && rdSession?.mode === 'control'
+              ? !readOnly &&
+                paused &&
+                rdSession?.mode === 'control' &&
+                sessionId &&
+                canControlPane(
+                  remoteHost.hostId,
+                  sessionId,
+                  session?.turnStartedAt,
+                  activeControl.kind === 'asks' ? activeControl.ask.id : undefined,
+                )
                 ? t('computerPane.remoteInteractiveNote', { host: remoteHost.hostName })
                 : t('computerPane.remoteWatchNote', { host: remoteHost.hostName })
               : t('computerPane.note', { agent })}

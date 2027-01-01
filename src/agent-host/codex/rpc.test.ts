@@ -301,6 +301,18 @@ describe('unreadable Codex lines', () => {
     peer.close()
   })
 
+  it('keeps a Codex bridge token out of traffic, warnings and request failures', async () => {
+    const { peer, stdout, logs, traffic } = open()
+    const pending = peer.request('thread/start', {
+      config: { mcp_servers: { local: { env: { KETTU_MCP_TOKEN: secret } } } },
+    })
+    stdout.write('{"method":"warning","params":{"message":"' + secret + '"}}\n')
+    stdout.write('{"id":1,"error":{"code":1,"message":"' + secret + '"}}\n')
+    await expect(pending).rejects.not.toThrow(secret)
+    expect(JSON.stringify({ logs, traffic })).not.toContain(secret)
+    peer.close()
+  })
+
   it('leaves an abandoned config read private until its actual reply', async () => {
     const { peer, stdout, traffic } = open()
     const controller = new AbortController()

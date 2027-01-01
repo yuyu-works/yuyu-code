@@ -3,9 +3,11 @@ import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
 import { botChatCount } from '@shared/bot-paging'
 import {
+  botChatJustLoaded,
   FrontBotTracker,
   FrontSessionsTracker,
   OpenedSessionsTracker,
+  type ShownBotView,
 } from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { consumePageRecoveryHash } from '@shared/page-recovery'
@@ -71,6 +73,7 @@ import {
   setHostWindowHidden,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
+import { followUserPresence } from '@renderer/lib/view-attention'
 import { reconnectAvatars } from '@renderer/lib/use-avatar'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initScreenWindows } from '@renderer/stores/screen-windows-init'
@@ -1059,7 +1062,7 @@ const frontSessions = new FrontSessionsTracker()
 const frontBot = new FrontBotTracker()
 const openedSessions = new OpenedSessionsTracker()
 let lastShownTask: string | null = null
-let lastShownBot: { botId: string | null; chat: string | null } = { botId: null, chat: null }
+let lastShownBot: ShownBotView = { botId: null, chat: null, read: false }
 // Keep main-window hidden state so minimized/hidden windows do not report foreground sessions.
 let windowHidden = false
 
@@ -1109,9 +1112,10 @@ function noteOpened(): string[] {
   }
   const botId = shownBotId(state)
   const chat = shownBotChatSession(botId)
+  const read = botId !== null && useBotsStore.getState().byId[botId] !== undefined
   // The chat of a Bot that was in view before its chats were read.
-  const chatRead = botId !== null && lastShownBot.botId === botId && lastShownBot.chat === null
-  lastShownBot = { botId, chat }
+  const chatRead = botChatJustLoaded(lastShownBot, { botId, chat })
+  lastShownBot = { botId, chat, read }
   const sessions = !state.settings.open && sessionsShown(state.main)
   const view = focusedPane(state.layout).view
   const opened = openedSessions.note({
@@ -1688,6 +1692,15 @@ export function bootstrap(): Promise<unknown> {
             listener(focused)
             if (focused) void recheckMissingProjects()
           })
+      : undefined,
+  )
+  const onDesktopPresence = !isWeb ? window.kettu.app?.onPresence : undefined
+  followUserPresence(
+    onDesktopPresence
+      ? (listener) => onDesktopPresence.call(window.kettu.app, listener)
+      : undefined,
+    !isWeb && window.kettu.app?.checkPresence
+      ? () => window.kettu.app.checkPresence?.()
       : undefined,
   )
   window.addEventListener('online', () => {

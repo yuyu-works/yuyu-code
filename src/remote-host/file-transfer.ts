@@ -2153,7 +2153,8 @@ export class FileUpload {
     const { params } = this
     throwIfAborted(options.signal)
     const size = await this.prepare(options.signal).catch((error: unknown) => {
-      if (!this.source || options.signal?.aborted || error instanceof TransferFailure) throw error
+      const first = !this.source && !options.retry
+      if (first || options.signal?.aborted || error instanceof TransferFailure) throw error
       throw new TransferFailure(transferFailureOf(error), 'Could not read the source file', {
         cause: error,
       })

@@ -17,6 +17,7 @@ import {
   type IncomingClip,
 } from '@shared/remote-desktop-clip'
 import type { ViewerRecord } from './host-viewer'
+import { ImagePaste } from './image-paste'
 import type { DataLaneOutputSink } from './lane-port'
 import type { RemoteDesktopInputEvent } from '@shared/remote-desktop'
 import {
@@ -186,7 +187,7 @@ export interface HostClip {
   files?: HostClipboardFiles
   link: ClipTransfer
   aim(id: number): void
-  blur(): void
+  blur(discard?: boolean): void
   start(): void
   close(): void
   picture(bytes: number): void
@@ -229,6 +230,7 @@ export class ClipboardShare {
   private pasteUntil = 0
   private focus = 0
   private lastChange?: Promise<number | null>
+  private afterText?: () => void
   private tail = Promise.resolve()
   /** Serialize both formats through the paste itself, not just the native write. */
   enqueue(task: () => Promise<void>): Promise<void> {
@@ -258,7 +260,8 @@ export class ClipboardShare {
       throw new PortRequestError({ code: 'forbidden', message: 'Invalid clipboard stream' })
     viewer.clip?.close()
     const pace = viewer.caller.via === 'relay' ? new ClipPace() : undefined
-    let target: { id: number; focus: number; input: ViewerRecord['inputTarget'] } | undefined
+    let file: { id: number; focus: number; input: ViewerRecord['inputTarget'] } | undefined
+    const images = new Map<number, ImagePaste>()
     let started = false
     const active = () =>
       started &&
@@ -268,14 +271,13 @@ export class ClipboardShare {
       viewer.mode === 'control' &&
       !viewer.paused &&
       enabled()
-    const focused = (id: number) =>
-      target?.id === id && target.focus === this.focus && target.input === viewer.inputTarget
     const deliver = (
       offer: Omit<IncomingClip, 'signal'>,
       write: (committed: () => void) => Promise<void>,
       done: (pasted: boolean) => void,
     ) =>
       this.enqueue(async () => {
+        const image = images.get(offer.id)
         await this.free()
         if (!offer.current()) return
         if (offer.stamp === null || (await this.sequence()) !== offer.stamp)
@@ -298,11 +300,19 @@ export class ClipboardShare {
         const stamp = await written
         if (stamp === null || (await this.sequence()) !== stamp)
           throw new Error('Clipboard changed')
-        const current = () => offer.current() && focused(offer.id)
+        const current = () =>
+          offer.current() &&
+          (image
+            ? image.focused(viewer.inputTarget, this.focus, PASTE_MS)
+            : file?.id === offer.id &&
+              file.focus === this.focus &&
+              file.input === viewer.inputTarget)
         const pasted = offer.paste && current() && (await paste(current))
+        if (image) image.pressed = pasted
         if (pasted) this.leaveForPaste()
         if (offer.current()) done(pasted)
         if (pasted) await this.free()
+        image?.finish(pasted)
       })
     const files =
       viewer.dataLaneControl.files && sink.grant && this.clipboard.shelf
@@ -317,7 +327,28 @@ export class ClipboardShare {
     const link = new ClipTransfer({
       files,
       active,
-      sequence: () => this.sequence(),
+      offered: (id, kind) => {
+        if (kind === 'files') images.get(id)?.finish(true)
+        else if (file?.id === id) file = undefined
+      },
+      ended: (id) => {
+        const image = images.get(id)
+        if (!image?.pressed) image?.finish(false, viewer.capture?.awaitingHandoverAck)
+      },
+      sequence: async (id) => {
+        const before = images.get(id)?.before
+        if (!before) return this.sequence()
+        // Only our own earlier write can replace the stamp sampled at the offer.
+        // A local copy during the shortcut's settling time must still win.
+        let stamp = this.sequence()
+        const update = () => {
+          stamp = this.sequence()
+        }
+        this.afterText = update
+        await before
+        if (this.afterText === update) this.afterText = undefined
+        return stamp
+      },
       pace,
       write: (bytes) => sink.write(bytes),
       failed: () => clip.close(),
@@ -337,11 +368,24 @@ export class ClipboardShare {
     const clip: HostClip = {
       files,
       link,
-      blur: () => {
-        target = undefined
+      blur: (discard) => {
+        file = undefined
+        for (const image of images.values()) {
+          if (discard) image.discard()
+          else image.finish(false)
+        }
       },
       aim: (id) => {
-        target = { id, focus: this.focus, input: viewer.inputTarget }
+        file = { id, focus: this.focus, input: viewer.inputTarget }
+        if (viewer.mode !== 'control' || viewer.paused || images.has(id)) return
+        if (viewer.inputTarget.late) this.newest?.abort()
+        // One transfer and one subsequent offer can be in flight together.
+        if (images.size >= 2) images.values().next().value?.finish(false)
+        const image = new ImagePaste(viewer.inputTarget, () => images.delete(id))
+        images.set(id, image)
+        const attach = () => image.attach(() => this.focus)
+        if (viewer.capture) viewer.capture.placePaste(attach)
+        else attach()
       },
       picture: (bytes) => pace?.picture(bytes),
       start: () => {
@@ -351,6 +395,7 @@ export class ClipboardShare {
       },
       close: () => {
         if (viewer.clip !== clip) return
+        clip.blur(true)
         viewer.clip = undefined
         link.close()
         sink.close()
@@ -385,7 +430,9 @@ export class ClipboardShare {
   /** Goes on with another device, or with none. What was copied before that stays here. */
   follow(peer: ClipboardPeer | null): void {
     if (peer?.viewerId === this.peer?.viewerId) return
-    this.peer?.clip?.()?.link.cancel()
+    const old = this.peer?.clip?.()
+    old?.blur(true)
+    old?.link.cancel()
     this.peer = peer
     this.assembler = new ClipboardAssembler()
     this.stopLooking()
@@ -396,7 +443,7 @@ export class ClipboardShare {
   /** Never finish a paste with pieces from another screen or control stream. */
   cancelInput(): void {
     const clip = this.peer?.clip?.()
-    clip?.blur()
+    clip?.blur(true)
     if (!clip?.link.sending && !clip?.files?.activeBatch) clip?.link.cancel()
     this.assembler = new ClipboardAssembler()
     this.newest?.abort()
@@ -412,7 +459,8 @@ export class ClipboardShare {
     )
       this.focus++
     if (mayPaste(event)) this.leaveForPaste()
-    if (!peer || (!mayCopy(event) && !(peer.clip?.() && screenshot(event, this.platform, pressed))))
+    if (!peer) return
+    if (!mayCopy(event, pressed) && !(peer.clip?.() && screenshot(event, this.platform, pressed)))
       return
     this.stopLooking()
     this.looks = LOOKS_AFTER_MS.map((ms) =>
@@ -424,11 +472,11 @@ export class ClipboardShare {
    * Takes a part as it comes, and gives the text once it is complete. What came before it and still
    * waits, or is being written, makes way.
    */
-  receive(part: RemoteDesktopClipboardPart): CameText | null {
+  receive(part: RemoteDesktopClipboardPart, image?: ImagePaste): CameText | null {
     const text = this.assembler.push(part)
     if (text === null) return null
     const clip = part.paste && this.peer?.clip?.()
-    if (clip && !clip.files?.finishingDrop) clip.link.cancel()
+    if (clip && !image?.pending && !clip.files?.finishingDrop) clip.link.cancel()
     this.newest?.abort()
     this.newest = part.paste ? null : new AbortController()
     return { text, paste: part.paste === true, signal: this.newest?.signal }
@@ -442,6 +490,7 @@ export class ClipboardShare {
     const writing = this.clipboard.write(text, signal).then(
       () => {
         this.known = { kind: 'text', text }
+        this.afterText?.()
         this.leaveForPaste()
       },
       (error: unknown) => {

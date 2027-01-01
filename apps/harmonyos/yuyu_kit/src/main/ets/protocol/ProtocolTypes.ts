@@ -24,9 +24,19 @@ export const BROWSER_CONTROL_FEATURE = 'browser-control';
 export const SYNC_APPROVALS_FEATURE = 'sync-approvals';
 /** The host keeps the chats of a Bot it moves to another computer, in its archive. Without it they are deleted. */
 export const BOT_MOVE_KEEPS_CHATS_FEATURE = 'bot-move-keeps-chats';
+/** The host accepts Bot.work and serves bots.spend and usage.sessions. */
+export const BOT_WORK_SPEND_FEATURE = 'bot-work-spend';
 // Upload support is announced by the host's welcome.
 export const BYTES_FEATURE = 'bytes';
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+
+export function hostHasBotWorkSpendFeature(features: ReadonlyArray<string> | undefined): boolean {
+  if (!Array.isArray(features)) return false;
+  for (let i = 0; i < features.length; i++) {
+    if (features[i] === BOT_WORK_SPEND_FEATURE) return true;
+  }
+  return false;
+}
 
 export interface ProtocolRange {
   min: number;

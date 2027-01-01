@@ -2196,6 +2196,8 @@
     "onHarness": "运行于 {{harness}}",
     "openHarness": "到 Harness 里打开 {{harness}}",
     "mcpServers": {
+      "onDemand": "按需启动本地 MCP 服务器",
+      "onDemandHint": "为新开的 Codex 会话节省内存，首次调用可能稍慢。",
       "limit": {
         "copy": "{{agent}} 可能还会运行自己配置里的服务器，鱼鱼 Code 关不掉：如果那里也有同一个服务器，你在市场里关掉的工具仍能从那一份用到。",
         "alias": "如果 {{agent}} 自己的配置里用别的名字也配了同一个服务器，鱼鱼 Code 关不掉那一份，你在市场里关掉的工具仍能从那里用到。",
@@ -2528,6 +2530,10 @@
       },
       "cacheNote": "Claude Code 最晚在提示词缓存过期时释放；其他智能体按设定时长释放。",
       "never": "空闲时不释放，仅在归档、删除、切换智能体或退出时结束。",
+      "compactBotMain": {
+        "name": "Bot 主对话闲下来先压缩",
+        "description": "仅限 Claude Code。主对话达到 12 万 token 后，空闲时会在一小时缓存快过期前压缩一次，下次叫它时少用额度。"
+      },
       "compact": {
         "name": "会话空闲时压缩上下文",
         "description": "空闲且提示词缓存快过期时自动压缩一次（仅 Claude Code 长缓存）；会消耗少量额度，完整记录仍可查看。",
