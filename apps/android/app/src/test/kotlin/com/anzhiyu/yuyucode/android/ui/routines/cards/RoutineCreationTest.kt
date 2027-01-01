@@ -70,4 +70,16 @@ class RoutineCreationTest {
         assertEquals("other", edited.await().getOrThrow().id)
         assertEquals(2, creates)
     }
+
+    @Test
+    fun `the same routine sent again after the connection dropped is not made twice`() = runTest {
+        channel.fail("routines.create", "host_restarted")
+        val lost = send()
+        assertTrue(lost.await().isFailure)
+        val list = RoutineList(routines = listOf(made("old"), made("new")))
+        channel.respond("routines.list", YuyuJson.encodeToJsonElement(list))
+        channel.respond("routines.create", YuyuJson.encodeToJsonElement(made("twin")))
+        assertEquals("new", send(known = null, last = lost).await().getOrThrow().id)
+        assertEquals(1, creates)
+    }
 }

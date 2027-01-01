@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.routines.cards
 
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.PendingSend
 import com.anzhiyu.yuyucode.kit.client.createRoutine
 import com.anzhiyu.yuyucode.kit.client.routines
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -59,7 +60,7 @@ internal class RoutineCreation private constructor(
         }
 
         private val Throwable.leavesUnanswered: Boolean
-            get() = this !is HostRpcException || code == "timeout" || code == "unavailable" ||
+            get() = this !is HostRpcException || PendingSend.mayHaveArrived(this) ||
                 reason == HostRpcException.REASON_MALFORMED_RESPONSE
     }
 }
