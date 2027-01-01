@@ -485,6 +485,9 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                     }.getOrNull()
                     val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
                     if (bitmap != null && resetGeneration.get() == submitResetGen) {
+                        // The video surface stays mounted. A late draw or fallback for an older
+                        // buffer must not remove this still before a new video frame is drawn.
+                        picturesByPts.clear()
                         val w = if (frame.width > 0) frame.width else bitmap.width
                         val h = if (frame.height > 0) frame.height else bitmap.height
                         if (w != outputWidth || h != outputHeight) {
