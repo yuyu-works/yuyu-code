@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -92,6 +93,53 @@ class NewSessionDraftsTest {
 
     private fun picture(name: String): suspend () -> Triple<ByteArray, String, String> =
         { Triple(byteArrayOf(1), "image/png", name) }
+
+    @Test
+    @DisplayName("keep new-session drafts per account")
+    fun keepNewSessionDraftsPerAccount1() = runTest {
+        checkReceipt(edited = false)
+    }
+
+    @Test
+    @DisplayName("keep new-session drafts per account")
+    fun keepNewSessionDraftsPerAccount2() = runTest {
+        checkReceipt(edited = true)
+    }
+
+    private suspend fun TestScope.checkReceipt(edited: Boolean) {
+        val hosts = KnownHostStore(File(folder, "hosts.json"))
+        val current = drafts()
+        fun select(id: String) {
+            val status = AccountStatus.SignedIn(SignedInAccount(AccountProfile(id, ""), "none"))
+            current.selectAccount(PreSignInLocalState.evaluateAccountTransition(status, current.accountId), hosts)
+        }
+        val target = NewSessionTarget()
+        select("a")
+        val first = current.open(null, target).draft.id
+        val attachments = current.attachments(first)
+        attachments.addPickedBatch(listOf(picture("one.png")))
+        val submitted = requireNotNull(current.submission(first) { current.type(first, "first") })
+        select("b")
+        val second = current.open(null, target).draft.id
+        current.type(second, "second")
+        current.attachments(second).addPickedBatch(listOf(picture("two.png")))
+        if (edited) current.type(first, "continued")
+        var cleared = false
+        current.sent(first, submitted) { cleared = true }
+        assertFalse(cleared)
+        assertEquals("second", current.open(second, target).draft.text)
+        assertEquals("two.png", current.attachments(second).state.value.items.single().preview.name)
+        assertEquals(!edited, attachments.state.value.isEmpty)
+        current.store.flushNow()
+        val cold = drafts().store
+        assertEquals("second", cold.read(second, "b")?.text)
+        if (edited) {
+            assertEquals("continued", cold.read(first, "a")?.text)
+            assertEquals("one.png", cold.read(first, "a")?.files?.single()?.attachment?.name)
+        } else {
+            assertNull(cold.read(first, "a"))
+        }
+    }
 
     @Test
     fun `New-session drafts are kept separately for each account`() = runTest {

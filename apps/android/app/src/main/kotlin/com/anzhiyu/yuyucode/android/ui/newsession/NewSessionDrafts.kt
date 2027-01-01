@@ -151,11 +151,12 @@ internal class NewSessionDrafts(
     }
 
     /** Retire only the submitted version, before releasing files can suspend and let a new edit in. */
-    suspend fun sent(id: String, submitted: NewSessionDraft? = store.read(id, accountId), clearEditor: () -> Unit = {}) {
-        if (owners[id] != accountId || store.read(id, accountId) !== submitted) return
-        clearEditor()
-        store.edit(id, owners[id]) { NewSessionDraft(id = id) }
-        controllers[id to accountId]?.let { controller ->
+    suspend fun sent(id: String, submitted: NewSessionDraft? = store.read(id, owners[id]), clearEditor: () -> Unit = {}) {
+        val owner = owners[id]
+        if (store.read(id, owner) !== submitted) return
+        if (owner == accountId) clearEditor()
+        store.edit(id, owner) { NewSessionDraft(id = id) }
+        controllers[id to owner]?.let { controller ->
             controller.markSent(controller.state.value.items.mapTo(HashSet()) { it.id })
         }
     }
