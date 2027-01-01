@@ -151,7 +151,7 @@ test('folder workflows select YAML on the paired computer and add only the chose
   const { load, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
   const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
   const { MarketplaceAddFolderSheet } = load('components/MarketplaceAddSheets.ets', {
-    ...market, ...kit, ...load('theme/MarketplaceStrings.ets', kit), scaledFont: n => n, MONO_FONT_FAMILY: 'mono',
+    ...market, ...kit, HostCallError, ...load('theme/MarketplaceStrings.ets', kit), scaledFont: n => n, MONO_FONT_FAMILY: 'mono',
   });
   const { store } = setup();
   const added = [];
@@ -161,9 +161,18 @@ test('folder workflows select YAML on the paired computer and add only the chose
   store.requestHost = async (host, method, params, _, current) => {
     assert.equal(host, 'A');
     assert.ok(current());
-    if (method === 'paths.complete') {
-      assert.equal(params.path, folder + '\\');
-      return { folder, entries: [...names.map(name => ({ name, kind: 'file' })), { name: 'dir.yml', kind: 'folder' }] };
+    if (method === 'fs.listDir') {
+      assert.equal(params.path, folder);
+      assert.equal(params.includeHidden, false);
+      assert.equal(params.limit, 5000);
+      return {
+        path: folder,
+        entries: [
+          ...names.map(name => ({ name, path: folder + '\\' + name, kind: 'file' })),
+          { name: 'dir.yml', path: folder + '\\dir.yml', kind: 'dir' },
+        ],
+        truncated: false,
+      };
     }
     assert.equal(method, 'fs.read');
     assert.equal(params.asText, true);
@@ -479,4 +488,142 @@ test('plugin plans stop before the next host after a connection changes mid-inst
   pending.resolve();
   await running;
   assert.deepEqual(sent, ['A']);
+});
+
+
+test('folder workflows list large directories via fs.listDir, explain truncation, and fall back on old hosts', async () => {
+  const { load, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  const { MarketplaceAddFolderSheet } = load('components/MarketplaceAddSheets.ets', {
+    ...market, ...kit, HostCallError, ...load('theme/MarketplaceStrings.ets', kit), scaledFont: n => n, MONO_FONT_FAMILY: 'mono',
+  });
+
+  // 1. 250 files with workflow.yaml at position 230 -> found and added via fs.listDir.
+  {
+    const { store } = setup();
+    const folder = '/flows/large';
+    const entries = Array.from({ length: 250 }, (_, i) => {
+      const name = i === 229 ? 'workflow.yaml' : `note-${String(i + 1).padStart(3, '0')}.txt`;
+      return { name, path: `${folder}/${name}`, kind: 'file' };
+    });
+    const added = [];
+    store.showToast = () => {};
+    store.addWorkflowFile = async (host, name, text) => {
+      added.push([host, name, text]);
+      return { name: 'LargeFlow' };
+    };
+    store.requestHost = async (_host, method, params) => {
+      if (method === 'fs.listDir') {
+        assert.deepEqual(params, { path: folder, includeHidden: false, limit: 5000 });
+        return { path: folder, entries, truncated: false };
+      }
+      assert.equal(method, 'fs.read');
+      assert.equal(params.path, `${folder}/workflow.yaml`);
+      return { kind: 'text', path: params.path, text: 'format: 2\n' };
+    };
+    const page = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+      hostId: 'A', folderPath: folder, kind: 'workflow', store, strings: { language: 'en' }, palette: {},
+    });
+    await page.handleContinue();
+    assert.equal(page.errorText, '');
+    assert.match(textOn(page), /workflow\.yaml/);
+    await page.handleContinue();
+    assert.deepEqual(added, [['A', 'workflow.yaml', 'format: 2\n']]);
+  }
+
+  // 2. Truncated listing without workflow.yaml explains why and suggests entering the full path (zh-CN and en).
+  for (const [language, expected] of [
+    ['zh-CN', '文件夹里的文件太多，没有全部列出来；可以直接填文件的完整路径'],
+    ['en', 'This folder has too many files to list them all. Enter the full path of the file instead.'],
+  ]) {
+    // 2a. Truncated with no YAML files found -> error banner shows the exact message.
+    {
+      const { store } = setup();
+      store.requestHost = async (_host, method) => {
+        assert.equal(method, 'fs.listDir');
+        return { path: '/flows/huge', entries: [{ name: 'a.txt', path: '/flows/huge/a.txt', kind: 'file' }], truncated: true };
+      };
+      const page = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+        hostId: 'A', folderPath: '/flows/huge', kind: 'workflow', store, strings: { language }, palette: {},
+      });
+      await page.handleContinue();
+      assert.equal(page.errorText, expected);
+      assert.ok(textOn(page).includes(expected));
+    }
+
+    // 2b. Truncated with another YAML file (still no workflow.yaml) -> lists found YAML and shows the notice.
+    {
+      const { store } = setup();
+      store.requestHost = async (_host, method) => {
+        assert.equal(method, 'fs.listDir');
+        return {
+          path: '/flows/huge',
+          entries: [{ name: 'other.yaml', path: '/flows/huge/other.yaml', kind: 'file' }],
+          truncated: true,
+        };
+      };
+      const page = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+        hostId: 'A', folderPath: '/flows/huge', kind: 'workflow', store, strings: { language }, palette: {},
+      });
+      await page.handleContinue();
+      assert.equal(page.errorText, '');
+      assert.ok(textOn(page).includes('other.yaml'));
+      assert.ok(textOn(page).includes(expected));
+    }
+  }
+
+  // 2c. Truncated listing that DID find workflow.yaml selects it cleanly without the truncation notice.
+  {
+    const { store } = setup();
+    store.requestHost = async (_host, method) => {
+      assert.equal(method, 'fs.listDir');
+      return {
+        path: '/flows/huge',
+        entries: [{ name: 'workflow.yaml', path: '/flows/huge/workflow.yaml', kind: 'file' }],
+        truncated: true,
+      };
+    };
+    const page = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+      hostId: 'A', folderPath: '/flows/huge', kind: 'workflow', store, strings: { language: 'en' }, palette: {},
+    });
+    await page.handleContinue();
+    assert.equal(page.errorText, '');
+    assert.ok(textOn(page).includes('workflow.yaml'));
+    assert.ok(!textOn(page).includes('too many files'));
+  }
+
+  // 3. Legacy host without fs.listDir falls back to paths.complete, while real errors do not fall back.
+  for (const code of ['unknown_method', 'method_not_found']) {
+    const { store } = setup();
+    const methods = [];
+    store.requestHost = async (_host, method, params) => {
+      methods.push(method);
+      if (method === 'fs.listDir') throw new HostCallError(code, 'Unsupported');
+      assert.equal(method, 'paths.complete');
+      assert.equal(params.path, '/flows/old/');
+      return { folder: '/flows/old', entries: [{ name: 'legacy.yaml', kind: 'file' }] };
+    };
+    const page = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+      hostId: 'A', folderPath: '/flows/old', kind: 'workflow', store, strings: { language: 'en' }, palette: {},
+    });
+    await page.handleContinue();
+    assert.deepEqual(methods, ['fs.listDir', 'paths.complete']);
+    assert.equal(page.errorText, '');
+    assert.ok(textOn(page).includes('legacy.yaml'));
+  }
+
+  {
+    const { store } = setup();
+    const methods = [];
+    store.requestHost = async (_host, method) => {
+      methods.push(method);
+      throw new HostCallError('forbidden', 'Permission denied');
+    };
+    const page = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+      hostId: 'A', folderPath: '/flows/private', kind: 'workflow', store, strings: { language: 'en' }, palette: {},
+    });
+    await page.handleContinue();
+    assert.deepEqual(methods, ['fs.listDir']);
+    assert.equal(page.errorText, 'Permission denied');
+  }
 });
