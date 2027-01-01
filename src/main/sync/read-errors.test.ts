@@ -805,6 +805,26 @@ describe('custom skills sync read error isolation (#12438)', () => {
     expect(await b.manager.listConflicts()).toEqual([])
   })
 
+  it('restores a skill with only system metadata beside its text', async () => {
+    const { a } = await makePair()
+    const skill = await seedCustomSkill(a)
+    const dir = a.skills.managedSkillDir(skill)
+    const store = new SyncBackupStore<ExportedSyncItems>(join(a.dataDir, 'sync/backups'))
+    const { id } = await store.createBackup({
+      reason: 'pre-approval-apply',
+      domains: ['skills'],
+      itemCount: 1,
+      state: exportPortableWorkspace(await a.adapter.readLocalInput()),
+    })
+    for (const name of ['.DS_Store', 'Thumbs.db', 'desktop.ini', '._notes.md']) {
+      await writeFile(join(dir, name), Buffer.from([1, 0, 2]))
+    }
+    await writeFile(join(dir, 'notes.md'), 'edited')
+    expect((await a.readHostSnapshot()).customSkills[0]?.omittedFiles ?? 0).toBe(0)
+    await a.manager.rollback(id)
+    expect(await readFile(join(dir, 'notes.md'), 'utf8')).toBe('keep me')
+  })
+
   it('leaves a modified skill and an attachment in place on replacement', async () => {
     const { a } = await makePair()
     const skill = await seedCustomSkill(a)

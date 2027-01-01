@@ -67,10 +67,11 @@ export async function readForRollback(
   for (const skill of input.skills?.custom ?? []) {
     if (skill.omittedFiles) omit('skills', 'custom:' + skill.id)
   }
-  const localKey = (id: string) => {
+  // A matching checksum allows an update, but cannot bring a key back after its owner is deleted.
+  const protectKey = (id: string, deleting: boolean) => {
     const key = current.secrets[id]
     const record = source?.state.items[itemKey('secrets', id)]?.record
-    return gaps.has('secrets', id) || (key && record?.baseChecksum !== checksum(key))
+    return gaps.has('secrets', id) || (key && (deleting || record?.baseChecksum !== checksum(key)))
   }
   for (const { source, origin, id } of input.skills?.refs ?? []) {
     if (source === 'github' && kept.sanitizeUrlSecrets(origin).stripped) omit('skills', 'ref:' + id)
@@ -87,23 +88,24 @@ export async function readForRollback(
     }
     if (
       (item.needsCredentials && checksum(item.spec) !== checksum(spec)) ||
-      localKey('mcp-values:' + id) ||
-      localKey('mcp-oauth:' + id)
+      protectKey('mcp-values:' + id, !target) ||
+      protectKey('mcp-oauth:' + id, !target)
     )
       omit('mcp', 'server:' + id)
   }
   if (optionalDomains.modelProviders) {
     for (const provider of input.optional?.modelProviders ?? []) {
       const key = 'provider-key:' + provider.id
+      const itemId = 'model-provider:' + provider.id
       if (
-        localKey(key) ||
+        protectKey(key, !source?.snapshotState.optional?.[itemId]) ||
         (provider.key?.set && !current.secrets[key]) ||
         Object.values(provider.endpoints).some((url) => kept.sanitizeUrlSecrets(url).stripped) ||
         Object.entries(provider.headers ?? {}).some(([k, v]) =>
           kept.isSensitiveProviderHeader(k, v),
         )
       ) {
-        omit('optional', 'model-provider:' + provider.id)
+        omit('optional', itemId)
       }
     }
   }
@@ -111,7 +113,9 @@ export async function readForRollback(
     for (const [id, value] of Object.entries(current[domain])) {
       if (value.kind !== 'ssh_bookmark' && value.kind !== 'ssh_credential') continue
       const login = value.kind === 'ssh_bookmark' ? value.credentialId : value.id
-      if (login && localKey('ssh-secret:' + login)) omit(domain, id)
+      if (login && protectKey('ssh-secret:' + login, !source?.snapshotState[domain]?.[id])) {
+        omit(domain, id)
+      }
     }
   }
   if (!source) return current

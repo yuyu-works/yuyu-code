@@ -481,11 +481,11 @@ describe('Settings › Sync action error placement', () => {
       const [confirmation] = queryProtectedOverlayLayers('[role="alertdialog"]')
       const text = confirmation!.textContent
       expect(text).toContain(zh ? '「还原前」' : 'Before restore')
-      expect(text).toContain(zh ? '图片附件' : 'image attachments')
+      expect(text).toContain(zh ? '替换或移除' : 'replace or remove')
+      expect(text).toContain(zh ? '带密钥的项目' : 'items with keys')
+      expect(text).toContain(zh ? '附件' : 'attachments')
       expect(text).toContain(
-        zh
-          ? '改动和删除也会同步到其他电脑'
-          : 'deletions from this restore will sync to your other computers',
+        zh ? '改动和删除也可能同步到其他电脑' : 'deletions may also sync to your other computers',
       )
       expect(text).not.toContain('{{kind}}')
     },

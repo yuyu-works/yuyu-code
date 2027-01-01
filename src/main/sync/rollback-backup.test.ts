@@ -376,8 +376,8 @@ it.each(['commands-roles', 'optional', 'selected'] as const)(
 
 it('explains local exceptions and synced deletions in both restore prompts', async () => {
   for (const [language, expected] of [
-    ['zh-CN', ['还原前', '密钥', '图片', '过大', '删除', '其他电脑']],
-    ['en', ['Before restore', 'keys', 'image', 'too large', 'deletions', 'other computers']],
+    ['zh-CN', ['还原前', '密钥', '附件', '可能', '删除', '其他电脑']],
+    ['en', ['Before restore', 'keys', 'attachments', 'may', 'deletions', 'other computers']],
   ] as const) {
     const file = new URL('../../shared/locales/' + language + '/settings.json', import.meta.url)
     const prompt = JSON.parse(await readFile(file, 'utf8')).sync.dialogs.conflict.confirmRestoreDesc
@@ -385,3 +385,50 @@ it('explains local exceptions and synced deletions in both restore prompts', asy
     expect(prompt).toContain('{{kind}}')
   }
 })
+
+it.each([true, false])(
+  'restores and undoes a provider deletion with a synced key: %s',
+  async (keyed) => {
+    const gateway = new FakeSyncGateway()
+    const a = await testHost(gateway, 'dev-a', undefined, ['optional', 'secrets'])
+    const b = await testHost(gateway, 'dev-b', a, ['optional', 'secrets'])
+    const create = (on: typeof a, name: string) =>
+      on.providers().create({ name, endpoints: { chat: 'https://models.example/v1' }, models: [] })
+    await create(b, 'Seed')
+    await b.sync.sync()
+    await a.sync.sync()
+    const [target] = await a.sync.listBackups()
+    const { id } = await create(a, 'New')
+    const key = 'fixture-synced-provider-key'
+    if (keyed) await a.providers().setKey(id, key)
+    for (const on of [a, b, a]) await on.sync.sync()
+    expect(b.providers().get(id)?.name).toBe('New')
+    if (keyed) expect(b.keys.contentsForHost().providerKeys?.[id]).toBe(key)
+    const restore = a.sync.rollback(target!.id)
+    if (keyed) {
+      const failed = [
+        {
+          operation: 'delete' as const,
+          domain: 'optional' as const,
+          itemId: 'model-provider:' + id,
+        },
+      ]
+      await expect(restore).rejects.toMatchObject({ failed })
+      await expect(a.sync.rollback(target!.id, { retryItems: failed })).rejects.toMatchObject({
+        failed,
+      })
+      expect(a.keys.contentsForHost().providerKeys?.[id]).toBe(key)
+    } else {
+      await restore
+      expect(a.providers().get(id)).toBeNull()
+    }
+    const [copy] = await a.sync.listBackups()
+    expect(copy!.reason).toBe('pre-rollback')
+    expect(
+      await readFile(join(a.device.dir, 'sync/acc/backups', copy!.id + '.json'), 'utf8'),
+    ).not.toContain(key)
+    await a.sync.rollback(copy!.id)
+    expect(a.providers().get(id)?.name).toBe('New')
+    expect(a.keys.contentsForHost().providerKeys?.[id]).toBe(keyed ? key : undefined)
+  },
+)

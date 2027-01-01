@@ -7020,7 +7020,7 @@
         },
         "close": "Close",
         "confirmRestoreTitle": "Restore this local snapshot?",
-        "confirmRestoreDesc": "Before restoring “{{kind}}”, we’ll save your current content so you can recover it from the “Before restore” snapshot. Items the snapshot can’t save, such as keys, image attachments and files that are too large, will stay unchanged on this computer. If automatic sync is on, changes and deletions from this restore will sync to your other computers.",
+        "confirmRestoreDesc": "Restoring “{{kind}}” will replace or remove the affected items on this computer. You can recover saved content from the “Before restore” snapshot, while items with keys and attachments the snapshot can’t save will stay in place. If automatic sync is on, these changes and deletions may also sync to your other computers.",
         "confirmRestoreAction": "Restore"
       }
     },

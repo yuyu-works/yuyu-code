@@ -719,8 +719,9 @@ export class MarketSkillsService {
       const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => null)
       if (!entries) return 'read_failed'
       for (const entry of entries) {
+        if (entry.isFile() && entry.name.startsWith('._')) continue
         if (isIgnoredSkillEntry(entry)) {
-          omitted?.()
+          if (!entry.isFile()) omitted?.()
           continue
         }
         const full = path.join(currentDir, entry.name)

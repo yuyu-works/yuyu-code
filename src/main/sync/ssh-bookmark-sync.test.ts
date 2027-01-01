@@ -13,7 +13,7 @@ import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncManager } from './manager'
 import { SyncBackupStore } from './merge'
-import { exportPortableWorkspace } from './provider'
+import { exportPortableWorkspace, type ExportedSyncItems } from './provider'
 import { FakeVault, SettingsAdapter } from './testing/fakes'
 
 const KEY_ONE = `SHA256:${'A'.repeat(43)}`
@@ -56,7 +56,11 @@ let root: string
 let vault: DomainVault
 let now: number
 
-async function createDevice(name: string, cipher: IdentityCipher | null = null) {
+async function createDevice(
+  name: string,
+  cipher: IdentityCipher | null = null,
+  syncPasswords = false,
+) {
   const dir = path.join(root, name)
   await mkdir(dir, { recursive: true })
   const secrets = await SshSecretsStore.load({
@@ -87,7 +91,7 @@ async function createDevice(name: string, cipher: IdentityCipher | null = null) 
     keyStore: new InMemorySyncKeyStore(),
     backend: vault,
     adapter,
-    enabledDomains: ['optional', 'hosts-network'],
+    enabledDomains: syncPasswords ? ['hosts-network', 'secrets'] : ['optional', 'hosts-network'],
     optionalDomains: { sshBookmarks: true },
     now: () => now,
   })
@@ -642,6 +646,51 @@ describe('a synced SSH bookmark and its named credential', () => {
       expect(b.secrets.get(local.id)?.passphrase).toBe('synthetic-local')
     },
   )
+
+  it('keeps a synced SSH password and its bookmark through retry and undo', async () => {
+    const b = await createDevice(
+      'b',
+      {
+        available: async () => true,
+        plainText: () => false,
+        encrypt: async (plain) => Buffer.from(plain),
+        decrypt: async (bytes) => ({ result: bytes.toString(), shouldReEncrypt: false }),
+      },
+      true,
+    )
+    await b.manager.initializeNewKey()
+    const backups = new SyncBackupStore<ExportedSyncItems>(path.join(b.dir, 'sync/backups'))
+    const target = await backups.createBackup({
+      reason: 'pre-sync-apply',
+      domains: ['hosts-network'],
+      itemCount: 0,
+      state: exportPortableWorkspace(await b.adapter.readLocalInput()),
+    })
+    const password = 'fixture-synced-password'
+    const { id } = await b.ssh.upsertCredential({
+      name: 'Build',
+      authType: 'managed_password',
+      password,
+    })
+    await b.ssh.upsertServer({ ...BOOKMARK, signIn: 'credential', credentialId: id })
+    await b.sync()
+    expect((await vault.list()).items.some((item) => item.domain === 'secrets')).toBe(true)
+    const failed = ['ssh-credential:' + id, 'ssh-bookmark:' + b.server()!.id].map((itemId) => ({
+      operation: 'delete' as const,
+      domain: 'hosts-network' as const,
+      itemId,
+    }))
+    const errors = expect.arrayContaining(failed.map((item) => expect.objectContaining(item)))
+    await expect(b.manager.rollback(target.id)).rejects.toMatchObject({ failed: errors })
+    await expect(b.manager.rollback(target.id, { retryItems: failed })).rejects.toMatchObject({
+      failed: errors,
+    })
+    const [copy] = await backups.listBackups()
+    expect(JSON.stringify(await backups.readBackup(copy!.id))).not.toContain(password)
+    await b.manager.rollback(copy!.id)
+    expect(b.server()?.credentialId).toBe(id)
+    expect(b.secrets.get(id)?.password).toBe(password)
+  })
 
   it('preserves both a bookmark and its local-only password on restore', async () => {
     const b = await createDevice('b', {
