@@ -38,6 +38,7 @@ internal class HostedTeams(
     private var reader: Job? = null
     private var poll: Job? = null
     private var foreground = false
+    var updatePrompt by mutableStateOf(false)
     val session get() = login?.session
     val visible get() = granted && login?.current == true
     val active get() = service?.takeIf { login?.current == true }
@@ -60,6 +61,7 @@ internal class HostedTeams(
     }
 
     private fun reset() {
+        updatePrompt = false
         login?.check?.cancel()
         if (login != null) teams.closeInvitation()
         login = null
@@ -95,6 +97,9 @@ internal class HostedTeams(
             if (login !== owner || !owner.current || granted) return@launch
             if (result == true || (result == null && prefs.getBoolean(owner.key, false))) {
                 allow(owner)
+            } else if (owner.gate.updateRequired) {
+                // The probe can request an update before this account has a team directory.
+                updatePrompt = true
             } else if (result == false) {
                 forget(owner)
             }
@@ -154,10 +159,11 @@ internal class HostedTeams(
                 val directory = active?.directory?.value ?: return@repeatWhileActive
                 // The directory also knows about manual refreshes between polls.
                 if (timed) delay(directory.hostedResumeDelay())
-                while (true) {
+                while (!directory.state.value.updateRequired) {
                     val isTimed = timed
                     timed = true
                     teams.reads.read(isTimed)
+                    if (directory.state.value.updateRequired) break
                     delay(60_000L)
                 }
             }

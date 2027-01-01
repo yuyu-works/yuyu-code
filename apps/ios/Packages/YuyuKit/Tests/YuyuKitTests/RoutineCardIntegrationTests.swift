@@ -68,6 +68,17 @@ import YuyuKit
     #expect(routinesView.contains("RoutineFormat.permissionModeName(mode)"))
   }
 
+  @Test func botDailyLimitWaitIsTitledApartFromASlotWait() throws {
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let format = try String(contentsOf: root.appending(path: "YuyuCode/Routines/RoutineFormat.swift"), encoding: .utf8)
+    #expect(format.contains("case .botSlots: String(localized: \"Waiting for its Bot\")"))
+    #expect(
+      format.contains(
+        "case .botDaily: String(localized: \"Waiting for the Bot’s daily limit to reset\", table: \"Yuyu\")"))
+  }
+
   @Test func routineCardsAndRequestsResolveBotRunAgentId() throws {
     for file in ["RoutineCardList.swift", "RoutineCardResults.swift"] {
       let page = try source(file)

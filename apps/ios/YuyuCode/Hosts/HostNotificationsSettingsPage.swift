@@ -16,7 +16,7 @@ struct HostNotificationsSettingsPage: View {
     Form {
       if let state {
         Section {
-          ForEach(NotificationKind.offered(state.choices)) { kind in
+          ForEach(NotificationKind.offered(state)) { kind in
             Toggle(isOn: binding(kind, state)) {
               TwoLineLabel(title: Text(kind.title), note: kind.note(host), icon: kind.icon)
             }

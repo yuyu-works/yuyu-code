@@ -301,3 +301,31 @@ test('personal and signed-out first Bot shares still use the original key and re
       importedShares: [{ id: 'share-personal', fileIds: [] }] });
   }
 });
+
+test('server removal retires sub-session drafts including older pairings while keeping other servers and personal drafts', async () => {
+  const suffix = JSON.stringify([scope, 'alice']);
+  const id = 'h1/sub-session/s1/' + suffix;
+  const keep = new Map([
+    ['h1/sub-session/s1/' + JSON.stringify(['official', 'alice']), record('personal sub')],
+    ['h1/sub-session/s1/' + JSON.stringify(['inst_1123456789abcdef01234567', 'alice']), record('other sub')],
+    ['/h1/', JSON.stringify({ current: 3, pending: false })],
+  ]);
+  const disk = new Map([
+    ...keep,
+    [id, record('company sub')],
+    [id + '.unreadable', '{'],
+    ['/h1/3/sub-session/s1/' + suffix, record('paired sub')],
+    ['/h1/2/sub-session/s2/' + JSON.stringify([scope, 'bob']) + '.unreadable', '{'],
+  ]);
+  const storage = device(disk);
+  const { store } = openApp(new Map(), {
+    PreferencesDraftStorage: storage.PreferencesDraftStorage,
+    currentHostStorageScope: () => scope,
+  });
+  store.signedInAccount = 'alice';
+  store.draftStorage.watchRemoval((s, ids) => store.forgetCompanyDrafts(s, ids));
+  assert.equal(store.draftText(id), 'paired sub');
+  await storage.purgeInstanceDrafts(scope);
+  assert.deepEqual(disk, keep);
+  assert.equal(store.draftText(id), '');
+});

@@ -23,6 +23,7 @@ import {
   botTargetAccessAllowedUnknownText,
   botTargetAccessReceipt,
   botTargetAccessRegistrationReceiptText,
+  botProjectGrantPreview,
   botTargetAccessRequestedLevel,
   minBotGrantLevel,
   visibleInlineText,
@@ -814,7 +815,22 @@ export struct BotTargetAccessCard {
     return s.endedTargetAccess.replace('{target}', target);
   }
 
-  private async submit(decision: BotTargetAccessDecision, registerProject: boolean = false): Promise<void> {
+  private targetAction(decision: BotTargetAccessDecision, register: boolean = false): () => void {
+    const id = this.entry.id;
+    const revision = this.entry.grantRevision;
+    const level = this.chosenLevel;
+    const preview = botProjectGrantPreview(this.entry, level, this.lang);
+    const shown = decision === 'allow_permanent' && preview?.higher === true && register === preview.register;
+    return (): void => {
+      if (id === this.entry.id && revision === this.entry.grantRevision && level === this.chosenLevel) {
+        void this.submit(decision, register, shown);
+      }
+    };
+  }
+
+  private async submit(
+    decision: BotTargetAccessDecision, registerProject: boolean = false, outcomeShown: boolean = false,
+  ): Promise<void> {
     if (!this.online) return;
     if (decision !== 'decline' && (this.entry.unregisterProjectOnly === true || this.entry.unknownLevel === true)) return;
     if (this.isHandoff() && decision !== 'decline' && !this.handoffShownWhole()) return;
@@ -838,7 +854,8 @@ export struct BotTargetAccessCard {
           paths,
           decision === 'decline' || handoff ? undefined : minBotGrantLevel(this.chosenLevel, botTargetAccessRequestedLevel(this.entry)),
           decision !== 'decline' && !handoff && registerProject ? true : undefined,
-          decision !== 'decline' ? ['handoff'] : undefined,
+          decision === 'decline' ? undefined : (outcomeShown ? ['handoff', 'grantOutcome'] : ['handoff']),
+          undefined, this.entry.grantRevision,
         );
       },
       {
@@ -1038,7 +1055,7 @@ export struct BotTargetAccessCard {
                 .backgroundColor(this.approvalPalette().primaryBg)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
-                .onClick((): void => { void this.submit('allow_once'); });
+                .onClick(this.targetAction('allow_once'));
             } else {
               Button(requestStrings(this.lang).targetOpen)
                 .layoutWeight(1)
@@ -1086,6 +1103,13 @@ export struct BotTargetAccessCard {
             .bindMenu(this.LevelMenu);
           }
 
+          if (botProjectGrantPreview(this.entry, this.chosenLevel, this.lang) !== undefined) {
+            Text(botProjectGrantPreview(this.entry, this.chosenLevel, this.lang)!.text)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontColor(botProjectGrantPreview(this.entry, this.chosenLevel, this.lang)!.level === 'full'
+                ? this.approvalPalette().dangerStrong : this.approvalPalette().ink)
+              .width('100%');
+          }
           if (this.isRegisterProjectOnly()) {
             Row({ space: 8 }) {
               Button({ type: ButtonType.Normal }) {
@@ -1104,7 +1128,7 @@ export struct BotTargetAccessCard {
                 .backgroundColor(this.approvalPalette().primaryBg)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
-                .onClick((): void => { void this.submit('allow_permanent', true); });
+                .onClick(this.targetAction('allow_permanent', true));
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
                   if (this.isSpinning('decline')) {
@@ -1141,7 +1165,7 @@ export struct BotTargetAccessCard {
                 .backgroundColor(this.approvalPalette().primaryBg)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
-                .onClick((): void => { void this.submit('allow_once'); });
+                .onClick(this.targetAction('allow_once'));
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
                   if (this.isSpinning('allow_permanent')) {
@@ -1160,7 +1184,7 @@ export struct BotTargetAccessCard {
                 .backgroundColor(this.approvalPalette().subtle)
                 .borderRadius(10)
                 .enabled(!this.isBusy() && this.online)
-                .onClick((): void => { void this.submit('allow_permanent'); });
+                .onClick(this.targetAction('allow_permanent'));
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
                   if (this.isSpinning('decline')) {
@@ -1200,7 +1224,7 @@ export struct BotTargetAccessCard {
               .border({ width: 0.5, color: this.approvalPalette().control })
               .borderRadius(10)
               .enabled(!this.isBusy() && this.online)
-              .onClick((): void => { void this.submit('allow_permanent', true); });
+              .onClick(this.targetAction('allow_permanent', true));
             }
           }
         }
@@ -2643,7 +2667,11 @@ export struct BotWorkReadOnlyBar {
   }
 
   private canOpenBot(): boolean {
-    return this.store.hasPairedHost(this.homeHostId());
+    const botId = this.botRef()?.botId;
+    if (botId === undefined || botId.length === 0) return false;
+    const homeHostId = this.homeHostId();
+    if (!this.store.hasPairedHost(homeHostId)) return false;
+    return this.store.botById(homeHostId, botId) !== undefined || !this.store.hasCurrentBotList(homeHostId);
   }
 
   private bot(): BotView | undefined {
@@ -2839,7 +2867,7 @@ export struct BotWorkReadOnlyBar {
               const title = this.summary?.title ?? this.thread.title ?? this.rawSessionId();
               const quote = this.lang === 'zh-CN' ? `关于“${title}”：` : `Regarding "${title}": `;
               const hid = this.homeHostId();
-              if (!this.store.hasPairedHost(hid)) return;
+              if (!this.canOpenBot()) return;
               this.onTellBot(hid, bid, this.resolveSourceChatId(bid, hid), quote);
             });
           }

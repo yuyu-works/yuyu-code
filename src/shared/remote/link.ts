@@ -114,6 +114,7 @@ const MAX_TRIALS = 2
 
 /** Deeper than any request or result nests, so nothing below it is looked at. */
 const MAX_DEPTH = 64
+const STOPPED_MESSAGE = 'This browser no longer connects to the host'
 
 /**
  * Handshakes the host dropped in a row before this browser counts as unknown there, as after it
@@ -167,6 +168,8 @@ interface Outgoing {
   /** When it was made. */
   at: number
   id: number | null
+  /** A replay can clear the current id after a request has already gone out. */
+  sent?: boolean
   progress?: () => void
   /** Session currently posting or uploading this request, preventing duplicate sends. */
   posting: Session | null
@@ -666,16 +669,19 @@ export class HostLink {
     this.aside?.close()
     this.aside = null
     this.resumeToken = null
-    const closed = linkError('host_restarted', 'The connection to the host was closed')
-    this.lose(closed)
-    this.held.clear()
-    for (const outgoing of [...this.outgoing]) this.settle(outgoing).reject(closed)
-    this.clearAbortCleanups()
+    this.rejectOnStop('The connection to the host was closed')
     this.clearListeners()
     if (hadSession) this.options.onRoute?.(null)
   }
 
-  private clearAbortCleanups(): void {
+  private rejectOnStop(message: string): void {
+    const error = linkError('host_restarted', message)
+    this.lose(error)
+    this.held.clear()
+    for (const outgoing of [...this.outgoing]) {
+      this.settle(outgoing).reject(outgoing.sent ? error : { ...error, data: 'not_sent' })
+    }
+
     for (const cleanup of [...this.abortCleanups]) cleanup()
     this.abortCleanups.clear()
   }
@@ -776,9 +782,7 @@ export class HostLink {
     progress?: () => void,
   ): Promise<unknown> {
     if (this.stopped) {
-      return Promise.reject(
-        linkError('host_restarted', 'This browser no longer connects to the host'),
-      )
+      return Promise.reject(linkError('host_restarted', STOPPED_MESSAGE, 'not_sent'))
     }
     if (signal?.aborted) return Promise.reject(aborted())
     return new Promise((resolve, reject) => {
@@ -1016,11 +1020,7 @@ export class HostLink {
     this.aside?.close()
     this.aside = null
     this.resumeToken = null
-    const ended = linkError('host_restarted', 'This browser no longer connects to the host')
-    this.lose(ended)
-    this.held.clear()
-    for (const outgoing of [...this.outgoing]) this.settle(outgoing).reject(ended)
-    this.clearAbortCleanups()
+    this.rejectOnStop(STOPPED_MESSAGE)
     this.setState({ kind: 'stopped', reason })
     this.clearListeners()
   }
@@ -1743,6 +1743,7 @@ export class HostLink {
       if (this.session !== session || !this.outgoing.has(outgoing)) return
       const id = this.nextId++
       outgoing.id = id
+      outgoing.sent = true
       this.inFlight.set(id, outgoing)
       if (binary) session.uploads.posted(outgoing)
       await session.channel.send({ type: 'request', id, method: outgoing.method, params })

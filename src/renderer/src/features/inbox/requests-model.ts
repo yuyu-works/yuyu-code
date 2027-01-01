@@ -109,6 +109,18 @@ function sshExecPhaseRank(entry: Pick<SshExecEntry, 'phase' | 'outcome'>): numbe
   }
 }
 
+// A tool can replace its permission in place, and a Bot can post the same request on a new card.
+export function permissionKey(entryId: string, requestId: string, version?: number): string {
+  return JSON.stringify([entryId, requestId, version])
+}
+
+export function isDismissed(entry: ThreadEntry, dismissed?: ReadonlySet<string>): boolean {
+  if (!dismissed?.size || (entry.kind !== 'tool' && entry.kind !== 'bot_work_request')) return false
+  if (!entry.permission) return false
+  const { requestId, version } = entry.permission
+  return dismissed.has(permissionKey(entry.id, requestId, version))
+}
+
 /**
  * Picks the more progressed copy of the same thread entry between a host `sessions.requests`
  * response and a local thread replica. Normally the live replica leads because answers arrive over
@@ -120,6 +132,8 @@ function sshExecPhaseRank(entry: Pick<SshExecEntry, 'phase' | 'outcome'>): numbe
 export function pickFresherRequestEntry(
   hostEntry: ThreadEntry,
   replicaEntry: ThreadEntry | undefined,
+  bucket?: WaitingRequestsBucketLike | null,
+  currentVersion = 0,
 ): ThreadEntry {
   if (!replicaEntry || replicaEntry.kind !== hostEntry.kind) return hostEntry
   if (hostEntry.kind === 'ssh_exec' && replicaEntry.kind === 'ssh_exec') {
@@ -129,6 +143,16 @@ export function pickFresherRequestEntry(
     (hostEntry.kind === 'tool' && replicaEntry.kind === 'tool') ||
     (hostEntry.kind === 'bot_work_request' && replicaEntry.kind === 'bot_work_request')
   ) {
+    // A dismissed permission can outlive its replacement in the detail replica.
+    if (
+      bucket?.dismissed?.size &&
+      isHostRequestsBucketFresh(bucket, currentVersion) &&
+      isDismissed(replicaEntry, bucket.dismissed) &&
+      hostEntry.permission &&
+      isEntryWaiting(hostEntry) &&
+      !isDismissed(hostEntry, bucket.dismissed)
+    )
+      return hostEntry
     if (
       hostEntry.permission !== null &&
       replicaEntry.permission === null &&
@@ -146,6 +170,7 @@ export function pickFresherRequestEntry(
 }
 
 export interface WaitingRequestsBucketLike {
+  dismissed?: ReadonlySet<string>
   entries: readonly ThreadEntry[]
   loaded: boolean
   error: string | null
@@ -249,7 +274,12 @@ export function reconcileWaitingEntries(
     for (const rawEntry of bucketEntries) {
       if (seen.has(rawEntry.id)) continue
       seen.add(rawEntry.id)
-      const entry = pickFresherRequestEntry(rawEntry, replicaState?.byId[rawEntry.id])
+      const entry = pickFresherRequestEntry(
+        rawEntry,
+        replicaState?.byId[rawEntry.id],
+        bucket,
+        currentVersion,
+      )
       if (!isEntryWaiting(entry)) continue
       out.push(entry)
     }

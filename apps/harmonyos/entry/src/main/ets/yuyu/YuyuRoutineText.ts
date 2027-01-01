@@ -19,6 +19,9 @@ export interface YuyuRoutineStrings {
   pauseAtDetail: string;
   extraReadFolders: string;
   outsideMessageNote: string;
+  deletedBotCopy: string;
+  agentsLoadFailed: string;
+  agentsRetrying: string;
 }
 
 const EN: YuyuRoutineStrings = {
@@ -44,6 +47,9 @@ const EN: YuyuRoutineStrings = {
     'Once an agent has used this much of a plan limit, its routines go on hold until it resets. Change it in Settings on the computer.',
   extraReadFolders: 'Extra readable folders',
   outsideMessageNote: 'From an outside message',
+  deletedBotCopy: 'The original Bot was deleted. The agent you select here will run this copy.',
+  agentsLoadFailed: 'Couldn’t read agents',
+  agentsRetrying: 'Retrying…',
 };
 
 const ZH: YuyuRoutineStrings = {
@@ -69,6 +75,9 @@ const ZH: YuyuRoutineStrings = {
     '智能体的套餐额度用到这个数，它的定时任务就先停着，恢复后接着跑。请在电脑的设置中更改。',
   extraReadFolders: '额外可读的文件夹',
   outsideMessageNote: '来自外面的消息',
+  deletedBotCopy: '原来的 Bot 已删除，副本由这里选的智能体来跑',
+  agentsLoadFailed: '没读到智能体',
+  agentsRetrying: '正在重试…',
 };
 
 export function yuyuRoutineText(language: string): YuyuRoutineStrings {

@@ -16,6 +16,7 @@ import {
   type ThreadEntry,
   type ToolEntry,
 } from '@shared/thread'
+import { planPendingBatches } from '@shared/thread-sync'
 import { mapSessionUpdate } from '../acp/mapper'
 import type { AgentManager } from '../agents'
 import { RpcReplyTooLarge } from '../codex/rpc'
@@ -84,20 +85,30 @@ const idle = { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null }
 
 function memoryStore() {
   const stored = new Map<string, StoredThread>()
+  const page = async (id: string, before: number | null, from: number | null) => {
+    const thread = stored.get(id)
+    if (!thread) return null
+    return {
+      head: thread.head,
+      session: thread.session,
+      entries: thread.entries.slice(from ?? 0, before ?? undefined).map((item) => item.entry),
+      from: from ?? 0,
+      older: from || null,
+      plan: null,
+    }
+  }
   const store = {
     load: async (id: string) => stored.get(id) ?? null,
-    page: async (id: string) => {
+    page,
+    tail: (id: string, from: number) => page(id, null, from),
+    pageWindow: async (id: string, before: number, { from }: { from: number }) => {
+      const window = await page(id, before, from)
+      return window && { ...window, newer: null }
+    },
+    entry: async (id: string, entryId: string) => {
       const thread = stored.get(id)
-      if (!thread) return null
-      const entries = thread.entries.map((item) => item.entry)
-      return {
-        head: thread.head,
-        session: thread.session,
-        entries,
-        from: 0,
-        older: null,
-        plan: null,
-      }
+      const item = thread?.entries.find(({ entry }) => entry.id === entryId)
+      return thread && item ? { head: thread.head, entry: item.entry } : null
     },
     write: async (id: string, change: ThreadWrite) => {
       const existing = stored.get(id)
@@ -117,8 +128,6 @@ function memoryStore() {
     },
     origins: async () => [],
     putOrigin: async () => {},
-    tail: async () => null,
-    entry: async () => null,
   } as unknown as ThreadStore
   return { store, stored }
 }
@@ -633,6 +642,114 @@ describe('a replay that brings a subagent back in part', () => {
     expect(entries.map((entry) => entry.id)).toEqual(['c:u', 't1', 'c:m', 'c:n'])
     expect(entries[1]).toMatchObject({ status: 'completed' })
     expect(entries[2]).toMatchObject({ markdown: 'Work goes on' })
+  })
+})
+
+describe.each(['pi', 'codex'] as const)('a stored %s child during parent replay', (agentId) => {
+  async function pausedChild() {
+    const h = await setup(agentId)
+    const child = h.startChild()
+    h.apply(ROOT, [], [subagent(CHILD, { state: idle })])
+    h.sessions.unwatch(child, PORT)
+    await h.sessions.close(h.root)
+    await h.sessions.flush()
+    h.sessions.watch(child, PORT)
+    h.sessions.watch(h.root, 'window-2')
+    const original = await h.sessions.open(child)
+    expect(original.entries.map((e) => e.kind)).toEqual(['user', 'tool', 'agent', 'turn_end'])
+    expect(h.sessions['live'].has(child)).toBe(false)
+    h.watched.length = 0
+    h.outsideTail.uuid = 'tail-2'
+    const ready = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    h.script.load = async () => {
+      h.apply(ROOT, adds(user('parent', 'Reloaded')), [subagent(CHILD, { state: idle })])
+      ready.resolve()
+      await gate.promise
+      return { config: [] }
+    }
+    const opening = h.sessions.open(h.root)
+    await ready.promise
+    const batches = () => h.watched.filter((b) => b.sessionId === child && b.ports.includes(PORT))
+    const finish = async (cancel = false) => {
+      const stopping = cancel ? h.sessions.cancel(h.root) : undefined
+      gate.resolve()
+      await stopping
+      await opening
+    }
+    return { h, child, original, batches, finish }
+  }
+
+  it('serves the stored snapshot, tail, page, window and entry until the first entry', async () => {
+    const { h, child, original, finish } = await pausedChild()
+    try {
+      expect((await h.sessions.snapshot(child)).entries).toEqual(original.entries)
+      const before = original.entries.length
+      const rest = original.entries.slice(1)
+      expect((await h.sessions.snapshot(child, 1)).entries).toEqual(rest)
+      expect(await h.sessions.page(child, before, 1)).toMatchObject({ entries: rest, older: 1 })
+      expect(await h.sessions.pageWindow(child, before, { from: 1, alignTurn: false })).toEqual({
+        entries: rest,
+        older: 1,
+        newer: null,
+      })
+      expect(await h.sessions.entry(child, 'c:m')).toEqual(original.entries[2])
+    } finally {
+      await finish()
+    }
+    expect((await h.sessions.snapshot(child)).entries).toEqual(original.entries)
+  })
+
+  it.each([false, true])('keeps unsent history out on stop (queued %s)', async (queued) => {
+    const { h, child, original, batches, finish } = await pausedChild()
+    if (queued) h.apply(CHILD, adds(reply('queued', 'Unsent fragment')))
+    await finish(true)
+    const patches = batches().flatMap((batch) => batch.patches)
+    expect(patches.some((p) => p.op === 'thread.reset' || p.op === 'entry.add')).toBe(false)
+    expect((await h.sessions.snapshot(child)).seq).toBe(original.seq)
+    expect(h.stored.get(child)?.entries.map((item) => item.entry)).toEqual(original.entries)
+  })
+
+  it('refreshes a watched prefix from storage when the parent stops', async () => {
+    const { h, child, original, batches, finish } = await pausedChild()
+    const prefix = [user('new-user', 'Next'), reply('prefix', 'New prefix')]
+    h.apply(CHILD, adds(...prefix))
+    const partial = await h.sessions.snapshot(child)
+    h.apply(CHILD, adds(reply('queued', 'Queued fragment')))
+    await finish(true)
+    expect(partial.entries).toEqual(prefix)
+    const after = batches().filter((batch) => batch.seq > partial.seq)
+    expect(after.flatMap((b) => b.patches).some((p) => p.op === 'entry.add')).toBe(false)
+    expect(after.map((batch) => batch.seq)).toEqual([partial.seq + 2])
+    expect(planPendingBatches(partial.seq, after).refetch).toBe(true)
+    const restored = await h.sessions.snapshot(child)
+    expect(restored.seq).toBe(partial.seq + 2)
+    expect(restored.entries).toEqual(original.entries)
+    expect(planPendingBatches(restored.seq, batches())).toEqual({ apply: [], refetch: false })
+    expect(h.stored.get(child)?.entries.map((item) => item.entry)).toEqual(original.entries)
+  })
+
+  it('replaces the saved history exactly once after a window reconnects', async () => {
+    const { h, child, original, batches, finish } = await pausedChild()
+    // The child status went out before the first entry. The snapshot must cover it.
+    await expect.poll(() => batches().length, POLL).toBeGreaterThan(0)
+    h.sessions.unwatch(child, PORT)
+    h.sessions.watch(child, PORT)
+    const snapshot = await h.sessions.snapshot(child)
+    const replacement = [user('next', 'Next'), reply('answer', 'Updated')] as const
+    h.apply(CHILD, adds(replacement[0]))
+    await h.sessions.snapshot(child)
+    h.apply(CHILD, adds(replacement[1]))
+    await finish()
+    const loaded = await h.sessions.snapshot(child)
+    expect(snapshot.entries).toEqual(original.entries)
+    expect(snapshot.seq).toBe(batches()[0]!.seq)
+    const pending = planPendingBatches(snapshot.seq, batches())
+    expect(pending.refetch).toBe(false)
+    const patches = pending.apply.flatMap((b) => b.patches)
+    expect(patches.filter((p) => p.op === 'thread.reset')).toHaveLength(1)
+    expect(threadEntries(applyPatches(threadFromSnapshot(snapshot), patches))).toEqual(replacement)
+    expect(loaded.entries).toEqual(replacement)
   })
 })
 

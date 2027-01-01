@@ -16,6 +16,7 @@ import { cn } from '@renderer/lib/utils'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { AGENT_NAMES, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSideChat } from '@renderer/features/side-window/side-context'
 import { harnessOf } from '@shared/thread'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { PANEL } from './helpers'
@@ -36,6 +37,7 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
       : '',
   )
   const [open, setOpen] = useState(false)
+  const inSide = useSideChat() !== null
   if (!entry) return null
   const took = entry.roleTitle
     ? entry.turns > 0
@@ -52,10 +54,14 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
       : entry.turns > 0
         ? t('takeover.carried', { agent: name, count: entry.turns })
         : t('takeover.title', { agent: name })
-  const text =
+  const baseText =
     entry.provider === undefined
       ? took
       : `${took} \u00b7 ${entry.provider ?? t('takeover.ownSignIn')}`
+  const text =
+    inSide && entry.omitted > 0
+      ? `${baseText} \u00b7 ${t('takeover.omittedShort', { count: entry.omitted })}`
+      : baseText
   const icon = (
     <HugeiconsIcon
       icon={ArrowDataTransferHorizontalIcon}

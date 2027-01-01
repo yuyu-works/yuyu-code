@@ -5,15 +5,20 @@ import { Dialog } from '@renderer/components/ui/dialog'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
 import { GrantAskRow } from '@renderer/features/bots/bot-task-rows'
+import { AddGrantRow } from '@renderer/features/bots/grant-rows'
 import { HeldGrants } from '@renderer/features/bots/held-grants'
 import { SshGrantRow } from '@renderer/features/bots/ssh-grant-rows'
+import { EntryRequestBody } from '@renderer/features/inbox/request-card'
+import requestStyles from '@renderer/features/inbox/request-card-more.css?inline'
+import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
 import { BotChatLevelMenu } from '@renderer/features/session/composer/session-place'
 import { BotTargetAccessEntry } from '@renderer/features/session/entries/bot-target-access-entry'
 import { Confirm as RemotePairingConfirm } from '@renderer/features/settings/remote-pairing'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
-import { applyLanguage } from '@renderer/lib/i18n'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useSshVaultStore } from '@renderer/stores/ssh-vault'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -82,7 +87,10 @@ function seedTargetAsk(
               alreadyAuthorizedHost: false,
               requestedProjectPath: path,
               requestedProjectName: 'secret-service',
-              availableProjects: [],
+              availableProjects:
+                extra.existingFolderGrantLevel && !extra.requestedFolder
+                  ? [{ path, name: 'secret-service' }]
+                  : [],
               existingProjects: [],
               reason: 'Need access',
               level,
@@ -834,6 +842,155 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
     },
   )
 
+  it.each(['session', 'task', 'settings'])(
+    'reports only the displayed project outcome in %s',
+    async (place) => {
+      const original = window.kettu
+      const answers: unknown[] = []
+      const request = (method: string, params: unknown) => {
+        if (method === 'sessions.answerBotTargetAccess') answers.push(params)
+        return Promise.resolve(undefined)
+      }
+      Object.defineProperty(window, 'kettu', {
+        configurable: true,
+        value: new Proxy(original, {
+          get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+        }),
+      })
+      try {
+        const register = { requestedFolder: true, registerProjectOnly: true } as const
+        const existing = { existingFolderGrantLevel: 'write' } as const
+        const local = { ...existing, requestedFolder: true } as const
+        const add = 'Add as project & allow'
+        const once = place === 'session' ? 'Just this once' : 'Allow once'
+        const cases: [Partial<BotGrantAsk>, RegExp, string, boolean][] = [
+          [
+            { ...register, ...existing, existingComputerGrantLevel: 'full' },
+            /computer.*Full access/i,
+            add,
+            true,
+          ],
+          [existing, /folder.*Read-write files/i, 'Migrate to project grant', true],
+          [{ ...register, existingComputerGrantLevel: 'read' }, /computer.*Read only/i, add, false],
+          [existing, /folder.*Read-write files/i, once, false],
+        ]
+        if (place === 'session') {
+          const note = /existing grant for this path.*Read-write files/i
+          cases.push([local, note, add, true], [local, note, 'Add folder to grants', false])
+        }
+        for (const [card, copy, label, higher] of cases) {
+          cleanup()
+          seedTargetAsk('read', PROJECT, { ...card, grantsChecked: true, grantRevision: 1 })
+          const bot = useBotsStore.getState().byId[BOT_ID]!
+          const ask = bot.grantAsks![0]!
+          render(
+            <TooltipProvider>
+              {place === 'session' ? (
+                <BotTargetAccessEntry sessionId={SESSION} entryId={ask.entryId} />
+              ) : place === 'task' ? (
+                <GrantAskRow bot={bot} ask={ask} request={undefined} />
+              ) : (
+                <BotSettings botId={BOT_ID} page="projects" />
+              )}
+            </TooltipProvider>,
+          )
+          await settle()
+          const text = protectedText()
+          expect(text).toMatch(copy)
+          const button = queryInProtected<HTMLButtonElement>('button').find((b) =>
+            b.textContent?.includes(label),
+          )
+          expect(button, text).toBeDefined()
+          fireEvent.click(button!)
+          await settle()
+          expect(answers).toHaveLength(1)
+          const [answer] = answers.splice(0)
+          expect(answer).toMatchObject({
+            decision: label === once ? 'allow_once' : 'allow_permanent',
+            grantRevision: 1,
+            level: 'read',
+          })
+          if (higher) expect(answer).toHaveProperty('shown', ['grantOutcome'])
+          else expect(answer).not.toHaveProperty('shown')
+        }
+      } finally {
+        Object.defineProperty(window, 'kettu', { value: original, configurable: true })
+      }
+    },
+  )
+
+  it.each(['task', 'settings'])('waits for matching target revisions in %s', async (place) => {
+    const show = (grantRevision: number) => {
+      seedTargetAsk('read', PROJECT, {
+        grantRevision,
+        grantsChecked: true,
+        registerProjectOnly: true,
+        requestedFolder: true,
+        existingComputerGrantLevel: 'full',
+      })
+      return useBotsStore.getState().byId[BOT_ID]!
+    }
+    const bot = show(1)
+    const ask = bot.grantAsks![0]!
+    const button = () =>
+      queryInProtected<HTMLButtonElement>('button').find((b) =>
+        b.textContent?.includes('Add as project & allow'),
+      )
+    render(
+      <TooltipProvider>
+        {place === 'task' ? (
+          <GrantAskRow bot={bot} ask={ask} request={undefined} />
+        ) : (
+          <BotSettings botId={BOT_ID} page="projects" />
+        )}
+      </TooltipProvider>,
+    )
+    await settle()
+    const previous = button()
+    expect(previous).toBeDefined()
+    show(2)
+    useBotsStore.setState({ byId: { [BOT_ID]: bot } })
+    await settle()
+    expect(button()).toBeUndefined()
+    expect(previous?.isConnected).toBe(false)
+  })
+
+  it('resets a lowered selection when the project grant card is replaced', async () => {
+    const show = (grantRevision: number) =>
+      seedTargetAsk('commands', PROJECT, {
+        grantRevision,
+        requestedFolder: true,
+        grantsChecked: true,
+        existingFolderGrantLevel: 'write',
+      })
+    show(1)
+    render(
+      <TooltipProvider>
+        <BotTargetAccessEntry sessionId={SESSION} entryId="ask-commands" />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(protectedText()).toMatch(/permanent Read-write \+ commands grant/i)
+    fireEvent.click(queryInProtected<HTMLButtonElement>('.ks-bot-access__levelbtn')[0]!)
+    await settle()
+    fireEvent.click(
+      queryInProtected<HTMLElement>('[role="menuitem"], button').find(
+        (el) => el.textContent?.trim() === 'Read only',
+      )!,
+    )
+    await settle()
+    expect(protectedText()).toMatch(
+      /existing grant for this path.*permanent Read-write files grant/i,
+    )
+    const old = queryInProtected<HTMLButtonElement>('button').find((b) =>
+      b.textContent?.includes('Add as project & allow'),
+    )!
+    show(2)
+    await settle()
+    expect(old.isConnected).toBe(false)
+    expect(protectedText()).toMatch(/permanent Read-write \+ commands grant/i)
+  })
+
   it('explains full access only for the project option on a read-only folder card', async () => {
     seedTargetAsk('read', PROJECT, {
       requestedFolder: true,
@@ -1155,4 +1312,92 @@ describe('Held SSH grants, GrantAskRow full paths, and elevated PendingGrantAsks
       expect(protectedText(), `task row ${reqLevel} permanent`).toMatch(/permanent/i)
     }
   })
+})
+
+it('keeps the end of a read target visible when only the approval title names it', async () => {
+  const item = entryToInboxItem(
+    {
+      kind: 'tool',
+      id: 'read',
+      toolKind: 'read',
+      title: 'Read ' + 'nested-folder/'.repeat(14) + 'final-file.txt',
+      status: 'pending',
+      content: [],
+      locations: [],
+      permissionResult: null,
+      permission: {
+        requestId: 'read-file',
+        options: [{ id: 'once', name: 'Allow', kind: 'allow_once' }],
+      },
+    },
+    useSessionsStore.getState().byId[SESSION]!,
+    1,
+  )!
+  render(
+    <TooltipProvider>
+      <EntryRequestBody
+        item={item}
+        inPopover
+        ts={i18n.getFixedT('en', 'session')}
+        onAnswered={vi.fn()}
+        onEnlargeDecision={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </TooltipProvider>,
+  )
+  await settle()
+  const label = queryInProtected<HTMLElement>('.k-ib-ask__label')[0]!
+  expect(label.textContent).toContain('final-file.txt')
+  const sheet = document.createElement('style')
+  sheet.textContent = requestStyles
+  const root = label.getRootNode()
+  const styles = root instanceof ShadowRoot ? root : document.head
+  styles.append(sheet)
+  try {
+    expect(getComputedStyle(label).overflow).not.toBe('hidden')
+  } finally {
+    sheet.remove()
+  }
+})
+
+it('adds a folder without submitting the surrounding Bot form', async () => {
+  const checkFolder = vi.spyOn(useBotsStore.getState(), 'checkFolder').mockResolvedValue({
+    ok: true,
+    path: '/docs',
+    name: 'docs',
+  })
+  const add = vi.fn()
+  const submit = vi.fn()
+  try {
+    const ui = render(
+      <TooltipProvider>
+        <form onSubmit={submit}>
+          <AddGrantRow
+            label="Grant"
+            home="peer"
+            grants={[]}
+            targets={[]}
+            servers={[]}
+            onAdd={add}
+          />
+        </form>
+      </TooltipProvider>,
+    )
+    fireEvent.click(ui.getByText('Grant'))
+    await settle()
+    fireEvent.click(await ui.findByText(/Choose a folder that/))
+    await settle()
+    const button = await ui.findByRole('button', { name: 'Add folder' })
+    expect(ui.container.querySelector('form form')).toBeNull()
+    expect(button.getAttribute('type')).toBe('button')
+    const input = ui.container.querySelector('.kbg-folder input')!
+    fireEvent.change(input, { target: { value: ' /docs ' } })
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false)
+    await settle()
+    expect(checkFolder).toHaveBeenCalledWith(null, '/docs', 'peer')
+    expect(add).toHaveBeenCalledOnce()
+    expect(submit).not.toHaveBeenCalled()
+  } finally {
+    checkFolder.mockRestore()
+  }
 })

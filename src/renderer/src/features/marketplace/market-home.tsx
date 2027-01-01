@@ -19,7 +19,7 @@ import {
   type DiscoverSources,
 } from './discover-model'
 import { useHereKeys, type HereKeys } from './here-keys'
-import { buildHomeModel, PACKS_SCOPE, RECENT_SCOPE, type HomeModel } from './kind-model'
+import { buildHomeModel, homeFace, PACKS_SCOPE, RECENT_SCOPE, type HomeModel } from './kind-model'
 import { CatalogOffCard } from './catalog-off-card'
 import { CardBones, CardGrid } from './market-cards'
 import { EntryCard } from './market-entries'
@@ -171,7 +171,7 @@ function KindArt({
   }
   if (kind === 'workflow') return <FlowArt item={art.workflow} here={here} />
   const { dark, light, pack } = art.themes
-  const face = pack?.avatarPack?.sample[0]
+  const face = homeFace(pack)
   return (
     <Art>
       {dark && (

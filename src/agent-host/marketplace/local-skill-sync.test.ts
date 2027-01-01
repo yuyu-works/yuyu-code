@@ -87,6 +87,292 @@ const stored = async () => (await readdir(path.join(root, 'data', 'marketplace',
 const syncOne = async (service: MarketSkillsService, saver = save) =>
   (await service.syncLocalSkills([{ id: kept[0]!.id }], saver))[0]!
 
+async function receive(
+  service: MarketSkillsService,
+  body = 'From another computer.',
+  extra: { relativePath: string; content: string }[] = [],
+) {
+  const { id, name } = kept[0]!
+  const files = [{ relativePath: 'SKILL.md', content: md(name, body) }, ...extra]
+  const applied = await service.syncUpsertCustomSkill({
+    kind: 'custom',
+    id,
+    name,
+    description: body,
+    agents: 'all',
+    on: true,
+    files,
+  })
+  expect(applied.managedDir).toBe(service.managedSkillDir(kept[0]!))
+  await save({ ...kept[0]!, description: applied.description })
+  return files
+}
+
+describe('a local skill updated by another computer', () => {
+  it('keeps the incoming files through a restart and a stale Update all request', async () => {
+    const service = makeService()
+    const folder = await install(service, 'alpha')
+    const files = await receive(service)
+    expect(await stateOf(service)).toEqual({ state: 'same' })
+
+    const next = makeService(['codex'])
+    await next.sync()
+    const { skillRoots } = await next.sessionOptions('codex', false)
+    expect(skillRoots).toEqual([path.dirname(next.managedSkillDir(kept[0]!))])
+    const entries = await readdir(skillRoots![0]!, { withFileTypes: true })
+    expect(entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)).toEqual([
+      'alpha',
+    ])
+    await put(folder, { '.git/HEAD': 'ref', '.DS_Store': 'extra' })
+    expect(await stateOf(next)).toEqual({ state: 'same' })
+    const before = await stored()
+    expect(await syncOne(next)).toEqual({ id: kept[0]!.id, status: 'same' })
+    expect(await stored()).toEqual(before)
+    expect(await read(next)).toBe(files[0]!.content)
+    expect((await next.exportCustomSkillsForSync([]))[0]!.files).toEqual(files)
+    expect((await next.exportCustomSkillsForSync())[0]!.files).toEqual(files)
+    const tree = await next.skillFiles({ id: kept[0]!.id, kind: 'installed' })
+    expect(tree.files.map((file) => file.path)).toEqual(['SKILL.md'])
+  })
+
+  it('keeps a pulled version of a skill with a copy until its source changes again', async () => {
+    const service = makeService()
+    const folder = await install(service, 'alpha')
+    await service.reloadSkill(kept[0]!.id, save)
+    const copy = kept[0]!.copy
+    expect(copy).toMatch(SKILL_COPY)
+    await receive(service)
+    expect(await stateOf(service)).toEqual({ state: 'same' })
+    expect(await syncOne(service)).toMatchObject({ status: 'same' })
+    expect(kept[0]!.copy).toBe(copy)
+
+    // The copy name predates the next pull. Only edits after that pull should count.
+    await put(folder, { 'SKILL.md': md('alpha', 'Two.') })
+    await receive(service, 'Later.')
+    await rename(folder, folder + '-away')
+    await service.reloadSkill(kept[0]!.id, save)
+    await rename(folder + '-away', folder)
+    expect(await syncOne(makeService())).toMatchObject({ status: 'same' })
+    expect(kept[0]!.copy).toBe(copy)
+    expect(await read(service)).toContain('Later.')
+    await put(folder, { 'SKILL.md': md('alpha') })
+    expect(await stateOf(service)).toEqual({ state: 'changed' })
+    expect(await syncOne(service)).toMatchObject({ status: 'synced' })
+    expect(await read(service)).toBe(md('alpha'))
+    expect(await stateOf(service)).toEqual({ state: 'same' })
+  })
+
+  it.each(['check', 'update', 'reload'])(
+    'remembers an offline source on the first %s after it returns',
+    async (first) => {
+      const service = makeService()
+      const folder = await install(service, 'alpha')
+      await rename(folder, folder + '-away')
+      await receive(service)
+      expect(await stateOf(service)).toEqual({ state: 'missing' })
+      await rename(folder + '-away', folder)
+      const next = makeService()
+      if (first === 'reload') await next.reloadSkill(kept[0]!.id, save)
+      if (first === 'check') expect(await stateOf(next)).toEqual({ state: 'same' })
+      expect(await syncOne(next)).toMatchObject({ status: 'same' })
+      expect(await read(next)).toContain('From another computer.')
+      await put(folder, { 'scripts/run.sh': 'echo two\n' })
+      expect(await stateOf(makeService())).toEqual({ state: 'changed' })
+    },
+  )
+
+  it.each(['alpha.zip', 'kit.ZIP/alpha'])(
+    'keeps a pull when the real folder %s returns after an offline sync',
+    async (relative) => {
+      const service = makeService()
+      const drive = path.join(root, 'drive')
+      const folder = await put(path.join(drive, relative), { 'SKILL.md': md('alpha') })
+      kept = [await service.add({ kind: 'local', path: folder })]
+      await rename(drive, drive + '-away')
+      await receive(service)
+      expect(await stateOf(service)).toBeUndefined()
+      if (relative.includes('/')) await service.reloadSkill(kept[0]!.id, save)
+      await rename(drive + '-away', drive)
+
+      const next = makeService()
+      if (relative.includes('/')) expect.soft(await stateOf(next)).toEqual({ state: 'same' })
+      expect.soft(await syncOne(next)).toMatchObject({ status: 'same' })
+      expect(await read(next)).toContain('From another computer.')
+      await put(folder, { 'SKILL.md': md('alpha', 'New source.') })
+      expect(await stateOf(next)).toEqual({ state: 'changed' })
+      expect(await syncOne(next)).toMatchObject({ status: 'synced' })
+      expect(await read(next)).toContain('New source.')
+    },
+  )
+
+  it.each(['alpha.zip', 'kit.ZIP/alpha'])(
+    'keeps a synced skill when a file takes the place of %s',
+    async (relative) => {
+      const service = makeService()
+      const folder = await put(path.join(root, relative), { 'SKILL.md': md('alpha') })
+      kept = [await service.add({ kind: 'local', path: folder })]
+      const drive = path.join(root, relative.split('/')[0]!)
+      await rename(drive, drive + '-away')
+      await writeFile(drive, 'placeholder')
+      await receive(service, 'Peer.', [{ relativePath: 'notes.txt', content: 'Only here' }])
+      expect(await stateOf(service)).toBeUndefined()
+      await service.reloadSkill(kept[0]!.id, save)
+      await rm(drive)
+      await rename(drive + '-away', drive)
+      const next = makeService()
+      expect.soft(await syncOne(next)).toMatchObject({ status: 'same' })
+      expect.soft(await read(next)).toContain('Peer.')
+      expect(await read(next, 'notes.txt')).toBe('Only here')
+    },
+  )
+
+  it.for(['empty', 'denied'])(
+    'blocks updates with a readable folder but a main file that is %s',
+    async (damage, context) => {
+      if (damage === 'denied' && (process.platform === 'win32' || process.getuid?.() === 0)) {
+        context.skip()
+      }
+      const service = makeService()
+      const origin = await install(service, 'alpha')
+      await rename(origin, origin + '-away')
+      await receive(service, 'Peer.', [{ relativePath: 'notes.txt', content: 'Only here' }])
+      await rename(origin + '-away', origin)
+      const dir = service.managedSkillDir(kept[0]!)
+      const main = path.join(dir, 'SKILL.md')
+      const record = () => readFile(path.join(path.dirname(dir), '.local-source'), 'utf8')
+      for (const stage of ['pending', 'recorded']) {
+        const before = await record()
+        if (stage === 'recorded') await put(origin, { 'SKILL.md': md('alpha', 'New.') })
+        if (damage === 'denied') await chmod(main, 0)
+        else await writeFile(main, '')
+        try {
+          expect.soft(await stateOf(service)).toMatchObject({
+            state: 'unreadable',
+            problem: expect.stringContaining('SKILL.md'),
+          })
+          expect.soft(await syncOne(service)).toMatchObject({
+            status: 'failed',
+            reason: expect.stringContaining('SKILL.md'),
+          })
+          expect.soft(await record()).toBe(before)
+          expect(await read(service, 'notes.txt')).toBe('Only here')
+        } finally {
+          await chmod(main, 0o600)
+        }
+        await writeFile(main, md('alpha', 'Fixed.'))
+        if (stage === 'pending') expect(await stateOf(service)).toEqual({ state: 'same' })
+      }
+      await rm(dir, { recursive: true })
+      expect(await syncOne(service)).toMatchObject({ status: 'synced' })
+      expect(await read(service)).toContain('New.')
+    },
+  )
+
+  it.each(['missing', 'linked'])(
+    'preserves pulled attachments when the managed SKILL.md is %s',
+    async (damage) => {
+      const service = makeService()
+      const folder = await install(service, 'alpha')
+      await rename(folder, folder + '-away')
+      const attachment = { relativePath: 'scripts/run.sh', content: 'echo incoming\n' }
+      await receive(service, 'Incoming.', [attachment])
+      await rename(folder + '-away', folder)
+      const dir = service.managedSkillDir(kept[0]!)
+      const main = path.join(dir, 'SKILL.md')
+      await rm(main)
+      if (damage === 'linked') {
+        if (process.platform === 'win32') await symlink(folder, main, 'junction')
+        else await symlink(path.join(folder, 'SKILL.md'), main)
+      }
+
+      const next = makeService()
+      expect.soft(await stateOf(next)).toMatchObject({
+        state: 'unreadable',
+        problem: expect.stringContaining('SKILL.md'),
+      })
+      expect.soft(await syncOne(next)).toMatchObject({
+        status: 'failed',
+        reason: expect.stringContaining('SKILL.md'),
+      })
+      expect(await read(next, attachment.relativePath)).toBe(attachment.content)
+      expect(kept[0]!.copy).toBeUndefined()
+      if (damage === 'linked') await rm(main)
+      await put(dir, { 'SKILL.md': md('alpha', 'Repaired.') })
+      expect(await stateOf(next)).toEqual({ state: 'same' })
+
+      await put(folder, { 'SKILL.md': md('alpha', 'New source.') })
+      await rm(main)
+      expect(await syncOne(next)).toMatchObject({ status: 'failed' })
+      expect(await read(next, attachment.relativePath)).toBe(attachment.content)
+      await rm(dir, { recursive: true })
+      expect(await syncOne(next)).toMatchObject({ status: 'synced' })
+      expect(await read(next)).toContain('New source.')
+    },
+  )
+
+  it.each(['reinstall', 'reload'])(
+    'discards the previous record on an explicit %s from the available source',
+    async (action) => {
+      const service = makeService()
+      const folder = await install(service, 'alpha')
+      const { id } = kept[0]!
+      await receive(service)
+      await put(folder, { 'SKILL.md': md('alpha', 'Reinstalled.') })
+      if (action === 'reinstall') {
+        await service.importExternalSkill({ path: folder, conflict: 'replace' }, save)
+      } else {
+        await service.reloadSkill(id, save)
+      }
+      expect(kept[0]!.id).toBe(id)
+      const dir = service.managedSkillDir(kept[0]!)
+      expect(await readdir(path.dirname(dir))).not.toContain('.local-source')
+      expect(await read(service)).toContain('Reinstalled.')
+      expect(await stateOf(service)).toEqual({ state: 'same' })
+      await put(folder, { 'SKILL.md': md('alpha') })
+      expect(await stateOf(service)).toEqual({ state: 'changed' })
+    },
+  )
+
+  it('does not overwrite the incoming files when the source record is damaged', async () => {
+    const service = makeService()
+    await install(service, 'alpha')
+    await receive(service)
+    const dir = service.managedSkillDir(kept[0]!)
+    const record = path.join(path.dirname(dir), '.local-source')
+    expect(await readFile(record, 'utf8')).toMatch(/^[a-f0-9]{64}$/)
+    await writeFile(record, 'damaged')
+    expect(await stateOf(service)).toMatchObject({ state: 'unreadable' })
+    expect(await syncOne(service)).toMatchObject({ status: 'failed' })
+    expect(await read(service)).toContain('From another computer.')
+  })
+
+  it.for(['empty', 'malformed', 'denied'])(
+    'only an explicit reload replaces a pulled skill when its source record is %s',
+    async (damage, context) => {
+      if (damage === 'denied' && (process.platform === 'win32' || process.getuid?.() === 0)) {
+        context.skip()
+      }
+      const service = makeService()
+      const folder = await install(service, 'alpha')
+      await receive(service, 'Peer.', [{ relativePath: 'notes.md', content: 'Peer notes' }])
+      await put(folder, { 'notes.md': 'Local notes' })
+      const dir = service.managedSkillDir(kept[0]!)
+      const record = path.join(path.dirname(dir), '.local-source')
+      if (damage === 'denied') await chmod(record, 0)
+      else await writeFile(record, damage === 'empty' ? '' : 'broken')
+
+      expect(await stateOf(service)).toMatchObject({ state: 'unreadable' })
+      expect(await syncOne(service)).toMatchObject({ status: 'failed' })
+      expect(await read(service, 'notes.md')).toBe('Peer notes')
+      await service.reloadSkill(kept[0]!.id, save)
+      expect(await read(service, 'notes.md')).toBe('Local notes')
+      expect(await stateOf(makeService())).toEqual({ state: 'same' })
+      await put(folder, { 'notes.md': 'Edited' })
+      expect(await stateOf(service)).toEqual({ state: 'changed' })
+    },
+  )
+})
+
 describe('comparing a skill with its local source', () => {
   it('goes by content: not times, ignored files or the installed name', async () => {
     const service = makeService()
@@ -134,7 +420,12 @@ describe('comparing a skill with its local source', () => {
     const base = { ...kept[0]!, agents: 'all' as const }
     kept = [
       ...kept,
-      { ...base, id: 'local:zip', name: 'zip', origin: path.join(root, 'gone.zip', 'zip') },
+      {
+        ...base,
+        id: 'local:zip',
+        name: 'zip',
+        origin: path.join(root, 'gone.zip', 'zip'),
+      },
       { ...base, id: 'local:own', name: 'own', origin: service.managedSkillDir(base) },
     ]
     await rename(folder, `${folder}-moved`)

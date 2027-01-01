@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { computerLiveDiagnosticsLines, computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
+import { DesktopMouseAxis } from '../main/ets/state/DesktopMouseAxis.ts';
+import { desktopKeyModifiers } from '../main/ets/state/RemoteDesktopKeyboard.ts';
 import { VoiceInputController } from '../main/ets/state/VoiceInputController.ts';
 import { voiceFailure, voiceText } from '../main/ets/yuyu/YuyuVoiceText.ts';
-import { DesktopChoices, DesktopReconnect, DesktopViewState } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { DesktopChoices, DesktopReconnect, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { createHash } from 'node:crypto';
 
 const parts = { ...kit, ...gestures, ...pointer, ...layout, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true, $r: s => s };
-const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', parts);
+const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', {
+  ...parts, DesktopMouseAxis, DesktopMouseCursor: class { update() { return true; } restore() {} },
+});
 
 // Opens the desktop of a computer on a phone, which finds in `kept` what it stored before.
 function desktop(kept = {}, firstFrame = true, system = {}) {
@@ -43,12 +48,19 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
       start() { this.update(kit.shortcutsFor(undefined, this.os)); }
       close() {}
     },
+    ...load('state/DesktopCursorPictures.ets', { ...kit }),
+    ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
     emptyRelaySnapshot: () => ({ relayOn: true, rdNodes: [], preference: 'auto' }),
     relayRegions: { async refreshDesktopNodes() {} },
-    ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState,
+    ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), ...load('theme/SessionStrings.ets'),
+    DesktopChoices, DesktopViewState, desktopKeyModifiers,
     emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
     TransitionEffect: { translate: () => ({ animation() {} }) },
-    RemoteDesktopVideoController: class { close() { this.closed = true; } holdPicture() { this.held = true; } },
+    RemoteDesktopVideoController: class {
+      close() { this.closed = true; }
+      holdPicture() { this.held = true; }
+      resetDisplay(draw, waking) { this.draw = draw; this.waking = waking; }
+    },
     RemoteDesktopViewer: class {
       constructor(to) { output = this.output = to; }
       start(binding, choices, retry) { starts.push(retry); }
@@ -59,9 +71,10 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
         this.closed = true;
       }
       release() {}
+      blurClipboard() {}
       input(event) { sent.push(event); }
     },
-    $stickyRevision: 0, RemoteDesktopKeyRow: draws('keys'),
+    $stickyRevision: 0, RemoteDesktopKeyRow: system.RemoteDesktopKeyRow ?? draws('keys'),
     RemoteDesktopCanvas: draws('canvas'), RemoteDesktopControls: draws('controls'), RemoteDesktopPanel: draws('panel'),
     DesktopShortcutStrip: draws('strip'), DesktopShortcutSheet: system.DesktopShortcutSheet ?? draws('editor'),
   });
@@ -172,6 +185,40 @@ test('long press opens the shortcut editor without sending and revocation invali
   assert.ok(all(strip, 'Stack').every(key => key.width[0] === 58 && key.height[0] === 48));
 });
 
+test('the quality menu has no selected row until the first Auto tap', () => {
+  const f = desktop();
+  const picked = [];
+  f.stage.viewer.setQuality = value => picked.push(value);
+  f.see().controls.onPanel();
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
+    ...parts, ...load('yuyu/RemoteDesktopStrings.ets'),
+  });
+  const panel = open(RemoteDesktopPanel, f.see().panel);
+  const rows = () => all(panel, 'Column').filter(row => panel.qualities().includes(row.accessibilityText?.[0]));
+  assert.match(textOn(panel), /Quality/);
+  assert.deepEqual(rows().map(row => row.accessibilitySelected[0]), [false, false, false, false]);
+  rows()[1].onClick[0]();
+  assert.deepEqual(picked, ['auto']);
+  panel.quality = picked[0];
+  assert.deepEqual(rows().map(row => row.accessibilitySelected[0]), [false, true, false, false]);
+  rows()[1].onClick[0]();
+  assert.deepEqual(picked, ['auto']);
+});
+
+test('the resolution retry button requests Smooth without replacing a manual quality', () => {
+  const f = desktop();
+  const { choices } = f.stage;
+  choices.quality = 'native';
+  choices.saveQuality = assert.fail;
+  let retried = 0;
+  f.stage.onRetry = () => { choices.openedByUser(); retried++; };
+  f.ended('resolution');
+  controls(f.stage).find(item => item.label === 'Use Smooth quality').press();
+  assert.equal(retried, 1);
+  assert.equal(choices.smoothOnce, true);
+  assert.equal(choices.quality, 'native');
+});
+
 test('direct touch starts without a pointer and mouse buttons, and each mode keeps its own choice', () => {
   const kept = {};
   const first = desktop(kept);
@@ -253,7 +300,8 @@ test('a video that gets smaller does not interrupt fingers that slide', () => {
 test('a touch beside the picture and typed text end a glide', () => {
   const { stage, see, sent } = desktop();
   let ended = 0;
-  see().canvas.onGestures({ stopGlide: () => ++ended });
+  const gestures = { stopGlide: () => ++ended, finishClicks: () => gestures.stopGlide(), openKeyboard() {} };
+  see().canvas.onGestures(gestures);
   const [{ onTouch }] = all(stage, 'Stack');
   onTouch[0]({ type: 'TouchType.Down' });
   assert.equal(ended, 1);
@@ -269,6 +317,46 @@ test('a touch beside the picture and typed text end a glide', () => {
   see().keys.onInput(key);
   assert.equal(ended, 2);
   assert.deepEqual(sent, [wheel, key]);
+});
+
+test('a screen lock covers the canvas until the next draw, including across a quick unlock', () => {
+  const { stage, live, output, stop } = desktop();
+  live({ hasPicture: true });
+  live({ screenLocked: true, lockCover: true });
+  assert.match(textOn(stage), /Locked/);
+  assert.ok(all(stage, 'Column').some(t => t.backgroundColor?.[0] === 'Color.Black' &&
+    t.width?.[0] === '100%' && t.height?.[0] === '100%'));
+  assert.equal(stage.canSendInput(), false);
+  live({ screenLocked: false, lockCover: true });
+  assert.doesNotMatch(textOn(stage), /Locked/);
+  assert.ok(controls(stage).some(c => c.label === 'Retry'));
+  assert.equal(stage.canSendInput(), false);
+  assert.ok(all(stage, 'Column').some(t => t.backgroundColor?.[0] === 'Color.Black'));
+  live({ hasPicture: true });
+  assert.doesNotMatch(textOn(stage), /Locked/);
+  assert.equal(stage.canSendInput(), true);
+  live({ screenLocked: true, lockCover: true });
+  stop();
+  stage.openViewer(true);
+  const next = stage.desktopOutput;
+  next.update({ ...new DesktopViewState(), phase: 'live', control: true, screenLocked: true, lockCover: true });
+  output.update({ ...new DesktopViewState(), phase: 'live', hasPicture: true });
+  assert.match(textOn(stage), /Locked/);
+  next.update({ ...new DesktopViewState(), phase: 'live', hasPicture: true, screenLocked: true });
+  assert.doesNotMatch(textOn(stage), /Locked/);
+});
+
+test('reconnecting takes priority over the lock notice without uncovering the canvas', () => {
+  for (const desktopLatency of [false, true]) {
+    const { stage, live } = desktop({ desktopLatency });
+    live({ screenLocked: true, lockCover: true });
+    stage.reconnecting = true;
+    assert.equal(textNodes(stage).filter(node => node.text === 'Reconnecting…').length, 1);
+    assert.doesNotMatch(textOn(stage), /Locked/);
+    assert.ok(all(stage, 'Column').some(t => t.backgroundColor?.[0] === 'Color.Black' &&
+      t.width?.[0] === '100%' && t.height?.[0] === '100%'));
+    assert.equal(stage.canSendInput(), false);
+  }
 });
 
 test('an automatic retry keeps the canvas, zoom and video surface', () => {
@@ -304,7 +392,7 @@ test('latency opens controls, can stay hidden and uses the same words in both la
   next.stage.language = 'zh';
   assert.match(textOn(next.stage), /网络较差，320 毫秒/);
   next.live({ rtt: 45, askingHost: true });
-  assert.match(textOn(next.stage), /正在重连…/);
+  assert.match(textOn(next.stage), /正在重新连接/);
   assert.doesNotMatch(textOn(next.stage), /45 毫秒/);
   next.stage.windowWidth = 844;
   next.stage.areaWidth = 844;
@@ -346,6 +434,490 @@ function returning(t, firstFrame = true) {
   };
   return f;
 }
+
+function desktopPage(kept = new Map()) {
+  const writes = [];
+  const prefs = load('state/AppearancePrefs.ets', { preferences: { getPreferencesSync: () => ({
+    getSync: (key, fallback) => kept.get(key) ?? fallback,
+    putSync: (key, value) => { writes.push([key, value]); kept.set(key, value); },
+    flush: async () => {},
+  }) } });
+  prefs.initializeAppearancePrefs({});
+  const quality = load('state/DesktopQuality.ets', {
+    ...kit, ...prefs,
+    accountSession: { get state() {
+      return store.account ? { status: 'signedIn', reading: { account: { id: store.account } } } : { status: 'loading' };
+    } },
+    cryptoFramework: { createMd(name) {
+      const digest = createHash(name);
+      return { updateSync: ({ data }) => digest.update(data), digestSync: () => ({ data: digest.digest() }) };
+    } },
+  });
+  const { RemoteDesktopPage } = load('pages/RemoteDesktopPage.ets', {
+    ...kit, ...quality, DesktopChoices, DesktopReconnect, DesktopViewState, hasPhoneScreen: () => false,
+    window: { Orientation: {} }, readOrientation() {}, writeOrientation() {}, RemoteDesktopOrientation: class { leave() {} },
+    RemoteDesktopStatusBar: class { hide() {} }, emptySecuritySnapshot: () => ({ locked: false }),
+    systemDateTime: { getUptime: Date.now, TimeType: {} },
+  });
+  const listeners = new Set();
+  const store = {
+    host: { name: 'Studio', signal: 'offline' }, account: 'a', pairing: 'pair', hostUpdateTrackersByHost: {},
+    desktopReachable() { return this.hostOnline(); },
+    hostOnline() { return this.host?.signal === 'connected'; },
+    hostById() { return this.host; },
+    server: 'one', generation: 1,
+    hostPairingKey(id) { return JSON.stringify([this.server, id, this.pairing]); },
+    overviewResolutionScope(id) { return this.host && this.pairing ? JSON.stringify([this.account, this.generation, this.hostPairingKey(id)]) : ''; },
+    onHostConnectionChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  };
+  return { store, listeners, writes, enter: (hostId = 'h1') => open(RemoteDesktopPage, { store, hostId }),
+    notify: (id = 'h1') => listeners.forEach(fn => fn(id)) };
+}
+
+for (const language of ['zh', 'en']) for (const desktopLatency of [true, false]) {
+  test('desktop reconnect explains the wait in ' + language + ', latency ' + desktopLatency, t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+    const f = desktopPage();
+    const name = f.store.host.name = 'Home $& ' + '工作室'.repeat(12);
+    const [title, offline, updating, stopping] = language === 'zh' ? [
+      '正在重新连接', name + ' 离线了，上线后会自动接上', name + ' 正在更新鱼鱼 Code，装好后会自动接上',
+      name + ' 上的鱼鱼 Code 正在退出或重启，回来后会自动接上',
+    ] : [
+      'Reconnecting…', name + ' is offline. Remote Desktop will reconnect automatically when it’s back online.',
+      name + ' is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes.',
+      'Yuyu Code is quitting or restarting on ' + name + '. Remote Desktop will reconnect automatically when it’s back.',
+    ];
+    const page = f.enter();
+    const { stage, live, ended } = desktop({ desktopLatency }, false);
+    Object.assign(stage, { language, areaWidth: 280, windowWidth: 280, areaHeight: 550 });
+    stage.arrange();
+    stage.store.hostById = () => f.store.host;
+    const check = (detail, active = true) => {
+      stage.reconnecting = page.reconnecting;
+      stage.waitReason = page.waitReason;
+      const words = textNodes(stage);
+      const titles = words.filter(node => node.text === title);
+      assert.equal(titles.length, Number(active));
+      if (active) assert.equal(!!titles[0].set.onClick, desktopLatency);
+      const reasons = words.filter(node => node.text.includes(name) && node.text !== name);
+      assert.deepEqual(reasons.map(node => node.text), detail ? [detail] : []);
+      if (detail) {
+        assert.equal(reasons[0].set.onClick, undefined);
+        assert.equal(reasons[0].set.maxLines, undefined);
+        assert.ok(reasons[0].set.fontSize[0] < titles[0].set.fontSize[0]);
+      }
+    };
+    page.reconnect.stopped({ cut: true }, true);
+    check(offline);
+    f.store.hostUpdateTrackersByHost.h1 = { restartSession: { startedAt: Date.now() } };
+    f.notify();
+    check(updating);
+    t.mock.timers.tick(kit.DEFAULT_RESTART_TIMEOUT_MS - 1);
+    check(updating);
+    t.mock.timers.tick(1);
+    check(offline);
+    f.store.hostUpdateTrackersByHost.h1 = { restartSession: { startedAt: Date.now() } };
+    Object.assign(f.store.host, { signal: 'reconnecting', connectionReason: 'stopping' });
+    f.notify('h2');
+    check(offline);
+    f.notify();
+    check(stopping);
+    Object.assign(f.store.host, { signal: 'connecting', connectionReason: undefined });
+    f.notify();
+    check(stopping);
+    f.store.host.signal = 'connected';
+    f.notify();
+    check('');
+    page.reconnect.pictureCame();
+    live({ hasPicture: true });
+    check('', false);
+    f.store.host.signal = 'offline';
+    f.notify();
+    live({ askingHost: true });
+    check(updating);
+    ended('owner');
+    check('', false);
+    page.aboutToDisappear();
+    t.mock.timers.tick(kit.DEFAULT_RESTART_TIMEOUT_MS);
+    assert.equal(f.listeners.size, 0);
+    assert.equal(page.waitReason, 'updating', 'no late update after leaving');
+  });
+}
+
+const corner = { zoom: 3, x: 0.72, y: 0.61 };
+
+for (const last of ['picture', 'size', 'layout']) {
+  test('desktop return waits for the first draw and geometry, last is ' + last, () => {
+    const { stage, live, see, output } = desktop({}, false);
+    stage.choices.view = corner;
+    const canvas = open(RemoteDesktopCanvas, {
+      ...see().canvas, getUIContext: () => ({ animateTo: (_, change) => change() }),
+    });
+    const area = all(canvas, 'Stack')[0].onAreaChange[0];
+    const draw = () => {
+      const props = see().canvas;
+      for (const [name, watch] of RemoteDesktopCanvas.struct.watches) {
+        if (!(name in props) || canvas[name] === props[name]) continue;
+        canvas[name] = props[name];
+        canvas[watch]();
+      }
+    };
+    const actions = {
+      picture() { live({ screen: 3, hasPicture: true }); draw(); },
+      size() { stage.video.onVideoSizeChanged(1440, 1440); draw(); },
+      layout() { area({}, { width: 390, height: 840 }); },
+    };
+    for (const action of Object.keys(actions)) if (action !== last) actions[action]();
+    assert.equal(canvas.viewport.zoom, 1);
+    assert.deepEqual(stage.choices.view, corner);
+    actions[last]();
+    assert.equal(canvas.viewport.zoom, 3);
+    const before = canvas.gestures.zoomed();
+    output.cursor(0, 0, true, 'arrow');
+    draw();
+    assert.deepEqual(canvas.gestures.zoomed(), before);
+    canvas.gestures.pinch({ x: 195, y: 420 }, 0.7);
+    actions.picture();
+    assert.ok(Math.abs(stage.choices.view.zoom - 2.1) < 1e-6);
+    assert.equal(canvas.viewport.zoom, stage.choices.view.zoom);
+    see().controls.onPanel();
+    see().panel.onFit();
+    draw();
+    assert.equal(canvas.viewport.zoom, 1);
+    assert.equal(stage.choices.view.zoom, 1);
+    canvas.aboutToDisappear();
+  });
+}
+
+test('fit while waiting discards the saved view before the next draw', () => {
+  const { stage, see, live } = desktop({}, false);
+  live({ hasPicture: false });
+  stage.choices.view = corner;
+  stage.video.onVideoSizeChanged(1440, 900);
+  const canvas = open(RemoteDesktopCanvas, {
+    ...see().canvas, getUIContext: () => ({ animateTo: (_, change) => change() }),
+  });
+  all(canvas, 'Stack')[0].onAreaChange[0]({}, { width: 390, height: 840 });
+  see().controls.onPanel();
+  const before = stage.resetId;
+  see().panel.onFit();
+  assert.equal(stage.resetId, before + 1);
+  assert.equal(stage.choices.view, undefined);
+  live({ hasPicture: true });
+  Object.assign(canvas, see().canvas);
+  canvas.layoutVideo();
+  assert.equal(canvas.viewport.zoom, 1);
+  canvas.aboutToDisappear();
+});
+
+async function openQuality(t, page) {
+  const calls = [];
+  const viewer = new RemoteDesktopViewer({
+    update() {}, resetDisplay() {}, cursor() {}, video() {}, nowMs: Date.now, depth: () => 0,
+  });
+  t.after(() => viewer.close('paused'));
+  await viewer.start({
+    allowed: () => true, dispose() {}, options: { host: { id: page.hostId } },
+    link: {
+      hostId: page.hostId, features: [], route: 'direct',
+      async request(method, params) {
+        calls.push({ method, params });
+        if (method === 'remoteDesktop.status') return { supported: true, installed: true, enabled: true, permissionsReady: true };
+        if (method === 'remoteDesktop.open') return { viewerId: 'test-viewer', mode: 'control', activeDisplayIndex: 0 };
+        return {};
+      },
+    },
+  }, page.choices, false);
+  return {
+    viewer, params: calls.find(c => c.method === 'remoteDesktop.open').params,
+    sent: () => calls.filter(c => c.method === 'remoteDesktop.setQuality').map(c => c.params.quality),
+  };
+}
+
+test('manual quality survives a restart and stays with the account, server and paired computer', async t => {
+  const kept = new Map();
+  const f = desktopPage(kept);
+  const page = f.enter();
+  const a = await openQuality(t, page);
+  assert.equal(Object.hasOwn(a.params, 'quality'), false);
+  a.viewer.setQuality('crisp');
+  a.viewer.setQuality('auto');
+  a.viewer.setQuality('auto');
+  assert.deepEqual(a.sent(), ['crisp', 'auto']);
+  const b = await openQuality(t, f.enter('h2'));
+  assert.equal(Object.hasOwn(b.params, 'quality'), false, 'same display name, different computer');
+  b.viewer.setQuality('native');
+  a.viewer.setQuality('smooth');
+  page.aboutToDisappear();
+  assert.deepEqual(f.writes.map(([, value]) => value), ['crisp', 'auto', 'native']);
+  assert.equal(kept.size, 2);
+  const next = desktopPage(kept);
+  next.store.generation++;
+  const restored = await openQuality(t, next.enter());
+  assert.equal(restored.params.quality, 'auto');
+  assert.equal(next.enter('h2').choices.quality, 'native');
+  for (const key of ['account', 'pairing', 'server']) {
+    const current = await openQuality(t, next.enter());
+    const old = next.store[key];
+    next.store[key] = 'other';
+    current.viewer.setQuality('smooth');
+    assert.deepEqual(current.sent(), []);
+    const other = await openQuality(t, next.enter());
+    assert.equal(Object.hasOwn(other.params, 'quality'), false, key);
+    next.store[key] = old;
+  }
+  assert.deepEqual(next.writes, []);
+});
+
+test('quality is recovered when a cold start learns the pairing before reconnecting', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = desktopPage();
+  const first = f.enter();
+  first.choices.saveQuality('crisp');
+  first.aboutToDisappear();
+  f.store.host = undefined;
+  const page = f.enter();
+  assert.equal(page.choices.quality, undefined);
+  let reopened;
+  page.choices.reopen = () => { reopened = openQuality(t, page); };
+  page.reconnect.stopped({ issue: 'offline' }, true);
+  f.store.host = { name: 'Studio', signal: 'connected' };
+  f.notify();
+  t.mock.timers.tick(50);
+  const live = await reopened;
+  assert.equal(live.params.quality, 'crisp');
+  live.viewer.setQuality('auto');
+  assert.deepEqual(live.sent(), ['auto']);
+  assert.deepEqual(f.writes.map(([, value]) => value), ['crisp', 'auto']);
+  page.aboutToDisappear();
+});
+
+test('bad quality data, unavailable storage and unknown identity still allow a visit choice', async t => {
+  for (const problem of ['invalid', 'storage', 'account', 'pairing']) {
+    const kept = new Map();
+    const f = desktopPage(kept);
+    if (problem === 'storage') kept.get = kept.set = () => { throw new Error('unavailable'); };
+    if (problem === 'invalid') kept.get = () => 'future';
+    if (problem === 'account' || problem === 'pairing') f.store[problem] = '';
+    const page = f.enter();
+    const live = await openQuality(t, page);
+    assert.equal(Object.hasOwn(live.params, 'quality'), false, problem);
+    live.viewer.setQuality('smooth');
+    assert.deepEqual(live.sent(), ['smooth']);
+    live.viewer.close('paused');
+    assert.equal((await openQuality(t, page)).params.quality, 'smooth');
+    if (problem !== 'invalid') assert.equal(kept.size, 0);
+  }
+});
+
+function visitSide(f) {
+  const page = f.enter();
+  Object.assign(page.choices, {
+    screen: 2, listed: true, displayId: 12, view: corner, lastRoute: 'direct',
+    lostId: 'previous', replaces: 'previous', viewOnly: true,
+  });
+  return page;
+}
+
+for (const seconds of [299, 300, 301]) {
+  test('desktop return expires from exit at ' + seconds + ' seconds and cannot retain authority', t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+    const f = desktopPage();
+    const first = visitSide(f);
+    first.choices.saveQuality('smooth');
+    t.mock.timers.tick(600000);
+    first.aboutToDisappear();
+    t.mock.timers.tick(100000);
+    const failed = f.enter();
+    assert.deepEqual(failed.choices.view, corner);
+    failed.aboutToDisappear(); // no draw, so do not extend the deadline
+    t.mock.timers.tick((seconds - 100) * 1000);
+    const next = f.enter().choices;
+    assert.equal(next.listed, seconds < 300);
+    assert.deepEqual([next.screen, next.displayId, next.view], seconds < 300 ?
+      [2, 12, corner] : [undefined, undefined, undefined]);
+    assert.equal(next.quality, 'smooth');
+    assert.deepEqual([next.viewOnly, next.lostId, next.replaces, next.lastRoute], [false, '', undefined, undefined]);
+    assert.equal(desktopPage().enter().choices.view, undefined, 'a new process starts fresh');
+  });
+}
+
+test('desktop return ignores an older page that disappears after the next desktop opens', () => {
+  const f = desktopPage();
+  const earlier = visitSide(f);
+  const next = f.enter('h2');
+  Object.assign(next.choices, { screen: 1, displayId: 11, lastRoute: 'direct' });
+  next.aboutToDisappear();
+  earlier.aboutToDisappear();
+  assert.equal(f.enter('h2').choices.screen, 1);
+});
+
+test('desktop return cannot cross an account, pairing or computer, even on the way back', () => {
+  for (const change of ['account', 'pairing', 'host', 'unpair']) {
+    const f = desktopPage();
+    visitSide(f).aboutToDisappear();
+    if (change === 'account') f.store.account = 'b';
+    if (change === 'pairing') f.store.pairing = 'new';
+    if (change === 'unpair') f.store.pairing = '';
+    const other = f.enter(change === 'host' ? 'h2' : 'h1');
+    assert.deepEqual([other.choices.screen, other.choices.view], [undefined, undefined]);
+    other.aboutToDisappear();
+    Object.assign(f.store, { account: 'a', pairing: 'pair' });
+    assert.equal(f.enter().choices.view, undefined, change);
+  }
+});
+
+test('a desktop without a binding wakes once on its own welcome and never after exit or a host ending', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = desktopPage();
+  const page = f.enter();
+  let opens = 0;
+  page.choices.reopen = () => opens++;
+  const lost = () => page.reconnect.stopped({ issue: 'offline' }, true);
+  lost();
+  t.mock.timers.tick(301000);
+  f.store.host.signal = 'connected';
+  f.notify('another');
+  t.mock.timers.tick(1);
+  assert.equal(opens, 0);
+  f.notify();
+  f.notify();
+  t.mock.timers.tick(50);
+  assert.equal(opens, 1);
+  page.reconnect.pictureCame();
+  f.notify();
+  t.mock.timers.tick(2000);
+  assert.equal(opens, 1);
+  for (const issue of ['owner', 'permission', 'enable', 'install', 'unsupported']) {
+    lost();
+    page.reconnect.stopped({ issue }, true);
+    f.notify();
+    t.mock.timers.tick(2000);
+    assert.equal(opens, 1, issue);
+  }
+  lost();
+  f.notify();
+  page.aboutToDisappear();
+  t.mock.timers.tick(2000);
+  assert.equal(opens, 1);
+  assert.equal(f.listeners.size, 0);
+});
+
+test('an early welcome while the path is not ready keeps the original retry deadline', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = desktopPage();
+  const page = f.enter();
+  let opens = 0;
+  page.choices.reopen = () => opens++;
+  page.reconnect.stopped({ cut: true }, true);
+  t.mock.timers.tick(1200);
+  page.reconnect.sessionConnected();
+  t.mock.timers.tick(299);
+  f.store.host.signal = 'connected';
+  t.mock.timers.tick(1);
+  assert.equal(opens, 1);
+  page.aboutToDisappear();
+});
+
+function lockedReturn(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const host = desktopPage();
+  const page = host.enter();
+  const { stage, starts } = desktop();
+  page.choices.reopen = () => stage.reopen();
+  stage.choices = page.choices;
+  stage.reconnect = page.reconnect;
+  stage.store = Object.assign(stage.store, host.store);
+  stage.store.desktopConnection = () => host.store.hostOnline() ? { allowed: () => true, observe() {} } : undefined;
+  const lock = locked => {
+    page.security = stage.security = { locked, loaded: true };
+    stage.checkVisibility();
+    t.mock.timers.tick(0);
+  };
+  const notify = reason => {
+    Object.assign(host.store.host, { signal: reason ? 'unreachable' : 'connected', connectionReason: reason });
+    host.notify();
+    t.mock.timers.tick(0);
+  };
+  t.after(() => { stage.aboutToDisappear(); page.aboutToDisappear(); });
+  return { page, stage, starts, lock, notify };
+}
+
+for (const when of ['before lock', 'while locked', 'after unlock']) {
+  for (const reason of ['update_host', 'update_client', 'invalid']) {
+    test('unbound return stops on ' + reason + ' ' + when, t => {
+      const { page, stage, lock, starts, notify } = lockedReturn(t);
+      if (when === 'before lock') notify(reason);
+      lock(true);
+      if (when === 'while locked') notify(reason);
+      lock(false);
+      if (when === 'after unlock') notify(reason);
+      t.mock.timers.tick(301000);
+      notify();
+      t.mock.timers.tick(5000);
+      assert.deepEqual(starts, [false]);
+      assert.equal(page.reconnecting, false);
+      const copy = load('theme/SessionStrings.ets').sessionStrings('en');
+      assert.equal(stage.statusText(), reason === 'update_host' ? copy.updateHost :
+        reason === 'update_client' ? copy.updateClient : copy.unreachable + ' Studio');
+    });
+  }
+}
+
+test('unbound return survives stopping and a brief welcome during lock', t => {
+  const { lock, starts, notify } = lockedReturn(t);
+  notify('stopping');
+  lock(true);
+  notify();
+  notify('offline');
+  lock(false);
+  t.mock.timers.tick(301000);
+  assert.deepEqual(starts, [false]);
+  notify();
+  notify();
+  t.mock.timers.tick(5000);
+  assert.deepEqual(starts, [false, true]);
+});
+
+test('unlock obtains a new binding only in the foreground of the original account and pairing', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const change of ['none', 'account', 'pairing', 'removed', 'leave', 'owner']) {
+    const f = returning();
+    const { stage } = f;
+    const { store } = desktopPage();
+    stage.choices.scope = store.overviewResolutionScope('h1');
+    stage.store.overviewResolutionScope = id => store.overviewResolutionScope(id);
+    const allowed = () => true;
+    stage.store.desktopConnection = () => ({ allowed, observe: () => () => {} });
+    stage.reconnect.resume = () => stage.reopen();
+    if (change === 'owner') f.ended('owner');
+    f.show(false);
+    stage.security.locked = true;
+    f.show(true);
+    t.mock.timers.tick(0);
+    if (change === 'account' || change === 'pairing') store[change] = 'other';
+    if (change === 'removed') store.pairing = '';
+    if (change === 'leave') stage.leave();
+    stage.inactive = true;
+    stage.security.locked = false;
+    f.show(true);
+    t.mock.timers.tick(0);
+    assert.deepEqual(f.starts, [false]);
+    stage.inactive = false;
+    stage.security.loaded = true;
+    stage.security.authenticating = true;
+    f.show(true);
+    t.mock.timers.tick(0);
+    assert.deepEqual(f.starts, [false]);
+    stage.security.authenticating = false;
+    f.show(true);
+    f.connected();
+    t.mock.timers.tick(0);
+    assert.deepEqual(f.starts, change === 'none' ? [false, true] : [false], change);
+    if (change === 'none') assert.equal(stage.choices.allowed, allowed);
+    stage.aboutToDisappear();
+  }
+});
 
 test('a declined node on reconnect shows the reason and Retry', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -1082,7 +1654,7 @@ function pastePanel(images = false) {
           if (phone.blocked) throw new Error('unavailable');
           return {
             hasType: type => type === 'text/plain' && !!phone.text,
-            getPrimaryText: () => phone.text,
+            getPrimaryText: () => phone.text, getRecordCount: () => 0,
             getProperty: () => ({ shareOption: phone.shareOption }),
           };
         },
@@ -1127,7 +1699,7 @@ test('system paste prefers text, respects the private scope and defers reading t
   }
 });
 
-test('external Ctrl or Command V starts one paste per press and falls back when no grant is available', async () => {
+test('external Ctrl or Command V starts one paste per press and reports a missing grant to the viewer', async () => {
   const { f, phone, pastes } = pastePanel(true);
   const pasteKey = f.see().canvas.onPasteKey;
   phone.text = '';
@@ -1140,7 +1712,7 @@ test('external Ctrl or Command V starts one paste per press and falls back when 
     assert.equal(phone.reads, count + 1);
     const data = await pastes.at(-1).held;
     if (!meta) assert.equal(data.change, 12);
-    else assert.equal(data.shortcut, true);
+    else assert.equal(data.keyboardDenied, true);
     phone.blocked = true;
   }
   f.live({ canPasteImage: false });
@@ -1318,14 +1890,212 @@ test('pointer canvas draws all six shapes in black and white with aligned hotspo
   canvas.aboutToDisappear();
 });
 
+test('only the controller can tap Wake, once per five seconds, including over a locked display', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = desktop();
+  const wake = () => controls(f.stage).find(c => c.label === 'Wake');
+  const asleep = { notice: 'display_asleep', awaitingWake: true, screenLocked: true, lockCover: true };
+  f.live(asleep);
+  assert.equal(f.stage.canSendInput(), false);
+  assert.equal(f.see().canvas.acceptsMouse(true), true);
+  assert.ok(textOn(f.stage).includes('The display is asleep. Tap Wake to continue.'));
+  const tap = wake().press;
+  const covered = () => all(f.stage, 'Column').some(node => node.backgroundColor?.[0] === 'Color.Black');
+  assert.ok(covered());
+  tap();
+  tap();
+  assert.deepEqual(f.sent, [{ kind: 'key', action: 'press', code: 'ShiftLeft' }]);
+  t.mock.timers.tick(4999);
+  assert.equal(wake(), undefined);
+  t.mock.timers.tick(1);
+  wake().press();
+  assert.equal(f.sent.length, 2);
+  f.live({ ...asleep, control: false });
+  assert.equal(f.see().canvas.acceptsMouse(true), false);
+  t.mock.timers.tick(5000);
+  assert.equal(wake(), undefined);
+  tap();
+  assert.equal(f.sent.length, 2);
+  assert.match(textOn(f.stage), /The display is asleep. The picture returns when it wakes./);
+  f.stage.language = 'zh-CN';
+  assert.match(textOn(f.stage), /显示器睡着了，要等那台电脑亮屏。/);
+  f.live(asleep);
+  assert.ok(controls(f.stage).some(c => c.label === '唤醒'));
+  f.live({ notice: 'screen_locked', screenLocked: true, lockCover: true, hasPicture: false, awaitingWake: true });
+  assert.equal(f.see().canvas.acceptsMouse(true), true);
+  assert.ok(!controls(f.stage).some(c => c.label === '唤醒'));
+  tap();
+  assert.equal(f.sent.length, 2, 'a stale Wake tap cannot send a key through a lock notice');
+  assert.ok(covered());
+  f.live({ screenLocked: false, hasPicture: false });
+  assert.ok(covered(), 'unlock can precede the first new picture');
+  f.live({ hasPicture: true });
+  assert.ok(!covered());
+  f.stage.aboutToDisappear();
+});
+
+test('a lock and sleep pair two seconds after Wake keeps the original cooldown', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = desktop();
+  const asleep = { notice: 'display_asleep', awaitingWake: true, lockCover: true, screenLocked: true };
+  const button = label => controls(f.stage).find(c => c.label === label);
+  f.live(asleep);
+  button('Wake').press();
+  t.mock.timers.tick(2000);
+  f.live({ notice: 'screen_locked', screenLocked: true, lockCover: true, numberedLock: true });
+  assert.equal(button('Wake'), undefined);
+  f.live(asleep);
+  t.mock.timers.tick(2999);
+  assert.equal(button('Wake'), undefined);
+  assert.equal(button('Retry'), undefined);
+  t.mock.timers.tick(1);
+  assert.ok(button('Retry'));
+  button('Wake').press();
+  assert.equal(f.sent.length, 2);
+  f.stage.aboutToDisappear();
+});
+
+test('numbered and legacy locks name the host, then offer Retry behind the cover after unlock', () => {
+  const f = desktop();
+  f.stage.store = { ...f.stage.store, hostById: () => ({ name: 'Studio', platform: 'darwin' }) };
+  let retries = 0;
+  f.stage.onRetry = () => { retries++; };
+  for (const [language, short, legacy, retry] of [
+    ['en', 'Studio is locked', 'Studio is locked. Unlock it at the computer itself.', 'Retry'],
+    ['zh-CN', 'Studio 已锁屏', 'Studio 已锁屏，请到那台电脑前解锁。', '重试'],
+  ]) {
+    f.stage.language = language;
+    const lock = { screenLocked: true, notice: 'screen_locked', lockCover: true };
+    f.live({ ...lock, numberedLock: true });
+    assert.ok(textNodes(f.stage).some(node => node.text === short));
+    f.live(lock);
+    assert.ok(textNodes(f.stage).some(node => node.text === legacy));
+    f.live({ lockCover: true, screenLocked: false, control: false });
+    assert.ok(!textOn(f.stage).includes(short));
+    const press = controls(f.stage).find(c => c.label === retry).press;
+    f.live({ lockCover: true, screenLocked: false, control: false, phase: 'opening', notice: 'display_waiting' });
+    assert.ok(controls(f.stage).some(c => c.label === retry), 'a late display wait must not hide Retry');
+    press();
+    f.live({ hasPicture: true });
+    press();
+    assert.ok(!controls(f.stage).some(c => c.label === retry));
+  }
+  assert.equal(retries, 2);
+  f.stage.aboutToDisappear();
+});
+
+const permissionEn = 'That computer hasn’t allowed Screen Recording or Accessibility. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.';
+const permissionZh = '那台电脑没有给录屏或辅助功能权限。请在它的系统设置里，为 鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），再重试。';
+
+test('permission text scrolls above the action on a 360-wide phone at large text sizes', () => {
+  for (const [language, message, retry, close] of [['en', permissionEn, 'Retry', 'Close'], ['zh-CN', permissionZh, '重试', '关闭']]) {
+    const f = desktop();
+    const { stage } = f;
+    Object.assign(stage, { language, windowWidth: 360, areaWidth: 360, windowHeight: 640, areaHeight: 640, top: 28, bottom: 24 });
+    stage.arrange();
+    let retries = 0;
+    stage.onRetry = () => { retries++; };
+    for (const hasPicture of [false, true]) {
+      f.live({ notice: 'permission_lost', checkingPermission: true, hasPicture });
+      const body = textNodes(stage).find(node => node.text === message);
+      assert.ok(body);
+      assert.equal(body.set.accessibilityText?.[0] ?? body.text, message);
+      assert.equal(body.set.maxLines, undefined);
+      assert.ok(body.set.maxFontScale[0] >= 1.45);
+      const scroll = all(stage, 'Scroll').find(node => node.constraintSize);
+      const height = scroll.constraintSize[0].maxHeight;
+      // Allow for latency, padding, the gap and the action below the scroll area.
+      assert.ok(height > 0 && stage.top + 48 + 22 + height + 8 + 44 <= stage.plan.bar.y);
+      const action = controls(stage).find(c => c.label === (hasPicture ? close : retry));
+      assert.ok(action);
+      if (!hasPicture) action.press();
+    }
+    assert.equal(retries, 1);
+    f.ended('permission');
+    assert.ok(all(stage, 'Scroll').some(node => node.height?.[0] === '100%'));
+    assert.ok(controls(stage).some(c => c.label === retry));
+    assert.ok(textNodes(stage).some(node => node.text === message));
+    stage.aboutToDisappear();
+  }
+});
+
+test('a live permission banner closes without leaving the desktop or offering a retry card', () => {
+  const f = desktop();
+  let dismissed = 0;
+  f.stage.viewer.dismissPermission = () => { dismissed++; f.live({ hasPicture: true }); };
+  for (const [language, close, message, prefix] of [['en', 'Close', permissionEn, 'That computer hasn’t allowed'],
+    ['zh-CN', '关闭', permissionZh, '那台电脑没有给录屏或辅助功能权限']]) {
+    f.stage.language = language;
+    f.live({ notice: 'permission_lost', hasPicture: true });
+    assert.ok(textOn(f.stage).includes(message));
+    assert.equal(controls(f.stage).some(c => ['Retry', '重试'].includes(c.label)), false);
+    controls(f.stage).find(c => c.label === close).press();
+    assert.ok(!textOn(f.stage).includes(prefix));
+    assert.equal(f.stage.info.phase, 'live');
+  }
+  assert.equal(dismissed, 2);
+  f.stage.aboutToDisappear();
+});
+
+test('an unanswered wake offers Retry after five seconds only for the current sleep', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = desktop();
+  const asleep = { notice: 'display_asleep', awaitingWake: true };
+  let retries = 0;
+  f.stage.onRetry = () => { retries++; };
+  const button = label => controls(f.stage).find(c => c.label === label);
+  f.live(asleep);
+  t.mock.timers.tick(6000);
+  assert.equal(button('Retry'), undefined);
+  button('Wake').press();
+  t.mock.timers.tick(4999);
+  assert.equal(button('Retry'), undefined);
+  t.mock.timers.tick(1);
+  assert.ok(button('Wake'));
+  const retry = button('Retry').press;
+  retry();
+  assert.equal(retries, 1);
+  f.live({ hasPicture: true });
+  retry();
+  assert.equal(retries, 1);
+  f.live(asleep);
+  assert.equal(button('Retry'), undefined);
+  button('Wake').press();
+  t.mock.timers.tick(3000);
+  f.live({ hasPicture: true });
+  f.live(asleep);
+  t.mock.timers.tick(2000);
+  assert.equal(button('Retry'), undefined, 'the previous timer must not enable Retry');
+  f.stage.aboutToDisappear();
+});
+
+test('retry is available for capture failure, missing displays and permissions, without Wake', () => {
+  const f = desktop();
+  let retries = 0;
+  f.stage.onRetry = () => { retries++; };
+  for (const notice of ['capture_failed', 'no_active_display']) {
+    f.live({ notice, hasPicture: true });
+    const actions = controls(f.stage);
+    assert.ok(!actions.some(c => c.label === 'Wake'));
+    actions.find(c => c.label === 'Retry').press();
+  }
+  f.ended('permission');
+  assert.ok(textOn(f.stage).includes(permissionEn));
+  controls(f.stage).find(c => c.label === 'Retry').press();
+  assert.equal(retries, 3);
+  f.stage.language = 'zh-CN';
+  assert.ok(textOn(f.stage).includes(permissionZh));
+});
+
 test('desktop notices distinguish display sleep, no active display, screen lock and screen savers in both languages', () => {
   const f = desktop();
   f.stage.store = { ...f.stage.store, hostById: () => ({ name: 'Studio Mac', platform: 'darwin' }) };
 
   for (const [language, expected] of [
     ['en', {
-      display_asleep: 'Wake the display on the computer.',
-      no_active_display: 'No active display is available on the host computer.',
+      display_asleep: 'The display is asleep. Tap Wake to continue.',
+      no_active_display: 'No display is on at that computer. Connect one or open the lid, and the picture will appear.',
+      capture_failed: 'That computer can’t capture its screen right now. Retrying automatically.',
       screen_locked: 'Studio Mac is locked. Unlock it at the computer itself.',
       screen_saver_view_only:
         'The screen saver on Studio Mac is on. This phone only watches, so Yuyu Code leaves it on. The picture appears by itself when it ends.',
@@ -1336,8 +2106,9 @@ test('desktop notices distinguish display sleep, no active display, screen lock 
       display_waiting: 'Waiting for a picture from this display…',
     }],
     ['zh-CN', {
-      display_asleep: '请唤醒电脑显示器。',
-      no_active_display: '电脑上没有可用的活动显示器。',
+      display_asleep: '显示器睡着了，点「唤醒」就能接着看。',
+      no_active_display: '那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。',
+      capture_failed: '那台电脑暂时抓不到画面，正在自动重试。',
       screen_locked: 'Studio Mac 已锁屏，请到那台电脑前解锁。',
       screen_saver_view_only:
         'Studio Mac 正在运行屏幕保护程序。这部手机只是观看，所以鱼鱼 Code 不会关掉它。它结束后，画面会自动出现。',
@@ -1350,7 +2121,7 @@ test('desktop notices distinguish display sleep, no active display, screen lock 
   ]) {
     f.stage.language = language;
     for (const [code, text] of Object.entries(expected)) {
-      f.live({ notice: code });
+      f.live({ notice: code, awaitingWake: code === 'display_asleep' });
       const shown = textOn(f.stage);
       assert.ok(shown.includes(text), `${language} ${code}: ${shown}`);
       assert.doesNotMatch(shown, /Kettu/i);
@@ -1361,6 +2132,25 @@ test('desktop notices distinguish display sleep, no active display, screen lock 
     // Clearing notice removes the banner.
     f.live({ notice: '' });
     assert.ok(!textOn(f.stage).includes(expected.screen_locked));
+  }
+});
+
+test('a listed display that the computer has not confirmed is not described as asleep or missing', () => {
+  const f = desktop();
+  for (const [language, text] of [
+    ['en', 'Waiting for that computer to confirm which display to show…'], ['zh-CN', '正在等那台电脑确认用哪块显示器…'],
+  ]) {
+    f.stage.language = language;
+    for (const control of [true, false]) for (const notice of ['display_asleep', 'no_active_display']) {
+      const awaitingWake = control && notice === 'display_asleep';
+      f.live({ phase: 'opening', control, notice, awaitingWake, confirmingDisplay: true });
+      const shown = textOn(f.stage);
+      assert.ok(shown.includes(text), shown);
+      assert.doesNotMatch(shown, /asleep|No display is on|睡着|没有亮着/);
+      assert.equal(controls(f.stage).some(c => c.label === f.stage.copy().wake), awaitingWake);
+      f.live({ phase: 'opening', control, notice, awaitingWake, confirmingDisplay: false });
+      assert.ok(!textOn(f.stage).includes(text));
+    }
   }
 });
 
@@ -1878,5 +2668,174 @@ test('a short toolbar keeps all four taps in the safe area before and after the 
         assert.doesNotMatch(textOn(f.stage), /45 ms/);
       }
     }
+  }
+});
+
+test('explicit release, losing control or losing image support clears a held paste key', async () => {
+  const down = { keyCode: 2038, type: 0, metaKey: 1 };
+  for (const change of [{ control: false }, { canPasteImage: false }, { screen: 1 }, { phase: 'opening' }, 'release']) {
+    const { f, phone } = pastePanel(true);
+    const pasteKey = f.see().canvas.onPasteKey;
+    assert.equal(pasteKey(down), true);
+    if (change === 'release') f.stage.release();
+    else f.live({ canPasteImage: true, ...change });
+    // The previous target may never receive key-up.
+    f.live({ canPasteImage: true });
+    assert.equal(pasteKey(down), true);
+    assert.equal(phone.reads, 2);
+  }
+});
+
+test('both image buttons report a denied grant without reading or typing', () => {
+  const { panel, phone, pastes, notices } = pastePanel(true);
+  const buttons = all(panel, 'PasteButton');
+  assert.equal(buttons.length, 1);
+  for (const button of buttons) button.onClick[0]({}, 0);
+  assert.equal(phone.reads, 0);
+  assert.equal(pastes.length, 0);
+  assert.equal(notices.length, 1);
+});
+
+test('image progress and its cancel action return after normal toasts unless finished or gone', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const percent of [0, 37, 99]) {
+    const data = new Map();
+    const toast = load('components/ToastOverlay.ets', {
+      AppStorage: { get: k => data.get(k), setOrCreate: (k, v) => data.set(k, v) },
+      friendlyToastErrorWords: text => text,
+    });
+    const visible = () => data.get('kettu.appToast');
+    const f = desktop({}, true, { voiceText, ...toast });
+    let cancelled = 0;
+    f.stage.viewer.cancelImage = () => { cancelled++; f.live(); };
+    f.live({ imagePercent: percent, imageRevision: 1 });
+    assert.equal(visible().actionLabel, 'Cancel');
+    f.stage.chrome = true;
+    f.stage.toggleChrome();
+    assert.equal(visible().actionLabel, '');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().message, 'Transferring image · ' + percent + '%');
+    assert.equal(visible().actionLabel, 'Cancel');
+    t.mock.timers.tick(3600001);
+    toast.runAppToastAction();
+    assert.equal(cancelled, 1);
+    f.live({ imagePercent: 0, imageRevision: 2 });
+    toast.showAppToast('ordinary');
+    f.live({ imagePercent: 36, imageRevision: 2 });
+    assert.equal(visible().message, 'ordinary');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().message, 'Transferring image · 36%');
+    toast.showAppToast('finished');
+    f.live();
+    assert.equal(visible().message, 'finished');
+    t.mock.timers.tick(4000);
+    assert.equal(visible().id, 0);
+    f.live({ imagePercent: 0, imageRevision: 3 });
+    toast.showAppToast('leaving');
+    f.stage.aboutToDisappear();
+    t.mock.timers.tick(4000);
+    assert.equal(visible().id, 0);
+    toast.runAppToastAction();
+    assert.equal(cancelled, 1);
+  }
+});
+
+test('a stale cancel callback cannot cancel the next transfer at the same percentage', () => {
+  const actions = [], calls = [];
+  const f = desktop({}, true, {
+    voiceText, showAppToast(_message, _title, action) { return actions.push(action); }, dismissAppToast() {},
+  });
+  f.stage.viewer.cancelImage = revision => calls.push(revision);
+  f.live({ imagePercent: 0, imageRevision: 1 });
+  f.live({ imagePercent: 0, imageRevision: 2 });
+  actions[0]();
+  assert.deepEqual(calls, []);
+  actions[1]();
+  assert.deepEqual(calls, [2]);
+});
+
+test('a panel image read can finish during a screen switch while its viewer still allows sharing', async () => {
+  const { panel, phone, pastes, tap } = pastePanel(true);
+  phone.text = '';
+  textOn(panel);
+  tap(1);
+  panel.live = false;
+  assert.equal((await pastes[0].held)?.change, 12);
+});
+
+test('holding Backspace on the key row keeps a double tap intact, while pressing a new key still settles a prior click first', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 10000 });
+  const kb = await import('../main/ets/state/RemoteDesktopKeyboard.ts');
+  const toolbar = await import('../main/ets/state/RemoteDesktopToolbarInput.ts');
+  const typing = await import('../main/ets/state/RemoteDesktopTyping.ts');
+  const { RemoteDesktopGestures } = await import('../main/ets/state/RemoteDesktopGestures.ts');
+  const { RemoteDesktopKeyRow } = load('components/RemoteDesktopKeyRow.ets', {
+    ...kit, ...kb, ...layout, ...toolbar, ...typing, ...load('yuyu/RemoteDesktopStrings.ets'),
+  });
+
+  for (const trackpad of [true, false]) {
+    let keyProps;
+    const { stage, see, sent } = desktop({}, true, {
+      $stickyRevision: 0,
+      RemoteDesktopKeyRow: props => { keyProps = props; },
+    });
+    const g = new RemoteDesktopGestures({
+      input: e => see().canvas.onInput(e),
+      release: () => {},
+      toggleChrome: () => {},
+      changed: () => {},
+    });
+    g.layout(400, 400, 1920, 1080);
+    g.mode(trackpad, true, false, false, false);
+    see().canvas.onGestures(g);
+    see().controls.onKeyboard();
+    see();
+    const row = open(RemoteDesktopKeyRow, {
+      ...keyProps,
+      language: 'en', platform: keyProps.platform || 'darwin', palette: {}, wide: 390, side: 0, bottom: 0,
+      getUIContext: () => ({ getFocusController: () => ({ requestFocus() {} }) }),
+    });
+    t.after(() => row.aboutToDisappear());
+
+    const key = label => controls(row).find(c => c.label === label);
+    const tap = () => { g.touch([{ x: 200, y: 200 }], true); g.touch([], false); };
+
+    // 1. Hold Backspace while double-tapping -> repeats must NOT split the double tap into two single clicks.
+    sent.length = 0;
+    key('⌫').hold();
+    tap();
+    t.mock.timers.tick(140); // Two Backspace repeats fire at 70 ms and 140 ms inside the double-tap window.
+    tap();
+    t.mock.timers.tick(400);
+    key('⌫').letGo();
+
+    const clicksDuringHold = sent.filter(e => e.kind === 'mouseButton').map(e => e.action);
+    const keysDuringHold = sent.filter(e => e.kind === 'key').map(e => e.code);
+    assert.deepEqual(clicksDuringHold, ['doubleClick'], `trackpad=${trackpad}`);
+    assert.ok(keysDuringHold.filter(code => code === 'Backspace').length >= 3, `trackpad=${trackpad}`);
+
+    // 2. Single tap followed immediately by pressing a new key -> the click still settles BEFORE the new key.
+    sent.length = 0;
+    tap();
+    t.mock.timers.tick(30);
+    row.longPressed = false;
+    key('↵').press();
+    t.mock.timers.tick(400);
+
+    const actions = sent.filter(e => e.kind === 'mouseButton' || e.kind === 'key')
+      .map(e => e.kind === 'mouseButton' ? e.action : e.code);
+    assert.deepEqual(actions, ['click', 'Enter'], `new key settles prior click, trackpad=${trackpad}`);
+
+    // 3. Single tap followed immediately by starting a new Backspace hold -> click settles BEFORE Backspace.
+    sent.length = 0;
+    tap();
+    t.mock.timers.tick(30);
+    key('⌫').hold();
+    key('⌫').letGo();
+    t.mock.timers.tick(400);
+
+    const holdActions = sent.filter(e => e.kind === 'mouseButton' || e.kind === 'key')
+      .map(e => e.kind === 'mouseButton' ? e.action : e.code);
+    assert.deepEqual(holdActions, ['click', 'Backspace'], `new hold settles prior click, trackpad=${trackpad}`);
   }
 });

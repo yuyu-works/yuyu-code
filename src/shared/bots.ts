@@ -94,6 +94,7 @@ import { HOME_FOLDER, PRODUCT_NAME } from './yuyu/brand'
 export { normalizeBotRelocation, type BotRelocationInfo } from './bot-relocation'
 export type { BotCardFields } from './bot-card-fields'
 import type { BotToolFields, BotToolsEdit, BotToolSet } from './bot-tools'
+import type { BotTemplateFields } from './bot-templates'
 import { cutText } from './whole-text'
 
 /** Stable preset IDs for the twelve geometric monsters (never an agent vendor's logo). */
@@ -1987,8 +1988,9 @@ export function botRequestSourceChat(
 export function resolveShownBotChatSession(
   bot: Pick<Bot, 'id' | 'chats' | 'mainSessionId' | 'defaultChatId' | 'createdAt'> | undefined,
   chatShown: Readonly<Record<string, string>> | undefined,
+  startingChat?: Readonly<Record<string, true>>,
 ): string | null {
-  if (!bot) return null
+  if (!bot || startingChat?.[bot.id]) return null
   const openChats = botChats(bot).filter((item) => !item.archived)
   const shownId = chatShown?.[bot.id]
   if (shownId) {
@@ -2344,7 +2346,7 @@ export function normalizeBotChats(
 }
 
 /** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
-export interface Bot extends BotToolFields {
+export interface Bot extends BotToolFields, BotTemplateFields {
   id: string
   name: string
   /** Unique lowercase handle used for @mentions and external channel routing. */
@@ -2545,7 +2547,7 @@ export interface BotChannelReplyWait {
 }
 
 /** Payload for creating a new Bot. */
-export interface BotDraft extends BotToolFields {
+export interface BotDraft extends BotToolFields, BotTemplateFields {
   name: string
   handle?: string
   description?: string

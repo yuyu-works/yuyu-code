@@ -27,6 +27,8 @@ export struct WorkflowStopDialog {
   @State private found: string = '';
   @State private stopping: boolean = false;
   private gone: boolean = false;
+  private cancelStopWait?: () => void;
+  canStop?: (view?: TaskViewSummary) => boolean;
   onClose: () => void = () => {};
   /** Back to the conversation. Asked from there, closing this is all it takes. */
   onReturn: (sourceId: string) => void = () => {};
@@ -37,6 +39,7 @@ export struct WorkflowStopDialog {
 
   aboutToDisappear(): void {
     this.gone = true;
+    this.cancelStopWait?.();
   }
 
   private task(): TaskSummary | undefined {
@@ -80,18 +83,71 @@ export struct WorkflowStopDialog {
   private async stop(): Promise<void> {
     const task = this.task();
     if (this.stopping) return;
-    if (task === undefined || !activeWorkflow(task)) {
+    if (task === undefined || !activeWorkflow(task) || this.canStop?.() === false) {
       this.onClose();
       return;
     }
     this.stopping = true;
+    let timedOut = false;
+    let aborted = false;
+    const bounded = this.canStop !== undefined;
+    const deadline = Date.now() + 15000;
+    const remaining = (): number | undefined => bounded ? Math.max(1, deadline - Date.now()) : undefined;
+    let timer: number = -1;
+    const run = async (): Promise<void> => {
+      const guard = this.canStop;
+      const allowed = guard ? await this.store.checkStepHold(task.hostId, task.id,
+        (view?: TaskViewSummary): boolean => !timedOut && guard(view), remaining()) : undefined;
+      if (this.gone || timedOut) return;
+      if (allowed && !allowed()) {
+        aborted = true;
+        this.onClose();
+        return;
+      }
+      await this.store.cancelTask(task.hostId, task.id, (): boolean => {
+        const current = this.task();
+        return !this.gone && !timedOut && this.stopping && current !== undefined && current.hostId === task.hostId &&
+          current.id === task.id && activeWorkflow(current) && allowed?.() !== false;
+      }, remaining());
+    };
     try {
-      await this.store.cancelTask(task.hostId, task.id);
+      if (!bounded) {
+        await run();
+      } else {
+        await new Promise<void>((resolve, reject): void => {
+          let settled = false;
+          let cancel: () => void = (): void => {};
+          const finish = (err?: Error): void => {
+            if (settled) return;
+            settled = true;
+            if (timer !== -1) {
+              clearTimeout(timer);
+              timer = -1;
+            }
+            if (this.cancelStopWait === cancel) this.cancelStopWait = undefined;
+            if (err !== undefined) reject(err);
+            else resolve();
+          };
+          cancel = (): void => {
+            timedOut = true;
+            finish();
+          };
+          this.cancelStopWait = cancel;
+          timer = setTimeout((): void => {
+            timedOut = true;
+            finish(new Error('Request timed out'));
+          }, 15000);
+          run().then((): void => finish(), (err: Object): void => finish(err as Error));
+        });
+      }
     } catch (e) {
+      if (timer !== -1) clearTimeout(timer);
       this.stopping = false;
-      this.store.showToast(rpcFailureWords(e as Error, this.lang), '', undefined, 'alert');
+      if (!this.gone) this.store.showToast(rpcFailureWords(e as Error, this.lang), '', undefined, 'alert');
       return;
     }
+    if (timer !== -1) clearTimeout(timer);
+    if (aborted) return;
     if (!this.gone) this.leave();
   }
 
@@ -140,7 +196,9 @@ export struct WorkflowStopDialog {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      Scrim({ tint: this.palette.scrim, onBack: (): void => this.onClose() });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => {
+        if (!this.stopping || !this.canStop) this.onClose();
+      } });
       Scroll() {
         Column() {
           Text(returnCopy(this.lang).stopTitle)

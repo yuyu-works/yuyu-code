@@ -50,7 +50,7 @@ export struct DesktopShortcutSheet {
   @Prop os: ShortcutOS;
   @Prop items: RemoteDesktopShortcut[];
   @Prop bottom: number;
-  @Prop height: number;
+  @Prop sheetHeight: number;
   @Prop palette: ThemePalette;
   @Prop status: string = 'ready';
   onRetry: () => void = () => {};
@@ -204,7 +204,7 @@ export struct DesktopShortcutSheet {
         }
       }.width('22%');
       Text(this.making ? this.words().make : this.words().title)
-        .layoutWeight(1).fontSize(17).fontWeight(FontWeight.SemiBold).textAlign(TextAlign.Center)
+        .layoutWeight(1).fontSize(17).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
         .fontColor(this.palette.ink);
       Text(this.making ? this.words().add : this.words().done)
         .width('22%').constraintSize({ minHeight: 44, minWidth: 44 }).padding({ right: 14 })
@@ -440,7 +440,7 @@ export struct DesktopShortcutSheet {
       } else {
         this.Editor();
       }
-    }.width('100%').height(Math.min(this.height, this.making ? 800 : 752))
+    }.width('100%').height(Math.min(this.sheetHeight, this.making ? 800 : 752))
     .backgroundColor(this.palette.tray).borderRadius({ topLeft: 26, topRight: 26 }).clip(true)
     .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY);
   }

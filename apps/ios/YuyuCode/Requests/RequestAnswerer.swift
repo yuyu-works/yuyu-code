@@ -235,10 +235,15 @@ struct RequestAnswerer {
     }
   }
 
+  private var reviewedTarget: BotTargetAccessEntry? {
+    guard case .botTargetAccess(let entry) = reviewed else { return nil }
+    return entry
+  }
+
   func botTargetAccess(
     _ entryId: String, decision: BotTargetAccessDecision,
     projectMode: BotHostProjectMode? = nil, projectPaths: [String]? = nil, level: BotGrantLevel? = nil,
-    registerProject: Bool? = nil
+    registerProject: Bool? = nil, preview: BotTargetGrantPreview? = nil
   ) {
     send(
       allows: decision != .decline, choosesFullAccess: decision != .decline && level == .full,
@@ -247,7 +252,7 @@ struct RequestAnswerer {
       try await $0.answerBotTargetAccess(
         $1, entryId: entryId, decision: decision,
         projectMode: projectMode, projectPaths: projectPaths, level: level,
-        registerProject: registerProject)
+        registerProject: registerProject, reviewed: reviewedTarget, preview: preview)
     }
   }
 
@@ -449,7 +454,7 @@ final class RequestDrafts {
   /// Optional note per visual decision entry.
   var decisionNotes: [String: String] = [:]
   /// Selected grant level per Bot target access request when downgraded in the dock.
-  var botTargetLevels: [String: BotGrantLevel] = [:]
+  var botTargetLevels: [BotTargetAccessEntry: BotGrantLevel] = [:]
 
   /// Resolves the currently selected option id for a visual decision entry.
   func decisionOption(for entry: DecisionEntry) -> String {
@@ -461,7 +466,7 @@ final class RequestDrafts {
 
   /// Resolves the chosen Bot grant level (never exceeding the requested level).
   func botTargetLevel(for entry: BotTargetAccessEntry) -> BotGrantLevel {
-    if let picked = botTargetLevels[entry.id], BotGrantLevel.upTo(entry.requestedLevel).contains(picked) {
+    if let picked = botTargetLevels[entry], BotGrantLevel.upTo(entry.requestedLevel).contains(picked) {
       return picked
     }
     return entry.requestedLevel

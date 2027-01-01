@@ -28,9 +28,11 @@ export struct RemoteDesktopKeyRow {
   @Prop bottom: number;
   sticky: RemoteDesktopStickyModifiers = new RemoteDesktopStickyModifiers();
   @Link @Watch('refreshModifiers') stickyRevision: number;
-  onInput: (event: RemoteDesktopInputEvent) => void = () => {};
+  onInput: (event: RemoteDesktopInputEvent, repeated?: boolean) => void = () => {};
   onClose: () => void = () => {};
   onPasteKey?: (event: KeyEvent) => boolean;
+  // Runs before a key takes the modifiers that were tapped once.
+  onBeforeKey: () => void = (): void => {};
   @State private typed: string[] = ['', ''];
   @State private word: string = '';
   @State private active: RemoteDesktopModifier[] = [];
@@ -64,11 +66,15 @@ export struct RemoteDesktopKeyRow {
   }
 
   private sendKey(code: string): void {
-    if (this.canControl) this.send([toolbarKey(code, this.sticky)]);
+    if (!this.canControl) return;
+    this.onBeforeKey();
+    this.send([toolbarKey(code, this.sticky)]);
   }
 
   private commit(text: string): void {
-    if (this.canControl && text.length > 0) this.send(toolbarCommit(text, false, this.sticky));
+    if (!this.canControl || text.length === 0) return;
+    this.onBeforeKey();
+    this.send(toolbarCommit(text, false, this.sticky));
   }
 
   private focus(): void {
@@ -119,11 +125,12 @@ export struct RemoteDesktopKeyRow {
       return;
     }
     if (!this.canControl) return;
+    this.onBeforeKey();
     // A one-shot modifier stays on for as long as the key is held.
     const event = toolbarKey(code, this.sticky);
     this.stickyRevision++;
-    this.repeat.start((): void => {
-      if (this.canControl) this.onInput(event);
+    this.repeat.start((repeated: boolean): void => {
+      if (this.canControl) this.onInput(event, repeated);
       else this.repeat.stop();
     });
   }
@@ -169,6 +176,7 @@ export struct RemoteDesktopKeyRow {
     .accessibilityDescription(this.copy().modifierHint)
     .onClick((): void => {
       if (!this.canControl) return;
+      this.onBeforeKey();
       this.sticky.tap(mod, Date.now());
       this.stickyRevision++;
     });

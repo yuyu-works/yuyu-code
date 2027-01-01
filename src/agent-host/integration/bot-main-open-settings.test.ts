@@ -2,6 +2,8 @@
 // `sessions.show` -> `SessionManager.showing` -> `open_settings`) covering #7064 and #3825.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resolveShownBotChatSession, type BotView } from '@shared/bots'
+import { FrontBotTracker } from '@shared/front-sessions'
 import { FakeAppServer, turn } from '../testing/fake-app-server'
 import { startTestHost, type TestHost } from '../testing/harness'
 
@@ -31,8 +33,10 @@ function getSettingsTools(host: TestHost): SettingsToolsHandle {
 
 async function startBotHost() {
   const server = new FakeAppServer()
-  server.on('turn/start', (_params, self) => {
+  const turns: { threadId: string; turnId: string }[] = []
+  server.on('turn/start', (params, self) => {
     const turnId = self.nextTurnId()
+    turns.push({ threadId: params.threadId as string, turnId })
     return { turn: turn(turnId) }
   })
   const host = await startTestHost({ fakeAppServer: server })
@@ -45,8 +49,113 @@ async function startBotHost() {
     agentId: 'codex',
     grants: [],
   })
-  return { host, window, bot }
+  return { host, window, bot, server, turns }
 }
+
+async function replyingBot() {
+  const { host, window, bot, server, turns } = await startBotHost()
+  const other = host.connect({ id: 'desktop-2', name: 'Other', browser: true })
+  const main = await window.request('bots.sendMain', { botId: bot.id, text: 'Reply when ready' })
+  const patience = { timeout: 10_000 }
+  await vi.waitFor(() => expect(turns).toHaveLength(1), patience)
+  const run = turns[0]!
+  server.notify('turn/started', { ...run, turn: turn(run.turnId) })
+  const badges = () =>
+    other.events.flatMap((event) =>
+      event.type === 'bot.changed' && event.bot.id === bot.id ? [event.bot.unread] : [],
+    )
+  const finish = async () => {
+    server.notify('item/completed', {
+      ...run,
+      item: { type: 'agentMessage', id: 'reply', text: 'Ready' },
+    })
+    server.notify('turn/completed', { ...run, turn: turn(run.turnId, 'completed') })
+    await vi.waitFor(() => expect(badges().at(-1)).toBe(true), patience)
+  }
+  return { host, window, main, badges, finish, patience }
+}
+
+describe('Bot chat unread events across windows', () => {
+  it('withdraws the shown chat while a new chat is pending and until its first message', async () => {
+    const { host, window, main, finish, badges } = await replyingBot()
+    const botId = main.bot.id
+    const front = new FrontBotTracker()
+    const show = async (bot: BotView, chatId?: string, starting = false) => {
+      const chatSessionId = resolveShownBotChatSession(
+        bot,
+        chatId ? { [botId]: chatId } : {},
+        starting ? { [botId]: true } : {},
+      )
+      const sent: Promise<unknown>[] = []
+      const sessionIds = chatSessionId ? [chatSessionId] : []
+      sent.push(window.request('sessions.show', { sessionIds, focused: true }))
+      front.sync({
+        hostId: null,
+        botId,
+        chatSessionId,
+        send: (_, params) => {
+          const pending = window.request('bots.show', { ...params, opened: false })
+          sent.push(pending)
+          return pending
+        },
+      })
+      await Promise.all(sent)
+    }
+    const showing = () => host.host.sessions.showing(main.sessionId)
+    await show(main.bot)
+    expect(showing()).toHaveLength(1)
+    await show(main.bot, undefined, true)
+    expect.soft(showing()).toEqual([])
+    const blank = await window.request('bots.newChat', { botId })
+    await show(blank.bot, blank.chatId)
+    expect(showing()).toEqual([])
+    await finish()
+    await show(blank.bot, blank.chatId)
+    expect(host.host.sessions.isSessionUnread(main.sessionId)).toBe(true)
+    const next = await window.request('bots.sendChat', { botId, chatId: blank.chatId, text: 'Hi' })
+    await show(next.bot, blank.chatId)
+    expect(host.host.sessions.showing(next.sessionId)).toHaveLength(1)
+    expect(showing()).toEqual([])
+    expect(badges().at(-1)).toBe(true)
+  })
+
+  it('clears the other window badge without answering the pending decision', async () => {
+    const { host, window, main, finish, badges, patience } = await replyingBot()
+    const { sessionId } = main
+    const sessions = host.host.sessions
+    const card = sessions.decisionCreated(sessionId, {
+      title: 'Choose',
+      context: 'Which option?',
+      options: ['A', 'B'].map((id) => ({
+        id,
+        label: id,
+        summary: id,
+        then: id,
+        preview: { kind: 'artifact', artifactId: id, artifactVersion: 1 },
+      })),
+      compare: 'side',
+      blocking: false,
+      fallbackMarkdown: 'A or B',
+      fallbackImages: [],
+      blobs: [],
+    })
+    expect(card?.status).toBe('waiting')
+    await finish()
+    const before = sessions.summary(sessionId)
+    expect(before).toMatchObject({ attention: 'permission', permissionCount: 1 })
+    const show = () => window.request('bots.show', { botId: main.bot.id, chatSessionId: sessionId })
+    await show()
+    expect(sessions.isSessionUnread(sessionId)).toBe(false)
+    expect(sessions.summary(sessionId)).toMatchObject({
+      attention: 'permission',
+      permissionCount: 1,
+    })
+    await vi.waitFor(() => expect(badges().at(-1)).toBe(false), patience)
+    const count = badges().length
+    await show()
+    expect(badges()).toHaveLength(count)
+  })
+})
 
 describe('Bot main chat open_settings desktop window matching (#7064)', () => {
   it('opens settings when a desktop window shows the Bot main chat and fails cleanly when none does', async () => {

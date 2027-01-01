@@ -283,6 +283,9 @@ export interface PendingExecutableApproval {
   decidedAt?: number | null
 }
 
+type KeepReason = 'local_change' | 'unknown'
+type KeptCommands = { reason: KeepReason; names: string[]; total: number }
+
 /** 应用远端同步变更前落盘的本地增量备份快照摘要。 */
 export interface SyncBackupSnapshot {
   id: string
@@ -815,7 +818,7 @@ export interface ConfigSyncState {
   pausedItems?: string[]
   snapshots: SyncBackupSnapshot[]
   /** Only the host holds the list of failed operations. Older hosts omit this field. */
-  snapshotRetries?: { snapshotId: string; token: string; count: number }[]
+  snapshotRetries?: { snapshotId: string; token: string; count: number; kept?: KeptCommands[] }[]
   maxSnapshots: number
   handoff: ConfigSyncKeyHandoffRequest | null
   onlinePeers: ConfigSyncOnlinePeer[]

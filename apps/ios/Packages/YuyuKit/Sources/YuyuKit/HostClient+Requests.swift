@@ -153,7 +153,8 @@ extension HostClient {
   public func answerBotTargetAccess(
     _ sessionId: String, entryId: String, decision: BotTargetAccessDecision,
     projectMode: BotHostProjectMode? = nil, projectPaths: [String]? = nil, level: BotGrantLevel? = nil,
-    registerProject: Bool? = nil
+    registerProject: Bool? = nil, reviewed: BotTargetAccessEntry? = nil,
+    preview: BotTargetGrantPreview? = nil
   ) async throws {
     var params: JSONObject = [
       "sessionId": .string(sessionId),
@@ -164,7 +165,17 @@ extension HostClient {
     if let projectPaths { params["projectPaths"] = .array(projectPaths.map(JSONValue.string)) }
     if let level { params["level"] = .string(level.rawValue) }
     if registerProject == true { params["registerProject"] = .bool(true) }
-    params["shown"] = .array([.string("handoff")])
+    if decision != .decline, let reviewed, reviewed.id == entryId, let revision = reviewed.grantRevision {
+      params["grantRevision"] = .int(revision)
+    }
+    var shown: [JSONValue] = [.string("handoff")]
+    if decision == .allowPermanent, let reviewed, reviewed.id == entryId, let preview,
+      projectMode == .selectedProjects, let path = reviewed.requestedProjectPath, projectPaths == [path],
+      preview.confirms(reviewed, level: level ?? reviewed.requestedLevel, register: registerProject == true)
+    {
+      shown.append(.string("grantOutcome"))
+    }
+    params["shown"] = .array(shown)
     try await send("sessions.answerBotTargetAccess", .object(params))
   }
 

@@ -614,11 +614,11 @@ extension RDRegionTests {
       #expect(await host.hellos.count == 1)
     } else {
       let prompts = Mutex(0)
-      let viewer = RemoteDesktopBinarySession.open(via: control) { node in
+      let viewer = RemoteDesktopBinarySession.open(via: control, approveNode: { node in
         if mode == "two-nodes" { #expect(node.id == cloud.example.secondId) }
         prompts.withLock { $0 += 1 }
         return mode != "decline"
-      }
+      })
       var failure: DataLaneFailure?
       for await event in viewer.events {
         if case .error(let e) = event { failure = e.dataLaneFailure }
@@ -678,12 +678,12 @@ extension RDRegionTests {
     #expect(tries.withLock { $0 } > 0)
 
     let asked = Mutex<[Int]>([])
-    let viewer = RemoteDesktopBinarySession.open(via: control) { _ in
+    let viewer = RemoteDesktopBinarySession.open(via: control, approveNode: { _ in
       asked.withLock { asked in asked.append(tries.withLock { $0 }) }
       await control.comparePaths()
       asked.withLock { asked in asked.append(tries.withLock { $0 }) }
       return false
-    }
+    })
     for await _ in viewer.events {}
     let counts = asked.withLock { $0 }
     try #require(counts.count == 2)
@@ -762,20 +762,20 @@ extension RDRegionTests {
       let nodeName = Mutex("")
       let viewer = RemoteDesktopBinarySession.open(
         via: control,
-        approvalTimeout: mode == "desktop-consent-timeout" ? .milliseconds(50) : .seconds(10)
-      ) { node in
-        prompts.withLock { $0 += 1 }
-        nodeName.withLock { $0 = node.name }
-        if mode == "desktop-consent-timeout" {
-          return await withTaskCancellationHandler {
-            try? await Task.sleep(for: .seconds(10))
-            return true
-          } onCancel: {
-            promptCancelled.withLock { $0 = true }
+        approvalTimeout: mode == "desktop-consent-timeout" ? .milliseconds(50) : .seconds(10),
+        approveNode: { node in
+          prompts.withLock { $0 += 1 }
+          nodeName.withLock { $0 = node.name }
+          if mode == "desktop-consent-timeout" {
+            return await withTaskCancellationHandler {
+              try? await Task.sleep(for: .seconds(10))
+              return true
+            } onCancel: {
+              promptCancelled.withLock { $0 = true }
+            }
           }
-        }
-        return true
-      }
+          return true
+        })
       if mode == "old-host-failed" {
         // It may reach the node a moment later, which is tried for twenty seconds.
         try await waitFor { await host.desktopPreparations.count == 1 }
@@ -2210,30 +2210,38 @@ extension RDRegionTests {
     #expect(viewer.session.routeKind == .rdRelay)
     #expect(viewer.session.viewerIds.count == 2)
     #expect(bench.phone.asked.withLock { $0.count } == 1)
-    viewer.session.send(.input(.text("late")))
+    let late = RemoteDesktopViewerToHostControl.input(.text("late"))
+    viewer.session.send(late)
     let shown = try #require(viewer.viewerId)
-    try await waitFor { bench.desktop.heard(from: shown).count == 2 }
-    #expect(bench.desktop.heard(from: shown).map { $0["type"] } == ["session.setQuality", "input"])
+    try await waitFor { bench.desktop.heard(from: shown).contains(late.json) }
+    #expect(bench.desktop.openings.map { $0["quality"] } == ["crisp", "crisp"])
+    #expect(bench.desktop.heard == [late.json])
     #expect(!bench.desktop.heard.contains { $0["event"] == RemoteDesktopInputEvent.text("early").json })
     await bench.control.stop()
   }
 
-  /// Clipboard parts sent before a viewer is live are dropped like input, while settings still
-  /// replay once a viewer connects.
-  @Test func dropsEarlyClipboardWhileReplayingSettingsWhenViewerConnects() async throws {
+  /// The opening carries the last preset. Only other settings wait for the control stream.
+  @MainActor @Test(arguments: [[], [.auto], [.auto, .auto], [.crisp], [.crisp, .auto]] as [[RemoteDesktopQuality]])
+  func dropsEarlyClipboardWhileReplayingSettingsWhenViewerConnects(_ taps: [RemoteDesktopQuality]) async throws {
     let bench = try await NodeBench(p2p: .hanging)
-    let viewer = bench.watch()
-    try await waitFor { bench.peers.count == 1 }
-    viewer.session.send(.sessionSetQuality(.crisp))
+    let viewer = try await bench.punching()
+    let choice = RemoteDesktopQualityChoice(instance: "official", account: "me", host: "A", defaults: nil)
+    let cursor = RemoteDesktopViewerToHostControl.sessionSetLocalCursor(localCursor: false)
+    let pause = RemoteDesktopViewerToHostControl.videoPause(paused: false)
+    viewer.session.send(cursor)
+    for tap in taps where choice.select(tap) { viewer.session.send(.sessionSetQuality(tap)) }
     viewer.session.send(.clipboard(RemoteDesktopClipboardPart(id: 0, part: 0, parts: 1, text: "early", paste: true)))
+    viewer.session.send(.inputReleaseAll)
+    viewer.session.send(pause)
     bench.peers.letThrough()
     try await waitFor { viewer.pictures == 1 }
-    viewer.session.send(.input(.text("late")))
+    let late = RemoteDesktopViewerToHostControl.input(.text("late"))
+    viewer.session.send(late)
     let shown = try #require(viewer.viewerId)
-    try await waitFor {
-      bench.desktop.heard(from: shown).contains { $0["event"] == RemoteDesktopInputEvent.text("late").json }
-    }
-    #expect(bench.desktop.heard(from: shown).map { $0["type"] } == ["session.setQuality", "input"])
+    try await waitFor { bench.desktop.heard(from: shown).contains(late.json) }
+    let expected = taps.last.map { JSONValue.string($0.rawValue) }
+    #expect(bench.desktop.openings.map { $0["quality"] } == [expected])
+    #expect(bench.desktop.heard(from: shown) == [cursor.json, pause.json, late.json])
     #expect(!bench.desktop.heard.contains { $0["type"] == "clipboard" })
     await bench.control.stop()
   }

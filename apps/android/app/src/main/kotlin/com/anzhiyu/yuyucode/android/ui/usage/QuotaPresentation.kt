@@ -17,6 +17,9 @@ internal data class AccountRow(
     val rings: PageRings, val date: String?, val message: String, val age: String?,
 ) {
     val id get() = card.cardKey
+    val previewRing = account.statusWindow?.let { window ->
+        PageRing(window.name, window.name, window.percent, window)
+    } ?: rings.show.maxByOrNull { it.percent }
     val failed get() = account.state == "failed"
     val unavailable get() = account.attention == "login" || account.attention == "stopped"
 }
@@ -62,27 +65,35 @@ private fun PageAccount.message(now: Double): String {
     }
 }
 
-private fun accountRow(card: PlanCardItem, name: String, now: Double, today: LocalDate, reading: Boolean): AccountRow {
+private fun PlanCardItem.readingState(reading: Boolean) = when {
+    status.errors.isNotEmpty() -> "failed"
+    limits.isNotEmpty() || staleLimits.isNotEmpty() || balances.isNotEmpty() -> "ready"
+    reading -> "reading"
+    else -> "notYet"
+}
+
+private fun accountRow(card: PlanCardItem, name: String, now: Double, today: LocalDate, state: String): AccountRow {
     val status = card.status
     val limits = card.limits.ifEmpty { card.staleLimits }
     val attention = status.attention(today) ?: PlanAttention.LOGIN.takeIf {
         PlanReadError.SIGN_IN in status.errors.values
-    }
-    val state = when {
-        status.errors.isNotEmpty() -> "failed"
-        limits.isNotEmpty() || card.balances.isNotEmpty() -> "ready"
-        reading -> "reading"
-        else -> "notYet"
     }
     val analyzed = limits.associateWith {
         analyzeQuotaWindow(it, now, card.balances.any { b -> b.amount > 0 },
             limits.any { l -> l.window.endsWith("resource_pack") && (l.usedPercent ?: 0.0) < 100 })
     }
     val windows = analyzed.mapValues { (limit, a) ->
-        PageWindow(shortWindowLabel(limit, YuyuStrings.isChinese()), limit.quotaLength?.div(60000)?.toInt(),
-            a.percent, a.reached, a.covered, limit.amount != null, limit.resetsAt?.takeIf { it > now }, a.pace?.outAt, a)
+        val money = limit.amount != null
+        val budget = limit.isEnterpriseBudget(card.harness, card.planTier)
+        val name = if (budget) words("Monthly budget", "月预算")
+            else shortWindowLabel(limit, YuyuStrings.isChinese())
+        // A rounded percentage alone does not mean the host blocked spending.
+        val reached = a.reached && (!money || limit.state == PlanLimit.State.REACHED)
+        PageWindow(name, limit.quotaLength?.div(60000)?.toInt(),
+            a.percent, reached, a.covered, money, limit.resetsAt?.takeIf { it > now }, a.pace?.outAt, a, enterpriseBudget = budget)
     }
-    val main = limits.leadCardWindows(now).map { it.limit }.filterNot { it.isExtraUsage }
+    val blocked = windows.filterValues { it.enterpriseBudget && it.reached && !it.covered }.keys
+    val main = (limits.leadCardWindows(now).map { it.limit }.filterNot { it.isExtraUsage } + blocked).distinct()
     val groups = buildList {
         if (main.isNotEmpty()) add(PageGroup("main", null, main.mapNotNull(windows::get)))
         limits.filterNot { it in main }.cardGroups(now).forEach { g ->
@@ -110,8 +121,8 @@ private fun accountRow(card: PlanCardItem, name: String, now: Double, today: Loc
 @Composable
 internal fun accountRows(cards: List<PlanCardItem>, now: Double, reading: Boolean): List<AccountRow> {
     val language = LocalLanguageVersion.current
-    val previous = remember(now, language, reading) { mutableMapOf<String, AccountRow>() }
-    return remember(cards, previous) {
+    val previous = remember(now, language) { mutableMapOf<String, AccountRow>() }
+    return remember(cards, previous, reading) {
         val computers = cards.groupBy { it.title }.mapValues { (_, sameName) ->
             sameName.map { it.primaryHostId }.distinct().size
         }
@@ -121,8 +132,9 @@ internal fun accountRows(cards: List<PlanCardItem>, now: Double, reading: Boolea
                 listOfNotNull(card.title, card.hosts.firstOrNull { it.hostId == card.primaryHostId }?.hostName)
                     .joinToString(" · ")
             } else card.title
-            previous[card.cardKey]?.takeIf { it.card == card && it.name == name }
-                ?: accountRow(card, name, now, today, reading)
+            val state = card.readingState(reading)
+            previous[card.cardKey]?.takeIf { it.card == card && it.name == name && it.account.state == state }
+                ?: accountRow(card, name, now, today, state)
         }
         previous.clear()
         current.associateByTo(previous) { it.id }

@@ -117,13 +117,13 @@ export async function syncSingleTeam(instanceId: string, teamId: string): Promis
   try {
     await retryInstanceAccess(instanceId)
     const res = await api.syncTeam(instanceId, teamId)
-    if (!res.ok) {
+    if (!res.ok && res.code !== 'client_upgrade_required') {
       if (started === generation) useTeamsStore.setState({ error: res.message ?? res.code })
       return false
     }
     const snap = await api.snapshot()
     if (started === generation) applyTeamsSnapshot(snap)
-    return true
+    return res.ok
   } catch (error) {
     if (started === generation) useTeamsStore.setState({ error: errorMessage(error) })
     return false
@@ -137,9 +137,9 @@ export async function syncSingleTeam(instanceId: string, teamId: string): Promis
  * nothing tells when they are done. Null asks nothing.
  */
 export function useTeamPolling(summary: TeamSummary | undefined, ms: number | null): void {
-  const { instanceId, teamId } = summary ?? {}
+  const { instanceId, teamId, updateRequired } = summary ?? {}
   useEffect(() => {
-    if (ms === null || !instanceId || !teamId) return
+    if (ms === null || !instanceId || !teamId || updateRequired) return
     let timer: number | undefined
     let over = false
     const next = () => {
@@ -154,7 +154,7 @@ export function useTeamPolling(summary: TeamSummary | undefined, ms: number | nu
       over = true
       window.clearTimeout(timer)
     }
-  }, [instanceId, teamId, ms])
+  }, [instanceId, teamId, ms, updateRequired])
 }
 
 export async function selectActiveTeam(teamId: string | null): Promise<TeamsSnapshot | null> {
@@ -203,7 +203,7 @@ export function useTeamsForInstance(instanceId: string | null | undefined): Team
 /** Whether the list of the account's teams on a server came; undefined until it was asked for. */
 export function useTeamListState(
   instanceId: string | null | undefined,
-): 'read' | 'failed' | undefined {
+): TeamsSnapshot['teamLists'][string] | undefined {
   return useTeamsStore((s) => (instanceId ? s.snapshot?.teamLists[instanceId] : undefined))
 }
 

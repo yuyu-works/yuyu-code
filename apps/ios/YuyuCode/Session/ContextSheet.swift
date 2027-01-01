@@ -94,7 +94,7 @@ struct ContextSheet: View {
   /// The context the breakdown was read for; a new one reads it again once the turn is over.
   private var readKey: String {
     guard let view, let usage = view.usage else { return "" }
-    return "\(usage.used)/\(usage.size)/\(view.status.isRunning)"
+    return "\(usage.used)/\(usage.size)/\(usage.effectiveSize)/\(view.status.isRunning)"
   }
 
   private func read() async {
@@ -195,7 +195,7 @@ struct ContextSheet: View {
       guard let value else { return nil }
       switch settings.unit {
       case "percent": return String(localized: "Auto-compacts at \(value)% full")
-      case "tokens": return String(localized: "Auto-compacts at \(UsageFormat.tokens(value))")
+      case "tokens", "window", "trigger": return String(localized: "Auto-compacts at \(UsageFormat.tokens(value))")
       default: return String(localized: "Auto-compacts with \(UsageFormat.tokens(value)) left")
       }
     }
@@ -216,8 +216,9 @@ struct ContextSheet: View {
   // MARK: Context
 
   @ViewBuilder private func context(_ usage: SessionUsage, idle: Bool) -> some View {
+    let cap = usage.effectiveSize
     if usage.pending == true {
-      ContextBar(rows: nil, buffer: 0, used: 0, size: max(1, usage.size))
+      ContextBar(rows: nil, buffer: 0, used: 0, size: max(1, cap))
         .padding(.top, 2)
         .padding(.bottom, 11)
       Text("Waiting for the next model response to measure the compacted context.")
@@ -227,7 +228,7 @@ struct ContextSheet: View {
     } else {
       let rows = idle ? breakdown.map { Self.ordered($0.sources.filter { $0.tokens > 0 }) } : nil
       let buffer = idle ? breakdown?.buffer ?? 0 : 0
-      ContextBar(rows: rows, buffer: buffer, used: usage.used, size: usage.size)
+      ContextBar(rows: rows, buffer: buffer, used: usage.used, size: cap)
         .padding(.top, 2)
         .padding(.bottom, 11)
       if let rows, !rows.isEmpty {
@@ -236,22 +237,22 @@ struct ContextSheet: View {
             if let list = breakdown?.list(for: category) {
               NavigationLink(value: list) {
                 ContextRow(
-                  name: ContextRow.name(category.name), tokens: category.tokens, size: usage.size,
+                  name: ContextRow.name(category.name), tokens: category.tokens, size: cap,
                   color: Self.color(category), opens: true)
               }
               .buttonStyle(.plain)
             } else {
               ContextRow(
-                name: ContextRow.name(category.name), tokens: category.tokens, size: usage.size,
+                name: ContextRow.name(category.name), tokens: category.tokens, size: cap,
                 color: Self.color(category), opens: false)
             }
           }
           if buffer > 0 {
             ContextRow(
-              name: String(localized: "Autocompact buffer"), tokens: buffer, size: usage.size, color: nil, opens: false)
+              name: String(localized: "Autocompact buffer"), tokens: buffer, size: cap, color: nil, opens: false)
           }
           ContextRow(
-            name: String(localized: "Free"), tokens: max(0, usage.size - usage.used - buffer), size: usage.size,
+            name: String(localized: "Free"), tokens: max(0, cap - usage.used - buffer), size: cap,
             color: Palette.selected, opens: false, quiet: true)
         }
       } else if !idle {
@@ -281,9 +282,10 @@ struct ContextSheet: View {
     if usage.pending == true {
       return Text("Waiting for next reply")
     }
-    let share = usage.size > 0 ? Double(usage.used) / Double(usage.size) : 0
+    let cap = usage.effectiveSize
+    let share = cap > 0 ? min(1, Double(usage.used) / Double(cap)) : 0
     return Text(
-      "\(UsageFormat.tokens(usage.used)) of \(UsageFormat.tokens(usage.size)) · \(Text(UsageFormat.wholePercent(share * 100)).foregroundStyle(ContextPie.color(share)))"
+      "\(UsageFormat.tokens(usage.used)) of \(UsageFormat.tokens(cap)) · \(Text(UsageFormat.wholePercent(share * 100)).foregroundStyle(ContextPie.color(share)))"
     )
   }
 

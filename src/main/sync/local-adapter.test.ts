@@ -1572,7 +1572,11 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
 
       // 一键回滚到本轮同步前快照
       const latestSnap = stateAfterPull.snapshots[0]!
-      await devB.service.restoreSnapshot(latestSnap.id)
+      await expect(devB.service.restoreSnapshot(latestSnap.id)).rejects.toThrow(
+        /sync_rollback_partial/,
+      )
+      const [retry] = (await devB.service.getState()).snapshotRetries!
+      expect(retry).toMatchObject({ count: 1, kept: [{ names: ['model-provider:' + provA.id] }] })
 
       // 验证回滚：V2 还原回 V1，新增的 Bot / Routine / Provider / Custom Skill 全部被删掉
       expect((await devB.plugins.listForSync()).find((p) => p.id === plainB.id)?.values?.mode).toBe(
@@ -1584,7 +1588,7 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       expect((await devB.routines.listRawForSync()).some((r) => r.id === addedRoutineA.id)).toBe(
         false,
       )
-      expect(devB.providers.get(provA.id)?.name).toBe('Prov V1')
+      expect(devB.providers.get(provA.id)?.name).toBe('Prov V2')
       expect(devB.providers.get(addedProvA.id)).toBeNull()
       expect(devB.settings.get().marketplace.skills.some((s) => s.id === addedSkillId)).toBe(false)
 
@@ -7568,6 +7572,9 @@ describe('DesktopLocalSyncAdapter restoreBackupState outcome propagation and ret
     expect((await managerB.sync()).status).toBe('ok')
     expect(memoriesB.get('global:ok')?.body).toBe('ok-v1')
     expect(memoriesB.get('global:retry')?.body).toBe('retry-v1')
+    // Local write guards must not become part of the next portable snapshot.
+    expect(memoriesB.get('global:ok')).toEqual(memOkV1)
+    expect(memoriesB.get('global:retry')).toEqual(memRetryV1)
 
     // Device A updates both memories to v2; Device B pulls and creates a v1 pre-sync backup.
     memoriesA.set('global:ok', structuredClone(memOkV2))

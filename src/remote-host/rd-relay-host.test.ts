@@ -17,8 +17,12 @@ import {
   parseRdRelayPrepared,
   type RdRelayBinding,
 } from '@shared/remote/rd-relay'
-import type { IncomingLaneRequest } from './data-lane'
-import { FAREWELL_MS } from './device-remote-desktop'
+import { DataLaneRouter, type IncomingLaneRequest } from './data-lane'
+import {
+  bridgeRemoteDesktopDataLane,
+  FAREWELL_MS,
+  type OpenRemoteDesktopLanePort,
+} from './device-remote-desktop'
 import type { MediaConnection } from './rd-media/line'
 import { RdRelayPreparations } from './rd-relay-preparations'
 import type { AcceptVia, RemoteServerOptions } from './server'
@@ -96,12 +100,70 @@ async function received(device: TestDevice, message: unknown): Promise<void> {
   await vi.waitFor(() => expect(device.messages).toContainEqual(message), { interval: 5 })
 }
 
+it.each(['ios', 'android', 'harmonyos', 'web', 'unknown'])(
+  'advertises media on native data routes according to the paired %s identity',
+  async (kind) => {
+    const env = await setup({ remoteDesktopMedia: true })
+    const key = await generateKeyPair()
+    await env.server.options.devices.add({
+      publicKey: Buffer.from(key.publicKey).toString('base64'),
+      name: 'Viewer',
+      kind,
+      platform: 'Mobile',
+      model: 'Test',
+      account: env.account,
+    })
+    for (const via of ['direct', 'lan-direct', 'p2p', 'own-relay'] as const) {
+      const lane = await env.connect(false, { role: 'data' }, key, { via })
+      const welcome = (await lane.first) as Welcome
+      expect(welcome.features.includes('remote-desktop-media'), via).toBe(
+        kind !== 'web' && kind !== 'unknown' && via !== 'own-relay',
+      )
+      lane.close()
+    }
+  },
+)
+
 describe('Paired Remote Desktop relay admission', () => {
   const media: MediaConnection = {
     peers: {} as MediaConnection['peers'],
     stun: [],
     register: async () => null,
   }
+
+  it.each([
+    ['desktop', 'direct', true, true, true],
+    ['desktop', 'direct', false, false, true],
+    ['android', 'direct', true, true, false],
+    ['ios', 'direct', false, false, false],
+    ['desktop', 'own-relay', true, false, true],
+    ['harmonyos', 'official-relay', true, false, false],
+  ] as const)(
+    'filters simultaneous media and files requests for %s on %s with media available %s',
+    async (kind, acceptVia, available, capture, files) => {
+      const router = new DataLaneRouter()
+      const open = vi.fn<OpenRemoteDesktopLanePort>(async () => null)
+      const off = bridgeRemoteDesktopDataLane(router, open, vi.fn(), undefined, () =>
+        available ? media : null,
+      )
+      const meta = { viewerId: binding.viewerId, media: true, clipboardFiles: true }
+      await router.dispatch({
+        streamId: 1,
+        target: controlTarget,
+        device: { id: 'paired', name: 'Viewer', kind } as IncomingLaneRequest['device'],
+        via: acceptVia === 'direct' ? 'direct' : 'relay',
+        acceptVia,
+        initWindow: 262_144,
+        meta,
+        accept: vi.fn(),
+        reject: vi.fn(),
+      })
+      off()
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ meta: { ...meta, media: capture, clipboardFiles: files } }),
+      )
+    },
+  )
 
   it.each([
     [true, true],
@@ -352,13 +414,14 @@ describe('Paired Remote Desktop relay admission', () => {
       target: LaneTarget,
       ok: boolean,
       viewerId = binding.viewerId,
+      v = 1,
     ) => {
       await lane.send({
         type: 'lane.open',
         target,
         stream,
         initWindow: 262_144,
-        meta: { viewerId, rdSessionId: 'forged' },
+        meta: { viewerId, v, rdSessionId: 'forged' },
       })
       await received(lane, expect.objectContaining({ type: 'lane.ack', stream, ok }))
     }
@@ -367,20 +430,88 @@ describe('Paired Remote Desktop relay admission', () => {
     await open(3, { kind: 'plugin', pluginId: 'other', channel: 'rd/control' }, false)
     await open(5, videoTarget, false)
     await open(7, controlTarget, false, 'another')
+    const clip = { ...controlTarget, channel: 'rd/clip' }
+    const audio = { ...controlTarget, channel: 'rd/audio' }
     await open(9, controlTarget, true)
     await open(11, controlTarget, false)
     await open(13, videoTarget, false, 'another')
-    await open(15, videoTarget, true)
-    await open(17, videoTarget, false)
+    await open(15, clip, false)
+    await open(17, audio, false)
+    await open(19, videoTarget, true)
+    await open(21, videoTarget, false)
+    await open(23, clip, false, 'another')
+    await open(25, clip, false, binding.viewerId, 2)
+    await open(27, audio, false, 'another')
+    await open(29, clip, true)
+    await open(31, audio, true)
+    await open(33, clip, false)
+    await lane.send({
+      type: 'stream.cancel',
+      stream: 29,
+      error: { code: 'conflict', message: 'Interrupted frame' },
+    })
+    await open(35, clip, true)
+    await lane.send({ type: 'stream.cancel', stream: 31 })
+    await open(37, audio, true)
+    await lane.send({ type: 'stream.end', stream: 37 })
+    await received(lane, expect.objectContaining({ type: 'stream.cancel', stream: 37 }))
+    await open(39, audio, true)
+    await open(41, { ...controlTarget, channel: 'rd/other' }, false)
+    await open(43, clip, false)
     expect(rpc).not.toHaveBeenCalled()
     expect(wildcard).not.toHaveBeenCalled()
-    expect(env.opens.map((p) => p.channel)).toEqual(['rd/control', 'rd/video'])
+    expect(env.opens.map((p) => p.channel)).toEqual([
+      'rd/control',
+      'rd/video',
+      'rd/clip',
+      'rd/audio',
+      'rd/clip',
+      'rd/audio',
+      'rd/audio',
+    ])
     expect(env.opens[0]!.rdSessionId).toBeTruthy()
     expect(env.opens[0]!.rdSessionId).not.toBe('forged')
     expect(env.opens[0]!.rdSessionId).toBe(env.opens[1]!.rdSessionId)
     await lane.send({ type: 'stream.cancel', stream: 9 })
     await lane.closing
     expect(await (await env.connect(true, data)).answered).toBe(false)
+  })
+
+  describe.each(['rd/clip', 'rd/audio'])('%s', (channel) => {
+    it.each(['port', 'ack'])(
+      'leaves the other lane openable and retries after a failed %s',
+      async (failure) => {
+        let attempts = 0
+        const { lane } = await watch({
+          openRemoteDesktopLanePort: async ({ channel: requested }) => {
+            const fail = requested === channel && ++attempts === 1
+            if (fail && failure === 'port') return null
+            const [remote, main] = memoryPorts()
+            main.send({
+              type: 'lane.ack',
+              ok: !fail,
+              ...(fail && { error: { code: 'forbidden', message: 'Unavailable' } }),
+            })
+            return remote
+          },
+        })
+        const other = channel === 'rd/clip' ? 'rd/audio' : 'rd/clip'
+        for (const stream of [5, 7, 9]) {
+          await lane.send({
+            type: 'lane.open',
+            target: { ...controlTarget, channel: stream === 7 ? other : channel },
+            stream,
+            initWindow: 32_768,
+            meta: { viewerId: binding.viewerId, v: 1 },
+          })
+          await received(
+            lane,
+            expect.objectContaining({ type: 'lane.ack', stream, ok: stream !== 5 }),
+          )
+        }
+        expect(attempts).toBe(2)
+      },
+    )
   })
 
   it.each(['logout', 'unpair', 'withdrawal'])('releases on %s', async (cause) => {

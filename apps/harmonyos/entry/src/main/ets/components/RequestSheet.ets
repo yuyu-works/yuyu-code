@@ -224,7 +224,11 @@ export struct RequestSheet {
     if (this.activeIndex !== index) this.activeIndex = index;
     this.pauseIfMoved();
     if (IOS_PARITY_UI && !this.inlineCurrent) this.protectPager();
-    if (this.shownId === id) return;
+    if (this.shownId === id) {
+      // Start the tap guard when a new grant revision appears under the same pager item.
+      if (item?.request?.kind === 'bot_target_access') this.secondTap.show(this.answerIdOf(item), Date.now());
+      return;
+    }
     this.shownId = id;
     this.secondTap.show(this.shownAnswerId(), Date.now());
     this.justSaidExpanded = false;

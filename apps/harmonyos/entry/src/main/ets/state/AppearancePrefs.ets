@@ -51,14 +51,18 @@ export function desktopSoundKey(scope: string, hostId: string): string {
   return 'rd.a.' + scope + '.' + hostId;
 }
 
-export function desktopShortcutKey(scope: string, hostId: string, os: string): string {
-  return (os === 'mac' ? 'rd.m.' : 'rd.w.') + scope + '.' + hostId;
+export function desktopMuteKey(scope: string, hostId: string): string {
+  return 'rd.m.' + scope + '.' + hostId;
 }
 
-// The unpairing hook also forgets any local lists for older computers.
+export function desktopShortcutKey(scope: string, hostId: string, os: string): string {
+  return (os === 'mac' ? 'rd.km.' : 'rd.kw.') + scope + '.' + hostId;
+}
+
+// The unpairing hook also forgets mute choices and local shortcut lists for older computers.
 export function forgetDesktopSound(scope: string, hostId?: string): void {
-  const prefixes = [desktopSoundKey(scope, ''), desktopShortcutKey(scope, '', 'mac'),
-    desktopShortcutKey(scope, '', 'windows')];
+  const prefixes = [desktopSoundKey(scope, ''), desktopMuteKey(scope, ''),
+    desktopShortcutKey(scope, '', 'mac'), desktopShortcutKey(scope, '', 'windows')];
   if (hostId !== undefined) {
     for (const prefix of prefixes) deleteAppearancePref(prefix + hostId);
     return;

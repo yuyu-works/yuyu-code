@@ -15,8 +15,10 @@ export function ListedOtherPage(props: ListedPageProps) {
   switch (props.listing.kind) {
     case 'workflow':
       return <ListedFlowPage {...props} />
+    case 'bot-template':
+    case 'role':
     case 'card':
-      return MARKET_REPLY_CARDS ? (
+      return props.listing.kind === 'card' && MARKET_REPLY_CARDS ? (
         <ListedCardPage {...props} />
       ) : (
         <ItemFrame back={props.back}>

@@ -1,6 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { desktopPaste } from '../state/DesktopPasteboard';
-import type { RdNode, RemoteDesktopQuality } from '@yuyu/kit';
+import type { RdNode, RemoteDesktopInputEvent, RemoteDesktopQuality } from '@yuyu/kit';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import {
   DESKTOP_PANEL_SIDE, DESKTOP_TILE_GAP, desktopTileWidth,
@@ -129,7 +129,7 @@ export struct RemoteDesktopPanel {
   @Prop buttons: boolean;
   @Prop showsLatency: boolean;
   @Prop poor: boolean;
-  @Prop quality: RemoteDesktopQuality;
+  @Prop quality: RemoteDesktopQuality | undefined;
   @Prop zoomed: boolean;
   @Prop canRotate: boolean;
   @Prop canSwitch: boolean;
@@ -138,11 +138,15 @@ export struct RemoteDesktopPanel {
   @Prop canListen: boolean = false;
   @Prop listening: boolean = false;
   onSound: () => void = () => {};
+  @Prop canMuteThere: boolean = false;
+  @Prop mutedThere: boolean = false;
+  onMuteThere: () => void = () => {};
   @Prop nodes: DesktopNodeRow[] = [];
   @Prop automatic: boolean = false;
   onNode: (node?: RdNode) => void = () => {};
   onPaste: (read: DesktopPasteReader) => void = () => {};
   @Prop canPasteImage: boolean = false;
+  onInput: (event: RemoteDesktopInputEvent) => void = () => {};
   onShortcuts: (shown: boolean) => void = () => {};
   onLeave: () => void = () => {};
   onRotate: () => void = () => {};
@@ -182,10 +186,12 @@ export struct RemoteDesktopPanel {
   private tileWidth(): number {
     let count = 1;
     if (this.canRotate) count++;
-    if (this.live) count += this.canSwitch ? 2 : 1;
+    if (this.live) count++;
+    if (this.canSwitch) count++;
     if (this.privacyVisible) count++;
     if (this.live && this.control && this.canSpeak) count++;
     if (this.live && this.canListen) count++;
+    if (this.live && this.canMuteThere) count++;
     if (this.live && this.nodes.length > 0) count++;
     if (this.zoomed) count++;
     return desktopTileWidth(this.room, count, this.textScale);
@@ -195,7 +201,7 @@ export struct RemoteDesktopPanel {
   private async readPaste(active: () => boolean): Promise<DesktopPaste | undefined> {
     try {
       if (this.canPasteImage) {
-        return await desktopPaste((): boolean => active() && this.open && this.control && this.live, false);
+        return await desktopPaste((): boolean => active() && this.open && this.control, false);
       }
       const data = await pasteboard.getSystemPasteboard().getData();
       if (!active() || !this.open || !this.control || !this.live) return undefined;
@@ -206,9 +212,16 @@ export struct RemoteDesktopPanel {
       }
       return { text, shareable: data.getProperty().shareOption === pasteboard.ShareOption.CROSSDEVICE };
     } catch {
-      if (active() && this.open) showAppToast(this.copy().pasteFailed);
+      if (active() && this.open) showAppToast(this.canPasteImage ? this.copy().pasteUnavailable : this.copy().pasteFailed);
       return undefined;
     }
+  }
+
+  private pasteResult(result: PasteButtonOnClickResult): void {
+    if (!this.open || !this.live || !this.control) return;
+    if (result === PasteButtonOnClickResult.SUCCESS) {
+      this.onPaste((active: () => boolean): Promise<DesktopPaste | undefined> => this.readPaste(active));
+    } else if (this.canPasteImage) showAppToast(this.copy().pasteDenied);
   }
 
   // Pulls the panel back to where it came from, once what is in it cannot scroll that way.
@@ -304,7 +317,13 @@ export struct RemoteDesktopPanel {
             active: this.listening, onTap: (): void => this.onSound(),
           });
         }
-        if (this.live && this.canSwitch) {
+        if (this.live && this.canMuteThere) {
+          DesktopTile({
+            palette: this.palette, wide: this.tileWidth(), icon: 'volume-off', label: this.copy().muteRemote,
+            active: this.mutedThere, onTap: (): void => this.onMuteThere(),
+          });
+        }
+        if (this.canSwitch) {
           DesktopTile({
             palette: this.palette, wide: this.tileWidth(), icon: 'switch-display', label: this.copy().display,
             onTap: (): void => this.onSwitch(),
@@ -376,9 +395,7 @@ export struct RemoteDesktopPanel {
           .fontSize(14).maxFontScale(1.3).fontColor(this.palette.primaryInk).backgroundColor(this.palette.primaryBg)
           .constraintSize({ minHeight: 48 }).padding({ left: 16, right: 16 }).borderRadius(13)
           .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
-            if (result === PasteButtonOnClickResult.SUCCESS && this.open && this.live && this.control) {
-              this.onPaste((active: () => boolean): Promise<DesktopPaste | undefined> => this.readPaste(active));
-            }
+            this.pasteResult(result);
           });
       }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 14, right: 2 });
       Divider().color(this.palette.line);
@@ -478,7 +495,7 @@ export struct RemoteDesktopPanel {
             if (this.live) {
               this.Heading(this.copy().quality);
               DesktopSegments({
-                palette: this.palette, labels: this.qualities(), chosen: QUALITIES.indexOf(this.quality),
+                palette: this.palette, labels: this.qualities(), chosen: this.quality === undefined ? -1 : QUALITIES.indexOf(this.quality),
                 onChoose: (index: number): void => this.onQuality(QUALITIES[index]),
               });
             }

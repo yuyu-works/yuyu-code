@@ -89,6 +89,27 @@ async function until(predicate) {
   assert.fail('Timed out waiting for a data lane message');
 }
 
+test('only this authenticated data welcome enables desktop media on direct and punched paths', async t => {
+  for (const route of ['direct', 'p2p']) {
+    const { options, socket } = await fixture();
+    let response = welcome;
+    if (route === 'direct') {
+      options.host.addresses = [address('one.invalid')];
+      options.dialer.dialDirect = () => socket('rd', response);
+    } else options.openPeer = () => socket('rd', response);
+    for (const advertised of [true, false]) {
+      options.controlFeatures = ['data-lane', 'p2p-data'];
+      if (!advertised) options.controlFeatures.push('remote-desktop-media');
+      response = advertised ? { ...welcome, features: ['data-lane', 'remote-desktop-media'] } : welcome;
+      const lane = await ClientDataLane.dial(options);
+      t.after(() => lane.close());
+      assert.equal(lane.route, route);
+      assert.equal(lane.supportsMedia, advertised);
+      lane.close();
+    }
+  }
+});
+
 async function desktopLane(t, route = 'direct') {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
   const { options, socket, opened } = await fixture();
@@ -1303,4 +1324,30 @@ test('a later failed direct dial cannot turn a waiting node limit into a refusal
   const session = await result;
   assert.equal(session.viewerId, onChannel(peer, 'control').meta.viewerId);
   session.close();
+});
+
+test('queued clipboard sends are discarded before sealing and refund credit without closing the node', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: vectors.now });
+  const { options, opened } = await nodeFixture(t);
+  const lane = await ClientDataLane.dial(options, rdRequest);
+  t.after(() => lane.close());
+  const open = channel => lane.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_PLUGIN_ID, channel },
+    { meta: { viewerId: rdRequest.viewerId, v: 1 } });
+  const control = await open('rd/control'), video = await open('rd/video'), clip = await open('rd/clip');
+  const peer = opened[0], gate = Promise.withResolvers();
+  peer.blockWrites = gate.promise;
+  const busy = control.write(Uint8Array.of(1));
+  let live = true;
+  const credit = clip.sendCredit;
+  const frame = clip.write(Uint8Array.of(2), { current: () => live, partial: () => assert.fail() });
+  assert.equal(clip.sendCredit, credit - 1);
+  live = false;
+  gate.resolve();
+  await Promise.all([busy, frame]);
+  assert.equal(clip.sendCredit, credit);
+  await control.write(Uint8Array.of(3));
+  await clip.write(Uint8Array.of(4));
+  assert.deepEqual(peer.messages.filter(m => m.type === 'bytes').map(m => m.stream),
+    [control.id, control.id, clip.id]);
+  assert.equal(video.closed || peer.closed, false);
 });

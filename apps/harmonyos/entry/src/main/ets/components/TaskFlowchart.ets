@@ -5,7 +5,7 @@
 // and one that has not started the choice of who does it.
 
 import {
-  computeTaskFlowLayout, computeTaskStepFacts, modelNameOnly, isNoteOnlyReview, latestWorkflowRound, TASK_FLOW_BACK_LABEL_WIDTH, TASK_FLOW_END_SIZE,
+  actionableTaskNeeds, computeTaskFlowLayout, computeTaskStepFacts, modelNameOnly, isNoteOnlyReview, latestWorkflowRound, TASK_FLOW_BACK_LABEL_WIDTH, TASK_FLOW_END_SIZE,
   taskFlowEdgeLabelRect, taskFlowPageMetrics, workflowOutcomeName,
 } from '@yuyu/kit';
 import type {
@@ -251,7 +251,12 @@ struct FlowEnd {
 export struct TaskFlowchart {
   @ObjectLink store: AppStore;
   @Prop hostId: string = '';
-  @Prop @Watch('draw') taskView: TaskViewSummary;
+  @Link @Watch('draw') taskView: TaskViewSummary | undefined;
+  // A detail reply can arrive before the parent's first store notification.
+  readView?: () => TaskViewSummary | undefined;
+  private snapshot(): TaskViewSummary {
+    return (this.taskView ?? this.readView?.())!;
+  }
   @Prop rows: WorkflowStepRow[] = [];
   @Prop source: WorkflowSource;
   @Prop now: number = 0;
@@ -285,13 +290,14 @@ export struct TaskFlowchart {
   }
 
   private layout(): TaskFlowLayoutResult {
+    const snapshot = this.snapshot();
     const ends = this.ends();
-    if (this.laidOut !== undefined && this.laidFor === this.taskView && this.laidEnds === ends) return this.laidOut;
-    const workflow = this.taskView.fullWorkflow;
+    if (this.laidOut !== undefined && this.laidFor === snapshot && this.laidEnds === ends) return this.laidOut;
+    const workflow = snapshot.fullWorkflow;
     this.laidOut = workflow === undefined || workflow.steps.length === 0
       ? { width: 280, height: 180, nodes: [], ends: [], edges: [], outs: [] }
       : computeTaskFlowLayout(workflow, (): number => NODE_HEIGHT, taskFlowPageMetrics(ends));
-    this.laidFor = this.taskView;
+    this.laidFor = snapshot;
     this.laidEnds = ends;
     return this.laidOut;
   }
@@ -376,7 +382,7 @@ export struct TaskFlowchart {
   // MARK: Words
 
   private back(edge: TaskFlowEdge): WorkflowBackWords {
-    return workflowBackWords(this.taskView, edge, this.lang);
+    return workflowBackWords(this.snapshot(), edge, this.lang);
   }
 
   private backInk(edge: TaskFlowEdge): string {
@@ -392,13 +398,14 @@ export struct TaskFlowchart {
 
   private outName(out: TaskFlowOut): string {
     return out.outcomes.map((outcome: string): string =>
-      workflowOutcomeName(this.taskView, out.from, outcome, this.lang)).join(' / ');
+      workflowOutcomeName(this.snapshot(), out.from, outcome, this.lang)).join(' / ');
   }
 
   private reached(end: TaskEnd, from: string): boolean {
-    if (this.taskView.summary.end !== end) return false;
+    const snapshot = this.snapshot();
+    if (snapshot.summary.end !== end) return false;
     if (from.length === 0) return true;
-    const ended = (this.taskView.fullRounds ?? []).filter((round: RoundView): boolean => round.endedAt !== undefined);
+    const ended = (snapshot.fullRounds ?? []).filter((round: RoundView): boolean => round.endedAt !== undefined);
     return ended.length > 0 && ended[ended.length - 1].stepId === from;
   }
 
@@ -414,15 +421,16 @@ export struct TaskFlowchart {
 
   /** A review with only a note, or a step the person does: there is nothing else to open for these. */
   private needToAnswer(stepId: string): TaskNeedSummary | undefined {
-    const rounds = this.taskView.fullRounds ?? [];
-    return this.taskView.needs.find((need: TaskNeedSummary): boolean => need.stepId === stepId &&
+    const snapshot = this.snapshot();
+    const rounds = snapshot.fullRounds ?? [];
+    return actionableTaskNeeds(snapshot).find((need: TaskNeedSummary): boolean => need.stepId === stepId &&
       (need.kind === 'person' || (need.kind === 'review' &&
         isNoteOnlyReview(rounds.find((round: RoundView): boolean => round.id === need.roundId)))));
   }
 
   /** The words for a step's own model, which a narrow box leaves out. */
   private stepModelWords(stepId: string, narrow: boolean): ModelWords {
-    const pick = computeTaskStepFacts(this.taskView, stepId)?.pick;
+    const pick = computeTaskStepFacts(this.snapshot(), stepId)?.pick;
     if (narrow || pick === undefined || pick.model === null || pick.model.length === 0) {
       return modelNameOnly('');
     }
@@ -437,7 +445,7 @@ export struct TaskFlowchart {
     const row = this.rowOf(stepId);
     if (row?.look === 'unseen') return '';
     if (this.needToAnswer(stepId) !== undefined) return 'need';
-    if (latestWorkflowRound(this.taskView, stepId)?.sessionId) return 'session';
+    if (latestWorkflowRound(this.snapshot(), stepId)?.sessionId) return 'session';
     return row?.tap === 'pick' ? 'pick' : '';
   }
 
@@ -451,10 +459,10 @@ export struct TaskFlowchart {
   }
 
   private openStep(stepId: string): void {
-    const step = this.taskView.fullWorkflow?.steps.find((one: WorkflowStep): boolean => one.id === stepId);
+    const step = this.snapshot().fullWorkflow?.steps.find((one: WorkflowStep): boolean => one.id === stepId);
     switch (this.tapOf(stepId)) {
       case 'need': this.onOpenNeed(this.needToAnswer(stepId)!); break;
-      case 'session': this.onOpenSession(latestWorkflowRound(this.taskView, stepId)!.sessionId!); break;
+      case 'session': this.onOpenSession(latestWorkflowRound(this.snapshot(), stepId)!.sessionId!); break;
       case 'pick': if (step !== undefined) this.onPickStep(step); break;
       default: break;
     }
@@ -505,7 +513,7 @@ export struct TaskFlowchart {
 
   @Builder
   private WayLabel(edge: TaskFlowEdge) {
-    Text(edgeName(this.taskView, edge, this.lang))
+    Text(edgeName(this.snapshot(), edge, this.lang))
       .fontSize(11)
       .maxFontScale(1)
       .fontWeight(FontWeight.Medium)
@@ -554,7 +562,7 @@ export struct TaskFlowchart {
         FlowPill({
           icon: workflowSourceIcon(this.source.kind), who: this.source.session?.agentId ?? '',
           name: workflowSourceName(this.source, this.lang),
-          does: this.taskView.summary.status === 'done' && this.source.kind === 'here'
+          does: this.snapshot().summary.status === 'done' && this.source.kind === 'here'
             ? returnCopy(this.lang).got : returnCopy(this.lang).takes,
           widest: this.layout().ends.length > 1 ? 232 : PILL_WIDE, opens: this.source.session !== undefined,
           palette: this.palette, isDark: this.isDark, onTap: (): void => this.onOpenSource(),
@@ -583,7 +591,7 @@ export struct TaskFlowchart {
   }
 
   private pillKey(): string {
-    return JSON.stringify(this.source) + this.taskView.summary.status + this.lang + this.isDark;
+    return JSON.stringify(this.source) + this.snapshot().summary.status + this.lang + this.isDark;
   }
 
   build() {

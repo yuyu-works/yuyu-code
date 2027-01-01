@@ -36,6 +36,7 @@ export interface ContextBreakdown {
   model?: string;
   used: number;
   size: number;
+  autoCompactWindow?: number;
   categories: ContextCategory[];
   lists: ContextList[];
   observedAt: number;
@@ -153,10 +154,13 @@ export function parseContextBreakdown(raw: Object | null | undefined): ContextBr
     }
   }
   const model = asString(row.model);
+  const rawCompact = asNumber(row.autoCompactWindow);
+  const autoCompactWindow = rawCompact !== undefined && rawCompact > 0 ? Math.round(rawCompact) : undefined;
   return {
     model: model.length > 0 ? model : undefined,
     used: Math.max(0, Math.round(used)),
     size: Math.max(0, Math.round(size)),
+    autoCompactWindow,
     categories,
     lists,
     observedAt: asNumber(row.observedAt) ?? 0,

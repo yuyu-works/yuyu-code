@@ -666,6 +666,8 @@ export type PushEvent =
   | {
       kind: 'permission'
       sessionId: string
+      /** The workflow task that needs the user, whose step the session is. */
+      taskId?: string
       sideSessionId?: string
       agentId?: string
       requestId?: string
@@ -678,6 +680,8 @@ export type PushEvent =
   | {
       kind: 'turn-ended'
       sessionId: string
+      /** The workflow task that ended, whose step the session is. */
+      taskId?: string
       sideSessionId?: string
       agentId?: string
       workedMs?: number
@@ -721,7 +725,7 @@ export type PushEvent =
   /** A device joined the host, which the device may remove. */
   | { kind: 'device-joined'; deviceId: string }
   /** Removes the notification of the same tag, which no longer applies. */
-  | { kind: 'withdraw'; sessionId?: string }
+  | { kind: 'withdraw'; sessionId?: string; inboxItemId?: string }
   /** A Live Activity's state: how many requests wait, and the session of the latest. */
   | {
       kind: 'waiting'

@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,10 +52,16 @@ import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.mergingBalance
+import com.anzhiyu.yuyucode.android.app.mergingBalances
+import com.anzhiyu.yuyucode.android.ui.usage.PreviousReading
+import com.anzhiyu.yuyucode.android.ui.usage.words
+import com.anzhiyu.yuyucode.android.ui.usage.trU
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.failureWords
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.AgentMark
+import com.anzhiyu.yuyucode.android.theme.ProviderMark
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -70,6 +77,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.client.ProviderSaveOutcome
@@ -87,7 +95,6 @@ import com.anzhiyu.yuyucode.kit.client.modelEnabledEdit
 import com.anzhiyu.yuyucode.kit.client.providerPresets
 import com.anzhiyu.yuyucode.kit.client.providerSettingEdit
 import com.anzhiyu.yuyucode.kit.client.rebasedAddress
-import com.anzhiyu.yuyucode.kit.client.refreshProviderBalance
 import com.anzhiyu.yuyucode.kit.client.removeModelEdit
 import com.anzhiyu.yuyucode.kit.client.syncProviderModels
 import com.anzhiyu.yuyucode.kit.client.testProvider
@@ -95,6 +102,9 @@ import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.AgentProvidersConfig
 import com.anzhiyu.yuyucode.kit.model.DiscoveredConfigProvider
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
+import com.anzhiyu.yuyucode.kit.model.BalanceScope
+import com.anzhiyu.yuyucode.kit.model.balanceScope
+import com.anzhiyu.yuyucode.kit.model.usageMoney
 import com.anzhiyu.yuyucode.kit.model.ProviderAuthKind
 import com.anzhiyu.yuyucode.kit.model.ProviderConnectionState
 import com.anzhiyu.yuyucode.kit.model.ProviderCreateInput
@@ -117,6 +127,7 @@ import com.anzhiyu.yuyucode.kit.model.ProviderTestOutcome
 import com.anzhiyu.yuyucode.kit.model.ProviderTestResult
 import com.anzhiyu.yuyucode.kit.model.ProviderUpdatePatch
 import com.anzhiyu.yuyucode.kit.model.ResolvedProviderImport
+import com.anzhiyu.yuyucode.kit.model.consoleInText
 
 /**
  * Model Providers management screen for one computer (`g11-computers`).
@@ -165,7 +176,7 @@ fun ModelProvidersScreen(
         loading = true
         error = null
         runCatchingActive {
-            providers = host.client.listProviders()
+            providers = host.client.listProviders().mergingBalances(host.state.value.providers)
             discovered = runCatchingActive { host.client.discoverConfigProviders() }.getOrDefault(emptyList())
             agentConfigs = runCatchingActive { host.client.listAllAgentProviders() }.getOrDefault(agentConfigs)
             if (presets == null) {
@@ -263,6 +274,9 @@ fun ModelProvidersScreen(
                             unimportedDiscovered.forEachIndexed { idx, disc ->
                                 if (idx > 0) HostCardDivider()
                                 val importing = importingId == disc.id
+                                val matched = presets?.presets?.firstOrNull { it.id == disc.matchedPresetId }
+                                val providerName = matched?.displayName(YuyuStrings.isChinese())
+                                    ?: disc.matchedPresetName ?: disc.effectiveHostLabel
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -281,7 +295,7 @@ fun ModelProvidersScreen(
                                     }
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
-                                            text = disc.matchedPresetName ?: disc.effectiveHostLabel,
+                                            text = providerName,
                                             style = YuyuType.rowTitle,
                                             color = colors.ink,
                                             maxLines = 1,
@@ -315,7 +329,7 @@ fun ModelProvidersScreen(
                                                             ProviderImportInput(
                                                                 agentId = disc.agentId,
                                                                 discoveredId = disc.id,
-                                                                name = disc.matchedPresetName ?: disc.effectiveHostLabel,
+                                                                name = providerName,
                                                                 bindAgent = false,
                                                             ),
                                                         )
@@ -437,6 +451,18 @@ fun ModelProvidersScreen(
     }
 }
 
+internal val HostModelProvider.hasBalanceError get() = !balance?.error.isNullOrEmpty()
+
+internal fun HostModelProvider.providerBalanceLabel(isZh: Boolean): String? {
+    // Invalid keys and failed auto detection can still carry the last amount.
+    if (hasBalanceError) return ProviderFormat.balance(balance)?.let { trU(isZh, "Last $it", "上次 $it") }
+    val reading = usageMoney(isLocal, balanceSpec?.reader, balance)
+    if (reading.kind == "unlimited") return trU(isZh, "Unlimited", "不限额")
+    val value = reading.amount ?: reading.left ?: return null
+    val text = ProviderFormat.money(value, reading.currency ?: return null)
+    return if (reading.left != null) trU(isZh, "Key quota $text", "密钥额度 $text") else text
+}
+
 @Composable
 private fun ProviderListRow(
     provider: HostModelProvider,
@@ -449,7 +475,7 @@ private fun ProviderListRow(
         ProviderConnectionState.AUTH_ERROR, ProviderConnectionState.ERROR, ProviderConnectionState.UNREACHABLE -> colors.dangerStrong
         ProviderConnectionState.UNKNOWN -> colors.faint
     }
-    val balanceLabel = ProviderFormat.balance(provider.balance)
+    val balanceLabel = provider.providerBalanceLabel(YuyuStrings.isChinese())
     val subtitle = buildList {
         provider.endpoints.primaryHost?.let { add(it) }
         add(YuyuStrings.tf("%lld models", provider.enabledModelsCount))
@@ -471,7 +497,7 @@ private fun ProviderListRow(
                 .background(colors.subtle),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuIconView(icon = YuyuIcon.Chip, size = 18.dp, tint = colors.ink2)
+            ProviderMark(provider, size = 20.dp)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -511,8 +537,8 @@ private fun ProviderListRow(
         if (balanceLabel != null) {
             YuyuTag(
                 text = balanceLabel,
-                color = colors.success,
-                background = colors.successTint,
+                color = if (provider.hasBalanceError) colors.warning else colors.success,
+                background = if (provider.hasBalanceError) colors.warningTint else colors.successTint,
             )
         }
         YuyuIconView(icon = YuyuIcon.ChevronRight, size = 16.dp, tint = colors.faint)
@@ -603,7 +629,7 @@ fun ModelProviderDetailScreen(
     suspend fun reload() {
         loading = provider == null
         try {
-            show(host.providerSaves.read(providerId))
+            show(host.providerSaves.read(providerId)?.mergingBalance(host.providerById(providerId)))
             bindingsMap = runCatching { host.client.listAllAgentProviders() }.getOrDefault(bindingsMap)
             error = null
         } catch (e: CancellationException) {
@@ -715,7 +741,7 @@ fun ModelProviderDetailScreen(
                                     .background(colors.subtle),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                YuyuIconView(icon = YuyuIcon.Chip, size = 22.dp, tint = colors.ink)
+                                ProviderMark(p, size = 28.dp)
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(text = p.name, style = YuyuType.navTitle, color = colors.ink)
@@ -845,7 +871,11 @@ fun ModelProviderDetailScreen(
                 // Balance section
                 if (p.balanceSpec != null || p.balance != null) {
                     item(key = "prov_balance") {
-                        YuyuSectionHeader(title = YuyuStrings.t("Balance"))
+                        val reader = p.balanceSpec?.reader
+                        val billing = balanceScope(reader, p.balance)
+                        val reading = usageMoney(p.isLocal, reader, p.balance, billing)
+                        YuyuSectionHeader(title = if (billing == BalanceScope.KEY) words("Available key quota", "密钥可用额度")
+                            else YuyuStrings.t("Balance"))
                         Spacer(Modifier.height(4.dp))
                         YuyuCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -855,12 +885,15 @@ fun ModelProviderDetailScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = ProviderFormat.balance(p.balance) ?: YuyuStrings.t("Unavailable"),
+                                        text = if (reading.kind == "unlimited") words("Unlimited", "不限额")
+                                            else ProviderFormat.balance(p.balance) ?: YuyuStrings.t("Unavailable"),
                                         style = YuyuType.navTitle.tabular,
                                         color = colors.ink,
                                     )
                                     p.balance?.error?.takeIf { it.isNotBlank() }?.let { errText ->
-                                        Text(text = errText, style = YuyuType.facts, color = colors.dangerStrong)
+                                        if (reading.old != null) PreviousReading(reading.at)
+                                        Text(text = if (errText == "unavailable") words("Read failed", "这次没读到") else errText,
+                                            style = YuyuType.facts, color = colors.dangerStrong)
                                     }
                                 }
                                 if (refreshingBalance) {
@@ -873,11 +906,13 @@ fun ModelProviderDetailScreen(
                                         onClick = {
                                             refreshingBalance = true
                                             scope.launch {
-                                                runCatching {
-                                                    val updatedBal = host.client.refreshProviderBalance(p.id)
-                                                    provider = provider?.copy(balance = updatedBal)
-                                                }.onFailure { error = failureWords(it, host.state.value.name) }
-                                                refreshingBalance = false
+                                                try {
+                                                    val reading = host.refreshUsageBalance(p)
+                                                    if (reading == null) error = words("Read failed", "这次没读到")
+                                                    else if (provider == p) provider = p.copy(balance = reading)
+                                                } finally {
+                                                    refreshingBalance = false
+                                                }
                                             }
                                         },
                                     )
@@ -1410,13 +1445,17 @@ private fun AddModelProviderSheet(
     val scope = rememberCoroutineScope()
 
     val presetsList = presetsState?.presets.orEmpty()
-    val resolvedImport = remember(initialImport, presetsList) {
-        initialImport?.let { ProviderImportGuard.resolveImport(it, presetsList) }
+    val _lang = LocalLanguageVersion.current
+    val chinese = YuyuStrings.isChinese()
+    val resolvedImport = remember(initialImport, presetsList, chinese) {
+        initialImport?.let { ProviderImportGuard.resolveImport(it, presetsList, chinese) }
     }
 
     var step by remember(initialImport) { mutableStateOf(if (initialImport != null) 1 else 0) }
     var selectedPreset by remember(initialImport) { mutableStateOf(resolvedImport?.verifiedPreset) }
-    var name by remember(initialImport) { mutableStateOf(resolvedImport?.name.orEmpty()) }
+    // Only the default follows the app language. Keep explicit link names and edits verbatim.
+    var nameOverride by remember(initialImport) { mutableStateOf(initialImport?.name) }
+    val name = nameOverride ?: selectedPreset?.displayName(chinese) ?: resolvedImport?.name.orEmpty()
     var apiKey by remember(initialImport) { mutableStateOf(resolvedImport?.apiKey.orEmpty()) }
     var authKind by remember(initialImport) {
         mutableStateOf(resolvedImport?.authKind ?: ProviderAuthKind.BEARER)
@@ -1450,7 +1489,6 @@ private fun AddModelProviderSheet(
         val verified = resolved.verifiedPreset ?: return@LaunchedEffect
         if (selectedPreset == null && !endpointsEdited) {
             selectedPreset = verified
-            if (name.isBlank()) name = resolved.name
             if (initialImport?.authKind == null) authKind = resolved.authKind
             if (anthropicUrl.isBlank()) anthropicUrl = resolved.endpoints.anthropic.orEmpty()
             if (chatUrl.isBlank()) chatUrl = resolved.endpoints.chat.orEmpty()
@@ -1518,7 +1556,7 @@ private fun AddModelProviderSheet(
         addressChanged()
         apiKey = ""
         selectedPreset = preset
-        name = preset?.name.orEmpty()
+        nameOverride = if (preset == null) "" else null
         authKind = preset?.authKind ?: ProviderAuthKind.BEARER
         anthropicUrl = preset?.endpoints?.anthropic.orEmpty()
         chatUrl = preset?.endpoints?.chat.orEmpty()
@@ -1554,9 +1592,12 @@ private fun AddModelProviderSheet(
                 Text(
                     text = when (step) {
                         0 -> YuyuStrings.t("Add model provider")
-                        1 -> YuyuStrings.t("Configure endpoint")
+                        1 -> effectivePreset?.displayName(chinese) ?: YuyuStrings.t("Configure endpoint")
                         else -> YuyuStrings.t("Agents and models")
                     },
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     style = YuyuType.navTitle,
                     color = colors.ink,
                 )
@@ -1604,10 +1645,17 @@ private fun AddModelProviderSheet(
                                     YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
                                         list.forEachIndexed { idx, preset ->
                                             if (idx > 0) HostCardDivider()
+                                            val label = preset.displayName(chinese)
                                             HostNavRow(
-                                                title = preset.name,
-                                                subtitle = preset.endpoints.primaryHost ?: YuyuStrings.tf("%lld models", preset.models.size),
-                                                icon = YuyuIcon.Chip,
+                                                title = label,
+                                                subtitle = preset.displayDescription(chinese)?.takeIf { it.isNotEmpty() }
+                                                    ?: preset.endpoints.primaryHost
+                                                    ?: YuyuStrings.tf("%lld models", preset.models.size),
+                                                leading = {
+                                                    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                                                        ProviderMark(label, preset.icon, preset.id, cat == ProviderPresetCategory.LOCAL)
+                                                    }
+                                                },
                                                 onClick = { applyPreset(preset) },
                                             )
                                         }
@@ -1630,7 +1678,7 @@ private fun AddModelProviderSheet(
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 HostTextField(
                                     value = name,
-                                    onValueChange = { name = it },
+                                    onValueChange = { nameOverride = it },
                                     placeholder = YuyuStrings.t("Provider name"),
                                 )
                                 HostTextField(
@@ -1644,6 +1692,7 @@ private fun AddModelProviderSheet(
                                     mono = true,
                                     secret = true,
                                 )
+                                if (effectivePreset != null) ProviderKeyLink(effectivePreset, chinese)
                                 YuyuSegmentedControl(
                                     options = listOf(
                                         ProviderAuthKind.BEARER to "Bearer",
@@ -1897,6 +1946,23 @@ private fun AddModelProviderSheet(
     }
 }
 
+@Composable
+private fun ProviderKeyLink(preset: ProviderPreset, chinese: Boolean) {
+    val url = preset.keyUrl ?: return
+    val safe = remember(url) {
+        runCatching {
+            val uri = java.net.URI(url)
+            uri.scheme == "https" && !uri.host.isNullOrEmpty() && uri.userInfo == null
+        }.getOrDefault(false)
+    }
+    if (!safe) return
+    val context = LocalContext.current
+    val console = consoleInText(preset.displayConsoleName(chinese), chinese)
+    TextButton(onClick = { openExternalUrl(context, url) }) {
+        Text(if (chinese) "去${console}获取 API 密钥" else "Get an API key from $console")
+    }
+}
+
 /**
  * Verification and warning banners shown when importing a provider from a link or configuring
  * endpoints that diverge from an official preset or use unencrypted `http://`.
@@ -1913,15 +1979,16 @@ private fun ProviderImportVerificationBanners(
     val mismatched = assessment.mismatchedPreset
 
     if (mismatched != null) {
+        val label = mismatched.displayName(YuyuStrings.isChinese())
         val officialHosts = assessment.expectedOfficialHosts.joinToString(", ")
         val actualAddresses = assessment.endpointUrls.joinToString("\n")
         ProviderImportNoticeCard(
             tone = "warn",
             icon = YuyuIcon.Alert,
-            title = YuyuStrings.tf("Address does not match %@", mismatched.name),
+            title = YuyuStrings.tf("Address does not match %@", label),
             body = buildString {
                 if (officialHosts.isNotEmpty()) {
-                    append(YuyuStrings.tf("Official %@ host: %@", mismatched.name, officialHosts))
+                    append(YuyuStrings.tf("Official %@ host: %@", label, officialHosts))
                     append('\n')
                 }
                 append(

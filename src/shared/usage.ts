@@ -120,6 +120,8 @@ export interface HourUsage extends TokenParts {
 }
 
 export interface UsageSummary {
+  /** None of the reporting computers could read the usage store. */
+  unavailable?: true
   days: DayUsage[]
   /** The clock request's range by hour of the day; empty when none was asked. */
   clock: HourUsage[]

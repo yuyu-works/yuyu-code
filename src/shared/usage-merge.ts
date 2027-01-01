@@ -35,6 +35,7 @@ export function mergeSummaries(summaries: readonly UsageSummary[]): UsageSummary
     }
   }
   return {
+    ...(summaries.every((s) => s.unavailable) ? { unavailable: true } : {}),
     days: mergeRows(
       summaries.map((s) => s.days),
       (row) => `${row.day}\n${row.agentId}`,

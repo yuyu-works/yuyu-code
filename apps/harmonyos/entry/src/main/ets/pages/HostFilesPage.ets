@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import type { HostFolderCrumb, HostFsEntry, HostFsRoot } from '@yuyu/kit';
+import { isValidNewFolderName } from '@yuyu/kit';
 import { copyPlainText } from '../components/BotV2Parts';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -15,6 +16,7 @@ import { gitFilesCopy, GitFilesCopy } from '../theme/GitFilesStrings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
+import { minTouchRegion } from '../theme/TouchRegion';
 import { scaledFont } from '../theme/Typography';
 import type { FileDraftItem } from '../state/FileDrafts';
 import { confirmFileDrafts, FileDraftReview, FileEditorPage } from './FileEditorPage';
@@ -47,6 +49,10 @@ function fileSize(size: number): string {
   return (size / 1048576).toFixed(1) + ' MB';
 }
 
+interface ErrorWithCode {
+  code?: string;
+}
+
 @Component
 export struct HostFilesPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -77,11 +83,13 @@ export struct HostFilesPage {
   @State private progressValue: number = -1;
   @State private packing: boolean = false;
   private exporter?: HostFileExport;
+  private retryAction?: () => void;
   @State private localError: string = '';
 
   aboutToAppear(): void { this.openHost(); }
 
   private closeExports(): void {
+    this.retryAction = undefined;
     this.exporter?.close();
     this.exporter = undefined;
     this.progressValue = -1;
@@ -101,6 +109,10 @@ export struct HostFilesPage {
     this.draftRevision = this.store.fileDraftRevision;
     this.reviewOpen = false;
     this.reviewItems = [];
+    this.closeExports();
+    this.localError = '';
+    this.reading = false;
+    this.naming = false;
     this.files?.close();
     this.editing = false;
     this.selected = null;
@@ -212,6 +224,7 @@ export struct HostFilesPage {
 
   private upload(): void {
     this.localError = '';
+    this.retryAction = undefined;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     void this.model().upload((): Promise<HostUpload | undefined> => pickHostUpload(context),
       (action: FileQuestion, path: string): Promise<boolean> => this.confirm(action, path));
@@ -220,13 +233,19 @@ export struct HostFilesPage {
   private async download(entry: HostFsEntry | null, action: HostFileAction | 'archive'): Promise<void> {
     const files = this.files;
     if (!files || files.busy || this.reading || !files.listed || !this.store.hostOnline(this.hostId)) return;
-    if (entry && (!files.entries.includes(entry) || !entry.readable || directory(entry) !== (action === 'archive'))) return;
+    if (entry && (!files.entries.includes(entry) || !entry.readable || directory(entry) !== (action === 'archive') ||
+      (action !== 'archive' && entry.targetKind === 'broken'))) return;
     const path = files.path;
     const exporter = this.exporter ?? new HostFileExport();
     this.exporter = exporter;
+    this.retryAction = undefined;
     const current = (): boolean => this.exporter === exporter && files === this.files && files.path === path &&
       (!entry || files.entries.includes(entry));
     this.localError = '';
+    if (files.error) {
+      files.error = '';
+      this.revision++;
+    }
     this.reading = true;
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -235,14 +254,34 @@ export struct HostFilesPage {
       let error = '';
       if (action === 'archive') {
         error = await exporter.saveFolder(context, this.store, this.hostId, entry?.path ?? path, undefined, current, progress);
+        if (current() && !error && files.error) {
+          files.error = '';
+          this.revision++;
+        }
       } else if (entry) {
         const guard = this.store.hostWriteGuard(this.hostId);
+        let started = false;
         error = await exporter.run(context, entry.name, action, (): boolean => current() && guard(), progress,
-          (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => files.download(entry, sink, task));
+          (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => {
+            started = true;
+            return files.download(entry, sink, task);
+          });
+        if (current() && started && !error && (files.error === 'fileChanged' || files.error === 'timeout' ||
+          files.error === 'incomplete' || files.error === 'busy' || files.error === 'offline')) {
+          this.retryAction = (): void => {
+            if (current() && this.store.hostOnline(this.hostId)) void this.download(entry, action);
+          };
+        }
       }
-      if (current()) this.localError = error;
+      if (current()) {
+        if (error) this.retryAction = undefined;
+        this.localError = error;
+      }
     } catch {
-      if (current()) this.localError = 'offline';
+      if (current()) {
+        this.retryAction = undefined;
+        this.localError = 'offline';
+      }
     } finally {
       if (current()) {
         this.progressValue = -1;
@@ -255,6 +294,7 @@ export struct HostFilesPage {
     const files = this.model();
     if (files.busy || this.reading || !files.entries.includes(entry)) return;
     this.localError = '';
+    this.retryAction = undefined;
     this.reading = true;
     try {
       const io = files.editor(entry, true);
@@ -266,11 +306,38 @@ export struct HostFilesPage {
       this.editing = true;
     } catch (error) {
       if (files === this.files && files.entries.includes(entry)) {
-        this.localError = (error as Error).message;
+        const msg = (error as Error).message;
+        const code = (error as ErrorWithCode).code;
+        this.localError = msg;
+        if (msg !== 'readOnly' && msg !== 'forbidden' && msg !== 'not_found' &&
+          code !== 'forbidden' && code !== 'not_found') {
+          this.retryAction = (): void => {
+            if (files === this.files && files.entries.includes(entry) && this.store.hostOnline(this.hostId)) {
+              void this.edit(entry);
+            }
+          };
+        } else {
+          this.retryAction = undefined;
+        }
         this.reviewDraft(entry);
       }
     } finally {
       if (files === this.files && files.entries.includes(entry)) this.reading = false;
+    }
+  }
+
+  private canRetryError(): boolean {
+    if (!this.errorText() || this.model().loading || this.model().busy || this.reading) return false;
+    if (this.retryAction !== undefined) return true;
+    return !this.localError && !this.model().listed && this.model().error.length > 0;
+  }
+
+  private runRetry(): void {
+    if (!this.store.hostOnline(this.hostId) || !this.canRetryError()) return;
+    if (this.retryAction !== undefined) {
+      this.retryAction();
+    } else if (!this.localError && !this.model().listed && this.model().error.length > 0) {
+      void this.model().list(this.model().path);
     }
   }
 
@@ -284,6 +351,7 @@ export struct HostFilesPage {
   private openName(entry: HostFsEntry | null): void {
     if (entry !== null && !this.model().entries.includes(entry)) return;
     this.localError = '';
+    this.retryAction = undefined;
     this.selected = entry;
     this.draft = entry?.name ?? '';
     this.naming = true;
@@ -314,6 +382,7 @@ export struct HostFilesPage {
     items.push({ value: copy.rename, action: (): void => this.openName(entry) });
     items.push({ value: copy.deleteAction, action: (): void => {
       this.localError = '';
+      this.retryAction = undefined;
       void this.model().remove(entry,
         (action: FileQuestion, path: string, reason?: string, items?: FileDraftItem[]): Promise<boolean> =>
           this.confirm(action, path, reason, items));
@@ -328,9 +397,15 @@ export struct HostFilesPage {
     });
   }
 
+  private canSubmitName(): boolean {
+    return this.selected === null ? isValidNewFolderName(this.draft) : this.draft.trim().length > 0;
+  }
+
   private submitName(): void {
-    if (!this.naming || !this.draft.trim()) return;
+    if (!this.naming || !this.canSubmitName()) return;
     this.naming = false;
+    this.localError = '';
+    this.retryAction = undefined;
     void this.model().name(this.selected, this.draft,
       (action: FileQuestion, path: string, reason?: string, items?: FileDraftItem[]): Promise<boolean> =>
         this.confirm(action, path, reason, items));
@@ -355,7 +430,7 @@ export struct HostFilesPage {
           .backgroundColor(this.palette.subtle).onClick((): void => { this.naming = false; });
         Button(this.selected === null ? this.copy().create : this.copy().rename)
           .layoutWeight(1).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
-          .enabled(this.draft.trim().length > 0)
+          .enabled(this.canSubmitName())
           .onClick((): void => this.submitName());
       }.width('100%').flexShrink(0);
     }.padding(20).width('100%').backgroundColor(this.palette.card);
@@ -413,6 +488,7 @@ export struct HostFilesPage {
             .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
             .onClick((): void => {
               this.localError = '';
+              this.retryAction = undefined;
               void this.files?.startSession({ filter: this.filter, firstIndex: this.firstIndex }, this.onNewSession);
             });
           Button(this.copy().copyPath).height(34).fontSize(14).fontColor(this.palette.control)
@@ -436,6 +512,20 @@ export struct HostFilesPage {
   }
 
   @Builder
+  private TruncationNotice() {
+    Text(this.truncationText()).fontSize(13).fontColor(this.palette.ink2).width('100%').padding(14);
+  }
+
+  private truncationText(): string {
+    const copy = hostFilesCopy(this.strings.language);
+    const files = this.model();
+    const total = files.total;
+    const text = total !== undefined && total > files.entries.length ?
+      copy.hostTruncatedTotal.replace('{total}', String(total)) : copy.hostTruncated;
+    return text.replace('{count}', String(files.entries.length));
+  }
+
+  @Builder
   private Listing() {
     List({ initialIndex: Math.min(this.firstIndex, Math.max(0, this.rows.totalCount() - 1)) }) {
       LazyForEach(this.rows, (entry: HostFsEntry) => {
@@ -454,9 +544,14 @@ export struct HostFilesPage {
                 Text(fileSize(entry.size)).fontSize(12).fontColor(this.palette.ink3);
               }
             }.height(52).layoutWeight(1).onClick((): void => {
-              if (!entry.readable) this.localError = 'forbidden';
-              else if (directory(entry)) void this.model().list(entry.path);
-              else void this.download(entry, 'preview');
+              if (!entry.readable) {
+                this.localError = 'forbidden';
+                this.retryAction = undefined;
+              } else if (directory(entry)) {
+                void this.model().list(entry.path);
+              } else {
+                void this.download(entry, 'preview');
+              }
             });
             Row() { YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink2 }); }
               .width(44).height(52).justifyContent(FlexAlign.Center)
@@ -464,6 +559,9 @@ export struct HostFilesPage {
           }.padding({ left: 14 }).width('100%');
         }
       }, (entry: HostFsEntry): string => this.rows.revision + ':' + entry.path);
+      if (this.model().truncated) {
+        ListItem() { this.TruncationNotice(); }
+      }
     }.layoutWeight(1).width('100%').backgroundColor(this.palette.card).borderRadius(14)
       .onScrollIndex((first: number): void => { this.firstIndex = Math.max(0, first); })
       .divider({ strokeWidth: 0.5, color: this.palette.lineSubtle, startMargin: 44 });
@@ -509,7 +607,20 @@ export struct HostFilesPage {
               .padding(10).backgroundColor(this.palette.card).borderRadius(10).width('100%');
           }
           if (this.errorText()) {
-            Text(this.errorText()).fontColor(this.palette.dangerStrong).fontSize(14).width('100%');
+            Row({ space: 12 }) {
+              Text(this.errorText()).fontColor(this.palette.dangerStrong).fontSize(14).layoutWeight(1);
+              if (this.canRetryError()) {
+                Button(hostAdminStrings(this.strings.language).retry)
+                  .constraintSize({ minHeight: 36 })
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .responseRegion(minTouchRegion(36))
+                  .fontSize(14)
+                  .fontColor(this.store.hostOnline(this.hostId) ? this.palette.control : this.palette.disabled)
+                  .backgroundColor(this.palette.controlTint)
+                  .enabled(this.store.hostOnline(this.hostId))
+                  .onClick((): void => this.runRetry());
+              }
+            }.width('100%').alignItems(VerticalAlign.Center);
           }
           if (this.progressValue < 0 && (this.model().loading || this.model().busy || this.reading)) {
             Text(this.model().loading ? hostAdminStrings(this.strings.language).loading : hostFilesCopy(this.strings.language).hostWorking)
@@ -527,14 +638,13 @@ export struct HostFilesPage {
                 this.revision++;
               });
           }
-          if (this.model().truncated) {
-            Text(hostFilesCopy(this.strings.language).hostTruncated.replace('{count}', String(this.model().entries.length)))
-              .fontSize(13).fontColor(this.palette.ink2).width('100%');
-          }
           if (this.model().listed && this.rows.totalCount() === 0) {
             Text(this.filter.trim() ? hostFilesCopy(this.strings.language).hostNoMatch
               : hostFilesCopy(this.strings.language).hostEmpty)
               .fontSize(14).fontColor(this.palette.ink3).padding(24);
+            if (this.model().truncated) {
+              this.TruncationNotice();
+            }
           } else if (this.model().listed) {
             this.Listing();
           }

@@ -152,7 +152,6 @@ struct WorkflowsPage: View {
             }
             .opacity(entry.isEnabled ? 1 : 0.6)
           }
-          .disabled(entry.workflow == nil)
         } else {
           VStack(alignment: .leading, spacing: 1) {
             if let name = row.name, !name.isEmpty {

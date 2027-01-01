@@ -69,8 +69,7 @@ public struct NotificationChoices: Codable, Hashable, Sendable {
   public var muted: [String] = []
   /// A Kettu update is ready on the host. Nil from a host that does not send it.
   public var updates: Bool?
-  /// A plan limit window reached 90%, was used up, or reset after it was. Nil from a host that
-  /// does not send it.
+  /// A plan limit window reached 90%, was used up, or reset. Nil until explicitly set.
   public var planLimits: Bool?
   /// Absent until a computer offers subscription alerts to this device.
   public var subscriptionExpiry: Bool?
@@ -169,6 +168,8 @@ public struct NotificationsUpdate: Hashable, Sendable {
 /// What a host answers `notifications.get` and `notifications.set` with.
 public struct NotificationsState: Hashable, Sendable {
   public var choices: NotificationChoices
+  /// Hosts since 0.2.14 accept the switch but omit it until this device sets it.
+  public let offersPlanLimits: Bool
   /// Whether the host has a target for this device, and which Live Activity tokens.
   public var hasTarget: Bool
   public var hasActivityStart: Bool
@@ -197,6 +198,7 @@ public struct NotificationsState: Hashable, Sendable {
       choices.subscriptionExpiry = nil
     }
     self.choices = choices
+    offersPlanLimits = choices.planLimits != nil || YuyuHostVersion.knownSince(hostVersion, "0.2.14")
     hasTarget = apns
     hasActivityStart = start
     hasActivityUpdate = update
@@ -206,6 +208,37 @@ public struct NotificationsState: Hashable, Sendable {
     self.signedIn = signedIn
     hostId = id
     hostKey = key
+  }
+
+  public func fromSwitchUpdate(_ update: NotificationsUpdate, on: Bool, before: [String]) -> NotificationsUpdate {
+    // A saved selection can be empty after filtering for an older host.
+    masterSwitchUpdate(update, turningOn: on && before.isEmpty)
+  }
+
+  /// An unset plan switch still allows Live Activity hints. Only an explicit choice may change that.
+  public func masterSwitchUpdate(_ update: NotificationsUpdate, turningOn: Bool = false) -> NotificationsUpdate {
+    var result = update
+    if choices.planLimits == nil { result.planLimits = nil }
+    // Plan alerts are opt-in, so another host can have no transferable choices.
+    if turningOn,
+      ![
+        result.permission, result.turnEnded, result.errors, result.routines, result.updates, result.planLimits,
+        result.subscriptionExpiry, result.tasks, result.device,
+      ].contains(true)
+    {
+      result.permission = true
+      result.turnEnded = true
+      result.errors = true
+    }
+    return result
+  }
+
+  /// Consume this computer's saved plan choice once the host confirms its restoration.
+  public func consumeRestoredPlanLimit(on hostId: String, defaults: UserDefaults = .standard) {
+    let key = "notifications.from.\(hostId)"
+    guard choices.planLimits == true, let saved = defaults.stringArray(forKey: key), saved.contains("planLimits")
+    else { return }
+    defaults.set(saved.filter { $0 != "planLimits" }, forKey: key)
   }
 
   /// Whether the host's recorded push target (including Live Activity tokens, version, and key) matches `target`.

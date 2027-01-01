@@ -64,6 +64,7 @@ import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -81,7 +82,10 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.Dialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.common.FULL_SCREEN_VIEWER_DIALOG_PROPERTIES
+import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -103,7 +107,9 @@ import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.currentPullRequest
+import com.anzhiyu.yuyucode.kit.client.commitFileDiff
 import com.anzhiyu.yuyucode.kit.client.fileDiff
+import com.anzhiyu.yuyucode.kit.client.readDiffOnReconnect
 import com.anzhiyu.yuyucode.kit.client.gitBranches
 import com.anzhiyu.yuyucode.kit.client.gitChanges
 import com.anzhiyu.yuyucode.kit.client.gitCommit
@@ -124,6 +130,7 @@ import com.anzhiyu.yuyucode.kit.highlight.CodeLanguage
 import com.anzhiyu.yuyucode.kit.model.BranchInfo
 import com.anzhiyu.yuyucode.kit.model.ChangeStatus
 import com.anzhiyu.yuyucode.kit.model.ChangedFile
+import com.anzhiyu.yuyucode.kit.model.CommitDetails
 import com.anzhiyu.yuyucode.kit.model.CommitSummary
 import com.anzhiyu.yuyucode.kit.model.DiffLine
 import com.anzhiyu.yuyucode.kit.model.DIFF_LINE_BATCH_SIZE
@@ -198,6 +205,7 @@ fun ChangesPanelScreen(
     var actionError by remember { mutableStateOf<String?>(null) }
     var copiedContinue by remember { mutableStateOf(false) }
 
+    var commitDiff by remember(host, projectPath) { mutableStateOf<Pair<CommitDetails, String>?>(null) }
     var showAllCommits by remember(host, projectPath) { mutableStateOf(false) }
     val onlineEpoch by host.state.collectSliceAsState { it.onlineEpoch }
     val commitDetails = remember(host, projectPath, scope) {
@@ -661,6 +669,7 @@ fun ChangesPanelScreen(
                                     onPushAction = ::performStepAction,
                                     onToggleCommit = { commit -> commitDetails.toggle(commit.oid) },
                                     onRetryCommit = { commit -> commitDetails.retry(commit.oid) },
+                                    onOpenDiff = { details, path -> commitDiff = details to path },
                                     onOpenFile = { path ->
                                         onNavigate(AppRoute.FileViewer(host.id, projectPath, path, null))
                                     },
@@ -680,6 +689,19 @@ fun ChangesPanelScreen(
                 busyAction = busyAction,
                 copied = copiedContinue,
                 onPerform = ::performStepAction,
+            )
+        }
+    }
+
+    commitDiff?.let { (commit, path) ->
+        Dialog(onDismissRequest = { commitDiff = null }, properties = FULL_SCREEN_VIEWER_DIALOG_PROPERTIES) {
+            DiffViewerScreen(
+                app = app,
+                host = host,
+                projectPath = projectPath,
+                filePath = path,
+                commit = commit,
+                onBack = { commitDiff = null },
             )
         }
     }
@@ -1007,13 +1029,14 @@ fun DiffViewerScreen(
     projectPath: String,
     filePath: String,
     oldPath: String? = null,
+    commit: CommitDetails? = null,
     onBack: () -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
+    var retry by remember { mutableStateOf(0) }
 
     var currentPath by remember(host.id, projectPath, filePath) { mutableStateOf(filePath) }
-    var allChangedFiles by remember(host.id, projectPath) { mutableStateOf<List<ChangedFile>>(emptyList()) }
+    var allChangedFiles by remember(host.id, projectPath, commit) { mutableStateOf(commit?.files.orEmpty()) }
     var fileDiff by remember(host.id, projectPath, currentPath) { mutableStateOf<FileDiff?>(null) }
     var diffPreview by remember(host.id, projectPath, currentPath) { mutableStateOf<FileDiffPreview?>(null) }
     var lineDiff by remember(host.id, projectPath, currentPath) { mutableStateOf<LineDiff?>(null) }
@@ -1022,7 +1045,8 @@ fun DiffViewerScreen(
     var errorText by remember(host.id, projectPath, currentPath) { mutableStateOf<String?>(null) }
     val expandedGaps = remember(currentPath) { mutableStateMapOf<Int, Boolean>() }
 
-    LaunchedEffect(host.id, projectPath) {
+    LaunchedEffect(host.id, projectPath, commit) {
+        if (commit != null) return@LaunchedEffect
         allChangedFiles = runCatching { host.client.gitChanges(projectPath) }.getOrDefault(emptyList())
     }
 
@@ -1039,7 +1063,9 @@ fun DiffViewerScreen(
         loading = true
         errorText = null
         runCatchingActive {
-            val raw = loadDiffViewerFileDiff(
+            val raw = if (commit != null) {
+                host.client.commitFileDiff(projectPath, commit, path)
+            } else loadDiffViewerFileDiff(
                 client = host.client,
                 projectPath = projectPath,
                 path = path,
@@ -1066,8 +1092,13 @@ fun DiffViewerScreen(
         loading = false
     }
 
-    LaunchedEffect(host.id, projectPath, currentPath, currentOldPath) {
-        loadDiff(currentPath)
+    LaunchedEffect(host, projectPath, commit, currentPath, currentOldPath, retry) {
+        val path = currentPath
+        // A resumed socket keeps its epoch, but the uninterrupted link token changes.
+        readDiffOnReconnect(host.state.map { host.voiceConnection }) {
+            loadDiff(path)
+            errorText == null
+        }
     }
 
     val currentIndex = remember(allChangedFiles, currentPath) {
@@ -1080,14 +1111,14 @@ fun DiffViewerScreen(
     val diff = lineDiff
 
     val langVersion = LocalLanguageVersion.current
-    val subtitle = remember(currentPath, currentIndex, allChangedFiles.size, langVersion) {
+    val subtitle = remember(currentPath, currentIndex, allChangedFiles.size, commit, langVersion) {
         val folder = FilePath.folder(currentPath)
-        val place = if (currentIndex >= 0 && allChangedFiles.size > 1) {
+        val place = if (currentIndex >= 0 && (allChangedFiles.size > 1 || commit != null)) {
             YuyuStrings.tf("%lld of %lld", currentIndex + 1, allChangedFiles.size)
         } else {
             null
         }
-        listOfNotNull(folder.takeIf { it.isNotEmpty() }, place).joinToString(" · ")
+        listOfNotNull(folder.takeIf { it.isNotEmpty() }, commit?.oid?.take(7), place).joinToString(" · ")
             .ifEmpty { projectPath.substringAfterLast('/') }
     }
 
@@ -1187,7 +1218,7 @@ fun DiffViewerScreen(
                         YuyuButton(
                             text = YuyuStrings.t("Try again"),
                             compact = true,
-                            onClick = { scope.launch { loadDiff(currentPath) } },
+                            onClick = { retry++ },
                         )
                     }
                 }
@@ -1862,6 +1893,7 @@ private fun BranchCommitTreeCard(
     onToggleCommit: (CommitSummary) -> Unit,
     onRetryCommit: (CommitSummary) -> Unit,
     onOpenFile: (String) -> Unit,
+    onOpenDiff: (CommitDetails, String) -> Unit,
 ) {
     val colors = Palette.colors
     val local = remember(status.commits) { status.commits.filter { !it.pushed } }
@@ -1917,6 +1949,7 @@ private fun BranchCommitTreeCard(
                 onToggle = { onToggleCommit(commit) },
                 onRetry = { onRetryCommit(commit) },
                 onOpenFile = onOpenFile,
+                onOpenDiff = onOpenDiff,
             )
         }
 
@@ -2031,6 +2064,7 @@ private fun BranchCommitTreeCard(
                 onToggle = { onToggleCommit(commit) },
                 onRetry = { onRetryCommit(commit) },
                 onOpenFile = onOpenFile,
+                onOpenDiff = onOpenDiff,
             )
         }
 
@@ -2092,6 +2126,7 @@ private fun ExpandableCommitRow(
     onToggle: () -> Unit,
     onRetry: () -> Unit,
     onOpenFile: (String) -> Unit,
+    onOpenDiff: (CommitDetails, String) -> Unit,
 ) {
     val colors = Palette.colors
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -2187,31 +2222,55 @@ private fun ExpandableCommitRow(
                         if (details.body.isNotBlank()) {
                             Text(text = details.body, style = YuyuType.facts, color = colors.ink2)
                         }
+                        if (details.files.isEmpty()) {
+                            Text(YuyuStrings.t("This commit changes no files."), style = YuyuType.facts, color = colors.ink3)
+                        }
                         details.files.forEach { ch ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onOpenFile(ch.path) }
-                                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                GitStatusBadge(status = ch.status)
-                                Text(
-                                    text = ch.path,
-                                    style = YuyuType.facts,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                DiffCountsView(insertions = ch.insertions ?: 0, deletions = ch.deletions ?: 0)
-                            }
+                            CommitFileRow(
+                                change = ch,
+                                onOpenDiff = { onOpenDiff(details, ch.path) },
+                                onOpenFile = { onOpenFile(ch.path) },
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/** A file of a past commit: the row opens what that commit changed, its button the file as it is now. */
+@Composable
+internal fun CommitFileRow(change: ChangedFile, onOpenDiff: () -> Unit, onOpenFile: () -> Unit) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClickLabel = YuyuStrings.t("View changes"), onClick = onOpenDiff)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        GitStatusBadge(status = change.status)
+        Text(
+            text = change.path,
+            style = YuyuType.facts,
+            color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        DiffCountsView(insertions = change.insertions ?: 0, deletions = change.deletions ?: 0)
+        if (change.status != ChangeStatus.DELETED) {
+            YuyuGlassIconButton(
+                icon = YuyuIcon.File,
+                contentDescription = YuyuStrings.t("Open current file"),
+                onClick = onOpenFile,
+                visualSize = 28.dp,
+                touchSize = 36.dp,
+                iconSize = 16.dp,
+            )
         }
     }
 }

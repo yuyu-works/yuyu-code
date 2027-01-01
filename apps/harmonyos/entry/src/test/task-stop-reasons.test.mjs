@@ -378,7 +378,7 @@ async function settle() {
   for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
 }
 
-async function screenWithNeeds(needs, { lang = 'en', locked = false, verifyResult = 'success', holdReply = false } = {}) {
+async function screenWithNeeds(needs, { lang = 'en', locked = false, verifyResult = 'success', holdReply = false, version } = {}) {
   const securityLock = {
     lockCount: 0,
     isLocked: locked,
@@ -401,7 +401,9 @@ async function screenWithNeeds(needs, { lang = 'en', locked = false, verifyResul
     setDesktopLocked() {},
     setForeground() {},
     async connect() {},
-    async send(raw) {
+    async send(raw, _upload, _onRaw, canSend) {
+      // As on the real link, check the caller's request just before writing.
+      if (canSend && !canSend(false, true)) throw new hostSessions.HostRequestNotStarted('Request changed');
       const req = JSON.parse(raw);
       sent.push(req);
       const client = store.clients.get('h1');
@@ -415,6 +417,7 @@ async function screenWithNeeds(needs, { lang = 'en', locked = false, verifyResul
     },
   });
   await store.reconnect('h1');
+  if (version) store.hosts = store.hosts.map(h => ({ ...h, version }));
   store.hostAgentsByHost = { h1: [{ id: 'claude-code', name: 'Claude Code' }] };
   store.taskViews['h1/t1'] = parseTaskView(rawTask(needs), 'h1', 'Mac');
   const screen = Object.assign(new TaskScreen.struct(), {
@@ -427,6 +430,28 @@ async function screenWithNeeds(needs, { lang = 'en', locked = false, verifyResul
   const dock = mountedComponent(screen, TaskDock);
   return { store, securityLock, screen, dock, sent, pending };
 }
+
+test('send-back limits name the extra round only on supported computers and retry the same step once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  for (const [version, lang, expected] of [
+    ['0.2.14', 'en', 'Allow 1 more round'], ['0.2.18', 'zh-CN', '允许再退回 1 轮'],
+    ['0.2.13', 'en', 'Retry step'], [undefined, 'en', 'Retry step'], ['unknown', 'en', 'Retry step'],
+  ]) {
+    const f = await screenWithNeeds([
+      { kind: 'stuck', stepId: 'build', roundId: 'r1', reason: 'send_back_limit' },
+    ], { lang, holdReply: true, version });
+    const dock = f.dock;
+    assert.ok(textOn(dock).includes(expected), textOn(dock));
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    const button = controls(dock).find(c => c.label === expected);
+    button.press();
+    button.press();
+    await settle();
+    assert.deepEqual(f.sent.map(req => [req.method, req.params.stepId]), [['tasks.retry', 'build']]);
+    f.pending[0]();
+    await settle();
+  }
+});
 
 test('TaskDock circuit_breaker extends rounds once with note, extends duration, hides controls without pause, and enforces app lock', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
@@ -539,16 +564,49 @@ for (const [stop, need, button, method] of [
       type('one more thing');
       return reply(raw);
     };
+    const oldButton = controls(dock).find(c => c.label.includes(button));
     await press();
     assert.equal(dock.noteText, 'one more thing');
 
     link.send = reply;
+    // The successful reply removed the request. Its old button cannot submit the new note.
+    assert.equal(controls(dock).some(c => c.label.includes(button)), false);
+    oldButton.press();
+    await settle();
+    assert.equal(sent.length, 2);
+    assert.equal(dock.noteText, 'one more thing');
+
+    // The same step now needs help again. The edit made in flight is still available.
+    store.taskViews['h1/t1'] = parseTaskView(rawTask([{ stepId: 'build', ...need }]), 'h1', 'Mac');
+    dock.onTaskViewChange();
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    assert.equal(dock.noteText, 'one more thing');
     await press();
     assert.deepEqual(sent.map(({ method, params }) => [method, params.note]),
       ['keep going', 'keep going', 'one more thing'].map(note => [method, note]));
     assert.equal(dock.noteText, '');
   });
 }
+
+test('retry cannot act on a replacement request before the task dock refreshes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const blocked = tool => ({ kind: 'blocked', stepId: 'build', reason: { kind: 'tools', missing: [tool] } });
+  const { store, screen, dock, sent } = await screenWithNeeds([blocked('git')]);
+  const shown = store.taskViews['h1/t1'];
+  screen.displayedView = shown;
+  dock.taskView = shown;
+  t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+  const retry = controls(dock).find(c => c.label.includes('Retry step'));
+  store.taskViews['h1/t1'] = parseTaskView(rawTask([blocked('files')]), 'h1', 'Mac');
+  retry.press();
+  await settle();
+  assert.equal(sent.length, 0);
+  store.taskViews['h1/t1'] = shown;
+  retry.press();
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, 'tasks.retry');
+});
 
 test('TaskDock shows blocked agent names, elsewhere guidance, and stuck reason plus detail; library and RequestCopy recognize circuit_breaker', async () => {
   const blocked = await screenWithNeeds([
@@ -990,4 +1048,42 @@ test('TaskDock and TaskDocumentScreen share review notes, survive failure, sync 
   gate.resolve();
   await settle();
   assert.equal(mountedComponent(screen, TaskDock).noteText, '');
+});
+
+test('retry keeps the note when the same limit returns in another round or waiting item', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const needs = [{ kind: 'blocked', stepId: 'build', reason: { kind: 'limit', agentId: 'codex' } }];
+  const view = (n, since = 1, extra = {}) => parseTaskView(rawTask(needs, {
+    steps: [{ id: 'build', name: 'Build', state: 'needs_you', rounds: n, sessionId: n ? 's' + n : undefined }],
+    rounds: n ? [{ id: 'r' + n, n, stepId: 'build', sessionId: 's' + n, state: 'stopped' }] : [],
+    waiting: [{ stepId: 'build', since }],
+    ...extra,
+  }), 'h1', 'Mac');
+  for (const [shown, live] of [
+    [view(1), view(2)],
+    [view(1), view(1, 1, { rounds: [{ ...view(1).rounds[0], id: 'replacement' }] })],
+    [view(1), view(1, 1, { steps: [{ ...view(1).summary.steps[0], sessionId: 'replacement' }] })],
+    [view(0), view(0, 2)],
+    [view(1), view(1, 1, { archivedAt: 3 })],
+    [view(1), view(1, 1, { steps: [{ id: 'build', name: 'Build', heldByUser: 'talking' }] })],
+  ]) {
+    const { store, screen, dock, sent } = await screenWithNeeds(needs);
+    store.taskViews['h1/t1'] = screen.displayedView = dock.taskView = shown;
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS + 10);
+    all(dock, 'TextInput')[0].onChange[0]('only for r1');
+    const retry = controls(dock).find(c => c.label.includes('Retry step'));
+    store.taskViews['h1/t1'] = live;
+    retry.press();
+    await settle();
+    assert.equal(sent.length, 0);
+    assert.equal(dock.noteText, 'only for r1');
+    screen.displayedView = dock.taskView = live;
+    retry.press();
+    await settle();
+    assert.equal(sent.length, 0);
+    store.taskViews['h1/t1'] = screen.displayedView = dock.taskView = shown;
+    retry.press();
+    await settle();
+    assert.deepEqual(sent.map(req => req.params), [{ taskId: 't1', stepId: 'build', note: 'only for r1' }]);
+  }
 });

@@ -43,7 +43,7 @@ vi.mock('@renderer/web/cache-refresh', () => ({
 vi.mock('@renderer/web/media', () => ({ startMediaWorker: () => {} }))
 vi.mock('@renderer/web/media-worker.ts?worker&url', () => ({ default: '' }))
 vi.mock('@renderer/web/api', () => ({ webApi: () => ({}) }))
-vi.mock('@renderer/web/push', () => ({ WebPush: class {} }))
+vi.mock('@renderer/web/push', () => ({ WebPush: class {}, clearPlanLimitNotices: () => {} }))
 vi.mock('@renderer/app/bootstrap', () => ({
   bootstrap: () => {
     launchImportsReady()

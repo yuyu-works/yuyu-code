@@ -254,6 +254,10 @@ export class ClientDataLane {
   private heartbeat?: ReturnType<typeof setTimeout>;
   private ended = false;
   private online = false;
+  private mediaAdvertised = false;
+  get supportsMedia(): boolean {
+    return this.mediaAdvertised && (this.route === 'direct' || this.route === 'p2p');
+  }
   private greet?: () => void;
   private rejectGreeting?: (error: Error) => void;
 
@@ -479,7 +483,13 @@ export class ClientDataLane {
     }, { compression: options.compression });
     this.mux = new StreamMux({
       role: 'initiator',
-      transport: { send: (frame: ChannelMessage): Promise<void> => this.channel.send(frame) },
+      transport: {
+        // Check again at dequeue. A sealed message has already advanced the
+        // channel and must be written, even if its owner has since cancelled.
+        send: (frame: ChannelMessage, current?: () => boolean): Promise<void> => current ?
+          this.channel.send(frame, { canSend: (sealed: boolean): boolean => sealed || current() }) :
+          this.channel.send(frame),
+      },
       onActiveCountChange: (count: number): void => this.updateIdle(count),
       onError: (error: Error): void => this.close(error),
     });
@@ -562,6 +572,7 @@ export class ClientDataLane {
       return;
     }
     parseHostWelcome(value, host);
+    this.mediaAdvertised = value.features.includes('remote-desktop-media');
     this.online = true;
     this.updateIdle(0);
     this.keepAlive();

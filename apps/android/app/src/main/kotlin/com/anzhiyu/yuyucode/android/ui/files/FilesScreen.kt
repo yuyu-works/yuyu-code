@@ -49,9 +49,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,6 +85,7 @@ import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -90,6 +93,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.failureWords
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.system.ApkInstallFailureReason
 import com.anzhiyu.yuyucode.android.system.ApkInstaller
@@ -129,9 +133,11 @@ import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
 import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
+import com.anzhiyu.yuyucode.android.ui.workflow.rememberOnline
 import com.anzhiyu.yuyucode.kit.client.archiveFiles
 import com.anzhiyu.yuyucode.kit.client.createFile
 import com.anzhiyu.yuyucode.kit.client.deleteFiles
+import com.anzhiyu.yuyucode.kit.client.RemoteFileChangedException
 import com.anzhiyu.yuyucode.kit.client.downloadFileToDir
 import com.anzhiyu.yuyucode.kit.client.fileDiff
 import com.anzhiyu.yuyucode.kit.client.files
@@ -167,6 +173,33 @@ import java.util.Locale
 // Project File Browser (with CRUD) & Syntax-Highlighted File Viewer / Editor
 // (1:1 parity with hi-fi `g6-workbench` & iOS PR #222 FilesPage / FilePreview)
 // ============================================================================
+
+private fun downloadError(error: Throwable, computer: String): String = when (error) {
+    is RemoteFileChangedException -> YuyuStrings.t("The file changed during download. Try again.")
+    is HostRpcException -> failureWords(error, computer)
+    else -> error.message ?: YuyuStrings.t("Download failed")
+}
+
+/** Whether the same download may go through later: the file changed meanwhile, or the computer was lost. */
+private fun canDownloadAgain(error: Throwable): Boolean = error is RemoteFileChangedException ||
+    (error is HostRpcException && error.code in setOf("offline", "host_offline", "host_restarted", "timeout"))
+
+/** Says why [download] from [computer] failed, and offers it again where that helps while [current] holds. */
+internal suspend fun runFileDownload(
+    computer: String,
+    toast: (message: String, retry: (() -> Unit)?) -> Unit,
+    current: () -> Boolean,
+    retry: () -> Unit,
+    download: suspend () -> Unit,
+) {
+    runCatching { download() }.onFailure { error ->
+        val again: () -> Unit = { if (current()) retry() }
+        toast(downloadError(error, computer), again.takeIf { canDownloadAgain(error) })
+    }
+}
+
+private fun AppModel.downloadToast(message: String, retry: (() -> Unit)?) =
+    showToast(message, actionLabel = retry?.let { YuyuStrings.t("Retry") }, onAction = retry)
 
 private enum class FilesScopeTab { Changes, All }
 
@@ -219,6 +252,7 @@ fun FilesPanelScreen(
     var contentTruncated by remember { mutableStateOf(false) }
     var searchingContent by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
+    var searchAttempt by remember { mutableIntStateOf(0) }
 
     // CRUD modals & dialogs
     var newItemRequest by remember { mutableStateOf<NewItemRequest?>(null) }
@@ -233,7 +267,7 @@ fun FilesPanelScreen(
     suspend fun loadFiles() {
         loading = fileList == null
         loadError = null
-        runCatching {
+        runCatchingActive {
             val list = host.client.files(projectPath)
             fileList = list
             val status = runCatching { host.client.gitStatus(projectPath) }.getOrNull()
@@ -248,7 +282,8 @@ fun FilesPanelScreen(
             gitStatusByPath = mapped
             dirtyFolders = folders
         }.onFailure { err ->
-            loadError = err.message ?: YuyuStrings.t("Couldn't list the files")
+            val message = err.message ?: YuyuStrings.t("Couldn't list the files")
+            if (fileList == null) loadError = message else app.showToast(message)
         }
         loading = false
     }
@@ -290,7 +325,7 @@ fun FilesPanelScreen(
     val contentQuery = remember(query) { query.removePrefix("?").trim() }
     val isFiltering = query.isNotBlank()
 
-    LaunchedEffect(isContentSearch, contentQuery, host.id, projectPath) {
+    LaunchedEffect(isContentSearch, contentQuery, host.id, projectPath, searchAttempt) {
         if (!isContentSearch || contentQuery.length < 2) {
             contentMatches = emptyList()
             contentTruncated = false
@@ -353,10 +388,14 @@ fun FilesPanelScreen(
         onBack()
     }
 
+    val page = host to projectPath
+    val currentPage = rememberUpdatedState(page)
+    fun onThisPage() = scope.isActive && currentPage.value == page
+
     fun shareItem(target: PendingFileTarget) {
         scope.launch {
             archivingZip = true
-            runCatching {
+            runFileDownload(host.state.value.name, app::downloadToast, ::onThisPage, { shareItem(target) }) {
                 if (target.isFolder) {
                     val zipName = "${FilePath.name(target.path)}.zip"
                     val zip = host.client.archiveFiles(
@@ -374,8 +413,22 @@ fun FilesPanelScreen(
                     )
                     shareOrOpenExportedFile(context, file, mime, preferOpen = false)
                 }
-            }.onFailure { err ->
-                app.showToast(err.message ?: YuyuStrings.t("Download failed"))
+            }
+            archivingZip = false
+        }
+    }
+
+    fun shareProject() {
+        if (archivingZip) return
+        scope.launch {
+            archivingZip = true
+            runFileDownload(host.state.value.name, app::downloadToast, ::onThisPage, { shareProject() }) {
+                val zip = host.client.archiveFiles(
+                    paths = listOf("."),
+                    projectPath = projectPath,
+                    filename = "$projectName.zip",
+                )
+                shareArchiveBytes(context, zip.filename, zip.bytes)
             }
             archivingZip = false
         }
@@ -385,7 +438,7 @@ fun FilesPanelScreen(
         if (target.isFolder || archivingZip) return
         scope.launch {
             archivingZip = true
-            runCatching {
+            runFileDownload(host.state.value.name, app::downloadToast, ::onThisPage, { installApkItem(target) }) {
                 val (file, name, mime) = host.client.downloadFileToDir(
                     cacheRoot = context.serverCacheDir,
                     path = target.path,
@@ -393,8 +446,6 @@ fun FilesPanelScreen(
                     hostId = host.id,
                 )
                 app.apkInstaller.requestInstall(file = file, displayName = name, mimeType = mime)
-            }.onFailure { err ->
-                app.showToast(err.message ?: YuyuStrings.t("Download failed"))
             }
             archivingZip = false
         }
@@ -453,20 +504,7 @@ fun FilesPanelScreen(
                 enabled = !archivingZip,
                 onClick = {
                     moreMenuOpen = false
-                    scope.launch {
-                        archivingZip = true
-                        runCatching {
-                            val zip = host.client.archiveFiles(
-                                paths = listOf("."),
-                                projectPath = projectPath,
-                                filename = "$projectName.zip",
-                            )
-                            shareArchiveBytes(context, zip.filename, zip.bytes)
-                        }.onFailure { err ->
-                            app.showToast(err.message ?: YuyuStrings.t("Download failed"))
-                        }
-                        archivingZip = false
-                    }
+                    shareProject()
                 },
             )
             DropdownMenuItem(
@@ -628,7 +666,14 @@ fun FilesPanelScreen(
                     }
                     searchError != null -> {
                         Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                            Text(text = searchError.orEmpty(), style = YuyuType.body, color = colors.dangerStrong)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(text = searchError.orEmpty(), style = YuyuType.body, color = colors.dangerStrong)
+                                YuyuButton(
+                                    text = YuyuStrings.t("Try again"),
+                                    compact = true,
+                                    onClick = { searchAttempt++ },
+                                )
+                            }
                         }
                     }
                     contentMatches.isEmpty() -> {
@@ -1452,6 +1497,7 @@ fun FileViewerScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    val isOnline = rememberOnline(host)
 
     val viewerTarget = remember(projectPath, filePath) {
         resolveFileViewerTarget(projectPath = projectPath, filePath = filePath)
@@ -1467,6 +1513,7 @@ fun FileViewerScreen(
     var imageBitmap by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<ImageBitmap?>(null) }
     var imageBytes by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<ByteArray?>(null) }
     var localMediaFile by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<File?>(null) }
+    var mediaError by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
     var svgMediaText by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
     var codeChanges by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf(CodeChanges()) }
     var hasGitDiff by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf(false) }
@@ -1483,6 +1530,10 @@ fun FileViewerScreen(
         mutableStateOf(if (startInEditMode) FileEditorDraftStore.newDraftId() else null)
     }
     val editorDraftStore = app.fileEditorDrafts
+
+    val page = host to targetKey
+    val currentPage = rememberUpdatedState(page)
+    fun onThisPage() = scope.isActive && currentPage.value == page
 
     fun shareExistingOrDownloadFile(preferOpen: Boolean) {
         if (viewerTarget is FileViewerTarget.Invalid) {
@@ -1501,7 +1552,7 @@ fun FileViewerScreen(
         }
         scope.launch {
             downloadingFile = true
-            runCatching {
+            runFileDownload(host.state.value.name, app::downloadToast, ::onThisPage, { shareExistingOrDownloadFile(preferOpen) }) {
                 val (file, _, mime) = host.client.downloadFileToDir(
                     cacheRoot = context.serverCacheDir,
                     path = effectiveFilePath,
@@ -1509,8 +1560,6 @@ fun FileViewerScreen(
                     hostId = host.id,
                 )
                 shareOrOpenExportedFile(context, file, mime, preferOpen = preferOpen)
-            }.onFailure { err ->
-                app.showToast(err.message ?: YuyuStrings.t("Download failed"))
             }
             downloadingFile = false
         }
@@ -1565,7 +1614,7 @@ fun FileViewerScreen(
                     }
                 }
             }.onFailure { err ->
-                val message = err.message ?: YuyuStrings.t("Download failed")
+                val message = downloadError(err, host.state.value.name)
                 apkError = message
                 app.showToast(message)
             }
@@ -1700,6 +1749,7 @@ fun FileViewerScreen(
                             }
                         }
                         MediaKind.VIDEO, MediaKind.AUDIO -> {
+                            mediaError = null
                             val downloaded = runCatchingActive {
                                 host.client.downloadFileToDir(
                                     cacheRoot = context.serverCacheDir,
@@ -1707,6 +1757,9 @@ fun FileViewerScreen(
                                     projectPath = effectiveProjectPath,
                                     hostId = host.id,
                                 ).first
+                            }.onFailure { err ->
+                                mediaError = if (err is HostRpcException) failureWords(err, host.state.value.name)
+                                else YuyuStrings.t("Download failed")
                             }.getOrNull()
                             localMediaFile = downloaded
                         }
@@ -1976,7 +2029,12 @@ fun FileViewerScreen(
                             SelectionContainer {
                                 Text(text = errorText.orEmpty(), style = YuyuType.body, color = colors.ink3)
                             }
-                            YuyuButton(text = YuyuStrings.t("Try again"), compact = true, onClick = { loadFile() })
+                            YuyuButton(
+                                text = YuyuStrings.t("Try again"),
+                                compact = true,
+                                enabled = !loading && isOnline,
+                                onClick = { loadFile(silent = false) },
+                            )
                         }
                     }
                 }
@@ -2119,6 +2177,17 @@ fun FileViewerScreen(
                                             style = YuyuType.facts,
                                             color = colors.ink3,
                                         )
+                                        mediaError?.let { message ->
+                                            Spacer(Modifier.height(10.dp))
+                                            Text(text = message, style = YuyuType.facts, color = colors.dangerStrong)
+                                            Spacer(Modifier.height(10.dp))
+                                            YuyuButton(
+                                                text = YuyuStrings.t("Try again"),
+                                                compact = true,
+                                                enabled = !downloadingFile,
+                                                onClick = { loadFile() },
+                                            )
+                                        }
                                         Spacer(Modifier.height(10.dp))
                                         YuyuButton(
                                             text = if (downloadingFile) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download / Open"),

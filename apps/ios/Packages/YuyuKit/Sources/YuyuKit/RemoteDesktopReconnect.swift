@@ -1,5 +1,62 @@
 import Foundation
 
+/// A system overlay can take input focus without pausing an existing stream. Before the first
+/// picture there may be no reconnect timer to repeat an open missed during that interval.
+public struct RemoteDesktopScene: Sendable {
+  public enum Opening: Equatable, Sendable {
+    case stream(bypassBackoff: Bool)
+    case legacy(RemoteDesktopRouteKind)
+  }
+
+  public private(set) var active = true
+  public private(set) var foreground = false
+  private var deferred: (generation: Int, opening: Opening)?
+
+  public init() {}
+
+  public func canResume(unlocked: Bool) -> Bool { foreground && unlocked }
+
+  public mutating func setSceneActive(
+    _ visible: Bool, foreground: Bool, started: Bool, unlocked: Bool, generation: Int, canOpen: Bool
+  ) -> Opening? {
+    self.foreground = foreground
+    active = canResume(unlocked: unlocked) || (visible && started && active && unlocked)
+    if !active { deferred = nil }
+    guard foreground, let pending = deferred else { return nil }
+    deferred = nil
+    guard started, canOpen, pending.generation == generation else { return nil }
+    return pending.opening
+  }
+
+  public func needsKeyframe(after previous: Self, unlocked: Bool, display: RemoteDesktopDisplaySwitch) -> Bool {
+    previous.active && !previous.foreground && canResume(unlocked: unlocked) && display.needsPicture && !display.missing
+  }
+
+  public mutating func open(
+    _ opening: Opening, generation: Int, unlocked: Bool, legacyDisplay: RemoteDesktopDisplaySwitch? = nil
+  ) -> Bool {
+    // A new connection invalidates an existing RPC viewer even under a temporary overlay.
+    guard unlocked else { return false }
+    guard foreground || (active && legacyDisplay?.renderedOnPage == true) else {
+      if active && deferred?.generation != generation { deferred = (generation, opening) }
+      return false
+    }
+    deferred = nil
+    return true
+  }
+
+  /// Dictated words wait for an overlay or a reconnect to pass, but not once control went elsewhere.
+  public func lostControl(unlocked: Bool, claim: RemoteDesktopControlClaim) -> Bool {
+    canResume(unlocked: unlocked) && claim.mode == .view
+  }
+
+  public func input(
+    unlocked: Bool, controlsSession: Bool, rendered: Bool, switching: Bool
+  ) -> (hasControl: Bool, canKeepKeyboard: Bool) {
+    return (canResume(unlocked: unlocked) && controlsSession, active && unlocked && controlsSession && rendered && !switching)
+  }
+}
+
 /// Opens a remote desktop again after its connection went, while the last picture stays on screen,
 /// for as long as somebody watches.
 ///
@@ -36,6 +93,7 @@ public final class RemoteDesktopReconnect {
 
   private let clock: RemoteDesktopWatchdogClock
   private let readiness: @MainActor () async -> RemoteChannel.Readiness
+  private let canResume: @MainActor () -> Bool
   private let isAllowed: @MainActor () -> Bool
   private let open: @MainActor () -> Void
   private let giveUp: @MainActor () -> Void
@@ -60,12 +118,14 @@ public final class RemoteDesktopReconnect {
   public init(
     clock: RemoteDesktopWatchdogClock = .continuous,
     readiness: @escaping @MainActor () async -> RemoteChannel.Readiness,
+    canResume: @escaping @MainActor () -> Bool = { true },
     isAllowed: @escaping @MainActor () -> Bool,
     open: @escaping @MainActor () -> Void,
     giveUp: @escaping @MainActor () -> Void
   ) {
     self.clock = clock
     self.readiness = readiness
+    self.canResume = canResume
     self.isAllowed = isAllowed
     self.open = open
     self.giveUp = giveUp
@@ -125,6 +185,12 @@ public final class RemoteDesktopReconnect {
     look(after: .zero)
   }
 
+  /// A quiet resume has no connected event. Leave the timer in place unless the picture can open.
+  public func quietWelcome() async {
+    guard waiting != nil, clock.now() >= fullUntil else { return }
+    _ = await look(early: true)
+  }
+
   /// This device is on another network, where a way may do that did not before. A try that is under
   /// way began on the one before, and is not waited for.
   public func networkChanged() {
@@ -161,15 +227,19 @@ public final class RemoteDesktopReconnect {
   }
 
   /// Opens the picture if the computer is there. Returns when to look again, if it does.
-  private func look() async -> Duration? {
+  private func look(early: Bool = false) async -> Duration? {
+    guard canResume() else { return Self.step }
+    let pending = waiting
     let readiness = await readiness()
-    guard !Task.isCancelled, isActive else { return nil }
+    guard !Task.isCancelled, isActive, waiting == pending else { return nil }
+    guard canResume() else { return Self.step }
     guard readiness != .over, isAllowed() else {
       stop()
       giveUp()
       return nil
     }
     guard readiness == .ready else { return Self.step }
+    if early { pending?.cancel() }
     waiting = nil
     open()
     return nil

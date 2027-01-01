@@ -3533,7 +3533,7 @@ describe('approvals', () => {
     )
   })
 
-  it('propagates full-access upgrade to Codex native subagents and respects PLUG-7 plugin denials', async () => {
+  it('propagates full-access upgrade to Codex native subagents', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
     await connection.setConfigOption('thread-1', 'mode', 'read-only')
@@ -3544,16 +3544,7 @@ describe('approvals', () => {
       thread: { ...threadResponse('sub-1').thread, parentThreadId: 'thread-1' },
     })
 
-    let denyCommand = false
-    const subBase = threadTarget(() => ({ optionId: 'allow_once' }))
-    const subTarget: SessionTarget = {
-      ...subBase.target,
-      hasPermissionPlugins: () => true,
-      checkPermissionPlugin: async () => (denyCommand ? { optionId: 'decline' } : null),
-    }
-    connection.register('sub-1', subTarget)
-
-    // 父会话切到完全访问后，同步推送给原生子代理线程，子代理的审批请求直接自动放行。
+    connection.register('sub-1', { ...threadTarget().target, isOwnerDirect: () => false })
     await connection.setConfigOption('thread-1', 'mode', 'agent-full-access')
     expect(
       server
@@ -3565,30 +3556,42 @@ describe('approvals', () => {
             (params.sandboxPolicy as { type?: string } | undefined)?.type === 'dangerFullAccess',
         ),
     ).toBe(true)
+  })
+
+  it('checks plugin denials for a direct owner in Full access', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project', { fullAccess: true })
+    let denyCommand = false
+    const owner = threadTarget(() => ({ optionId: 'allow_once' }))
+    const ownerTarget: SessionTarget = {
+      ...owner.target,
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async () => (denyCommand ? { optionId: 'decline' } : null),
+    }
+    connection.register('thread-1', ownerTarget)
 
     const allowed = server.request('item/commandExecution/requestApproval', {
-      threadId: 'sub-1',
-      turnId: 'sub-turn-1',
-      itemId: 'sub-exec-1',
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'exec-1',
       command: 'echo hi',
       cwd: '/project',
       commandActions: [{ type: 'unknown', command: 'echo hi' }],
     })
     expect(await allowed.answer).toEqual({ decision: 'accept' })
-    expect(subBase.requests).toHaveLength(0)
+    expect(owner.requests).toHaveLength(0)
 
-    // PLUG-7：插件预检拒绝时必须返回拒绝，不放行。
     denyCommand = true
     const blocked = server.request('item/commandExecution/requestApproval', {
-      threadId: 'sub-1',
-      turnId: 'sub-turn-1',
-      itemId: 'sub-exec-2',
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'exec-2',
       command: 'rm -rf /',
       cwd: '/project',
       commandActions: [{ type: 'unknown', command: 'rm -rf /' }],
     })
     expect(await blocked.answer).toEqual({ decision: 'decline' })
-    expect(subBase.requests).toHaveLength(0)
+    expect(owner.requests).toHaveLength(0)
   })
 
   it('does not deadlock setConfigOption when an approval request is open and blocks thread/settings/update', async () => {
@@ -9638,6 +9641,32 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     await resumedTurn
   })
 
+  it('accepts fresh reads and cancels an in-flight status read independently', async () => {
+    const { server, connection } = await connect()
+    const method = 'account/rateLimits/read'
+    server.on(method, () => new Promise(() => {}))
+    const controller = new AbortController()
+    const stopped = new Error('Status read cancelled')
+    const pending = connection.readLimits(controller.signal)
+    await until(() => server.sent(method).length === 1)
+    controller.abort(stopped)
+    await expect(pending).rejects.toBe(stopped)
+
+    server.on(method, () => ({
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 1_764_007_200 },
+        secondary: null,
+      },
+      rateLimitsByLimitId: {},
+    }))
+    expect(await connection.readLimits({ fresh: true })).toEqual([
+      expect.objectContaining({ window: 'five_hour', usedPercent: 20 }),
+    ])
+    expect(server.sent(method)).toHaveLength(2)
+  })
+
   it('falls back to rateLimits when rateLimitsByLimitId is an empty object (#3188)', async () => {
     const { server, connection } = await connect()
     server.on('account/rateLimits/read', () => ({
@@ -11029,6 +11058,45 @@ describe('inter-session notifications', () => {
       kind: 'account',
       label: 'ChatGPT Pro 100',
       email: 'sub@example.com',
+    })
+  })
+
+  it('falls back to cached account/read when forced refreshToken hangs past accountReadTimeoutMs', async () => {
+    const server = new FakeAppServer()
+    const seenRefreshFlags: boolean[] = []
+    server.on('account/read', (params) => {
+      const refreshToken = Boolean((params as { refreshToken?: boolean } | undefined)?.refreshToken)
+      seenRefreshFlags.push(refreshToken)
+      if (refreshToken) {
+        return new Promise(() => {})
+      }
+      return {
+        account: { type: 'chatgpt', email: 'timeout@example.com', planType: 'plus' },
+        requiresOpenaiAuth: true,
+      }
+    })
+
+    const h = hooks()
+    const connection = new CodexConnection(
+      server.transport,
+      h.value,
+      {
+        spec: SPEC,
+        env: { HOME: '/home' },
+        platform: 'darwin',
+      },
+      { accountReadTimeoutMs: 40 },
+    )
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    expect(seenRefreshFlags).toEqual([false])
+
+    await connection.readAuthStatus({ force: true })
+    expect(seenRefreshFlags).toEqual([false, true, false])
+    expect(h.accounts.at(-1)).toEqual({
+      kind: 'account',
+      label: 'ChatGPT Plus',
+      email: 'timeout@example.com',
     })
   })
 

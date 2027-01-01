@@ -17,7 +17,7 @@ function fixture(props = {}) {
     newShortcutId: () => 'u-' + (++serial).toString(36).padStart(8, '0'),
   });
   const sheet = open(DesktopShortcutSheet, {
-    palette: {}, language: 'zh-CN', os: 'mac', height: 874, bottom: 34,
+    palette: {}, language: 'zh-CN', os: 'mac', sheetHeight: 874, bottom: 34,
     items: kit.shortcutsFor(undefined, 'mac'),
     getUIContext: () => ({ getFocusController: () => ({ requestFocus: id => focused.push(id) }) }),
     onEdit: items => {
@@ -118,7 +118,7 @@ test('the system keyboard replaces the main key and only Try sends the draft', (
 
 test('the maker handles special keys, unnamed Windows shortcuts and cancelled drafts', () => {
   const { sheet, press, disabled, sent, edits, tagged } = fixture({
-    language: 'en', os: 'windows', height: 320, items: [],
+    language: 'en', os: 'windows', sheetHeight: 320, items: [],
   });
   press('Create a shortcut');
   assert.equal(all(sheet, 'Column')[0].height[0], 320);

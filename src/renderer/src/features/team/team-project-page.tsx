@@ -12,7 +12,13 @@ import {
   Shield01Icon,
   StackStarIcon,
 } from '@hugeicons/core-free-icons'
-import type { LocalRepoBindingRecord, PreparedRecoveryCode } from '@shared/teams'
+import type {
+  CreateProjectResult,
+  LocalRepoBindingRecord,
+  PreparedRecoveryCode,
+  TeamDetailSnapshot,
+} from '@shared/teams'
+import { randomId } from '@shared/random-id'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Switch } from '@renderer/components/ui/switch'
@@ -34,6 +40,7 @@ import {
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { OwnDeviceGate } from './own-device-card'
 import { useTeamDraft } from './use-team-draft'
+import { TeamDraftNotice } from './team-draft-notice'
 import { TeamConnectionNotice } from './team-connection'
 import { TeamPausedNotice, TeamWebNotice } from './team-notices'
 import { RolledBackNotice } from './team-restore'
@@ -72,12 +79,27 @@ export interface TeamProjectPageProps {
   projectId: string | null
 }
 
-export default function TeamProjectPage({ teamId, projectId }: TeamProjectPageProps) {
+export default function TeamProjectPage(props: TeamProjectPageProps) {
+  const detail = useTeamDetail(props.teamId)
+  const key = JSON.stringify([
+    props.teamId,
+    props.projectId,
+    detail?.summary.instanceId,
+    detail?.summary.myAccountId,
+  ])
+  return <Project key={key} {...props} detail={detail} />
+}
+
+function Project({
+  teamId,
+  projectId,
+  detail,
+}: TeamProjectPageProps & { detail: TeamDetailSnapshot | null }) {
   const loaded = useTeamsStore((s) => s.loaded)
-  const detail = useTeamDetail(teamId)
   const { t } = useTeamWorkspaceText(detail?.summary.company === false)
   const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
 
+  const [initialAttempt] = useState(randomId)
   const draft = useTeamDraft(
     projectId === null && !isWebShrinkOnly && detail?.summary.myDeviceStatus === 'approved'
       ? {
@@ -87,10 +109,12 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           teamId,
         }
       : null,
+    { name: '', attemptId: initialAttempt },
   )
   const { name: projName, description: projDesc = '' } = draft.values
   const [editingInfo, setEditingInfo] = useState(false)
   const [enableRecovery, setEnableRecovery] = useState(true)
+  const [existing, setExisting] = useState<CreateProjectResult | null>(null)
   const [prepared, setPrepared] = useState<PreparedRecoveryCode | null>(null)
   const [answers, setAnswers] = useState<Record<number, string>>({})
   const nameRef = useRef<HTMLInputElement | null>(null)
@@ -185,7 +209,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           aria-label={t('teamWorkspace.project.nameLabel')}
           placeholder={t('teamWorkspace.project.namePlaceholder')}
           value={projName}
-          disabled={busy === 'update-project' || busy === 'create-project'}
+          disabled={busy === 'update-project' || busy === 'create-project' || busy === 'discard'}
           onChange={(e) => draft.change({ name: e.target.value })}
         />
       </TeamLine>
@@ -195,7 +219,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           aria-label={t('teamWorkspace.project.descLabel')}
           placeholder={t('teamWorkspace.project.descPlaceholder')}
           value={projDesc}
-          disabled={busy === 'update-project' || busy === 'create-project'}
+          disabled={busy === 'update-project' || busy === 'create-project' || busy === 'discard'}
           onChange={(e) => draft.change({ description: e.target.value })}
         />
       </TeamLine>
@@ -251,6 +275,10 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     }
 
     const canSubmitCreate =
+      !existing &&
+      !draft.loading &&
+      !draft.issue &&
+      !detail.summary.deviceNotAllowed &&
       !away &&
       !teamPaused &&
       projName.trim().length > 0 &&
@@ -284,8 +312,13 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       setBusy('create-project')
       setError(null)
       try {
+        const attemptId = await draft.projectAttempt()
+        if (!attemptId) return
         const res = await api.createProject({
           teamId,
+          instanceId: detail.summary.instanceId,
+          myAccountId: detail.summary.myAccountId,
+          attemptId,
           name: projName.trim(),
           ...(projDesc.trim() ? { description: projDesc.trim() } : {}),
           enableProjectRecovery: enableRecovery,
@@ -297,7 +330,20 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             : {}),
         })
         if (!res.ok || !res.data) {
-          setError(formatTeamError(t, res.ok ? 'service' : res))
+          setError(
+            !res.ok && (res.message === 'project_draft_changed' || res.code === 'unauthorized')
+              ? t('teamWorkspace.draft.projectReopen')
+              : formatTeamError(t, res.ok ? 'service' : res),
+          )
+          return
+        }
+        if (res.data.previous) {
+          if (!res.data.unusedCode) {
+            setPrepared(null)
+            setAnswers({})
+          }
+          setExisting(res.data)
+          await syncSingleTeam(detail.summary.instanceId, teamId)
           return
         }
         draft.discard()
@@ -320,40 +366,73 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           <>
             <TeamConnectionNotice summary={detail.summary} showsSaved={false} />
             <TeamPausedNotice summary={detail.summary} />
+            {existing && (
+              <div className="yy-team-banner" data-tone="warn" role="alert">
+                <TeamIcon icon={Alert02Icon} size={16} />
+                <div className="yy-team-banner__content">
+                  {t(
+                    existing.unusedCode
+                      ? 'teamWorkspace.project.previousOtherCode'
+                      : 'teamWorkspace.project.previousCreated',
+                  )}
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    draft.change({ attemptId: randomId() })
+                    setExisting(null)
+                  }}
+                >
+                  {t('teamWorkspace.project.createAnother')}
+                </Button>
+              </div>
+            )}
           </>
         }
         dock={
           <>
             <span className="yy-team-dock-note" role="status">
-              {!projName.trim()
-                ? t('teamWorkspace.project.nextName')
-                : !enableRecovery || (prepared && recoveryAnswersMatch(prepared, answers))
-                  ? t('teamWorkspace.project.nextReady')
-                  : prepared
-                    ? t('teamWorkspace.create.nextVerify')
-                    : t('teamWorkspace.create.nextCode')}
+              {existing
+                ? t('teamWorkspace.project.previousReady')
+                : !projName.trim()
+                  ? t('teamWorkspace.project.nextName')
+                  : !enableRecovery || (prepared && recoveryAnswersMatch(prepared, answers))
+                    ? t('teamWorkspace.project.nextReady')
+                    : prepared
+                      ? t('teamWorkspace.create.nextVerify')
+                      : t('teamWorkspace.create.nextCode')}
             </span>
             <span className="yy-team-dock-actions">
               <Button
                 size="md"
                 variant="secondary"
                 disabled={busy !== null}
-                onClick={() => {
-                  draft.discard()
-                  leave()
+                onClick={async () => {
+                  setBusy('discard')
+                  if (await draft.cancel()) leave()
+                  setBusy(null)
                 }}
               >
                 {t('teamWorkspace.common.cancel')}
               </Button>
               <Button
                 size="md"
-                disabled={!canSubmitCreate}
-                onClick={() => void handleCreateProject()}
+                disabled={existing ? busy !== null : !canSubmitCreate}
+                onClick={() => {
+                  if (existing) openTeamProject(teamId, existing.projectId)
+                  else void handleCreateProject()
+                }}
               >
                 {busy === 'create-project' ? (
                   <Spinner className="size-3.5" />
                 ) : (
-                  t('teamWorkspace.project.createBtn')
+                  t(
+                    existing
+                      ? 'teamWorkspace.project.openPrevious'
+                      : 'teamWorkspace.project.createBtn',
+                  )
                 )}
               </Button>
             </span>
@@ -368,7 +447,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           >
             <Switch
               aria-label={t('teamWorkspace.project.asideRecoveryTitle')}
-              disabled={busy !== null}
+              disabled={busy !== null || !!existing}
               checked={enableRecovery}
               onCheckedChange={(checked) => {
                 setEnableRecovery(checked)
@@ -379,7 +458,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
               }}
             />
           </TeamLine>
-          {enableRecovery && !prepared && (
+          {enableRecovery && !prepared && !existing && (
             <TeamQuiet text={t('teamWorkspace.project.recoveryCodeOnce')}>
               <Button
                 size="md"
@@ -402,6 +481,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
           />
         )}
 
+        <TeamDraftNotice draft={draft} />
         {error && (
           <div className="yy-team-banner mt-4" data-tone="bad" role="alert">
             <TeamIcon icon={Alert02Icon} size={16} />
@@ -1099,6 +1179,22 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
 
       <Head title={t('teamWorkspace.project.membersHeading')} />
       <TeamCard>
+        {canManageProjectDesktop &&
+          !infoReadOnly &&
+          project.pendingInvitees?.map((id) => (
+            <TeamLine
+              key={id}
+              title={t('teamWorkspace.project.invitePending', { name: personName(t, detail, id) })}
+            >
+              <Button
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => void handleSetMemberRole(id, 'member')}
+              >
+                {t('teamWorkspace.project.membersAddBtn')}
+              </Button>
+            </TeamLine>
+          ))}
         {canManageProjectDesktop && nonProjectTeamMembers.length > 0 && (
           <TeamLine title={t('teamWorkspace.project.membersAddLabel')}>
             <SettingSelect

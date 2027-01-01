@@ -12,6 +12,7 @@ import { readdir, realpath, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { longer } from '@shared/artifacts'
 import type { AgentId } from '@shared/agents'
+import { memorySyncFingerprint } from '@shared/config-sync-bridge'
 import { noteStamp, stamped } from '@shared/file-stamp'
 import {
   isMemoryEntryId,
@@ -59,7 +60,7 @@ import { pathKey } from '../paths'
 import { buildPortableProjectIdentities, resolvePortableProjectKey } from '../portable-project-key'
 import type { PluginMemoryBackendDispatcher } from '../plugin-runtime/memory-backend'
 import type { InstalledMemoryBackend } from '../plugins/service'
-import { corruptName, writeFileAtomic, writeFileAtomicExclusive, type LogFn } from '../storage'
+import { corruptName, writeFileAtomic, type LogFn } from '../storage'
 import {
   BuiltinMarkdownDriver,
   contentKey,
@@ -83,13 +84,7 @@ import type {
   MemoryListOptions,
   MemoryListPage,
 } from './driver'
-import {
-  formatEntry,
-  isValidBuiltinMemoryId,
-  normalizeBody,
-  oneLine,
-  parseEntry,
-} from './entry-file'
+import { isValidBuiltinMemoryId, normalizeBody, oneLine, parseEntry } from './entry-file'
 import { MemoryError } from './errors'
 import { inLayerTurn } from './layer-turns'
 import {
@@ -217,6 +212,18 @@ function entryFingerprint(entry: Pick<MemoryEntry, 'title' | 'description' | 'bo
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// Run by save() under the same writer lock as sync. Older clients omit the baseline.
+export function verifyMemoryEdit(
+  expected?: string,
+): ((current: MemoryEntry | null) => void) | undefined {
+  if (expected === undefined) return undefined
+  return (current) => {
+    if (!current || memorySyncFingerprint(current) !== expected) {
+      throw new MemoryError('stale', 'The memory changed while it was being edited.')
+    }
+  }
 }
 
 export class MemoryService {
@@ -898,7 +905,7 @@ export class MemoryService {
   // Host-owned validation & secret scanning.
 
   /** The draft as it is written: trimmed, single-line title/description, within bounds, secret-free. */
-  private clean(draft: MemoryDraft): MemoryDraft {
+  private clean(draft: MemoryDraft, raw = ''): MemoryDraft {
     if (
       typeof draft !== 'object' ||
       draft === null ||
@@ -930,7 +937,7 @@ export class MemoryService {
         params: { max: MEMORY_BODY_CHARS },
       })
     }
-    const secret = secretKind(`${title}\n${description}\n${body}`)
+    const secret = secretKind(`${title}\n${description}\n${body}`) ?? secretKind(raw)
     if (secret !== null) {
       throw new MemoryError(
         'secret',
@@ -1142,6 +1149,8 @@ export class MemoryService {
     draft: MemoryDraft,
     by: MemorySource,
     verify?: (current: MemoryEntry | null) => void,
+    /** Dates a new builtin entry, for an import that lists its entries in an order of its own. */
+    at?: number,
   ): Promise<{ entry: MemoryEntry; undo: string | null }> {
     const clean = this.clean(draft)
     return this.exclusive(async () => {
@@ -1170,6 +1179,7 @@ export class MemoryService {
           id,
           clean,
           by,
+          at,
         )
         const undo = await this.recordBuiltinUndo(layer, entry.id, before, after)
         this.deps.log(
@@ -1312,8 +1322,11 @@ export class MemoryService {
       source: MemorySource
       updatedAt: number
     },
+    check?: (current: MemoryEntry | null) => void,
   ): Promise<void> {
-    if (!isValidBuiltinMemoryId(input.id)) return
+    if (!isValidBuiltinMemoryId(input.id)) {
+      throw new MemoryError('invalid', 'Invalid memory ID.')
+    }
     const driverScope = await this.toDriverScope(scope, false)
     const layer = this.builtin.layerFor(driverScope)
     const clean = this.clean({
@@ -1322,34 +1335,29 @@ export class MemoryService {
       body: input.body,
     })
     await this.exclusive(async () => {
-      const saved = await inLayerTurn(layer, async () => {
+      await inLayerTurn(layer, async () => {
         const entries = await this.builtin.readLayer(layer)
-        const existing = await this.builtin.readEntry(layer, input.id)
-        if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) return false
+        const existing = await this.builtin.readEntryWithRaw(layer, input.id)
+        check?.(existing?.entry ?? null)
+        if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) {
+          throw new MemoryError(
+            'full',
+            `This memory has reached its limit of ${MEMORY_ENTRIES_PER_LAYER} entries.`,
+          )
+        }
         const entry: MemoryEntry = {
           id: input.id,
           ...clean,
-          createdAt: existing?.createdAt ?? input.updatedAt,
+          createdAt: existing?.entry.createdAt ?? input.updatedAt,
           updatedAt: input.updatedAt,
           source: {
             agentId: input.source?.agentId ?? null,
             sessionId: input.source?.sessionId ?? null,
           },
         }
-        const file = path.join(layer.dir, `${entry.id}.md`)
-        await this.builtin.prepare(layer)
-        if (existing) {
-          await writeFileAtomic(file, formatEntry(entry))
-        } else {
-          await writeFileAtomicExclusive(file, formatEntry(entry))
-        }
-        await this.builtin.writeIndex(layer, [
-          ...entries.filter((other) => other.id !== entry.id),
-          entry,
-        ])
-        return true
+        await this.builtin.writeIndexed(layer, entries, entry, existing?.raw ?? null)
       })
-      if (saved) this.changed(scope)
+      this.changed(scope)
     })
   }
 
@@ -1375,11 +1383,15 @@ export class MemoryService {
   }
 
   /** Removes a synced memory entry from builtin Markdown storage (idempotent on missing files). */
-  async syncDelete(scope: MemoryScope, id: string): Promise<void> {
+  async syncDelete(
+    scope: MemoryScope,
+    id: string,
+    check?: (current: MemoryEntry) => void,
+  ): Promise<void> {
     if (!isValidBuiltinMemoryId(id)) return
     const driverScope = await this.toDriverScope(scope, false)
     await this.exclusive(async () => {
-      const deleted = await this.builtin.delete(driverScope, id)
+      const deleted = await this.builtin.delete(driverScope, id, check)
       if (!deleted) return
       this.changed(scope)
     })
@@ -1420,7 +1432,7 @@ export class MemoryService {
         if (!entry) throw this.missing(id)
         const moved = await this.builtin.createPreservingId(
           to,
-          { title: entry.title, description: entry.description, body: entry.body },
+          this.clean(entry),
           entry.source,
           id,
           { createdAt: entry.createdAt, updatedAt: entry.updatedAt },
@@ -1701,7 +1713,9 @@ export class MemoryService {
           `This memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Update or forget an entry instead.`,
         )
       }
-      const restoredTitle = parseEntry(record.memoryId, record.before).entry.title
+      // Parsing omits frontmatter comments and extra fields, so scan the raw file too.
+      const parsed = parseEntry(record.memoryId, record.before)
+      const restoredTitle = this.clean(parsed.entry, record.before).title
       const currentTitle =
         current === null ? null : parseEntry(record.memoryId, current).entry.title
       const twin = findTitleConflict(entries, record.memoryId, currentTitle, restoredTitle)
@@ -1711,18 +1725,18 @@ export class MemoryService {
           params: { id: twin.id },
         })
       }
-      await this.builtin.prepare(layer)
-      if (current === null) {
-        try {
-          await writeFileAtomicExclusive(file, record.before)
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
-          throw error
-        }
-      } else {
-        await writeFileAtomic(file, record.before)
+      const now = this.now()
+      const restored = {
+        ...parsed.entry,
+        createdAt: parsed.created ?? now,
+        updatedAt: parsed.updated ?? now,
       }
-      await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
+      try {
+        await this.builtin.writeIndexed(layer, entries, restored, current, record.before)
+      } catch (error) {
+        if (current === null && (error as NodeJS.ErrnoException).code === 'EEXIST') return false
+        throw error
+      }
     }
     return true
   }

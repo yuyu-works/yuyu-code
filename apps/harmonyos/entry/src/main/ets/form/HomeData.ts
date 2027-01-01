@@ -105,7 +105,7 @@ export function homeData(name: string, data: HomeSnapshot | null, zh: boolean, n
   if (name === 'PlanLimits') {
     result.heading = words.plans;
     result.hint = data?.ready ? words.noPlans : words.update;
-    result.link = 'usage';
+    result.link = 'quota';
   }
   if (name === 'Bot' || name === 'Bots') {
     result.heading = name === 'Bot' ? words.bot : words.bots;

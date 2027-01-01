@@ -152,7 +152,7 @@ import Testing
 
   @Test func legacyNoticesLeaveOtherWarningsAlone() {
     for name in ["privacy_uncovered", "privacy_covered"] {
-      guard case .notice(let code, _, _)? = Host(json: ["type": "notice", "code": .string(name)]) else {
+      guard case .notice(let code, _, _, _)? = Host(json: ["type": "notice", "code": .string(name)]) else {
         Issue.record("Missing notice")
         return
       }

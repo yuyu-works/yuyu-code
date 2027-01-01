@@ -454,6 +454,7 @@ internal fun HomePinnedNodeRow(
     onPinTask: (TaskSummary, PinPlace?) -> Unit,
     onOpenPinTaskSheet: (TaskSummary) -> Unit,
     onArchiveTask: (TaskSummary) -> Unit,
+    onStopTask: ((TaskSummary) -> Unit)? = null,
     onDeleteTask: (TaskSummary) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -713,6 +714,26 @@ internal fun HomePinnedNodeRow(
                                     onArchiveTask(task)
                                 },
                             )
+                            if (task.status == com.anzhiyu.yuyucode.kit.model.TaskStatus.RUNNING && onStopTask != null) {
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.line)
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = YuyuStrings.t("Stop workflow…"),
+                                            style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
+                                            color = colors.dangerStrong,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        YuyuIconView(icon = YuyuIcon.StopCircle, size = 16.dp, tint = colors.dangerStrong)
+                                    },
+                                    enabled = online,
+                                    onClick = {
+                                        menuOpen = false
+                                        onStopTask(task)
+                                    },
+                                )
+                            }
                             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                             DropdownMenuItem(
                                 text = {
@@ -1077,6 +1098,8 @@ private fun HomePinnedDrilldownNodeContent(
                         Triple(YuyuStrings.t("Limit"), colors.danger, false)
                     node.stoppedReason == LastTurn.Reason.FAILED ->
                         Triple(YuyuStrings.t("Failed"), colors.danger, false)
+                    task?.status == com.anzhiyu.yuyucode.kit.model.TaskStatus.CANCELLED ->
+                        Triple(YuyuStrings.t("Stopped"), colors.ink3, false)
                     node.isInterrupted ->
                         Triple(YuyuStrings.t("Interrupted"), colors.warning, true)
                     else -> Triple(projectLabel, colors.ink3, false)

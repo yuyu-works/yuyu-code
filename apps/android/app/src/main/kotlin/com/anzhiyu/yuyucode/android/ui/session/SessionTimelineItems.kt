@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.session
 
+import com.anzhiyu.yuyucode.kit.model.sentFileTarget
 import com.anzhiyu.yuyucode.kit.model.workflowSuggestionCardId
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -207,6 +208,9 @@ import com.anzhiyu.yuyucode.kit.model.StopReason
 import com.anzhiyu.yuyucode.kit.model.SubagentEntry
 import com.anzhiyu.yuyucode.kit.model.SurfaceAccessEntry
 import com.anzhiyu.yuyucode.kit.model.TakeoverEntry
+import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
+import com.anzhiyu.yuyucode.kit.model.TaskStatus
+import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.ThoughtEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -299,6 +303,56 @@ internal data class TimelineGroupResult(
 )
 
 /**
+ * Returns true when a cancelled [TaskDeliveryEntry] should be omitted from the conversation
+ * timeline because an accompanying `Started` workflow suggestion card in the same conversation
+ * already renders the "Workflow stopped" row from [tasks] (`hostUi.tasks`):
+ * 1. `entry.status == TaskDeliveryEntry.Status.CANCELLED`, no deliverables, and `written == null`.
+ * 2. [suggestions] contains a suggestion with `WorkflowSuggestion.Answer.Started(entry.taskId)`.
+ * 3. [tasks] still contains `entry.taskId` in a state rendered by the workflow card
+ *    (`RUNNING` or `CANCELLED`).
+ *
+ * `DONE`, `DROPPED`, cancelled deliveries carrying deliverables or `written`, and cancelled
+ * deliveries without a matching rendered suggestion row are preserved.
+ */
+internal fun shouldHideCancelledTaskDelivery(
+    entry: TaskDeliveryEntry,
+    suggestions: List<WorkflowSuggestion>,
+    tasks: List<TaskSummary>,
+): Boolean {
+    if (entry.status != TaskDeliveryEntry.Status.CANCELLED) return false
+    if (entry.deliverables.isNotEmpty() || entry.written != null || entry.heldForUser == true ||
+        !entry.conclusion.isNullOrBlank() || entry.publishAsked != null
+    ) return false
+    if (entry.taskId.isBlank()) return false
+    val task = tasks.firstOrNull { it.id == entry.taskId } ?: return false
+    val hasMatchingSuggestion = suggestions.any { suggestion ->
+        suggestion.sessionId == task.from?.sessionId &&
+            (suggestion.answer as? WorkflowSuggestion.Answer.Started)?.taskId == entry.taskId
+    }
+    if (!hasMatchingSuggestion) return false
+    return task.status == TaskStatus.RUNNING || task.status == TaskStatus.CANCELLED
+}
+
+private fun redundantCancelledDeliveryTaskIds(
+    suggestions: List<WorkflowSuggestion>,
+    tasks: List<TaskSummary>,
+): Set<String> {
+    if (suggestions.isEmpty() || tasks.isEmpty()) return emptySet()
+    var ids: HashSet<String>? = null
+    for (suggestion in suggestions) {
+        val taskId = (suggestion.answer as? WorkflowSuggestion.Answer.Started)?.taskId
+            ?.takeIf { it.isNotBlank() }
+            ?: continue
+        val task = tasks.firstOrNull { it.id == taskId && it.from?.sessionId == suggestion.sessionId } ?: continue
+        if (task.status == TaskStatus.RUNNING || task.status == TaskStatus.CANCELLED) {
+            val set = ids ?: HashSet<String>(2).also { ids = it }
+            set.add(taskId)
+        }
+    }
+    return ids ?: emptySet()
+}
+
+/**
  * 将原始 `ThreadEntry` 列表分组为时间线项目（1:1 对齐 iOS `ConversationItems.swift`）：
  * - 连续的 `Thought`、普通工具调用、以及项目级记忆写入合并为一个连贯的 `WorkGroup`；
  * - 遇到不会在对话流绘制的条目（如已聚合到顶栏的 `Plan`、审批回执 `User(approval=true)`、空内容 `Agent`）时直接跳过，绝不截断前后连续的工作组；
@@ -310,8 +364,12 @@ internal fun groupSessionTimeline(
     entries: List<ThreadEntry>,
     suggestions: List<WorkflowSuggestion>,
     lastTurnRunState: TurnRunState = TurnRunState.IDLE,
+    tasks: List<TaskSummary> = emptyList(),
 ): List<SessionTimelineItem> {
     val result = ArrayList<SessionTimelineItem>(entries.size + suggestions.size)
+    val shouldOmitDelivery: (TaskDeliveryEntry) -> Boolean = { entry ->
+        shouldHideCancelledTaskDelivery(entry, suggestions, tasks)
+    }
     var segStart = 0
     while (segStart < entries.size) {
         var segEnd = segStart + 1
@@ -319,7 +377,14 @@ internal fun groupSessionTimeline(
             segEnd++
         }
         val runState = if (segEnd == entries.size) lastTurnRunState else TurnRunState.IDLE
-        groupTimelineRange(entries, start = segStart, end = segEnd, runState = runState, into = result)
+        groupTimelineRange(
+            entries = entries,
+            start = segStart,
+            end = segEnd,
+            runState = runState,
+            into = result,
+            shouldOmitTaskDelivery = shouldOmitDelivery,
+        )
         segStart = segEnd
     }
     return placeWorkflowCards(result, suggestions)
@@ -391,6 +456,7 @@ internal class IncrementalTimelineGrouper {
     private var lastEntryItems: List<SessionTimelineItem> = emptyList()
     private var lastSuggestions: List<WorkflowSuggestion> = emptyList()
     private var lastRunState: TurnRunState = TurnRunState.IDLE
+    private var lastOmittedDeliveryTaskIds: Set<String> = emptySet()
     private var lastResult: TimelineGroupResult = TimelineGroupResult(emptyList(), emptyList())
     private var slices: List<TurnSlice> = emptyList()
 
@@ -402,8 +468,13 @@ internal class IncrementalTimelineGrouper {
         entries: List<ThreadEntry>,
         suggestions: List<WorkflowSuggestion>,
         lastTurnRunState: TurnRunState = TurnRunState.IDLE,
+        tasks: List<TaskSummary> = emptyList(),
     ): TimelineGroupResult {
-        if (entries === lastEntries && lastTurnRunState == lastRunState) {
+        val omittedDeliveryTaskIds = redundantCancelledDeliveryTaskIds(suggestions, tasks)
+        if (entries === lastEntries &&
+            lastTurnRunState == lastRunState &&
+            omittedDeliveryTaskIds == lastOmittedDeliveryTaskIds
+        ) {
             lastRecomputedEntries = 0
             if (suggestions == lastSuggestions) return lastResult
             val combined = appendSuggestions(lastEntryItems, suggestions)
@@ -418,6 +489,7 @@ internal class IncrementalTimelineGrouper {
             lastEntryItems = emptyList()
             lastSuggestions = suggestions
             lastRunState = lastTurnRunState
+            lastOmittedDeliveryTaskIds = omittedDeliveryTaskIds
             slices = emptyList()
             lastRecomputedEntries = 0
             val combined = appendSuggestions(emptyList(), suggestions)
@@ -426,31 +498,36 @@ internal class IncrementalTimelineGrouper {
             return updated
         }
 
+        val shouldOmitDelivery: (TaskDeliveryEntry) -> Boolean = { entry ->
+            shouldHideCancelledTaskDelivery(entry, suggestions, tasks)
+        }
         var reusedEnd = 0
         val nextSlices = ArrayList<TurnSlice>(slices.size + 2)
         val nextEntryItems = ArrayList<SessionTimelineItem>(entries.size)
         val nextOutlines = ArrayList<OutlineEntry>()
 
-        for (slice in slices) {
-            if (slice.entryEnd > entries.size) break
-            // 仅当该段末尾正好到达列表结尾，或紧接着一条轮次边界 User 时，段边界才不受尾部追加影响
-            if (slice.entryEnd < entries.size && !isTurnBoundaryUser(entries[slice.entryEnd])) break
-            val expectedRunState = if (slice.entryEnd == entries.size) lastTurnRunState else TurnRunState.IDLE
-            if (slice.runState != expectedRunState) break
-            var same = true
-            var idx = slice.entryStart
-            while (idx < slice.entryEnd) {
-                if (entries[idx] !== lastEntries[idx]) {
-                    same = false
-                    break
+        if (omittedDeliveryTaskIds == lastOmittedDeliveryTaskIds) {
+            for (slice in slices) {
+                if (slice.entryEnd > entries.size) break
+                // 仅当该段末尾正好到达列表结尾，或紧接着一条轮次边界 User 时，段边界才不受尾部追加影响
+                if (slice.entryEnd < entries.size && !isTurnBoundaryUser(entries[slice.entryEnd])) break
+                val expectedRunState = if (slice.entryEnd == entries.size) lastTurnRunState else TurnRunState.IDLE
+                if (slice.runState != expectedRunState) break
+                var same = true
+                var idx = slice.entryStart
+                while (idx < slice.entryEnd) {
+                    if (entries[idx] !== lastEntries[idx]) {
+                        same = false
+                        break
+                    }
+                    idx++
                 }
-                idx++
+                if (!same) break
+                nextSlices.add(slice)
+                nextEntryItems.addAll(slice.items)
+                nextOutlines.addAll(slice.outlines)
+                reusedEnd = slice.entryEnd
             }
-            if (!same) break
-            nextSlices.add(slice)
-            nextEntryItems.addAll(slice.items)
-            nextOutlines.addAll(slice.outlines)
-            reusedEnd = slice.entryEnd
         }
 
         lastRecomputedEntries = entries.size - reusedEnd
@@ -462,7 +539,14 @@ internal class IncrementalTimelineGrouper {
             }
             val segRunState = if (segEnd == entries.size) lastTurnRunState else TurnRunState.IDLE
             val sliceItems = ArrayList<SessionTimelineItem>(segEnd - segStart)
-            groupTimelineRange(entries, start = segStart, end = segEnd, runState = segRunState, into = sliceItems)
+            groupTimelineRange(
+                entries = entries,
+                start = segStart,
+                end = segEnd,
+                runState = segRunState,
+                into = sliceItems,
+                shouldOmitTaskDelivery = shouldOmitDelivery,
+            )
             val sliceOutlines = extractOutlines(entries, start = segStart, end = segEnd)
             val slice = TurnSlice(
                 entryStart = segStart,
@@ -483,6 +567,7 @@ internal class IncrementalTimelineGrouper {
         lastEntryItems = nextEntryItems
         lastSuggestions = suggestions
         lastRunState = lastTurnRunState
+        lastOmittedDeliveryTaskIds = omittedDeliveryTaskIds
         slices = nextSlices
         lastResult = updated
         return updated
@@ -529,6 +614,7 @@ private fun groupTimelineRange(
     end: Int,
     runState: TurnRunState,
     into: MutableList<SessionTimelineItem>,
+    shouldOmitTaskDelivery: (TaskDeliveryEntry) -> Boolean = { false },
 ) {
     val turnSlice = entries.subList(start, end)
     val allowsClosing = TurnSettlement.allowsClosingItems(turnSlice, runState)
@@ -556,7 +642,9 @@ private fun groupTimelineRange(
             continue
         }
         // 不在对话流中绘制的隐藏条目绝不打断前后连续的工作组（对齐 iOS case .plan: continue）
-        if (isSilentTimelineEntry(entry)) {
+        if (isSilentTimelineEntry(entry) ||
+            (entry is ThreadEntry.TaskDelivery && shouldOmitTaskDelivery(entry.entry))
+        ) {
             continue
         }
 
@@ -579,6 +667,11 @@ private fun groupTimelineRange(
                     into.removeAt(into.lastIndex)
                 }
                 into.add(SessionTimelineItem.Entry(entry))
+            }
+            is ThreadEntry.Notice -> {
+                if (entry.entry.backgroundEnded != true) {
+                    into.add(SessionTimelineItem.Entry(entry))
+                }
             }
             is ThreadEntry.TurnEnd -> {
                 // Defer closing items until TurnSettlement.allowsClosingItems is true,
@@ -5070,9 +5163,13 @@ private fun ContentRefPreview(
                     onOpenImage = onOpenImage,
                 )
             } else {
+                val sentFiles = LocalSentFiles.current
                 SmallRefChip(
                     icon = if (att.isImageAttachment()) YuyuIcon.Image else YuyuIcon.Attach,
                     label = att.name,
+                    onClick = sentFiles?.action(host, sessionId, att, onOpenFile)
+                        ?: att.sentFileTarget()?.let { path -> { onOpenFile(path) } }
+                        ?: { host.app?.showToast(YuyuStrings.t("This attachment can’t be opened right now")) },
                 )
             }
         }
@@ -5333,9 +5430,15 @@ private fun SmallRefChip(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(colors.card)
-            .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            // Only a chip that opens something looks like a button.
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .background(colors.card)
+                        .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onClick)
+                } else Modifier.background(colors.subtle),
+            )
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -5354,7 +5457,7 @@ private fun SmallRefChip(
         Text(
             text = label,
             style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-            color = colors.ink,
+            color = if (onClick != null) colors.ink else colors.ink2,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

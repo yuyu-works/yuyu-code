@@ -16,8 +16,10 @@ function releasePixels(pixels?: image.PixelMap): void {
 
 export class RemoteDesktopVideoController extends XComponentController {
   onDecodeFailed?: () => void;
+  onMediaOverflow?: () => void;
   onDecoderDrained?: () => void;
   onSurfaceLost?: () => void;
+  onDecoded?: (seq: number, decodeMs: number) => void;
   onHardwareDecoderUnavailable?: () => void;
   onResolutionLimit?: () => void;
   onVideoSizeChanged?: (width: number, height: number) => void;
@@ -75,6 +77,12 @@ export class RemoteDesktopVideoController extends XComponentController {
     this.clearJpeg();
     if (!this.closed && surfaceId) this.onSurfaceLost?.();
     if (!this.closed) this.onDecoderDrained?.();
+  }
+
+  // Discard queued compressed pictures without clearing the rendered surface.
+  discardPictures(): void {
+    this.config = undefined;
+    this.stopDecoder();
   }
 
   holdPicture(): void {
@@ -183,7 +191,12 @@ export class RemoteDesktopVideoController extends XComponentController {
     }
     const kind = packet.kind === 'config' ? 1 : packet.kind === 'key' ? 2 : 3;
     try {
-      if (this.decoder.submit(kind, packet.width, packet.height, packet.timestampUs, packet.payload)) {
+      const accepted = this.onDecoded && packet.kind !== 'config' ?
+        this.decoder.submit(kind, packet.width, packet.height, packet.timestampUs, packet.payload, packet.seq) :
+        this.decoder.submit(kind, packet.width, packet.height, packet.timestampUs, packet.payload);
+      if (accepted === 'overflow') {
+        this.onMediaOverflow?.();
+      } else if (accepted) {
         this.depth++;
         if (packet.kind !== 'config') this.submittedPictures++;
         if (packet.kind === 'key') this.needsKeyframe = false;
@@ -224,6 +237,9 @@ export class RemoteDesktopVideoController extends XComponentController {
       this.onDecodeFailed?.();
     }
     if (drained) this.onDecoderDrained?.();
+    if (status.decodedSeq !== undefined && status.decodeMs !== undefined) {
+      this.onDecoded?.(status.decodedSeq, status.decodeMs);
+    }
   }
 
   private stopDecoder(): void {

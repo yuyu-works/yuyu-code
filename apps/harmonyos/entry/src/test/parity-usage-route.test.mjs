@@ -1,3 +1,5 @@
+import { usagePage } from './usage-page-fixture.mjs';
+import { refreshModelProviderBalance, listProviderPresets } from '../main/ets/state/ProvidersProtocol.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
@@ -28,6 +30,7 @@ function route(t, id = '', plans = new Map(), options = {}) {
   const share = { run: async () => true };
   const listen = group => fn => { group.add(fn); return () => group.delete(fn); };
   const store = {
+    hostProvidersByHost: {}, refreshHostProviders: async () => false,
     hosts: ['a', 'b', 'c', 'old'].map(id => ({ id, name: id.toUpperCase() })),
     hostOnline: id => id !== 'c', hostConnectionGeneration: id => generations[id] ?? 0, selectedHostId: 'b',
     workflowOwner: () => 'first', hostWriteGuard: () => () => true, planLimitDisplayMode: 'used',
@@ -54,7 +57,7 @@ function route(t, id = '', plans = new Map(), options = {}) {
   };
   Object.assign(store, options);
   const parts = {
-    ...limitModel, ...limitFormat, ...words, isUnknownMethodError, HostCallError, HostRequestNotStarted, isUnsentHostRequest, parseUsageStatus,
+    refreshModelProviderBalance, listProviderPresets, ...limitModel, ...limitFormat, ...words, isUnknownMethodError, HostCallError, HostRequestNotStarted, isUnsentHostRequest, parseUsageStatus,
     setTimeout(run, ms) { timers.set(run, ms); return run; }, clearTimeout(run) { timers.delete(run); },
     scaledFont: n => n, util: { generateRandomUUID: () => 'TEST-ID' },
     UsageLimitsResetSheet: props => { reset = props; },
@@ -62,7 +65,7 @@ function route(t, id = '', plans = new Map(), options = {}) {
     shareUsage: async (context, file) => { exports.push([context, file]); return share.run(); },
     i18n: { getCalendar: () => ({ getFirstDayOfWeek: () => 1 }), getTimeZone: () => ({ getID: () => 'UTC' }) },
     ...model, ...limits, UsageFeed, UsageCalendar, accountSession, initialAccountState: () => ({}),
-    accountScopeKey: () => accountSession.scope, YuyuUsagePage: props => { child = props; },
+    accountScopeKey: () => accountSession.scope, YuyuUsagePage: props => { child = { ...props, input: props.readInput() }; },
   };
   Object.assign(parts, load('yuyu/parity/YuyuUsageActions.ets', parts));
   const { YuyuUsageRoute } = load('yuyu/parity/YuyuUsageRoute.ets', parts);
@@ -279,6 +282,33 @@ test('cached readings cannot follow a signed-out owner or a replaced connection'
   f.accountSession.sessionGeneration++;
   f.page.syncHosts();
   assert.equal(f.board().page, null);
+});
+
+test('today keeps the last reading until a zero is confirmed, including unselected computers', async t => {
+  const f = route(t, 'a');
+  f.failed.clear();
+  await settle();
+  const today = () => [f.board().hosts[0].value, f.board().allHostsValue];
+  assert.deepEqual(today(), ['32', '32']);
+  const zero = { total: 0, byAgent: {}, requests: 0, turns: 0, unpricedTokens: 0, cacheSaved: 0 };
+  let unavailable = true;
+  intercept(f, 'usage.total', () => zero);
+  intercept(f, 'usage.status', () => ({ fromComputer: false, logs: [], unavailable }));
+  f.props().onRefresh('a');
+  f.props().onOpenFilters();
+  await settle();
+  assert.deepEqual(today(), ['32', '32']);
+  assert.equal(f.board().hosts[1].value, '—');
+  unavailable = undefined;
+  f.props().onRefresh('a');
+  await settle();
+  assert.deepEqual(today(), ['32', '32']);
+  unavailable = false;
+  f.props().onRefresh('a');
+  f.props().onOpenFilters();
+  await settle();
+  assert.deepEqual(today(), ['0', '0']);
+  assert.equal(f.board().hosts[1].value, '0');
 });
 
 test('opening filters reads today for the other online computers without loading their full reports', async t => {
@@ -1543,4 +1573,252 @@ test('a disk total without agent details cannot represent a selected agent', asy
   const filtered = model.usageBoard(f.props().input, '', 'codex', Date.now());
   assert.equal(filtered.page, null);
   assert.equal(filtered.stats, 'reading');
+});
+
+test('explicit balance reads are deduplicated and a stale provider cannot trigger another read', async t => {
+  const calls = [];
+  const item = { host: 'a', key: 'p1', preset: 'test', reader: 'custom', online: true };
+  const f = route(t, 'a', new Map(), {
+    providersForHost: () => [{ id: 'p1', enabled: true, presetId: 'test', balanceReader: 'custom' }],
+    refreshHostProviders: host => calls.push(host),
+  });
+  await settle();
+  assert.ok(!f.calls.some(([, method]) => method.startsWith('providers.')));
+  const original = f.store.requestHost;
+  f.store.requestHost = async (host, method, params) => {
+    if (method !== 'providers.refreshBalance') return original(host, method, params);
+    calls.push([host, params.providerId]);
+    return { total: 15, currency: 'USD' };
+  };
+  f.props().onBalances([item]);
+  f.props().onBalances([item]);
+  await settle();
+  assert.deepEqual(calls, [['a', 'p1'], 'a']);
+  f.props().onBalances([{ ...item, key: 'removed' }]);
+  f.props().onSelectHost('b');
+  await settle();
+  f.props().onBalances([item]);
+  await settle();
+  assert.deepEqual(calls, [['a', 'p1'], 'a']);
+});
+
+test('balance refresh uses four slots, publishes finished hosts and reports failures once', async t => {
+  const items = Array.from({ length: 7 }, (_, i) => ({
+    host: i === 0 ? 'a' : 'b', key: 'p' + i, preset: 'test', reader: 'custom', online: true,
+  }));
+  const published = [];
+  const f = route(t, '', new Map(), {
+    providersForHost: host => items.filter(row => row.host === host).map(row => ({
+      id: row.key, enabled: true, presetId: row.preset, balanceReader: row.reader,
+    })),
+    refreshHostProviders: host => published.push(host),
+  });
+  await settle();
+  const pending = items.map(() => Promise.withResolvers());
+  const calls = [];
+  let active = 0, peak = 0;
+  f.store.requestHost = async (_host, method, params) => {
+    assert.equal(method, 'providers.refreshBalance');
+    calls.push(params.providerId);
+    peak = Math.max(peak, ++active);
+    try {
+      return await pending[Number(params.providerId.slice(1))].promise;
+    } finally {
+      active--;
+    }
+  };
+  const done = f.page.readBalances(items);
+  await settle();
+  assert.deepEqual(calls, ['p0', 'p1', 'p2', 'p3']);
+  for (let i = 1; i < items.length; i++) {
+    if (i === 2 || i === 5) pending[i].reject(new Error('offline'));
+    else pending[i].resolve({ total: 10, currency: 'USD' });
+    await settle();
+  }
+  assert.deepEqual(published, ['b']);
+  assert.equal(f.props().balanceBusy, true);
+  pending[0].resolve({ total: 8, currency: 'USD' });
+  await done;
+  assert.equal(peak, 4);
+  assert.deepEqual(calls, items.map(row => row.key));
+  assert.deepEqual(published, ['b', 'a']);
+  assert.equal(f.toast.length, 1);
+  assert.equal(f.props().balanceBusy, false);
+  f.store.requestHost = async () => { throw new Error('offline'); };
+  await f.page.readBalances(items);
+  assert.deepEqual(published, ['b', 'a'], 'no extra provider list when every request failed');
+  assert.equal(f.toast.length, 2);
+});
+
+for (const change of ['leave', 'account']) {
+  test('queued balance reads and late results are discarded after ' + change, async t => {
+    const items = Array.from({ length: 6 }, (_, i) => ({
+      host: 'a', key: 'p' + i, preset: 'test', reader: 'custom', online: true,
+    }));
+    const published = [];
+    const f = route(t, 'a', new Map(), {
+      providersForHost: () => items.map(row => ({
+        id: row.key, enabled: true, presetId: row.preset, balanceReader: row.reader,
+      })),
+      refreshHostProviders: host => published.push(host),
+    });
+    await settle();
+    const pending = Promise.withResolvers();
+    let calls = 0;
+    f.store.requestHost = () => { calls++; return pending.promise; };
+    const done = f.page.readBalances(items);
+    await settle();
+    if (change === 'leave') f.page.aboutToDisappear();
+    else f.accountSession.sessionGeneration++;
+    pending.resolve({ total: 10, currency: 'USD' });
+    await done;
+    assert.equal(calls, 4);
+    assert.deepEqual(published, []);
+    assert.deepEqual(f.toast, []);
+  });
+}
+
+test('a late provider list cannot publish after the balance page changes owner', async t => {
+  const gate = Promise.withResolvers();
+  let requested = false;
+  const { store } = openApp(new Map(), {
+    listModelProviders: () => { requested = true; return gate.promise; },
+  });
+  store.hostOnline = () => true;
+  const item = { host: 'a', key: 'p1', preset: 'test', reader: 'custom', online: true };
+  const f = route(t, 'a', new Map(), {
+    providersForHost: () => [{ id: 'p1', enabled: true, presetId: 'test', balanceReader: 'custom' }],
+    refreshHostProviders: store.refreshHostProviders.bind(store),
+  });
+  await settle();
+  f.store.requestHost = async () => ({ total: 10, currency: 'USD' });
+  const before = store.providersRevision;
+  const done = f.page.readBalances([item]);
+  await settle();
+  assert.equal(requested, true);
+  f.accountSession.sessionGeneration++;
+  gate.resolve([{ id: 'p1' }]);
+  await done;
+  assert.equal(store.providersRevision, before);
+  assert.deepEqual(store.providersForHost('a'), []);
+});
+
+test('drawer actions use the route feed and reject stale accounts and places', async t => {
+  const saved = [], opened = [];
+  const f = route(t, 'a', new Map([['a', plan()]]), {
+    async saveUsageSubscription(...args) { saved.push(args); return []; },
+  });
+  f.page.onOpenAgent = (...args) => opened.push(args);
+  await settle();
+  const [card] = f.board().accounts;
+  const props = f.props();
+  const change = { renews: true };
+  await props.onSavePlan(card.key, change);
+  assert.equal(saved[0][3], f.page.limits);
+  assert.deepEqual(saved[0].slice(0, 3), [card.key, change, undefined]);
+  props.onOpenPlace(card.key, 'b', card.agentId);
+  props.onOpenPlace(card.key, 'a', card.agentId);
+  assert.deepEqual(opened, [['a', card.agentId]]);
+  f.accountSession.sessionGeneration++;
+  props.onOpenPlace(card.key, 'a', card.agentId);
+  assert.equal(opened.length, 1);
+  await assert.rejects(props.onSavePlan(card.key, change));
+  assert.equal(saved.length, 1);
+  assert.equal(await props.onReadPlan(card.key), false);
+});
+
+test('manual balance failures name only the providers that did not refresh', async t => {
+  const items = ['North', 'South', 'West'].map(name => ({
+    name, host: 'a', key: name, preset: 'test', reader: 'custom', online: true,
+  }));
+  const f = route(t, 'a', new Map(), {
+    providersForHost: () => items.map(row => ({
+      id: row.key, enabled: true, presetId: row.preset, balanceReader: row.reader,
+    })),
+    refreshHostProviders: async () => true,
+  });
+  await settle();
+  f.store.requestHost = async (_, method, params) => {
+    if (params.providerId === 'North') throw new Error('offline');
+    return { total: 20, error: params.providerId === 'West' ? 'timeout' : null };
+  };
+  await f.page.readBalances(items);
+  assert.equal(f.props().failedBalances.length, 2);
+  assert.match(f.toast.at(-1), /North/);
+  assert.match(f.toast.at(-1), /West/);
+  assert.doesNotMatch(f.toast.at(-1), /South|synced/i);
+});
+
+test('manual refresh retries a missing provider list but respects a completed empty list', async t => {
+  let reads = 0;
+  const { store } = openApp(new Map(), {
+    listModelProviders: async () => {
+      if (++reads === 1) throw Error('timeout');
+      return [{ id: 'p1', enabled: true }];
+    },
+  });
+  store.hostOnline = () => true;
+  await store.refreshHostProviders('a');
+  assert.deepEqual(store.providersForHost('a'), []);
+  store.hostProvidersByHost.b = [];
+  const f = route(t, 'a', new Map(), {
+    refreshHostProviders: store.refreshHostProviders.bind(store),
+  });
+  Object.defineProperty(f.store, 'hostProvidersByHost', { get: () => store.hostProvidersByHost });
+  await settle();
+  f.props().onRefresh('a');
+  await settle();
+  assert.equal(store.providersForHost('a')[0]?.id, 'p1');
+  f.props().onSelectHost('b');
+  await settle();
+  f.props().onRefresh('b');
+  await settle();
+  assert.equal(reads, 2);
+});
+
+test('another quota notice from the original host replaces an in-page selection', async t => {
+  const f = route(t, 'a');
+  f.page.quotaVisit = 1;
+  f.props().onSelectHost('b');
+  await settle();
+  assert.equal(f.props().initialHostId, 'b');
+  f.page.quotaVisit++;
+  assert.equal(f.props().initialHostId, 'a');
+  await settle();
+  assert.equal(f.board().today, 32);
+});
+
+test('balance timeout keeps the latest valid amount on the tile and the retry row', async t => {
+  const at = Date.now() - 60000;
+  const provider = (total, fetchedAt) => ({
+    id: 'p', name: 'Studio', enabled: true, presetId: 'demo', balanceReader: 'custom', last4: '4321',
+    balance: { total, currency: 'CNY', scope: 'account', fetchedAt },
+  });
+  const hostProvidersByHost = { a: [provider(30, at)], c: [provider(10, at - 86400000)] };
+  const f = route(t, '', new Map(), {
+    hosts: [{ id: 'a', name: 'Online' }, { id: 'c', name: 'Offline' }],
+    hostProvidersByHost, providersForHost: id => hostProvidersByHost[id],
+    agentProvidersByHost: {}, refreshHostProviders: async () => true,
+  });
+  await settle();
+  const render = () => open(usagePage(), { ...f.props(), store: f.store, openQuota: true, palette: {} });
+  const [item] = render().providers.cards;
+  assert.equal(item.read.amount, 30);
+  const calls = [];
+  f.store.requestHost = async (host, method) => {
+    calls.push([host, method]);
+    throw new Error('timeout');
+  };
+  await f.page.readBalances([item]);
+  assert.deepEqual(calls, [['a', 'providers.refreshBalance']]);
+  const page = render();
+  assert.equal(page.providers.total, '¥30.00');
+  assert.equal(page.providers.cards.length, 1);
+  const [row] = page.providers.cards;
+  assert.equal(row.host, 'a');
+  assert.equal(row.read.old, 30);
+  assert.equal(row.read.at, at);
+  const text = textOn(page);
+  assert.match(text, /¥30\.00.*Studio.*¥30\.00.*Could not read.*Last read .*\d\d:\d\d.*Retry/);
+  assert.doesNotMatch(text, /¥10\.00|Left in account/);
 });

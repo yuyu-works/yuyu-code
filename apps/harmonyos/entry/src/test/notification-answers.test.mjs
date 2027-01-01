@@ -408,6 +408,50 @@ test('Mute of a finished turn mutes that session, once, and opens it while its c
   assert.deepEqual(app.done.map((it) => it.slice(0, 2)), [['toast', 'mute failed (en)'], ['open', 'mac/s1']]);
 });
 
+test('the notification of an ended workflow opens the workflow and has no session to mute', async () => {
+  const on = phone();
+  const app = on.start();
+  const ended = {
+    hostId: 'mac', hostName: 'Mac', sessionId: '', taskId: 't1', sessionTitle: 'Ship it is done',
+    summaryText: 'Review · 3 steps', isError: false,
+  };
+  await app.controller.publishTurnEvent(ended, 'en');
+  await app.controller.publishTurnEvent({ ...ended, taskId: 't2' }, 'en');
+  assert.equal(on.shade.size, 2, 'each workflow has its own');
+  const [shown] = on.shade.values();
+  assert.deepEqual(
+    [shown.content.normal.title, shown.content.normal.text, shown.content.normal.additionalText],
+    ['Ship it is done', 'Review · 3 steps', 'Workflow ended · Mac'],
+  );
+  assert.deepEqual(shown.actionButtons.map((it) => it.title), ['notifActionOpen']);
+  assert.match(shown.wantAgent.uri, /task\?.*hostId=mac.*taskId=t1/);
+  await app.controller.publishTurnEvent({ ...ended, summaryText: 'Review · 4 steps' }, 'en');
+  assert.equal(on.shade.size, 2);
+  assert.equal(on.shade.get(shown.id).content.normal.text, 'Review · 4 steps');
+  const cold = on.start();
+  cold.page.openTask = (host, id) => cold.done.push([host, id]);
+  await cold.press(on.shade.get(shown.id).wantAgent);
+  assert.deepEqual(cold.done, [['mac', 't1']]);
+});
+
+test('with details hidden, a finished turn says that it finished', async () => {
+  const on = phone();
+  const app = on.start();
+  app.controller.prefs.showDetails = false;
+  const turn = { hostId: 'mac', hostName: 'Mac', sessionId: 'mac/s1', sessionTitle: 'Fix', summaryText: 'Done', isError: false };
+  const text = async (input) => {
+    on.shade.clear();
+    await app.controller.publishTurnEvent(input, 'en');
+    const [shown] = on.shade.values();
+    assert.equal(shown.content.normal.title, 'Mac');
+    return shown.content.normal.text;
+  };
+  assert.equal(await text(turn), 'notifTurnFinished');
+  assert.equal(await text({ ...turn, isError: true }), 'notifError');
+  assert.equal(await text({ ...turn, isRoutine: true }), 'notifRoutineFinished');
+  assert.equal(await text({ ...turn, sessionId: '', taskId: 't1' }), 'Workflow ended');
+});
+
 test('after a restart the buttons still work, or open the session while nothing has been read yet', async () => {
   const on = phone();
   await on.start([permission()]).post([permission()]);
@@ -657,13 +701,13 @@ async function lockable(timeoutMs, { waiting = permission(), enabled = true } = 
     },
   };
   const lock = run(strip(read('state/SecurityLockStore.ets').replace(/^export \{.*\};$/gm, '')), names, 'securityLock');
-  const Page = part('pages/Index.ets', '  onSecurityChange', '  private lastDemoSeq', { ...kit });
+  const Page = part('pages/Index.ets', '  onSecurityChange', '  private lastDemoSeq', { ...kit, securityLock: lock });
   const Pairing = part('pages/Index.ets', '  consumePairingLink', '  private qualifyDeepLinkSessionId', {
     instanceStore: { activePolicy: () => ({ allowPairing: true }) },
   });
   Object.assign(page, {
     navStack: [], pendingPairingLink: '', pendingSystemShare: '', syncActiveMainTab() {}, isGated() { return false; },
-    consumeTeamInvite() {},
+    consumeTeamInvite() {}, openPendingChild() {},
     onSecurityChange: Page.prototype.onSecurityChange, consumePairingLink: Pairing.prototype.consumePairingLink,
   });
   app.store.openPairingSheet = () => {};

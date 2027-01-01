@@ -1,7 +1,7 @@
 import { UsageCalendar } from '../state/UsageCalendar';
 import { reportedPlans } from '../state/UsageLimitsFeed';
 import { usageLimitsLeadWindows } from '../state/UsageLimitsModel';
-import { parseUsageSummary } from '../state/UsageProtocol';
+import { parseUsageStatus, parseUsageSummary } from '../state/UsageProtocol';
 import { partsTotal } from '../state/UsageTypes';
 import { cardKey } from './HomeItems';
 import { tightest } from './HomeSnapshot';
@@ -9,7 +9,13 @@ import type { CardLimit, CardSpend, CardWindow, HomeSnapshot } from './HomeSnaps
 
 export type UsageCall = (id: string, method: string, params: Object | null) => Promise<Object | null>;
 interface SummaryParams { dayStarts: number[]; from: number; to: number; scope: string; }
+interface SummaryReply { days?: Object[]; }
 interface Reading { at?: number; pending: boolean; spend?: CardSpend; limits?: CardLimit[]; }
+
+function emptySummary(method: string, reply: Object | null): boolean {
+  const days = (reply as SummaryReply | null)?.days;
+  return method === 'usage.summary' && Array.isArray(days) && days.length === 0;
+}
 
 function daily(params: SummaryParams, reply: Object | null): CardSpend {
   const starts = params.dayStarts;
@@ -68,6 +74,8 @@ export class HomeUsage {
     return (reply: Object | null): void => {
       if (this.readings.get(key) !== reading) return;
       reading.pending = false;
+      // Page reads do not carry the availability check. Let the widget verify an empty day.
+      if (!quiet && emptySummary(method, reply)) return;
       try {
         if (method === 'usage.summary') reading.spend = daily(params as SummaryParams, reply);
         else reading.limits = plans(id, reply, now);
@@ -96,7 +104,12 @@ export class HomeUsage {
     const accept = this.begin(id, method, params, now, true);
     if (!accept) return;
     try {
-      accept(await call(id, method, params));
+      const reply = await call(id, method, params);
+      if (emptySummary(method, reply) && parseUsageStatus(await call(id, 'usage.status', null)).unavailable !== false) {
+        accept(null);
+        return;
+      }
+      accept(reply);
     } catch {
       accept(null);
     }

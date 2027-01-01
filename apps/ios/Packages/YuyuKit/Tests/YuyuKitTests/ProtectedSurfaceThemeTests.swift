@@ -128,6 +128,7 @@ struct ProtectedSurfaceThemeTests {
 
     // Standalone approval views that do not use .requestCard() / AnswerDock must attach .yuyuProtectedSurface():
     let directProtectedViews: [(file: String, anchor: String)] = [
+      ("Overview/OverviewAnswerPage.swift", "struct OverviewAnswerPage"),
       ("Swarm/SwarmLanesView.swift", "private func approvalPopover"),
       ("Bots/BotChatView.swift", "struct BotWorkApprovalDock"),
       ("Bots/BotThreadCardsV2.swift", "private struct BotAskCard"),

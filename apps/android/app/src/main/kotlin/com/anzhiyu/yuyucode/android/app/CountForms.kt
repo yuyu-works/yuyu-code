@@ -55,6 +55,7 @@ internal val COUNT_FORMS: Map<String, String> = mapOf(
     "%@ and %lld more deliverables · Tap to view" to "%@ and %lld more {deliverable|deliverables} · Tap to view",
     "%@ can be restored for %lld days" to "%@ can be restored for %lld {day|days}",
     "%@ s · %lld requests" to "%@ s · %lld {request|requests}",
+    "%@ sends back to %@, up to %lld times" to "%@ sends back to %@, up to %lld {time|times}",
     "%@ stopped on %lld conflicting files" to "%@ stopped on %lld conflicting {file|files}",
     "%@ took over · with %lld earlier turns" to "%@ took over · with %lld earlier {turn|turns}",
     "%@ · %lld records" to "%@ · %lld {record|records}",

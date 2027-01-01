@@ -91,6 +91,7 @@ import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
 import com.anzhiyu.yuyucode.android.ui.common.LocalAnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.android.ui.common.entersByItself
+import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
 import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
@@ -100,9 +101,13 @@ import com.anzhiyu.yuyucode.android.ui.requests.PermissionRequestDetails
 import com.anzhiyu.yuyucode.android.ui.requests.RequestFolds
 import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
+import com.anzhiyu.yuyucode.android.ui.requests.cardContent
+import com.anzhiyu.yuyucode.android.ui.requests.cardVersion
 import com.anzhiyu.yuyucode.android.ui.requests.formatCompactRelativeMs
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
+import com.anzhiyu.yuyucode.android.ui.requests.rememberCardScrollState
 import com.anzhiyu.yuyucode.android.ui.session.rememberLinkedText
+import com.anzhiyu.yuyucode.android.ui.tasks.checkTaskAnswer
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
@@ -447,6 +452,16 @@ internal fun OverviewDecisionStage(
         app.openOverviewLink(url, item.host.id) { pendingExternalUrl = it }
     }
 
+    val writing by rememberImeVisibleState()
+    val scroll = rememberCardScrollState(
+        version = when (item) {
+            is OverviewReviewItem.Blocking -> item.entry.cardVersion(requestSnapshot)
+            is OverviewReviewItem.BotWorktreeDelivery -> item.request.delivery?.cardContent()
+            is OverviewReviewItem.InboxMessage -> item.item.cardContent()
+        },
+        writing = writing,
+    )
+
     val folds = remember(item.key) { RequestFolds() }
     RequestFoldsScope(folds) {
     Column(
@@ -473,7 +488,7 @@ internal fun OverviewDecisionStage(
                 .weight(1f)
                 .fillMaxWidth()
                 .dropsPausedTaps()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -495,7 +510,8 @@ internal fun OverviewDecisionStage(
                     answersByHost = answersByHost,
                     requestSnapshot = requestSnapshot,
                     connected = connected,
-                    busy = busy,
+                    itemActive = itemActive,
+                    isBusy = { busy },
                     onBusyChange = { busy = it },
                     onError = { inlineError = it },
                     onOpenSource = openSourceLabelAndAction.second,
@@ -1230,7 +1246,8 @@ private fun BlockingStageBody(
     answersByHost: Map<String, Map<String, SessionAnswers>>,
     requestSnapshot: RequestStore.Snapshot,
     connected: Boolean,
-    busy: Boolean,
+    itemActive: AtomicBoolean,
+    isBusy: () -> Boolean,
     onBusyChange: (Boolean) -> Unit,
     onError: (String?) -> Unit,
     onOpenSource: () -> Unit,
@@ -1457,11 +1474,16 @@ private fun BlockingStageBody(
                     val view = requestSnapshot.taskViewFor(item.host.id, kind.task.id)
                     val need = needItem.taskNeed(view)
 
+                    val taskEpoch = needItem.hostState.onlineEpoch
+                    fun sameOwner() = itemActive.get() && !app.lock.locked.value && taskEpoch != null &&
+                        item.host.state.value.onlineEpoch == taskEpoch && item.host.isOnline &&
+                        app.state.value.hosts.any { it === item.host }
+
                     fun checkCurrentNeed() {
                         val host = item.host
                         val current = app.requests.state.value.taskViewFor(host.id, kind.task.id)
                         check(
-                            app.state.value.hosts.any { it === host } && host.isOnline &&
+                            sameOwner() && view?.id == kind.task.id &&
                                 host.state.value.tasks.any { it == kind.task } &&
                                 needItem.taskNeed(current) == need,
                         ) { YuyuStrings.t("This request is no longer waiting, so your answer wasn't used.") }
@@ -1513,10 +1535,14 @@ private fun BlockingStageBody(
                                         YuyuButton(
                                             text = YuyuStrings.t("Approve"),
                                             style = YuyuButtonStyle.Primary,
-                                            enabled = connected && !busy,
+                                            enabled = connected && !isBusy(),
                                             onClick = {
                                                 if (view != null) {
-                                                    scheduleOverviewAnswer(app, item.host, view, need, entry.id, approve = true)
+                                                    if (runCatching { checkCurrentNeed() }.isSuccess) {
+                                                        scheduleOverviewAnswer(app, item.host, view, need, entry.id, approve = true)
+                                                    } else {
+                                                        onError(YuyuStrings.t("This request is no longer waiting, so your answer wasn't used."))
+                                                    }
                                                 }
                                             },
                                             modifier = Modifier.mainAnswer().weight(1f),
@@ -1533,21 +1559,25 @@ private fun BlockingStageBody(
                                     YuyuButton(
                                         text = YuyuStrings.t("Retry step"),
                                         style = YuyuButtonStyle.Primary,
-                                        enabled = connected && !busy,
+                                        enabled = connected && !isBusy(),
                                         onClick = {
+                                            if (isBusy() || !sameOwner()) return@YuyuButton
                                             onBusyChange(true)
                                             onError(null)
                                             scope.launch {
                                                 item.host.answers.givenHere(entry.id) {
                                                     runCatching {
+                                                        // The retry RPC only carries the step ID. Another phone may have advanced it.
+                                                        checkTaskAnswer(app, item.host, taskEpoch, view, need)
                                                         checkCurrentNeed()
                                                         item.host.client.retryStep(kind.task.id, need.stepId, note = null)
                                                     }
                                                 }.onSuccess {
+                                                    if (!sameOwner()) return@onSuccess
                                                     item.host.scheduleRefresh()
                                                     onResolved(YuyuStrings.t("Retry step"), null)
                                                 }.onFailure {
-                                                    onError(it.message)
+                                                    if (sameOwner()) onError(it.message)
                                                 }
                                                 onBusyChange(false)
                                             }

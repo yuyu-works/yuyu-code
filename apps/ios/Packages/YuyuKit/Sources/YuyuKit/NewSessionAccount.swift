@@ -36,6 +36,26 @@ extension HostSettings {
     else { return nil }
     return id
   }
+
+  /// The agent New session starts with automatically on this computer: the pinned default first,
+  /// else the computer's last used agent when `defaultAgentUnset == "last"`, each checked for
+  /// availability and not disabled.
+  public func startingAgent(in agents: [AgentStatus]) -> String? {
+    guard general.supportsDefaultAgent else { return nil }
+    let configured = general.defaultAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let candidate: String?
+    if let configured, !configured.isEmpty {
+      candidate = configured
+    } else if general.defaultAgentUnset == "last" {
+      candidate = general.lastUsedAgent
+    } else {
+      candidate = nil
+    }
+    guard let id = candidate, !disabledAgents.contains(id),
+      agents.contains(where: { $0.id == id && $0.eligibleForDefault })
+    else { return nil }
+    return id
+  }
 }
 
 /// A saved pick must match the registration and its login, even after a restart.
@@ -96,7 +116,7 @@ public struct NewSessionAccount: Sendable, Equatable {
         previousAutomatic?.matches(first) != false
       else { return nil }
     }
-    id = settings?.sessionDefault(in: menu)
+    id = settings?.startingAgent(in: menu)
       ?? menu.first { $0.id == last }?.id ?? first.id
   }
 
@@ -107,6 +127,109 @@ public struct NewSessionAccount: Sendable, Equatable {
 
   public func preparedID(_ held: SessionSummary?) -> String? {
     held?.agentId == id ? held?.id : nil
+  }
+}
+
+/// Host and agent fallback state shared between opening New session and switching computers.
+public struct NewSessionAgentSelection: Sendable, Equatable {
+  public static let defaultFallback = "claude-code"
+
+  public var hostId: String?
+  public var agentId: String
+  public var choice: NewSessionChoice?
+  public var previousAutomatic: NewSessionChoice?
+
+  public init(
+    hostId: String? = nil,
+    agentId: String = defaultFallback,
+    choice: NewSessionChoice? = nil,
+    previousAutomatic: NewSessionChoice? = nil
+  ) {
+    self.hostId = hostId
+    self.agentId = agentId
+    self.choice = choice
+    self.previousAutomatic = previousAutomatic
+  }
+
+  public var explicitAgent: String? { choice?.id }
+
+  public static func harness(of agentId: String) -> String {
+    String(agentId.prefix { $0 != "~" })
+  }
+
+  /// Fallback agent id for an automatic selection on `hostId`: only that computer's own phone
+  /// history, or the default fallback.
+  public static func initialFallback(
+    for hostId: String,
+    lastSessionHostId: String?,
+    lastSessionAgentId: String?
+  ) -> String {
+    if lastSessionHostId == hostId, let lastSessionAgentId { return lastSessionAgentId }
+    return defaultFallback
+  }
+
+  /// Applies initial open (`settle`) rules for `hostId`.
+  public mutating func settle(
+    hostId: String,
+    explicit: NewSessionChoice? = nil,
+    lastSessionHostId: String? = nil,
+    lastSessionAgentId: String? = nil
+  ) {
+    self.hostId = hostId
+    if choice == nil, let explicit { choice = explicit }
+    agentId = choice?.id ?? Self.initialFallback(
+      for: hostId, lastSessionHostId: lastSessionHostId, lastSessionAgentId: lastSessionAgentId)
+  }
+
+  /// Applies an explicit agent selection on the current computer.
+  public mutating func choose(agent id: String, in agents: [AgentStatus]) {
+    choice = agents.first { $0.id == id }.map(NewSessionChoice.init) ?? NewSessionChoice(id: id, accountID: nil)
+    agentId = id
+  }
+
+  /// Switches to `nextHostId`. An active explicit choice carries its agent or harness as a fallback
+  /// on the next computer; an automatic selection (or an unavailable explicit draft) recomputes
+  /// from the target computer's own initial fallback without carrying the previous computer's agent
+  /// id or harness.
+  public mutating func switchHost(
+    to nextHostId: String,
+    nextAgents: [AgentStatus],
+    nextSettings: HostSettings? = nil,
+    currentAgent: String?,
+    lastSessionHostId: String?,
+    lastSessionAgentId: String?
+  ) {
+    let activeExplicit = choice != nil ? currentAgent : nil
+    choice = nil
+    previousAutomatic = nil
+    hostId = nextHostId
+    if let activeExplicit {
+      let theirs = nextAgents.menuAgents.filter { nextSettings?.disabledAgents.contains($0.id) != true }
+      if theirs.contains(where: { $0.id == activeExplicit }) {
+        agentId = activeExplicit
+      } else if let same = theirs.first(where: { Self.harness(of: $0.id) == Self.harness(of: activeExplicit) })
+        ?? theirs.first
+      {
+        agentId = same.id
+      } else {
+        agentId = Self.initialFallback(
+          for: nextHostId, lastSessionHostId: lastSessionHostId, lastSessionAgentId: lastSessionAgentId)
+      }
+    } else {
+      agentId = Self.initialFallback(
+        for: nextHostId, lastSessionHostId: lastSessionHostId, lastSessionAgentId: lastSessionAgentId)
+    }
+  }
+
+  public func account(
+    agents: [AgentStatus],
+    settings: HostSettings?,
+    waiting: Bool = false,
+    requiresChoice: Bool = false
+  ) -> NewSessionAccount? {
+    NewSessionAccount(
+      agents: agents, settings: settings, last: agentId, explicit: choice,
+      waiting: waiting, requiresChoice: requiresChoice, previousAutomatic: previousAutomatic)
   }
 }
 

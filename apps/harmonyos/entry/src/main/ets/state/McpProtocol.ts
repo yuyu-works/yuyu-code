@@ -228,6 +228,7 @@ export interface McpInstallChange {
   id: string;
   previous: Object | null;
   written: Object;
+  writtenRevision?: string;
   verified: boolean;
   restorePending: boolean;
   restoring?: Promise<void>;
@@ -266,11 +267,14 @@ export function parseMcpLibraryServersFromSettings(rawSettings: unknown): McpLib
   const list = market?.mcp;
   if (!Array.isArray(list)) return [];
   const versions = obj(s?.mcpKeyTargetVersions);
+  const revisions = obj(s?.mcpServerRevisions);
   const out: McpLibraryServer[] = [];
   for (let i = 0; i < list.length; i++) {
     const parsed = parseMcpLibraryServer(list[i]);
     if (parsed === null) continue;
     if (versions) parsed.keyTargetVersion = optStr(versions[parsed.id]);
+    const revision = optStr(revisions?.[parsed.id]);
+    if (revision && /^[a-f0-9]{64}$/.test(revision)) parsed.serverRevision = revision;
     out.push(parsed);
   }
   return out;
@@ -375,6 +379,13 @@ export function buildMcpEditPutParams(servers: McpLibraryServer[]): Object {
       },
     },
   };
+}
+
+export function buildMcpRestoreParams(previous: Object, revision: string): Object {
+  const edit: Record<string, Object> = { put: [previous] };
+  const marketplace: Record<string, Object> = { mcpEdit: edit, mcpExpectedRevision: revision };
+  const patch: Record<string, Object> = { marketplace };
+  return { patch };
 }
 
 export function buildMcpEditRemoveParams(serverIds: string[]): Object {

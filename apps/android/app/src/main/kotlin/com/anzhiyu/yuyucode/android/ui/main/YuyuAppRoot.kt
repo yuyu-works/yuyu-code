@@ -175,7 +175,8 @@ import com.anzhiyu.yuyucode.android.app.dockSection
 import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.ui.overview.OverviewScreen
 import com.anzhiyu.yuyucode.android.ui.overview.computeOverviewBadgeState
-import com.anzhiyu.yuyucode.android.ui.overview.waitingMessage
+import com.anzhiyu.yuyucode.android.ui.overview.inboxCounts
+import com.anzhiyu.yuyucode.android.ui.overview.rememberInboxNow
 import com.anzhiyu.yuyucode.android.ui.overview.countOverviewBlockingEntries
 import com.anzhiyu.yuyucode.android.ui.overview.resolveScopedHosts
 import com.anzhiyu.yuyucode.android.ui.overview.scopeWaitingEntries
@@ -185,6 +186,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.RequestSheetHost
 import com.anzhiyu.yuyucode.android.ui.requests.RequestStoreObserver
 import com.anzhiyu.yuyucode.android.ui.requests.rememberGlobalWaitingEntries
 import com.anzhiyu.yuyucode.android.ui.search.SearchScreen
+import com.anzhiyu.yuyucode.android.ui.session.LocalReturnToOriginSession
 import com.anzhiyu.yuyucode.android.ui.session.LocalSessionActionBridge
 import com.anzhiyu.yuyucode.android.ui.session.SessionActionBridge
 import com.anzhiyu.yuyucode.android.ui.session.SessionScreen
@@ -197,7 +199,6 @@ import com.anzhiyu.yuyucode.android.ui.teams.TeamErrandPages
 import com.anzhiyu.yuyucode.android.ui.teams.TeamHome
 import com.anzhiyu.yuyucode.android.ui.teams.devicesToApprove
 import com.anzhiyu.yuyucode.android.ui.teams.homePlace
-import com.anzhiyu.yuyucode.android.ui.teams.rememberNow
 import com.anzhiyu.yuyucode.android.ui.welcome.WelcomeScreen
 import com.anzhiyu.yuyucode.android.ui.workbench.SessionWorkbenchArtifactsPane
 import com.anzhiyu.yuyucode.android.ui.workbench.SessionWorkbenchContent
@@ -371,6 +372,23 @@ fun YuyuAppRoot(
         }
     }
 
+    val returnToOriginSession: (SessionRef) -> Unit = remember(app, backStacks) {
+        { originRef: SessionRef ->
+            app.setComputerMenuOpen(false)
+            val sec = app.state.value.section
+            val stack = backStacks[sec].orEmpty()
+            val target = AppRoute.Session(originRef)
+            val existingIdx = stack.indexOfLast { it == target }
+            val next = when {
+                existingIdx >= 0 -> stack.subList(0, existingIdx + 1)
+                stack.isNotEmpty() -> stack.dropLast(1) + target
+                else -> listOf(target)
+            }
+            backStacks[sec] = next
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
+        }
+    }
+
     var tabletRequestBarVisible by remember { mutableStateOf(false) }
 
     // Handle contextual external navigation stacks planned by ExternalNavigationPlanner.
@@ -434,6 +452,7 @@ fun YuyuAppRoot(
         backCancelJob?.cancel()
         backCancelJob = null
         val gestureId = predictiveBackState.onGestureStart()
+        val startPlace = app.currentNavigationPlace()
         try {
             progressFlow.collect { event ->
                 predictiveBackState.onGestureProgress(
@@ -442,7 +461,8 @@ fun YuyuAppRoot(
                 )
             }
             predictiveBackState.onGestureCommit()
-            if (!popRouteIfNonEmpty()) {
+            // A page can close itself, or the tab can change, while the finger is still down.
+            if (app.currentNavigationPlace() != startPlace || !popRouteIfNonEmpty()) {
                 predictiveBackState.finishGestureCleanup(gestureId)
             }
         } catch (e: CancellationException) {
@@ -487,6 +507,7 @@ fun YuyuAppRoot(
         LocalDustCoordinator provides dustCoordinator,
         LocalSessionActionBridge provides sessionActionBridge,
         LocalArtifactHosts provides ui.hosts,
+        LocalReturnToOriginSession provides returnToOriginSession,
     ) {
     Box(
         modifier = Modifier
@@ -1257,9 +1278,10 @@ internal fun OverviewTabBadge(app: AppModel, modifier: Modifier) {
     val (_, filter) = resolveScopedHosts(ui.hosts, ui.hostFilter) { it.id }
     val threads = remember(inbox, states, filter) { inbox.visibleInboxThreads(states, filter) }
     val blocking = countOverviewBlockingEntries(scopeWaitingEntries(entries, filter))
-    val now = rememberNow()
-    val waiting = blocking + app.devicesToApprove(now).size + threads.count { it.waitingMessage(now) != null }
-    val badge = computeOverviewBadgeState(waiting, threads.count { it.hasUnread })
+    val now = rememberInboxNow(inbox, states)
+    val (waitingSenders, unreadSenders) = threads.inboxCounts(now, states)
+    val waiting = blocking + app.devicesToApprove(now).size + waitingSenders
+    val badge = computeOverviewBadgeState(waiting, unreadSenders)
     if (!badge.visible) return
     val colors = Palette.colors
     Text(

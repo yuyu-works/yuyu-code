@@ -4,6 +4,7 @@ export const REMOTE_DESKTOP_NOTICE_CODES = [
   'permission_lost',
   'encoder_fallback',
   'display_waiting',
+  'capture_failed',
   'display_ready',
   'display_asleep',
   'no_active_display',
@@ -16,10 +17,18 @@ export const REMOTE_DESKTOP_NOTICE_CODES = [
 ] as const
 export type RemoteDesktopNoticeCode = (typeof REMOTE_DESKTOP_NOTICE_CODES)[number]
 
+export interface RemoteDesktopNotice<Extra extends string = never> {
+  code: RemoteDesktopNoticeCode | Extra
+  message: string
+  /** On screen_locked, the last sequence before the locked capture. */
+  afterSeq?: number
+}
+
 /** Only these conditions suspend the first-picture deadline. A slow display still has to deliver. */
 export const REMOTE_DESKTOP_PICTURELESS_NOTICES: ReadonlySet<RemoteDesktopNoticeCode> = new Set([
   'display_asleep',
   'no_active_display',
+  'capture_failed',
   'screen_saver_view_only',
   'screen_saver_protected',
   'screen_saver_active',
@@ -30,7 +39,7 @@ const REMOTE_DESKTOP_NOTICE_ENDS: Partial<
   Record<RemoteDesktopNoticeCode, readonly RemoteDesktopNoticeCode[]>
 > = {
   uipi_cleared: ['uipi_blocked'],
-  display_ready: ['display_waiting'],
+  display_ready: ['display_waiting', 'capture_failed'],
   screen_saver_cleared: ['screen_saver_view_only', 'screen_saver_protected', 'screen_saver_active'],
   screen_unlocked: ['screen_locked'],
 }

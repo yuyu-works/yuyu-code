@@ -24,7 +24,7 @@ import { sourceRowLine } from '../YuyuWorkflowWords';
 import type { WorkflowLine } from '../YuyuWorkflowWords';
 import { homeCardLine, workflowCard, YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
 import type { HomeCardData, HomeFace, HomeHeadingData } from './YuyuHomeCards';
-import { blockActions, homeAway, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeProgress, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
+import { blockActions, homeAway, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeRun, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
 import type { HomeAction, HomeTarget, HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
 import { homeAll, homeChildren, homeOther, homeRound, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 
@@ -268,17 +268,14 @@ export struct YuyuHomePage {
   private card(block: HomeBlock, line: HomeLine, key: string, children: HomeNested[]): HomeCardData {
     const w = homeWords(this.language);
     const s = line.session;
-    const plan = s?.plan;
     const summary = s ? this.input.detailBySession?.[s.id] ?? '' : '';
-    const active = plan?.current?.text || summary;
-    const progress = homeProgress(plan);
     const ago = relativeTimeText(line.updatedAt, this.language, this.nowMs);
     const state = line.waiting ? (s?.needsYouReason ? sessionReasonText(s.needsYouReason, this.language) : w.approve) : line.running ? w.busy : line.failed ? w.error : s?.lastTurn ? w.done : '';
-    const detail = line.waiting ? summary : line.failed ? s?.lastTurn?.error :
-      line.running ? [active, progress].filter((v: string): boolean => !!v).join(' · ') : ago;
+    const detail = line.waiting ? summary : line.running ? '' : line.failed ? s?.lastTurn?.error : ago;
     const title = line.title || (line.chat?.kind === 'main' ? w.main : w.chat);
     const data: HomeCardData = {
       title, subtitle: state, detail: detail ?? '',
+      run: line.running && !line.waiting && !line.batch && !line.node?.task ? homeRun(s, summary, this.language) : undefined,
       agentId: line.agentId, agentName: s?.agentName, channel: line.channel,
       state: line.waiting ? 'wait' : line.running ? 'run' : line.failed ? 'error' : line.fresh ? 'new' : 'read',
       waiting: line.waiting, unread: line.fresh, away: homeAway(block.host),
@@ -343,6 +340,7 @@ export struct YuyuHomePage {
       if ((waiting && !line.node?.ownWaits) || (running && !line.waiting && line.session?.phase !== 'running')) {
         data.subtitle = homeChildren(waiting || running, this.language, kind, waiting ? 'wait' : 'run');
         data.detail = '';
+        data.run = undefined;
         data.line = undefined;
       }
     }
@@ -838,6 +836,15 @@ export struct YuyuHomePage {
     return section.state === 'empty' ? w.empty : '';
   }
 
+  private noticeDetail(section: HomeSection): string {
+    const host = section.host;
+    if (this.needsUpdate(section) || section.state !== 'offline' || host === undefined) return '';
+    if (host.signal !== 'unreachable' || (host.connectionReason !== undefined && host.connectionReason.length > 0) ||
+      section.reading?.directOnlyUnreachable !== true) return '';
+    const w = homeWords(this.language);
+    return this.input.isPhone === true ? w.unreachableDirectPhone : w.unreachableDirectDevice;
+  }
+
   private retry(section: HomeSection): void {
     if (this.needsUpdate(section)) this.onOpenUpdates(section.host?.id ?? '');
     else if (section.state === 'failed' || section.state === 'offline') this.onRetry(section.host?.id ?? '');
@@ -847,16 +854,26 @@ export struct YuyuHomePage {
   @Builder
   private Notice(section: HomeSection) {
     Row({ space: 12 }) {
-      Text(this.notice(section)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink2)
-        .layoutWeight(1);
+      Column({ space: 4 }) {
+        Text(this.notice(section)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink2);
+        if (this.noticeDetail(section).length > 0) {
+          Text(this.noticeDetail(section))
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .wordBreak(WordBreak.BREAK_WORD);
+        }
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1);
       if (section.state === 'failed' || section.host?.signal === 'unreachable') {
         Text(homeWords(this.language).retry).fontColor(this.palette.control)
-          .fontSize(scaledFont(15, this.textSizeIndex));
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .flexShrink(0);
       }
     }.padding({ left: 16, right: 16, top: 10, bottom: 10 }).constraintSize({ minHeight: 48 })
       .width('100%').backgroundColor(this.palette.card).borderRadius(18)
       .enabled(this.needsUpdate(section) || section.state === 'failed' || section.state === 'offline' || section.hidden > 0)
-      .accessibilityText(this.notice(section)).onClick((): void => this.retry(section));
+      .accessibilityText(this.noticeDetail(section).length > 0
+        ? this.notice(section) + ' ' + this.noticeDetail(section) : this.notice(section))
+      .onClick((): void => this.retry(section));
   }
 
   build() {

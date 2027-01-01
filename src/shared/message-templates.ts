@@ -67,7 +67,7 @@ export const templateRoots = {
     'worktree.desktopReview',
   ],
   hosts: ['push'],
-  yuyu: ['turnFailure', 'turnRetry', 'detect'],
+  yuyu: ['turnFailure', 'turnRetry', 'detect', 'yuyuMode'],
   main: ['market.failure', 'market.signedOut'],
 } as const
 
