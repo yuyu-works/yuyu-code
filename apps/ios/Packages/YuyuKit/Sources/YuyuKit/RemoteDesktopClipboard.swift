@@ -143,6 +143,7 @@ public struct RemoteDesktopClipboardShare: Sendable {
 
 extension RemoteDesktopClipboardShare {
   func alreadyShared(_ change: Int) -> Bool { both == change }
+  mutating func forgetCopies() { both = nil }
   mutating func forgetUnsentText(_ change: Int) {
     if both == change { both = nil }
   }
@@ -357,11 +358,11 @@ extension RemoteDesktopClipboardShare {
         discardPastes()
         disconnect()
       }
-      if !controls { cancel() }
+      if !controls { loseControl() }
       connect()
     case .control(.modeChanged(let id, let mode, _)) where id == viewer:
       controls = mode == .control
-      if !controls { cancel() }
+      if !controls { loseControl() }
     case .control(.notice(let code, _, _, _)):
       share.notice(code)
       if share.screenLocked { cancel() }
@@ -702,6 +703,12 @@ extension RemoteDesktopClipboardShare {
   public func cancel() {
     discardPastes()
     cancelTransfer()
+  }
+
+  /// Whoever controls the computer next may copy something else there.
+  private func loseControl() {
+    cancel()
+    share.forgetCopies()
   }
 
   private func endPasteWindow() {

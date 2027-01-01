@@ -101,6 +101,7 @@ public struct UsageBalanceAccounts: Sendable {
     public let reading: UsagePageRules.Money
     public let agents: [String]
     public let showHost: Bool
+    public var labelHostId: String? { showHost ? target.hostId : nil }
   }
 
   public let cards: [Card]

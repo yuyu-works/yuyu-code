@@ -94,6 +94,7 @@ import {
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
   type RemoteDesktopVideoPacket,
+  type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { CursorCopies, InputGate } from '@shared/remote-desktop-copies'
 import { cursorState, parseCursorImage } from '@shared/remote-desktop-cursor'
@@ -326,7 +327,11 @@ export class RemoteDesktopHostService {
         lock: this.lockScreen,
         ask: () => this.screenLock.ask(),
         idle: () => this.permissions.idle(),
-        changed: () => this.syncIndicator(),
+        changed: () => {
+          if (this.activeControllerId && !this.privacy.cover.canOperate)
+            this.viewers.get(this.activeControllerId)?.capture?.discardInput()
+          this.syncIndicator()
+        },
         reveal: () => deps.onPrivacyInput?.(),
         applied: () => deps.onPrivacyApplied?.(),
         send: (v, m) => this.sendDataLaneControl(v, m),
@@ -1776,7 +1781,8 @@ export class RemoteDesktopHostService {
         if (viewer.mode !== 'control') {
           return { ok: true }
         }
-        await this.forwardViewerInput(viewer, sanitized)
+        if (!viewer.capture?.defer({ type: 'input', event: sanitized }))
+          await this.forwardViewerInput(viewer, sanitized)
         return { ok: true }
       }
 
@@ -1787,7 +1793,8 @@ export class RemoteDesktopHostService {
         if (viewer.mode !== 'control') {
           return { ok: true }
         }
-        await this.releaseViewerInputs(viewer)
+        if (!viewer.capture?.defer({ type: 'input.releaseAll' }))
+          await this.releaseViewerInputs(viewer)
         return { ok: true }
       }
 
@@ -2052,13 +2059,16 @@ export class RemoteDesktopHostService {
           this.canInput(viewer) &&
           !this.screenLock.locked &&
           viewer.viewerId === this.activeControllerId,
-        (current) =>
-          this.sendPluginControl(
+        async (current) => {
+          const paste = { current, pressed: false }
+          await this.sendPluginControl(
             viewer,
             { type: 'input', event: pasteKey(this.platform) },
             this.pauseAgentComputerUseIfNeeded(),
-            current,
-          ),
+            paste,
+          )
+          return paste.pressed
+        },
       )
       onLaneClosed = () => clip.close()
       return { viewer, created: false, afterAccept: () => clip.start() }
@@ -2348,8 +2358,14 @@ export class RemoteDesktopHostService {
     msg: Record<string, unknown>,
   ): Promise<void> {
     const parsed = parseRemoteDesktopViewerControl(msg)
-    if (!parsed) return
+    if (!parsed || viewer.capture?.defer(parsed)) return
+    return this.applyViewerControl(viewer, parsed)
+  }
 
+  private async applyViewerControl(
+    viewer: ViewerRecord,
+    parsed: RemoteDesktopViewerToHostControl,
+  ): Promise<void> {
     // Keep releases behind presses waiting for a paste. Delaying session or display changes
     // could undo a later owner decision or wake a disconnected host.
     const target = viewer.inputTarget
@@ -2799,7 +2815,10 @@ export class RemoteDesktopHostService {
       const previous = previousId ? this.viewers.get(previousId) : undefined
       this.activeControllerId = viewer.viewerId
       viewer.mode = 'control'
-      viewer.capture?.resetInput()
+      viewer.capture?.takeControl(
+        (message) => this.applyViewerControl(viewer, message),
+        () => void this.releaseViewerInputs(viewer, true),
+      )
 
       let previousWrite: Promise<void> | undefined
       if (previous) {
@@ -2817,6 +2836,7 @@ export class RemoteDesktopHostService {
       }
 
       this.privacy.cover.sync()
+      if (viewer.capture && !this.privacy.cover.canOperate) viewer.capture.discardInput()
       const controlWrite = this.sendPluginControl(
         viewer,
         { type: 'session.setMode', mode: 'control' },
@@ -4045,12 +4065,12 @@ export class RemoteDesktopHostService {
     viewer: ViewerRecord,
     message: RemoteDesktopHostToPluginControl,
     after?: Promise<unknown>,
-    current?: () => boolean,
+    paste?: { current: () => boolean; pressed: boolean },
     releasing = false,
   ): Promise<void> {
     const target = viewer.inputTarget
     const run = (): Promise<void> => {
-      if (current && !current()) return Promise.resolve()
+      if (paste && !paste.current()) return Promise.resolve()
       if (
         message.type === 'session.setMode' &&
         message.mode === 'control' &&
@@ -4077,7 +4097,9 @@ export class RemoteDesktopHostService {
         return Promise.resolve()
       }
       try {
-        return Promise.resolve(viewer.pluginStreams.sendControl(message))
+        const write = Promise.resolve(viewer.pluginStreams.sendControl(message))
+        if (paste) paste.pressed = true
+        return write
       } catch (error) {
         return Promise.reject(error)
       }
