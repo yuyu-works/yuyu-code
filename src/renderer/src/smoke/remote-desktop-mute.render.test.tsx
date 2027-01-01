@@ -160,13 +160,17 @@ const mode = (next: RemoteDesktopMode) =>
     message: { type: 'mode.changed', viewerId: 'v', mode: next, activeController: null },
   })
 
-async function open(capabilities = MUTES, hostId: string | null = 'studio') {
+async function open(
+  capabilities = MUTES,
+  hostId: string | null = 'studio',
+  initialMode: RemoteDesktopMode = 'control',
+) {
   const page = render(
     <TooltipProvider>
       <RemoteDesktopViewer hostId={hostId} name="Studio" routeKind="direct" />
     </TooltipProvider>,
   )
-  await host(ready(capabilities), live('one'))
+  await host(ready(capabilities, initialMode), live('one'))
   await settle()
   return page
 }
@@ -234,21 +238,116 @@ it('mutes and unmutes from the menu, following only what the host says was reque
   fireEvent.click((await item())!)
   fireEvent.click((await item())!)
   expect(asked()).toEqual([true])
+  expect(choices.has('mute studio')).toBe(false)
   expect(await lit()).toBe('false')
   // The speakers can go quiet a little later than the host takes the request.
   await tell('off', true)
   expect(await lit()).toBe('true')
+  expect(choices.get('mute studio')).toBe(true)
   await tell('on', true)
   expect(await lit()).toBe('true')
 
   fireEvent.click((await item())!)
   fireEvent.click((await item())!)
   expect(asked()).toEqual([true, false])
+  expect(choices.get('mute studio')).toBe(false)
   expect(await lit()).toBe('true')
   await tell('on', false)
   expect(await lit()).toBe('false')
   expect(choices.get('mute studio')).toBe(false)
   expect(screen.queryByText(LOCAL)).toBeNull()
+})
+
+it.each(['local', 'unsupported'] as const)('leaves a spectator alone on %s', async (state) => {
+  choices.set('studio', true)
+  choices.set('mute studio', true)
+  await open(MUTES, 'studio', 'view')
+  expect(line().listening).toBe(true)
+  await tell(state, false)
+  expect(screen.queryByText(LOCAL)).toBeNull()
+  expect(screen.queryByText(UNSUPPORTED)).toBeNull()
+  expect(choices.get('mute studio')).toBe(true)
+  expect(asked()).toEqual([])
+  await mode('control')
+  if (state === 'local') {
+    expect(asked()).toEqual([true])
+    await tell('local', false)
+    expect(screen.queryByText(LOCAL)).toBeNull()
+    expect(choices.get('mute studio')).toBe(true)
+    await tell('local', true)
+    expect(await lit()).toBe('true')
+    expect(asked()).toEqual([true])
+  } else {
+    expect(await item()).toBeNull()
+    expect(asked()).toEqual([])
+  }
+})
+
+it.each(['local', 'unsupported'] as const)(
+  'ignores %s after control leaves before the old check mark clears',
+  async (state) => {
+    await listening(true)
+    await tell('on', true)
+    await mode('view')
+    await tell(state, false)
+    expect(screen.queryByText(LOCAL)).toBeNull()
+    expect(screen.queryByText(UNSUPPORTED)).toBeNull()
+    expect(choices.get('mute studio')).toBe(true)
+  },
+)
+
+it('keeps a new request pending across an earlier local change', async () => {
+  await listening()
+  fireEvent.click((await item())!)
+  await tell('local', false)
+  expect(screen.queryByText(LOCAL)).toBeNull()
+  expect(choices.has('mute studio')).toBe(false)
+  expect(await lit()).toBe('false')
+  fireEvent.click((await item())!)
+  expect(asked()).toEqual([true])
+  await tell('local', true)
+  expect(await lit()).toBe('true')
+  expect(choices.get('mute studio')).toBe(true)
+  await tell('on', true)
+  expect(await lit()).toBe('true')
+  expect(screen.queryByText(LOCAL)).toBeNull()
+})
+
+it.each(['listen', 'move'])(
+  'waits for the first status after %s before sending a click',
+  async (event) => {
+    await open()
+    listen()
+    if (event === 'move') {
+      await tell('off', false)
+      await host(ready(), live('two'))
+    }
+    expect(moreDisplay()).toBe('inline-flex')
+    expect(await lit()).toBe('false')
+    fireEvent.click((await item())!)
+    expect(asked()).toEqual([])
+    expect(choices.has('mute studio')).toBe(false)
+    await tell('off', false)
+    await tell('off', false)
+    expect(asked()).toEqual([true])
+    expect(screen.queryByText(DENIED)).toBeNull()
+    await tell('on', true)
+    expect(await lit()).toBe('true')
+    expect(choices.get('mute studio')).toBe(true)
+  },
+)
+
+it('does not reopen More when control returns', async () => {
+  await listening()
+  expect(await item()).not.toBeNull()
+  expect(more()).not.toBeNull()
+  await mode('view')
+  await settle()
+  expect(more()).toBeNull()
+  await mode('control')
+  await settle()
+  expect(more()).toBeNull()
+  expect(await item()).not.toBeNull()
 })
 
 it('ignores states it does not know', async () => {
@@ -287,7 +386,8 @@ it('keeps playing here and keeps control while the remote computer is muted', as
   })
   await settle()
   const before = line().sent.length
-  act(() => void sessions.sendRemoteDesktopKeyEvent('studio', 'down', { code: 'KeyA', key: 'a' }))
+  const key = new KeyboardEvent('keydown', { code: 'KeyA', key: 'a' })
+  act(() => void sessions.sendRemoteDesktopKeyEvent('studio', 'down', key))
   expect(line().sent.slice(before)).toMatchObject([
     { type: 'input', event: { kind: 'key', code: 'KeyA', action: 'down' } },
   ])
@@ -347,9 +447,13 @@ it('never mutes a computer on its own when that was not chosen there', async () 
 it('gives up once someone at the remote computer changes the sound', async () => {
   await listening(true)
   await tell('on', true)
+  vi.useFakeTimers()
   await tell('local', false)
-  expect(await lit()).toBe('false')
   expect(screen.getAllByText(LOCAL)).toHaveLength(1)
+  await act(async () => vi.advanceTimersByTime(8_000))
+  vi.useRealTimers()
+  expect(await lit()).toBe('false')
+  expect(screen.queryByText(LOCAL)).toBeNull()
   expect(choices.get('mute studio')).toBe(false)
   await mode('view')
   await mode('control')
@@ -358,10 +462,34 @@ it('gives up once someone at the remote computer changes the sound', async () =>
 
   fireEvent.click((await item())!)
   expect(asked()).toEqual([true, true])
+  expect(choices.get('mute studio')).toBe(false)
   // The speakers still have to go quiet when the host takes the new request.
   await tell('local', true)
   expect(await lit()).toBe('true')
   expect(choices.get('mute studio')).toBe(true)
+  await tell('on', true)
+  expect(await lit()).toBe('true')
+  expect(screen.queryByText(LOCAL)).toBeNull()
+})
+
+it('does not retry a first mute that was never accepted on reconnect', async () => {
+  await listening()
+  fireEvent.click((await item())!)
+  await tell('unsupported', false)
+  expect(screen.getAllByText(UNSUPPORTED)).toHaveLength(1)
+  expect(await item()).toBeNull()
+  expect(asked()).toEqual([true])
+  expect(choices.has('mute studio')).toBe(false)
+  act(() => sessions.reconnectRemoteDesktopSession('studio'))
+  await settle()
+  await host(ready(), live('two'))
+  await settle()
+  expect(lines).toHaveLength(2)
+  expect(line().listening).toBe(true)
+  await tell('off', false)
+  expect(asked()).toEqual([])
+  await tell('unsupported', false)
+  expect(screen.queryByText(UNSUPPORTED)).toBeNull()
 })
 
 it('says once that the computer cannot be muted, and hides the item for this connection', async () => {
@@ -371,6 +499,7 @@ it('says once that the computer cannot be muted, and hides the item for this con
   await tell('unsupported', false)
   expect(screen.getAllByText(UNSUPPORTED)).toHaveLength(1)
   expect(await item()).toBeNull()
+  expect(choices.get('mute studio')).toBe(true)
   await host(ready())
   expect(await item()).toBeNull()
   await tell('unsupported', false)
@@ -387,7 +516,8 @@ it('says that control is needed when the host refuses', async () => {
   expect(asked()).toEqual([true])
   await mode('view')
   await mode('control')
-  expect(asked()).toEqual([true, true])
+  expect(asked()).toEqual([true])
+  expect(choices.has('mute studio')).toBe(false)
 })
 
 it('takes its notice away by itself', async () => {
@@ -413,6 +543,8 @@ it('stays in step when only the picture changes, the route improves or the viewe
 
   // The sound reopens on the better line, where nobody has asked yet.
   await host(ready(), live('two'))
+  expect(await lit()).toBe('false')
+  expect(asked()).toEqual([true])
   await tell('off', false)
   expect(asked()).toEqual([true, true])
   await tell('on', true)
@@ -440,6 +572,7 @@ it('remembers the choice per computer in the browser, next to the sound', async 
   listen()
   await tell('off', false)
   fireEvent.click((await item())!)
+  expect(localStorage.getItem('rd.mute.home')).toBeNull()
   await tell('on', true)
   expect({ ...localStorage }).toMatchObject({ 'rd.sound.home': '1', 'rd.mute.home': '1' })
   expect(soundPreference).not.toHaveBeenCalled()
@@ -450,6 +583,11 @@ it('remembers the choice per computer in the browser, next to the sound', async 
   expect(line().listening).toBe(true)
   await tell('off', false)
   expect(asked()).toEqual([true])
+  await tell('local', false)
+  expect(localStorage.getItem('rd.mute.home')).toBe('1')
+  expect(screen.queryByText(LOCAL)).toBeNull()
+  await tell('local', true)
+  expect(await lit()).toBe('true')
   await tell('local', false)
   expect(localStorage.getItem('rd.mute.home')).toBe('0')
 })

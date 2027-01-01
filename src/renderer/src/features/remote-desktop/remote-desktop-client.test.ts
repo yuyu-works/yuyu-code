@@ -1287,8 +1287,16 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         capabilities: ['audio.listen', 'audio.mute'],
       },
     })
+    audio.control(true)
     audio.mute(true)
-    expect(fake.sent).toContainEqual({ type: 'audio.mute', on: true })
+    expect(fake.sent).not.toContainEqual({ type: 'audio.mute', on: true })
+    fake.emit({
+      type: 'control',
+      message: { type: 'audio.mute.state', state: 'off', requested: false },
+    })
+    expect(fake.sent.filter((m) => m.type === 'audio.mute')).toEqual([
+      { type: 'audio.mute', on: true },
+    ])
     const message = { type: 'audio.mute.state', state: 'on', requested: true } as const
     fake.emit({ type: 'control', message })
     expect(audio.snapshot().mute).toEqual(message)
@@ -9360,6 +9368,95 @@ describe('full viewer sound', () => {
     viewer.available(true)
     return { line, player, viewer, make }
   }
+  it('waits for a mute status even when the first one reports a local change', () => {
+    const { viewer, line } = setup()
+    localStorage.setItem('rd.mute.one', '1')
+    viewer.output(['audio.listen', 'audio.mute'])
+    viewer.control(true)
+    viewer.toggle()
+    const local = { type: 'audio.mute.state', state: 'local', requested: false } as const
+    viewer.receive(local)
+    viewer.receive(local)
+    expect(line.handle.send).toHaveBeenCalledExactlyOnceWith({ type: 'audio.mute', on: true })
+    expect(viewer.snapshot().muteNotice).toBeUndefined()
+    expect(localStorage.getItem('rd.mute.one')).toBe('1')
+    viewer.receive({ ...local, requested: true })
+    viewer.receive(local)
+    expect(viewer.snapshot().muteNotice?.reason).toBe('local')
+    expect(localStorage.getItem('rd.mute.one')).toBe('0')
+    viewer.dismissMuteNotice()
+    viewer.receive(local)
+    expect(viewer.snapshot().muteNotice).toBeUndefined()
+  })
+  it('cancels a choice before the first status without sending an unmute', () => {
+    const { viewer, line } = setup()
+    localStorage.setItem('rd.mute.one', '1')
+    viewer.output(['audio.listen', 'audio.mute'])
+    viewer.control(true)
+    viewer.toggle()
+    viewer.mute(true)
+    viewer.mute(false)
+    expect(localStorage.getItem('rd.mute.one')).toBe('0')
+    viewer.receive({ type: 'audio.mute.state', state: 'off', requested: false })
+    expect(line.handle.send).not.toHaveBeenCalled()
+  })
+  it('keeps a saved choice on an unsupported computer and only notifies its controller', () => {
+    const { viewer, line } = setup()
+    localStorage.setItem('rd.mute.one', '1')
+    viewer.output(['audio.listen', 'audio.mute'])
+    viewer.control(true)
+    viewer.toggle()
+    viewer.receive({ type: 'audio.mute.state', state: 'unsupported', requested: false })
+    expect(viewer.snapshot().muteNotice?.reason).toBe('unsupported')
+    expect(viewer.snapshot().canMute).toBeUndefined()
+    expect(localStorage.getItem('rd.mute.one')).toBe('1')
+    expect(line.handle.send).not.toHaveBeenCalled()
+  })
+  it.each(['local', 'unsupported'] as const)(
+    'handles %s before the desktop finishes reading the saved choice',
+    async (state) => {
+      const saved = Promise.withResolvers<boolean>()
+      const line = session()
+      const viewer = new ViewerSound(
+        'studio',
+        () => ({ push: vi.fn(), close: vi.fn() }),
+        false,
+        (_id, _value, mute) => (mute ? saved.promise : Promise.resolve(true)),
+      )
+      viewer.attach(line.handle)
+      viewer.available(true)
+      viewer.output(['audio.listen', 'audio.mute'])
+      viewer.control(true)
+      await Promise.resolve()
+      expect(viewer.snapshot().on).toBe(true)
+      viewer.receive({ type: 'audio.mute.state', state, requested: false })
+      expect(viewer.snapshot().muteNotice).toBeUndefined()
+      expect(line.handle.send).not.toHaveBeenCalled()
+      saved.resolve(true)
+      await saved.promise
+      if (state === 'local') {
+        expect(line.handle.send).toHaveBeenCalledExactlyOnceWith({ type: 'audio.mute', on: true })
+        expect(viewer.snapshot().muteNotice).toBeUndefined()
+      } else {
+        expect(line.handle.send).not.toHaveBeenCalled()
+        expect(viewer.snapshot().muteNotice?.reason).toBe('unsupported')
+      }
+    },
+  )
+  it('accepts the first requested status without duplicating an early click', () => {
+    const { viewer, line } = setup()
+    viewer.output(['audio.listen', 'audio.mute'])
+    viewer.control(true)
+    viewer.toggle()
+    viewer.mute(true)
+    viewer.receive({ type: 'audio.mute.state', state: 'local', requested: true })
+    expect(line.handle.send).not.toHaveBeenCalled()
+    expect(viewer.snapshot().mute?.requested).toBe(true)
+    expect(localStorage.getItem('rd.mute.one')).toBe('1')
+    viewer.mute(false)
+    expect(line.handle.send).toHaveBeenCalledExactlyOnceWith({ type: 'audio.mute', on: false })
+    expect(localStorage.getItem('rd.mute.one')).toBe('0')
+  })
   it('is opt-in per computer and releases the output when the full viewer goes away', () => {
     const { line, player, viewer, make } = setup()
     expect(line.listen).not.toHaveBeenCalled()

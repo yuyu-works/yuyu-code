@@ -981,6 +981,7 @@ export function RemoteDesktopViewer({
     folded.includes('readOnly') ||
     folded.includes('sound') ||
     folded.includes('privacy')
+  if (moreOpen && !hasMoreItems) setMoreOpen(false)
   const menuOpen = displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
   const barHidden = fullscreen.active && !fullscreen.barShown && !hudOpen && !menuOpen
   const moving = useRef(false)
