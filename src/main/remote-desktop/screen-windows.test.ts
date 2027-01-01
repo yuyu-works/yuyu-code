@@ -1112,3 +1112,80 @@ it('closes a direct small viewer normally on sign out without a host update', as
     child.emit('closed')
   }
 })
+
+it.each(['first-then-second', 'second-then-first', 'unthrottled'] as const)(
+  'keeps owner background throttling off until the last small window closes (%s)',
+  async (order) => {
+    const { prepareSmallWindow, openSmallWindow } = await import('./small-window')
+    let throttled = order !== 'unthrottled'
+    const setBackgroundThrottling = vi.fn((next: boolean) => {
+      throttled = next
+    })
+    const source = Object.assign(new EventEmitter(), {
+      setWindowOpenHandler: vi.fn(),
+      getBackgroundThrottling: vi.fn(() => throttled),
+      setBackgroundThrottling,
+    })
+    const owner = Object.assign(new EventEmitter(), {
+      webContents: source,
+      isDestroyed: () => false,
+      getBounds: () => ({}),
+    })
+    const makeChild = () =>
+      Object.assign(new EventEmitter(), {
+        webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() }),
+        isDestroyed: () => false,
+        setAspectRatio: vi.fn(),
+        setAlwaysOnTop: vi.fn(),
+        setVisibleOnAllWorkspaces: vi.fn(),
+        showInactive: vi.fn(),
+        getBounds: () => ({}),
+        close: vi.fn(),
+        destroy: vi.fn(),
+      })
+    fake.screen.getDisplayMatching.mockReturnValue(fake.screen.getPrimaryDisplay())
+    fake.screen.getAllDisplays.mockReturnValue([fake.screen.getPrimaryDisplay()])
+    const open = async () => {
+      const child = makeChild()
+      const frameName = await prepareSmallWindow(source as never, 1.6)
+      const result = openSmallWindow(
+        owner as never,
+        { url: 'about:blank', frameName: frameName! },
+        () => child as never,
+      )
+      if (result?.action !== 'allow') throw new Error('Small window unavailable')
+      result.createWindow!({})
+      return child
+    }
+    const first = await open()
+    const second = await open()
+    try {
+      if (order === 'unthrottled') {
+        expect(setBackgroundThrottling).not.toHaveBeenCalled()
+        first.emit('closed')
+        second.emit('closed')
+        expect(setBackgroundThrottling).not.toHaveBeenCalled()
+        expect(throttled).toBe(false)
+        return
+      }
+      expect(throttled).toBe(false)
+      expect(setBackgroundThrottling.mock.calls).toEqual([[false]])
+      if (order === 'first-then-second') {
+        first.emit('closed')
+        expect(throttled).toBe(false)
+        expect(setBackgroundThrottling.mock.calls).toEqual([[false]])
+        second.emit('closed')
+      } else {
+        second.emit('closed')
+        expect(throttled).toBe(false)
+        expect(setBackgroundThrottling.mock.calls).toEqual([[false]])
+        first.emit('closed')
+      }
+      expect(throttled).toBe(true)
+      expect(setBackgroundThrottling.mock.calls).toEqual([[false], [true]])
+    } finally {
+      first.emit('closed')
+      second.emit('closed')
+    }
+  },
+)
