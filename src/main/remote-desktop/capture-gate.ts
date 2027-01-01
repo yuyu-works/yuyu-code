@@ -16,6 +16,7 @@ type Handover = {
   queue: Control[]
   send: (message: Control) => Promise<void>
   release: () => void
+  releasesOnly?: boolean
   deadline?: number
   timer?: ReturnType<typeof setTimeout>
 }
@@ -90,17 +91,35 @@ export class CaptureGate {
   defer(message: Control): boolean {
     const handover = this.handover
     if (!handover || this.viewer.noPicture?.asleep) return false
-    const { queue } = handover
+    if (message.type === 'clipboard.target') {
+      // The contents travel separately and cannot be replayed with the queued input.
+      if (!this.acknowledged) handover.releasesOnly = true
+      return false
+    }
     if (
       message.type !== 'input' &&
       message.type !== 'input.releaseAll' &&
-      !(message.type === 'clipboard' && (message.paste || this.acknowledged))
+      message.type !== 'clipboard'
     )
       return false
-    if (!this.acknowledged && handover.deadline === undefined) {
+    if (!this.acknowledged && handover.releasesOnly && message.type !== 'input.releaseAll') {
+      if (message.type === 'clipboard') return true
+      const { event } = message
+      if (
+        !('action' in event && event.action === 'up') &&
+        !(event.kind === 'zoom' && event.phase === 'end')
+      )
+        return true
+    }
+    if (
+      !this.acknowledged &&
+      handover.deadline === undefined &&
+      (message.type !== 'clipboard' || message.paste)
+    ) {
       handover.deadline = performance.now() + MAX_WAIT_MS
       handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
     }
+    const { queue } = handover
     const move = (item?: Control) =>
       item?.type === 'input' &&
       (item.event.kind === 'mouseMove' ||
