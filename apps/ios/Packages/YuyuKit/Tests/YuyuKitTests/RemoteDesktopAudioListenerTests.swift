@@ -35,7 +35,7 @@ import Testing
 
 /// The other end of the viewer's encrypted connection. A test can hold an acknowledgement,
 /// refuse an open, end the send half, or cancel an accepted stream with a reason.
-@MainActor private final class AudioDesktop {
+@MainActor final class AudioDesktop {
   let lane: ClientDataLane
   let session: RemoteDesktopBinarySession
   private var ready = false
@@ -45,6 +45,7 @@ import Testing
   private var video: MuxStream?
   private var pictures: [RemoteDesktopVideoPacket] = []
   private(set) var messages: [JSONValue] = []
+  private(set) var answers = 0
   private(set) var channels: [String] = []
   private(set) var audio: [MuxStream] = []
   private(set) var failures: [RemoteDesktopAudioFailure] = []
@@ -120,7 +121,7 @@ import Testing
 
   func open(
     _ listener: RemoteDesktopAudioListener, offersAudio: Bool = true, readyFirst: Bool = false,
-    differentViewer: Bool = false
+    differentViewer: Bool = false, offersMute: Bool = false
   ) async throws {
     listener.onFailure = { [weak self] in self?.failures.append($0) }
     Task { [weak self, session] in
@@ -129,6 +130,10 @@ import Testing
         switch event {
         case .phase(.live, _): live = true
         case .control(.sessionReady): ready = true
+        case .control(.audioMute(let status)):
+          listener.receive(status)
+          answers += 1
+          continue
         case .videoEnded: break
         case .video(let packet):
           pictures.append(packet)
@@ -150,7 +155,7 @@ import Testing
     }
     var response: JSONObject = ["type": "session.ready", "viewerId": id, "mode": control.meta?["mode"] ?? .null]
     if differentViewer { response["viewerId"] = "another-viewer" }
-    if offersAudio { response["capabilities"] = ["audio.listen"] }
+    if offersAudio { response["capabilities"] = offersMute ? ["audio.listen", "audio.mute"] : ["audio.listen"] }
     try await control.write(RemoteDesktopBinaryCodec.encodeControlMessage(.object(response)))
     try await until { self.ready }
     if readyFirst {
@@ -158,6 +163,15 @@ import Testing
       video = request.accept()
       try await until { self.live }
     }
+  }
+
+  /// Waits until the phone has taken it in.
+  func answerMute(_ state: String, requested: Bool, denied: Bool = false) async throws {
+    let heard = answers
+    var status: JSONObject = ["type": "audio.mute.state", "state": .string(state), "requested": .bool(requested)]
+    if denied { status["denied"] = true }
+    try await #require(control).write(RemoteDesktopBinaryCodec.encodeControlMessage(.object(status)))
+    try await until { self.answers > heard }
   }
 
   func listening(_ count: Int) async throws -> MuxStream {

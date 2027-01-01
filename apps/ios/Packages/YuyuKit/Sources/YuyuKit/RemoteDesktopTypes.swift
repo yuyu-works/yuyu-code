@@ -376,6 +376,7 @@ public struct RemoteDesktopCapabilities: Codable, Hashable, Sendable {
   public static let clicks = "input.clicks"
   public static let privacyScreen = "privacy.screen"
   public static let audioListen = "audio.listen"
+  static let audioMute = "audio.mute"
 
   public var names: Set<String>
 

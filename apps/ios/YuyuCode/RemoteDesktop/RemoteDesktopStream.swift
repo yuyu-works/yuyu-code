@@ -124,7 +124,9 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var isNodeDeclined = false
   @ObservationIgnored private var requiresManualRetry = false
   private(set) var viewerId: String?
-  private(set) var mode: RemoteDesktopMode = .view
+  private(set) var mode: RemoteDesktopMode = .view {
+    didSet { sound?.setControls(takesControl) }
+  }
   private var qualityChoice: RemoteDesktopQualityChoice?
   var quality: RemoteDesktopQuality? { qualityChoice?.value }
   private(set) var codec: RemoteDesktopCodec = .h264
@@ -172,8 +174,12 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var hardwareKeys = RemoteDesktopHardwareKeys()
   /// View only, chosen on this phone (separate from another device holding control).
   private(set) var touchLocked = false {
-    didSet { clipboard.setActive(sceneActive && !touchLocked) }
+    didSet {
+      clipboard.setActive(sceneActive && !touchLocked)
+      sound?.setControls(takesControl)
+    }
   }
+  private var takesControl: Bool { mode == .control && !touchLocked }
 
   @ObservationIgnored private let client: RemoteDesktopClient
   @ObservationIgnored private var binarySession: RemoteDesktopBinarySession?
@@ -841,9 +847,14 @@ final class RemoteDesktopStream {
       let listener = RemoteDesktopAudioListener(
         hostID: host.id, access: access, decoder: RemoteDesktopOpusDecoder(), player: RemoteDesktopAudioOutput())
       listener.setWindowActive(foreground)
+      listener.setControls(takesControl)
       listener.onFailure = { [weak self] error in
         self?.showBriefly(
           Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true))
+      }
+      listener.onMuteNotice = { [weak self] notice in
+        self?.showBriefly(
+          Notice(code: .unknown, rawCode: notice.rawValue, message: RemoteDesktopText.string(notice.message), isOwn: true))
       }
       MediaAudioSessionCoordinator.shared.registerDesktop(listener, owner: soundOwner)
       sound = listener
@@ -1674,6 +1685,9 @@ final class RemoteDesktopStream {
         control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros(),
         legacyVideo: binarySession?.legacyVideo == true)
       applyDisplaysUpdate(update)
+
+    case .audioMute(let status):
+      sound?.receive(status)
 
     case .cursorImage(let image):
       cursorImages.add(image)

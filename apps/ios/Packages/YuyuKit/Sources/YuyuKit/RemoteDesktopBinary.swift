@@ -429,6 +429,7 @@ public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
   case sessionSetLocalCursor(localCursor: Bool)
   case sessionTakeOver
   case sessionSetPrivacy(on: Bool)
+  case audioMute(on: Bool)
   case sessionPing(id: Int, sentAtMs: Int64)
   case clipboard(RemoteDesktopClipboardPart)
   case clipboardTarget(Int)
@@ -459,6 +460,8 @@ public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
       return ["type": "session.setLocalCursor", "localCursor": .bool(localCursor)]
     case .sessionSetPrivacy(let on):
       return ["type": "session.setPrivacy", "on": .bool(on)]
+    case .audioMute(let on):
+      return ["type": "audio.mute", "on": .bool(on)]
     case .sessionTakeOver:
       return ["type": "session.takeOver"]
     case .sessionPing(let id, let sentAtMs):
@@ -493,6 +496,7 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
   case cursorImage(RemoteDesktopCursorImage)
   case modeChanged(viewerId: String, mode: RemoteDesktopMode, activeController: RemoteDesktopControllerInfo?)
   case privacyChanged(RemoteDesktopPrivacy.State, removable: Bool)
+  case audioMute(RemoteDesktopMuteThere.Status)
   case notice(code: RemoteDesktopNoticeCode, rawCode: String, message: String, afterSeq: Int? = nil)
   case sessionStats(RemoteDesktopSessionStats)
   case sessionClosed(viewerId: String, reason: RemoteDesktopCloseReason, rawReason: String)
@@ -553,6 +557,10 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
       let displays = items.compactMap { try? $0.decode(as: RemoteDesktopDisplay.self) }
       let activeDisplayIndex = obj["activeDisplayIndex"]?.intValue ?? 0
       self = .displaysChanged(displays: displays, activeDisplayIndex: activeDisplayIndex)
+
+    case "audio.mute.state":
+      guard let status = RemoteDesktopMuteThere.Status(obj) else { return nil }
+      self = .audioMute(status)
 
     case "cursor.image":
       guard let image = RemoteDesktopCursorImage(obj) else { return nil }
@@ -845,6 +853,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     var readingVideo: Task<Void, Never>?
     var hasVideo: Bool { replacingVideo != nil || (video?.isClosed == false && video?.isRemoteEnded == false) }
     var offersAudio = false
+    var offersMute = false
     var audio: MuxStream?
     var clip: MuxStream?
     var images = false
@@ -1259,6 +1268,8 @@ public final class RemoteDesktopBinarySession: Sendable {
     else { return nil }
     return viewer.path
   }
+
+  var offersMute: Bool { state.withLock { $0.viewer?.offersMute == true } }
 
   func openAudio(for viewerId: String) async throws -> MuxStream {
     guard let path = audioPath, path.viewerId == viewerId else { throw CancellationError() }
@@ -1684,6 +1695,8 @@ public final class RemoteDesktopBinarySession: Sendable {
               state.viewer?.controls = mode == .control
               state.viewer?.offersAudio =
                 id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioListen)
+              state.viewer?.offersMute =
+                id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioMute)
             }
           }
           if case .modeChanged(let id, let mode, _) = msg, id == path.viewerId {
@@ -1949,8 +1962,8 @@ extension RemoteDesktopViewerToHostControl {
   var isSetting: Bool {
     switch self {
     case .videoPause, .sessionSetQuality, .sessionSelectDisplay, .sessionSetMode, .sessionSetLocalCursor: true
-    case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionSetPrivacy, .sessionPing, .clipboard,
-      .clipboardTarget, .inputReleaseAll:
+    case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionSetPrivacy, .audioMute, .sessionPing,
+      .clipboard, .clipboardTarget, .inputReleaseAll:
       false
     }
   }
