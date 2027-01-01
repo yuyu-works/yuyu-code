@@ -63,7 +63,18 @@ $script = @'
       $path -and [Environment]::ExpandEnvironmentVariables($path).Replace('/','\') -ieq $exe
     })
   New-NetFirewallRule -DisplayName 'Yuyu Code' -Direction Inbound -Action Allow -Program $exe -Protocol TCP -Profile $networks | Out-Null
-  $blocks | Remove-NetFirewallRule
+  foreach ($block in $blocks) {
+    $scope = if ($block.Profile -eq 'Any') { 7 } else { [int]$block.Profile }
+    $remaining = $scope -band (7 -bxor ($profile -bor 2))
+    if ($remaining -eq $scope) { continue }
+    if (!$remaining) {
+      $block | Remove-NetFirewallRule
+    } else {
+      $names = @(if ($remaining -band 1) { 'Domain' }
+                 if ($remaining -band 4) { 'Public' })
+      $block | Set-NetFirewallRule -Profile $names
+    }
+  }
 }
 '@
 try {
