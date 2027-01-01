@@ -4336,6 +4336,7 @@ describe('control lane file.read and file.archive', () => {
     'rewrite',
     'touch',
     'same-size middle edit',
+    'append with middle edit',
     'middle',
     'longer',
     'tail',
@@ -4375,10 +4376,11 @@ describe('control lane file.read and file.archive', () => {
           else if (change === 'append') await appendFile(file, 'log')
           else {
             if (change === 'rewrite') await writeFile(file, replacement)
-            if (change === 'same-size middle edit') {
+            if (change === 'same-size middle edit' || change === 'append with middle edit') {
               const edited = Buffer.from(original)
               edited[96 * 1024] = 2
               await writeFile(file, edited)
+              if (change === 'append with middle edit') await appendFile(file, 'log')
             }
             if (change === 'middle' || change === 'longer' || change === 'tail') {
               const grown = Buffer.concat([
@@ -4410,7 +4412,10 @@ describe('control lane file.read and file.archive', () => {
           type: 'stream.cancel',
           error: { code: 'conflict', message: 'The file changed during download. Try again.' },
         })
-        expect(device.streams.get(stream)).toMatchObject({ received: lastOffset, ended: false })
+        expect(device.streams.get(stream)).toMatchObject({
+          received: change === 'append with middle edit' ? original.length : lastOffset,
+          ended: false,
+        })
         const retry = (await req('file.read', { path: file, offset: 0 })) as typeof result
         const bytes = await device.download(retry.bytes.$stream)
         expect(Buffer.from(bytes).equals(await readFile(file))).toBe(true)
@@ -4419,6 +4424,50 @@ describe('control lane file.read and file.archive', () => {
     } finally {
       spy.mockRestore()
     }
+  })
+
+  it('checks the full phone download across samples, retries and interleaved reads', async () => {
+    const t = await setup()
+    const device = await t.connect()
+    await device.first
+    const file = path.join(await tempFolder('phone-read-'), 'sample.bin')
+    const mb = 1024 * 1024
+    const sample = 64 * 1024
+    const original = Buffer.alloc(5 * mb, 1)
+    await writeFile(file, original)
+    const req = device.port.request.bind(device.port) as (
+      method: string,
+      params: unknown,
+    ) => Promise<{ bytes: { $stream: number } }>
+    const part = async (offset: number, length: number) => {
+      const result = await req('file.read', { path: file, offset, length })
+      return Buffer.from(await device.download(result.bytes.$stream))
+    }
+    const first = await part(0, 2 * mb)
+    const edited = Buffer.concat([original, Buffer.of(3)])
+    edited[mb] = 2
+    await writeFile(file, edited)
+    expect((await part(0, sample)).equals(first.subarray(0, sample))).toBe(true)
+    expect((await part(2 * mb - sample, sample)).equals(first.subarray(-sample))).toBe(true)
+
+    // Both downloads need the same offset. Only the older one has the original first part.
+    const fresh = await part(0, 2 * mb)
+    expect((await part(2 * mb, 2 * mb)).equals(original.subarray(2 * mb, 4 * mb))).toBe(true)
+    const middle = await part(2 * mb, 2 * mb)
+    await expect(part(4 * mb, mb).then((bytes) => bytes.length)).rejects.toMatchObject({
+      type: 'stream.cancel',
+      error: { code: 'conflict' },
+    })
+    const last = await part(4 * mb, mb + 1)
+    expect(Buffer.concat([fresh, middle, last]).equals(edited)).toBe(true)
+
+    await writeFile(file, original)
+    const head = await part(0, 2 * mb)
+    await appendFile(file, 'x')
+    await part(0, sample)
+    await part(2 * mb - sample, sample)
+    const rest = [await part(2 * mb, 2 * mb), await part(4 * mb, mb)]
+    expect(Buffer.concat([head, ...rest]).equals(original)).toBe(true)
   })
 
   it('streams arbitrary files with byte ranges and directories as live ZIP archives', async () => {

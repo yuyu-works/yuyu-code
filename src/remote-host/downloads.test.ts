@@ -1,7 +1,10 @@
+import { appendFile, open, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ChannelMessage } from '@shared/remote/channel'
 import { BYTES_PER_FRAME } from '@shared/remote/channel'
-import { bytesSource, Downloads, type DownloadSource } from './downloads'
+import { tempFolder } from '../agent-host/testing/temp'
+import { bytesSource, Downloads, fileSource, type DownloadSource } from './downloads'
 import { Outbox, OUTBOX_LIMITS } from './outbox'
 import { MAX_WINDOW, RESUME_WINDOW, START_WINDOW } from './stream-window'
 
@@ -108,6 +111,122 @@ async function until(done: () => boolean, limit = 600_000): Promise<number> {
   }
   return Date.now() - from
 }
+
+describe('file download checks', () => {
+  const mb = 1024 * KB
+  async function fileDownload() {
+    const file = path.join(await tempFolder('file-download-'), 'log')
+    const original = Buffer.alloc(5 * mb, 3)
+    await writeFile(file, original)
+    const messages = vi.fn()
+    const bytes: Uint8Array[] = []
+    let sent: () => Promise<void> = async () => {}
+    const downloads = new Downloads({
+      channel: {
+        send: async (message) => {
+          if (message.kind === 'bytes') bytes.push(message.data)
+          await sent()
+        },
+      },
+      transport: { buffered: () => 0, drained: async () => {} },
+      send: messages,
+      failed: () => {},
+    })
+    const part = async (start: number, length: number) => {
+      const handle = await open(file, 'r')
+      const info = await handle.stat()
+      const source = fileSource(handle, start, length, file, info, downloads.checks)
+      const { stream, finished } = downloads.open(source)
+      const close = vi.spyOn(handle, 'close')
+      return {
+        stream,
+        handle,
+        run: async (onFrame: typeof sent = async () => {}) => {
+          sent = onFrame
+          downloads.start(stream)
+          await finished
+          expect(close).toHaveBeenCalledOnce()
+          await close.mock.results[0]!.value
+        },
+      }
+    }
+    return { file, original, downloads, messages, bytes, part }
+  }
+
+  it('reads only once until an append during the last part requires a full check', async () => {
+    const { file, original, messages, part, bytes } = await fileDownload()
+    const unchanged = await part(0, original.length)
+    const reads = vi.spyOn(unchanged.handle, 'read')
+    await unchanged.run()
+    expect(reads).toHaveBeenCalledTimes(bytes.length)
+    bytes.length = 0
+    await (await part(0, 2 * mb)).run()
+    await (await part(2 * mb, 2 * mb)).run()
+    const last = await part(4 * mb, mb)
+    const rereads = vi.spyOn(last.handle, 'read')
+    let sent = 0
+    await last.run(async () => {
+      if (!sent) await appendFile(file, 'more')
+      sent = rereads.mock.calls.length
+    })
+    expect(messages).toHaveBeenLastCalledWith({ type: 'stream.end', stream: last.stream })
+    expect(Buffer.concat(bytes).equals(original)).toBe(true)
+    const extra = await Promise.all(rereads.mock.results.slice(sent).map((result) => result.value))
+    expect(extra.reduce((size, block) => size + block.bytesRead, 0)).toBe(original.length)
+  })
+
+  it('stops rereading on cancellation and closes without sending an end', async () => {
+    const { file, original, downloads, messages, part, bytes } = await fileDownload()
+    const all = await part(0, original.length)
+    const read = all.handle.read.bind(all.handle)
+    const reads = vi.spyOn(all.handle, 'read')
+    let sent = 0
+    let pending = original.length
+    await all.run(async () => {
+      pending -= bytes.at(-1)!.length
+      if (pending) return
+      sent = reads.mock.calls.length
+      await appendFile(file, 'more')
+      reads.mockImplementationOnce(async () => {
+        const block = await read(Buffer.alloc(mb), 0, mb, 0)
+        downloads.cancel(all.stream)
+        return block
+      })
+    })
+    expect(sent).toBeGreaterThan(0)
+    expect(reads).toHaveBeenCalledTimes(sent + 1)
+    expect(all.handle.fd).toBe(-1)
+    expect(messages).not.toHaveBeenCalled()
+  })
+
+  it('drops a cancelled middle part and keeps checking a new download', async () => {
+    const { file, original, downloads, messages, part } = await fileDownload()
+    await (await part(0, 2 * mb)).run()
+    const middle = await part(2 * mb, 2 * mb)
+    await middle.run(async () => downloads.cancel(middle.stream))
+    const edited = Buffer.concat([original, Buffer.of(4)])
+    edited[mb]++
+    await writeFile(file, edited)
+    const tail = await part(4 * mb, mb)
+    await tail.run()
+    expect(messages).toHaveBeenLastCalledWith({ type: 'stream.end', stream: tail.stream })
+    const resume = await part(2 * mb, 3 * mb)
+    await resume.run()
+    expect(messages).toHaveBeenLastCalledWith({ type: 'stream.end', stream: resume.stream })
+    await (await part(0, 2 * mb)).run()
+    edited[mb]++
+    await writeFile(file, Buffer.concat([edited, Buffer.of(5)]))
+    const last = await part(2 * mb, edited.length - 2 * mb)
+    await last.run()
+    expect(messages).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'stream.cancel',
+        stream: last.stream,
+        error: expect.objectContaining({ code: 'conflict' }),
+      }),
+    )
+  })
+})
 
 describe('Downloads', () => {
   beforeEach(() => void vi.useFakeTimers({ now: 1_000_000 }))

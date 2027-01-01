@@ -3362,7 +3362,7 @@ class DeviceSession {
         return
       }
       const statInfo = await handle.stat()
-      if (!statInfo.isFile()) {
+      if (!this.live || !statInfo.isFile()) {
         await handle.close().catch(() => {})
         handle = null
         return reply({
@@ -3380,7 +3380,7 @@ class DeviceSession {
       const ownedHandle = handle
       handle = null
       const { stream, finished } = this.downloads.open(
-        fileSource(ownedHandle, range.offset, length, targetPath, statInfo),
+        fileSource(ownedHandle, range.offset, length, targetPath, statInfo, this.downloads.checks),
       )
       streaming = true
       void finished.then(() => this.fileReads--)
