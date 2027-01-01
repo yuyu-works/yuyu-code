@@ -282,7 +282,9 @@ export class UsagePages {
     return entry.page
   }
 
-  put(key: string, page: UsagePage, idle = false): void {
+  put(key: string, page: UsagePage, mode: 'active' | 'idle' | 'stale' = 'active'): void {
+    const idle = mode === 'idle'
+    const stale = mode === 'stale' || page.missing.length > 0
     if (this.day !== page.today) this.clear()
     this.day = page.today
     for (const [host, value] of page.byHost.summaries) {
@@ -295,7 +297,7 @@ export class UsagePages {
       }
     }
     const old = this.entries.get(key)
-    if (old?.page === page && this.has(key)) return
+    if (!stale && old?.page === page && this.has(key)) return
     // Keep each missing computer's last answer in its original date range, never in the live page.
     const before = new Map<Host, UsagePage>()
     if (old) {
@@ -321,8 +323,7 @@ export class UsagePages {
         return
       }
     }
-    if (bytes <= MAX_BYTES)
-      this.entries.set(key, { page, before, bytes, idle, stale: page.missing.length > 0 })
+    if (bytes <= MAX_BYTES) this.entries.set(key, { page, before, bytes, idle, stale })
     this.trim()
   }
 }

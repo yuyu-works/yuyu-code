@@ -1087,7 +1087,8 @@ export async function loadUsagePage(
     firstRecord = { key, scope: filters.scope, at: next.summary.first }
     keptPages.noteAnswers(next, targets)
     parts = { request: id, page: next, cacheKey }
-    if (startedDirty === dirtyEpoch) keptPages.put(cacheKey, next)
+    // A write during the read rules out a whole-page hit. Keep the individual answers.
+    keptPages.put(cacheKey, next, startedDirty === dirtyEpoch ? 'active' : 'stale')
     // One that could not be read is asked again on the next visit.
     const whole = targets.every((hostId) => next.byHost.summaries.has(hostId))
     pageReadAt = whole && startedDirty === dirtyEpoch ? Date.now() : 0
@@ -1282,7 +1283,7 @@ function warmRanges(): void {
               !result.missing.length
             ) {
               keptPages.noteAnswers(result, hosts)
-              keptPages.put(key, result, true)
+              keptPages.put(key, result, 'idle')
             }
           })
           .catch(() => {})
@@ -1450,12 +1451,15 @@ const tileReads = new UsageRefresh((host) => {
     retryUsageTile([host])
 })
 const todayReads = new UsageRefresh((hostId, kind) => {
-  if (!reachable(hostId) || !sidebarUsageHosts().includes(hostId)) return
+  if (sidebarUsageHosts().includes(hostId)) refreshToday(hostId, kind)
+})
+
+function refreshToday(hostId: string | null, kind: UsageReadKind): void {
   const today = dayOf(Date.now())
   void readToday(hostId, today, kind).then((current) => {
     if (current) showToday()
   })
-})
+}
 
 /** The day turned while the page shows: the heatmap ends today, so the figures are read again. */
 export function usageDayTurned(day: number): void {
@@ -1506,6 +1510,8 @@ async function readToday(
   kind: UsageReadKind,
 ): Promise<boolean> {
   const done = todayReads.start(hostId, kind)
+  // A replacement must supersede earlier reads even if the host has just gone offline.
+  if (!reachable(hostId)) return done()
   let total: UsageTotal | undefined
   try {
     total = await hostAt(hostId, 'usage.total', { from: today, to: addDays(today, 1) })
@@ -1773,6 +1779,10 @@ async function replaceUsageRecord(
   invalidate(true)
   try {
     await replace()
+    // Settings can replace a host outside both the page and the sidebar selection.
+    keptToday.delete(hostId ?? '')
+    showToday()
+    refreshToday(hostId, 'manual')
   } finally {
     invalidate(false)
     if (pageOpen && usageHosts().includes(hostId)) {
