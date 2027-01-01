@@ -5828,9 +5828,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     };
     const botGone = !!routine.botId && this.hasCurrentBotList(hostId) && !this.botById(hostId, routine.botId);
     const draft: RoutineDraft = buildDuplicateRoutineDraft(routine, copySuffix, botGone);
-    const create = client.wire.createRoutine(draft, row => valid() && row.id !== routine.id);
-    const reply = await client.call(create, undefined, valid, 'noReplay');
-    const created = reply.routineChanged;
+    const created = await this.sendOnce(
+      hostId,
+      'copy-routine/' + routine.id,
+      'routines.create',
+      [JSON.stringify(encodeRoutineDraft(draft))],
+      async (requestId: string): Promise<Routine | undefined> => {
+        const create = client.wire.createRoutine(
+          draft,
+          (row: Routine): boolean => valid() && row.id !== routine.id,
+          requestId,
+        );
+        const reply = await client.call(create, undefined, valid, 'noReplay');
+        return reply.routineChanged;
+      },
+    );
     if (!created || created.hostId !== hostId || created.id === routine.id) throw warning();
     if (valid()) this.upsertRoutineLocal(created);
     if (created.enabled === false) return created;
