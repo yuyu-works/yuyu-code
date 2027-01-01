@@ -4011,6 +4011,112 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         ])
       },
     )
+  // A browser on a Mac reports no key as released while ⌘ is down.
+  describe('keys let go of during a ⌘ shortcut', () => {
+    const meta = 'MetaLeft'
+    async function typing(capture: boolean, platform = 'darwin') {
+      vi.stubGlobal('window', { kettu: { client: 'desktop', platform } })
+      const t = await paintedSession()
+      let held = false
+      const key = (action: 'down' | 'up', code: string, repeat = false) => {
+        if (code === meta) held = action === 'down'
+        sendRemoteDesktopKeyEvent(
+          'pointer',
+          action,
+          { code, repeat, metaKey: held, ctrlKey: false, altKey: false, shiftKey: false },
+          { captureShortcuts: capture },
+        )
+      }
+      const sent = () =>
+        t
+          .inputs()
+          .flatMap((event) => (event.kind === 'key' ? [`${event.code} ${event.action}`] : []))
+      return { ...t, key, sent }
+    }
+
+    it.each([
+      ['⌘ goes up', true],
+      ['⌘ goes up', false],
+      ['the pointer moves without ⌘', true],
+      ['the pointer moves without ⌘', false],
+      ['the next key comes without ⌘', false],
+    ] as const)('releases them once %s (captured: %s)', async (when, capture) => {
+      const t = await typing(capture)
+      t.key('down', meta)
+      t.key('down', 'KeyC')
+      t.key('down', 'KeyX')
+      const down = [...(capture ? [`${meta} down`] : []), 'KeyC down', 'KeyX down']
+      expect(t.sent()).toEqual(down)
+      const none = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }
+      if (when === '⌘ goes up') t.key('up', meta)
+      else reconcileRemoteDesktopModifiers('pointer', { ...none, metaKey: true })
+      if (when === 'the pointer moves without ⌘') reconcileRemoteDesktopModifiers('pointer', none)
+      if (when === 'the next key comes without ⌘')
+        sendRemoteDesktopKeyEvent('pointer', 'down', { ...none, code: 'KeyA' })
+      const up = ['KeyX up', 'KeyC up', ...(capture ? [`${meta} up`] : [])]
+      const next = when === 'the next key comes without ⌘' ? ['KeyA down'] : []
+      expect(t.sent()).toEqual([...down, ...up, ...next])
+      // One that was held longer still says so, and is not released twice.
+      t.key('up', meta)
+      t.key('up', 'KeyC')
+      expect(t.sent()).toEqual([...down, ...up, ...next])
+    })
+
+    it('keeps a key down that was held before ⌘ or is still repeating after it', async () => {
+      const t = await typing(false)
+      t.key('down', 'ArrowDown')
+      t.key('down', meta)
+      t.key('down', 'ArrowDown', true)
+      t.key('down', 'ArrowRight')
+      for (let i = 0; i < 3; i++) t.key('down', 'ArrowRight', true)
+      expect(t.sent().filter((sent) => sent.endsWith('up'))).toEqual([])
+      t.fake.sent.length = 0
+      t.key('up', meta)
+      for (let i = 0; i < 2; i++) t.key('down', 'ArrowRight', true)
+      t.key('up', 'ArrowRight')
+      t.key('up', 'ArrowDown')
+      expect(t.sent()).toEqual([
+        'ArrowRight up',
+        'ArrowRight down',
+        'ArrowRight down',
+        'ArrowRight up',
+        'ArrowDown up',
+      ])
+    })
+
+    it('leaves each shortcut of a row alone until ⌘ goes up', async () => {
+      const t = await typing(true)
+      t.key('down', meta)
+      for (const code of ['KeyC', 'ShiftLeft', 'KeyZ', 'KeyC']) t.key('down', code)
+      expect(t.sent().filter((sent) => sent.endsWith('up'))).toEqual([])
+      t.key('up', meta)
+      expect(t.sent().slice(5)).toEqual(['KeyZ up', 'KeyC up', `${meta} up`])
+      t.key('up', 'ShiftLeft')
+      expect(t.sent().at(-1)).toBe('ShiftLeft up')
+    })
+
+    it('releases a pasted V that the browser handled first', async () => {
+      const t = await typing(true)
+      t.control(imageSharing)
+      t.key('down', meta)
+      t.key('down', 'KeyV')
+      pasteIntoRemoteDesktop('pointer', '')
+      expect(t.sent()).toEqual([`${meta} down`, 'KeyV down'])
+      t.key('up', meta)
+      expect(t.sent().slice(2)).toEqual(['KeyV up', `${meta} up`])
+    })
+
+    it('waits for the release itself where browsers report it', async () => {
+      const t = await typing(true, 'win32')
+      t.key('down', meta)
+      t.key('down', 'KeyC')
+      t.key('up', meta)
+      expect(t.sent()).toEqual([`${meta} down`, 'KeyC down', `${meta} up`])
+      t.key('up', 'KeyC')
+      expect(t.sent().at(-1)).toBe('KeyC up')
+    })
+  })
+
   it.each(['darwin', 'win32', 'linux'])(
     'leaves uncaptured paste repeats to the browser on %s',
     async (platform) => {
