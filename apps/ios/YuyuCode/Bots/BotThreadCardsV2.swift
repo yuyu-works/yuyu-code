@@ -93,11 +93,13 @@ struct BotDeliveryCard: View {
             .foregroundStyle(Palette.ink3)
         }
         Spacer(minLength: 4)
-        if let sid = entry.sessionId {
+        if let sid = entry.sessionId, !sid.isEmpty {
           Button("Session") {
-            if let targetHost {
-              app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
-            }
+            app.openBotWorkSession(
+              sid,
+              targetHostId: entry.targetHostId,
+              fallbackHost: model.host,
+              regular: splitCanDockColumns)
           }
           .font(Typography.scaled(12, .semibold, relativeTo: .caption))
           .foregroundStyle(Palette.primaryInk)
@@ -1580,17 +1582,15 @@ struct BotWorkReadOnlyPermissionCard: View {
 
       AskedAccessRows(tool: tool)
 
-      if escalated, let homeHost, let botId = botRef?.botId {
-        let target = bot.map { BotWorkApprovalTarget.resolve(bot: $0, request: workRequest, bots: homeHost.bots) }
+      if escalated, let homeHost, let bot {
+        let target = BotWorkApprovalTarget.resolve(bot: bot, request: workRequest, bots: homeHost.bots)
         Button {
-          app.open(
-            .botChat(
-              BotChatRoute(hostId: homeHost.id, botId: target?.botId ?? botId, chatId: target?.chatId ?? "main")))
+          app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: target.botId, chatId: target.chatId)))
         } label: {
           Label(
             forceFallbackBanner
               ? String(localized: "Answer in Bot chat")
-              : String(localized: "Open \(target.flatMap { homeHost.bot($0.botId)?.name } ?? botName)"),
+              : String(localized: "Open \(homeHost.bot(target.botId)?.name ?? botName)"),
             image: .external
           )
           .frame(maxWidth: .infinity)
@@ -1705,8 +1705,8 @@ struct BotWorkReadOnlyBar: View {
           .disabled(copying)
       }
       ViewThatFits(in: .horizontal) {
-        HStack(spacing: 8) { actions(homeHost, botName: botName, horizontal: true) }
-        VStack(spacing: 6) { actions(homeHost, botName: botName, horizontal: false) }
+        HStack(spacing: 8) { actions(homeHost, bot: bot, botName: botName, horizontal: true) }
+        VStack(spacing: 6) { actions(homeHost, bot: bot, botName: botName, horizontal: false) }
       }
     }
     .padding(.horizontal, 14)
@@ -1728,7 +1728,9 @@ struct BotWorkReadOnlyBar: View {
     .failureAlert($failure)
   }
 
-  @ViewBuilder private func actions(_ homeHost: HostModel?, botName: String, horizontal: Bool) -> some View {
+  @ViewBuilder private func actions(
+    _ homeHost: HostModel?, bot: BotView?, botName: String, horizontal: Bool
+  ) -> some View {
     if isRunning {
       Button {
         model.stop()
@@ -1740,15 +1742,15 @@ struct BotWorkReadOnlyBar: View {
       .disabled(!model.host.state.isConnected)
     }
 
-    if let homeHost, let botId = botRef?.botId {
+    if let bot, let homeHost {
       Button {
         let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let quote =
           title.isEmpty
           ? String(localized: "About this session: ", table: "Yuyu")
           : String(localized: "About “\(title)”: ", table: "Yuyu")
-        let chatId = resolveSourceChatId(botId: botId, on: homeHost)
-        app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: botId, chatId: chatId, draftQuote: quote)))
+        let chatId = resolveSourceChatId(botId: bot.id, on: homeHost)
+        app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: bot.id, chatId: chatId, draftQuote: quote)))
       } label: {
         Label("Tell \(botName)", image: .chat).wrapsLargeText()
           .fixedSize(horizontal: horizontal, vertical: false)

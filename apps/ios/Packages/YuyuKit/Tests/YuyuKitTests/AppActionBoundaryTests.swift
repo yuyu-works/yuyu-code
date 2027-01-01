@@ -275,6 +275,8 @@ struct AppActionBoundaryTests {
     let payload = try source("Overview/OverviewStore", from: "enum Payload {", to: "var canDelete:")
     #expect(payload.contains("botHost: HostModel?"))
     #expect(payload.contains("var botHost: HostModel?"))
+    let store = try source("Overview/OverviewStore", from: "func allItems(in app: AppModel)", to: "// 3. Routines")
+    #expect(store.components(separatedBy: "botHost: resolvedBotHost").count - 1 == 2)
 
     let row = try source("Overview/OverviewView", from: "if let bot = item.bot {", to: "if let task = item.task")
     #expect(row.contains("host: item.botHost ?? item.host"))
@@ -323,5 +325,32 @@ struct AppActionBoundaryTests {
     #expect(waitingWork.contains("app.openBotWorkSession("))
     #expect(waitingWork.contains("targetHostId: request.targetHostId"))
     #expect(!waitingWork.contains("app.open(SessionRef(hostId: request.targetHostId ?? host.id"))
+  }
+
+  @Test func botWorkCardsRequireLiveBotAndRouteDeliverySessionThroughPairingCheck() throws {
+    let delivery = try source(
+      "Bots/BotThreadCardsV2", from: "struct BotDeliveryCard: View {", to: "BotDeliveryDetailBlock(")
+    #expect(delivery.contains("if let sid = entry.sessionId, !sid.isEmpty {"))
+    #expect(delivery.contains("app.openBotWorkSession("))
+    #expect(delivery.contains("targetHostId: entry.targetHostId"))
+    #expect(!delivery.contains("app.open(SessionRef(hostId: targetHost.id, sessionId: sid)"))
+
+    let permissionCard = try source(
+      "Bots/BotThreadCardsV2", from: "struct BotWorkReadOnlyPermissionCard: View {",
+      to: "struct BotWorkReadOnlyBar: View {")
+    #expect(permissionCard.contains("if escalated, let homeHost, let bot {"))
+    #expect(
+      permissionCard.contains("BotWorkApprovalTarget.resolve(bot: bot, request: workRequest, bots: homeHost.bots)"))
+    #expect(permissionCard.contains("botId: target.botId, chatId: target.chatId"))
+    #expect(!permissionCard.contains("if escalated, let homeHost, let botId = botRef?.botId"))
+
+    let readOnlyBar = try source(
+      "Bots/BotThreadCardsV2", from: "struct BotWorkReadOnlyBar: View {",
+      to: "private func resolveSourceChatId(")
+    #expect(readOnlyBar.components(separatedBy: "actions(homeHost, bot: bot, botName: botName").count - 1 == 2)
+    #expect(readOnlyBar.contains("if let bot, let homeHost {"))
+    #expect(readOnlyBar.contains("resolveSourceChatId(botId: bot.id, on: homeHost)"))
+    #expect(readOnlyBar.contains("botId: bot.id, chatId: chatId"))
+    #expect(!readOnlyBar.contains("if let homeHost, let botId = botRef?.botId"))
   }
 }
