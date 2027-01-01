@@ -368,6 +368,18 @@ internal class NewSessionFormState(
         return if (selectMode(state, shown, kept.optionId, kept.value)) manualMode else null
     }
 
+    /** The draft's own full access, not picked up yet and so not verified either. */
+    fun keptFullAccess(options: List<ConfigOption>): Boolean {
+        val kept = keptMode ?: return false
+        return options.any { option ->
+            option.category == ConfigOption.Category.MODE && option.id == kept.optionId &&
+                option.choices.orEmpty().any {
+                    ConfigValue.Text(it.value) == kept.value &&
+                        BotPermissionMode.isFullAccess(it.value, kept.agentId, it.name)
+                }
+        }
+    }
+
     var noProject by mutableStateOf(initialNoProject)
     var projectNeedsChoice by mutableStateOf(false)
     var projectSwitchNote by mutableStateOf<String?>(null)
@@ -512,10 +524,17 @@ internal class NewSessionFormState(
 
     fun showUnavailableMode(pills: NewSessionComposerPillsState) {
         val pick = draftMode()?.value
+        val kept = keptMode
         // One the computer never offered has nothing to pick again, so it is asked for only once.
         keptMode = null
-        // A switch cannot reselect its current value. After the warning, another send accepts it.
-        if (pills.usesPermissionSwitch(pick)) manualMode = null
+        if (pills.usesPermissionSwitch(pick)) {
+            // A switch cannot reselect its current value. After the warning, another send accepts it.
+            manualMode = null
+        } else if (kept != null && pills.mode != null) {
+            // Sent before the draft's permission was picked up: nothing goes until one is picked by hand.
+            manualMode = kept.optionId to kept.value
+            modeLapsed = true
+        }
         error = NewSessionError.UnavailableMode(pick)
     }
 
@@ -1200,6 +1219,7 @@ fun NewSessionScreen(
             branchError = branchError,
             preparedController = preparedController,
             attachmentsController = attachmentsController,
+            verifyFullAccess = app.lock.confirmFullAccess.value,
             onSent = {
                 drafts.sent(opened.draft.id, submitted) {
                     form.draftFieldValue = programmaticDraftValue("")
@@ -1454,6 +1474,7 @@ internal fun submitNewSession(
     attachmentsController: NewSessionAttachmentsController,
     onSent: suspend () -> Unit,
     isCurrentHost: () -> Boolean = { true },
+    verifyFullAccess: Boolean = false,
     onNavigate: (AppRoute) -> Unit,
 ) {
     val h = host ?: return
@@ -1539,9 +1560,9 @@ internal fun submitNewSession(
             return@launch
         }
         val (startOpts, candidateId, pickedOpts, usedConfig) = start
-        val mode = form.draftMode()?.takeIf { it.agentId == agentId }
+        val mode = form.draftMode()?.takeIf { it.agentId == agentId && it.hostId == h.id }
         if (composeKind == ComposeKind.Session && mode != null &&
-            (form.modeLapsed || startOpts[mode.optionId] != mode.value)
+            (form.modeLapsed || startOpts[mode.optionId] != mode.value || (verifyFullAccess && form.keptFullAccess(usedConfig)))
         ) {
             form.showUnavailableMode(resolveNewSessionComposerPills(usedConfig, agentId, selectedAgent.name))
             form.submitting = false

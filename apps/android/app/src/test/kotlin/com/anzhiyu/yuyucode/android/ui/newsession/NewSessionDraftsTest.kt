@@ -341,6 +341,53 @@ class NewSessionDraftsTest {
     }
 
     @Test
+    fun `sending before restoring a draft permission keeps blocking until picked by hand`() {
+        val full = ConfigValue.Text("danger-full-access")
+        val fullChoice = ConfigOption.Choice("danger-full-access", "Full access")
+        val fullOnly = ConfigOption(
+            id = "mode", name = "Permissions", type = "select", category = ConfigOption.Category.MODE,
+            value = full, choices = listOf(fullChoice),
+        )
+        val pills = resolveNewSessionComposerPills(listOf(fullOnly), codex.id, codex.name)
+        val draft = NewSessionDraft("d", app, "Look at this", mode = NewSessionMode("mac", "codex", "mode", readOnly))
+        val form = page(draft)
+
+        // Sent before restoreMode ran: keptMode turns into a lapsed manual choice so repeat sends stay blocked.
+        form.showUnavailableMode(pills)
+        assertTrue(form.modeLapsed)
+        assertTrue(form.modeNeedsChoice(fullOnly))
+        assertNull(form.confirmedModeValue(fullOnly))
+        assertEquals(draft.mode, form.draftMode())
+
+        form.showUnavailableMode(pills)
+        assertTrue(form.modeLapsed)
+        assertTrue(form.modeNeedsChoice(fullOnly))
+        assertNull(form.confirmedModeValue(fullOnly))
+
+        assertTrue(form.selectMode(mac, codex, "mode", full))
+        assertFalse(form.modeLapsed)
+        assertFalse(form.modeNeedsChoice(fullOnly))
+        assertEquals("danger-full-access", form.confirmedModeValue(fullOnly))
+
+        // Unrestored full access is detected until cleared or picked.
+        val fullDraft = page(draft.copy(mode = NewSessionMode("mac", "codex", "mode", full)))
+        assertTrue(fullDraft.keptFullAccess(listOf(fullOnly)))
+        assertFalse(page(draft).keptFullAccess(listOf(fullOnly)))
+        fullDraft.showUnavailableMode(pills)
+        assertFalse(fullDraft.keptFullAccess(listOf(fullOnly)))
+        assertTrue(fullDraft.modeNeedsChoice(fullOnly))
+        assertNull(fullDraft.confirmedModeValue(fullOnly))
+
+        // When the computer offers no permission option at all, the warning only fires once.
+        val noModePills = resolveNewSessionComposerPills(emptyList(), codex.id, codex.name)
+        val noModeForm = page(draft)
+        noModeForm.showUnavailableMode(noModePills)
+        assertFalse(noModeForm.modeLapsed)
+        assertNull(noModeForm.manualMode)
+        assertNull(noModeForm.draftMode())
+    }
+
+    @Test
     fun `a picked permission the computer no longer offers has to be picked again`() {
         val form = page(NewSessionDraft("d", app, "Look at this"))
         val offered = modes("write", "read-only").single()
