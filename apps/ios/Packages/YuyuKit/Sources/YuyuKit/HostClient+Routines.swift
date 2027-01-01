@@ -3,8 +3,13 @@ import Foundation
 extension HostClient {
   public func routines() async throws -> RoutineList { try await call("routines.list") }
 
-  public func createRoutine(_ draft: RoutineDraft) async throws -> Routine {
-    try await call("routines.create", try draft.json)
+  public func createRoutine(_ draft: RoutineDraft, requestId: String? = nil) async throws -> Routine {
+    var params = try draft.json
+    if let requestId, !requestId.isEmpty, case .object(var object) = params {
+      object["requestId"] = .string(requestId)
+      params = .object(object)
+    }
+    return try await call("routines.create", params)
   }
 
   public enum RoutineCopyStatus: Sendable {
