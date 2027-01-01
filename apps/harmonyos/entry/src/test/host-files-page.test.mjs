@@ -9,6 +9,7 @@ import { HostDownloads } from '../../../yuyu_kit/src/main/ets/protocol/HostDownl
 import { all, load, open, textOn, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
+import { minTouchRegion } from '../main/ets/theme/TouchRegion.ts';
 import * as drafts from '../main/ets/state/FileDrafts.ts';
 import * as state from '../main/ets/state/HostFilesState.ts';
 const { HostFilesState } = state;
@@ -451,7 +452,7 @@ function transfers() {
   const parts = {
     ...kit, ...state, ...drafts, friendlyErrorWords, fileExportError, hostFilesCopy, projectFilesText, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
     ...load('state/HostFileTransfer.ets', { ...kit, ...state, ...platform, hostFilesCopy }),
-    scaledFont: n => n, LazyForEach() {}, MONO_FONT_FAMILY: 'mono', emptySecuritySnapshot: () => ({ locked: false }),
+    scaledFont: n => n, minTouchRegion, LazyForEach() {}, MONO_FONT_FAMILY: 'mono', emptySecuritySnapshot: () => ({ locked: false }),
   };
   const { HostFilesPage } = load('pages/HostFilesPage.ets', parts);
   const { FilePreviewPage } = load('pages/FileEditorPage.ets', parts);
@@ -1354,6 +1355,54 @@ test('HostFilesPage offers Retry on failed directory read and failed file read, 
     assert.ok(f.ops.includes('preview:file.bin'));
     page.aboutToDisappear();
   }
+});
+
+test('FilesPage Changes-only Retry matches nearby styling and disables while offline', async () => {
+  const f = transfers();
+  let online = true;
+  let changesCalls = 0;
+  let failChanges = true;
+  f.store.hostOnline = () => online;
+  f.store.gitChangesDetailed = async () => {
+    changesCalls++;
+    if (failChanges) throw new Error('timeout');
+    return [{ path: 'sub/file.bin', status: 'modified' }];
+  };
+  const page = f.rows();
+  page.palette = { control: '#0a6', controlTint: '#e6f' };
+  await settle();
+  assert.equal(page.hasListing, true);
+  assert.equal(page.changesMap, null);
+
+  // Switch to Changes-only view while changes failed to load.
+  page.changesOnly = true;
+  assert.ok(textOn(page).includes(projectFilesText('en').changesFailed));
+  const onlineRetry = retryButton(page);
+  assert.ok(onlineRetry, 'Changes-only error offers Retry while online');
+  const onlineBtn = all(page, 'Button').at(-1);
+  assert.deepEqual(onlineBtn.enabled, [true]);
+  assert.deepEqual(onlineBtn.constraintSize, [{ minHeight: 36 }]);
+  assert.deepEqual(onlineBtn.padding, [{ left: 12, right: 12, top: 6, bottom: 6 }]);
+  assert.deepEqual(onlineBtn.responseRegion, [minTouchRegion(36)]);
+  assert.deepEqual(onlineBtn.fontSize, [14]);
+  assert.deepEqual(onlineBtn.fontColor, ['#0a6']);
+  assert.deepEqual(onlineBtn.backgroundColor, ['#e6f']);
+
+  // While offline with cached listing and Changes-only empty state, Retry is rendered disabled.
+  online = false;
+  assert.ok(textOn(page).includes(projectFilesText('en').changesFailed));
+  assert.equal(retryButton(page), undefined, 'Changes-only Retry must be disabled while offline');
+  assert.deepEqual(all(page, 'Button').at(-1).enabled, [false]);
+
+  // Back online, tapping Retry reloads git changes and shows the changed file.
+  online = true;
+  failChanges = false;
+  retryButton(page).press();
+  await settle();
+  assert.equal(changesCalls, 2);
+  assert.equal(page.changesMap?.size, 1);
+  assert.ok(textOn(page).includes('file.bin'));
+  page.aboutToDisappear();
 });
 
 test('FilesPage and FilePreviewPage disable Retry buttons while offline', async () => {
