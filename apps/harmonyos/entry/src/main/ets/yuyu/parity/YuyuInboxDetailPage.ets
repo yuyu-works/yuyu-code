@@ -1444,7 +1444,7 @@ export struct YuyuInboxDetailPage {
   private openSessionChecked(fullSid: string): void {
     const slash = fullSid.indexOf('/');
     const targetHost = slash > 0 ? fullSid.substring(0, slash) : '';
-    if (targetHost.length > 0 && !this.store.hasPairedHost(targetHost)) {
+    if (targetHost.length > 0 && this.store.hostById(targetHost) === undefined) {
       this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
       return;
     }
@@ -1472,7 +1472,7 @@ export struct YuyuInboxDetailPage {
         this.openSessionChecked(fullSid);
       } else if (this.onOpenBot !== undefined) {
         const reqHost = item.botRequest.hostId;
-        if (!this.store.hasPairedHost(reqHost)) {
+        if (reqHost.length > 0 && this.store.hostById(reqHost) === undefined) {
           this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
         } else if (this.canOpenBotOnHost(reqHost, item.botRequest.botId)) {
           this.onOpenBot(reqHost, item.botRequest.botId);

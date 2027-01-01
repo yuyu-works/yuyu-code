@@ -41,6 +41,7 @@ export function launch(parts = {}, abilityParts = {}) {
   const messages = [];
   const store = {
     selectedHostId: null, hosts: [], hostsUnread: false, unreadableHostIds: [],
+    hostById: id => store.hosts.find(h => h.id === id),
     hasPairedHost: id => store.hosts.some(h => h.id === id),
     accountChanged() {}, dropArtifactLink() {}, setForeground() {},
     restoreHosts: () => restored.promise, showToast: message => messages.push(message),

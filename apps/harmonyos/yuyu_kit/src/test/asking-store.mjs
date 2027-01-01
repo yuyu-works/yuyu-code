@@ -52,6 +52,7 @@ export function waiting() {
     hostsUnread: false, unreadableHostIds: [], agentInboxState: { byKey: {}, loadedHosts: { mac: true } },
     inboxThreads() { return kit.inboxSenderThreads(this.openAgentInboxItems()); },
     findSession(id) { return this.sessions.find(s => s.id === id); },
+    hostById(id) { return this.hosts.find(h => h.id === id); },
     hasPairedHost(id) { return this.hosts.some(h => h.id === id); },
     botById(hostId, botId) { return this.bots.find(b => b.hostId === hostId && b.id === botId); },
     resolveBotHomeHost(workerHostId, ref) { return ref?.homeHostId || workerHostId; },

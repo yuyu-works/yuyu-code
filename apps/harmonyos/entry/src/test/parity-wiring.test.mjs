@@ -3797,3 +3797,55 @@ test('Index blocks unpaired computers across session, need, and external deep li
   store.unreadableHostIds = [];
   page.onBackPress();
 });
+
+
+test('Index opens Home sessions for computers in the list with other_account, removed, or rejected reasons, and rejects absent computers', () => {
+  const expected = [targetComputerNotPairedText('en'), 'alert'];
+  for (const reason of ['other_account', 'removed', 'rejected']) {
+    let home;
+    const { page, store } = phone(true, { HomeSessionsTab(props) { home = props; } });
+    const toasts = [];
+    store.hosts = [{ id: 'a' }, { id: 'b', connectionReason: reason }];
+    store.hostById = id => store.hosts.find(h => h.id === id);
+    store.hasPairedHost = id => kit.isPairedBotHomeHost(store.hostById(id));
+    store.showToast = (text, _a, _b, tone) => toasts.push([text, tone]);
+    assert.equal(store.hasPairedHost('b'), false, reason);
+    assert.ok(store.hostById('b'), reason);
+
+    page.build = () => page.ShellLayout();
+    textOn(page);
+    assert.ok(home && typeof home.onSelectSession === 'function', reason);
+
+    // Home session tap for a listed host with connectionReason opens normally with no alert toast.
+    home.onSelectSession('b/s-home');
+    assert.equal(page.topRoute()?.kind, 'session', reason);
+    assert.equal(page.topRoute()?.sessionId, 'b/s-home', reason);
+    assert.equal(store.activeSessionId, 'b/s-home', reason);
+    assert.deepEqual(toasts, [], reason);
+    page.onBackPress();
+
+    // External session plan for the same listed host also opens normally with no alert toast.
+    page.openSessionWithExternalPlan('b/s-ext');
+    assert.equal(page.topRoute()?.kind, 'session', reason);
+    assert.equal(page.topRoute()?.sessionId, 'b/s-ext', reason);
+    assert.deepEqual(toasts, [], reason);
+    page.onBackPress();
+
+    // openNeedItem for Bot home on that host does NOT toast "not paired", and keeps hasPairedHost guard against opening Bot.
+    page.openNeedItem({ kind: 'bot_work', hostId: 'a', botHomeHostId: 'b', botId: 'bot-1' });
+    assert.equal(page.topRoute(), undefined, reason);
+    assert.deepEqual(toasts, [], reason);
+
+    // Home session tap for a host completely absent from store.hosts toasts not-paired and does not open.
+    home.onSelectSession('ghost/s-gone');
+    assert.equal(page.topRoute(), undefined, reason);
+    assert.equal(store.activeSessionId, null, reason);
+    assert.deepEqual(toasts.splice(0), [expected], reason);
+
+    // External session plan for an absent host also toasts not-paired and does not open.
+    page.openSessionWithExternalPlan('ghost/s-gone');
+    assert.equal(page.topRoute(), undefined, reason);
+    assert.equal(store.activeSessionId, null, reason);
+    assert.deepEqual(toasts.splice(0), [expected], reason);
+  }
+});

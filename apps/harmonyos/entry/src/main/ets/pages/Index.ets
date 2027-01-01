@@ -3540,7 +3540,7 @@ struct Index {
       this.store.hostsUnread || this.store.unreadableHostIds.includes(hostId)) {
       return false;
     }
-    if (this.store.hasPairedHost(hostId)) return false;
+    if (this.store.hostById(hostId) !== undefined) return false;
     this.store.showToast(targetComputerNotPairedText(this.strings().language), '', undefined, 'alert');
     return true;
   }

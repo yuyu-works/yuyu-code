@@ -100,7 +100,7 @@ function mount(t, data = {}, props = {}) {
     workflowOwner: () => 'me', hostConnectionGeneration: id => generation[id],
     hostPairingKey: id => 'pair-' + id, threads: {}, sessionOutputsFor() {}, refreshSessionOutputs() {},
     onPhoneClock: (_hostId, at) => at,
-    showToast() {}, requestsCameUp() {}, hasPairedHost: () => true, inboxNotes: new Map(), inboxTaskWrites: new Set(), inboxReplies: new Map(),
+    showToast() {}, requestsCameUp() {}, hostById: id => store.hosts.find(h => h.id === id), hasPairedHost: () => true, inboxNotes: new Map(), inboxTaskWrites: new Set(), inboxReplies: new Map(),
     findSession() {}, hostOnline: id => store.isHostConnected(id), textSizeIndex: 2,
     inboxThreads: () => kit.inboxSenderThreads(Object.values(store.agentInboxState.byKey ?? {}),
       store.agentInboxState.mutedByHost),
@@ -2980,6 +2980,7 @@ test('YuyuInboxDetailPage checks Bot existence after list load for bot_work and 
 
   // 3. Blocking card RequestDock onOpenRequest for an unpaired host -> alert toast, never opens session.
   pairedHosts = new Set(['a']);
+  store.hosts = [host('a')];
   docks.length = 0;
   textOn(detail);
   assert.ok(docks.length > 0, 'RequestDock should render for blocking item');
@@ -2993,4 +2994,123 @@ test('YuyuInboxDetailPage checks Bot existence after list load for bot_work and 
   detail.openItemSource(deliveryItem);
   assert.deepEqual(opened, []);
   assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']]);
+});
+
+
+test('YuyuInboxDetailPage still opens sessions for computers in the list with other_account, removed, or rejected reasons, and rejects absent computers', t => {
+  for (const reason of ['other_account', 'removed', 'rejected']) {
+    const opened = [];
+    const toasts = [];
+    const listedBlocking = {
+      ...request('b'),
+      id: 'b/s-1::req',
+      hostId: 'b',
+      sessionId: 'b/s-1',
+      request: { id: 'dec-listed', kind: 'decision', entry: { id: 'e-dec', kind: 'decision', createdAt: 100 } },
+    };
+    const absentBlocking = {
+      ...request('ghost'),
+      id: 'ghost/s-2::req',
+      hostId: 'ghost',
+      sessionId: 'ghost/s-2',
+    };
+    const listedDeliveryWithSession = {
+      id: 'req-listed-sid',
+      hostId: 'a',
+      targetHostId: 'b',
+      botId: 'bot-1',
+      sessionId: 's-deliv',
+      title: 'Delivery on listed host',
+      updatedAt: 200,
+      delivery: { summary: 'Ready', steps: [] },
+    };
+    const listedDeliveryNoSession = {
+      id: 'req-listed-bot',
+      hostId: 'b',
+      botId: 'bot-1',
+      title: 'Delivery without session on listed host',
+      updatedAt: 190,
+      delivery: { summary: 'Ready', steps: [] },
+    };
+    const absentDeliveryWithSession = {
+      id: 'req-absent-sid',
+      hostId: 'a',
+      targetHostId: 'ghost',
+      botId: 'bot-1',
+      sessionId: 's-ghost',
+      title: 'Delivery on absent host',
+      updatedAt: 180,
+      delivery: { summary: 'Ready', steps: [] },
+    };
+    const absentDeliveryNoSession = {
+      id: 'req-absent-bot',
+      hostId: 'ghost',
+      botId: 'bot-1',
+      title: 'Delivery without session on absent host',
+      updatedAt: 170,
+      delivery: { summary: 'Ready', steps: [] },
+    };
+    const hosts = [host('a'), { ...host('b'), connectionReason: reason }];
+    const { page, store } = mount(t, {
+      hosts,
+      bots: [{ id: 'bot-1', hostId: 'b', name: 'Helper' }],
+      hostById: id => hosts.find(h => h.id === id),
+      hasPairedHost: id => kit.isPairedBotHomeHost(hosts.find(h => h.id === id)),
+      globalNeedItems: () => [listedBlocking, absentBlocking],
+      pendingBotDeliveries: () => [
+        listedDeliveryWithSession,
+        listedDeliveryNoSession,
+        absentDeliveryWithSession,
+        absentDeliveryNoSession,
+      ],
+      showToast: (text, _a, _b, tone) => toasts.push([text, tone]),
+    }, {
+      targetHostId: 'b',
+      targetId: listedBlocking.id,
+      onOpenBot: (h, b) => opened.push(['bot', h, b]),
+      onOpenSession: sid => opened.push(['session', sid]),
+    });
+
+    assert.equal(store.hasPairedHost('b'), false, reason);
+    assert.ok(store.hostById('b'), reason);
+
+    const detail = mountedComponent(page, YuyuInboxDetailPage);
+    assert.ok(detail);
+    const items = scope.buildUnifiedReviewItems(store, null);
+    const byKey = key => items.find(i => i.key === key);
+
+    // Listed host with terminal connectionReason still opens session with no alert toast.
+    detail.openItemSource(byKey(listedBlocking.id));
+    assert.deepEqual(opened.splice(0), [['session', 'b/s-1']], reason);
+    assert.deepEqual(toasts, [], reason);
+
+    docks.length = 0;
+    textOn(detail);
+    assert.ok(docks.length > 0, reason);
+    docks.at(-1).onOpenRequest();
+    assert.deepEqual(opened.splice(0), [['session', 'b/s-1']], reason);
+    assert.deepEqual(toasts, [], reason);
+
+    detail.openItemSource(byKey(scope.botDeliveryReviewKey('b', 'req-listed-sid')));
+    assert.deepEqual(opened.splice(0), [['session', 'b/s-deliv']], reason);
+    assert.deepEqual(toasts, [], reason);
+
+    // Listed host with terminal connectionReason & no sessionId must NOT falsely say "not paired" and must NOT open Bot.
+    detail.openItemSource(byKey(scope.botDeliveryReviewKey('b', 'req-listed-bot')));
+    assert.deepEqual(opened, [], reason);
+    assert.deepEqual(toasts, [], reason);
+
+    // Host absent from store.hosts shows alert toast and does not navigate.
+    detail.openItemSource(byKey(absentBlocking.id));
+    assert.deepEqual(opened, [], reason);
+    assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']], reason);
+
+    detail.openItemSource(byKey(scope.botDeliveryReviewKey('ghost', 'req-absent-sid')));
+    assert.deepEqual(opened, [], reason);
+    assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']], reason);
+
+    detail.openItemSource(byKey(scope.botDeliveryReviewKey('ghost', 'req-absent-bot')));
+    assert.deepEqual(opened, [], reason);
+    assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']], reason);
+  }
 });
