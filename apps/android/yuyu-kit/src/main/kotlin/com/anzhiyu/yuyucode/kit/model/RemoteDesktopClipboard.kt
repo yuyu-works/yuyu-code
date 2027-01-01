@@ -133,6 +133,7 @@ class RemoteDesktopClipboardShare(
         RemoteDesktopClipTransfer(it, phone, { !screenLocked && active() }, say, progress) { stamp ->
             clearComing()
             both = stamp
+            sameText = null
         }
     }
 
@@ -147,10 +148,13 @@ class RemoteDesktopClipboardShare(
     fun imageStatus(message: RemoteDesktopHostToViewerControl.ClipboardImage) { images?.status(message) }
     fun noteInput(event: RemoteDesktopInputEvent) {
         images?.noteInput(event)
-        // Includes a synchronous fallback (no clipboard access) and a late unreadable URI.
-        if (canPasteImages && event is RemoteDesktopInputEvent.Key && event.action == RemoteDesktopKeyAction.PRESS &&
-            event.code == "KeyV" && (RemoteDesktopModifier.CTRL in event.modifiers || RemoteDesktopModifier.META in event.modifiers)
-        ) event.pasteDelivery = delivery()
+        if (!canPasteImages || event !is RemoteDesktopInputEvent.Key || event.action == RemoteDesktopKeyAction.UP) return
+        if (RemoteDesktopModifier.CTRL !in event.modifiers && RemoteDesktopModifier.META !in event.modifiers) return
+        when (event.code) {
+            // Includes a synchronous fallback (no clipboard access) and a late unreadable URI.
+            "KeyV" -> if (event.action == RemoteDesktopKeyAction.PRESS) event.pasteDelivery = delivery()
+            "KeyC", "KeyX" -> outdated = phone.stamp
+        }
     }
 
     fun loseFocus() {
@@ -164,8 +168,14 @@ class RemoteDesktopClipboardShare(
 
     fun cancelImage() { images?.cancel() }
 
+    /** False while the last text pasted from here has not left whole, and when it never will. */
+    private fun textSent(): Boolean = pendingText?.written?.let { it.isCompleted && !it.isCancelled } ?: true
+
     private fun forgetPendingText() {
-        pendingText?.let { if (!it.written.isCompleted || it.written.isCancelled) both = null }
+        if (!textSent()) {
+            both = null
+            sameText = null
+        }
         pendingText = null
     }
 
@@ -179,8 +189,14 @@ class RemoteDesktopClipboardShare(
     private var nextId = 0L
     private var screenLocked = false
 
-    /** The [RemoteDesktopPhoneClipboard.stamp] of what the computer's clipboard has too. */
+    /** The [RemoteDesktopPhoneClipboard.stamp] of the image that the computer's clipboard has too. */
     private var both: Long? = null
+
+    /** The same of a text. Apart from [both], since a copy can hold an image and a text. */
+    private var sameText: Long? = null
+
+    /** What was here when the computer was last told to copy or cut, which made it the older one. */
+    private var outdated: Long? = null
 
     private var comingId = -1L
     private var comingParts = 0
@@ -218,6 +234,8 @@ class RemoteDesktopClipboardShare(
     /** Also for lost control: whoever has it next may copy something else there. */
     fun forgetCopies() {
         both = null
+        sameText = null
+        outdated = null
         interrupt()
     }
 
@@ -245,6 +263,7 @@ class RemoteDesktopClipboardShare(
         val here = target == focus
         if (held == null || physical && held.sensitive) return !here
         val stamp = held.stamp
+        if (physical && stamp == outdated) return !here
         if (held.text.isEmpty()) {
             if (held.sensitive || !canPasteImages || stamp == both) return !here
             val load = held.image ?: return !here
@@ -253,7 +272,8 @@ class RemoteDesktopClipboardShare(
             return true
         }
         if (!here) return true
-        if (!imagesNegotiated && stamp == both && !held.sensitive) return false
+        // The computer's own copy may have a format, or be something newer that never came here.
+        if (stamp == sameText && !held.sensitive && textSent()) return false
         cancelImage()
         if (held.text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {
             say(Notice.TOO_LONG)
@@ -262,8 +282,8 @@ class RemoteDesktopClipboardShare(
                 input(RemoteDesktopInputEvent.Text(piece).also { it.pasteDelivery = delivery() })
             }
         } else {
-            // Legacy text-only viewers retain the original host-shortcut optimization.
-            both = stamp.takeUnless { imagesNegotiated }
+            both = null
+            sameText = stamp
             for (part in RemoteDesktopClipboardPart.of(nextId++, held.text, paste = true)) {
                 part.delivery = delivery()
                 pendingText = part.delivery
@@ -300,7 +320,10 @@ class RemoteDesktopClipboardShare(
         val text = coming.joinToString("")
         clearComing()
         if (phone.write(text)) {
-            both = if (imagesNegotiated) null else phone.stamp
+            both = null
+            sameText = phone.stamp
+            // A text still on its way there would replace this one.
+            forgetPendingText()
         } else {
             say(Notice.NOT_TAKEN)
         }
