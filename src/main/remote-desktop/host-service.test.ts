@@ -9462,9 +9462,9 @@ describe('media controls on the video port', () => {
 
   const cursor = { type: 'cursor.state', x: 0.1, y: 0.2, visible: true, shape: 'arrow' } as const
   const enter = { kind: 'key', action: 'press', code: 'Enter' } as const
-  const copy = (n: number) => ({
+  const copy = (n: number, code = 'Enter') => ({
     type: 'lane.side',
-    data: Buffer.from(JSON.stringify([{ n, after: n - 1, event: enter }])),
+    data: Buffer.from(JSON.stringify([{ n, after: n - 1, event: { ...enter, code } }])),
   })
 
   async function switchRoute(capturePause = true) {
@@ -9624,17 +9624,20 @@ describe('media controls on the video port', () => {
   it('delivers keys in order when switching routes (5)', async () => {
     const t = await switchRoute()
     t.video.receive(rate)
-    t.video.receive(copy(2))
-    t.key('Enter', 2)
-    t.video.receive(copy(3))
+    t.video.receive(copy(2, 'KeyA'))
+    t.key('KeyA', 2)
+    t.video.receive(copy(3, 'KeyB'))
     t.handle.emitVideo(picture('jpeg', 2))
+    expect(t.inputs()).toEqual([])
     t.confirm(2)
-    t.video.receive(copy(2))
-    t.key('Enter', 3)
-    t.video.receive(copy(4))
-    t.key('Enter', 4)
+    t.video.receive(copy(2, 'KeyA'))
+    t.key('KeyB', 3)
+    t.video.receive(copy(4, 'KeyC'))
     await vi.advanceTimersByTimeAsync(0)
-    expect(t.keys()).toEqual(['Enter', 'Enter', 'Enter'])
+    expect(t.keys()).toEqual(['KeyA', 'KeyB', 'KeyC'])
+    t.key('KeyC', 4)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.keys()).toEqual(['KeyA', 'KeyB', 'KeyC'])
   })
 
   it('delivers keys in order when switching routes (6)', async () => {
@@ -9651,7 +9654,8 @@ describe('media controls on the video port', () => {
     expect(t.keys()).toEqual(['KeyA'])
     expect(t.write).toHaveBeenCalledOnce()
     t.paste.resolve()
-    await vi.advanceTimersByTimeAsync(250)
+    await t.service['clipboardWork']
+    await vi.advanceTimersByTimeAsync(0)
     expect(t.keys()).toEqual(['KeyA', 'KeyV', 'KeyB', 'KeyC'])
   })
 
@@ -9715,7 +9719,8 @@ describe('media controls on the video port', () => {
     t.handle.emitVideo(picture('jpeg', 3))
     t.confirm(3)
     t.paste.resolve()
-    await vi.advanceTimersByTimeAsync(250)
+    await t.service['clipboardWork']
+    await vi.advanceTimersByTimeAsync(0)
     expect(t.inputs()).toEqual([])
   })
 
