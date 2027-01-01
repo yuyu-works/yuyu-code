@@ -1,13 +1,18 @@
 import { useRef, useState } from 'react'
 import { PauseCircleIcon, StopCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { hostOfSessionKey } from '@shared/session-keys'
 import type { SessionView } from '@shared/thread'
-import type { HeldByUser, TaskSummary } from '@shared/workflow'
+import type { HeldByUser, TaskStepSummary, TaskSummary } from '@shared/workflow'
 import { toast } from '@renderer/components/ui/toast'
+import { composerRunState } from '@renderer/features/session/composer/composer-state'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, hostAt, taskHost } from '@renderer/lib/host'
+import { isHostOnline, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import { pageIsKept, useKeptPageUnavailable } from '@renderer/stores/kept-page'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { CancelTaskDialog } from './cancel-task-dialog'
 import { stepTitle } from './model'
 import { taskHostAvailable, useTaskStop } from './use-task-stop'
@@ -44,11 +49,11 @@ function remoteStepTask(summaries: Record<string, TaskSummary>, sessionId: strin
 
 function HeldActions({
   task,
-  stepId,
+  step,
   mode,
 }: {
   task: TaskSummary
-  stepId: string
+  step: TaskStepSummary
   mode: HeldByUser
 }) {
   const { t } = useTranslation(['tasks', 'common'])
@@ -56,6 +61,58 @@ function HeldActions({
   const source = useWorkflowSource(task)
   const inFlight = useRef(false)
   const [busy, setBusy] = useState<Action | null>(null)
+  const sessionId = step.sessionId!
+  const worker = hostOfSessionKey(sessionId)
+  const online = (state = useHostsStore.getState()) =>
+    worker === null || isHostOnline(otherHosts(state).find((h) => h.id === worker)?.connection)
+  const connected = useHostsStore(online)
+  const unavailable = useKeptPageUnavailable(sessionId)
+
+  function canResume() {
+    const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
+    if (!session || !online() || pageIsKept(sessionId)) return false
+    return !composerRunState(session).showStopWhenEmpty
+  }
+
+  function matches(summary: TaskSummary) {
+    const current = summary.steps.find((s) => s.id === step.id)
+    return (
+      summary.status === 'running' &&
+      summary.archivedAt == null &&
+      current?.rounds === step.rounds &&
+      current.sessionId === sessionId &&
+      current.hostId === step.hostId &&
+      current.heldByUser === mode
+    )
+  }
+
+  // A retained list can still show a previous round after the task host reconnects.
+  async function verify() {
+    const owner = taskHost(task.id)
+    const ref = useSessionsStore.getState().byId[sessionId]?.task
+    const roundId = ref?.roundId ?? step.roundSessions?.find((r) => r.n === step.rounds)?.roundId
+    const live = await useTasksStore.getState().request(owner, async () => {
+      const fresh = await hostAt(owner, 'tasks.get', { taskId: task.id })
+      if (fresh.id !== task.id || !taskHostAvailable(task, owner))
+        throw new Error(t('common:deepLink.hostUnavailable'))
+      // A list can replace the summary and drop the old view while get is in flight.
+      const latest = useTasksStore.getState().summaries[task.id]
+      if (latest && latest !== task && latest.updatedAt >= fresh.updatedAt && !matches(latest))
+        throw new Error(t('common:listFailed.retry'))
+      return fresh
+    })
+    const round = live.rounds.findLast((r) => r.stepId === step.id)
+    return (
+      useTasksStore.getState().views[task.id] === live &&
+      taskHostAvailable(task, owner) &&
+      matches(live) &&
+      round?.n === step.rounds &&
+      (!roundId || round.id === roundId) &&
+      round.sessionId === sessionId &&
+      round.heldByUser === mode &&
+      (round.state === 'working' || round.state === 'picking')
+    )
+  }
 
   function available() {
     if (inFlight.current) return false
@@ -75,6 +132,7 @@ function HeldActions({
   }
 
   async function run(action: Action) {
+    if (action === 'retry' && !canResume()) return
     if (!available() || stop.dialog.open) return
     if (action === 'cancel' && mode === 'talking') {
       stop.request()
@@ -82,8 +140,10 @@ function HeldActions({
     }
     start(action)
     try {
-      if (action === 'retry') await retryHeldStep(task.id, stepId)
-      else await cancelWorkflowNow(task)
+      if (!(await verify())) return
+      if (action === 'retry') {
+        if (canResume()) await retryHeldStep(task.id, step.id)
+      } else await cancelWorkflowNow(task)
     } catch (error) {
       toast(errorMessage(error))
     } finally {
@@ -101,7 +161,9 @@ function HeldActions({
           className={
             index === 0 ? 'ks-tray-btn ks-tray-btn--quiet' : 'ks-tray-btn ks-tray-btn--primary'
           }
-          disabled={busy !== null || stop.dialog.open}
+          disabled={
+            busy !== null || stop.dialog.open || (action === 'retry' && (!connected || unavailable))
+          }
           aria-busy={busy === action || undefined}
           onClick={() => void run(action)}
         >
@@ -111,6 +173,7 @@ function HeldActions({
       {stop.dialog.open && (
         <CancelTaskDialog
           {...stop.dialog}
+          beforeCancel={verify}
           onCancelStart={() => {
             if (!available() || !stop.dialog.onCancelStart()) return false
             start('cancel')
@@ -189,7 +252,7 @@ export function WorkflowStepTrayRow({
               </button>
             )
           ) : (
-            <HeldActions key={session.id} task={task} stepId={step.id} mode={mode} />
+            <HeldActions key={session.id} task={task} step={step} mode={mode} />
           )}
         </div>
       </div>
