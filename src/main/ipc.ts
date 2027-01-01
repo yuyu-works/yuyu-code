@@ -2374,6 +2374,29 @@ export function registerIpcHandlers({
   handle('remote:activity', 1, (_, id) => remoteHost.activity(deviceIdArg(id)))
   handle('remote:reset', 0, () => remoteHost.reset())
   handle('remote:retry-direct', 0, () => remoteHost.retryDirect())
+  let firewall: Promise<import('./windows-firewall').WindowsFirewall> | undefined
+  const localFirewall = () => {
+    if (process.platform !== 'win32' || !app.isPackaged) return
+    return (firewall ??= import('./windows-firewall').then(
+      ({ WindowsFirewall }) =>
+        new WindowsFirewall(
+          () => {
+            const { state, direct } = remoteStatus()
+            return state === 'on' && direct.state === 'listening'
+              ? { port: direct.port, since: remoteHost.listeningSince }
+              : null
+          },
+          () => log.warn('Could not determine Windows Firewall status'),
+        ),
+    ))
+  }
+  handle(
+    'remote:check-firewall',
+    0,
+    async () => (await localFirewall())?.check() ?? { state: 'unknown' },
+  )
+  handle('remote:allow-firewall', 0, async () => (await localFirewall())?.allow() ?? 'unknown')
+  handle('remote:open-firewall', 0, async () => (await localFirewall())?.open())
   handle('remote:listen-choices', 0, () => listenChoices(networkInterfaces()))
   handle('remote:retry-relay', 0, () => {
     onRetryRelay?.()
