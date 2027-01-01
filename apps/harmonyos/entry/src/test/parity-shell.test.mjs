@@ -338,8 +338,8 @@ test('every navigation callback has a caller and carries the exact computer, row
   need.onOpenTeamMembers('team');
   need.onOpenTask('h', 't');
   need.onOpenBot('h', 'b');
-  need.onOpenBotChat('h', 'b', 'side');
-  need.onOpenBotTasks('h', 'b', 'req');
+  need.onOpenBotChat('h', 'b', 'main');
+  need.onOpenBotTasks('h', 'b', 'req-0123456789ab');
   need.onOpenLink(url);
   assert.deepEqual(calls.slice(10), [
     ['openArtifact', art], ['openPage', { kind: 'artifacts', destination: 'trash', hostId: 'b', project: '/p' }], ['openPage', { kind: 'tasks' }],
@@ -349,7 +349,7 @@ test('every navigation callback has a caller and carries the exact computer, row
     ['openSession', 'worker', 'worker/session-2'], ['openArtifactLink', url, 'worker'],
     ['openTaskDocument', 'desk', '', 'report', 3, 'Release notes', ''],
     ['openWaitingDevice', 'team', 'req'], ['openTeamMembers', 'team'], ['openTask', 'h', 't'],
-    ['openBot', 'h', 'b'], ['openBotChat', 'h', 'b', 'side'], ['openBotTasks', 'h', 'b', 'req'], ['openLink', url, 'worker'],
+    ['openBot', 'h', 'b'], ['openBotChat', 'h', 'b', 'main'], ['openBotTasks', 'h', 'b', 'req-0123456789ab'], ['openLink', url, 'worker'],
   ]);
   const at = calls.length;
   const chats = page('botChats');
