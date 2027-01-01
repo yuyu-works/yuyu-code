@@ -410,6 +410,30 @@ struct TabletSplitLayoutTests {
     #expect(body.contains("window._paths[.home] = trimmed"))
   }
 
+  @Test("Thread reference links dismiss sheets only in the navigation target's window")
+  func threadReferenceLinksDismissSheetsOnlyInNavigationWindow() throws {
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let model = try String(contentsOf: root.appending(path: "YuyuCode/App/AppModel.swift"), encoding: .utf8)
+    let dismissStart = try #require(model.range(of: "func dismissSheetsInWindow()"))
+    let dismissEnd = try #require(
+      model[dismissStart.upperBound...].range(of: "private func clearSelectionAcrossWindows("))
+    let dismissBody = model[dismissStart.lowerBound..<dismissEnd.lowerBound]
+    #expect(dismissBody.contains("navigationTarget.attachedWindow"))
+    #expect(dismissBody.contains(".activationState == .foregroundActive"))
+    #expect(dismissBody.contains("root.presentedViewController != nil"))
+    #expect(dismissBody.contains("root.dismiss(animated: true)"))
+
+    let refs = try String(contentsOf: root.appending(path: "YuyuCode/Session/ThreadReferences.swift"), encoding: .utf8)
+    let openStart = try #require(refs.range(of: "func open(_ url: URL) -> Bool"))
+    let openEnd = try #require(refs[openStart.upperBound...].range(of: "// MARK: Putting references into a text"))
+    let openBody = refs[openStart.lowerBound..<openEnd.lowerBound]
+    #expect(openBody.components(separatedBy: "app.dismissSheetsInWindow()").count - 1 == 3)
+    #expect(!refs.contains("private static func dismissSheets()"))
+    #expect(!refs.contains("Self.dismissSheets()"))
+  }
+
   private func makeArtifact(
     id: String,
     project: String,

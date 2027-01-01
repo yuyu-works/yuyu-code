@@ -1072,6 +1072,19 @@ final class AppModel {
     }
   }
 
+  /// Dismisses presented sheets in the navigation target's window so links opened from a sheet
+  /// make way without closing sheets in sibling iPad windows.
+  func dismissSheetsInWindow() {
+    let targetWindow =
+      navigationTarget.attachedWindow
+      ?? UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .first { $0.activationState == .foregroundActive }?
+      .keyWindow
+    guard let root = targetWindow?.rootViewController, root.presentedViewController != nil else { return }
+    root.dismiss(animated: true)
+  }
+
   /// Clears matching split-view session selections and non-Home split-root sessions across every
   /// open window (e.g. after archiving a session or removing a paired computer).
   private func clearSelectionAcrossWindows(matching predicate: (SessionRef) -> Bool) {
