@@ -104,6 +104,16 @@ const flushTurns = async (count = 6) => {
   }
 };
 
+const waitForHostRelayStatus = async (relayRegions, hostId, timeoutMs = 2000) => {
+  const deadline = Date.now() + timeoutMs;
+  let status = relayRegions.hostRelayStatus(hostId);
+  while (status === null && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    status = relayRegions.hostRelayStatus(hostId);
+  }
+  return status;
+};
+
 // Real 32-byte Ed25519 public key encoded as base64url (same shape as real paired computers).
 const REAL_PUBLIC_KEY = Uint8Array.from({ length: 32 }, (_, i) => (i * 7 + 13) & 0xff);
 const REAL_HOST_ID = kit.encodeBase64Url(REAL_PUBLIC_KEY);
@@ -373,11 +383,10 @@ test('real AppStore + real RelayRegionStore with 32-byte public-key host id stay
   store.hostsRead = true;
   await realRelayRegions.registerOwnRelays([]);
   assert.equal(store.isDirectOnlyUnreachableHost(REAL_HOST_ID), true);
-  // Trigger the real async relayHostId lookup (as HostViewPage / hostRelayCapabilities does) and wait several ticks.
-  realRelayRegions.hostRelayStatus(REAL_HOST_ID);
-  await flushTurns(6);
+  // Trigger the real async relayHostId lookup (as HostViewPage / hostRelayCapabilities does) and wait for it to resolve.
+  const initialRelayStatus = await waitForHostRelayStatus(realRelayRegions, REAL_HOST_ID);
   // Confirm the real RelayRegionStore indeed falls back to usesOfficial: true for this unregistered 32-byte host id.
-  assert.deepEqual(realRelayRegions.hostRelayStatus(REAL_HOST_ID), { ownOrigin: null, usesOfficial: true });
+  assert.deepEqual(initialRelayStatus, { ownOrigin: null, usesOfficial: true });
   // Even after several ticks, direct-only unreachable MUST remain true.
   assert.equal(store.isDirectOnlyUnreachableHost(REAL_HOST_ID), true);
 
@@ -461,9 +470,10 @@ test('restarting for update hides direct-only hint across Home, Computers, HostV
   });
   // Resolve real 32-byte host id inside real RelayRegionStore so hostRelayStatus returns usesOfficial: true.
   await realRelayRegions.registerOwnRelays([]);
-  realRelayRegions.hostRelayStatus(REAL_HOST_ID);
-  await flushTurns(6);
-  assert.deepEqual(realRelayRegions.hostRelayStatus(REAL_HOST_ID), { ownOrigin: null, usesOfficial: true });
+  assert.deepEqual(
+    await waitForHostRelayStatus(realRelayRegions, REAL_HOST_ID),
+    { ownOrigin: null, usesOfficial: true },
+  );
 
   const { HomeSource, YuyuHomePage, YuyuComputersPage, HostViewPage, HostsView } = loadUiPages(realRelayRegions);
   const homeSource = new HomeSource();
