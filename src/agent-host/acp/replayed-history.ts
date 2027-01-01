@@ -1,5 +1,5 @@
-// Drops transcript history that certain ACP harnesses illegally replay as `session/update`
-// notifications before answering `session/resume` or `session/fork` (GitHub #2742).
+// Drops transcript history that some ACP agents send again as `session/update` notifications
+// before answering `session/resume` or `session/fork` (GitHub #2742).
 
 import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
@@ -42,11 +42,6 @@ const REPLAYED_HISTORY_UPDATES: ReadonlySet<SessionUpdate['sessionUpdate']> = ne
   'plan',
   'plan_update',
   'plan_removed',
-  'notice',
-  'compaction_update',
-  'compaction_summary_chunk',
-  'session_message',
-  'session_message_chunk',
 ])
 
 /** Whether `agentId` (including added accounts of the same harness) replays history on `step`. */

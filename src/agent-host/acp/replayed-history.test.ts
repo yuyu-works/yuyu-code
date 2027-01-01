@@ -528,18 +528,41 @@ describe('replayed-history classification table', () => {
     }
   })
 
-  it('classifies transcript updates as history and keeps session-state updates', () => {
+  it('classifies transcript history and keeps state updates and error notices', async () => {
     for (const update of replayedUpdates().filter(
       (item) => item.sessionUpdate !== 'available_commands_update',
     )) {
       expect(isReplayedHistoryUpdate(update)).toBe(true)
     }
+    const errorNotice: SessionUpdate = {
+      sessionUpdate: 'notice',
+      severity: 'error',
+      title: 'Attach failed',
+    }
     const kept: SessionUpdate[] = [
       { sessionUpdate: 'available_commands_update', availableCommands: [] },
       ...stateUpdates(),
+      errorNotice,
     ]
     for (const update of kept) {
       expect(isReplayedHistoryUpdate(update)).toBe(false)
+    }
+
+    const conn = connectFakeAgent('deveco', {
+      onResume: async (sessionId, client) => {
+        await emitUpdates(client, sessionId, [...replayedUpdates(), errorNotice])
+      },
+    })
+    try {
+      await conn.initialize('1.0.0')
+      await conn.resumeSession('s-notice', '/repo')
+      const state = makeTarget('deveco', 's-notice')
+      conn.register('s-notice', state.target)
+      expect(state.entries()).toMatchObject([
+        { kind: 'notice', severity: 'error', title: 'Attach failed' },
+      ])
+    } finally {
+      conn.close()
     }
   })
 })
