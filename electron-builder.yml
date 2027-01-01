@@ -60,8 +60,13 @@ asarUnpack:
 # The postinstall step (tools/install/app-deps.mjs) already readied node-pty for Electron: its
 # prebuilt binaries on Windows, a build from source on macOS and Linux.
 npmRebuild: false
-# Gives the programs beside the app on Windows a name, a publisher, a version and an icon.
-afterPack: ./tools/workflow/win-program-info.mjs
+# Only the desktop package uses the shared asset indexes.
+files:
+  - from: out/desktop-assets
+    to: out
+    filter: ['**/*']
+beforePack: ./tools/workflow/desktop-assets.mjs
+afterPack: ./tools/workflow/desktop-assets.mjs
 # Without this, --inspect and SIGUSR1 would open a Node.js inspector in main that nothing shows;
 # debug mode (--debug) opens its inspectors from code instead, which the fuse leaves working.
 electronFuses:
@@ -148,11 +153,12 @@ mac:
       to: zh_CN.lproj/InfoPlist.strings
     - from: build/InfoPlist.zh.strings
       to: zh_TW.lproj/InfoPlist.strings
-  # Each platform's files holds the whole list, with none at the top level: electron-builder walks
+  # Keep the root filters together for each platform: electron-builder walks
   # a platform's files as a set of its own and gives a set without an inclusion **/*, so an
   # exclusion there copied the whole project folder into app.asar.
   files:
     - out/**/*
+    - '!out/{web,viewers,desktop-assets,web-hosted,web-relay}{,/**/*}'
     - package.json
     # node-pty ships its sources and every platform's binaries; only the loader and the
     # binaries for the target platform are needed at runtime.
@@ -194,6 +200,7 @@ win:
   target: nsis
   files:
     - out/**/*
+    - '!out/{web,viewers,desktop-assets,web-hosted,web-relay}{,/**/*}'
     - package.json
     - '!node_modules/node-pty/{binding.gyp,deps,scripts,src,third_party,typings}{,/**/*}'
     - '!node_modules/node-pty/build/{Makefile,*.mk,config.gypi,gyp-mac-tool,node_gyp_bins}{,/**/*}'
@@ -235,6 +242,7 @@ linux:
       'Name[zh]': 鱼鱼 Code
   files:
     - out/**/*
+    - '!out/{web,viewers,desktop-assets,web-hosted,web-relay}{,/**/*}'
     - package.json
     - '!node_modules/node-pty/{binding.gyp,deps,scripts,src,third_party,typings}{,/**/*}'
     - '!node_modules/node-pty/build/{Makefile,*.mk,config.gypi,gyp-mac-tool,node_gyp_bins}{,/**/*}'
