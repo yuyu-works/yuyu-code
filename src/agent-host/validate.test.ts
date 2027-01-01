@@ -2974,6 +2974,20 @@ describe('routine requests', () => {
     timeLimitMinutes: 60,
   }
 
+  it('keeps an optional routine creation request id only when supplied', () => {
+    const create = posix['routines.create']
+    expect(create(draft)).not.toHaveProperty('requestId')
+    const requestId = 'a'.repeat(256)
+    expect(create({ ...draft, requestId })).toHaveProperty('requestId', requestId)
+  })
+
+  it.each(['  ', 'a'.repeat(257)])(
+    'rejects an invalid routine creation request id (#%#)',
+    (requestId) => {
+      rejects(() => posix['routines.create']({ ...draft, requestId }))
+    },
+  )
+
   it('preserves an explicit initial enabled state for routine copies', () => {
     const create = posix['routines.create']
     expect(create(draft)).not.toHaveProperty('enabled')
