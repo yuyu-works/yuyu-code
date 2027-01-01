@@ -352,6 +352,9 @@ public let syncApprovalsFeature = "sync-approvals"
 /// archive. Without it they are deleted, which the phone says before the move.
 public let botMoveKeepsChatsFeature = "bot-move-keeps-chats"
 
+/// Welcome feature of a host that accepts `Bot.work` and serves `bots.spend`.
+public let botWorkSpendFeature = "bot-work-spend"
+
 /// Feature declared in `hello.features` when the client opts into explicit `devices.watchList` /
 /// `devices.unwatchList` polling while the device list is on screen.
 public let deviceListWatchFeature = "device-list-watch"
