@@ -692,7 +692,7 @@ export async function sharing(shareClipboard = true, clipboard = true) {
     },
     copyOnHost: async (text: string, wait = 500) => {
       plugin.copied(text)
-      t.type('KeyC')
+      t.type('KeyC', 'press', ['ctrl'])
       await passed(wait)
     },
     move: async (dark = false) => {
