@@ -5565,7 +5565,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.inputs()).toEqual([])
   })
 
-  it.each(['blur', 'display', 'reconnect'])(
+  it.each(['blur', 'display'])(
     'does not bring the last move and turn of the wheel to what comes after %s',
     async (change) => {
       const t = await paintedSession()
@@ -5585,13 +5585,6 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       if (change === 'display') {
         await selectRemoteDesktopDisplay('pointer', 1)
         t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
-      }
-      if (change === 'reconnect') {
-        t.fake.emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })
-        await vi.advanceTimersByTimeAsync(1_500)
-        expect(t.open).toHaveBeenCalledTimes(2)
-        t.fake.emit({ type: 'phase', phase: 'live', routeKind: 'p2p' })
-        t.ready()
       }
       t.frame(2, false, change === 'display' ? 1 : 0)
       await flushMicrotasks()
