@@ -59,6 +59,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.app.approvalSubject
+import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
 import com.anzhiyu.yuyucode.android.app.forwardedBotWorkRequestId
 import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -91,7 +92,11 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
+import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
+import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.InboxDetailReadTracker
 import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -322,6 +327,7 @@ internal fun InboxView(
             scopeWaitingEntries(waiting, scopedHost), hostPairs, AgentInboxStoreState(), scopedHost, later, now,
         ).allOrdered
     }
+    val botHomeSnapshots = rememberBotHomeHostSnapshots(states)
     val allThreads = remember(inbox, states) { inbox.visibleInboxThreads(states) }
     val threads = remember(allThreads, scopedHost) {
         if (scopedHost == null) allThreads else allThreads.filter { it.hostId == scopedHost }
@@ -526,14 +532,18 @@ internal fun InboxView(
                             }
                         }
                         items(entries, key = { it.key }) { item ->
-                            val row = buildReviewRowPresentation(item, states, snapshot, answers, hosts.size > 1)
+                            val row = buildReviewRowPresentation(item, states, snapshot, answers, hosts.size > 1, botHomeSnapshots)
                             val thread = threadFor(item)
                             val status = when {
                                 thread?.isMuted == true -> YuyuStrings.t("Muted")
                                 row.deferred -> YuyuStrings.t("Later (overview)")
                                 else -> row.kindLabel
                             }
-                            val title = if (thread != null) thread.senderName(item.hostState, snapshot) else row.sourceLabel
+                            val title = if (thread != null) {
+                                thread.senderName(item.hostState, states, snapshot, botHomeSnapshots)
+                            } else {
+                                row.sourceLabel
+                            }
                             val subtitle = listOfNotNull(
                                 status, row.projectLabel, row.hostName.takeIf { row.showHost },
                             ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
@@ -633,9 +643,46 @@ private fun OverviewReviewItem.projectPath(): String? = when (this) {
     is OverviewReviewItem.InboxMessage -> item.projectPath
 }?.takeIf { it.isNotBlank() }
 
-private fun InboxSenderThread.senderName(state: HostUiState, snapshot: RequestStore.Snapshot): String {
+private data class BotHomeHostSnapshotKey(
+    val hostId: String,
+    val isPairedBotHomeHost: Boolean,
+    val pairedDeviceHostIds: Map<String, String>,
+    val bots: List<BotView>,
+    val botRequests: List<BotRequest>,
+    val sessions: List<SessionSummary>,
+)
+
+@Composable
+internal fun rememberBotHomeHostSnapshots(
+    allHostStates: Map<String, HostUiState>,
+): List<BotHomeHostSnapshot> {
+    val keys = allHostStates.entries.map { (id, st) ->
+        BotHomeHostSnapshotKey(
+            hostId = id,
+            isPairedBotHomeHost = st.isPairedBotHomeHost,
+            pairedDeviceHostIds = st.pairedDeviceHostIds,
+            bots = st.bots,
+            botRequests = st.botRequests,
+            sessions = st.sessions,
+        )
+    }
+    return remember(keys) { buildBotHomeHostSnapshots(allHostStates) }
+}
+
+internal fun InboxSenderThread.senderName(
+    state: HostUiState,
+    allHostStates: Map<String, HostUiState>,
+    snapshot: RequestStore.Snapshot,
+    botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
+): String {
     val source = when (sender.kind) {
-        AgentInboxSenderKind.BOT -> state.bot(sender.id)?.name ?: latest.agentName
+        AgentInboxSenderKind.BOT -> resolveInboxBotName(
+            botId = sender.id,
+            sessionId = latest.sessionId,
+            hostState = state,
+            allHostStates = allHostStates,
+            botHomeSnapshots = botHomeSnapshots,
+        ) ?: latest.agentName
         AgentInboxSenderKind.TASK -> state.tasks.firstOrNull { it.id == sender.id }?.title
         AgentInboxSenderKind.ROUTINE -> snapshot.routinesByHost[hostId]?.firstOrNull { it.id == sender.id }?.name
         AgentInboxSenderKind.SESSION -> latest.taskTitle.takeIf { it.isNotBlank() }

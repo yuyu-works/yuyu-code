@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
+import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
 import com.anzhiyu.yuyucode.android.system.BackgroundWords
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
@@ -21,6 +22,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.isAgentInboxDeferred
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
+import com.anzhiyu.yuyucode.kit.model.AgentInboxSenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
 import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
@@ -437,12 +439,42 @@ internal data class OverviewReviewRowPresentation(
     val wholeTitle: String = title,
 )
 
+internal fun resolveInboxBotName(
+    botId: String?,
+    sessionId: String,
+    hostState: HostUiState,
+    allHostStates: Map<String, HostUiState>,
+    botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
+): String? {
+    val cleanBotId = botId?.takeIf { it.isNotBlank() } ?: return null
+    hostState.bot(cleanBotId)?.name?.takeIf { it.isNotBlank() }?.let { return it }
+    val botRef = hostState.session(sessionId)?.bot ?: return null
+    val hasHost = hostState.id in allHostStates
+    val effectiveStates = if (hasHost) allHostStates else allHostStates + (hostState.id to hostState)
+    val effectiveSnapshots = botHomeSnapshots?.takeIf { hasHost }
+    val homeId = resolveBotHomeHostId(
+        sessionHostId = hostState.id,
+        botRef = botRef,
+        hostStatesById = effectiveStates,
+        snapshots = effectiveSnapshots,
+    )
+    val homeBotId = botRef.botId.ifBlank { cleanBotId }
+    effectiveStates[homeId]
+        ?.takeIf { it.isPairedBotHomeHost }
+        ?.bot(homeBotId)
+        ?.name
+        ?.takeIf { it.isNotBlank() }
+        ?.let { return it }
+    return botRef.botName?.takeIf { it.isNotBlank() }
+}
+
 internal fun buildReviewRowPresentation(
     item: OverviewReviewItem,
     allHostStates: Map<String, HostUiState>,
     snapshot: RequestStore.Snapshot,
     answersByHost: Map<String, Map<String, SessionAnswers>>,
     showHost: Boolean,
+    botHomeSnapshots: List<BotHomeHostSnapshot>? = null,
 ): OverviewReviewRowPresentation = when (item) {
     is OverviewReviewItem.Blocking -> {
         val entry = item.entry
@@ -500,8 +532,15 @@ internal fun buildReviewRowPresentation(
     }
     is OverviewReviewItem.InboxMessage -> {
         val msg = item.item
-        val bot = msg.botId?.let { item.hostState.bot(it) }
-        val source = bot?.name
+        val botId = msg.effectiveSender.takeIf { it.kind == AgentInboxSenderKind.BOT }?.id ?: msg.botId
+        val botName = resolveInboxBotName(
+            botId = botId,
+            sessionId = msg.sessionId,
+            hostState = item.hostState,
+            allHostStates = allHostStates,
+            botHomeSnapshots = botHomeSnapshots,
+        )
+        val source = botName
             ?: msg.agentName?.takeIf { it.isNotBlank() }
             ?: msg.agentId?.let { item.hostState.agentName(it) }
             ?: msg.taskTitle.takeIf { it.isNotBlank() }

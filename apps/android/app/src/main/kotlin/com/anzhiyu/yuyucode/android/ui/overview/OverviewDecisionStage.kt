@@ -281,13 +281,15 @@ internal fun OverviewDecisionStage(
     var busy by remember(item.key) { mutableStateOf(false) }
     var inlineError by remember(item.key) { mutableStateOf<String?>(null) }
 
-    val row = remember(item, allHostStates, requestSnapshot, answersByHost) {
+    val botHomeSnapshots = rememberBotHomeHostSnapshots(allHostStates)
+    val row = remember(item, allHostStates, requestSnapshot, answersByHost, botHomeSnapshots) {
         buildReviewRowPresentation(
             item = item,
             allHostStates = allHostStates,
             snapshot = requestSnapshot,
             answersByHost = answersByHost,
             showHost = allHostStates.size > 1,
+            botHomeSnapshots = botHomeSnapshots,
         )
     }
 
