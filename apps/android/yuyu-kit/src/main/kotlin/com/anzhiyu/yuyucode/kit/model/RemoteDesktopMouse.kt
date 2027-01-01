@@ -200,7 +200,9 @@ class RemoteDesktopMouse(
             }
         }
         if (!area.contains(atX, atY, viewport)) {
-            if (kind == Kind.SCROLL && outsideByLayout && atX == x && atY == y) {
+            if (outsideByLayout && atX == x && atY == y && !pressing && buttons and ALL == 0 &&
+                (kind == Kind.SCROLL || kind == Kind.ENTER || kind == Kind.MOVE)
+            ) {
                 clearWheel()
             } else {
                 leave()
