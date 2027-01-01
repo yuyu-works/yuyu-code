@@ -17,6 +17,9 @@ import type { DesktopClipSink } from './RemoteDesktopClipLane';
 import { IMAGE_CAPABILITY } from './RemoteDesktopClip';
 import { REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY, parseRemoteDesktopCursorImage } from './RemoteDesktopCursorImage';
 import {
+  REMOTE_DESKTOP_AUDIO_MUTE_CAPABILITY, hasRemoteDesktopMuteCapability, parseRemoteDesktopMuteStatus,
+} from './RemoteDesktopMute';
+import {
   encodeRemoteDesktopControlMessage, parseAvcConfiguration, REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   RemoteDesktopControlDecoder, RemoteDesktopFrameGate, RemoteDesktopReceiveAckScheduler,
   RemoteDesktopVideoStreamDecoder,
@@ -286,6 +289,7 @@ export class RemoteDesktopBinarySession {
   private replacing = false;
   private retryVideo?: ReturnType<typeof setTimeout>;
   private offersAudio = false;
+  private offersMute = false;
   private paired = false;
   private offersImages = false;
   private offersCursorImages = false;
@@ -329,9 +333,17 @@ export class RemoteDesktopBinarySession {
   get node(): RdNode | undefined { return this.lane.node; }
   get separateVideo(): boolean { return this.media !== undefined; }
   get canListen(): boolean { return this.offersAudio && !this.ended && !this.pending; }
+  get canMuteThere(): boolean { return this.offersMute && !this.ended && !this.pending; }
 
   listen(sink?: DesktopAudioSink): void {
     this.audio.listen(this.canListen ? sink : undefined);
+  }
+
+  muteThere(on: boolean): Promise<void> {
+    if (typeof on !== 'boolean') return Promise.reject(new RangeError('Invalid mute request'));
+    if (!this.canMuteThere) return Promise.reject(new Error('Remote mute is not supported'));
+    if (this.mode !== 'control') return Promise.reject(new Error('Desktop is view-only'));
+    return this.send({ type: REMOTE_DESKTOP_AUDIO_MUTE_CAPABILITY, on });
   }
 
   private syncImages(): void {
@@ -561,10 +573,14 @@ export class RemoteDesktopBinarySession {
       if (type === 'cursor.state' && !this.offersCursorImages && message.image !== undefined) {
         delete message.image;
       }
+      if (type === 'audio.mute.state') {
+        if (!this.offersMute || !parseRemoteDesktopMuteStatus(message)) continue;
+      }
       if (this.media && !this.media.control(message)) continue;
       if (type === 'session.ready' || type === 'mode.changed') {
         if (type === 'session.ready') {
           this.offersAudio = Array.isArray(message.capabilities) && message.capabilities.includes('audio.listen');
+          this.offersMute = hasRemoteDesktopMuteCapability(message.capabilities);
           this.offersImages = message.clipboard === true && Array.isArray(message.capabilities) &&
             message.capabilities.includes(IMAGE_CAPABILITY);
           this.offersCursorImages = Array.isArray(message.capabilities) &&
