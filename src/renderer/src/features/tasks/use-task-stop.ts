@@ -27,18 +27,24 @@ function sameStopRun(task: TaskSummary, live: TaskSummary): boolean {
   })
 }
 
-function canStop({ task, hostId }: StopTarget): boolean {
-  const state = useTasksStore.getState()
-  const live = state.summaries[task.id]
+// Offline summaries can outlive the route to their host. Never fall back to a local write.
+export function taskHostAvailable(task: TaskSummary, hostId = taskHost(task.id)): boolean {
   return (
-    live?.status === 'running' &&
-    live.archivedAt == null &&
-    (state.hosts[task.id] ?? hostOfPath(live.projectPath)) === hostId &&
+    (useTasksStore.getState().hosts[task.id] ?? hostOfPath(task.projectPath)) === hostId &&
     taskHost(task.id) === hostId &&
     (hostId === null ||
       isHostOnline(
         otherHosts(useHostsStore.getState()).find((host) => host.id === hostId)?.connection,
-      )) &&
+      ))
+  )
+}
+
+function canStop({ task, hostId }: StopTarget): boolean {
+  const live = useTasksStore.getState().summaries[task.id]
+  return (
+    live?.status === 'running' &&
+    live.archivedAt == null &&
+    taskHostAvailable(live, hostId) &&
     sameStopRun(task, live)
   )
 }

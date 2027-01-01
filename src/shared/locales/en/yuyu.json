@@ -424,9 +424,9 @@
     "conflictBadge": "{{domain}} conflict",
     "keptCount_one": "{{count}} item could not be restored. {{details}}",
     "keptCount_other": "{{count}} items could not be restored. {{details}}",
-    "keptMore": " ({{total}} commands in all)",
+    "keptMore": " ({{total}} items in all)",
     "kept_local_change": "You made changes, so we kept {{names}}.",
-    "kept_unknown": "We couldn’t confirm safe removal, so we kept {{names}}.",
+    "kept_unknown": "We couldn’t safely restore these items, so we kept {{names}}.",
     "quotaFull": "Cloud storage is full: {{size}} is available to sync. On an account, shared pages use the same space. New content waits until you delete some synced content, reset it, or unpublish pages.",
     "errors": {
       "sync_disabled": "Cloud sync is not available yet",
@@ -450,6 +450,7 @@
       "sync_skill_save_failed": "This computer couldn’t save the skill. The conflict is still open. Check disk space and folder permissions, then choose a version again.",
       "sync_rollback_partial": "Only part of the backup was restored. Check the free disk space and the data folder's permissions. Content managed by a plugin or another computer is not restored.",
       "sync_rollback_failed": "The backup could not be restored. Check the free disk space and the data folder's permissions.",
+      "sync_snapshot_save_failed": "Nothing was restored because a snapshot of your current content could not be saved. Check disk space and write permissions for the data folder.",
       "sync_retry_unavailable": "This action is unavailable. Reopen the snapshot list to see what you can still retry. Check disk space and write permissions.",
       "sync_retry_save_failed": "The restore was incomplete. The list of failed items could not be saved and may be lost if you quit or switch accounts. Check disk space and write permissions, then retry only the failed items.",
       "sync_rollback_deferred": "Nothing was restored: the content is managed by a plugin or another computer, or its name is already used on this computer."

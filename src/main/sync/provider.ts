@@ -459,6 +459,7 @@ export interface LocalSkillFileInput {
 }
 
 export interface LocalCustomSkillInput {
+  omittedFiles?: number
   id: string
   name: string
   description: string
@@ -519,6 +520,7 @@ export type PortableMcpItem =
     }
 
 export interface LocalWorkflowInput {
+  hasSiblings?: boolean
   id: string
   name: string
   description?: string

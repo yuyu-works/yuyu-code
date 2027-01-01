@@ -20,7 +20,8 @@ import { decryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import type { ConfigSyncManager } from './manager'
-import { exportPortableWorkspace } from './provider'
+import { SyncBackupStore } from './merge'
+import { exportPortableWorkspace, type ExportedSyncItems } from './provider'
 import { manager, removeDevices } from './test-devices'
 import { host, type TestHost } from './test-hosts'
 
@@ -137,6 +138,40 @@ const asEarlierVersion = (on: TestHost): void => {
 }
 
 describe('the key of a server that got another address on another computer', () => {
+  it('keeps a synced MCP input past the uninstall grace period on restore and undo', async () => {
+    const { a, b, round } = await computers()
+    const backups = new SyncBackupStore<ExportedSyncItems>(join(a.device.dir, 'sync/acc/backups'))
+    const target = await backups.createBackup({
+      reason: 'pre-sync-apply',
+      domains: ['mcp'],
+      itemCount: 0,
+      state: exportPortableWorkspace(await a.adapter.readLocalInput()),
+    })
+    put(a, at(ONE))
+    await type(a, KEY)
+    await round()
+    expect(sentBy(b)).toEqual([ONE, KEY])
+    const failed = [
+      { domain: 'mcp' as const, itemId: 'server:' + ID, operation: 'delete' as const },
+    ]
+    await expect(a.sync.rollback(target.id)).rejects.toMatchObject({ failed })
+    await expect(a.sync.rollback(target.id, { retryItems: failed })).rejects.toMatchObject({
+      failed,
+    })
+    const [copy] = await backups.listBackups()
+    expect(JSON.stringify(await backups.readBackup(copy!.id))).not.toContain(KEY)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
+    try {
+      await a.keys.prune()
+      await a.sync.rollback(copy!.id)
+      await a.keys.prune()
+      expect(a.keys.contentsForHost().values[ID]?.Authorization).toBe(KEY)
+      expect(sentBy(a)).toEqual([ONE, KEY])
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('keeps local bundle inputs on their own computer across sync and snapshot restore', async () => {
     const { a, b, gateway, round } = await computers()
     const id = 'local-mcpb:notes-1234abcd'
@@ -290,6 +325,12 @@ describe('the key of a server that got another address on another computer', () 
     expect(sentBy(a)).toBeNull()
     await a.sync.rollback((await a.sync.listBackups())[0]!.id)
     expect(sentBy(a)).toEqual([ONE, `Bearer ${KEY}`])
+    const [copy] = await a.sync.listBackups()
+    const file = join(a.device.dir, 'sync/acc/backups', copy!.id + '.json')
+    expect(await readFile(file, 'utf8')).not.toContain(KEY)
+    await a.sync.rollback(copy!.id)
+    expect(sentBy(a)).toBeNull()
+    expect(serverOf(a).spec).toEqual(at(TWO, header))
     put(a, at(TWO, header))
     expect(sentBy(a)).toBeNull()
   })

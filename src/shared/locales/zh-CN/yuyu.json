@@ -414,9 +414,9 @@
     "dismissNotice": "知道了",
     "conflictBadge": "{{domain}}并发修改",
     "keptCount_other": "有 {{count}} 项没还原。{{details}}",
-    "keptMore": " 等 {{total}} 个命令",
+    "keptMore": " 等 {{total}} 项",
     "kept_local_change": "你改过这些命令，已保留 {{names}}。",
-    "kept_unknown": "这次没法确认能否移除，已保留 {{names}}。",
+    "kept_unknown": "无法确认能安全还原，已保留 {{names}}。",
     "quotaFull": "云端空间满了，同步可用 {{size}}。账号的空间由云同步和分享的页面共用。新内容先不上传，删掉一些同步内容、重置，或取消发布页面后会继续。",
     "errors": {
       "sync_disabled": "云同步暂未开放",
@@ -440,6 +440,7 @@
       "sync_skill_save_failed": "这个技能没能写到这台电脑，冲突还留着。检查磁盘和文件夹权限后再选一次。",
       "sync_rollback_partial": "备份只还原了一部分。请检查磁盘空间和数据文件夹的权限。归插件或另一台电脑管的内容不会还原。",
       "sync_rollback_failed": "备份未能还原。请检查磁盘空间和数据文件夹的权限。",
+      "sync_snapshot_save_failed": "无法保存当前内容的快照，已停止还原。请检查磁盘空间和数据文件夹的写入权限。",
       "sync_retry_unavailable": "本次操作已不可用。请重新打开快照列表，确认仍可重试的项目，并检查磁盘空间和写入权限。",
       "sync_retry_save_failed": "未能全部还原。失败项清单无法保存，关闭应用或切换账号后可能丢失。请检查磁盘空间和写入权限，再点「只重试失败项」。",
       "sync_rollback_deferred": "备份没有恢复：里面的内容归插件或另一台电脑管，或和这台电脑上的重名。"
