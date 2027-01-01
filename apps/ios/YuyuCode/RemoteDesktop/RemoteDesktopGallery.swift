@@ -29,23 +29,24 @@
 
     /// Sample stored shortcuts for staging gallery screenshots (`-KettuRemoteState shortcuts`).
     static func shortcuts(isMac: Bool) -> [RemoteDesktopShortcut] {
-      guard has("shortcuts") || has("shortcuts12") else { return [] }
+      guard has("shortcuts") || has("shortcuts12") || has("add-duplicate") || has("edit") else { return [] }
       if has("shortcuts12") {
         let presets = RemoteDesktopShortcut.presets(isMac: isMac).prefix(10).compactMap {
           RemoteDesktopShortcut.preset($0.id, isMac: isMac, hand: true)
         }
         let reopen = RemoteDesktopShortcut.custom(
           id: "u-00000001", name: nil,
-          key: .init(code: "KeyT", modifiers: isMac ? [.shift, .meta] : [.ctrl, .shift]), hand: true)
+          key: .init(code: "KeyT", modifiers: isMac ? [.shift, .meta] : [.ctrl, .shift]), hand: true, isMac: isMac)
         let build = RemoteDesktopShortcut.custom(
           id: "u-00000002", name: "Build",
-          key: .init(code: "KeyB", modifiers: isMac ? [.meta] : [.ctrl]), hand: true)
+          key: .init(code: "KeyB", modifiers: isMac ? [.meta] : [.ctrl]), hand: true, isMac: isMac)
         return presets + [reopen, build].compactMap { $0 }
       }
+      let keepScreenshotAtHand = !has("add") || has("add-duplicate")
       if isMac {
         return [
           RemoteDesktopShortcut.preset("switchApp", isMac: true, hand: true),
-          RemoteDesktopShortcut.preset("screenshot", isMac: true, hand: true),
+          keepScreenshotAtHand ? RemoteDesktopShortcut.preset("screenshot", isMac: true, hand: true) : nil,
           RemoteDesktopShortcut.custom(
             id: "u-00000001", name: nil, key: .init(code: "KeyT", modifiers: [.shift, .meta]), hand: true),
           RemoteDesktopShortcut.preset("lockScreen", isMac: true, hand: true),
@@ -56,14 +57,72 @@
       }
       return [
         RemoteDesktopShortcut.preset("switchApp", isMac: false, hand: true),
-        RemoteDesktopShortcut.preset("screenshot", isMac: false, hand: true),
+        keepScreenshotAtHand ? RemoteDesktopShortcut.preset("screenshot", isMac: false, hand: true) : nil,
         RemoteDesktopShortcut.custom(
-          id: "u-00000001", name: nil, key: .init(code: "KeyT", modifiers: [.ctrl, .shift]), hand: true),
+          id: "u-00000001", name: nil, key: .init(code: "KeyT", modifiers: [.ctrl, .shift]), hand: true, isMac: false),
         RemoteDesktopShortcut.preset("startMenu", isMac: false, hand: true),
         RemoteDesktopShortcut.preset("taskView", isMac: false, hand: true),
         RemoteDesktopShortcut.custom(
-          id: "u-00000002", name: "Build", key: .init(code: "KeyB", modifiers: [.ctrl]), hand: false),
+          id: "u-00000002", name: "Build", key: .init(code: "KeyB", modifiers: [.ctrl]), hand: false, isMac: false),
       ].compactMap { $0 }
+    }
+
+    static var hasEditorState: Bool {
+      has("manage") || has("add") || has("add-other") || has("add-duplicate") || has("edit")
+    }
+
+    /// Opens the Manage, Add, or Edit sheet directly to a reproducible state for gallery screenshots.
+    @MainActor static func stageEditor(for stream: RemoteDesktopStream) {
+      let store = stream.shortcuts
+      let mac = stream.hostIsMacOS
+      store.openEditor()
+      guard let editor = store.editor else { return }
+      if has("add-duplicate") {
+        store.startAdding()
+        if mac {
+          editor.draft.toggle(.shift)
+          editor.draft.toggle(.meta)
+          editor.draft.select("Digit4")
+        } else {
+          editor.draft.toggle(.meta)
+          editor.draft.toggle(.shift)
+          editor.draft.select("KeyS")
+        }
+        editor.tab = .lettersAndNumbers
+        if let key = editor.draft.key(isMac: mac) {
+          editor.name = RemoteDesktopShortcut.recognizedTitle(for: key, mac: mac) ?? ""
+        }
+        editor.nameEdited = false
+        editor.atHand = true
+      } else if has("add-other") {
+        store.startAdding()
+        editor.draft.toggle(mac ? .ctrl : .meta)
+        editor.draft.select("Space")
+        editor.tab = .other
+        if let key = editor.draft.key(isMac: mac) {
+          editor.name = RemoteDesktopShortcut.recognizedTitle(for: key, mac: mac) ?? ""
+        }
+        editor.nameEdited = false
+        editor.atHand = true
+      } else if has("add") {
+        store.startAdding()
+        editor.draft.toggle(.shift)
+        editor.draft.toggle(.meta)
+        editor.draft.select("Digit4")
+        editor.tab = .lettersAndNumbers
+        if let key = editor.draft.key(isMac: mac) {
+          editor.name = RemoteDesktopShortcut.recognizedTitle(for: key, mac: mac) ?? ""
+        }
+        editor.nameEdited = false
+        editor.atHand = true
+      } else if has("edit") {
+        let custom =
+          store.groups.all.first(where: { $0.isCustom && $0.name != nil })
+          ?? store.groups.all.first(where: \.isCustom)
+        if let custom {
+          store.startEditing(custom, title: custom.spokenTitle(mac: mac))
+        }
+      }
     }
 
     /// "privacy" adds the tile, "covered" selects it and "uncovered" shows the warning.

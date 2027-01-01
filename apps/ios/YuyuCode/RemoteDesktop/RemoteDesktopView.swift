@@ -27,6 +27,9 @@ struct RemoteDesktopView: View {
   @State private var orientationToken = UUID()
   @State private var rotationRefused = false
   @State private var explainsPermission = false
+  #if DEBUG
+    @State private var galleryStaged = false
+  #endif
 
   /// A word on why a button did nothing, which goes by itself.
   private struct Hint: Equatable {
@@ -70,6 +73,11 @@ struct RemoteDesktopView: View {
       stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
       stream.start()
       stream.showShortcuts(true)
+      #if DEBUG
+        if RemoteDesktopGallery.isOn {
+          Task { @MainActor in await stageGallery() }
+        }
+      #endif
     }
     .onDisappear {
       stream.stop()
@@ -331,6 +339,28 @@ struct RemoteDesktopView: View {
     rotationRefused = false
     OrientationLock.toggleOrientation { rotationRefused = true }
   }
+
+  #if DEBUG
+    private func stageGallery() async {
+      guard !galleryStaged else { return }
+      galleryStaged = true
+      if RemoteDesktopGallery.has("panel") {
+        panelOpen = true
+      }
+      let needsLandscape = RemoteDesktopGallery.has("landscape")
+      let needsEditor = RemoteDesktopGallery.hasEditorState
+      guard needsLandscape || needsEditor else { return }
+      // Let fullScreenCover finish presenting before opening a sheet or requesting rotation.
+      try? await Task.sleep(for: .milliseconds(700))
+      guard !Task.isCancelled else { return }
+      if needsLandscape, !OrientationLock.isLandscape {
+        rotate()
+      }
+      if needsEditor {
+        RemoteDesktopGallery.stageEditor(for: stream)
+      }
+    }
+  #endif
 
   private func dictate() {
     stream.stopScrollGlide()
