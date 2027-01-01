@@ -2945,7 +2945,7 @@ export class RemoteDesktopHostService {
     if (
       !this.windowController &&
       (!from || this.decisionOn(viewer.caller, from) !== 'read-only') &&
-      (this.activeControllerId === null ||
+      ((!from && this.activeControllerId === null) ||
         this.activeControllerId === viewer.viewerId ||
         sameDevice)
     ) {

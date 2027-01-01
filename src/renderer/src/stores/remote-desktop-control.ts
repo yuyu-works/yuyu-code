@@ -94,6 +94,7 @@ export class ViewerAccess {
     index: number | null
     leave: (replacing?: boolean) => void
     requested?: string
+    retryOnClick?: boolean
   }
   granted?: RemoteDesktopMode
   probe?: { modeChanged: boolean; answered: boolean }
@@ -240,7 +241,12 @@ export class ViewerAccess {
     this.waiting?.finish(true)
     const patch: Partial<Snapshot> = { mode, activeController }
     const from = this.display?.requested
-    if (this.display) this.display.requested = undefined
+    if (this.display) {
+      this.display.requested = undefined
+      // Both the release and the refusal can report that nobody has control.
+      this.display.retryOnClick =
+        mode === 'view' && !activeController && !!(from || this.display.retryOnClick)
+    }
     // A refusal can name a viewer we mistook for a sibling. Offer ordinary takeover.
     if (from && activeController?.viewerId === from && mode === 'view')
       patch.displayPeers = snapshot.displayPeers?.filter((id) => id !== from)
@@ -728,15 +734,20 @@ export function createViewerControl(
     const { snapshot, access } = entry
     const from = displayController(snapshot)
     if (
-      !from ||
       snapshot.phase !== 'live' ||
       !snapshot.hasFirstFrame ||
       snapshot.locked ||
       snapshot.notice?.code === 'permission_lost' ||
-      entry.access.display.requested === from ||
       (!explicit && (snapshot.watchOnly || entry.sink?.small || entry.documentHidden))
     )
       return
+    if (!from) {
+      if (!entry.access.display.retryOnClick || snapshot.mode !== 'view' || !mayControl(snapshot))
+        return
+      entry.access.display.retryOnClick = false
+      return void changeMode(entry, 'control')
+    }
+    if (entry.access.display.requested === from) return
     if (explicit && snapshot.watchOnly) {
       access.intent = 'desktop'
       commitSnapshot(entry, choice())

@@ -2359,6 +2359,7 @@ const twoDisplays = ['Built-in Display', 'Studio Display'].map((name, index) => 
 const sharedControl = ['session.controlFrom']
 
 const displayChanges = [
+  'declined without a holder',
   'lock and route',
   'resume owner',
   'reconnect owner',
@@ -2763,6 +2764,17 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges]
       }
       noWarning()
       expect(modes()).toEqual([request('v')])
+      if (kind === 'declined without a holder') {
+        changed('view', null)
+        fireEvent(window, new Event('focus'))
+        expect(modes()).toEqual([request('v')])
+        click(second)
+        expect(modes()).toEqual([request('v'), { type: 'session.setMode', mode: 'control' }])
+        changed('control', peer)
+        fireEvent.keyDown(second, { key: 'ArrowLeft', code: 'ArrowLeft' })
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'input' }))
+        return
+      }
       if (kind === 'lock and route') {
         t.change('view', peer)
         changed('control', peer)

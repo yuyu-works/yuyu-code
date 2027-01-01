@@ -12792,8 +12792,38 @@ describe('controller-state change notifications across transports', () => {
     )
     expect(service.getStatus().activeController?.viewerId).toBe('rd_c')
     c.sendControl({ type: 'session.setMode', mode: 'view' })
+    await vi.waitFor(() => expect(b.modeChanges().at(-1)?.activeController).toBeNull())
+    const before = b.modeChanges().length
     move()
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(before + 1))
+    expect(b.modeChanges().at(-1)).toMatchObject({ mode: 'view', activeController: null })
+    expect(service.getStatus().activeController).toBeNull()
+  })
+
+  it('declines a late handoff after the source disconnects', async () => {
+    const { a, b, move, service } = await displays()
+    a.dropAbnormally()
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(1))
+    move()
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(2))
+    expect(b.modeChanges()[1]).toMatchObject({ mode: 'view', activeController: null })
+    expect(service.getStatus().activeController).toBeNull()
+    b.sendControl({ type: 'session.setMode', mode: 'control' })
     await vi.waitFor(() => expect(service.getStatus().activeController?.viewerId).toBe('rd_b'))
+  })
+
+  it('declines a late handoff after the owner puts the intervening device in view mode', async () => {
+    const { b, move, service, connectDataLane } = await displays()
+    const other = await connectDataLane('rd_c', 'other', 'Mac', 'view')
+    other.sendControl({ type: 'session.takeOver' })
+    await vi.waitFor(() => expect(b.modeChanges().at(-1)?.activeController?.viewerId).toBe('rd_c'))
+    await service.demoteActiveControllerToReadOnly()
+    await vi.waitFor(() => expect(b.modeChanges().at(-1)?.activeController).toBeNull())
+    const before = b.modeChanges().length
+    move()
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(before + 1))
+    expect(b.modeChanges().at(-1)).toMatchObject({ mode: 'view', activeController: null })
+    expect(service.getStatus().activeController).toBeNull()
   })
 
   it('notifies all connected viewers across Data Lane and RPC on takeOver without granting extra control', async () => {

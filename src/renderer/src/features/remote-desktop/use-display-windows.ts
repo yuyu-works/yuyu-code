@@ -17,8 +17,8 @@ export function useDisplayWindows(
   const hostId = session?.hostId
   const from = displayController(session)
   const activate = useCallback(() => {
-    if (from && hostId) switchDisplayControl(hostId)
-  }, [from, hostId])
+    if (hostId) switchDisplayControl(hostId)
+  }, [hostId])
   const opening = useRef(!!additional)
   const controlledHost = useRef<string | null>(null)
   useLayoutEffect(() => {
@@ -26,7 +26,7 @@ export function useDisplayWindows(
     controlledHost.current = session?.mode === 'control' ? (hostId ?? null) : null
     if (from === null || !session?.hasFirstFrame) return
     const onFocus = () => {
-      if (!doc.hidden && doc.hasFocus()) activate()
+      if (from && !doc.hidden && doc.hasFocus()) activate()
     }
     if (opening.current || lostControl) onFocus()
     opening.current = false
