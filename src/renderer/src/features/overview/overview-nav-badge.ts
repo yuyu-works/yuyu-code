@@ -137,10 +137,6 @@ export function isCancelledOrArchivedTaskSender(
   return task?.status === 'cancelled' || task?.archivedAt != null
 }
 
-/**
- * Resolves the canonical Overview/Inbox deduplication key for an `InboxSenderRow`
- * (`task:<id>`, `routine:<id>`, `session:<rootId>`, or `inbox:<senderKey>`).
- */
 function isOwnBotHostSender(
   sender: InboxSenderRow,
   sessionsById: Readonly<Record<string, SessionSummary>>,
@@ -151,6 +147,10 @@ function isOwnBotHostSender(
   return session?.origin !== 'bot_work' && session?.bot?.role !== 'work'
 }
 
+/**
+ * Resolves the canonical Overview/Inbox deduplication key for an `InboxSenderRow`
+ * (`task:<id>`, `routine:<id>`, `session:<rootId>`, or `inbox:<senderKey>`).
+ */
 export function canonicalWaitingKeyForSender(
   sender: InboxSenderRow,
   sessionsById: Readonly<Record<string, SessionSummary>>,
