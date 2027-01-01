@@ -11,6 +11,7 @@ import { planFailure, usageLimitsBalanceOnly, usageLimitsFullest, usageLimitsHea
 import type { UsageExternalCard, UsageLimitsAgent, UsageLimitsCard, UsageLimitsCards,
   UsageLimitsFullest, UsageLimitsHost, UsageLimitsPlace, UsageLimitsWindow } from '../../state/UsageLimitsModel';
 import { UsageCalendar } from '../../state/UsageCalendar';
+import { usageSparkValues } from './UsageTileModel';
 import type { DayRange, UsageHost, UsageMetric, UsagePage, UsageRange, UsageState } from '../../state/UsageTypes';
 
 export type UsagePhase = 'reading' | 'failed' | 'offline' | 'unsupported' | 'empty' | 'ready';
@@ -104,6 +105,7 @@ export interface UsageBoard {
   names: Map<string, string>;
   today: number;
   month: number;
+  spark: number[];
   windowTotal: number | null;
   usedDays: number[];
   never: boolean;
@@ -113,7 +115,7 @@ export interface UsageBoard {
 export function emptyUsageBoard(): UsageBoard {
   return { stats: 'reading', quota: 'reading', accounts: [], balances: [], external: [], unreported: [],
     fullest: null, issues: [], records: [], page: null, hosts: [], agents: [], allHostsValue: '—', allAgentsValue: '—', names: new Map<string, string>(),
-    today: 0, month: 0, windowTotal: null, usedDays: [], never: false, online: false };
+    today: 0, month: 0, spark: [], windowTotal: null, usedDays: [], never: false, online: false };
 }
 
 // Account identity, the chosen reading and its places all come from the limits feed.
@@ -213,6 +215,7 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
   } else {
     board.today = usageFigures(days, { from: page.today, to: tomorrow }).tokens;
     board.month = usageFigures(days, { from: page.calendar.add(-29, page.today), to: tomorrow }).tokens;
+    board.spark = usageSparkValues(days, page.calendar, page.today);
   }
   board.usedDays = days.filter(day => day.agents.size > 0).map(day => day.day);
   board.never = usageNeverCounted(page, agent);
