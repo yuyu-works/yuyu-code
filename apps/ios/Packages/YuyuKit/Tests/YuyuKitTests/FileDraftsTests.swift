@@ -154,6 +154,39 @@ struct FileDraftsTests {
     #expect(next.items == [replacement])
   }
 
+  @Test("keep new-session drafts per account")
+  func keepNewSessionDraftsPerAccount2() throws {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func reopen() -> DraftStore {
+      DraftStore(folder: folder, delay: 60, inbox: nil, voiceAccount: { "first" })
+    }
+    func isDocument(_ ref: ContentRef) -> Bool {
+      if case .link = ref { true } else { false }
+    }
+    let plugin = SessionDraft.Surface(
+      token: "@ENG-41",
+      ref: .plugin(.init(pluginId: "p0123456789ab", source: "issues", item: "41", word: "ENG-41", name: "Fix")))
+    let store = reopen()
+    store.saveNewSession(.init(text: "read @ENG-41", surfaces: [plugin]), on: "desk")
+    store.flushNow()
+    let page = reopen()
+    let saved = try #require(page.newSessionDraft(opening: true))
+    #expect(!saved.draft.requiresNewSessionHost(isDocument: isDocument))
+    #expect(saved.draft.forNewSession(sameHost: true).surfaces == [plugin])
+    var edit = saved.draft.forNewSession(sameHost: saved.hostId == "other")
+    #expect(edit.text == "read @ENG-41")
+    #expect(edit.surfaces.isEmpty)
+    edit.text += " edited"
+    page.saveNewSession(edit, on: "other")
+    page.flushNow()
+    let cold = try #require(reopen().newSessionDraft())
+    #expect(cold.hostId == "other")
+    #expect(cold.draft == SessionDraft(text: "read @ENG-41 edited"))
+    var document = saved.draft
+    document.surfaces.append(.init(token: "doc", ref: .link(uri: "doc", name: "Review")))
+    #expect(document.requiresNewSessionHost(isDocument: isDocument))
+  }
+
   @Test func leavingAfterAnUploadKeepsVoiceAndTheUploadedFile() async {
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = DraftStore(folder: folder, delay: 60, inbox: nil)

@@ -248,6 +248,18 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     return waiting.hostId
   }
 
+  public func requiresNewSessionHost(isDocument: (ContentRef) -> Bool) -> Bool {
+    surfaces.contains { isDocument($0.ref) } || hasSharedFiles || appliedShares?.isEmpty == false
+      || items.contains { $0.shareKey != nil } || newSessionAgent != nil
+  }
+
+  public func forNewSession(sameHost: Bool) -> SessionDraft {
+    guard !sameHost else { return self }
+    var draft = self
+    draft.surfaces.removeAll { if case .plugin = $0.ref { true } else { false } }
+    return draft
+  }
+
   /// Older shares have a local file but no placement record or share key.
   public static func keepOnHostSwitch(hasAppliedShares: Bool, hasShareKeys: Bool, hasSharedFile: Bool) -> Bool {
     hasAppliedShares || hasShareKeys || hasSharedFile

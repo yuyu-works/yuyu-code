@@ -602,9 +602,7 @@ struct NewSessionView: View {
     let sameHost = saved?.hostId == nil || saved?.hostId == target.hostId
     let canRestore =
       saved.map { draft, owner in
-        let bound =
-          !draft.surfaces.isEmpty || draft.hasSharedFiles || draft.appliedShares?.isEmpty == false
-          || draft.items.contains { $0.shareKey != nil } || draft.newSessionAgent != nil
+        let bound = draft.requiresNewSessionHost { DraftAttachments.isDocument($0) }
         if bound {
           guard owner.flatMap(app.host) != nil, target.hostId == nil || sameHost else { return false }
           if let agent = draft.newSessionAgent {
@@ -1710,7 +1708,7 @@ struct NewSessionView: View {
       draftProvider = saved.draft.newSessionProvider
       choice = savedChoice
     }
-    restoreAttachments((saved.draft, owner))
+    restoreAttachments((saved.draft.forNewSession(sameHost: hostId == owner.id), owner))
   }
 
   private func restoreAttachments(_ saved: (draft: SessionDraft, host: HostModel)) {
