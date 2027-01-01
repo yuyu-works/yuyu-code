@@ -143,3 +143,34 @@ export function desktopPointerSpec(shape: unknown): DesktopPointerSpec {
       return ARROW_SPEC;
   }
 }
+
+export const DESKTOP_CURSOR_IMAGE_MAX_SIDE = 96;
+
+export interface DesktopCursorImageMetrics {
+  width: number;
+  height: number;
+  hotX: number;
+  hotY: number;
+}
+
+export interface DesktopCursorImagePlacement {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+// Fits a remote pointer picture into 96 vp on its longest side and aligns its hotspot with (pointerX, pointerY).
+export function desktopCursorImagePlacement(
+  pointerX: number,
+  pointerY: number,
+  metrics: DesktopCursorImageMetrics,
+): DesktopCursorImagePlacement {
+  const longest = Math.max(metrics.width, metrics.height);
+  const fit = longest > DESKTOP_CURSOR_IMAGE_MAX_SIDE ? DESKTOP_CURSOR_IMAGE_MAX_SIDE / longest : 1;
+  const width = metrics.width * fit;
+  const height = metrics.height * fit;
+  const hotX = metrics.hotX * fit;
+  const hotY = metrics.hotY * fit;
+  return { x: pointerX - hotX, y: pointerY - hotY, width, height };
+}

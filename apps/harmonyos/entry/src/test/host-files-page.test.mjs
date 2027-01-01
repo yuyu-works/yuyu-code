@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import { fileExportError, hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -434,15 +435,21 @@ function transfers() {
       ops.push('share:' + files[0].name);
       return store.sharing?.promise ?? !store.fail;
     },
-    saveLocalDeliverables: async (_, files) => {
+    saveLocalDeliverables: async (_, files, current) => {
       if (store.fail) throw new Error('write');
+      if (store.saving) {
+        const wait = store.saving;
+        store.saving = undefined;
+        await wait.promise;
+        if (current && !current()) return false;
+      }
       ops.push('save:' + files[0].name);
       return true;
     },
     openLocalDeliverable: async (_, file) => { ops.push('preview:' + file.name); },
   };
   const parts = {
-    ...kit, ...state, ...drafts, fileExportError, hostFilesCopy, projectFilesText, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
+    ...kit, ...state, ...drafts, friendlyErrorWords, fileExportError, hostFilesCopy, projectFilesText, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
     ...load('state/HostFileTransfer.ets', { ...kit, ...state, ...platform, hostFilesCopy }),
     scaledFont: n => n, LazyForEach() {}, MONO_FONT_FAMILY: 'mono', emptySecuritySnapshot: () => ({ locked: false }),
   };
@@ -1086,4 +1093,126 @@ test('project ZIP action requires a current online folder and cancels when leavi
   await settle();
   assert.deepEqual(f.cancelled, [f.pending[0].id]);
   assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+});
+
+test('auto-refresh with unchanged text (with or without version) does not interrupt an active save', async () => {
+  for (const version of ['v1', undefined]) {
+    const f = transfers();
+    f.store.readProjectFile = async (_, __, path) => ({ path, kind: 'text', text: 'hello', size: 5, version });
+    const page = f.preview();
+    await settle();
+    const download = page.exportFile('save');
+    await settle();
+    f.reply();
+    await settle();
+    // Quiet auto-refresh arrives mid-save with identical content -> must not disturb the save.
+    await page.reload(() => true, true);
+    f.reply();
+    await download;
+    assert.equal(page.exportError, '');
+    assert.ok(f.ops.includes('save:file.bin'));
+    page.aboutToDisappear();
+  }
+});
+
+test('auto-refresh with changed text during save stops cleanly, explains fileChanged, and allows Retry', async () => {
+  for (const phase of ['downloading', 'picker']) {
+    const f = transfers();
+    let currentContent = { path: 'sub/file.bin', kind: 'text', text: 'v1', size: 2, version: 'v1' };
+    f.store.readProjectFile = async () => ({ ...currentContent });
+    const page = f.preview();
+    await settle();
+    const pickerGate = phase === 'picker' ? Promise.withResolvers() : undefined;
+    if (pickerGate) f.store.saving = pickerGate;
+    const download = page.exportFile('save');
+    await settle();
+    f.reply();
+    await settle();
+    if (phase === 'picker') {
+      f.reply();
+      await settle();
+    }
+    // File changes on the computer and auto-refresh updates preview content mid-save.
+    currentContent = { path: 'sub/file.bin', kind: 'text', text: 'v2-updated', size: 10, version: 'v2' };
+    await page.reload(() => true, true);
+    if (phase === 'picker') pickerGate.resolve();
+    else f.reply();
+    await download;
+    assert.equal(page.exportError, 'fileChanged');
+    assert.ok(textOn(page).includes(fileExportError('en', 'fileChanged')));
+    assert.ok(!f.ops.includes('save:file.bin'));
+    const retry = retryButton(page);
+    assert.ok(retry, `Retry button must appear for phase=${phase}`);
+    retry.press();
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    assert.equal(page.exportError, '');
+    assert.ok(f.ops.includes('save:file.bin'));
+    page.aboutToDisappear();
+  }
+});
+
+test('leaving preview page during an active text save stops quietly with no error message', async () => {
+  const f = transfers();
+  f.store.readProjectFile = async (_, __, path) => ({ path, kind: 'text', text: 'hello', size: 5, version: 'v1' });
+  const page = f.preview();
+  await settle();
+  const download = page.exportFile('save');
+  await settle();
+  page.aboutToDisappear();
+  await download;
+  assert.equal(page.exportError, '');
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+});
+
+test('project file list failure offers Retry on initial load and keeps existing list when a refresh fails', async () => {
+  const f = transfers();
+  let reads = 0;
+  let shouldFail = true;
+  f.store.listProjectFiles = async () => {
+    reads++;
+    if (shouldFail) throw new Error('offline');
+    return { paths: ['sub/file.bin', 'README.md'], truncated: false };
+  };
+  const page = f.rows();
+  await settle();
+  assert.equal(reads, 1);
+  assert.equal(page.hasListing, false);
+  assert.ok(textOn(page).includes(page.errorText) && page.errorText.length > 0);
+  const initialRetry = retryButton(page);
+  assert.ok(initialRetry, 'initial error must offer Retry button');
+
+  // Tapping Retry reloads the current project directory and displays the list.
+  shouldFail = false;
+  initialRetry.press();
+  await settle();
+  assert.equal(reads, 2);
+  assert.equal(page.hasListing, true);
+  assert.equal(page.errorText, '');
+  assert.ok(textOn(page).includes('README.md'));
+
+  // A subsequent manual refresh failure keeps the existing list visible alongside an inline Retry banner.
+  shouldFail = true;
+  await page.reload();
+  await settle();
+  assert.equal(reads, 3);
+  assert.equal(page.hasListing, true);
+  assert.ok(page.errorText.length > 0);
+  const shown = textOn(page);
+  assert.ok(shown.includes('README.md'), 'existing file list must remain visible on refresh failure');
+  assert.ok(shown.includes(page.errorText), 'refresh error must still be shown');
+  const refreshRetry = retryButton(page);
+  assert.ok(refreshRetry, 'inline refresh error must offer Retry');
+
+  // Tapping inline Retry recovers and clears the error.
+  shouldFail = false;
+  refreshRetry.press();
+  await settle();
+  assert.equal(reads, 4);
+  assert.equal(page.errorText, '');
+  assert.ok(textOn(page).includes('README.md'));
+  page.aboutToDisappear();
 });

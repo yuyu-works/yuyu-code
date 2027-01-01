@@ -58,6 +58,12 @@ import { BackArrow, BackStep } from '../components/BackStep';
 
 const EDITOR_LINE_HEIGHT: number = 20;
 
+function sameFileContent(a: HostFileContent | null, b: HostFileContent): boolean {
+  if (a === null || a.path !== b.path || a.kind !== b.kind) return false;
+  if (a.version || b.version) return a.version === b.version;
+  return a.text === b.text && a.size === b.size && a.editable === b.editable;
+}
+
 export interface FileEditorExit {
   cancel?: () => void;
   canRead?: () => boolean;
@@ -1149,7 +1155,7 @@ export struct FilePreviewPage {
       }
       if (content.path !== this.relativePath) throw new Error(hostFilesCopy(this.language).hostReadOnly);
       this.changedOnHost = false;
-      if (!quiet || !previous?.version || previous.version !== content.version) {
+      if (!quiet || !sameFileContent(previous, content)) {
         this.content = content;
         this.setDiffResult(null);
       }
@@ -1221,9 +1227,15 @@ export struct FilePreviewPage {
           }
           return true;
         });
-      if (current()) this.exportError = error;
+      if (sameFile()) {
+        if (error === 'hostChanged' && guard() && this.content !== content) {
+          this.exportError = this.content?.kind === 'missing' ? 'not_found' : 'fileChanged';
+        } else {
+          this.exportError = error;
+        }
+      }
     } catch {
-      if (current()) this.exportError = 'offline';
+      if (sameFile()) this.exportError = 'offline';
     } finally {
       if (this.exporter === exporter) {
         this.exportBusy = false;
