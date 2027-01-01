@@ -1,14 +1,13 @@
 import type { RemoteDesktopInputEvent } from '@shared/remote-desktop'
+import { IMAGE_PASTE_WAIT_MS } from '@shared/remote-desktop-clip'
 import type { ViewerRecord } from './host-viewer'
-
-const WAIT_MS = 8_000
 
 /** A marker occupies the same place in input order as a text paste. The bytes arrive
  * independently, so waiting for them on the clipboard writer would block the write itself. */
 export class ImagePaste {
   private readonly result = Promise.withResolvers<void>()
-  private readonly deadline = performance.now() + WAIT_MS
-  private readonly timer = setTimeout(() => this.finish(false), WAIT_MS)
+  private readonly deadline = performance.now() + IMAGE_PASTE_WAIT_MS
+  private readonly timer = setTimeout(() => this.finish(false), IMAGE_PASTE_WAIT_MS)
   private settled = false
   private discarded = false
   private failed = false
@@ -51,18 +50,34 @@ export class ImagePaste {
       input.paste = this.result.promise
     }
     input.image = this
-    void input.paste.then(() => {
-      if (input.image === this) {
-        input.image = undefined
-        input.paste = undefined
-      }
+    const paste = input.paste
+    void paste.then(() => {
+      if (input.image === this) input.image = undefined
+      if (input.paste === paste) input.paste = undefined
+    })
+  }
+
+  get pending(): boolean {
+    return !this.settled && !this.declined
+  }
+
+  /** The picture itself still needs the writer. Only reserve it once the picture is done. */
+  enqueueText(paste: boolean, enqueue: () => Promise<void>): Promise<void> {
+    const before = this.input.paste
+    if (!before) return enqueue()
+    if (paste) {
+      this.waiting = true
+      if (this.declined) this.finish(false)
+    }
+    return before.then(() => {
+      if (this.discarded || (paste && this.failed && this.cut)) return
+      return enqueue()
     })
   }
 
   focused(input: ViewerRecord['inputTarget'], focus: number, settleMs: number): boolean {
     return (
-      !this.settled &&
-      !this.declined &&
+      this.pending &&
       this.input === input &&
       this.focus === focus &&
       // Do not press paste if the timeout would release the caption while the app is still reading.

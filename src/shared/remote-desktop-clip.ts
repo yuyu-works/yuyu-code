@@ -4,6 +4,7 @@ import { iconSize, iconType } from './image-header'
 
 export const CLIP_CHANNEL = 'rd/clip'
 export const IMAGE_CAPABILITY = 'clipboard.image'
+export const IMAGE_PASTE_WAIT_MS = 8_000
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 const MAX_PIXELS = 40_000_000
 const HEADER = 16

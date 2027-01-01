@@ -471,11 +471,11 @@ export class ClipboardShare {
    * Takes a part as it comes, and gives the text once it is complete. What came before it and still
    * waits, or is being written, makes way.
    */
-  receive(part: RemoteDesktopClipboardPart): CameText | null {
+  receive(part: RemoteDesktopClipboardPart, image?: ImagePaste): CameText | null {
     const text = this.assembler.push(part)
     if (text === null) return null
     const clip = part.paste && this.peer?.clip?.()
-    if (clip && !clip.files?.finishingDrop) clip.link.cancel()
+    if (clip && !image?.pending && !clip.files?.finishingDrop) clip.link.cancel()
     this.newest?.abort()
     this.newest = part.paste ? null : new AbortController()
     return { text, paste: part.paste === true, signal: this.newest?.signal }

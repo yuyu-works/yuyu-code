@@ -3943,6 +3943,52 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.inputs()).toEqual([click, up])
   })
 
+  it.each(['success', 'error', 'timeout'])(
+    'orders a text paste during a local image read on %s',
+    async (why) => {
+      const t = await readingPicture(false)
+      await vi.advanceTimersByTimeAsync(10)
+      pasteIntoRemoteDesktop('pointer', 'caption')
+      sendRemoteDesktopInput('pointer', enter)
+      const sent = () =>
+        t.fake.sent.filter(
+          (m) => m.type === 'clipboard' || m.type === 'clipboard.target' || m.type === 'input',
+        )
+      await vi.advanceTimersByTimeAsync(100)
+      expect(sent()).toEqual([])
+      if (why === 'error') t.fail()
+      else if (why === 'timeout') await vi.advanceTimersByTimeAsync(1_000)
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const caption = expect.objectContaining({ type: 'clipboard', text: 'caption', paste: true })
+      expect(sent()).toEqual(
+        why === 'success'
+          ? [{ type: 'clipboard.target', id: 1 }, caption, { type: 'input', event: enter }]
+          : [caption],
+      )
+      sendRemoteDesktopInput('pointer', enter)
+      expect(t.inputs()).toEqual(why === 'success' ? [enter, enter] : [enter])
+    },
+  )
+
+  it.each(['click', 'timeout', 'same target'])(
+    'keeps only a pending image when pasting text after %s',
+    async (why) => {
+      const t = await readingPicture(false)
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      if (why === 'click') sendRemoteDesktopInput('pointer', click)
+      if (why === 'timeout') await vi.advanceTimersByTimeAsync(8_001)
+      if (why === 'same target') sendRemoteDesktopInput('pointer', { kind: 'text', text: 'a' })
+      pasteIntoRemoteDesktop('pointer', 'caption')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.frames.map((frame) => frame[1])).toEqual(why === 'same target' ? [1] : [1, 4])
+      expect(t.fake.sent).toContainEqual(
+        expect.objectContaining({ type: 'clipboard', text: 'caption' }),
+      )
+    },
+  )
+
   it('sends a fresh draft immediately after clicking away during an image read', async () => {
     const t = await readingPicture(false)
     const text = { kind: 'text', text: 'new draft' } as const

@@ -689,6 +689,32 @@ describe('input following an image paste', () => {
     },
   )
 
+  it.each(['cancel', 'clip close', 'click'])(
+    'keeps pasted and typed text on the same side of Enter on %s',
+    async (why) => {
+      const h = await ready()
+      const writes: string[] = []
+      h.clipboard.write = async (value) => {
+        writes.push(value)
+      }
+      await h.image()
+      h.send({ type: 'input', event: text })
+      h.send(pasteOf('one'))
+      h.send({ type: 'input', event: { ...ENTER, code: 'NumpadEnter' } })
+      h.send(pasteOf('two'))
+      h.send({ type: 'input', event: select })
+      if (why === 'cancel') h.clip.push(clipFrame(4, 1))
+      if (why === 'clip close') h.clip.disconnect()
+      if (why === 'click') h.send({ type: 'input', event: click })
+      await h.service['clipboardWork']
+      await advance()
+      expect(writes).toEqual(why === 'clip close' ? [] : ['one'])
+      expect(h.inputs()).toEqual(
+        why === 'clip close' ? [] : [text, paste, ...(why === 'click' ? [click] : [])],
+      )
+    },
+  )
+
   it('keeps an image 15 ms after text behind the preceding paste', async () => {
     const h = await ready()
     const writing = Promise.withResolvers<void>()

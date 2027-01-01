@@ -11235,6 +11235,52 @@ describe('input and cursor copies across the desktop bridge', () => {
     await vi.waitFor(() => expect(s.images).toHaveLength(2))
     expect(pasteKeys(s)).toHaveLength(2)
   })
+  it.each(['success', 'cancel', 'timeout', 'sync'])(
+    'orders text received during an image transfer on %s',
+    async (why) => {
+      const s = await setup()
+      const hold = await holdChunk(s)
+      if (why === 'timeout') startCopyClock()
+      await s.client.pasteImage(new Blob([sample()]))
+      if (why === 'timeout') await vi.advanceTimersByTimeAsync(400)
+      await hold.stopped
+      let writing = false
+      void s.writing.promise.then(() => {
+        writing = true
+      })
+      const sync = why === 'sync'
+      const ok = why === 'success' || sync
+      if (sync) {
+        s.local.text = 'caption'
+        await s.client.offer()
+      } else await s.client.paste('caption', true)
+      s.viewer.write(key)
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      if (why === 'timeout') await vi.advanceTimersByTimeAsync(7_599)
+      expect(writing).toBe(false)
+      expect(s.inputs()).toEqual([])
+      if (why === 'timeout') await vi.advanceTimersByTimeAsync(1)
+      else if (why === 'cancel') s.viewer.write({ type: 'clipboard.cancel' })
+      else hold.resume()
+      await s.writing.promise
+      expect(s.images).toEqual(ok ? [sample()] : [])
+      expect(pasteKeys(s)).toHaveLength(ok ? 1 : 0)
+      if (!sync) expect(s.inputs()).toEqual(pasteKeys(s))
+      s.paste.resolve()
+      await s.service['clipboardWork']
+      await vi.waitFor(() => expect(s.held.last).toBe('caption'))
+      expect(pasteKeys(s)).toHaveLength(why === 'success' ? 2 : 1)
+      expect(s.inputs()).toEqual([...pasteKeys(s), ...(ok ? [key] : [])])
+      if (!ok) {
+        s.viewer.write(key)
+        expect(await s.viewer.readUp(1000)).toBe(true)
+        expect(s.inputs()).toEqual([...pasteKeys(s), key])
+      }
+      hold.resume()
+      await hold.drain()
+    },
+  )
+
   it('serializes a slow host image with a subsequent text paste', async () => {
     const s = await setup()
     const started = Promise.withResolvers<void>(),
@@ -11252,8 +11298,9 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect.soft(s.held.last).toBeUndefined()
     end.resolve()
     await s.service['clipboardWork']
+    expect(s.images).toEqual([sample()])
     expect(s.held.last).toBe('paste')
-    expect(pasteKeys(s)).toHaveLength(1)
+    expect(pasteKeys(s)).toHaveLength(2)
   })
   function startCopyClock() {
     vi.useFakeTimers()

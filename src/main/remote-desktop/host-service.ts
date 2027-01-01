@@ -2416,13 +2416,18 @@ export class RemoteDesktopHostService {
       case 'clipboard': {
         if (viewer.mode !== 'control' || !viewer.clipboard || this.screenLock.locked) return
         this.syncClipboard()
-        const came = this.clipboard?.receive(parsed)
+        const image = target.image
+        const clipboard = this.clipboard
+        if (!clipboard) return
+        const came = clipboard.receive(parsed, image)
         if (!came) return
-        const work = this.clipboard!.enqueue(() =>
-          this.handleClipboardText(viewer, came, current),
-        ).catch((error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`))
-        target.image = undefined
-        target.paste = this.clipboardWork = work
+        const enqueue = () =>
+          clipboard.enqueue(() => this.handleClipboardText(viewer, came, current))
+        const work = (image ? image.enqueueText(came.paste, enqueue) : enqueue()).catch(
+          (error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`),
+        )
+        this.clipboardWork = work
+        if (!image || came.paste) target.paste = work
         await work
         if (target.paste === work) target.paste = undefined
         if (this.clipboardWork === work) this.clipboardWork = null
