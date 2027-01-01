@@ -28,3 +28,10 @@ export const OLD_PICTURE_KEYS = [
   'Host display is asleep and could not be woken.',
   'No active display is available on the host computer.',
 ]
+
+export const DESKTOP_MUTE_TEXT = [
+  ['Mute remote', '那边静音'],
+  ["Someone there changed the sound, so it's no longer muted.", '那边有人调了声音，已恢复现场的设置'],
+  ["That computer can't be muted on its own.", '那台电脑不支持单独静音'],
+  ['Take control to mute that computer.', '要先接管，才能让那边静音'],
+]

@@ -35,7 +35,7 @@ import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-s
 import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
 import { SETTINGS_EXTRA_TEXT } from './android-settings-strings.mjs'
 import { PLAN_ENGLISH, PLAN_TEXT } from './android-plan-strings.mjs'
-import { DESKTOP_PICTURE_TEXT, OLD_PICTURE_KEYS } from './android-remote-desktop-strings.mjs'
+import { DESKTOP_MUTE_TEXT, DESKTOP_PICTURE_TEXT, OLD_PICTURE_KEYS } from './android-remote-desktop-strings.mjs'
 import { TEAM_EXTRA_TEXT, TEAM_OVERRIDES } from './android-team-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
@@ -1193,6 +1193,7 @@ function brandTable(source) {
       '那台电脑还没允许录制声音，在它的系统设置里打开',
     ],
     ['The sound stopped. Tap to try again', '声音断了，再点一次试试'],
+    ...DESKTOP_MUTE_TEXT,
     ['Transferring image · %lld%%', '正在送图片 · %lld%%'],
     ['Couldn’t paste the image.', '这张图没贴成'],
     ['This image is too large to transfer.', '这张图太大，没有带过去'],
