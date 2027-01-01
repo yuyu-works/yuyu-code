@@ -72,6 +72,7 @@ import {
   parseRemoteDesktopViewerControl,
   pluginSupportsRemoteDesktopInputReleaseAll,
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
+  REMOTE_DESKTOP_CONTROL_FROM,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
   RemoteDesktopControlDecoder,
   RemoteDesktopVideoStreamDecoder,
@@ -2304,13 +2305,7 @@ export class RemoteDesktopHostService {
         height: targetViewer.height,
         activeController: this.activeControllerInfo(),
         agentOperator: this.currentAgentOperator(),
-        capabilities: viewerCapabilities(
-          this.pluginState.capabilities,
-          sink,
-          this.privacy.cover.supported,
-          this.platform === 'darwin',
-          this.clipboard?.images,
-        ),
+        capabilities: this.laneCapabilities(sink),
         clipboard: targetViewer.clipboard && this.sharesClipboard(),
       })
       this.privacy.cover.ready(targetViewer)
@@ -2506,7 +2501,7 @@ export class RemoteDesktopHostService {
         break
       }
       case 'session.setMode': {
-        await this.handleSetMode(viewer, parsed.mode).catch(() => {})
+        await this.handleSetMode(viewer, parsed.mode, parsed.from).catch(() => {})
         break
       }
       case 'session.setLocalCursor': {
@@ -2889,9 +2884,21 @@ export class RemoteDesktopHostService {
     return result()
   }
 
+  private laneCapabilities(sink: DataLaneOutputSink | null): string[] {
+    const offered = viewerCapabilities(
+      this.pluginState.capabilities,
+      sink,
+      this.privacy.cover.supported,
+      this.platform === 'darwin',
+      this.clipboard?.images,
+    )
+    return [...offered, REMOTE_DESKTOP_CONTROL_FROM]
+  }
+
   private async handleSetMode(
     viewer: ViewerRecord,
     mode: RemoteDesktopMode,
+    from?: string,
   ): Promise<{ mode: RemoteDesktopMode; activeController: RemoteDesktopControllerInfo | null }> {
     if (viewer.closing || this.viewers.get(viewer.viewerId) !== viewer) {
       return { mode: viewer.mode, activeController: this.activeControllerInfo() }
@@ -2929,19 +2936,30 @@ export class RemoteDesktopHostService {
       return { mode: viewer.mode, activeController: this.activeControllerInfo() }
     }
 
-    // Requesting `control` via `setMode` only succeeds when no other viewer holds control;
-    // taking over from another controller requires explicit `remoteDesktop.takeOver`.
+    // Moving between displays requires the current id, never a reconnect alias.
+    const sameDevice =
+      from &&
+      from === this.activeControllerId &&
+      viewer.caller.kind !== 'agent' &&
+      this.holdsControlFor(viewer.caller, from)
     if (
       !this.windowController &&
-      (this.activeControllerId === null || this.activeControllerId === viewer.viewerId)
+      (!from || this.decisionOn(viewer.caller, from) !== 'read-only') &&
+      (this.activeControllerId === null ||
+        this.activeControllerId === viewer.viewerId ||
+        sameDevice)
     ) {
       return this.promoteToController(viewer)
     }
 
-    return {
-      mode: viewer.mode,
-      activeController: this.activeControllerInfo(),
-    }
+    const result = { mode: viewer.mode, activeController: this.activeControllerInfo() }
+    if (from)
+      this.emitToViewer(viewer, {
+        type: 'remoteDesktop.modeChanged',
+        viewerId: viewer.viewerId,
+        ...result,
+      })
+    return result
   }
 
   private reportDisplays(viewer: ViewerRecord, displays: RemoteDesktopDisplay[]): void {
@@ -3121,13 +3139,7 @@ export class RemoteDesktopHostService {
             mode: viewer.mode,
             activeController: this.activeControllerInfo(),
             agentOperator: this.currentAgentOperator(),
-            capabilities: viewerCapabilities(
-              this.pluginState.capabilities,
-              viewer.dataLaneControl,
-              this.privacy.cover.supported,
-              this.platform === 'darwin',
-              this.clipboard?.images,
-            ),
+            capabilities: this.laneCapabilities(viewer.dataLaneControl),
             clipboard: viewer.clipboard && this.sharesClipboard(),
           })
           if (viewer.dataLaneControl) this.privacy.cover.ready(viewer)
