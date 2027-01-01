@@ -5,6 +5,9 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { CodeFrame } from '@renderer/features/session/markdown/code-frame'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
+import { isBareThreadRefLabel, parseThreadRefLink } from '@shared/thread-refs'
+import { SessionRef } from './session-ref'
+import { unopenedTarget } from './local-links'
 import { cn } from '@renderer/lib/utils'
 
 interface MdastNode {
@@ -64,10 +67,23 @@ function codeText(children: ReactNode): string {
   return ''
 }
 
-function createSafeComponents(sessionId: string | null, linkClassName?: string): Components {
+function createSafeComponents(
+  sessionId: string | null,
+  linkClassName?: string,
+  inboxHostId?: string | null,
+): Components {
   return {
     a(props: ComponentProps<'a'> & ExtraProps) {
       const href = typeof props.href === 'string' ? props.href : ''
+      if (inboxHostId !== undefined) {
+        const target = parseThreadRefLink(unopenedTarget(href) ?? href)
+        if (target) {
+          const label = isBareThreadRefLabel(codeText(props.children), target)
+            ? undefined
+            : props.children
+          return <SessionRef target={target} label={label} inboxHostId={inboxHostId} />
+        }
+      }
       if (!isHttpUrl(href)) return <span>{props.children}</span>
       return (
         <a {...sessionLinkProps(href, sessionId)} className={linkClassName} data-streamdown="link">
@@ -124,6 +140,7 @@ function createSafeComponents(sessionId: string | null, linkClassName?: string):
  */
 export function SafeMarkdown({
   markdown,
+  inboxHostId,
   sessionId: explicitSessionId,
   className,
   linkClassName,
@@ -133,6 +150,8 @@ export function SafeMarkdown({
   selectable = false,
 }: {
   markdown: string
+  /** Enables thread links only for an Inbox message from this computer (null for local). */
+  inboxHostId?: string | null
   sessionId?: string | null
   className?: string
   linkClassName?: string
@@ -143,8 +162,8 @@ export function SafeMarkdown({
 }) {
   const sessionId = useLinkSessionId(explicitSessionId)
   const components = useMemo(
-    () => createSafeComponents(sessionId, linkClassName),
-    [sessionId, linkClassName],
+    () => createSafeComponents(sessionId, linkClassName, inboxHostId),
+    [sessionId, linkClassName, inboxHostId],
   )
   return (
     <ProjectPathContext value={null}>
