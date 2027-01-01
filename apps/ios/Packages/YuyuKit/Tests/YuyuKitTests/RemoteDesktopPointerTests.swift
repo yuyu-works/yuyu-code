@@ -635,6 +635,24 @@ import Testing
     #expect(screen.context.lift == 0)
   }
 
+  @Test func steeringByFingerAboveTheKeyboardMovesTheLowerEdge() throws {
+    var screen = Screen()
+    screen.context.container = .init(width: 1024, height: 768)
+    screen.context.video = .init(width: 1920, height: 1080)
+    _ = screen.send(.hover, at: .init(x: 500, y: 640))
+    screen.context.keyboardTop = 400
+    screen.redraw(.init(x: 0.5, y: 0.5))
+    let mouse = try #require(screen.context.region)
+    #expect(screen.context.lift == 272 && mouse.y + mouse.height == 400)
+    // The view hides the system pointer again only where this region differs from the last one.
+    screen.pointer.fingerMoved()
+    screen.redraw(.init(x: 0.5, y: 1), layout: true)
+    let finger = try #require(screen.context.region)
+    #expect(screen.context.lift == 280 && finger != mouse && finger.y + finger.height == 392)
+    #expect(screen.context.target(at: .init(x: 500, y: 392))?.y == 1)
+    #expect(screen.context.target(at: .init(x: 500, y: 396)) == nil)
+  }
+
   @Test func keyboardEdgePanKeepsTheRowFor21FramesAndReachesTheBottom() throws {
     var screen = Screen()
     screen.zoomTablet()

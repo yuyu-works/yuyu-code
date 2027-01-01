@@ -219,7 +219,7 @@ final class RemoteDesktopStream {
   /// This phone's viewers. The computer may hold one in control until it notices that it is gone.
   @ObservationIgnored private var ownViewerIds: Set<String> = []
   /// What the next picture asks for.
-  @ObservationIgnored private var claim = RemoteDesktopControlClaim()
+  private var claim = RemoteDesktopControlClaim()
   /// Whether the computer was told which viewer the one that is open takes the place of.
   @ObservationIgnored private var isReplacing = false
   /// What was so when the user, or the computer coming online, had the picture opened.
@@ -313,8 +313,9 @@ final class RemoteDesktopStream {
   }
 
   private var hasControl: Bool { inputAccess.hasControl }
-  var hasCurrentPicture: Bool { !displaySwitch.needsPicture }
-  var canControl: Bool { hasControl && hasCurrentPicture }
+  var hasCurrentPicture: Bool { displaySwitch.showsPicture }
+  var canControl: Bool { hasControl && !displaySwitch.needsPicture }
+  var lostControl: Bool { scene.lostControl(unlocked: unlocked, claim: claim) }
   var waitingWithControl: Bool {
     hasControl && displaySwitch.needsPicture && (activeController == nil || activeController?.viewerId == viewerId)
   }
@@ -1479,6 +1480,7 @@ final class RemoteDesktopStream {
       usingJpegFallback = false
       fallbackImage = nil
       notices = .init()
+      displaySwitch.forgetPermission()
       agentOperator = nil
       resetCursorForDisplayChange()
     }
@@ -1687,7 +1689,7 @@ final class RemoteDesktopStream {
         take(code, rawCode, message, afterSeq: afterSeq)
       case .show, .showBriefly:
         toldNotices.insert(rawCode)
-        if repeatedNotices.remove(rawCode) == nil || code == .screenLocked {
+        if !code.isRepeat(rawCode, of: &repeatedNotices) {
           take(code, rawCode, message, afterSeq: afterSeq)
         }
       case .keep:
@@ -2529,6 +2531,16 @@ final class RemoteDesktopStream {
       releaseInput()
       firstFrameWatchdog.close()
       pendingJpegDecodes = 0
+      return
+    }
+    if update.checksPermission {
+      releaseInput()
+      clipboard.lostFocus(discardingPastes: true)
+      gate.lost()
+      pendingJpegDecodes = 0
+      flushBinaryReceiveAcks()
+      if let viewerId { scheduleFirstFrameWatchdog(for: viewerId, generation: generation) }
+      requestKeyframeRecovery(retryAfter: .zero)
       return
     }
     if update.coverPicture {
