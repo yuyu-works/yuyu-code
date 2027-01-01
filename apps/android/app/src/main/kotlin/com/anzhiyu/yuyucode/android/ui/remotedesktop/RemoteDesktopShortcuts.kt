@@ -44,6 +44,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlin.math.ceil
 import kotlinx.serialization.json.put
 
 /** This viewer keeps only confirmed delta entries. Opening the manager always starts a fresh read. */
@@ -301,12 +302,37 @@ internal fun TextStyle.scaledText(scale: Float): TextStyle = copy(
 
 internal data class FittedKeyText(val text: String, val scale: Float, val softWrap: Boolean)
 
+internal fun measureShortcutChipWidthDp(
+    item: RemoteShortcutItem,
+    label: String,
+    mac: Boolean,
+    style: TextStyle,
+    iconSize: Dp,
+    gap: Dp,
+    horizontalPadding: Dp,
+    minWidthDp: Float,
+    density: Density,
+    measurer: TextMeasurer,
+): Float {
+    val contentPx = if (!item.hasDisplayName && mac) {
+        val mainText = shortcutMainKeyText(item.key.code, mac = true)
+        val mainPx = measurer.measure(mainText, style = style, softWrap = false).size.width
+        val modsPx = with(density) { item.key.modifiers.size * (iconSize.roundToPx() + gap.roundToPx()) }
+        modsPx + mainPx
+    } else {
+        measurer.measure(label, style = style, softWrap = false).size.width
+    }
+    val padPx = with(density) { horizontalPadding.roundToPx() * 2 }
+    return maxOf(minWidthDp, ceil((contentPx + padPx + 1) / density.density))
+}
+
 internal fun fitCompactWindowsKey(
     key: RemoteShortcutKey,
     style: TextStyle,
     roomPx: Float,
     measurer: TextMeasurer,
     minScale: Float = 0.75f,
+    fallbackMinScale: Float = minScale,
 ): FittedKeyText {
     val tokens = key.modifiers.map { it.shortcutSymbol(false) } + shortcutMainKeyText(key.code, mac = false)
     val singleLine = tokens.joinToString("+")
@@ -324,9 +350,10 @@ internal fun fitCompactWindowsKey(
 
     fun bestScale(lines: List<String>): Float {
         if (fits(lines, 1f)) return 1f
-        if (!fits(lines, minScale)) return minScale
-        var lo = minScale
-        var hi = 1f
+        val lower = if (fits(lines, minScale)) minScale else fallbackMinScale.coerceAtMost(minScale)
+        if (!fits(lines, lower)) return lower
+        var lo = lower
+        var hi = if (lower < minScale) minScale else 1f
         repeat(6) {
             val mid = (lo + hi) / 2f
             if (fits(lines, mid)) lo = mid else hi = mid
@@ -482,8 +509,15 @@ internal fun ShortcutKeyFace(
         val density = LocalDensity.current
         val space = YuyuStrings.t("Space")
         val centeredStyle = baseStyle.copy(textAlign = TextAlign.Center)
-        val fitted = remember(key, centeredStyle, maxWidth, space, density, measurer) {
-            fitCompactWindowsKey(key, centeredStyle, with(density) { maxWidth.roundToPx().toFloat() }, measurer)
+        val fallbackMinScale = (0.72f / density.fontScale).coerceAtMost(0.75f)
+        val fitted = remember(key, centeredStyle, maxWidth, space, density, measurer, fallbackMinScale) {
+            fitCompactWindowsKey(
+                key = key,
+                style = centeredStyle,
+                roomPx = with(density) { maxWidth.roundToPx().toFloat() },
+                measurer = measurer,
+                fallbackMinScale = fallbackMinScale,
+            )
         }
         Text(
             text = fitted.text,

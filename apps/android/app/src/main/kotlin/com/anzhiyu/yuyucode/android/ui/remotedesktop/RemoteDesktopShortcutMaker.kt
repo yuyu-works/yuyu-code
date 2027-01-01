@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -43,12 +44,17 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -347,6 +353,72 @@ internal fun shortcutPickerModifiers(mac: Boolean): List<Pair<RemoteDesktopModif
     )
 }
 
+internal fun fitPickerTextScale(
+    text: String,
+    style: TextStyle,
+    roomPx: Int,
+    maxLines: Int,
+    measurer: TextMeasurer,
+    minScale: Float,
+): Float {
+    if (roomPx <= 0) return 1f
+    val words = if (maxLines > 1) text.split(Regex("\\s+")).filter { it.isNotEmpty() } else emptyList()
+    fun fitsAt(scale: Float): Boolean {
+        val scaled = style.scaledText(scale)
+        if (maxLines == 1) {
+            return measurer.measure(text, style = scaled, softWrap = false, maxLines = 1).size.width <= roomPx
+        }
+        if (words.size > 1 && words.any { measurer.measure(it, style = scaled, softWrap = false, maxLines = 1).size.width > roomPx }) {
+            return false
+        }
+        val measured = measurer.measure(
+            text = text,
+            style = scaled,
+            softWrap = true,
+            maxLines = maxLines,
+            constraints = Constraints(maxWidth = roomPx),
+        )
+        return !measured.hasVisualOverflow
+    }
+    if (fitsAt(1f)) return 1f
+    val floor = minScale.coerceIn(0.45f, 1f)
+    if (!fitsAt(floor)) return floor
+    var lo = floor
+    var hi = 1f
+    repeat(6) {
+        val mid = (lo + hi) / 2f
+        if (fitsAt(mid)) lo = mid else hi = mid
+    }
+    return lo
+}
+
+@Composable
+private fun FittedPickerText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    maxLines: Int,
+    measurer: TextMeasurer,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val density = LocalDensity.current
+        val roomPx = constraints.maxWidth.coerceAtLeast(0)
+        val minScale = (0.75f / density.fontScale).coerceAtMost(0.75f)
+        val scale = remember(text, style, roomPx, maxLines, minScale, density, measurer) {
+            fitPickerTextScale(text, style, roomPx, maxLines, measurer, minScale)
+        }
+        Text(
+            text = text,
+            style = style.scaledText(scale),
+            color = color,
+            textAlign = TextAlign.Center,
+            softWrap = maxLines > 1,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @Composable
 private fun ModifierPickerRow(
     draft: ShortcutDraft,
@@ -355,6 +427,7 @@ private fun ModifierPickerRow(
     onAccent: Color,
     onChange: (ShortcutDraft) -> Unit,
 ) {
+    val measurer = rememberTextMeasurer()
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((mod, face) in shortcutPickerModifiers(mac)) {
             val selected = mod in draft.modifiers
@@ -372,7 +445,7 @@ private fun ModifierPickerRow(
             ) {
                 if (mac && face.icon != null) {
                     YuyuIconView(icon = face.icon, size = 20.dp, tint = ink)
-                    Text(
+                    FittedPickerText(
                         text = face.name,
                         style = YuyuType.facts.copy(
                             fontSize = 11.5.sp,
@@ -380,10 +453,10 @@ private fun ModifierPickerRow(
                         ),
                         color = ink,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        measurer = measurer,
                     )
                 } else {
-                    Text(
+                    FittedPickerText(
                         text = mod.shortcutSymbol(false),
                         style = YuyuType.button.copy(
                             fontSize = 15.sp,
@@ -391,6 +464,7 @@ private fun ModifierPickerRow(
                         ),
                         color = ink,
                         maxLines = 1,
+                        measurer = measurer,
                     )
                 }
             }
@@ -405,6 +479,7 @@ private fun KeyTabSelector(selected: ShortcutKeyTab, onSelect: (ShortcutKeyTab) 
         ShortcutKeyTab.FUNCTION_KEYS to YuyuStrings.t("Function keys"),
         ShortcutKeyTab.OTHER to YuyuStrings.t("Other"),
     )
+    val measurer = rememberTextMeasurer()
     Row(
         Modifier
             .fillMaxWidth()
@@ -426,16 +501,15 @@ private fun KeyTabSelector(selected: ShortcutKeyTab, onSelect: (ShortcutKeyTab) 
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
+                FittedPickerText(
                     text = label,
                     style = YuyuType.buttonSmall.copy(
                         fontSize = 13.5.sp,
                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                     ),
                     color = if (on) HudInk else Color.White.copy(alpha = 0.7f),
-                    textAlign = TextAlign.Center,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    measurer = measurer,
                 )
             }
         }

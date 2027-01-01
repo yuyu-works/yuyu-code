@@ -94,7 +94,7 @@ internal fun RemoteDesktopShortcutSheet(
             skipPartiallyExpanded = true,
             confirmValueChange = confirmSheetChange,
         ),
-        modifier = Modifier.fillMaxHeight(if (draft != null) 1f else 0.92f),
+        modifier = Modifier.fillMaxHeight(),
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
         containerColor = SheetCardBackground,
         contentColor = HudInk,

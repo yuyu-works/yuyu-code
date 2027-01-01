@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -29,6 +30,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -924,5 +926,116 @@ class RemoteDesktopShortcutMakerTest {
         assertTrue(allowShortcutSheetStateChange(SheetValue.Hidden, editingDraft = false))
         assertTrue(allowShortcutSheetStateChange(SheetValue.Expanded, editingDraft = false))
         assertTrue(allowShortcutSheetStateChange(SheetValue.PartiallyExpanded, editingDraft = false))
+    }
+
+    @Test
+    fun tabletDensityChipWidthCoversRoundedIconsAndLargeTextFitsWindowsFourModAndPicker() {
+        val macShiftCmdP = RemoteShortcutItem(
+            id = "u-00000001",
+            preset = false,
+            name = null,
+            key = RemoteShortcutKey("KeyP", listOf(SHIFT, META)),
+            hand = true,
+        )
+        val winFourMod = RemoteShortcutKey("F12", listOf(CTRL, ALT, META, SHIFT))
+
+        // 1. At 1.5x tablet density, chip width covers rounded padding, icons, gaps, and key label.
+        var stripChipWidthDp = 0f
+        var stripMainPx = 0
+        var panelChipWidthDp = 0f
+        var panelMainPx = 0
+        val tabletDensity = Density(density = 1.5f, fontScale = 1f)
+        LargeTextAndNarrowLayoutTest().withScene(402, 874, 1f, locale = "en", content = {
+            CompositionLocalProvider(LocalDensity provides tabletDensity) {
+                val measurer = rememberTextMeasurer()
+                val stripStyle = YuyuType.button.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+                val panelStyle = YuyuType.button.copy(fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+                stripMainPx = measurer.measure("P", style = stripStyle, softWrap = false).size.width
+                stripChipWidthDp = measureShortcutChipWidthDp(
+                    item = macShiftCmdP,
+                    label = macShiftCmdP.label(mac = true),
+                    mac = true,
+                    style = stripStyle,
+                    iconSize = 17.dp,
+                    gap = 3.dp,
+                    horizontalPadding = 13.dp,
+                    minWidthDp = 60f,
+                    density = tabletDensity,
+                    measurer = measurer,
+                )
+                panelMainPx = measurer.measure("P", style = panelStyle, softWrap = false).size.width
+                panelChipWidthDp = measureShortcutChipWidthDp(
+                    item = macShiftCmdP,
+                    label = macShiftCmdP.label(mac = true),
+                    mac = true,
+                    style = panelStyle,
+                    iconSize = 16.dp,
+                    gap = 3.dp,
+                    horizontalPadding = 13.dp,
+                    minWidthDp = 81f,
+                    density = tabletDensity,
+                    measurer = measurer,
+                )
+            }
+        }) {
+            with(tabletDensity) {
+                val stripNeedPx = 13.dp.roundToPx() * 2 + 2 * (17.dp.roundToPx() + 3.dp.roundToPx()) + stripMainPx
+                assertTrue(
+                    "Strip chip ${stripChipWidthDp.dp.roundToPx()}px < needed ${stripNeedPx}px",
+                    stripChipWidthDp.dp.roundToPx() >= stripNeedPx,
+                )
+                val panelNeedPx = 13.dp.roundToPx() * 2 + 2 * (16.dp.roundToPx() + 3.dp.roundToPx()) + panelMainPx
+                assertTrue(
+                    "Panel chip ${panelChipWidthDp.dp.roundToPx()}px < needed ${panelNeedPx}px",
+                    panelChipWidthDp.dp.roundToPx() >= panelNeedPx,
+                )
+            }
+        }
+
+        // 2. At MAX_FONT_SCALE (1.3f), a 4-modifier Windows combo fits inside 58dp without clipping.
+        LargeTextAndNarrowLayoutTest().withScene(402, 874, RemoteDesktopMetrics.MAX_FONT_SCALE, locale = "en", content = {
+            val style = YuyuType.button.copy(
+                fontSize = 12.5.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+            )
+            Box(Modifier.width(200.dp)) {
+                ShortcutKeyFace(
+                    key = winFourMod,
+                    mac = false,
+                    style = style,
+                    color = HudInk,
+                    iconSize = 15.dp,
+                    maxWidth = 58.dp,
+                )
+            }
+        }) {
+            val layout = textNodes().values.single { it.layoutInput.text.text.replace("\n", "") == "Ctrl+Alt+Win+Shift+F12" }
+            assertTrue("4-mod lines=${layout.lineCount}", layout.lineCount in 1..2)
+            assertNotClipped("Ctrl+Alt+Win+Shift+F12", layout)
+            assertTrue("4-mod width=${layout.size.width}", layout.size.width <= 58)
+            for (line in 0 until layout.lineCount) {
+                assertFalse("4-mod line $line ellipsized", layout.isLineEllipsized(line))
+            }
+        }
+
+        // 3. At 1.5x large text on a narrow 360dp phone, Hold modifier & Then press tabs do not ellipsize.
+        LargeTextAndNarrowLayoutTest().withScene(360, 800, 1.5f, locale = "en", content = {
+            ShortcutMaker(
+                draft = ShortcutDraft(modifiers = listOf(META), code = "KeyX"),
+                mac = true,
+                onChange = {},
+            )
+        }) {
+            val layouts = textNodes().values.toList()
+            for (label in listOf("Command", "Option", "Control", "Shift", "Letters and numbers", "Function keys", "Other")) {
+                val layout = layouts.single { it.layoutInput.text.text == label }
+                assertNotClipped(label, layout)
+                for (line in 0 until layout.lineCount) {
+                    assertFalse("$label line $line ellipsized", layout.isLineEllipsized(line))
+                }
+            }
+        }
     }
 }

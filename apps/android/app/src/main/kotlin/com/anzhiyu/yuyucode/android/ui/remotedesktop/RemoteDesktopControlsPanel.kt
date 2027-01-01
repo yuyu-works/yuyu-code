@@ -509,15 +509,18 @@ private fun PanelShortcutsSection(
     val density = LocalDensity.current
     val widths = remember(items, labels, style, density, measurer, panelWidth, mac) {
         val natural = items.indices.map { idx ->
-            val item = items[idx]
-            val contentWidth = if (!item.hasDisplayName && mac) {
-                val mainText = shortcutMainKeyText(item.key.code, mac = true)
-                val mainW = with(density) { measurer.measure(mainText, style = style, softWrap = false).size.width.toDp().value }
-                item.key.modifiers.size * 18f + mainW
-            } else {
-                with(density) { measurer.measure(labels[idx], style = style, softWrap = false).size.width.toDp().value }
-            }
-            maxOf(81f, contentWidth + 26f)
+            measureShortcutChipWidthDp(
+                item = items[idx],
+                label = labels[idx],
+                mac = mac,
+                style = style,
+                iconSize = 16.dp,
+                gap = 3.dp,
+                horizontalPadding = 13.dp,
+                minWidthDp = 81f,
+                density = density,
+                measurer = measurer,
+            )
         }
         shortcutWidths(panelWidth, natural, gap = RemoteDesktopMetrics.PANEL_GAP, padding = RemoteDesktopMetrics.PANEL_PADDING)
     }
