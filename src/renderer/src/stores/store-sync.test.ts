@@ -17463,14 +17463,17 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         item.onSelect()
         expect(ask).toHaveBeenCalledOnce()
         ask.mockClear()
-        expect(hostMock).not.toHaveBeenCalledWith('market.rollBackSkill', { id })
+        expect(hostMock).not.toHaveBeenCalledWith('market.rollBackSkill', expect.anything())
         item.onSelect()
         const prompt = ask.mock.calls[0]![0]
         expect(prompt.when).toBe(item.line)
-        expect(hostMock).not.toHaveBeenCalledWith('market.rollBackSkill', { id })
+        expect(hostMock).not.toHaveBeenCalledWith('market.rollBackSkill', expect.anything())
         await prompt.action()
         await flushMicrotasks()
-        expect(hostMock).toHaveBeenCalledWith('market.rollBackSkill', { id })
+        expect(hostMock).toHaveBeenCalledWith('market.rollBackSkill', {
+          id,
+          updatedAt: update.updatedAt,
+        })
         expect(menu()).toBeNull()
         expect(toastMock.mock.calls[0]![0]).toBe(
           missing
@@ -17480,6 +17483,62 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
                 version: shown,
               }),
         )
+      },
+    )
+
+    it.each(['3', '2'])(
+      'offers a new skill rollback after the confirmed copy changes (%s)',
+      async (version) => {
+        const { LOCAL_SCOPE: scope } = await import('./host-scope')
+        const { skillRollbackAction } =
+          await import('@renderer/features/marketplace/skill-rollback')
+        const { i18n } = await import('@renderer/lib/i18n')
+        const { id, name } = githubNotes
+        const market = scope.useMarketplaceStore
+        const shown = { id, name, fromVersion: '1', toVersion: '2', updatedAt: Date.now() }
+        const newer = {
+          ...shown,
+          fromVersion: '2',
+          toVersion: version,
+          updatedAt: shown.updatedAt + 1,
+        }
+        market.setState({ recentSkillUpdates: [shown] })
+        const ask = vi.fn()
+        const menu = () =>
+          skillRollbackAction(
+            scope,
+            githubNotes,
+            name,
+            market.getState().recentSkillUpdates[0],
+            false,
+            ask,
+          )
+        menu()!.onSelect()
+        const prompt = ask.mock.calls[0]![0]
+        let current = [newer]
+        hostMock.mockImplementation(async (method, params) => {
+          if (method === 'market.skillUsage')
+            return { trackedSince: 0, usage: {}, recentUpdates: current }
+          if (method === 'market.checkSkillUpdates') return { updates: [] }
+          if (method !== 'market.rollBackSkill') throw Error(method)
+          const { updatedAt } = params as { updatedAt?: number }
+          if (updatedAt !== undefined && updatedAt !== newer.updatedAt)
+            throw Object.assign(new Error('gone'), { code: 'not_found' })
+          current = []
+          return { ...githubNotes, version: '2' }
+        })
+        await prompt.action()
+        await flushMicrotasks()
+        expect(toastMock.mock.calls[0]![0]).toBe(i18n.t('marketplace:updatesPage.earlierCopyGone'))
+        expect(market.getState().recentSkillUpdates).toEqual([newer])
+        menu()!.onSelect()
+        await ask.mock.calls[1]![0].action()
+        await flushMicrotasks()
+        expect(hostMock).toHaveBeenCalledWith('market.rollBackSkill', {
+          id,
+          updatedAt: newer.updatedAt,
+        })
+        expect(menu()).toBeNull()
       },
     )
 

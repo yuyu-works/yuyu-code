@@ -629,13 +629,17 @@ export async function rollBackSkill(
   scope: HostScope,
   id: string,
   title?: string,
+  updatedAt?: number,
 ): Promise<boolean> {
   const busy = busyKey('skill', id)
   const market = scope.useMarketplaceStore
   if (market.getState().busy.includes(busy)) return false
   setBusy(market, busy, true)
   try {
-    const restored = await scope.request('market.rollBackSkill', { id })
+    const restored = await scope.request(
+      'market.rollBackSkill',
+      updatedAt === undefined ? { id } : { id, updatedAt },
+    )
     void market.getState().loadSkillUsage()
     void market.getState().checkSkillUpdates([id])
     const restoredVer = skillVersion(restored.version)

@@ -37,7 +37,7 @@ export function skillRollbackAction(
       ask({
         when,
         action: async () => {
-          await rollBackSkill(scope, skill.id, name)
+          await rollBackSkill(scope, skill.id, name, previous.updatedAt)
         },
       }),
   }
