@@ -49,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -92,6 +93,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.failureWords
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.system.ApkInstallFailureReason
 import com.anzhiyu.yuyucode.android.system.ApkInstaller
@@ -242,6 +244,7 @@ fun FilesPanelScreen(
     var contentTruncated by remember { mutableStateOf(false) }
     var searchingContent by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
+    var searchAttempt by remember { mutableIntStateOf(0) }
 
     // CRUD modals & dialogs
     var newItemRequest by remember { mutableStateOf<NewItemRequest?>(null) }
@@ -256,7 +259,7 @@ fun FilesPanelScreen(
     suspend fun loadFiles() {
         loading = fileList == null
         loadError = null
-        runCatching {
+        runCatchingActive {
             val list = host.client.files(projectPath)
             fileList = list
             val status = runCatching { host.client.gitStatus(projectPath) }.getOrNull()
@@ -271,7 +274,8 @@ fun FilesPanelScreen(
             gitStatusByPath = mapped
             dirtyFolders = folders
         }.onFailure { err ->
-            loadError = err.message ?: YuyuStrings.t("Couldn't list the files")
+            val message = err.message ?: YuyuStrings.t("Couldn't list the files")
+            if (fileList == null) loadError = message else app.showToast(message)
         }
         loading = false
     }
@@ -313,7 +317,7 @@ fun FilesPanelScreen(
     val contentQuery = remember(query) { query.removePrefix("?").trim() }
     val isFiltering = query.isNotBlank()
 
-    LaunchedEffect(isContentSearch, contentQuery, host.id, projectPath) {
+    LaunchedEffect(isContentSearch, contentQuery, host.id, projectPath, searchAttempt) {
         if (!isContentSearch || contentQuery.length < 2) {
             contentMatches = emptyList()
             contentTruncated = false
@@ -651,7 +655,14 @@ fun FilesPanelScreen(
                     }
                     searchError != null -> {
                         Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                            Text(text = searchError.orEmpty(), style = YuyuType.body, color = colors.dangerStrong)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(text = searchError.orEmpty(), style = YuyuType.body, color = colors.dangerStrong)
+                                YuyuButton(
+                                    text = YuyuStrings.t("Try again"),
+                                    compact = true,
+                                    onClick = { searchAttempt++ },
+                                )
+                            }
                         }
                     }
                     contentMatches.isEmpty() -> {
@@ -1490,6 +1501,7 @@ fun FileViewerScreen(
     var imageBitmap by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<ImageBitmap?>(null) }
     var imageBytes by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<ByteArray?>(null) }
     var localMediaFile by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<File?>(null) }
+    var mediaError by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
     var svgMediaText by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<String?>(null) }
     var codeChanges by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf(CodeChanges()) }
     var hasGitDiff by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf(false) }
@@ -1725,6 +1737,7 @@ fun FileViewerScreen(
                             }
                         }
                         MediaKind.VIDEO, MediaKind.AUDIO -> {
+                            mediaError = null
                             val downloaded = runCatchingActive {
                                 host.client.downloadFileToDir(
                                     cacheRoot = context.serverCacheDir,
@@ -1732,6 +1745,9 @@ fun FileViewerScreen(
                                     projectPath = effectiveProjectPath,
                                     hostId = host.id,
                                 ).first
+                            }.onFailure { err ->
+                                mediaError = if (err is HostRpcException) failureWords(err, host.state.value.name)
+                                else YuyuStrings.t("Download failed")
                             }.getOrNull()
                             localMediaFile = downloaded
                         }
@@ -2144,6 +2160,17 @@ fun FileViewerScreen(
                                             style = YuyuType.facts,
                                             color = colors.ink3,
                                         )
+                                        mediaError?.let { message ->
+                                            Spacer(Modifier.height(10.dp))
+                                            Text(text = message, style = YuyuType.facts, color = colors.dangerStrong)
+                                            Spacer(Modifier.height(10.dp))
+                                            YuyuButton(
+                                                text = YuyuStrings.t("Try again"),
+                                                compact = true,
+                                                enabled = !downloadingFile,
+                                                onClick = { loadFile() },
+                                            )
+                                        }
                                         Spacer(Modifier.height(10.dp))
                                         YuyuButton(
                                             text = if (downloadingFile) YuyuStrings.t("Downloading…") else YuyuStrings.t("Download / Open"),
