@@ -155,6 +155,11 @@ export class MacInput {
     event: RemoteDesktopInputEvent,
     before: RemoteDesktopInputEvent[],
   ): RemoteDesktopInputEvent {
+    if (event.kind === 'key' && event.literal) {
+      const key = { ...event }
+      delete key.literal
+      return key
+    }
     if (!this.ctrlIsCommand || (event.kind !== 'key' && event.kind !== 'mouseButton')) return event
     const code = event.kind === 'key' ? event.code : ''
     const named = event.modifiers ?? []

@@ -1,3 +1,5 @@
+import shortcutVectors from '@shared/remote/rd-shortcut-vectors.json'
+import type { ShortcutKey } from '@shared/remote-desktop-shortcuts'
 import { PlaybackQueue } from './audio-buffer'
 import { ViewerSound } from './viewer-sound'
 import { deviceClipboard, pasteOnDevice } from '@renderer/stores/remote-desktop-clipboard'
@@ -57,6 +59,7 @@ import {
   resetRemoteDesktopSessionsForTest,
   selectRemoteDesktopDisplay,
   sendRemoteDesktopInput,
+  sendRemoteDesktopShortcut,
   sendRemoteDesktopKeyEvent,
   setRemoteDesktopCanvasInteractive,
   setRemoteDesktopDocumentHidden,
@@ -2717,6 +2720,94 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     return t
   }
 
+  it('requires a live draw for shortcuts after reattaching, replacing a canvas or switching screens', async () => {
+    const t = await paintedSession()
+    const drawFrame = vi.fn(() => false)
+    const send = () =>
+      sendRemoteDesktopShortcut('pointer', { code: 'KeyW', modifiers: ['meta'] }, 'mac')
+    detachRemoteDesktopViewer('pointer', 'data:image/jpeg;base64,AA==')
+    attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, drawFrame })
+    expect(t.snapshot().phase).toBe('live')
+    send()
+    expect(t.inputs()).toEqual([])
+    t.frame(2)
+    await flushMicrotasks()
+    send()
+    expect(t.inputs()).toEqual([])
+    drawFrame.mockReturnValue(true)
+    t.frame(3)
+    await flushMicrotasks()
+    send()
+    expect(t.inputs()).toHaveLength(4)
+    t.frame(4)
+    attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, drawFrame })
+    await flushMicrotasks()
+    send()
+    expect(t.inputs()).toHaveLength(4)
+    t.frame(5)
+    await flushMicrotasks()
+    send()
+    expect(t.inputs()).toHaveLength(8)
+    await selectRemoteDesktopDisplay('pointer', 1)
+    t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+    send()
+    expect(t.inputs()).toHaveLength(8)
+    t.frame(6, false, 1)
+    await flushMicrotasks()
+    send()
+    expect(t.inputs()).toHaveLength(12)
+    t.control({ type: 'notice', code: 'permission_lost', message: '' })
+    send()
+    expect(t.inputs()).toHaveLength(12)
+    disconnectRemoteDesktopSession('pointer')
+  })
+
+  it('sends each menu chord exactly once and rejects clicks on a locked picture', async () => {
+    const t = await paintedSession()
+    t.ready(['input.literal'])
+    for (const sample of shortcutVectors.cases) {
+      const os = sample.os === 'mac' ? 'mac' : 'windows'
+      const key = sample.key as ShortcutKey
+      sendRemoteDesktopShortcut('pointer', key, os)
+      await flushMicrotasks()
+      expect(t.inputs(), sample.nameEn).toEqual(
+        sample.events.map((e) => (sample.literal ? { ...e, literal: true } : e)),
+      )
+      t.fake.sent.length = 0
+    }
+    t.control({ type: 'notice', code: 'screen_locked', afterSeq: 1, message: '' })
+    t.frame(2)
+    await flushMicrotasks()
+    sendRemoteDesktopShortcut('pointer', { code: 'KeyW', modifiers: ['meta'] }, 'mac')
+    expect(t.inputs()).toEqual([])
+    disconnectRemoteDesktopSession('pointer')
+  })
+
+  it('sends a menu shortcut as a complete chord only on a live, controlled picture', async () => {
+    const t = cursorSession()
+    const send = () =>
+      sendRemoteDesktopShortcut('pointer', { code: 'Tab', modifiers: ['alt', 'shift'] }, 'windows')
+    send()
+    expect(t.inputs()).toEqual([])
+    t.frame(1)
+    await flushMicrotasks()
+    send()
+    expect(t.inputs()).toEqual([
+      { kind: 'key', code: 'AltLeft', action: 'down', modifiers: ['alt'] },
+      { kind: 'key', code: 'ShiftLeft', action: 'down', modifiers: ['alt', 'shift'] },
+      { kind: 'key', code: 'Tab', action: 'down', modifiers: ['alt', 'shift'] },
+      { kind: 'key', code: 'Tab', action: 'up', modifiers: ['alt', 'shift'] },
+      { kind: 'key', code: 'ShiftLeft', action: 'up', modifiers: ['alt'] },
+      { kind: 'key', code: 'AltLeft', action: 'up', modifiers: [] },
+    ])
+    t.control({ type: 'mode.changed', viewerId: 'v', mode: 'view', activeController: null })
+    send()
+    expect(t.inputs()).toHaveLength(6)
+    disconnectRemoteDesktopSession('pointer')
+    send()
+    expect(t.inputs()).toHaveLength(6)
+  })
+
   it.each(['reconnect', 'blur', 'display', 'legacy lock', 'unlock', 'wake'])(
     'intercepts orphaned key repeats after %s until a fresh press',
     async (change) => {
@@ -4782,7 +4873,76 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot()).toMatchObject({ activeDisplayIndex: 2, hasFirstFrame: true })
   })
 
-  async function rpcDisplaySession() {
+  it('also sends browser-reserved shortcuts on the legacy RPC transport', async () => {
+    const t = await rpcDisplaySession()
+    sendRemoteDesktopShortcut('rpc', { code: 'KeyW', modifiers: ['meta'] }, 'mac')
+    await flushMicrotasks()
+    expect(t.inputs()).toEqual(
+      ['MetaLeft', 'KeyW', 'KeyW', 'MetaLeft'].map((code, i) => [
+        'rpc',
+        'remoteDesktop.input',
+        {
+          viewerId: 'rpc',
+          event: {
+            kind: 'key',
+            code,
+            action: i < 2 ? 'down' : 'up',
+            modifiers: i === 3 ? [] : ['meta'],
+          },
+        },
+      ]),
+    )
+    disconnectRemoteDesktopSession('rpc')
+  })
+
+  it.each(['binary', 'rpc'])(
+    'blocks Mac Ctrl on %s until the host confirms literal input',
+    async (route) => {
+      const live = route === 'rpc' ? await rpcDisplaySession() : await paintedSession()
+      const id = route === 'rpc' ? 'rpc' : 'pointer'
+      for (const code of ['Space', 'KeyW'])
+        sendRemoteDesktopShortcut(id, { code, modifiers: ['ctrl'] }, 'mac')
+      await flushMicrotasks()
+      expect(live.inputs()).toEqual([])
+      const physical = {
+        code: 'KeyC',
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+      }
+      sendRemoteDesktopKeyEvent(id, 'down', physical)
+      sendRemoteDesktopKeyEvent(id, 'up', physical)
+      await flushMicrotasks()
+      const eventOf = (input: unknown) => (Array.isArray(input) ? input[2].event : input)
+      expect(live.inputs().map(eventOf)).toEqual(
+        ['down', 'up'].map((action) => ({
+          kind: 'key',
+          action,
+          code: 'KeyC',
+          modifiers: ['ctrl'],
+        })),
+      )
+      disconnectRemoteDesktopSession(id)
+      const next =
+        route === 'rpc' ? await rpcDisplaySession(['input.literal']) : await paintedSession()
+      if ('ready' in next) next.ready(['input.literal'])
+      for (const code of ['Space', 'KeyW'])
+        sendRemoteDesktopShortcut(id, { code, modifiers: ['ctrl'] }, 'mac')
+      await flushMicrotasks()
+      expect(next.inputs().map(eventOf)).toEqual(
+        ['Space', 'KeyW'].flatMap((code) => [
+          { kind: 'key', code: 'ControlLeft', action: 'down', modifiers: ['ctrl'], literal: true },
+          { kind: 'key', code, action: 'down', modifiers: ['ctrl'], literal: true },
+          { kind: 'key', code, action: 'up', modifiers: ['ctrl'], literal: true },
+          { kind: 'key', code: 'ControlLeft', action: 'up', modifiers: [], literal: true },
+        ]),
+      )
+      disconnectRemoteDesktopSession(id)
+    },
+  )
+
+  async function rpcDisplaySession(capabilities: string[] = []) {
     const first = createDeferred<unknown>()
     const back = createDeferred<unknown>()
     const replies = [first, back]
@@ -4791,6 +4951,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       if (method === 'remoteDesktop.open')
         return {
           viewerId: 'rpc',
+          capabilities,
           mode: 'control',
           codec: 'jpeg',
           displays: screens,

@@ -168,7 +168,8 @@ import {
   sameComputerAppId,
   readComputerApps,
 } from '@shared/computer-use'
-import { PRIVACY_LOOKS, REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
+import { readRemoteDesktopShortcuts } from '@shared/remote-desktop-shortcuts'
+import { remoteDesktopFields } from './settings-schema-remote-desktop'
 import { ROUTINE_PAUSE_PERCENT_MAX, ROUTINE_PAUSE_PERCENT_MIN } from '@shared/routines'
 import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
 import {
@@ -794,6 +795,7 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
     agentIconImages: readAgentIconImages,
   },
   notifications: { pluginKinds: readPluginNoticeChoices },
+  remoteDesktop: { shortcuts: readRemoteDesktopShortcuts },
   usage: {
     indicators: readUsageIndicators,
     disabledLogAgents: readDisabledLogAgents,
@@ -805,6 +807,7 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
 }
 
 const LENIENT_RECORD_KEYS = new Set([
+  'shortcuts',
   'modelLine',
   'pluginSlots',
   'pluginKinds',
@@ -1169,15 +1172,7 @@ const SECTION_FIELDS = {
     pauseOnUse: isBoolean,
     stopShortcut: isStopShortcutValue,
   },
-  remoteDesktop: {
-    enabled: isBoolean,
-    defaultQuality: oneOf(...REMOTE_DESKTOP_QUALITIES),
-    privacyScreen: isBoolean,
-    privacyLook: oneOf(...PRIVACY_LOOKS),
-    autoLockOnDisconnect: isBoolean,
-    smartModifierMap: isBoolean,
-    shareClipboard: isBoolean,
-  },
+  remoteDesktop: remoteDesktopFields(isBoolean, oneOf),
   shortcuts: {
     overrides: isShortcutOverrides,
     toggleWindow: isOptionalGlobalShortcut,
@@ -2595,6 +2590,8 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
           : `Unknown setting "${section}.${key}"`
         if (problem) problems.push(problem)
       }
+      if (section === 'remoteDesktop' && 'shortcuts' in value)
+        checked.remoteDesktop = { ...value, shortcuts: readRemoteDesktopShortcuts(value.shortcuts) }
       if (section === 'appearance' && ('toolbarLeft' in value || 'toolbarRight' in value)) {
         if (!('toolbarLeft' in value) || !('toolbarRight' in value)) {
           problems.push(
@@ -2919,6 +2916,9 @@ export function mergeSettings(
     const changes = patch[section]
     if (changes) Object.assign(edit(section), structuredClone(changes))
   }
+  const rd = next.remoteDesktop
+  if (patch.remoteDesktop?.shortcuts)
+    rd.shortcuts = { ...structuredClone(current.remoteDesktop.shortcuts), ...rd.shortcuts }
   if (patch.notifications?.sounds) {
     edit('notifications').sounds = {
       ...current.notifications.sounds,

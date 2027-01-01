@@ -498,6 +498,17 @@ export class RemoteDesktopHostService {
     this.windowGates.clear()
   }
 
+  isWatchingOnly(deviceId: string): boolean {
+    let watching = false
+    for (const viewer of this.viewers.values()) {
+      if (viewer.caller.deviceId !== deviceId || viewer.caller.kind === 'agent' || viewer.closing)
+        continue
+      if (viewer.mode === 'control') return false
+      watching = true
+    }
+    return watching
+  }
+
   /** Returns the current host status snapshot (safe to expose to local UI and paired owner devices). */
   getStatus(): RemoteDesktopHostStatus {
     const settings = this.deps.getSettings()
@@ -2312,6 +2323,7 @@ export class RemoteDesktopHostService {
           this.pluginState.capabilities,
           sink,
           this.privacy.cover.supported,
+          this.platform === 'darwin',
           this.clipboard?.images,
         ),
         clipboard: targetViewer.clipboard && this.sharesClipboard(),
@@ -2813,7 +2825,12 @@ export class RemoteDesktopHostService {
       width: viewer.width,
       height: viewer.height,
       activeController: this.activeControllerInfo(),
-      capabilities: viewerCapabilities(this.pluginState.capabilities),
+      capabilities: viewerCapabilities(
+        this.pluginState.capabilities,
+        null,
+        false,
+        this.platform === 'darwin',
+      ),
     }
   }
 
@@ -3123,6 +3140,7 @@ export class RemoteDesktopHostService {
               this.pluginState.capabilities,
               viewer.dataLaneControl,
               this.privacy.cover.supported,
+              this.platform === 'darwin',
               this.clipboard?.images,
             ),
             clipboard: viewer.clipboard && this.sharesClipboard(),

@@ -74,6 +74,7 @@ export function viewerCapabilities(
   capabilities: string[],
   sink?: DataLaneOutputSink | null,
   privacy = false,
+  literal = false,
   images = false,
 ): string[] {
   const offered = capabilities.filter(
@@ -82,6 +83,7 @@ export function viewerCapabilities(
       name !== 'clipboard.image' &&
       name !== REMOTE_DESKTOP_PRIVACY_CAPABILITY &&
       name !== 'screen.cover' &&
+      name !== 'input.literal' &&
       name !== 'audio.capture' &&
       name !== 'audio.listen' &&
       name !== AUDIO_MUTE &&
@@ -94,6 +96,7 @@ export function viewerCapabilities(
   if (sink?.files && images) offered.push(FILE_CAPABILITY)
   if (sink && images) offered.push('clipboard.image')
   if (sink && privacy) offered.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
+  if (literal) offered.push('input.literal')
   return offered
 }
 
