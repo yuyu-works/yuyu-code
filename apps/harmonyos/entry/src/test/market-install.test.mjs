@@ -627,3 +627,52 @@ test('folder workflows list large directories via fs.listDir, explain truncation
     assert.equal(page.errorText, 'Permission denied');
   }
 });
+
+
+test('Windows bare drive letter in workflow folder input lists drive root while other paths stay unchanged', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  const { MarketplaceAddFolderSheet } = load('components/MarketplaceAddSheets.ets', {
+    ...market, ...kit, HostCallError, ...load('theme/MarketplaceStrings.ets', kit), scaledFont: n => n, MONO_FONT_FAMILY: 'mono',
+  });
+
+  // 1. Windows host with bare drive letter "C:" or "d:" queries "C:\" / "d:\" and joins root path.
+  for (const [input, expected] of [['C:', 'C:\\'], ['d:', 'd:\\']]) {
+    const { store } = setup();
+    const seen = [];
+    store.requestHost = async (_host, method, params) => {
+      seen.push([method, params.path]);
+      if (method === 'fs.listDir') {
+        return { path: '', entries: [{ name: 'workflow.yaml', kind: 'file' }], truncated: false };
+      }
+      return { kind: 'text', path: params.path, text: 'format: 2\n' };
+    };
+    const page = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+      hostId: 'A', windows: true, folderPath: input, kind: 'workflow', store, strings: { language: 'en' }, palette: {},
+    });
+    await page.handleContinue();
+    assert.deepEqual(seen, [['fs.listDir', expected]], input);
+    assert.equal(page.workflowPath, expected + 'workflow.yaml', input);
+  }
+
+  // 2. Other Windows paths and non-Windows "C:" stay as entered.
+  for (const [windows, input] of [
+    [true, 'C:\\'],
+    [true, 'C:/'],
+    [true, 'C:\\flows'],
+    [true, 'C:sub'],
+    [false, 'C:'],
+  ]) {
+    const { store } = setup();
+    const seen = [];
+    store.requestHost = async (_host, method, params) => {
+      seen.push([method, params.path]);
+      return { path: params.path, entries: [{ name: 'workflow.yaml', kind: 'file' }], truncated: false };
+    };
+    const page = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+      hostId: 'A', windows, folderPath: input, kind: 'workflow', store, strings: { language: 'en' }, palette: {},
+    });
+    await page.handleContinue();
+    assert.deepEqual(seen, [['fs.listDir', input]], `${windows}:${input}`);
+  }
+});
