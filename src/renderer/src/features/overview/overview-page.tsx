@@ -68,6 +68,7 @@ const OVERVIEW_ROWS_GLIDE = rowGlide(
 )
 
 const FILTER_ORDER: readonly OverviewFilterKind[] = ['all', 'flow', 'chat', 'bot', 'time']
+const EAGER_ROWS = 30
 
 export default function OverviewPage() {
   const { t, i18n } = useTranslation('overview')
@@ -194,14 +195,29 @@ export default function OverviewPage() {
     setStopTargets([target])
   }, [])
 
-  const rowTimeLabels = useMemo<OverviewRowTimeLabels>(
-    () => ({
+  const rowTimeLabels = useMemo<OverviewRowTimeLabels>(() => {
+    const minutesCache = new Map<number, string>()
+    const hoursCache = new Map<number, string>()
+    return {
       justNow: t('overview.time.justNow'),
-      minutes: (count) => t('overview.time.minutes', { count }),
-      hours: (count) => t('overview.time.hours', { count }),
-    }),
-    [t],
-  )
+      minutes: (count) => {
+        let label = minutesCache.get(count)
+        if (label === undefined) {
+          label = t('overview.time.minutes', { count })
+          minutesCache.set(count, label)
+        }
+        return label
+      },
+      hours: (count) => {
+        let label = hoursCache.get(count)
+        if (label === undefined) {
+          label = t('overview.time.hours', { count })
+          hoursCache.set(count, label)
+        }
+        return label
+      },
+    }
+  }, [t])
 
   const hasFlowRows = useMemo(
     () =>
@@ -585,183 +601,198 @@ export default function OverviewPage() {
                     )}
                   </div>
                 ) : (
-                  <>
-                    {model.groups.map((group) => {
-                      const shut = Boolean(foldedProjects[group.key])
-                      const heading = group.isNoProject
-                        ? t('overview.noProject')
-                        : (group.name ?? t('overview.noProject'))
-                      return (
-                        <section
-                          key={group.key}
-                          className="k-ov-group"
-                          data-shut={shut ? '' : undefined}
-                          aria-label={heading}
-                        >
-                          <button
-                            type="button"
-                            className="k-ov-gh"
-                            aria-expanded={!shut}
-                            onClick={() => toggleProject(group.key)}
-                          >
-                            <Icon icon={ArrowDown01Icon} size={13} stroke={2} />
-                            <b dir="auto">{heading}</b>
-                            <span>{group.items.length}</span>
-                            {shut && group.waitingCount > 0 && (
-                              <em>{t('overview.group.waiting', { count: group.waitingCount })}</em>
-                            )}
-                            {shut && group.runningCount > 0 && (
-                              <small>
-                                {t('overview.group.running', { count: group.runningCount })}
-                              </small>
-                            )}
-                          </button>
-
-                          {!shut &&
-                            group.items.map((item, idx) => {
-                              const picked = pickMode && pickedSet.has(item.key)
-                              const prev = idx > 0 ? group.items[idx - 1]! : null
-                              const prevHasOpenSubs =
-                                prev !== null &&
-                                Boolean(expandedSubs[prev.key]) &&
-                                prev.subsessions.length > 0
-                              const selfHasOpenSubs =
-                                Boolean(expandedSubs[item.key]) && item.subsessions.length > 0
-                              const pickPrev =
-                                picked &&
-                                prev !== null &&
-                                !prevHasOpenSubs &&
-                                pickedSet.has(prev.key)
-                              const pickNext =
-                                picked &&
-                                !selfHasOpenSubs &&
-                                idx + 1 < group.items.length &&
-                                pickedSet.has(group.items[idx + 1]!.key)
-                              return (
-                                <OverviewRow
-                                  key={item.key}
-                                  item={item}
-                                  selected={selectedItem?.key === item.key}
-                                  selectedStepId={
-                                    selectedItem?.key === item.key ? selectedStepId : null
-                                  }
-                                  pickMode={pickMode}
-                                  picked={picked}
-                                  pickPrev={pickPrev}
-                                  pickNext={pickNext}
-                                  subsExpanded={Boolean(expandedSubs[item.key])}
-                                  paneOpen={selectedItem !== null}
-                                  narrow={narrow}
-                                  showHost={model.showHost}
-                                  pcLabel={model.showHost ? hostName(item.hostId) : null}
-                                  expandedFlowMode={kind === 'flow'}
-                                  flowStripWidth={item.kind === 'flow' ? flowStripWidth : undefined}
-                                  stopping={stoppingKeys.has(item.key)}
-                                  t={t}
-                                  timeText={formatOverviewRowTime(
-                                    item.updatedAt,
-                                    i18n.language,
-                                    now,
-                                    item.kind === 'time',
-                                    rowTimeLabels,
-                                  )}
-                                  onSelect={handleSelectRow}
-                                  onSelectStep={handleSelectStep}
-                                  onTogglePick={togglePicked}
-                                  onToggleSubs={toggleSubs}
-                                  onRequestStop={handleRequestStop}
-                                  onRequestDelete={setDeleteTarget}
-                                />
-                              )
-                            })}
-                        </section>
-                      )
-                    })}
-
-                    {/* Idle ordinary sessions foldable section under Sessions filter */}
-                    {kind === 'chat' && model.idleSessions.length > 0 && (
-                      <section
-                        className="k-ov-group k-ov-group--idle"
-                        data-shut={!idleExpanded ? '' : undefined}
-                        aria-label={t('overview.idleSessions')}
-                      >
-                        <button
-                          type="button"
-                          className="k-ov-gh"
-                          aria-expanded={idleExpanded}
-                          onClick={() => setIdleExpanded(!idleExpanded)}
-                        >
-                          <Icon icon={ArrowDown01Icon} size={13} stroke={2} />
-                          <b>{t('overview.idleSessions')}</b>
-                          <span>{model.idleSessions.length}</span>
-                        </button>
-                        {idleExpanded &&
-                          model.idleSessions.map((item, idx) => {
-                            const picked = pickMode && pickedSet.has(item.key)
-                            const prev = idx > 0 ? model.idleSessions[idx - 1]! : null
-                            const prevHasOpenSubs =
-                              prev !== null &&
-                              Boolean(expandedSubs[prev.key]) &&
-                              prev.subsessions.length > 0
-                            const selfHasOpenSubs =
-                              Boolean(expandedSubs[item.key]) && item.subsessions.length > 0
-                            const pickPrev =
-                              picked &&
-                              prev !== null &&
-                              !prevHasOpenSubs &&
-                              pickedSet.has(prev.key)
-                            const pickNext =
-                              picked &&
-                              !selfHasOpenSubs &&
-                              idx + 1 < model.idleSessions.length &&
-                              pickedSet.has(model.idleSessions[idx + 1]!.key)
-                            return (
-                              <OverviewRow
-                                key={item.key}
-                                item={item}
-                                selected={selectedItem?.key === item.key}
-                                selectedStepId={null}
-                                pickMode={pickMode}
-                                picked={picked}
-                                pickPrev={pickPrev}
-                                pickNext={pickNext}
-                                subsExpanded={Boolean(expandedSubs[item.key])}
-                                paneOpen={selectedItem !== null}
-                                narrow={narrow}
-                                showHost={model.showHost}
-                                pcLabel={model.showHost ? hostName(item.hostId) : null}
-                                expandedFlowMode={false}
-                                stopping={stoppingKeys.has(item.key)}
-                                t={t}
-                                timeText={formatOverviewRowTime(
-                                  item.updatedAt,
-                                  i18n.language,
-                                  now,
-                                  false,
-                                  rowTimeLabels,
+                  (() => {
+                    let visibleIndex = 0
+                    return (
+                      <>
+                        {model.groups.map((group) => {
+                          const shut = Boolean(foldedProjects[group.key])
+                          const heading = group.isNoProject
+                            ? t('overview.noProject')
+                            : (group.name ?? t('overview.noProject'))
+                          return (
+                            <section
+                              key={group.key}
+                              className="k-ov-group"
+                              data-shut={shut ? '' : undefined}
+                              aria-label={heading}
+                            >
+                              <button
+                                type="button"
+                                className="k-ov-gh"
+                                aria-expanded={!shut}
+                                onClick={() => toggleProject(group.key)}
+                              >
+                                <Icon icon={ArrowDown01Icon} size={13} stroke={2} />
+                                <b dir="auto">{heading}</b>
+                                <span>{group.items.length}</span>
+                                {shut && group.waitingCount > 0 && (
+                                  <em>
+                                    {t('overview.group.waiting', { count: group.waitingCount })}
+                                  </em>
                                 )}
-                                onSelect={handleSelectRow}
-                                onSelectStep={handleSelectStep}
-                                onTogglePick={togglePicked}
-                                onToggleSubs={toggleSubs}
-                                onRequestStop={handleRequestStop}
-                                onRequestDelete={setDeleteTarget}
-                              />
-                            )
-                          })}
-                      </section>
-                    )}
+                                {shut && group.runningCount > 0 && (
+                                  <small>
+                                    {t('overview.group.running', { count: group.runningCount })}
+                                  </small>
+                                )}
+                              </button>
 
-                    {/* Collapsed quiet projects footer line */}
-                    {kind === 'all' && model.quietProjectsCount > 0 && (
-                      <div className="k-ov-rest">
-                        <Icon icon={Folder01Icon} size={15} stroke={1.7} />
-                        <span>
-                          {t('overview.quietProjects', { count: model.quietProjectsCount })}
-                        </span>
-                      </div>
-                    )}
-                  </>
+                              {!shut &&
+                                group.items.map((item, idx) => {
+                                  const picked = pickMode && pickedSet.has(item.key)
+                                  const prev = idx > 0 ? group.items[idx - 1]! : null
+                                  const prevHasOpenSubs =
+                                    prev !== null &&
+                                    Boolean(expandedSubs[prev.key]) &&
+                                    prev.subsessions.length > 0
+                                  const selfHasOpenSubs =
+                                    Boolean(expandedSubs[item.key]) && item.subsessions.length > 0
+                                  const pickPrev =
+                                    picked &&
+                                    prev !== null &&
+                                    !prevHasOpenSubs &&
+                                    pickedSet.has(prev.key)
+                                  const pickNext =
+                                    picked &&
+                                    !selfHasOpenSubs &&
+                                    idx + 1 < group.items.length &&
+                                    pickedSet.has(group.items[idx + 1]!.key)
+                                  const eager = visibleIndex < EAGER_ROWS
+                                  visibleIndex += 1
+                                  return (
+                                    <OverviewRow
+                                      key={item.key}
+                                      item={item}
+                                      eager={eager}
+                                      selected={selectedItem?.key === item.key}
+                                      selectedStepId={
+                                        selectedItem?.key === item.key ? selectedStepId : null
+                                      }
+                                      pickMode={pickMode}
+                                      picked={picked}
+                                      pickPrev={pickPrev}
+                                      pickNext={pickNext}
+                                      subsExpanded={Boolean(expandedSubs[item.key])}
+                                      paneOpen={selectedItem !== null}
+                                      narrow={narrow}
+                                      showHost={model.showHost}
+                                      pcLabel={model.showHost ? hostName(item.hostId) : null}
+                                      expandedFlowMode={kind === 'flow'}
+                                      flowStripWidth={
+                                        item.kind === 'flow' ? flowStripWidth : undefined
+                                      }
+                                      stopping={stoppingKeys.has(item.key)}
+                                      t={t}
+                                      timeText={formatOverviewRowTime(
+                                        item.updatedAt,
+                                        i18n.language,
+                                        now,
+                                        item.kind === 'time',
+                                        rowTimeLabels,
+                                      )}
+                                      onSelect={handleSelectRow}
+                                      onSelectStep={handleSelectStep}
+                                      onTogglePick={togglePicked}
+                                      onToggleSubs={toggleSubs}
+                                      onRequestStop={handleRequestStop}
+                                      onRequestDelete={setDeleteTarget}
+                                    />
+                                  )
+                                })}
+                            </section>
+                          )
+                        })}
+
+                        {/* Idle ordinary sessions foldable section under Sessions filter */}
+                        {kind === 'chat' && model.idleSessions.length > 0 && (
+                          <section
+                            className="k-ov-group k-ov-group--idle"
+                            data-shut={!idleExpanded ? '' : undefined}
+                            aria-label={t('overview.idleSessions')}
+                          >
+                            <button
+                              type="button"
+                              className="k-ov-gh"
+                              aria-expanded={idleExpanded}
+                              onClick={() => setIdleExpanded(!idleExpanded)}
+                            >
+                              <Icon icon={ArrowDown01Icon} size={13} stroke={2} />
+                              <b>{t('overview.idleSessions')}</b>
+                              <span>{model.idleSessions.length}</span>
+                            </button>
+                            {idleExpanded &&
+                              model.idleSessions.map((item, idx) => {
+                                const picked = pickMode && pickedSet.has(item.key)
+                                const prev = idx > 0 ? model.idleSessions[idx - 1]! : null
+                                const prevHasOpenSubs =
+                                  prev !== null &&
+                                  Boolean(expandedSubs[prev.key]) &&
+                                  prev.subsessions.length > 0
+                                const selfHasOpenSubs =
+                                  Boolean(expandedSubs[item.key]) && item.subsessions.length > 0
+                                const pickPrev =
+                                  picked &&
+                                  prev !== null &&
+                                  !prevHasOpenSubs &&
+                                  pickedSet.has(prev.key)
+                                const pickNext =
+                                  picked &&
+                                  !selfHasOpenSubs &&
+                                  idx + 1 < model.idleSessions.length &&
+                                  pickedSet.has(model.idleSessions[idx + 1]!.key)
+                                const eager = visibleIndex < EAGER_ROWS
+                                visibleIndex += 1
+                                return (
+                                  <OverviewRow
+                                    key={item.key}
+                                    item={item}
+                                    eager={eager}
+                                    selected={selectedItem?.key === item.key}
+                                    selectedStepId={null}
+                                    pickMode={pickMode}
+                                    picked={picked}
+                                    pickPrev={pickPrev}
+                                    pickNext={pickNext}
+                                    subsExpanded={Boolean(expandedSubs[item.key])}
+                                    paneOpen={selectedItem !== null}
+                                    narrow={narrow}
+                                    showHost={model.showHost}
+                                    pcLabel={model.showHost ? hostName(item.hostId) : null}
+                                    expandedFlowMode={false}
+                                    stopping={stoppingKeys.has(item.key)}
+                                    t={t}
+                                    timeText={formatOverviewRowTime(
+                                      item.updatedAt,
+                                      i18n.language,
+                                      now,
+                                      false,
+                                      rowTimeLabels,
+                                    )}
+                                    onSelect={handleSelectRow}
+                                    onSelectStep={handleSelectStep}
+                                    onTogglePick={togglePicked}
+                                    onToggleSubs={toggleSubs}
+                                    onRequestStop={handleRequestStop}
+                                    onRequestDelete={setDeleteTarget}
+                                  />
+                                )
+                              })}
+                          </section>
+                        )}
+
+                        {/* Collapsed quiet projects footer line */}
+                        {kind === 'all' && model.quietProjectsCount > 0 && (
+                          <div className="k-ov-rest">
+                            <Icon icon={Folder01Icon} size={15} stroke={1.7} />
+                            <span>
+                              {t('overview.quietProjects', { count: model.quietProjectsCount })}
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    )
+                  })()
                 )}
                 <HostCardSlot
                   slot="overview.card"

@@ -59,11 +59,7 @@ import {
 } from '@renderer/features/inbox/request-actions'
 import { buildRoutineFailureRunSpecs } from '@renderer/features/inbox/routine-runs-model'
 import { useInboxNote } from '@renderer/features/inbox/use-inbox-note'
-import {
-  formatInboxDetailTime,
-  formatInboxTime,
-  formatLaterTime,
-} from '@renderer/features/inbox/time-format'
+import { formatInboxDetailTime, formatLaterTime } from '@renderer/features/inbox/time-format'
 import {
   openRequestSession,
   refreshSessionRequests,
@@ -78,6 +74,7 @@ import { NeedCards } from '@renderer/features/tasks/needs'
 import { openWaitingTeamTask } from '@renderer/features/team/tasks/tasks-nav'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { host } from '@renderer/lib/host'
+import { hasNearObserver, observeNear } from '@renderer/lib/near'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -90,6 +87,7 @@ import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { openArtifact, openRoutine, openSession } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import type { OverviewInboxItem, OverviewInboxModel } from './overview-inbox-model'
+import { formatOverviewCompactTime } from './overview-round'
 import { canReadOverview, useOverviewForeground } from './use-overview-foreground'
 import './overview-inbox.css'
 
@@ -102,6 +100,7 @@ const INBOX_LIST_GLIDE = rowGlide(
 )
 const THIS_WORK_GLIDE = rowGlide('.k-ib-att')
 const REQUEST_UNDO_MS = 4_000
+const EAGER_ROWS = 30
 
 function InboxItemMark({
   item,
@@ -139,6 +138,7 @@ function InboxItemMark({
 
 const InboxListRow = memo(function InboxListRow({
   item,
+  eager,
   selected,
   timeText,
   unreadLabel,
@@ -146,16 +146,32 @@ const InboxListRow = memo(function InboxListRow({
   onActivate,
 }: {
   item: OverviewInboxItem
+  eager: boolean
   selected: boolean
   timeText: string
   unreadLabel: string
   mutedLabel: string
   onActivate: (item: OverviewInboxItem) => void
 }) {
+  const rowRef = useRef<HTMLButtonElement>(null)
+  const [filled, setFilled] = useState(() => eager || selected || !hasNearObserver())
+
+  if (!filled && (eager || selected)) {
+    setFilled(true)
+  }
+
+  useEffect(() => {
+    if (filled) return
+    const el = rowRef.current
+    if (!el) return
+    return observeNear(el, () => setFilled(true))
+  }, [filled])
+
   const isWaiting = item.group === 'waiting'
   const isUnreadNews = item.group === 'news' && item.isUnread && !item.isMuted
   return (
     <button
+      ref={rowRef}
       type="button"
       className="k-ib-row k-oi-row"
       aria-current={selected ? 'true' : undefined}
@@ -164,30 +180,43 @@ const InboxListRow = memo(function InboxListRow({
       data-kind={item.visualKind}
       data-wait={isWaiting ? '' : undefined}
       data-new={isUnreadNews ? '' : undefined}
-      onClick={() => onActivate(item)}
+      onPointerEnter={!filled ? () => setFilled(true) : undefined}
+      onFocus={!filled ? () => setFilled(true) : undefined}
+      onClick={() => {
+        if (!filled) setFilled(true)
+        onActivate(item)
+      }}
     >
-      <span className="k-oi-row__who" aria-hidden="true">
-        <InboxItemMark item={item} size={19} botSize={26} />
-      </span>
-      <span className="k-oi-row__m">
-        <span className="k-oi-row__top">
-          {isUnreadNews && <i className="k-oi-dot" aria-label={unreadLabel} />}
-          <b className="k-oi-row__title" dir="auto" title={item.headline}>
-            {item.headline}
-          </b>
-          {timeText && <time className="k-oi-row__time">{timeText}</time>}
-        </span>
-        <span className="k-oi-row__bot">
-          <small className="k-oi-row__sub" dir="auto" title={item.subtitle}>
-            {item.subtitle}
-          </small>
-          {item.isMuted ? (
-            <span className="k-oi-mute" aria-label={mutedLabel}>
-              <Glyph icon={NotificationOff01Icon} size={13} />
+      {filled ? (
+        <>
+          <span className="k-oi-row__who" aria-hidden="true">
+            <InboxItemMark item={item} size={19} botSize={26} />
+          </span>
+          <span className="k-oi-row__m">
+            <span className="k-oi-row__top">
+              {isUnreadNews && <i className="k-oi-dot" aria-label={unreadLabel} />}
+              <b className="k-oi-row__title" dir="auto" title={item.headline}>
+                {item.headline}
+              </b>
+              {timeText && <time className="k-oi-row__time">{timeText}</time>}
             </span>
-          ) : null}
-        </span>
-      </span>
+            <span className="k-oi-row__bot">
+              <small className="k-oi-row__sub" dir="auto" title={item.subtitle}>
+                {item.subtitle}
+              </small>
+              {item.isMuted ? (
+                <span className="k-oi-mute" aria-label={mutedLabel}>
+                  <Glyph icon={NotificationOff01Icon} size={13} />
+                </span>
+              ) : null}
+            </span>
+          </span>
+        </>
+      ) : (
+        <b className="k-oi-row__title" dir="auto" title={item.headline}>
+          {item.headline}
+        </b>
+      )}
     </button>
   )
 })
@@ -702,16 +731,26 @@ export function OverviewInboxView({
     )
   }
 
-  const renderRow = (item: OverviewInboxItem) => {
+  const nowDate = new Date(now)
+  const todayStart = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate(),
+  ).getTime()
+  const nowYear = nowDate.getFullYear()
+  const renderRow = (item: OverviewInboxItem, displayIndex: number) => {
+    const isCurrent = selectedItem?.key === item.key
+    const eager = displayIndex < EAGER_ROWS || isCurrent
     const timeText =
       item.isSnoozed && item.laterAt
         ? t('inbox.later.badge', { when: formatLaterTime(item.laterAt, i18n.language, now) })
-        : formatInboxTime(item.timestamp, i18n.language, now)
+        : formatOverviewCompactTime(item.timestamp, i18n.language, now, todayStart, nowYear)
     return (
       <InboxListRow
         key={item.key}
         item={item}
-        selected={!narrow && selectedItem?.key === item.key}
+        eager={eager}
+        selected={!narrow && isCurrent}
         timeText={timeText}
         unreadLabel={unreadLabel}
         mutedLabel={mutedLabel}
@@ -741,7 +780,7 @@ export function OverviewInboxView({
                 <em className="k-oi-g__count">{model.waiting.length}</em>
               </span>
             </h2>
-            {model.waiting.map(renderRow)}
+            {model.waiting.map((item, idx) => renderRow(item, idx))}
           </section>
         )}
 
@@ -758,7 +797,7 @@ export function OverviewInboxView({
                 </button>
               )}
             </h2>
-            {model.news.map(renderRow)}
+            {model.news.map((item, idx) => renderRow(item, model.waiting.length + idx))}
           </section>
         )}
 
@@ -776,7 +815,10 @@ export function OverviewInboxView({
                 <Icon icon={ArrowDown01Icon} size={12} stroke={2} />
               </button>
             </h2>
-            {!seenCollapsed && model.seen.map(renderRow)}
+            {!seenCollapsed &&
+              model.seen.map((item, idx) =>
+                renderRow(item, model.waiting.length + model.news.length + idx),
+              )}
           </section>
         )}
       </div>

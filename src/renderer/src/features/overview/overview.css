@@ -847,6 +847,14 @@
   scrollbar-width: none;
 }
 
+.k-ov-strip:empty {
+  min-height: 28px;
+}
+
+.k-ov-strip:empty[data-expanded] {
+  min-height: 50px;
+}
+
 .k-ov-strip::-webkit-scrollbar {
   display: none;
 }
