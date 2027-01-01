@@ -498,10 +498,11 @@ export async function installSkill(
     return { skill, at: Date.now() }
   }
 
-  async function current(id: string) {
+  async function current(id: string, retry = false) {
     // A first install isn't saved yet. A remote settings event can trail the add reply.
     const local =
-      window.kettu.client !== 'web' && (scope.hostId === null || source.kind === 'local')
+      window.kettu.client !== 'web' &&
+      ((!retry && scope.hostId === null) || source.kind === 'local')
     const skills = local ? keptSkills(scope) : (await readMarketplace(scope, 'fresh')).skills
     return skills.find((s) => s.id === id)
   }
@@ -512,9 +513,13 @@ export async function installSkill(
     if (market.getState().busy.includes(busy)) return false
     setBusy(market, busy, true)
     try {
+      const retry = !!added
       added ??= await download()
-      let had = await current(added.skill.id)
-      if (!had && Date.now() - added.at > UNSAVED_SKILL_MS) {
+      let had = await current(added.skill.id, retry)
+      if (
+        (retry && had && had.version !== added.skill.version) ||
+        (!had && Date.now() - added.at > UNSAVED_SKILL_MS)
+      ) {
         added = undefined
         added = await download()
         had = await current(added.skill.id)
@@ -1016,15 +1021,21 @@ async function updateSkillFiles(
     if (keys.some((key) => market.getState().busy.includes(key))) return 'skipped'
     for (const key of keys) setBusy(market, key, true)
     try {
+      let current: MarketSkill | undefined
+      if (fresh) {
+        // The host saves an installed skill with its files. A rollback may have replaced both.
+        current = (await readMarketplace(scope, 'fresh')).skills.find((s) => s.id === kept.id)
+        if (current?.version !== fresh.version) fresh = undefined
+      }
       if (!fresh) {
         if (source.kind === 'catalog') {
           const repoId = kept.id.split(':')[0]
           if (repoId) await market.getState().loadSkillRepository(repoId, true)
         }
         fresh = await scope.request('market.addSkill', { source })
+        current = keptSkills(scope).find((s) => s.id === kept.id)
+        if (current) await editSkills(scope, { put: [servedAs(fresh, current)] })
       }
-      const current = keptSkills(scope).find((s) => s.id === kept.id)
-      if (current) await editSkills(scope, { put: [servedAs(fresh, current)] })
       clearSkillUpdate(market, kept.id)
       if (community) communityChanged(scope)
       if (!current) return 'skipped'

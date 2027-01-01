@@ -17569,6 +17569,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           id: source === 'github' ? githubNotes.id : 'kettu:abcdefghij',
         }
         const fresh = { ...kept, version: '2', on: true, agents: 'all' }
+        // The settings event is still on its way, but the host has already saved the update.
+        const get = vi.fn(async () => ({ marketplace: { skills: [{ ...kept, version: '2' }] } }))
+        Object.assign(window.kettu, { settings: { get } })
         const { settings } = scope.useSettingsStore.getState()
         const update = vi
           .fn()
@@ -17580,17 +17583,87 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         })
         hostMock.mockImplementation(async (method) => (method === 'market.addSkill' ? fresh : {}))
         expect(await updateManagedSkill(scope, kept)).toBe('failed')
+        expect(get).not.toHaveBeenCalled()
         expect(scope.useMarketplaceStore.getState().busy).toEqual([])
         toastMock.mock.calls[0]![1].onClick()
         await vi.advanceTimersByTimeAsync(0)
+        expect(get).toHaveBeenCalledExactlyOnceWith('fresh')
         expect(hostMock.mock.calls.filter(([method]) => method === 'market.addSkill')).toHaveLength(
           1,
         )
-        expect(update).toHaveBeenCalledTimes(2)
-        expect(update).toHaveBeenLastCalledWith({
+        expect(update).toHaveBeenCalledExactlyOnceWith({
           marketplace: { skillsEdit: { put: [{ ...kept, version: '2' }] } },
         })
+        expect(toastMock.mock.calls.at(-1)![2].tone).toBe('success')
         expect(scope.useMarketplaceStore.getState().busy).toEqual([])
+      },
+    )
+
+    it.each(['update', 'reinstall', 'reinstall without rollback'])(
+      'retries a skill against the current files after a failed settings write (%s)',
+      async (mode) => {
+        const { LOCAL_SCOPE: scope } = await import('./host-scope')
+        const { installSkill, updateManagedSkill, rollBackSkill } =
+          await import('@renderer/features/marketplace/actions')
+        const { id, origin } = githubNotes
+        const reinstall = mode !== 'update'
+        const rollback = mode !== 'reinstall without rollback'
+        let saved = githubNotes
+        let files = saved.version
+        const get = async () => ({ marketplace: { skills: [saved] } })
+        Object.assign(window.kettu, { settings: { get } })
+        const { settings } = scope.useSettingsStore.getState()
+        const update = vi
+          .fn(async ({ marketplace }: import('@shared/settings').SettingsPatch) => {
+            saved = marketplace!.skillsEdit!.put![0]!
+          })
+          .mockRejectedValueOnce(new Error('offline'))
+        scope.useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...settings.marketplace, skills: [saved] } },
+          update,
+        })
+        let downloads = 0
+        hostMock.mockImplementation(async (method) => {
+          if (method === 'market.addSkill') {
+            files = ++downloads === 1 ? '2' : '3'
+            saved = { ...saved, version: files }
+            return saved
+          }
+          if (method === 'market.rollBackSkill') {
+            files = githubNotes.version
+            saved = githubNotes
+            return saved
+          }
+          if (method === 'market.skillUsage')
+            return { trackedSince: 0, usage: {}, recentUpdates: [] }
+          if (method === 'market.checkSkillUpdates') return { updates: [] }
+          throw Error(method)
+        })
+        if (reinstall) {
+          expect(
+            await installSkill(scope, { kind: 'github', url: origin }, ['claude-code'], id, {
+              agentsPicked: true,
+            }),
+          ).toBe(false)
+        } else expect(await updateManagedSkill(scope, githubNotes)).toBe('failed')
+        expect(downloads).toBe(1)
+        expect(update).toHaveBeenCalledOnce()
+        const retry = toastMock.mock.calls[0]![1]
+        // This window has seen the update, but not the rollback in the other window.
+        scope.useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...settings.marketplace, skills: [saved] } },
+        })
+        if (rollback) expect(await rollBackSkill(scope, id)).toBe(true)
+        retry.onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(downloads).toBe(rollback ? 2 : 1)
+        expect(files).toBe(rollback ? '3' : '2')
+        expect(saved).toEqual({
+          ...githubNotes,
+          version: files,
+          agents: reinstall ? ['claude-code'] : githubNotes.agents,
+        })
+        expect(toastMock.mock.calls.at(-1)![2].tone).toBe('success')
       },
     )
 
@@ -17654,7 +17727,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           }
         } else expect(ok).toBe(true)
         expect(hostMock.mock.calls.filter(([method]) => method === 'market.addSkill')).toHaveLength(
-          1,
+          mode === 'offline' ? 2 : 1,
         )
         expect(update).toHaveBeenCalledExactlyOnceWith({
           marketplace: { skillsEdit: { put: [{ ...current, version: '2' }] } },
