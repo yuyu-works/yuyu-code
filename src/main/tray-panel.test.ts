@@ -346,4 +346,45 @@ describe('TrayPanel window creation and browser-window-created exclusion (#8302)
       vi.useRealTimers()
     }
   })
+
+  it('syncs user presence on load and reshow and triggers onShow recheck', () => {
+    vi.useFakeTimers()
+    try {
+      let present = false
+      const onShow = vi.fn(() => {
+        present = true
+      })
+      const panel = new TrayPanel({
+        systemLocale: 'en',
+        open: vi.fn(),
+        quit: vi.fn(),
+        toggle: vi.fn(),
+        onShow,
+        isUserPresent: () => present,
+      })
+      const icon = { x: 800, y: 0, width: 24, height: 22 }
+
+      panel.toggle(icon)
+      const win = state.windows[0]!
+      expect(onShow).toHaveBeenCalledTimes(1)
+      win.webContents.emit('did-finish-load')
+      expect(win.webContents.send).toHaveBeenCalledWith('app:presence', true)
+
+      panel.resize(240)
+      win.visible = true
+      panel.hide()
+      win.visible = false
+      win.webContents.send.mockClear()
+
+      present = false
+      vi.advanceTimersByTime(400)
+      panel.toggle(icon)
+      expect(onShow).toHaveBeenCalledTimes(2)
+      expect(win.webContents.send).toHaveBeenCalledWith('tray:shown', null)
+      expect(win.webContents.send).toHaveBeenCalledWith('app:presence', true)
+      panel.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
