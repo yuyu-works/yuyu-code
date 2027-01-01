@@ -131,7 +131,9 @@ class RemoteDesktopClipboardShare(
     private var pendingText: MuxStream.Frame? = null
 
     private val images = scope?.let {
-        RemoteDesktopClipTransfer(it, phone, { !screenLocked && active() }, say, progress) { stamp ->
+        RemoteDesktopClipTransfer(
+            it, phone, { !screenLocked && active() }, say, progress, missed = { stamp -> older = stamp },
+        ) { stamp ->
             clearComing()
             both = stamp
             sameText = null
@@ -201,6 +203,12 @@ class RemoteDesktopClipboardShare(
      * or cut, a text that came from there, or what [reset] kept.
      */
     private var outdated: Long? = null
+
+    /**
+     * What was here when a copy from there could not be put here. The computer's own stays newer until
+     * something else is copied here, whatever happens to the connection in between.
+     */
+    private var older: Long? = null
 
     private var comingId = -1L
     private var comingParts = 0
@@ -274,7 +282,8 @@ class RemoteDesktopClipboardShare(
         val here = target == focus
         if (held == null || physical && held.sensitive) return !here
         val stamp = held.stamp
-        if (physical && stamp == outdated) return !here
+        // A lock screen still takes what is here, since it is typed and replaces nothing there.
+        if (!screenLocked && stamp == older || physical && stamp == outdated) return !here
         if (held.text.isEmpty()) {
             if (held.sensitive || !canPasteImages || stamp == both) return !here
             val load = held.image ?: return !here
@@ -341,6 +350,7 @@ class RemoteDesktopClipboardShare(
             forgetPendingText()
             sameText?.let { outdated = it }
         } else {
+            stamp?.let { older = it }
             say(if (taken) Notice.DROPPED else Notice.NOT_TAKEN)
         }
     }

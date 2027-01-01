@@ -112,6 +112,10 @@ class RemoteDesktopClipTransferTest {
             published: (Long?) -> Unit,
         ): Boolean {
             writes++
+            if (dropsWrites) {
+                published(stamp)
+                return true
+            }
             withContext(NonCancellable) { storing?.await() }
             stored = true
             fun publish(): Boolean {
@@ -325,13 +329,28 @@ class RemoteDesktopClipTransferTest {
     }
 
     @Test
-    fun aCopyTheSystemDropsLeavesWhatIsHereToBeSent() = exercise {
-        text = "here"
+    fun aCopyTheSystemDropsIsPastedThereUntilSomethingElseIsCopiedHere() = exercise {
         dropsWrites = true
-        share.receive(RemoteDesktopClipboardPart(1, 0, 1, "there"))
+        val copies = listOf<suspend () -> Unit>(
+            { share.receive(RemoteDesktopClipboardPart(1, 0, 1, "there")) },
+            {
+                offer(7)
+                clip.write(ClipFrame(ClipFrame.CONTENT, 7, 0, png).encode())
+                while (writes == 0) delay(1)
+            },
+        )
+        for (copy in copies) {
+            text = "here"
+            phone.stamp++
+            copy()
+            assertFalse(share.paste(physical = true))
+            assertFalse(share.paste())
+            text = "newer"
+            phone.stamp++
+            assertTrue(share.paste())
+            expectText("newer")
+        }
         assertEquals(listOf(RemoteDesktopClipboardShare.Notice.DROPPED), notices)
-        assertTrue(share.paste(physical = true))
-        expectText("here")
     }
 
     @Test
