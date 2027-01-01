@@ -161,10 +161,16 @@ final class AppLock {
     if blocked { throw ExternalActionLocked() }
   }
 
+  /// Same as `mayAllow()`, returning the full outcome so callers can report system failures
+  /// without alerting on user cancellation.
+  static func allowOutcome() async -> Outcome {
+    guard UserDefaults.standard.bool(forKey: allowKey) else { return .confirmed }
+    return await confirm(reason: String(localized: "Allow the agent's request"))
+  }
+
   /// Whether an answer that allows a request may go: at once, unless the user asked for Face ID first.
   static func mayAllow() async -> Bool {
-    guard UserDefaults.standard.bool(forKey: allowKey) else { return true }
-    if case .confirmed = await confirm(reason: String(localized: "Allow the agent's request")) { return true }
+    if case .confirmed = await allowOutcome() { return true }
     return false
   }
 

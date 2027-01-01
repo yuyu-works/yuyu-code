@@ -599,3 +599,24 @@ public struct BotGrantedProjectChoice: Equatable, Hashable, Sendable, Identifiab
     return hostName.isEmpty ? name : "\(name) · \(hostName)"
   }
 }
+
+/// Where a Bot work session opens: on its target computer when paired (or the Bot's own computer
+/// when no remote `targetHostId` is named), or `.computerNotPaired` when the remote computer is
+/// not paired with this device.
+public enum BotWorkSessionTarget: Equatable, Sendable {
+  case open(hostId: String, sessionId: String)
+  case computerNotPaired
+
+  public static func resolve(
+    sessionId: String?,
+    targetHostId: String?,
+    fallbackHostId: String,
+    isPaired: (String) -> Bool
+  ) -> Self? {
+    guard let sessionId, !sessionId.isEmpty else { return nil }
+    if let targetHostId, !targetHostId.isEmpty, targetHostId != fallbackHostId {
+      return isPaired(targetHostId) ? .open(hostId: targetHostId, sessionId: sessionId) : .computerNotPaired
+    }
+    return .open(hostId: fallbackHostId, sessionId: sessionId)
+  }
+}

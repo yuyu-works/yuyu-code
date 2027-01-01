@@ -631,6 +631,34 @@ struct InboxNotificationTests {
     #expect(fallback == ["same"])
   }
 
+  @Test(arguments: [true, false])
+  func unnumberedWithdrawalFindsTheRequestBesideAnswerFeedback(typed: Bool) {
+    func request(_ id: String, host: String = "signer") -> PushNotice {
+      var request = notice(nil)
+      request.kind = .permission
+      request.requestId = id
+      request.host = host
+      return request
+    }
+    func withdraw(_ items: [(String, PushNotice?)], _ known: InboxReadNotifications? = nil) -> [String] {
+      InboxReadNotifications.withdrawnIdentifiers(tag: "same", signingId: "signer", delivered: items, known: known)
+    }
+    let earlier = request("earlier")
+    let feedback = ("feedback", Optional(typed ? earlier.unanswered(typed: "Draft") : earlier.unanswered(gone: true)))
+    #expect(withdraw([feedback, ("request", request("r"))]) == ["request"])
+    #expect(withdraw([feedback, feedback, ("request", request("r"))]) == ["request"])
+    #expect(withdraw([feedback, ("request", request("r")), ("next", request("q"))]).isEmpty)
+    #expect(withdraw([feedback, ("elsewhere", request("r", host: "other"))]).isEmpty)
+    #expect(withdraw([feedback]).isEmpty)
+    // A message still needs its own confirmed read.
+    #expect(withdraw([feedback, ("message", notice(first.id))]).isEmpty)
+    #expect(withdraw([feedback, ("message", notice(first.id))], .message(second)).isEmpty)
+    #expect(withdraw([feedback, ("message", notice(first.id))], .message(first)) == ["message"])
+    #expect(withdraw([feedback, ("request", request("r")), ("message", notice(first.id))]).isEmpty)
+    #expect(withdraw([feedback, ("routine", routine)]).isEmpty)
+    #expect(withdraw([feedback, ("same", nil)]).isEmpty)
+  }
+
   @Test func sharedTagWaitsForConfirmedReadsAndRechecksAfterRefresh() async throws {
     var state = AgentInboxReducerState()
     var differentHost = notice(first.id)

@@ -10,7 +10,7 @@ import Testing
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
     if existing {
-      let seed = DraftStore(folder: folder, inbox: nil)
+      let seed = DraftStore(folder: folder, inbox: nil, voiceAccount: { signedIn ? "account-a" : nil })
       seed.save(SessionDraft(text: "original"), for: "thread", on: "host")
       seed.saveNewSession(SessionDraft(text: "original"), on: "host")
       try #require(await seed.flushAndWait())
@@ -38,7 +38,7 @@ import Testing
     // The serial writer checks each existing file before replacing it.
     #expect(reads.withLock { $0 } == (existing ? 4 : 2))
     #expect(writes.withLock { $0 } == 2)
-    let cold = DraftStore(folder: folder, inbox: nil)
+    let cold = DraftStore(folder: folder, inbox: nil, voiceAccount: { signedIn ? "account-a" : nil })
     #expect(cold.draft("thread", on: "host")?.text == "continued")
     #expect(cold.newSessionDraft()?.draft.text == "continued")
   }
@@ -68,7 +68,7 @@ import Testing
     let receipt = try #require(address.keep("example"))
     #expect(await receipt.value)
     let other = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-b" })
-    #expect(other.newSessionDraft(opening: true)?.draft.text == "")
+    #expect(other.newSessionDraft(opening: true) == nil)
     let original = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
     #expect(original.newSessionDraft(opening: true)?.draft.text == "Try this example")
   }
@@ -295,11 +295,12 @@ import Testing
     }
     #expect(await store.flushAndWait())
     current.withLock { $0 = "account-b" }
-    #expect(store.reopenVoice(target, for: "account-b")?.draft.text == "")
+    let reopened = store.reopenVoice(target, for: "account-b")
+    #expect(editor == .newSession ? reopened == nil : reopened?.draft.text == "")
     let next = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-b" })
     let speaker = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
     if editor == .newSession {
-      #expect(next.newSessionDraft(opening: true)?.draft.text == "")
+      #expect(next.newSessionDraft(opening: true) == nil)
       #expect(speaker.newSessionDraft(opening: true)?.draft.text == continued.text)
     } else {
       #expect(next.draft(thread, on: "host", opening: true)?.text == "")

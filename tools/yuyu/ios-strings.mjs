@@ -439,6 +439,15 @@ function englishPlural(one, other) {
   return { variations: { plural: { one: form(one), other: form(other) } } }
 }
 
+function englishSubstitution(value, argNum, one, other) {
+  return {
+    stringUnit: { state: 'translated', value },
+    substitutions: {
+      n: { argNum, formatSpecifier: 'lld', ...englishPlural(one, other) },
+    },
+  }
+}
+
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
   [
@@ -502,6 +511,16 @@ const OWN_IOS_EN = new Map([
   [
     'This computer needs Kettu 0.1.109 or later to change this.',
     'This computer needs Yuyu Code 0.2.18 or later to change this.',
+  ],
+  ['%lld failures in a row', englishPlural('%lld failure in a row', '%lld failures in a row')],
+  [
+    'Only the first %lld of %lld items are shown.',
+    englishSubstitution(
+      'Only the first %1$lld of %#@n@ shown.',
+      2,
+      '%arg item is',
+      '%arg items are',
+    ),
   ],
   ...IOS_APP_TEXT.filter(([key, en]) => en !== key).map(([key, en]) => [key, en]),
 ])

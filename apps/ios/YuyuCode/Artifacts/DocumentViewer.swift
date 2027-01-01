@@ -337,6 +337,7 @@ struct DocumentTableView: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.threadMarks) private var marks
+  @Environment(\.openFileLink) private var openFileLink
   @AppStorage(TextSizeChoice.replyKey) private var replyTextSize = TextSizeChoice.followsInterface
   @AppStorage(TextSizeChoice.codeKey) private var codeTextSize = TextSizeChoice.followsInterface
   @State private var copied = false
@@ -605,9 +606,16 @@ struct DocumentTableView: View {
         piece.foregroundColor = Palette.codeInline
         parts.append(Text(piece))
       } else {
-        if run.link != nil {
-          piece.foregroundColor = Palette.ink
-          piece.underlineStyle = Text.LineStyle(pattern: .solid, color: Palette.lineStrong)
+        if let url = run.link {
+          if LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil) {
+            piece.link = nil
+            piece.font = codeFont
+            piece.backgroundColor = Palette.codeInlineBg
+            piece.foregroundColor = Palette.codeInline
+          } else {
+            piece.foregroundColor = Palette.ink
+            piece.underlineStyle = Text.LineStyle(pattern: .solid, color: Palette.lineStrong)
+          }
         } else if run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
           piece.foregroundColor = Palette.ink
           if isHeader {

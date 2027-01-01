@@ -36,7 +36,9 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
 @MainActor @Observable public final class RemoteDesktopAudioListener {
   public private(set) var visible = false
   public var selected: Bool { visible && wanted && !channelEnded }
+  public private(set) var muteThere: RemoteDesktopMuteThere
   @ObservationIgnored public var onFailure: ((RemoteDesktopAudioFailure) -> Void)?
+  @ObservationIgnored public var onMuteNotice: ((RemoteDesktopMuteThere.Notice) -> Void)?
   @ObservationIgnored var callInProgress: (() -> Bool)?
   @ObservationIgnored var otherAudioActive: (() -> Bool)?
   @ObservationIgnored var sleepForRecheck = RemoteDesktopWatchdogClock.continuous.sleep
@@ -45,6 +47,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
 
   private let defaults: UserDefaults
   private let key: String
+  private let muteKey: String
   private let buffer: RemoteDesktopAudioBuffer?
   var bufferedFrames: Int { buffer?.bufferedFrames ?? 0 }
   private let retryDelay: Duration
@@ -72,6 +75,8 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     self.defaults = defaults
     key = "remoteDesktop.sound." + hostID
     wanted = defaults.bool(forKey: key)
+    muteKey = "remoteDesktop.muteThere." + hostID
+    muteThere = RemoteDesktopMuteThere(saved: defaults.bool(forKey: muteKey))
     buffer = decoder.map { RemoteDesktopAudioBuffer(decoder: $0, player: player) }
     self.retryDelay = retryDelay
     access.observers[ObjectIdentifier(self)] = { [weak self] in self?.refreshAccess() }
@@ -92,7 +97,24 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     channelEnded = false
     retryAt = nil
     visible = buffer != nil && id != nil
+    changeMute { $0.connect(offered: visible && next?.offersMute == true) }
     reconcile()
+  }
+
+  /// Whether this phone controls the computer, which it must to mute it.
+  public func setControls(_ controls: Bool) { changeMute { $0.control(controls) } }
+
+  public func toggleMute() { changeMute { $0.toggle() } }
+
+  public func receive(_ status: RemoteDesktopMuteThere.Status) { changeMute { $0.receive(status) } }
+
+  private func changeMute(_ change: (inout RemoteDesktopMuteThere) -> RemoteDesktopMuteThere.Step) {
+    var next = muteThere
+    let step = change(&next)
+    if next != muteThere { muteThere = next }
+    if let save = step.save { defaults.set(save, forKey: muteKey) }
+    if let on = step.send { session?.send(.audioMute(on: on)) }
+    if let notice = step.notice { onMuteNotice?(notice) }
   }
 
   public func toggle() {
@@ -182,6 +204,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     reader.cancel()
     self.reader = nil
     session?.stopAudio()
+    changeMute { $0.listen(false) }
     buffer?.reset()
     if playing {
       playing = false
@@ -240,6 +263,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
       }
       guard !Task.isCancelled, self?.canListen(to: viewerID) == true else { return stream.cancel() }
       if self?.playing != true, self?.activatePlayback() != true { return }
+      self?.changeMute { $0.listen(true) }
       let start = ContinuousClock.now
       for await event in stream.events {
         guard !Task.isCancelled, let self, self.active else { return }
