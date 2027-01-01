@@ -10,6 +10,8 @@ import { clipFrame } from '@shared/remote-desktop-clip'
 import type { ClipWrite } from '@shared/remote-desktop-clip-lane'
 import { ASK_FILE_BYTES, type FileSelection, type PageFileCall } from '@shared/remote-desktop-files'
 import type { Platform } from '@shared/platform'
+import type { SessionView } from '@shared/thread'
+import * as hostApi from '@renderer/lib/host'
 import type { HostConnection } from '@shared/remote/hosts'
 import { audioMeta, audioTarget, ViewerAudioLane } from '@shared/remote/rd-audio-lane'
 import { audioPair } from '@shared/remote/testing/audio-pair'
@@ -58,6 +60,7 @@ import {
   setRemoteDesktopDocumentHidden,
   setRemoteDesktopLastFrame,
   setRemoteDesktopMode,
+  takeOverComputer,
   takeOverRemoteDesktopSession,
   toggleRemoteDesktopPrivacy,
   toggleRemoteDesktopReadOnly,
@@ -1919,6 +1922,46 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
           lane().sent.filter((m) => m.type === 'session.setMode' || m.type === 'session.takeOver'),
       }
     }
+
+    it.each(['same', 'next turn', 'reconnect'])(
+      'shares only a pending computer takeover on the same task and connection: %s',
+      async (change) => {
+        const t = desktop()
+        t.panel()
+        t.ready('view')
+        const reply = createDeferred<void>()
+        const command = vi
+          .spyOn(hostApi, 'host')
+          .mockResolvedValue(undefined)
+          .mockReturnValueOnce(reply.promise)
+        onTestFinished(() => command.mockRestore())
+        let turn = 1
+        const take = () =>
+          takeOverComputer(
+            'task',
+            'pc',
+            turn,
+            'pane',
+            () =>
+              ({ turnStartedAt: turn, computer: { remoteHost: { hostId: 'pc' } } }) as SessionView,
+          )
+        const first = take()
+        if (change === 'next turn') turn++
+        if (change === 'reconnect') {
+          reconnectRemoteDesktopSession('pc')
+          t.ready('view')
+        }
+        const second = take()
+        const count = change === 'same' ? 1 : 2
+        expect(command).toHaveBeenCalledTimes(count)
+        reply.resolve()
+        await Promise.all([first, second])
+        expect(t.requests()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+        t.confirm('view')
+        await take()
+        expect(command).toHaveBeenCalledTimes(count + 1)
+      },
+    )
 
     it.each(['page', 'card', 'retry'])(
       'asks for control on a fresh %s after the pane closes',
