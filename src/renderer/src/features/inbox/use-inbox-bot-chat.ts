@@ -3,17 +3,20 @@ import { botChatOfSession, resolveShownBotChatSession } from '@shared/bots'
 import { selectBotChatSession } from '@renderer/features/bots/open-bot-chat'
 import { useBotsStore } from '@renderer/stores/bots'
 import { setInboxShownBot } from '@renderer/stores/view'
-import type { InboxSenderRow } from './senders-model'
+import { isInboxItemSessionArchived, type InboxSenderRow } from './senders-model'
 import { isTypingTarget } from './typing-target'
 
 export function useInboxBotChat(sender: InboxSenderRow | null | undefined) {
   const bot = sender?.sender.kind === 'bot' ? sender.bot : null
   const chat = bot && botChatOfSession(bot, sender?.sessionId)
-  const visible = sender?.latest ? !!chat : !!sender?.pendingDeliveries.length
+  const sessionId =
+    chat && !chat.archived && !isInboxItemSessionArchived(sender?.session, sender?.latest)
+      ? chat.sessionId
+      : null
+  const visible = sender?.latest ? !!sessionId : !!sender?.pendingDeliveries.length
   const botId = visible ? (bot?.id ?? null) : null
   const row = sender?.key
   const message = sender?.latest?.id
-  const sessionId = chat && !chat.archived && !sender?.session?.archivedAt ? chat.sessionId : null
   const selected = useRef<{ row: string; message?: string } | null>(null)
   const shown = useBotsStore((s) => s.chatShown)
 

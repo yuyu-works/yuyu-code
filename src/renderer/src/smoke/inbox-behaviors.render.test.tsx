@@ -309,6 +309,45 @@ describe('Inbox review fixes (items 2–13)', () => {
     expect(senders[0]?.bot).toBeNull()
   })
 
+  it.each(['chat', 'session', 'snapshot'])(
+    'shows the message when the sending chat is archived (%s)',
+    async (source) => {
+      await settle()
+      const { bot, main, second } = seedTwoBotChats()
+      if (source === 'chat') {
+        useBotsStore.setState({
+          byId: { [bot.id]: { ...bot, chats: [main, { ...second, archived: true }] } },
+        })
+      } else {
+        // A read session stays in the list. Marking one read can evict its archived summary.
+        const sessions = useSessionsStore.getState().byId
+        useSessionsStore.setState({
+          byId:
+            source === 'session'
+              ? { ...sessions, second: { ...sessions.second!, archivedAt: 1, attention: 'none' } }
+              : { 'bot-main': sessions['bot-main']! },
+        })
+      }
+      const item = makeItem({
+        sessionId: second.sessionId,
+        botId: bot.id,
+        autoArchiveSummary: true,
+        sessionArchived: source === 'snapshot',
+      })
+      useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+      openInboxSender('local:bot:release-bot')
+      const { container } = render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      if (source === 'session') expect(useSessionsStore.getState().byId.second?.archivedAt).toBe(1)
+      expect(container.querySelector('.k-ib-read')?.textContent).toContain(item.title)
+      expect(shownBotId(useViewStore.getState())).toBeNull()
+    },
+  )
+
   it('shows the message until the sending chat is listed', async () => {
     const chat = { ...useSessionsStore.getState().byId['bot-main']!, id: 'second' }
     useSessionsStore.setState((s) => ({ byId: { ...s.byId, second: chat } }))
