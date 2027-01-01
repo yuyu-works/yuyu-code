@@ -15,7 +15,12 @@ class StoppedWorkflowBannerStoreTest {
         }
     }
 
-    private fun task(id: String, status: TaskStatus) = TaskSummary(
+    private fun task(
+        id: String,
+        status: TaskStatus,
+        updatedAt: Double = 2_000.0,
+        endedAt: Double? = null,
+    ) = TaskSummary(
         id = id,
         projectPath = "/work/app",
         title = "Ship feature",
@@ -23,7 +28,8 @@ class StoppedWorkflowBannerStoreTest {
         workflowName = "Feature flow",
         status = status,
         createdAt = 1_000.0,
-        updatedAt = 2_000.0,
+        updatedAt = updatedAt,
+        endedAt = endedAt,
     )
 
     @Test
@@ -81,5 +87,56 @@ class StoppedWorkflowBannerStoreTest {
         val restarted = StoppedWorkflowBannerStore(backend)
         assertFalse(restarted.isDismissed("host-a", "task-1"))
         assertTrue(restarted.isDismissed("host-a", "task-2"))
+    }
+
+    @Test
+    fun `banner stays hidden for the same stop and reappears when rerun and stopped offline`() {
+        val backend = InMemoryBackend()
+        val store = StoppedWorkflowBannerStore(backend)
+        val firstStop = task("task-1", TaskStatus.CANCELLED, updatedAt = 2_000.0, endedAt = 2_000.0)
+        store.dismiss("host-a", firstStop)
+        assertTrue(store.isDismissed("host-a", firstStop))
+
+        // Renaming or pinning without a new stop keeps the same endedAt and stays dismissed.
+        val sameStopUpdated = firstStop.copy(updatedAt = 3_000.0)
+        assertTrue(store.isDismissed("host-a", sameStopUpdated))
+        store.onTaskChanged("host-a", sameStopUpdated)
+        assertTrue(store.isDismissed("host-a", sameStopUpdated))
+
+        // Task resumed and stopped again while this phone was offline (never observed RUNNING).
+        val secondStop = task("task-1", TaskStatus.CANCELLED, updatedAt = 5_000.0, endedAt = 5_000.0)
+        assertFalse(store.isDismissed("host-a", secondStop))
+        store.reconcileHostTasks("host-a", mapOf("task-1" to secondStop))
+        assertFalse(store.isDismissed("host-a", secondStop))
+        assertFalse(StoppedWorkflowBannerStore(backend).isDismissed("host-a", secondStop))
+
+        // Older hosts without endedAt fall back to updatedAt.
+        val noEndedFirst = task("task-2", TaskStatus.CANCELLED, updatedAt = 4_000.0, endedAt = null)
+        store.dismiss("host-a", noEndedFirst)
+        assertTrue(store.isDismissed("host-a", noEndedFirst))
+        val noEndedSecond = task("task-2", TaskStatus.CANCELLED, updatedAt = 7_000.0, endedAt = null)
+        assertFalse(store.isDismissed("host-a", noEndedSecond))
+    }
+
+    @Test
+    fun `legacy unstamped dismissals keep the current stop hidden after upgrade and reappear on a later stop`() {
+        val backend = InMemoryBackend().apply {
+            writeDismissedKeys(setOf(StoppedWorkflowBannerStore.key("host-a", "task-1")))
+        }
+        val store = StoppedWorkflowBannerStore(backend)
+        val currentStop = task("task-1", TaskStatus.CANCELLED, updatedAt = 2_000.0, endedAt = 2_000.0)
+
+        // Before and after live sync, the upgraded dismissal hides the current stop.
+        assertTrue(store.isDismissed("host-a", currentStop))
+        store.reconcileHostTasks("host-a", mapOf("task-1" to currentStop))
+        assertTrue(store.isDismissed("host-a", currentStop))
+
+        // Restarting keeps the migrated stop timestamp, so a later offline stop reappears.
+        val restarted = StoppedWorkflowBannerStore(backend)
+        assertTrue(restarted.isDismissed("host-a", currentStop))
+        val laterStop = task("task-1", TaskStatus.CANCELLED, updatedAt = 6_000.0, endedAt = 6_000.0)
+        assertFalse(restarted.isDismissed("host-a", laterStop))
+        restarted.onTaskChanged("host-a", laterStop)
+        assertFalse(restarted.isDismissed("host-a", laterStop))
     }
 }

@@ -489,7 +489,11 @@ fun SessionScreen(
     var workflowContinueError by remember(owningTaskTracker) { mutableStateOf<String?>(null) }
     val dismissedStoppedWorkflows by app.stoppedWorkflowBanners.dismissedKeys.collectAsState()
     val stoppedDismissed = owningWorkflowTask != null &&
-        com.anzhiyu.yuyucode.android.app.StoppedWorkflowBannerStore.key(host.id, owningWorkflowTask.id) in dismissedStoppedWorkflows
+        com.anzhiyu.yuyucode.android.app.StoppedWorkflowBannerStore.isDismissed(
+            host.id,
+            owningWorkflowTask,
+            dismissedStoppedWorkflows,
+        )
     val shouldLoadOwningTaskView = shouldFetchOwningWorkflowTaskView(
         task = owningWorkflowTask,
         isOnline = isOnline,
@@ -503,6 +507,7 @@ fun SessionScreen(
         owningWorkflowTask?.error,
         owningWorkflowTask?.needsYou,
         owningWorkflowTask?.updatedAt,
+        owningWorkflowTask?.endedAt,
         shouldLoadOwningTaskView,
     ) {
         if (!shouldLoadOwningTaskView) {
@@ -2706,7 +2711,14 @@ fun SessionScreen(
                                 onNavigate(AppRoute.Task(TaskRef(host.id, wfInterruption.taskId)))
                             },
                             onDismiss = if (wfInterruption.kind == WorkflowInterruptionKind.CANCELLED) {
-                                { app.stoppedWorkflowBanners.dismiss(host.id, wfInterruption.taskId) }
+                                {
+                                    val task = owningWorkflowTask
+                                    if (task != null) {
+                                        app.stoppedWorkflowBanners.dismiss(host.id, task)
+                                    } else {
+                                        app.stoppedWorkflowBanners.dismiss(host.id, wfInterruption.taskId)
+                                    }
+                                }
                             } else null,
                         )
                     }
