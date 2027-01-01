@@ -9,6 +9,7 @@ import {
   RemoteDesktopControlDecoder,
   type RemoteDesktopHostToPluginControl,
   type RemoteDesktopHostToViewerControl,
+  type RemoteDesktopInputEvent,
   type RemoteDesktopPluginToHostControl,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
@@ -193,6 +194,12 @@ async function connect({
 }
 
 const ENTER = { kind: 'key', code: 'Enter', action: 'press' } as const
+const COPY: Extract<RemoteDesktopInputEvent, { kind: 'key' }> = {
+  kind: 'key',
+  code: 'KeyC',
+  action: 'down',
+  modifiers: ['meta'],
+}
 const pasteOf = (text: string) => clipboardParts(0, text, true)[0]!
 
 async function privacyClipboard(onPaste?: () => void) {
@@ -281,8 +288,7 @@ async function privacyClipboard(onPaste?: () => void) {
     expect(video.written.at(-1)).toEqual(frame)
   }
   const ack = (seq = 1) => s.send({ type: 'video.ack', seq })
-  const pressCopy = () =>
-    s.send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'press' } })
+  const pressCopy = () => s.send({ type: 'input', event: { ...COPY, action: 'press' } })
   const expected: string[] = []
   async function copy(text: string, shared = true) {
     await advance()
@@ -539,9 +545,45 @@ describe('the clipboard of a computer under control', () => {
     expect(inputs().map((event) => event.kind)).toEqual(['key', 'key'])
   })
 
+  it('looks again at the clipboard after what may copy, not after a typed letter', async () => {
+    const { service, clipboard, send, inputs } = await connect()
+    vi.useFakeTimers()
+    onTestFinished(async () => {
+      vi.useRealTimers()
+      await service.dispose()
+    })
+    const read = vi.spyOn(clipboard, 'read')
+    const readsAfter = async (...events: RemoteDesktopInputEvent[]) => {
+      await vi.advanceTimersByTimeAsync(2_000)
+      read.mockClear()
+      for (const event of events) send({ type: 'input', event })
+      await vi.advanceTimersByTimeAsync(2_000)
+      return read.mock.calls.length
+    }
+    const letter = { kind: 'key', code: 'KeyC', action: 'down' } as const
+    const typed = { ...letter, action: 'press' } as const
+    expect(await readsAfter(...Array<typeof typed>(10).fill(typed))).toBe(0)
+    expect(inputs()).toHaveLength(10)
+
+    // The modifier came first, as a key of its own.
+    expect(await readsAfter({ ...letter, code: 'MetaLeft' }, letter)).toBe(4)
+    expect(
+      await readsAfter(
+        { ...letter, action: 'up' },
+        { ...letter, code: 'MetaLeft', action: 'up' },
+        typed,
+      ),
+    ).toBe(0)
+    expect(await readsAfter({ ...typed, modifiers: ['ctrl'] })).toBe(4)
+
+    // A copy picked from a menu.
+    const click = { kind: 'mouseButton', button: 'left', x: 0.5, y: 0.5 } as const
+    expect(await readsAfter({ ...click, action: 'down' }, { ...click, action: 'up' })).toBe(4)
+  })
+
   it('gives what is copied there to the device that controls it', async () => {
     const { clipboard, send, came } = await connect()
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     await delay(20)
     clipboard.held = { kind: 'text', text: 'copied' }
     await delay(150)
@@ -563,7 +605,7 @@ describe('the clipboard of a computer under control', () => {
   ])('has nothing to do with a device that %s', async (_, meta) => {
     const { clipboard, send, inputs, came } = await connect({ meta })
     send(pasteOf('hello'))
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     clipboard.held = { kind: 'text', text: 'copied' }
     await delay(200)
     expect(clipboard.held).toEqual({ kind: 'text', text: 'copied' })
@@ -583,7 +625,7 @@ describe('the clipboard of a computer under control', () => {
     clipboard.held = { kind: 'text', text: 'secret-while-locked' }
 
     // Host clipboard changes while locked must not be sent to the remote device.
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     // Incoming remote clipboard sync and paste while locked must be ignored (no write, no Cmd+V, no typing).
     send(clipboardParts(1, 'remote-sync-while-locked')[0]!)
     send(pasteOf('remote-paste-while-locked'))
@@ -611,14 +653,14 @@ describe('the clipboard of a computer under control', () => {
     locked = false
     service.onScreenLockChanged(false)
     await delay(40)
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     await delay(200)
     expect(came()).not.toContainEqual(
       expect.objectContaining({ type: 'clipboard', text: 'secret-while-locked' }),
     )
 
     // New copies after unlock are shared, and remote clipboard writes work again.
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     await delay(20)
     clipboard.held = { kind: 'text', text: 'copied-after-unlock' }
     await delay(150)
@@ -641,7 +683,7 @@ describe('the clipboard of a computer under control', () => {
     clipboard.held = { kind: 'text', text: 'already-locked' }
 
     send(pasteOf('should-not-write'))
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     send({ type: 'input', event: ENTER })
     await delay(200)
 
@@ -686,7 +728,7 @@ describe('the clipboard of a computer under control', () => {
     clipboard.held = { kind: 'text', text: 'secret-still-locked' }
     send(clipboardParts(1, 'remote-sync-after-unknown')[0]!)
     send(pasteOf('remote-paste-after-unknown'))
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     send({ type: 'input', event: ENTER })
     await delay(200)
 
@@ -713,7 +755,7 @@ describe('the clipboard of a computer under control', () => {
       expect(clipboard.held).toEqual({ kind: 'text', text: 'remote-when-unknown' }),
     )
 
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     await delay(20)
     clipboard.held = { kind: 'text', text: 'host-when-unknown' }
     await vi.waitFor(() =>

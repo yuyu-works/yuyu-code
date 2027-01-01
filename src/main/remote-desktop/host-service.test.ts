@@ -10963,7 +10963,10 @@ describe('input and cursor copies across the desktop bridge', () => {
     await client.pasteImage(new Blob([sample()]))
     await vi.waitFor(() => expect(images.length).toBe(1))
     startCopyClock()
-    viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'KeyC' } })
+    viewer.write({
+      type: 'input',
+      event: { kind: 'key', action: 'press', code: 'KeyC', modifiers: ['ctrl'] },
+    })
     await vi.advanceTimersByTimeAsync(360)
     expect(received).toHaveLength(0)
     held.image = sample()
