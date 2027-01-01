@@ -1,3 +1,4 @@
+import * as subDraft from '../main/ets/state/SubSessionDraft.ts';
 import { pendingPlanKey } from '../main/ets/state/RequestStore.ts';
 import { downloadOnlyUnsupportedText, supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 import assert from 'node:assert/strict';
@@ -3442,7 +3443,7 @@ test('covering a child form keeps its draft until its own route is removed', () 
   assert.equal(discarded, 1);
 });
 
-const { NewSubSessionPage } = load('pages/NewSubSessionPage.ets', { ...kit, attachmentsReady });
+const { NewSubSessionPage } = load('pages/NewSubSessionPage.ets', { ...kit, ...subDraft, attachmentsReady });
 
 function sendingChild(split) {
   const { page, store, show, accountSession } = heldPages(['NewSubSessionPage'], split);
@@ -3452,8 +3453,37 @@ function sendingChild(split) {
     findSession: id => ({ id, agentId: 'agent' }), hostAgentsByHost: { a: [{ id: 'agent' }] },
     agentOptionsByHost: { a: [] }, hostSignal: () => 'connected', isOfficialDisabled: () => false,
     refreshHostAgents() {}, refreshHostModelProviders() {}, refreshAgentOptions: async () => true,
-    defaultProviderView: () => null, makeAttachmentDraft: (host, saved, changed) =>
-      new AttachmentDraft(host, saved, {}, changed),
+    defaultProviderView: () => null,
+    workflowOwner: () => 'owner',
+    draftsMap: new Map(),
+    boxesMap: new Map(),
+    openDraftBox(id, host) {
+      let box = store.boxesMap.get(id);
+      if (!box) {
+        box = new AttachmentDraft(host, [], {}, () => {
+          const prev = store.draftsMap.get(id) ?? { text: '' };
+          store.draftsMap.set(id, { ...prev, attachments: box.records() });
+        });
+        store.boxesMap.set(id, box);
+      }
+      return box;
+    },
+    closeDraftBox() {},
+    draftText(id) { return store.draftsMap.get(id)?.text ?? ''; },
+    draftOptions(id) { return store.draftsMap.get(id)?.options; },
+    setDraft(id, text) {
+      const prev = store.draftsMap.get(id) ?? { text: '' };
+      store.draftsMap.set(id, { ...prev, text });
+    },
+    setDraftOptions(id, options) {
+      const prev = store.draftsMap.get(id) ?? { text: '' };
+      store.draftsMap.set(id, { ...prev, options });
+    },
+    prepareDraftSend: () => true,
+    draftGuard(id) {
+      const snap = store.draftsMap.get(id);
+      return () => store.draftsMap.get(id) === snap;
+    },
     sendOnce: () => answer.promise,
     openSession(id) { opened.push(id); store.activeSessionId = id; },
   });

@@ -16,6 +16,7 @@ import { allowsNotificationKind } from '../main/ets/state/HostNotificationScope.
 import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import * as sends from '../main/ets/state/PendingSend.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
+import { subSessionDraftId } from '../main/ets/state/SubSessionDraft.ts';
 import { workflowNoteId } from '../main/ets/state/WorkflowNote.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
@@ -185,7 +186,7 @@ function storeClass() {
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
     writeAppearancePref: () => {},
     APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
-    ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator, workflowNoteId,
+    ...drafts, ...sends, normalizeLoadedDraft, SessionSendCoordinator, subSessionDraftId, workflowNoteId,
     accountSession: { state: { status: 'signedOut' } }, currentHostStorageScope: () => 'official', LiveHost: { pairingKey: id => id },
     securityLock: { isLocked: false },
     PreferencesDraftStorage: class { read() { return ''; } async write() {} },

@@ -21,6 +21,7 @@ import {
   AgentInboxAnswer,
   HomeMessageDraft,
   AgentInboxItem,
+  AgentInboxSender,
   AgentInboxStoreState,
   InboxSenderThread,
   inboxSenderThreads,
@@ -883,7 +884,7 @@ import {
   writeOfflineShares,
 } from './OfflineShareStore';
 import {
-  boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, firstBotDelivery, isFirstBotSend, sharedMessage, withRefs,
+  boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, draftHasContent, firstBotDelivery, isFirstBotSend, sharedMessage, withRefs,
   workflowNoteOnServer,
 } from './ComposerDrafts';
 import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft, SharedSessionSend } from './ComposerDrafts';
@@ -961,6 +962,7 @@ import { UsageLimitsFeed } from './UsageLimitsFeed';
 import type { SubscriptionInbox } from './SubscriptionNotices';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
 import type { SubscriptionChange } from './UsageSubscriptions';
+import { subSessionDraftId } from './SubSessionDraft';
 import { WorkflowNote, workflowNoteId, WorkflowStepOver } from './WorkflowNote';
 import type { UsageLimitsFeedState, UsageLimitsPhase, UsageLimitsSpendCode } from './UsageLimitsFeed';
 import type { UsageLimitsCards, UsageLimitsHost, UsageLimitsPlace } from './UsageLimitsModel';
@@ -3232,17 +3234,35 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const current = this.inboxSenderGuard(thread);
     if (!current()) return false;
     const id = thread.hostId;
+    const owner = this.hostWriteGuard(id);
+    const scope = this.overviewResolutionScope(id);
+    const active = (): boolean => owner() && this.overviewResolutionScope(id) === scope;
+    const sessionGen = accountSession.sessionGeneration;
+    const accountId = accountSession.state.reading?.account.id;
+    const accountStatus = accountSession.state.status;
+    const sameAccountAndHost = (): boolean => scope.length > 0 && this.overviewResolutionScope(id) === scope &&
+      accountSession.sessionGeneration === sessionGen && accountSession.state.status === accountStatus &&
+      accountSession.state.reading?.account.id === accountId;
+    const wantMuted = action === 'mute';
+    const alreadyMatches = (): boolean => {
+      const list = this.agentInboxState.mutedByHost?.get(id);
+      if (list === undefined) return false;
+      const isMuted = list.some((sender: AgentInboxSender): boolean =>
+        sender.kind === thread.sender.kind && sender.id === thread.sender.id);
+      return isMuted === wantMuted;
+    };
     try {
-      const raw = await this.requestHost(id, 'agentInbox.mute', buildAgentInboxMuteParams(thread.sender, action === 'mute'),
+      const raw = await this.requestHost(id, 'agentInbox.mute', buildAgentInboxMuteParams(thread.sender, wantMuted),
         undefined, current, 'noReplay');
-      if (!current()) return false;
+      if (!active()) return false;
       const muted = parseAgentInboxListResponse(raw).muted;
       if (!muted) return false;
       this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, id, { muted });
       this.agentInboxChanged();
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      if (error instanceof HostCallError) return false;
+      return sameAccountAndHost() && alreadyMatches();
     }
   }
 
@@ -12890,7 +12910,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   draftIsUnsure(id: string): boolean { return this.loadDraft(id).pending?.unsure === true; }
 
   draftOptions(id: string): DraftOptions | undefined {
-    const uploadHost = id === this.newSessionDraftId ? this.draftUploadHost(id) : undefined;
+    const uploadHost = id === this.newSessionDraftId || id.includes('/sub-session/') ? this.draftUploadHost(id) : undefined;
     return this.drafts.restoreOptions(id, uploadHost);
   }
 
@@ -13408,6 +13428,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       // The current server can have pictures under the same host and attachment ids.
       this.discardSessionDraft(id, true, false);
     }, shareIds);
+  }
+
+  private discardSubSessionDraft(hostId: string, rawParentId: string): void {
+    if (hostId.length === 0 || rawParentId.length === 0) return;
+    const id = subSessionDraftId(hostId, rawParentId, this.workflowOwner());
+    const draft = this.drafts.load(id);
+    if (!this.drafts.isUnread(id) && !draftHasContent(draft) && draft.options === undefined &&
+      !this.attachmentDrafts.has(id)) {
+      this.knownDraftIds.delete(id);
+      return;
+    }
+    this.discardSessionDraft(id);
   }
 
   private discardSessionDraft(fullSessionId: string, removingHost: boolean = false, clearPictures: boolean = true): void {
@@ -15017,7 +15049,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (task && this.taskUpdates.get(hostId + '/' + task.id)?.checkRequest === update.ack.requestId) return;
     }
     if (update.sessionListRemovedIds !== undefined) {
-      for (const sessionId of update.sessionListRemovedIds) this.discardSessionDraft(hostId + '/' + sessionId);
+      for (const sessionId of update.sessionListRemovedIds) {
+        this.discardSessionDraft(hostId + '/' + sessionId);
+        this.discardSubSessionDraft(hostId, sessionId);
+      }
       this.deviceCache?.pictures?.of(hostId).forget(update.sessionListRemovedIds);
       this.deleteSavedThreads(hostId, update.sessionListRemovedIds);
     } else if (update.listedSessionIds !== undefined) {
@@ -15496,6 +15531,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       for (const sessionId of update.removedSessionIds) {
         this.clearPreparedState(hostId, sessionId);
         this.discardSessionDraft(hostId + '/' + sessionId);
+        this.discardSubSessionDraft(hostId, sessionId);
       }
       this.deviceCache?.pictures?.of(hostId).forget(update.removedSessionIds);
       this.deleteSavedThreads(hostId, update.removedSessionIds);
@@ -15503,6 +15539,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.removedSessionId) {
       this.clearPreparedState(hostId, update.removedSessionId);
       this.discardSessionDraft(hostId + '/' + update.removedSessionId);
+      this.discardSubSessionDraft(hostId, update.removedSessionId);
       this.deleteSavedThreads(hostId, [update.removedSessionId]);
     }
     if (update.removedSessionId && this.activeSessionId === hostId + '/' + update.removedSessionId) {
@@ -16329,7 +16366,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (deleted && (!current || current())) {
       this.discardSessionDraft(fullSessionId);
       const slash = fullSessionId.indexOf('/');
-      if (slash > 0) this.deleteSavedThreads(fullSessionId.substring(0, slash), [target.id]);
+      if (slash > 0) {
+        const hostId = fullSessionId.substring(0, slash);
+        this.discardSubSessionDraft(hostId, target.id);
+        this.deleteSavedThreads(hostId, [target.id]);
+      }
     }
     return deleted;
   }
