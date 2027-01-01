@@ -20,15 +20,17 @@ import { SUBSCRIPTION_DATES } from '../main/ets/state/UsageSubscriptions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
-import { withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
+import { encodeRoutineDraft, withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
 import { buildBotSpendParams, parseBotSpend } from '../main/ets/state/BotProtocol.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
+import * as subDraft from '../main/ets/state/SubSessionDraft.ts';
 import * as notes from '../main/ets/state/WorkflowNote.ts';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 
 const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
   .replace(/^@Observed\r?\n/gm, ''))
@@ -55,15 +57,16 @@ export function openApp(disk = new Map(), system = {}) {
     }
   }
   const deps = {
+    deviceInfo: {},
     systemDateTime: { getUptime: () => Date.now(), TimeType: { STARTUP: 0 } },
     cryptoFramework: { createMd(algorithm) {
       const hash = createHash(algorithm);
       return { updateSync: ({ data }) => hash.update(data), digestSync: () => ({ data: hash.digest() }) };
     } },
-    ...kit, forgetHomeModes() {}, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ...notes, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
+    ...kit, forgetHomeModes() {}, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ...subDraft, ...notes, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
     HostRequestNotStarted, HostSessions, isUnsentHostRequest, transferQueuedShare,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
-    personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withRoutineRuns, buildBotSpendParams, parseBotSpend, withSessionChanges, withThread,
+    encodeRoutineDraft, personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withRoutineRuns, buildBotSpendParams, parseBotSpend, withSessionChanges, withThread,
     HarmonyChannelCompression: class {},
     currentHostStorageScope: () => 'official',
     relayRegions: { companyRelays: undefined },
@@ -95,7 +98,7 @@ export function openApp(disk = new Map(), system = {}) {
         app.background--;
       }
     },
-    fullAccessVerifyPrompt, rpcFailureWords, yuyuSecurityText, tabComputers,
+    fullAccessVerifyPrompt, rpcFailureWords, targetComputerNotPairedText, yuyuSecurityText, tabComputers,
     allowsNotificationKind,
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
     securityLock: { mayChooseFullAccess: async () => true, confirmRoutineFullAccess: async () => true },

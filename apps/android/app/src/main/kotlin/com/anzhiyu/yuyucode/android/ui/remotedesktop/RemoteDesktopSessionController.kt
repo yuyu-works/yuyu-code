@@ -92,7 +92,10 @@ internal class RemoteDesktopSessionController(
     private var pausedByLifecycle: Boolean = false,
     val place: RemoteDesktopReturn = RemoteDesktopReturn(),
     private val qualityChoice: DesktopQualityChoice? = null,
+    private val muteChoice: DesktopMuteChoice? = null,
     private val newTrace: (Boolean) -> RdDesktopTrace? = { null },
+    cursorPicturesFactory: (CoroutineScope, MutableStateFlow<RemoteDesktopSessionUiState>) -> RemoteDesktopCursorPictures =
+        { s, u -> RemoteDesktopCursorPictures(s, u) },
 ) {
     private val postToMain: (() -> Unit) -> Unit = mainExecutor ?: run {
         val handler = Handler(Looper.getMainLooper())
@@ -156,9 +159,11 @@ internal class RemoteDesktopSessionController(
     private var nextPingId: Int = 1
 
     private val receipts = RemoteDesktopVideoReceipts(_uiState)
+    private val localMetrics = RemoteDesktopLocalMetrics(_uiState)
+    private val cursorPictures: RemoteDesktopCursorPictures = cursorPicturesFactory(scope, _uiState)
     private val legacyAckCoalescer = RemoteDesktopAckCoalescer()
     private val inputCoalescer = RemoteDesktopInputCoalescer()
-    private val clipboard = phoneClipboard?.let { phone ->
+    private val clipboard: RemoteDesktopClipboardShare? = phoneClipboard?.let { phone ->
         RemoteDesktopClipboardShare(
             phone = phone,
             send = { binarySession?.send(RemoteDesktopViewerToHostControl.Clipboard(it)) },
@@ -166,6 +171,8 @@ internal class RemoteDesktopSessionController(
             scope = scope,
             active = ::canShareClipboard,
             progress = { percent -> _uiState.update { it.copy(imageProgress = percent) } },
+            macHost = { clipboardAccess.isMacHost(host) },
+            focused = { clipboardAccess.hasFocus },
             say = { notice ->
                 onToast(
                     when (notice) {
@@ -178,25 +185,24 @@ internal class RemoteDesktopSessionController(
                             YuyuStrings.t("This image is too large to transfer.")
                         RemoteDesktopClipboardShare.Notice.NOT_TAKEN ->
                             YuyuStrings.t("The text you copied there is too long for this phone’s clipboard.")
+                        RemoteDesktopClipboardShare.Notice.DROPPED ->
+                            YuyuStrings.t("Couldn’t copy to this phone")
                     },
                 )
             },
         )
     }
 
-    val clipboardAccess = RemoteDesktopClipboardAccess(::releaseHeldInputs, { clipboard?.loseFocus() }) { clipboard?.interrupt() }
-    val screenInput = RemoteDesktopInput(scope, { uiState.value.takesClicks }, ::sendScreenInput).apply {
+    val clipboardAccess: RemoteDesktopClipboardAccess = RemoteDesktopClipboardAccess(::releaseHeldInputs, { clipboard?.loseFocus() }) { clipboard?.interrupt() }
+    private val mute: RemoteDesktopMuteController = RemoteDesktopMuteController(scope, _uiState, sound, clipboardAccess, muteChoice, { if (!stopped && !pausedByLifecycle) binarySession?.send(it) }, onToast) { binarySession?.pendingMode }
+    val screenInput: RemoteDesktopInput = RemoteDesktopInput(scope, { uiState.value.takesClicks }, ::sendScreenInput).apply {
         onDeferredClick = { clipboard?.cancelImagePaste() }
     }
 
     private val keyframes = DesktopKeyframes(scope, elapsedRealtimeMs, resumed)
     private var pictureGeneration: Long = 0L
-    private var lastVideoSeq: UInt? = null
-    private val recentFrameTimesMs = ArrayDeque<Long>()
-    private val recentByteSamples = ArrayDeque<Pair<Long, Int>>()
-    private val recentIdrTimesMs = ArrayDeque<Long>()
-    private var localDroppedFrames: Int = 0
 
+    @Volatile private var surfaceEpoch = 0
     val decoder: RemoteDesktopVideoDecoder = createDecoder(decoderExecutor, codecFactory)
 
     private fun createDecoder(decoderExecutor: DecoderExecutor?, codecFactory: VideoCodecFactory): RemoteDesktopVideoDecoder {
@@ -207,8 +213,10 @@ internal class RemoteDesktopSessionController(
             }
         }
         val onPicture: (DecodedPicture) -> Unit = { picture ->
+            val epoch = surfaceEpoch
             postToMain {
                 if (stopped || !picture.valid || decoder.currentResetGeneration != picture.generation) return@postToMain
+                if (picture.jpeg == null && epoch != surfaceEpoch) return@postToMain
                 pictureCame(picture)
             }
         }
@@ -254,9 +262,11 @@ internal class RemoteDesktopSessionController(
         if (stopped || _uiState.value.phase !is RemoteDesktopSessionUiState.Phase.Live) return
         if (watching) binarySession?.pictureShown()
         pictureGeneration++
-        val first = !_uiState.value.hasCurrentPicture
+        val before = _uiState.value
+        val first = !before.hasCurrentPicture
         if (first) {
-            place.displayed(_uiState.value)
+            // A new surface alone goes on with the same screen, and its zoom stays.
+            if (!before.hasRenderedVideo || before.reconnecting) place.displayed(before)
             nodeChange?.let { change ->
                 nodeChange = null
                 if (change.target.sameRoute(lastNode) && allowsNodes()) change.save()
@@ -317,6 +327,12 @@ internal class RemoteDesktopSessionController(
 
     fun detachSurfaceBlocking() {
         decoder.detachSurfaceBlocking()
+        surfaceEpoch++
+        val shown = _uiState.value.hasCurrentPicture
+        _uiState.update { it.withoutSurface() }
+        if (stopped || !shown || _uiState.value.hasCurrentPicture) return
+        releaseHeldInputs()
+        startFirstFrameWatchdog(generation, immediate = false)
     }
 
     /** Keep the old picture until consent. A preference alone never authorizes a video route. */
@@ -497,6 +513,13 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    internal fun canSendShortcut(): Boolean {
+        val state = _uiState.value
+        if (stopped || pausedByLifecycle || !clipboardAccess.acceptsInput || !state.allowsShortcuts) return false
+        val session = binarySession ?: return usingLegacyRpc
+        return !session.isClosed && state.viewerId == session.viewerId && session.pendingMode != RemoteDesktopMode.VIEW
+    }
+
     val acceptsPointer: Boolean
         get() = !stopped && !pausedByLifecycle && clipboardAccess.acceptsInput && _uiState.value.canControl &&
             (binarySession?.let { !it.isClosed && it.pendingMode != RemoteDesktopMode.VIEW } ?: usingLegacyRpc)
@@ -610,7 +633,7 @@ internal class RemoteDesktopSessionController(
         val before = _uiState.value
         val mediaHost = binarySession?.supportsMedia == true
         if (!known && mediaHost && before.viewerId != null && before.activeDisplayIndex < 0) return
-        val playing = before.hasCurrentPicture && before.activeDisplayIndex == reported
+        val playing = before.hasRenderedVideo && !before.reconnecting && before.activeDisplayIndex == reported
         val (activeIndex, correct) = place.resolve(displays, reported, known, playing, mediaHost)
         val lost = RemoteDesktopDisplay.lostIdentity(before.displays, before.activeDisplayIndex, displays) ||
             (activeIndex < 0 && before.activeDisplay != null)
@@ -649,7 +672,7 @@ internal class RemoteDesktopSessionController(
         clipboard?.interrupt()
         releaseHeldInputs()
         displayGeneration++
-        lastVideoSeq = null
+        localMetrics.resetSequence()
         decoder.reset()
         val target = displays.firstOrNull { it.index == displayIndex }
         _uiState.update { cur ->
@@ -791,11 +814,13 @@ internal class RemoteDesktopSessionController(
         _uiState.update { it.copy(privacy = it.privacy.reconnecting()) }
     }
 
+    fun toggleMuteRemote() { if (!stopped && !pausedByLifecycle) mute.toggle() }
+
     private fun takeNotice(code: String, message: String, afterSeq: Long? = null) {
         val before = _uiState.value
         if (code == "display_asleep" && before.hostWait.display == code) return
         if (code == "permission_lost" && !before.permissionLost) {
-            captures.check(lastVideoSeq)
+            captures.check(localMetrics.lastVideoSeq)
             clipboard?.interrupt()
         }
         if (code == "capture_failed" || code == "permission_lost") releaseHeldInputs()
@@ -843,6 +868,7 @@ internal class RemoteDesktopSessionController(
         place.leave()
         stopped = true
         changes?.cancel()
+        mute.close()
         clearLifecycleAndReconnectState()
         tearDownSession(closeRemoteViewer = true, resetPhase = false)
         decoder.release()
@@ -959,6 +985,7 @@ internal class RemoteDesktopSessionController(
             fun enterViewer(id: String?) {
                 if (candidate != null && candidate != id) {
                     if (id != null) clipboard?.reset()
+                    cursorPictures.reset()
                     resetViewerWait()
                     _uiState.update { it.withoutViewer() }
                 }
@@ -1083,6 +1110,7 @@ internal class RemoteDesktopSessionController(
                     RemoteDesktopBinaryInbound.Asking -> {
                         sound?.attach(null)
                         clipboard?.reset()
+                        cursorPictures.reset()
                         releaseHeldInputs()
                         decoder.reset()
                         pausePrivacy()
@@ -1163,6 +1191,7 @@ internal class RemoteDesktopSessionController(
                         sharesClipboard = message.clipboard,
                     )
                 }
+                cursorPictures.ready(message.viewerId, message.capabilities)
                 clipboard?.attach(binarySession?.clipPath)
                 checkClipboard()
             }
@@ -1171,13 +1200,10 @@ internal class RemoteDesktopSessionController(
                 updateDisplays(message.displays, message.activeDisplayIndex)
             }
 
+            is RemoteDesktopHostToViewerControl.CursorImage -> cursorPictures.add(message.image)
+
             is RemoteDesktopHostToViewerControl.CursorState -> {
-                _uiState.update { cur ->
-                    cur.copy(
-                        cursorShape = message.cursor.shape,
-                        cursorVisible = message.cursor.visible,
-                    )
-                }
+                cursorPictures.cursor(message.cursor)
                 onRemoteCursorUpdate(message.cursor)
             }
 
@@ -1200,6 +1226,8 @@ internal class RemoteDesktopSessionController(
                 privacyJob?.cancel()
                 _uiState.update { it.copy(privacy = it.privacy.changed(message.state, message.removable)) }
             }
+
+            is RemoteDesktopHostToViewerControl.AudioMuteState -> mute.onStatus(message)
 
             is RemoteDesktopHostToViewerControl.Notice -> {
                 clipboard?.notice(message.code)
@@ -1266,7 +1294,7 @@ internal class RemoteDesktopSessionController(
         }
 
         // Track sequence gaps and rolling local FPS / bitrate / IDR/min telemetry.
-        recordLocalPacketMetrics(packet.kind, packet.seq, wireBytes, nowMs)
+        localMetrics.record(packet.kind, packet.seq, wireBytes, nowMs)
 
         if (_uiState.value.hardwareEncoded != packet.hardwareEncoded) {
             _uiState.update { it.copy(hardwareEncoded = packet.hardwareEncoded) }
@@ -1351,7 +1379,7 @@ internal class RemoteDesktopSessionController(
                             return
                         }
                         val nowMs = elapsedRealtimeMs()
-                        recordLocalPacketMetrics(frame.kind, frame.seq.toUInt(), frame.data.size, nowMs)
+                        localMetrics.record(frame.kind, frame.seq.toUInt(), frame.data.size, nowMs)
                         if (_uiState.value.hardwareEncoded != frame.hardwareEncoded) {
                             _uiState.update { it.copy(hardwareEncoded = frame.hardwareEncoded) }
                         }
@@ -1744,64 +1772,6 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun recordLocalPacketMetrics(
-        kind: RemoteDesktopFrameKind,
-        seq: UInt,
-        wireBytes: Int,
-        nowMs: Long,
-    ) {
-        if (kind != RemoteDesktopFrameKind.CONFIG) {
-            val prev = lastVideoSeq
-            if (prev != null && seq > prev + 1u) {
-                val gap = (seq - prev - 1u).toInt().coerceIn(0, 1000)
-                localDroppedFrames += gap
-            }
-            lastVideoSeq = seq
-
-            recentFrameTimesMs.addLast(nowMs)
-            val fpsCutoff = nowMs - 2_000L
-            while (recentFrameTimesMs.isNotEmpty() && recentFrameTimesMs.first() < fpsCutoff) {
-                recentFrameTimesMs.removeFirst()
-            }
-        }
-        if (kind == RemoteDesktopFrameKind.KEY) {
-            recentIdrTimesMs.addLast(nowMs)
-        }
-        val idrCutoff = nowMs - 60_000L
-        while (recentIdrTimesMs.isNotEmpty() && recentIdrTimesMs.first() < idrCutoff) {
-            recentIdrTimesMs.removeFirst()
-        }
-
-        recentByteSamples.addLast(nowMs to wireBytes)
-        val brCutoff = nowMs - 2_000L
-        while (recentByteSamples.isNotEmpty() && recentByteSamples.first().first < brCutoff) {
-            recentByteSamples.removeFirst()
-        }
-
-        val fpsSpanSec = if (recentFrameTimesMs.size >= 2) {
-            maxOf(0.5, (nowMs - recentFrameTimesMs.first()) / 1_000.0)
-        } else {
-            1.0
-        }
-        val localFps = if (recentFrameTimesMs.isNotEmpty()) recentFrameTimesMs.size / fpsSpanSec else null
-        val totalBytes = recentByteSamples.sumOf { it.second }
-        val brSpanSec = if (recentByteSamples.size >= 2) {
-            maxOf(0.5, (nowMs - recentByteSamples.first().first) / 1_000.0)
-        } else {
-            1.0
-        }
-        val localBitrateBps = if (totalBytes > 0) (totalBytes * 8.0) / brSpanSec else null
-
-        _uiState.update { cur ->
-            cur.copy(
-                localFps = localFps,
-                localBitrateBps = localBitrateBps,
-                localIdrPerMin = recentIdrTimesMs.size,
-                localDroppedFrames = localDroppedFrames,
-            )
-        }
-    }
-
     private fun clearLifecycleAndReconnectState() {
         retry.stop()
         wasActiveOrConnectingBeforePause = false
@@ -1900,6 +1870,7 @@ internal class RemoteDesktopSessionController(
         val session = binarySession ?: return null
         sound?.attach(null)
         clipboard?.reset()
+        cursorPictures.reset()
         session.close()
         claim.left(session.viewerToReplace)
         if (session.pendingMode == RemoteDesktopMode.VIEW) claim.granted(RemoteDesktopMode.VIEW, null, false)
@@ -1914,6 +1885,7 @@ internal class RemoteDesktopSessionController(
         releaseHeldInputs()
         pausePrivacy()
         val ended = releaseBinarySession()
+        cursorPictures.reset()
         trace?.finish(RdDesktopTrace.Result.CANCELLED)
         trace = null
         sessionJob?.cancel()
@@ -1939,11 +1911,7 @@ internal class RemoteDesktopSessionController(
         receipts.reset()
         legacyAckCoalescer.reset()
         inputCoalescer.reset()
-        lastVideoSeq = null
-        recentFrameTimesMs.clear()
-        recentByteSamples.clear()
-        recentIdrTimesMs.clear()
-        localDroppedFrames = 0
+        localMetrics.reset()
         decoder.reset()
 
         if (closeRemoteViewer && wasLegacy && closingViewerId != null) {

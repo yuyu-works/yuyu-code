@@ -208,10 +208,14 @@ struct NewRoutinePage: View {
     draft.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
     draft.prompt = prompt
     draft.schedule = schedule
+    let prepared = draft
     Task {
       defer { creating = false }
       do {
-        let routine = try await host.client.createRoutine(draft)
+        let routine = try await SendOnce.shared(
+          from: "new-routine", on: host.id, to: "routines.create", sent: try prepared.json, client: host.client,
+          untilAnswered: true,
+          send: { try await host.client.createRoutine(prepared, requestId: $0) })
         app.requests.routines.put(host.id, routine)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         // The routine's page takes this one's place.

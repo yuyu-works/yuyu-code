@@ -496,3 +496,219 @@ for (const skew of [-7200000, 7200000]) {
     check(false);
   });
 }
+
+test('changeInboxSender succeeds when mute broadcast or new message arrives before reply, or reply drops after broadcast', async () => {
+  // 1. Broadcast arrives before RPC reply -> still succeeds
+  {
+    const { store } = inbox();
+    const thread = store.inboxThreads()[0];
+    assert.equal(thread.isMuted, false);
+    const pending = Promise.withResolvers();
+    store.requestHost = async (_id, method, _params, _upload, canSend, mode) => {
+      assert.equal(method, 'agentInbox.mute');
+      assert.equal(mode, 'noReplay');
+      assert.equal(canSend(), true);
+      return pending.promise;
+    };
+    const work = store.changeInboxSender(thread, 'mute');
+    store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'h1', { muted: [thread.sender] });
+    pending.resolve({ muted: [thread.sender] });
+    assert.equal(await work, true);
+    assert.equal(store.inboxThreads()[0].isMuted, true);
+  }
+
+  // 2. A newer message arrives for the same sender while waiting for reply -> still succeeds
+  {
+    const { store } = inbox();
+    const thread = store.inboxThreads()[0];
+    const pending = Promise.withResolvers();
+    store.requestHost = async () => pending.promise;
+    const work = store.changeInboxSender(thread, 'mute');
+    store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'h1', { item: item('c', { createdAt: 3 }) });
+    pending.resolve({ muted: [thread.sender] });
+    assert.equal(await work, true);
+    assert.equal(store.inboxThreads()[0].isMuted, true);
+  }
+
+  // 3. Reply drops (disconnect) after broadcast already arrived -> still succeeds
+  {
+    const { store } = inbox();
+    const thread = store.inboxThreads()[0];
+    const pending = Promise.withResolvers();
+    store.requestHost = async () => pending.promise;
+    const work = store.changeInboxSender(thread, 'mute');
+    store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'h1', { muted: [thread.sender] });
+    store.hostOnline = () => false;
+    store.connections.get('h1').connectionGeneration = 2;
+    pending.reject(new Error('host_restarted'));
+    assert.equal(await work, true);
+  }
+
+  // 4. Account changes while waiting -> returns false and does not overwrite state
+  {
+    const { store } = inbox();
+    const thread = store.inboxThreads()[0];
+    const pending = Promise.withResolvers();
+    store.requestHost = async () => pending.promise;
+    const work = store.changeInboxSender(thread, 'mute');
+    const before = store.agentInboxState;
+    store.workflowOwner = () => 'two';
+    pending.resolve({ muted: [thread.sender] });
+    assert.equal(await work, false);
+    assert.equal(store.agentInboxState, before);
+  }
+
+  // 5. Explicit refusal with unchanged state -> returns false
+  {
+    const { store } = inbox();
+    const thread = store.inboxThreads()[0];
+    store.requestHost = async () => { throw new HostCallError('restricted', 'Refused'); };
+    assert.equal(await store.changeInboxSender(thread, 'mute'), false);
+    assert.equal(store.inboxThreads()[0].isMuted, false);
+  }
+});
+
+
+test('inbox list and detail show Bot name for local and cross-host Bot work with session fallback', () => {
+  const reviewMod = load('components/OverviewReviewTypes.ets', kit);
+  const { YuyuNeedPage: NeedPage } = load('yuyu/parity/YuyuNeedPage.ets', {
+    ...kit, ...need, needWords, ...reviewMod,
+    ...load('theme/WorkflowStrings.ets', { ...kit, ...load('theme/RoutineStrings.ets', kit) }),
+    buildUnifiedReviewItems: () => [], TEAM_INSTANCES: false,
+  });
+
+  const makeStore = (hosts, bots, botSessions, messages) => {
+    const { store } = openApp(new Map(), {});
+    store.hosts = hosts;
+    store.bots = bots;
+    store.botSessions = botSessions;
+    store.hostOnline = () => true;
+    store.workflowOwner = () => 'one';
+    let state = kit.createEmptyAgentInboxState();
+    for (const [hostId, list] of Object.entries(messages)) {
+      state = kit.applyAgentInboxList(state, hostId, list, []);
+    }
+    store.agentInboxState = state;
+    return store;
+  };
+
+  const botMsg = (id, overrides = {}) => item(id, {
+    sender: { kind: 'bot', id: 'bot-1' },
+    botId: 'bot-1',
+    sessionId: 'work-s',
+    taskTitle: 'Build release',
+    agentId: 'codex',
+    agentName: 'Codex',
+    projectPath: '/repo/app',
+    ...overrides,
+  });
+
+  // 1. Local Bot on the message host (even without a loaded session).
+  {
+    const store = makeStore(
+      [{ id: 'a', name: 'Mac', signal: 'connected' }],
+      [{ id: 'bot-1', hostId: 'a', name: 'Release Bot', agentId: 'codex' }],
+      [],
+      { a: [botMsg('m-local')] },
+    );
+    const page = Object.assign(new NeedPage.struct(), { store, language: 'en' });
+    const [row] = page.read().messages;
+    assert.ok(row.detail.startsWith('Release Bot · Mac · '), row.detail);
+    const detailItem = reviewMod.inboxReviewItem(store, 'a', store.inboxThreads()[0].latest);
+    assert.equal(reviewMod.reviewItemSubtitle(detailItem, true), 'Release Bot · app · Mac');
+  }
+
+  // 2. Cross-host Bot dispatched from paired home host A to worker host B (even when B has same-ID Impostor).
+  {
+    const store = makeStore(
+      [{ id: 'a', name: 'Mac', signal: 'connected' }, { id: 'b', name: 'Linux', signal: 'connected' }],
+      [
+        { id: 'bot-1', hostId: 'a', name: 'Deployer', agentId: 'claude-code' },
+        { id: 'bot-1', hostId: 'b', name: 'Impostor', agentId: 'codex' },
+      ],
+      [{
+        id: 'b/work-s', hostId: 'b', title: 'Remote work', origin: 'bot_work', phase: 'running',
+        updatedAt: 10, pendingRequestCount: 0,
+        bot: { botId: 'bot-1', role: 'work', homeHostId: 'a', botName: 'Stale Name' },
+      }],
+      { b: [botMsg('m-remote')] },
+    );
+    const page = Object.assign(new NeedPage.struct(), { store, language: 'en' });
+    const [row] = page.read().messages;
+    assert.ok(row.detail.startsWith('Deployer · Linux · '), row.detail);
+    const detailItem = reviewMod.inboxReviewItem(store, 'b', store.inboxThreads()[0].latest);
+    assert.equal(reviewMod.reviewItemSubtitle(detailItem, true), 'Deployer · app · Linux');
+  }
+
+  // 3. Cross-host Bot whose home host is unpaired falls back to session.bot.botName, never worker Impostor.
+  {
+    const store = makeStore(
+      [{ id: 'b', name: 'Linux', signal: 'connected' }],
+      [{ id: 'bot-1', hostId: 'b', name: 'Impostor', agentId: 'codex' }],
+      [{
+        id: 'b/work-s', hostId: 'b', title: 'Remote work', origin: 'bot_work', phase: 'running',
+        updatedAt: 10, pendingRequestCount: 0,
+        bot: { botId: 'bot-1', role: 'work', homeHostId: 'unpaired-a', botName: 'Snapshot Bot' },
+      }],
+      { b: [botMsg('m-unpaired')] },
+    );
+    const page = Object.assign(new NeedPage.struct(), { store, language: 'en' });
+    const [row] = page.read().messages;
+    assert.ok(row.detail.startsWith('Snapshot Bot · Linux · '), row.detail);
+    const detailItem = reviewMod.inboxReviewItem(store, 'b', store.inboxThreads()[0].latest);
+    assert.equal(reviewMod.reviewItemSubtitle(detailItem, true), 'Snapshot Bot · app · Linux');
+  }
+
+  // 4. Cross-host Bot without session botName and unpaired home host falls back to original taskTitle/agentName.
+  {
+    const store = makeStore(
+      [{ id: 'b', name: 'Linux', signal: 'connected' }],
+      [],
+      [{
+        id: 'b/work-s', hostId: 'b', title: 'Remote work', origin: 'bot_work', phase: 'running',
+        updatedAt: 10, pendingRequestCount: 0,
+        bot: { botId: 'bot-1', role: 'work', homeHostId: 'unpaired-a' },
+      }],
+      { b: [botMsg('m-fallback')] },
+    );
+    const page = Object.assign(new NeedPage.struct(), { store, language: 'en' });
+    const [row] = page.read().messages;
+    assert.ok(row.detail.startsWith('Build release · Linux · '), row.detail);
+    const detailItem = reviewMod.inboxReviewItem(store, 'b', store.inboxThreads()[0].latest);
+    assert.equal(reviewMod.reviewItemSubtitle(detailItem, true), 'Codex · app · Linux');
+  }
+
+  // 5. Non-Bot sender (session) keeps original behavior.
+  {
+    const store = makeStore(
+      [{ id: 'a', name: 'Mac', signal: 'connected' }],
+      [{ id: 'bot-1', hostId: 'a', name: 'Release Bot', agentId: 'codex' }],
+      [],
+      { a: [item('m-session', { sender: { kind: 'session', id: 's1' }, sessionId: 's1', taskTitle: 'My task', agentName: 'Codex' })] },
+    );
+    const page = Object.assign(new NeedPage.struct(), { store, language: 'en' });
+    const [row] = page.read().messages;
+    assert.ok(row.detail.startsWith('My task · Mac · '), row.detail);
+    const detailItem = reviewMod.inboxReviewItem(store, 'a', store.inboxThreads()[0].latest);
+    assert.equal(reviewMod.reviewItemSubtitle(detailItem, true), 'Codex · My task · Mac');
+  }
+
+  // 6. Session belonging to a different Bot ID must not lend its live or saved botName.
+  {
+    const store = makeStore(
+      [{ id: 'a', name: 'Mac', signal: 'connected' }, { id: 'b', name: 'Linux', signal: 'connected' }],
+      [{ id: 'other-bot', hostId: 'a', name: 'Wrong Live Bot', agentId: 'claude-code' }],
+      [{
+        id: 'b/work-s', hostId: 'b', title: 'Remote work', origin: 'bot_work', phase: 'running',
+        updatedAt: 10, pendingRequestCount: 0,
+        bot: { botId: 'other-bot', role: 'work', homeHostId: 'a', botName: 'Wrong Saved Bot' },
+      }],
+      { b: [botMsg('m-mismatch')] },
+    );
+    const page = Object.assign(new NeedPage.struct(), { store, language: 'en' });
+    const [row] = page.read().messages;
+    assert.ok(row.detail.startsWith('Build release · Linux · '), row.detail);
+    const detailItem = reviewMod.inboxReviewItem(store, 'b', store.inboxThreads()[0].latest);
+    assert.equal(reviewMod.reviewItemSubtitle(detailItem, true), 'Codex · app · Linux');
+  }
+});

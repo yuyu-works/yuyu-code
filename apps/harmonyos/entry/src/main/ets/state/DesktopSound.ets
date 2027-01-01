@@ -5,7 +5,7 @@ import { RemoteDesktopAudioBuffer } from '@yuyu/kit';
 import type { DesktopAudioError, RemoteDesktopAudioPacket } from '@yuyu/kit';
 import { createOpusDecoder, OpusDecoder, supportsOpus } from 'libyuyu_rd_native.so';
 import type { DesktopAudioEvents, DesktopAudioOutput, DesktopAudioPlayer } from './DesktopListening';
-import { desktopSoundKey, loadStoredStringPref, writeAppearancePref, deleteAppearancePref } from './AppearancePrefs';
+import { desktopMuteKey, desktopSoundKey, loadStoredStringPref, writeAppearancePref, deleteAppearancePref } from './AppearancePrefs';
 import { currentHostStorageScope, LiveHost } from './LiveHost';
 
 function media(): audio.AudioRendererInfo {
@@ -133,6 +133,24 @@ export class DesktopSound implements DesktopAudioOutput {
       this.headphonesOnly = true;
     }
     writeAppearancePref(key, (this.headphonesOnly ? 'headphones:' : 'on:') + this.pairing);
+  }
+
+  loadMute(hostId: string): boolean {
+    if (this.host !== hostId || !this.pairing) {
+      this.host = hostId;
+      this.pairing = LiveHost.pairingKey(hostId);
+    }
+    return loadStoredStringPref(desktopMuteKey(this.scope, hostId)) === 'on:' + this.pairing;
+  }
+
+  saveMute(hostId: string, on: boolean): void {
+    if (this.pairing !== LiveHost.pairingKey(hostId)) return;
+    const key = desktopMuteKey(this.scope, hostId);
+    if (!on) {
+      deleteAppearancePref(key);
+      return;
+    }
+    writeAppearancePref(key, 'on:' + this.pairing);
   }
 
   notice(code: DesktopAudioError): void { this.show(code); }

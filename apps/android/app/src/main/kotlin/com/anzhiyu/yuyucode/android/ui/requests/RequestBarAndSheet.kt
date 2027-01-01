@@ -72,6 +72,7 @@ import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.isUnpairedTaskQuestionReply
 import com.anzhiyu.yuyucode.android.app.NeedBot
 import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
@@ -601,11 +602,15 @@ internal fun RequestSheetHost(
                             activeHostFilter = appState.hostFilter,
                             snapshot = requestSnapshot,
                             onOpen = {
-                                app.requests.closeSheet()
                                 val taskView = (entry.needItem.kind as? NeedItem.Kind.Task)?.let {
                                     requestSnapshot.taskViewFor(entry.host.id, it.task.id)
                                 }
-                                onNavigate(entry.needItem.openRoute(hostStates, taskView))
+                                app.requests.closeSheet()
+                                if (entry.needItem.isUnpairedTaskQuestionReply(hostStates, taskView)) {
+                                    app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+                                } else {
+                                    onNavigate(entry.needItem.openRoute(hostStates, taskView))
+                                }
                             },
                             onOpenRoutine = { routineId ->
                                 app.requests.closeSheet()

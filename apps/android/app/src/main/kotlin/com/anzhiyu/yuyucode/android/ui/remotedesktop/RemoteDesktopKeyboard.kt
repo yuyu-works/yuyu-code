@@ -78,10 +78,10 @@ private val KeyFill = Color(0xFF34373F)
 private val KeyShape = RoundedCornerShape(9.dp)
 
 /** A key's name for a screen reader, and its [word] or [icon]. Fonts draw signs at very different sizes. */
-private class KeyFace(val name: String, val word: String = name, val icon: YuyuIcon? = null)
+internal class KeyFace(val name: String, val word: String = name, val icon: YuyuIcon? = null)
 
 /** The modifier keys as the computer's own keyboard shows them. */
-private fun modifierKeys(mac: Boolean): List<Pair<RemoteDesktopModifier, KeyFace>> = if (mac) {
+internal fun modifierKeys(mac: Boolean): List<Pair<RemoteDesktopModifier, KeyFace>> = if (mac) {
     listOf(
         RemoteDesktopModifier.META to KeyFace(YuyuStrings.t("Command"), icon = YuyuIcon.KeyCommand),
         RemoteDesktopModifier.ALT to KeyFace(YuyuStrings.t("Option"), icon = YuyuIcon.KeyOption),
@@ -417,15 +417,17 @@ private fun KeyCap(face: KeyFace, width: Float, active: Boolean, locked: Boolean
     }
 }
 
+internal fun isExternalKeyboardEvent(event: KeyEvent): Boolean =
+    event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD &&
+        event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0 &&
+        event.source and InputDevice.SOURCE_KEYBOARD == InputDevice.SOURCE_KEYBOARD
+
 /**
  * The computer's key for a press on an external keyboard, or null when it came from the keyboard on
  * screen or stays with this device.
  */
 internal fun externalKey(event: KeyEvent, mac: Boolean, modifierDown: () -> Unit = {}): RemoteKey? {
-    val external = event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD &&
-        event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0 &&
-        event.source and InputDevice.SOURCE_KEYBOARD == InputDevice.SOURCE_KEYBOARD
-    if (!external) return null
+    if (!isExternalKeyboardEvent(event)) return null
     if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && KeyEvent.isModifierKey(event.keyCode)) {
         modifierDown()
     }
@@ -440,4 +442,26 @@ internal fun externalKey(event: KeyEvent, mac: Boolean, modifierDown: () -> Unit
             mac = mac,
         ),
     )
+}
+
+/**
+ * The physical shortcut pressed on an external keyboard when recording a shortcut. Unlike
+ * [externalKey], Ctrl and Meta are never traded, and a bare Left Win records standalone Win on
+ * Windows hosts.
+ */
+internal fun shortcutCaptureKey(event: KeyEvent, mac: Boolean): RemoteKey? {
+    if (!isExternalKeyboardEvent(event)) return null
+    if (!mac && event.keyCode == KeyEvent.KEYCODE_META_LEFT &&
+        !event.isCtrlPressed && !event.isAltPressed && !event.isShiftPressed
+    ) {
+        return RemoteKey("MetaLeft")
+    }
+    val code = externalKeyCode(event.keyCode) ?: return null
+    val modifiers = physicalKeyModifiers(
+        ctrl = event.isCtrlPressed,
+        alt = event.isAltPressed,
+        shift = event.isShiftPressed,
+        meta = event.isMetaPressed,
+    )
+    return RemoteKey(code = code, modifiers = modifiers).normalized(mac).takeIf { it.valid(mac) }
 }

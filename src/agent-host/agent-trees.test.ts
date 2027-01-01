@@ -223,6 +223,31 @@ describe('AgentTrees Windows process-tree listing backoff', () => {
   })
 })
 
+it('can wait for the whole tree to stop before reusing a command port', async () => {
+  const root = { pid: 100, startedAt: 10000 }
+  const grace = Promise.withResolvers<void>()
+  const { trees, kill } = makeHarness({
+    platform: 'linux',
+    rows: async () => [
+      { ...root, ppid: 1, pgid: 100 },
+      { pid: 101, startedAt: 11000, ppid: 100, pgid: 100 },
+    ],
+    delay: () => grace.promise,
+  })
+  trees.launched(root)
+  await trees.note(root)
+  let stopped = false
+  const closing = trees.reap(root, 'server', { waitForTree: true }).then(() => {
+    stopped = true
+  })
+  await vi.waitFor(() => expect(kill).toHaveBeenCalledWith(-100, 'SIGTERM'))
+  expect(stopped).toBe(false)
+  grace.resolve()
+  await closing
+  expect(kill).toHaveBeenCalledWith(-100, 'SIGKILL')
+  await trees.close()
+})
+
 describe('AgentTrees detached daemon exemption (#7430)', () => {
   it.each(['darwin', 'linux'] as const)(
     'exempts explicitly detached daemons and their subtrees from note() and reap() while reaping normal descendants (%s)',

@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.model
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -149,6 +150,49 @@ class SessionInterruptedProtocolTest {
         assertEquals(2, delta.changed.size)
         assertEquals("0.1.84", delta.changed.first { it.id == "s-update" }.interrupted?.fromVersion)
         assertEquals("crash", delta.changed.first { it.id == "s-crash" }.interrupted?.reason)
+    }
+
+    @Test
+    fun `one session that does not fit holds up none of the others and stays as last known`() = runTest {
+        val broken = JsonObject(summaryJson("s-2") - "agentId" + ("createdAt" to JsonPrimitive("soon")))
+        val rows = JsonArray(listOf(summaryJson("s-1"), broken, summaryJson("s-3")))
+        fun client(answer: JsonElement) = HostClient(FixtureChannel().respond("sessions.list", answer))
+        fun delta(full: Boolean, changed: JsonElement) = buildJsonObject {
+            put("revision", 8L)
+            put("full", full)
+            put("changed", changed)
+            put("removed", JsonArray(listOf(JsonPrimitive("s-4"))))
+        }
+
+        assertEquals(listOf("s-1", "s-3"), client(rows).sessions().map { it.id })
+        val older = client(rows).sessionsAndRunState()
+        assertEquals(listOf("s-1", "s-3"), older.sessions.map { it.id })
+        assertEquals(listOf("s-2"), older.unread)
+        assertEquals(listOf("s-2"), client(rows).sessionsDelta(since = 0L).unread)
+
+        for (full in listOf(true, false)) {
+            val answer = client(delta(full, rows)).sessionsDelta(since = 5L)
+            assertEquals(8L, answer.revision)
+            assertEquals(full, answer.full)
+            assertEquals(listOf("s-4"), answer.removed)
+            val cache = HostCache()
+            fun known(id: String) = ModelJson.decodeFromJsonElement<SessionSummary>(summaryJson(id)).copy(title = "Old")
+            cache.loadSessions(listOf(known("s-1"), known("s-2"), known("s-4")))
+            val before = cache.summaries
+            cache.applySessionsDelta(answer.full, answer.changed, answer.removed, unread = answer.unread)
+            assertEquals(setOf("s-1", "s-2", "s-3"), cache.summaries.keys)
+            assertEquals("Session s-1", cache.summaries["s-1"]?.title)
+            assertEquals("Old", cache.summaries["s-2"]?.title)
+            assertEquals(setOf("s-4"), cache.deletedSessions(before))
+        }
+
+        // Neither says that the computer has no sessions.
+        for (answer in listOf(JsonPrimitive("none"), JsonArray(listOf(broken)), delta(true, JsonPrimitive("none")))) {
+            for (read in listOf<suspend HostClient.() -> Any>({ sessions() }, { sessionsAndRunState() }, { sessionsDelta(0L) })) {
+                assertTrue(runCatching { client(answer).read() }.isFailure, "$answer")
+            }
+        }
+        assertEquals(emptyList<SessionSummary>(), client(JsonArray(emptyList())).sessions())
     }
 
     @Test

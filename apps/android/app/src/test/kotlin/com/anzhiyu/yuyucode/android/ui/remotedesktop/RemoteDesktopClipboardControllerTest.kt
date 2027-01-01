@@ -31,6 +31,7 @@ class RemoteDesktopClipboardControllerTest {
             if (images || !imageOnly) RemoteDesktopPhoneClipboard.Held(stamp, "words", false).also { reads++ } else null
         override fun write(text: String): Boolean {
             writes++
+            stamp++
             lastWritten = text
             return true
         }

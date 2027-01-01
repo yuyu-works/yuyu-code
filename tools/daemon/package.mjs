@@ -180,30 +180,29 @@ export async function packageDaemon({
       const source = installed(name, from)
       if (!source) throw new Error(`${name} is not installed`)
       copied.add(name)
-      await cp(realpathSync(source), path.join(dir, 'daemon', 'node_modules', name), {
+      const folder = realpathSync(source)
+      await cp(folder, path.join(dir, 'daemon', 'node_modules', name), {
         recursive: true,
         dereference: true,
+        filter: (file) => {
+          if (name === 'agent-device') return !file.endsWith('.d.ts')
+          if (name !== '@expo/serve-sim') return true
+          const relative = path.relative(folder, file)
+          return relative !== 'Sources' && relative !== 'src'
+        },
       })
       const manifest = JSON.parse(readFileSync(path.join(source, 'package.json'), 'utf8'))
       for (const dependency of Object.keys(manifest.dependencies ?? {})) {
-        await copyPackage(dependency, realpathSync(source))
+        await copyPackage(dependency, folder)
       }
     }
     for (const name of runtime) await copyPackage(name, root)
-    // The remote host's WebRTC: its loader, and every prebuilt addon pnpm installed for this
-    // platform among its optional dependencies (Linux installs both gnu and musl variants).
+    // Both the Linux installer and the bundled Node require glibc.
     await copyPackage('node-datachannel', root)
     const datachannel = realpathSync(/** @type {string} */ (installed('node-datachannel', root)))
-    const { optionalDependencies = {} } = JSON.parse(
-      readFileSync(path.join(datachannel, 'package.json'), 'utf8'),
-    )
-    const addons = Object.keys(optionalDependencies).filter((name) => installed(name, datachannel))
-    if (addons.length === 0) {
-      throw new Error('node-datachannel has no prebuilt addon installed')
-    }
-    for (const addon of addons) {
-      await copyPackage(addon, datachannel)
-    }
+    const addon = `@node-datachannel/${platform}-${arch}${platform === 'linux' ? '-gnu' : ''}`
+    await copyPackage(addon, datachannel)
+    must(path.join(dir, 'daemon', 'node_modules', addon, 'node_datachannel.node'), addon)
     // The helpers built by tools/install/device-helpers.mjs into out/helpers. The protocol bridge
     // is not among them: the daemon downloads it when a provider needs it.
     await cp(path.join(build, 'helpers'), path.join(dir, 'helpers'), {

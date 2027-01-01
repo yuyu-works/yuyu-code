@@ -14,8 +14,10 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -25,15 +27,18 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.requests.toolKindIcon
 import com.anzhiyu.yuyucode.android.ui.session.buildWorkGroupSummary
 import com.anzhiyu.yuyucode.android.ui.session.collectTurnFileChanges
+import com.anzhiyu.yuyucode.kit.client.WorkflowNote
 import com.anzhiyu.yuyucode.kit.model.RoundView
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskView
@@ -51,14 +56,45 @@ internal fun TaskView.stepSession(stepId: String): String? =
     (latestRound(stepId)?.sessionId ?: summary.steps.firstOrNull { it.id == stepId }?.sessionId)
         ?.takeIf { it != from?.sessionId }
 
+/** The active step session a workflow note goes to, and the computer running it when different. */
+internal data class StepSessionTarget(
+    val sessionId: String,
+    val hostId: String? = null,
+)
+
 /**
  * The session a note for the step at work goes to: with none at work or waiting for an answer
  * there, or no conversation behind the workflow, the workflow keeps it for the steps to come as well.
  */
-internal fun tellsSession(view: TaskView): String? {
+internal fun tellsSession(view: TaskView): StepSessionTarget? {
     if (view.from == null || !view.summary.isActiveWorkflowTask) return null
     val step = view.summary.workflowStep?.takeIf { it.state == StepState.RUNNING || it.state == StepState.NEEDS_YOU }
-    return step?.sessionId?.takeIf { it != view.from?.sessionId }
+        ?: return null
+    val hostId = step.hostId?.takeIf { it.isNotBlank() }
+    val sessionId = step.sessionId?.takeIf { it.isNotBlank() && (hostId != null || it != view.from?.sessionId) }
+        ?: return null
+    return StepSessionTarget(sessionId = sessionId, hostId = hostId)
+}
+
+/**
+ * Asks the computer a pending workflow note went to whether it arrived, once that computer is
+ * online: [host] when `unsure.hostId` is null, or the paired computer named by `unsure.hostId`.
+ */
+@Composable
+internal fun CheckWorkflowNote(app: AppModel, host: HostModel, note: WorkflowNote) {
+    val typed = key(note) { note.state.collectAsState().value }
+    val unsure = typed.unsure
+    val remoteHostId = unsure?.hostId?.takeIf { it.isNotBlank() && it != host.id }
+    val hosts by app.state.collectSliceAsState { it.hosts }
+    val targetHost = if (remoteHostId != null) {
+        hosts.firstOrNull { it.id == remoteHostId }
+    } else {
+        host
+    }
+    val online = targetHost != null && key(targetHost) { rememberOnline(targetHost) }
+    LaunchedEffect(note, targetHost, online, unsure?.requestId, typed.sending) {
+        if (targetHost != null && online) note.check(targetHost.client)
+    }
 }
 
 /** What a step did with one kind of tool. */

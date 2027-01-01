@@ -10,7 +10,6 @@ struct NewSubSessionPage: View {
   let parentId: String
   @Environment(AppModel.self) private var app
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
-  @State private var prompt = ""
   @State private var agentId: String?
   @State private var values: [String: ConfigValue] = [:]
   @State private var draftProvider: SessionProviderArg? = nil
@@ -24,6 +23,7 @@ struct NewSubSessionPage: View {
   @State private var takingPhoto = false
   @State private var choosingFiles = false
 
+  private var note: WorkflowNote { host.workflowNote("sub-session/\(parentId)") }
   private var details: SubSessionDetails { host.subSessionDetails }
   private var parent: SessionSummary? { host.summary(parentId) }
   private var agents: [AgentStatus] { host.agents.menuAgents }
@@ -134,13 +134,15 @@ struct NewSubSessionPage: View {
   // MARK: The composer
 
   private var composer: some View {
-    ComposerTray(dimmed: !connected) {
+    let note = self.note
+    let draft = Binding(get: { note.text }, set: { note.text = $0 })
+    return ComposerTray(dimmed: !connected) {
       VStack(alignment: .leading, spacing: 10) {
         if let drafts, !drafts.isEmpty {
           AttachmentTray(attachments: drafts).padding(.horizontal, 8)
         }
         PlainTextEditor(
-          placeholder: "What should it do?", text: $prompt, lines: 2...6, isFocused: $focused, style: .callout,
+          placeholder: "What should it do?", text: draft, lines: 2...6, isFocused: $focused, style: .callout,
           onPaste: { text in
             (text as NSString).length > 10_000 && (drafts?.attachPastedText(text) ?? false)
           },
@@ -271,7 +273,7 @@ struct NewSubSessionPage: View {
   }
 
   private var canStart: Bool {
-    let hasText = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let hasText = !note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     let attached = drafts.map { !$0.isEmpty } ?? false
     return !starting && connected && parent != nil && agent != nil && (hasText || attached)
       && (drafts?.isReady ?? true)
@@ -280,7 +282,9 @@ struct NewSubSessionPage: View {
   private func start() {
     guard let parent, let agent else { return }
     starting = true
-    let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    let note = self.note
+    let sentRaw = note.text
+    let text = sentRaw.trimmingCharacters(in: .whitespacesAndNewlines)
     let attachments = drafts
     let content: [UserContent] = (text.isEmpty ? [] : [.text(text)]) + (attachments?.content ?? [])
     let config = options
@@ -295,6 +299,7 @@ struct NewSubSessionPage: View {
             agentId: agent, projectPath: parent.projectPath, prompt: content, options: start, parentId: parent.id,
             provider: providerArg, picks: picked),
           on: host.id, client: host.client)
+        if note.text == sentRaw { note.text = "" }
         attachments?.sent()
         // The message shows at once, while the session's thread is read.
         host.session(summary.id).started(summary, config: config, prompt: content)

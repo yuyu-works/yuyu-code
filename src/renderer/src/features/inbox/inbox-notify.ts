@@ -111,28 +111,15 @@ function showInboxToastForItem(item: AgentInboxItem, hostId: string | null): voi
   if (item.sessionId && shownLayoutSessions(view).includes(item.sessionId)) return
   if (sender.kind === 'task' && shownTaskId(view) === sender.id) return
 
-  const botsById = useBotsStore.getState().byId
-  const qualifiedBotId = hostId ? botKey(hostId, sender.id) : sender.id
-  const resolvedBotKeyId =
-    sender.kind === 'bot'
-      ? item.botId && botsById[item.botId]
-        ? item.botId
-        : qualifiedBotId
-      : item.botId
   const activeBotId = shownBotId(view)
-  if (activeBotId) {
-    if (sender.kind === 'bot' && (activeBotId === resolvedBotKeyId || activeBotId === sender.id)) {
-      return
-    }
-    if (item.sessionId && shownBotChatSession(activeBotId) === item.sessionId) return
-  }
+  if (activeBotId && item.sessionId && shownBotChatSession(activeBotId) === item.sessionId) return
 
-  const sessionsById = useSessionsStore.getState().byId
+  const session = useSessionsStore.getState().byId[item.sessionId]
   const routinesById = useRoutinesStore.getState().byId
   const tasksById = useTasksStore.getState().summaries
-
-  const session = sessionsById[item.sessionId]
-  const bot = resolvedBotKeyId ? (botsById[resolvedBotKeyId] ?? botsById[sender.id]) : undefined
+  const id = sender.kind === 'bot' ? sender.id : item.botId
+  const botId = session?.bot?.botId ?? (id ? botKey(hostId, id) : null)
+  const bot = botId ? useBotsStore.getState().byId[botId] : undefined
   const routine =
     sender.kind === 'routine'
       ? (routinesById[routineKey(hostId, sender.id)] ?? routinesById[sender.id])

@@ -421,6 +421,8 @@ data class HostUiState(
     val relayRoutePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
     /** Direct LAN/VPN addresses last reported by this host. */
     val directAddresses: List<DirectAddress> = emptyList(),
+    /** Whether the saved record for this computer has any usable relay; null when unknown/incomplete. */
+    val hasUsableRelay: Boolean? = null,
     /** 最近一次连接失败或离线时的中继归因。 */
     val missedProblem: RelayProblem? = null,
     /** Structured failure reason for the latest failed connection/reconnection attempt. */
@@ -1221,6 +1223,29 @@ data class HostUiState(
 }
 
 /**
+ * Whether a navigation entry to a Bot on a computer with [isPaired] / [hasSyncedBots] /
+ * [botPresent] can open the Bot's page or chat. Before the computer has synced its Bot list
+ * (`hasSyncedBots == false`), an empty list is not treated as missing.
+ */
+internal fun canOpenBotEntry(
+    isPaired: Boolean,
+    hasSyncedBots: Boolean,
+    botPresent: Boolean,
+): Boolean = isPaired && (botPresent || !hasSyncedBots)
+
+/** Whether [botId] is confirmed absent from this computer (Bot list synced and no match). */
+internal fun HostUiState.isBotConfirmedMissing(botId: String?): Boolean =
+    hasSyncedBots && !botId.isNullOrBlank() && bot(botId) == null
+
+/** Whether [botId] can still be opened on this computer without landing on "Bot not found". */
+internal fun HostUiState?.canOpenBotOnHost(botId: String?): Boolean =
+    this != null && !botId.isNullOrBlank() && canOpenBotEntry(
+        isPaired = isPairedBotHomeHost,
+        hasSyncedBots = hasSyncedBots,
+        botPresent = bot(botId) != null,
+    )
+
+/**
  * 单台 Kettu 主机的运行时控制器（1:1 复刻 iOS HostModel.swift）。
  * 封装加密通道 `RemoteChannel`（或测试 `FixtureChannel`）、`HostClient`、离线缓存、会话状态池与实时负载轮询。
  */
@@ -1314,6 +1339,7 @@ class HostModel(
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
+    internal val desktopShortcuts = DesktopShortcutStore(scope)
 
     /** Parent job inherited by child [SessionModel] scopes so stopping the host cancels them automatically. */
     internal val scopeJob: Job?
@@ -1668,6 +1694,12 @@ class HostModel(
             officialRelayActive = computeOfficialRelayActive(initialUsesKettu),
             relayRoutePreference = currentKnownHost.relayRoutePreference,
             directAddresses = currentKnownHost.addresses,
+            hasUsableRelay = resolveHasUsableRelay(
+                relay = currentKnownHost.relay,
+                usesOfficialRelay = initialUsesKettu,
+                ownRelays = initialOwnEndpoints,
+                directAddresses = currentKnownHost.addresses,
+            ),
             supportsQueueReorder = channel.hasFeature(QUEUE_REORDER_FEATURE),
             supportsBrowserControl = channel.hasFeature(BROWSER_CONTROL_FEATURE),
         ),
@@ -1913,6 +1945,12 @@ class HostModel(
                         relayPolicy = hostRelay?.policy,
                         usesKettuRelay = usesOfficial,
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
+                        hasUsableRelay = resolveHasUsableRelay(
+                            relay = hostRelay,
+                            usesOfficialRelay = usesOfficial,
+                            ownRelays = ownEndpoints,
+                            directAddresses = currentKnownHost.addresses,
+                        ),
                     )
                     val nextLabel = updated.displayReachLabel(snapshot, main)
                     val withLabel = updated.copy(reachLabel = nextLabel)
@@ -2363,6 +2401,12 @@ class HostModel(
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
                         relayRoutePreference = h.relayRoutePreference,
                         directAddresses = h.addresses,
+                        hasUsableRelay = resolveHasUsableRelay(
+                            relay = h.relay,
+                            usesOfficialRelay = usesOfficial,
+                            ownRelays = ownEndpoints,
+                            directAddresses = h.addresses,
+                        ),
                     )
                     updated.copy(reachLabel = updated.displayReachLabel(snapshot, main))
                 }
@@ -2782,9 +2826,13 @@ class HostModel(
                     settleBotOrder()
                 }
                 if (parsed is HostEventMessage.BotChanged) {
+                    app?.botRename?.clearUnlessChatExists(this@HostModel, parsed.bot.id) {
+                        hostCache.bots[parsed.bot.id]?.chat(it) != null
+                    }
                     reconcileSingleBotAvatar(previousBotForAvatar, parsed.bot)
                 }
                 if (parsed is HostEventMessage.BotRemoved) {
+                    app?.botRename?.clearBot(this@HostModel, parsed.botId)
                     evictCachedBotAvatar(parsed.botId)
                     app?.onHostBotRemoved(id, parsed.botId)
                 }
@@ -2844,6 +2892,7 @@ class HostModel(
                 }
                 notifySessionModels(parsed)
                 if (parsed is HostEventMessage.Other) {
+                    if (parsed.type == "settings.changed") desktopShortcuts.changes.update { it + 1 }
                     if (parsed.type == "devices.restarted") {
                         deviceListWatcher.onDevicesRestarted()
                     }
@@ -3485,9 +3534,11 @@ class HostModel(
                         .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
                         .toSet()
                     forgetArchivedTaskThreads(archivedBotChats)
-                    botSnapshotReconcile = previousBots to hostCache.bots.toMap()
+                    val syncedBots = hostCache.bots.toMap()
+                    botSnapshotReconcile = previousBots to syncedBots
                     hasSyncedBotList = true
-                    app?.onHostBotsSynced(id, hostCache.bots.keys.toSet())
+                    app?.botRename?.pruneForHost(this@HostModel) { bid, cid -> syncedBots[bid]?.chat(cid) != null }
+                    app?.onHostBotsSynced(id, syncedBots.keys)
                 }
             }
         }
@@ -3624,6 +3675,7 @@ class HostModel(
                     changed = delta.changed,
                     removed = delta.removed,
                     clearPreparedOnFull = !keepPrepared,
+                    unread = delta.unread,
                 )
                 if (!delta.full && delta.removed.isNotEmpty()) {
                     var shownChanged = false
@@ -3664,7 +3716,7 @@ class HostModel(
                 }
             }
             is SessionsFetchResult.Legacy -> {
-                hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared)
+                hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared, unread = result.data.unread)
                 replayConcurrentSessionEvents(
                     concurrentEvents = concurrentEvents,
                     deltaRev = null,
@@ -4317,6 +4369,8 @@ class HostModel(
 
     private fun botDraftKey(botId: String, chatId: String): String = "bot-chat:$botId:$chatId"
 
+    internal fun subSessionDraftKey(parentSessionId: String): String = "sub-session:$parentSessionId"
+
     private fun forgetBotComposer(botId: String, chatId: String) {
         val key = botDraftKey(botId, chatId)
         botComposers.remove(key)?.dispose() ?: saveDraft(key, SessionDraft())
@@ -4410,6 +4464,7 @@ class HostModel(
             }
             genUiDrafts.removeSession(id, sessionId)
             saveDraft(sessionId, SessionDraft())
+            saveDraft(subSessionDraftKey(sessionId), SessionDraft())
         }
     }
 
@@ -6172,6 +6227,7 @@ class HostModel(
             }
             client.deleteBot(botId, keepSessions = keepSessions)
             _state.value.bots.firstOrNull { it.id == botId }?.allChats?.forEach { forgetBotComposer(botId, it.id) }
+            app?.botRename?.clearBot(this@HostModel, botId)
             evictCachedBotAvatar(botId)
             hostCache.apply(HostEventMessage.BotRemoved(botId))
             if (removedSessions.isNotEmpty()) {
@@ -6476,7 +6532,8 @@ class HostModel(
         forgetArchivedTaskThreads(archivedBotChats)
         val currentBots = hostCache.bots.toMap()
         hasSyncedBotList = true
-        app?.onHostBotsSynced(id, currentBots.keys.toSet())
+        app?.botRename?.pruneForHost(this@HostModel) { bid, cid -> currentBots[bid]?.chat(cid) != null }
+        app?.onHostBotsSynced(id, currentBots.keys)
         publishCache()
         reconcileBotListAvatars(previousBots, currentBots)
         persistLists()
@@ -6570,6 +6627,7 @@ class HostModel(
     /** Moves an idle Bot to another paired computer (`bots.moveHome`). */
     suspend fun moveBotHome(botId: String, hostId: String): Result<Unit> = runCatching {
         client.moveBotHome(botId, hostId)
+        app?.botRename?.clearBot(this@HostModel, botId)
         evictCachedBotAvatar(botId)
         hostCache.apply(HostEventMessage.BotRemoved(botId))
         app?.onHostBotRemoved(id, botId)
@@ -6665,7 +6723,10 @@ class HostModel(
         hostCache.applyBotAnswer(updated)
         val merged = hostCache.bots[botId] ?: updated
         // Empty chats disappear. Archived chats and the last open blank still own their drafts.
-        if (merged.allChats.none { it.id == chatId }) forgetBotComposer(botId, chatId)
+        if (merged.allChats.none { it.id == chatId }) {
+            forgetBotComposer(botId, chatId)
+            app?.botRename?.clearChat(this@HostModel, botId, chatId)
+        }
         if (previousSessionId != null) {
             val updatedChat = merged.allChats.firstOrNull { it.sessionId == previousSessionId }
             if (updatedChat == null) {
@@ -6706,6 +6767,7 @@ class HostModel(
             ?.takeIf(String::isNotBlank)
         val updated = client.deleteBotChat(botId, chatId)
         forgetBotComposer(botId, chatId)
+        app?.botRename?.clearChat(this@HostModel, botId, chatId)
         hostCache.applyBotAnswer(updated)
         val merged = hostCache.bots[botId] ?: updated
         if (previousSessionId != null && merged.allChats.none { it.sessionId == previousSessionId }) {

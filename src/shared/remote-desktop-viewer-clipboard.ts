@@ -2,7 +2,13 @@
 
 import { ViewerFiles, type FileNotice } from './remote-desktop-viewer-files'
 import type { FileAction, FileStatus } from './remote-desktop-files'
-import { type IncomingClip, ClipPace, ClipTransfer, MAX_IMAGE_BYTES } from './remote-desktop-clip'
+import {
+  type IncomingClip,
+  ClipPace,
+  ClipTransfer,
+  IMAGE_PASTE_WAIT_MS,
+  MAX_IMAGE_BYTES,
+} from './remote-desktop-clip'
 import type { ClipEvent, ClipWrite } from './remote-desktop-clip-lane'
 import { REMOTE_DESKTOP_VIDEO_HEADER_BYTES, type RemoteDesktopInputEvent } from './remote-desktop'
 import {
@@ -41,6 +47,41 @@ function sameImage(left: Uint8Array, right: Uint8Array): boolean {
   return true
 }
 
+type Picture = Pick<Blob, 'size' | 'arrayBuffer'>
+
+/** Keep the local read bounded even if checking the file list or reading the blob stalls. */
+class ImageRead {
+  readonly stop = Promise.withResolvers<void>()
+  readonly timer = setTimeout(() => {
+    this.expired = true
+    this.stop.resolve()
+  }, 1_000)
+  expired = false
+  marked = false
+  discarded = false
+  waiting = false
+  constructor(
+    public before: Promise<void> | null,
+    readonly focus: number,
+  ) {}
+  private cut = false
+
+  allows(event: RemoteDesktopInputEvent): boolean {
+    if ((event.kind === 'key' || event.kind === 'mouseButton') && event.action === 'up') return true
+    if (this.discarded) return false
+    if (this.marked) return true
+    if (event.kind === 'mouseButton') {
+      // Events after the click belong to a new draft.
+      if (event.action !== 'up') this.marked = true
+      return true
+    }
+    if (event.kind === 'key') {
+      if (event.code === 'Enter' || event.code === 'NumpadEnter') this.cut = true
+    }
+    return !this.cut
+  }
+}
+
 export class ViewerClipboard {
   private files?: ViewerFiles
   get filesConnected(): boolean {
@@ -61,6 +102,7 @@ export class ViewerClipboard {
   private nextOfferId = -1
   private focus = 0
   private offeredFocus?: number
+  private imageUntil = 0
   private away?: { stamp: number | null }
   windowFocus(focused: boolean): void {
     if (focused) this.away = undefined
@@ -78,7 +120,7 @@ export class ViewerClipboard {
   }
   supportsImages = false
   private reading = 0
-  private offered?: number
+  private localImage?: ImageRead
   private progressTimer?: ReturnType<typeof setTimeout>
   private percent = 0
   private shown = false
@@ -90,11 +132,38 @@ export class ViewerClipboard {
     this.pace.picture(bytes + REMOTE_DESKTOP_VIDEO_HEADER_BYTES)
   }
   noteInput(event: RemoteDesktopInputEvent): void {
+    if (this.localImage && (event.kind === 'key' || event.kind === 'text')) return
+    if (event.kind === 'mouseButton' && event.action !== 'up') {
+      this.imageUntil = 0
+      if (this.localImage) {
+        this.localImage.stop.resolve()
+        if (!this.localImage.waiting && !this.localImage.before) {
+          this.localImage = undefined
+          this.pasting = null
+        }
+      }
+    }
     if (
       event.kind === 'text' ||
       ((event.kind === 'key' || event.kind === 'mouseButton') && event.action !== 'up')
     )
       this.focus++
+  }
+  afterPaste(
+    event: RemoteDesktopInputEvent,
+    send: () => void | Promise<unknown>,
+  ): void | Promise<unknown> {
+    const pending = this.pasting
+    if (!pending) return send()
+    const image = this.localImage
+    if (!image) return pending.then(send)
+    if (event.kind === 'key' && event.action === 'up') {
+      if (!image.waiting) return image.before ? image.before.then(send) : send()
+    } else if (event.kind === 'key' || event.kind === 'text') image.waiting = true
+    else if (event.kind !== 'mouseButton' || (!image.waiting && !image.before)) return send()
+    return pending.then(() => {
+      if (image.allows(event)) return send()
+    })
   }
   lane(event: ClipEvent, write: ClipWrite): void {
     if (event.open === true) {
@@ -109,7 +178,10 @@ export class ViewerClipboard {
           this.deps.fileAction,
           () => this.focus,
           () => this.deps.active?.() ?? true,
-          (id) => this.deps.aim?.(id),
+          (id) => {
+            if (this.localImage) this.localImage.marked = true
+            this.deps.aim?.(id)
+          },
           () => {
             this.both = null
           },
@@ -195,7 +267,13 @@ export class ViewerClipboard {
     this.files = undefined
     this.link = undefined
     this.laneId = undefined
-    this.offered = undefined
+    if (this.localImage) {
+      // A replacement clipboard lane alone leaves the control generation intact.
+      this.localImage.discarded = true
+      this.localImage.stop.resolve()
+      this.localImage = undefined
+      this.pasting = null
+    }
     this.reading++
     this.writes++
     this.pace = new ClipPace()
@@ -205,9 +283,8 @@ export class ViewerClipboard {
   }
   imageStatus(status: 'large' | 'stored' | 'pasted', id?: number): void {
     if (status === 'large') this.deps.say({ kind: 'large' })
-    else if (id !== undefined && id === this.offered) {
+    else if (id !== undefined && this.link?.receipt(id)) {
       this.both = null
-      this.link?.receipt(id)
       if (status === 'stored') this.deps.say({ kind: 'stored' })
     }
   }
@@ -217,7 +294,6 @@ export class ViewerClipboard {
       this.progressTimer = undefined
       const shown = this.shown
       this.shown = false
-      this.offered = undefined
       if (shown) this.deps.say(null)
       return
     }
@@ -232,31 +308,43 @@ export class ViewerClipboard {
     if (this.shown && changed) show()
   }
 
-  async pasteImage(
-    blob: { size: number; arrayBuffer(): Promise<ArrayBuffer> },
-    focus = this.focus,
-  ): Promise<void> {
-    const link = this.link
-    if (!link) {
+  async pasteImage(blob: Picture): Promise<void> {
+    if (!this.link) {
       if (this.supportsImages) this.deps.say({ kind: 'imageUnavailable' })
       return
     }
+    return this.paste('', true, undefined, blob)
+  }
+
+  private async readImage(
+    blob: Picture,
+    focus: number,
+    link: ClipTransfer,
+    local: ImageRead,
+  ): Promise<void> {
     // A receipt can arrive while the browser is still reading a repeated paste.
-    const previous = this.offeredFocus === this.focus ? link.sending : undefined
+    const previous = link.sending
+    const sameTarget = this.offeredFocus === this.focus
     this.files?.dismiss()
     const turn = ++this.reading
     const desktop = !!this.deps.own.files
     try {
       // A desktop paste already supplied the image. Only check for private marks.
       const held = desktop ? await this.deps.own.read('image') : await this.held()
-      if (turn !== this.reading || held.kind === 'private') return
+      if (turn !== this.reading || local.expired || held.kind === 'private') return
       if (!desktop && held.kind !== 'none') return
       if (blob.size > MAX_IMAGE_BYTES) return this.deps.say({ kind: 'large' })
       const bytes = new Uint8Array(await blob.arrayBuffer())
-      if (turn !== this.reading || link !== this.link) return
-      if (previous?.length === bytes.length && sameImage(previous, bytes)) return
+      if (turn !== this.reading || local.expired || link !== this.link) return
+      const repeat = previous?.length === bytes.length && sameImage(previous, bytes)
+      if (repeat && sameTarget) {
+        local.marked = true
+        return
+      }
       this.offeredFocus = focus
-      this.offered = link.offer(bytes, focus === this.focus)
+      const paste = focus === this.focus
+      this.imageUntil = paste ? performance.now() + IMAGE_PASTE_WAIT_MS : 0
+      local.marked = link.offer(bytes, paste, !!previous && !repeat) !== undefined && paste
     } catch {
       if (desktop && turn === this.reading) this.deps.say({ kind: 'imageUnavailable' })
     }
@@ -283,13 +371,19 @@ export class ViewerClipboard {
   reset(): void {
     this.supportsImages = false
     this.disconnect()
+    this.forgetSharedText()
+  }
+
+  /** A remote copy we skipped can make the last shared text stale. */
+  forgetSharedText(): void {
     this.both = null
   }
 
   /** Stop pending reads and let the next display start its own queue. */
   cancelInput(all = false): void {
     this.reading++
-    this.offered = undefined
+    this.localImage?.stop.resolve()
+    this.localImage = undefined
     this.revision++
     this.pasting = null
     this.files?.dismiss()
@@ -302,35 +396,52 @@ export class ViewerClipboard {
   }
 
   /** The user pasted `text`. The computer gets it on its clipboard and pastes it, if it `shares`. */
-  async paste(text: string, shares: boolean, eventFiles?: File[], image?: Blob): Promise<void> {
+  async paste(text: string, shares: boolean, eventFiles?: File[], image?: Picture): Promise<void> {
     const generation = this.generation
     const focus = this.focus
-    if (text) {
+    const following = text && this.localImage?.focus === focus ? this.localImage : undefined
+    const link = this.link
+    if (following) following.waiting = true
+    else if (text) {
       this.files?.dismiss()
-      if (!this.files?.finishingDrop) this.link?.cancel()
+      const sending = link?.sending && performance.now() < this.imageUntil
+      if (!sending && !this.files?.finishingDrop) link?.cancel()
       this.reading++
     }
     const before = this.pasting
+    const local = !text && image && shares && link ? new ImageRead(before, focus) : undefined
+    this.localImage = local ?? following
     const files = eventFiles && this.files
     // Only a paste with no event items can use the system file list on its own.
     const inspected = eventFiles?.length ? files?.inspect(eventFiles, true) : files?.inspect()
-    let sending: Promise<void> | undefined
-    const pasting = (async () => {
-      await before
+    const work = (async () => {
+      if (before || !local) await before
+      if (local) local.before = null
+      if (local?.expired) return
+      if (following && !following.allows({ kind: 'text', text })) return
       if (generation !== this.generation || (files && files !== this.files)) return
       if (files && (await files.paste(undefined, focus, inspected))) return
-      if (generation !== this.generation) return
+      if (generation !== this.generation || local?.expired) return
       if (text) await this.pasteNow(text, shares, generation)
-      else if (image && shares) sending = this.pasteImage(image, focus)
+      else if (image && local && link === this.link && link)
+        await this.readImage(image, focus, link, local)
     })()
+    // A click can end this read but cannot pass input queued on the previous paste.
+    const stop = before ? local?.stop.promise.then(() => before) : local?.stop.promise
+    const pasting = stop ? Promise.race([work, stop]) : work
     this.pasting = pasting
     try {
       await pasting
     } finally {
-      if (this.pasting === pasting) this.pasting = null
+      clearTimeout(local?.timer)
+      if (local?.expired) files?.dismiss()
+      if (this.pasting === pasting) {
+        this.pasting = null
+        this.localImage = undefined
+      }
     }
-    // Only the file lookup holds the input queue, never the image transfer.
-    await sending
+    // A click releases the keys immediately. The picture may still be stored.
+    if (local && !local.expired && generation === this.generation) await work
   }
 
   private async pasteNow(text: string, shares: boolean, generation: number): Promise<void> {
@@ -350,6 +461,7 @@ export class ViewerClipboard {
   /** The user turns to the computer: what they copied here is there to be pasted from a menu. */
   async offer(): Promise<void> {
     const generation = this.generation
+    if (this.localImage) await this.pasting
     await this.writing
     if (generation !== this.generation) return
     const held = await this.held()

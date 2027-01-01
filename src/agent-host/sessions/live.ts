@@ -459,6 +459,8 @@ export interface Prepared {
   /** The agent, folder and parent it was asked for, so a request for the same one reuses it. */
   key: string
   params: PrepareParams
+  /** Routing selected before opening either kind of Codex draft. */
+  codexMcpOnDemand?: boolean
   /** Present only for prepared sessions belonging to a Bot blank chat (`origin: 'bot_main'`). */
   bot?: BotPreparedMeta
   openedAt: number
@@ -478,6 +480,25 @@ export interface Prepared {
   unwatch: (() => void) | null
   /** Host-side safety-net idle expiry timer for Bot prepared sessions. */
   idleTimer?: ReturnType<typeof setTimeout> | null
+}
+
+/** Both normal and Bot drafts can already have a configured thread before the first send. */
+export function preparedState(
+  portId: string,
+  openedAt: number,
+  codexMcpOnDemand: boolean | undefined,
+  externalConfigChanged: boolean,
+) {
+  return {
+    portId,
+    openedAt,
+    codexMcpOnDemand,
+    notices: [],
+    opening: Promise.resolve(),
+    ...(externalConfigChanged ? { externalConfigChanged: true } : {}),
+    adopting: null,
+    unwatch: null,
+  }
 }
 
 /** A window's prepared sessions: the one New session shows, and the one opening in its place. */

@@ -18,6 +18,7 @@ internal fun RemoteDesktopSessionController.panelShortcut(
     sendKey: (RemoteKey) -> Unit,
 ) {
     if (!clipboardAccess.allowed) return
+    clipboardAccess.macHost = mac
     val key = shortcutKey(shortcut, mac)
     if (shortcut == RemoteDesktopShortcut.PASTE && pasteFromPhone { sendInput(key.press()) }) return
     sendKey(key)
@@ -36,6 +37,7 @@ internal fun RemoteDesktopSessionController.externalKeyEvent(
     if (event.action == KeyEvent.ACTION_UP) {
         keys.up(event.deviceId, event.keyCode)
     } else if (event.action == KeyEvent.ACTION_DOWN && clipboardAccess.acceptsInput) {
+        clipboardAccess.macHost = mac
         val enabled = canPasteImages
         val repeat = event.repeatCount > 0
         // A lifted tap can still own the one-shot modifier that would turn V into paste.

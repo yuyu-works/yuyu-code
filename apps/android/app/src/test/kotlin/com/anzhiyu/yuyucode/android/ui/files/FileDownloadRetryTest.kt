@@ -15,6 +15,7 @@ import kotlinx.serialization.json.putJsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -25,7 +26,7 @@ class FileDownloadRetryTest {
     private val toasts = mutableListOf<Pair<String, (() -> Unit)?>>()
 
     private fun attempt(current: () -> Boolean = { true }, retry: () -> Unit = {}, download: suspend () -> Unit) =
-        runBlocking { runFileDownload({ message, again -> toasts += message to again }, current, retry, download) }
+        runBlocking { runFileDownload("Studio", { message, again -> toasts += message to again }, current, retry, download) }
 
     @Test
     fun `a file that changed is downloaded again from its start`(@TempDir root: File) {
@@ -63,6 +64,20 @@ class FileDownloadRetryTest {
         assertEquals(listOf("new!"), saved)
         assertEquals(listOf(0L, 2L, 0L, 2L), offsets)
         assertEquals(1, toasts.size)
+    }
+
+    @Test
+    fun `a download the computer was lost in names it and can be tried again`(@TempDir root: File) {
+        var retries = 0
+        for (code in listOf("host_restarted", "offline", "timeout")) {
+            val lost = HostClient(FixtureChannel().fail("file.read", code))
+            attempt(retry = { retries++ }) { lost.downloadFileToDir(root, "a.txt", "/work") }
+            val (message, retry) = toasts.last()
+            assertTrue("Studio" in message, message)
+            assertNotNull(retry, code)
+            retry!!.invoke()
+        }
+        assertEquals(3, retries)
     }
 
     @Test

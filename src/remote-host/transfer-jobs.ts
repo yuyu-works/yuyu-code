@@ -91,6 +91,7 @@ export class TransferJobs {
     }
     const options: TransferRunOptions = {
       signal: abort.signal,
+      retry: message.retry,
       timing: this.deps.timing,
       readyRelay: (signal) => this.deps.readyRelay(hostId, signal),
       onLane: (lane) => {

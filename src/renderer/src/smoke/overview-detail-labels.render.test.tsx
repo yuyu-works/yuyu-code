@@ -1,14 +1,18 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { sessionKey } from '@shared/session-keys'
 import type { TaskView } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
+import { allPanes } from '@renderer/features/split/layout'
 import * as rpc from '@renderer/lib/host'
+import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage, currentLocale } from '@renderer/lib/i18n'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openOverview } from '@renderer/stores/view'
+import { openOverview, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 const initialLocale = currentLocale()
@@ -165,3 +169,172 @@ it('distinguishes the workflow owner from the selected remote step', async () =>
   expect(screen.queryByText('步骤所在电脑')).toBeNull()
   expect(screen.getByText('工作流所在电脑')).toBeTruthy()
 })
+
+it.each(['self', 'third-paired', 'unpaired'] as const)(
+  'opens remote workflow step sessions through openStepSession from Overview detail (%s)',
+  async (target) => {
+    const HOST_A = 'a'.repeat(32)
+    const SELF_ON_A = 'b'.repeat(32)
+    const HOST_C = 'c'.repeat(32)
+    const D_ON_A = 'd'.repeat(32)
+    const C_ON_A = 'e'.repeat(32)
+    const now = Date.now()
+
+    useHostsStore.setState({
+      status: {
+        self: {
+          name: 'Host B',
+          hostId: 'self-b',
+          platform: 'darwin',
+          version: '0.2.21',
+          model: '',
+        },
+        hosts: [
+          {
+            id: HOST_A,
+            name: 'Host A',
+            platform: 'linux',
+            connection: { state: 'online', relay: 'self' },
+            lastOnlineAt: now,
+          } as never,
+          {
+            id: HOST_C,
+            name: 'Host C',
+            platform: 'linux',
+            connection: { state: 'online', relay: 'self' },
+            lastOnlineAt: now,
+          } as never,
+        ],
+        plainTextKey: false,
+        keyFailed: false,
+      },
+    })
+    rpc.followRemoteHosts((id) => id === HOST_A || id === HOST_C)
+    rpc.followComputerIds({
+      hostOfDevice: (id) => (id === C_ON_A ? HOST_C : null),
+      isSelf: (id) => id === SELF_ON_A,
+    })
+
+    const stepHostId = target === 'self' ? SELF_ON_A : target === 'third-paired' ? C_ON_A : D_ON_A
+    const stepSessionId =
+      target === 'self'
+        ? 'step-on-b'
+        : target === 'third-paired'
+          ? sessionKey(HOST_C, 'step-on-c')
+          : sessionKey(D_ON_A, 'step-on-d')
+    const stepProjectPath =
+      target === 'self'
+        ? onHost(SELF_ON_A, '/work-b')
+        : target === 'third-paired'
+          ? onHost(C_ON_A, '/work-c')
+          : undefined
+
+    const steps: TaskView['steps'] = [
+      {
+        id: 'step-1',
+        name: 'Remote step',
+        state: 'done',
+        hostId: stepHostId,
+        projectPath: stepProjectPath,
+        rounds: 1,
+        agentId: 'codex',
+        sessionId: stepSessionId,
+        startedAt: now - 1_000,
+        endedAt: now,
+      },
+    ]
+    const taskId = `kettu-host:${HOST_A}:flow-1`
+    const view: TaskView = {
+      id: taskId,
+      title: 'Cross-host flow',
+      text: 'Cross-host flow',
+      projectPath: onHost(HOST_A, '/task'),
+      workflowId: 'checks',
+      workflowName: 'Checks',
+      workflowHash: 'hash',
+      workflow: {
+        format: 2,
+        name: 'Checks',
+        description: '',
+        locales: {},
+        sendBackLimit: 3,
+        steps: [
+          {
+            id: 'step-1',
+            name: 'Remote step',
+            prompt: 'Run check',
+            by: 'agent',
+            handIn: 'note',
+            youReview: false,
+            outcomes: [],
+            hint: null,
+            reviewOf: [],
+            tools: { mcp: [], skills: [] },
+          },
+        ],
+      },
+      steps,
+      status: 'running',
+      end: null,
+      at: 1,
+      needsYou: false,
+      error: false,
+      running: true,
+      branch: null,
+      worktreePath: null,
+      agents: ['codex'],
+      pinnedAt: null,
+      archivedAt: null,
+      unread: false,
+      createdAt: now - 1_000,
+      updatedAt: now,
+      from: null,
+      pins: {},
+      notes: [],
+      rounds: [],
+      waiting: [],
+      arrows: [],
+      needs: [],
+    }
+
+    try {
+      useTasksStore.setState({
+        summaries: { [taskId]: view },
+        views: { [taskId]: view },
+        hosts: { [taskId]: HOST_A },
+      })
+      await showOverview()
+      fireEvent.click(document.querySelector(`[data-overview-row="task:${taskId}"] .k-ov-l1`)!)
+      await settle()
+      fireEvent.click(screen.getByRole('button', { name: '打开这一步的会话' }))
+      await settle()
+
+      const expectedView =
+        target === 'self'
+          ? { kind: 'session', sessionId: 'step-on-b', projectPath: '/work-b' }
+          : target === 'third-paired'
+            ? {
+                kind: 'session',
+                sessionId: sessionKey(HOST_C, 'step-on-c'),
+                projectPath: onHost(HOST_C, '/work-c'),
+              }
+            : {
+                kind: 'session',
+                sessionId: sessionKey(D_ON_A, 'step-on-d'),
+                projectPath: onHost(D_ON_A, ''),
+              }
+
+      expect(allPanes(useViewStore.getState().layout)[0]?.view).toEqual(expectedView)
+      if (target === 'self') {
+        expect(rpc.sessionHost('step-on-b')).toBeNull()
+      }
+    } finally {
+      rpc.followComputerIds({ hostOfDevice: () => null, isSelf: () => null })
+      rpc.followRemoteHosts(() => true)
+      rpc.forgetHostSessions(HOST_A)
+      rpc.forgetHostSessions(HOST_C)
+      rpc.forgetHostSessions(D_ON_A)
+      rpc.forgetSessionHost('step-on-b')
+    }
+  },
+)

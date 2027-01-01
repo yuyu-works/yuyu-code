@@ -140,6 +140,10 @@ function deepLinkFailureToastKey(reason: DeepLinkFailureReason) {
       return 'common:deepLink.projectArchived' as const
     case 'project_ambiguous':
       return 'common:deepLink.projectAmbiguous' as const
+    case 'host_unpaired':
+      return 'common:deepLink.hostUnpaired' as const
+    case 'host_offline':
+      return 'common:deepLink.hostOffline' as const
     case 'host_unavailable':
       return 'common:deepLink.hostUnavailable' as const
     case 'load_failed':

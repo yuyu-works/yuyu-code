@@ -65,7 +65,10 @@ export function tasksValidators(
 ): ValidatorsOf<'routines' | 'roles' | 'workflows' | 'tasks' | 'autofix'> {
   return {
     'routines.list': none,
-    'routines.create': (params) => routineDraft(params, platform),
+    'routines.create': (params) => ({
+      ...routineDraft(params, platform),
+      ...optionalRequestId(fields(params)),
+    }),
     'routines.update': (params) => {
       const o = fields(params)
       return {

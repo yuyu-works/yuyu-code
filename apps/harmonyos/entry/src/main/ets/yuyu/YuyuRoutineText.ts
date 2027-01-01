@@ -20,6 +20,8 @@ export interface YuyuRoutineStrings {
   extraReadFolders: string;
   outsideMessageNote: string;
   deletedBotCopy: string;
+  agentsLoadFailed: string;
+  agentsRetrying: string;
 }
 
 const EN: YuyuRoutineStrings = {
@@ -46,6 +48,8 @@ const EN: YuyuRoutineStrings = {
   extraReadFolders: 'Extra readable folders',
   outsideMessageNote: 'From an outside message',
   deletedBotCopy: 'The original Bot was deleted. The agent you select here will run this copy.',
+  agentsLoadFailed: 'Couldn’t read agents',
+  agentsRetrying: 'Retrying…',
 };
 
 const ZH: YuyuRoutineStrings = {
@@ -72,6 +76,8 @@ const ZH: YuyuRoutineStrings = {
   extraReadFolders: '额外可读的文件夹',
   outsideMessageNote: '来自外面的消息',
   deletedBotCopy: '原来的 Bot 已删除，副本由这里选的智能体来跑',
+  agentsLoadFailed: '没读到智能体',
+  agentsRetrying: '正在重试…',
 };
 
 export function yuyuRoutineText(language: string): YuyuRoutineStrings {

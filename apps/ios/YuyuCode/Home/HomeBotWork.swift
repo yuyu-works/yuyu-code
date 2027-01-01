@@ -11,7 +11,7 @@ extension HomeRow {
 
   /// Folding Home counts list cells back from the tail to the project heading.
   var homeCellCount: Int {
-    if botId == nil { return nodes.count }
+    if botId == nil { return nodes.count * 2 }
     return botRef == nil ? 0 : 2
   }
 

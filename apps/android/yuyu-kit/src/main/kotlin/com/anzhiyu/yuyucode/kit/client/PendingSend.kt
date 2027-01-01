@@ -32,6 +32,8 @@ data class PendingSend(
     val options: String = "",
     /** It went out and no answer came, so it is neither done nor failed. */
     val unsure: Boolean = false,
+    /** Computer it was sent to, set only when different from the computer storing the draft. */
+    val hostId: String? = null,
 ) {
     /**
      * What to keep of the send after it failed with [error], for the message sent again; null once
@@ -87,9 +89,16 @@ data class PendingSend(
         val WAITS_MS: List<Long> = listOf(0L, 2_000L, 5_000L, 10_000L, 30_000L) + List(30) { 60_000L }
 
         /** The send of a message: the one without an answer when nothing of it changed, else a new one. */
-        fun next(before: PendingSend?, scope: String, message: String, options: String = ""): PendingSend =
-            before?.takeIf { it.scope == scope && it.message == message && it.options == options }
-                ?: PendingSend(scope = scope, message = message, options = options)
+        fun next(
+            before: PendingSend?,
+            scope: String,
+            message: String,
+            options: String = "",
+            hostId: String? = null,
+        ): PendingSend =
+            before?.takeIf {
+                it.scope == scope && it.message == message && it.options == options && it.hostId == hostId
+            } ?: PendingSend(scope = scope, message = message, options = options, hostId = hostId)
 
         /**
          * Whether the message went out and nothing is known of what became of it. `offline` is

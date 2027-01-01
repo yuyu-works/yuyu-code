@@ -836,6 +836,15 @@ export struct YuyuHomePage {
     return section.state === 'empty' ? w.empty : '';
   }
 
+  private noticeDetail(section: HomeSection): string {
+    const host = section.host;
+    if (this.needsUpdate(section) || section.state !== 'offline' || host === undefined) return '';
+    if (host.signal !== 'unreachable' || (host.connectionReason !== undefined && host.connectionReason.length > 0) ||
+      section.reading?.directOnlyUnreachable !== true) return '';
+    const w = homeWords(this.language);
+    return this.input.isPhone === true ? w.unreachableDirectPhone : w.unreachableDirectDevice;
+  }
+
   private retry(section: HomeSection): void {
     if (this.needsUpdate(section)) this.onOpenUpdates(section.host?.id ?? '');
     else if (section.state === 'failed' || section.state === 'offline') this.onRetry(section.host?.id ?? '');
@@ -845,16 +854,26 @@ export struct YuyuHomePage {
   @Builder
   private Notice(section: HomeSection) {
     Row({ space: 12 }) {
-      Text(this.notice(section)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink2)
-        .layoutWeight(1);
+      Column({ space: 4 }) {
+        Text(this.notice(section)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink2);
+        if (this.noticeDetail(section).length > 0) {
+          Text(this.noticeDetail(section))
+            .fontSize(scaledFont(13, this.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .wordBreak(WordBreak.BREAK_WORD);
+        }
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1);
       if (section.state === 'failed' || section.host?.signal === 'unreachable') {
         Text(homeWords(this.language).retry).fontColor(this.palette.control)
-          .fontSize(scaledFont(15, this.textSizeIndex));
+          .fontSize(scaledFont(15, this.textSizeIndex))
+          .flexShrink(0);
       }
     }.padding({ left: 16, right: 16, top: 10, bottom: 10 }).constraintSize({ minHeight: 48 })
       .width('100%').backgroundColor(this.palette.card).borderRadius(18)
       .enabled(this.needsUpdate(section) || section.state === 'failed' || section.state === 'offline' || section.hidden > 0)
-      .accessibilityText(this.notice(section)).onClick((): void => this.retry(section));
+      .accessibilityText(this.noticeDetail(section).length > 0
+        ? this.notice(section) + ' ' + this.noticeDetail(section) : this.notice(section))
+      .onClick((): void => this.retry(section));
   }
 
   build() {

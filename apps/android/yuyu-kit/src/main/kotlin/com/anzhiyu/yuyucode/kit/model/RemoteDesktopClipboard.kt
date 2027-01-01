@@ -121,8 +121,11 @@ class RemoteDesktopClipboardShare(
     scope: CoroutineScope? = null,
     private val active: () -> Boolean = { true },
     progress: (Int?) -> Unit = {},
+    private val macHost: () -> Boolean = { false },
+    private val focused: () -> Boolean = { true },
 ) {
-    enum class Notice { TOO_LONG, NOT_TAKEN, IMAGE_LARGE, IMAGE_STORED, IMAGE_FAILED }
+    /** [NOT_TAKEN] is a text the phone refused, [DROPPED] one it took and did not keep. */
+    enum class Notice { TOO_LONG, NOT_TAKEN, DROPPED, IMAGE_LARGE, IMAGE_STORED, IMAGE_FAILED }
 
     private val owner = scope?.coroutineContext?.minusKey(Job)
     private var interval = 0L
@@ -130,7 +133,9 @@ class RemoteDesktopClipboardShare(
     private var pendingText: MuxStream.Frame? = null
 
     private val images = scope?.let {
-        RemoteDesktopClipTransfer(it, phone, { !screenLocked && active() }, say, progress) { stamp ->
+        RemoteDesktopClipTransfer(
+            it, phone, { !screenLocked && active() }, say, progress, missed = { stamp -> older = stamp },
+        ) { stamp ->
             clearComing()
             both = stamp
             sameText = null
@@ -149,11 +154,17 @@ class RemoteDesktopClipboardShare(
     fun noteInput(event: RemoteDesktopInputEvent) {
         images?.noteInput(event)
         if (!canPasteImages || event !is RemoteDesktopInputEvent.Key || event.action == RemoteDesktopKeyAction.UP) return
-        if (RemoteDesktopModifier.CTRL !in event.modifiers && RemoteDesktopModifier.META !in event.modifiers) return
         when (event.code) {
             // Includes a synchronous fallback (no clipboard access) and a late unreadable URI.
-            "KeyV" -> if (event.action == RemoteDesktopKeyAction.PRESS) event.pasteDelivery = delivery()
-            "KeyC", "KeyX" -> outdated = phone.stamp
+            "KeyV" -> if (event.action == RemoteDesktopKeyAction.PRESS &&
+                (RemoteDesktopModifier.CTRL in event.modifiers || RemoteDesktopModifier.META in event.modifiers)
+            ) event.pasteDelivery = delivery()
+            "KeyC", "KeyX" -> {
+                val mac = macHost()
+                val primary = if (mac) RemoteDesktopModifier.META else RemoteDesktopModifier.CTRL
+                val other = if (mac) RemoteDesktopModifier.CTRL else RemoteDesktopModifier.META
+                if (primary in event.modifiers && other !in event.modifiers) outdated = phone.stamp
+            }
         }
     }
 
@@ -161,6 +172,7 @@ class RemoteDesktopClipboardShare(
         focus++
         forgetPendingText()
         cancelImagePaste()
+        clearComing()
     }
 
     /** A pending click changes where an image would land. Earlier text and keys still precede it. */
@@ -201,9 +213,17 @@ class RemoteDesktopClipboardShare(
      */
     private var outdated: Long? = null
 
+    /**
+     * What was here when a copy from there could not be put here. The computer's own stays newer until
+     * something else is copied here, whatever happens to the connection in between.
+     */
+    private var older: Long? = null
+
     private var comingId = -1L
     private var comingParts = 0
     private var comingChars = 0
+    private var comingRevision: RemoteDesktopPhoneClipboard.Revision? = null
+    private var comingStamp: Long? = null
     private val coming = mutableListOf<String>()
 
     internal val bufferedPartCount: Int get() = coming.size
@@ -214,6 +234,8 @@ class RemoteDesktopClipboardShare(
         comingId = -1L
         comingParts = 0
         comingChars = 0
+        comingRevision = null
+        comingStamp = null
     }
 
     /**
@@ -273,7 +295,8 @@ class RemoteDesktopClipboardShare(
         val here = target == focus
         if (held == null || physical && held.sensitive) return !here
         val stamp = held.stamp
-        if (physical && stamp == outdated) return !here
+        // A lock screen still takes what is here, since it is typed and replaces nothing there.
+        if (!screenLocked && stamp == older || physical && stamp == outdated) return !here
         if (held.text.isEmpty()) {
             if (held.sensitive || !canPasteImages || stamp == both) return !here
             val load = held.image ?: return !here
@@ -305,14 +328,18 @@ class RemoteDesktopClipboardShare(
 
     /** A part came of what was copied there. They come in order, and a new text ends one that is not complete. */
     fun receive(part: RemoteDesktopClipboardPart) {
-        if (screenLocked || !active()) return
+        if (screenLocked || !active() || !focused()) return
         if (part.part == 0) {
             clearComing()
             if (part.parts !in 1..REMOTE_DESKTOP_CLIPBOARD_MAX_PARTS) return
             if (part.text.isEmpty() || part.text.length > PART_CHARS) return
+            val revision = phone.revision
+            val stamp = phone.stamp
             cancelImage()
             comingId = part.id
             comingParts = part.parts
+            comingRevision = revision
+            comingStamp = stamp
         }
         if (part.id != comingId) return
         if (part.parts != comingParts ||
@@ -327,16 +354,29 @@ class RemoteDesktopClipboardShare(
         coming += part.text
         comingChars += part.text.length
         if (coming.size < comingParts) return
+        val beforeRevision = comingRevision
+        val beforeStamp = comingStamp
         val text = coming.joinToString("")
         clearComing()
-        if (phone.write(text)) {
+        // Drop the incoming text if the phone copied something newer (or lost clipboard access) in the meantime.
+        if (beforeRevision != null) {
+            if (phone.revision != beforeRevision) return
+        } else if (phone.revision != null || phone.stamp != beforeStamp) {
+            return
+        }
+        val before = phone.stamp
+        val taken = phone.write(text)
+        val stamp = phone.stamp
+        // Some systems drop a write without a word. A stamp that cannot be read, as without focus, tells nothing.
+        if (taken && (stamp == null || stamp != before)) {
             both = null
-            sameText = phone.stamp
+            sameText = stamp
             // A text still on its way there would replace this one.
             forgetPendingText()
             sameText?.let { outdated = it }
         } else {
-            say(Notice.NOT_TAKEN)
+            stamp?.let { older = it }
+            say(if (taken) Notice.DROPPED else Notice.NOT_TAKEN)
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.routines
 import com.anzhiyu.yuyucode.android.app.CountForms
+import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineCreation
 import com.anzhiyu.yuyucode.android.ui.routines.cards.permissionModeLabel
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import androidx.compose.animation.AnimatedVisibility
@@ -81,6 +82,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.RoutineRunRef
+import com.anzhiyu.yuyucode.android.app.failureWords
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -117,7 +119,6 @@ import com.anzhiyu.yuyucode.android.ui.common.remember30FpsTimeMsState
 import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
 import com.anzhiyu.yuyucode.android.ui.common.rememberLazyListScrolledState
 import com.anzhiyu.yuyucode.kit.client.cancelRun
-import com.anzhiyu.yuyucode.kit.client.createRoutine
 import com.anzhiyu.yuyucode.kit.client.deleteRoutine
 import com.anzhiyu.yuyucode.kit.client.markSeen
 import com.anzhiyu.yuyucode.kit.client.routines
@@ -2812,10 +2813,13 @@ fun NewRoutineScreen(
     val isZh = remember(langVersion) { YuyuStrings.isChinese() }
     val colors = Palette.colors
     val appState by app.state.collectAsState()
-    val scope = rememberCoroutineScope()
 
-    // 读取可能来自空态示例卡片或复制操作的预填草稿
-    val (stagedDraft, stagedHostId) = remember { RoutineDraftTransfer.consume() }
+    // A template or a copy fills the form, else what an earlier page sent and has no routine for yet.
+    val (stagedDraft, stagedHostId, resumed) = remember {
+        val (draft, hostId) = RoutineDraftTransfer.consume()
+        val sent = app.routineDrafts.creation.takeIf { draft == null }
+        if (sent == null) Triple(draft, hostId, null) else Triple(sent.draft, sent.host.id, sent)
+    }
     val hosts = appState.hosts
     val defaultHost = remember(hosts, initialHostId, stagedHostId) {
         val wantedId = stagedHostId ?: initialHostId ?: appState.hostFilter
@@ -2824,16 +2828,17 @@ fun NewRoutineScreen(
             ?: hosts.firstOrNull()
     }
 
-    var selectedHostId by remember { mutableStateOf(defaultHost?.id) }
+    var selectedHostId by remember { mutableStateOf(resumed?.host?.id ?: defaultHost?.id) }
     // Never silently retarget a failed submission if its computer disappears.
     val selectedHost = if (selectedHostId == null) defaultHost else hosts.firstOrNull { it.id == selectedHostId }
     // Keep project and agent reconciliation on the submitted list until the request settles.
-    var submittingState by remember { mutableStateOf<HostUiState?>(null) }
-    val creating by remember { derivedStateOf { submittingState != null } }
+    var creation by remember { mutableStateOf(resumed) }
+    var lastCreation by remember { mutableStateOf<RoutineCreation?>(null) }
+    val creating by remember { derivedStateOf { creation != null } }
     val liveState = selectedHost?.let { host ->
         key(host.id, host.state) { host.state.collectAsState().value }
     }
-    val hState = submittingState ?: liveState
+    val hState = creation?.host ?: liveState
     val selectedHostOnline = liveState?.isRoutineHostOnline() == true
 
     var name by remember { mutableStateOf(stagedDraft?.name ?: "") }
@@ -2922,22 +2927,26 @@ fun NewRoutineScreen(
             botGone = botGone,
         )
         selectedHostId = host.id
-        submittingState = hState ?: return
+        creation = app.createRoutine(host, draft, hState ?: return, lastCreation)
         submitError = null
-        scope.launch {
-            val created = try {
-                host.client.createRoutine(draft)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (err: Exception) {
-                submitError = err.message ?: tr(isZh, "Failed to create routine", "创建定时任务失败")
-                return@launch
-            } finally {
-                submittingState = null
-            }
+    }
+
+    // Left before the answer, the page takes this up again when it is opened next.
+    LaunchedEffect(creation) {
+        val sent = creation ?: return@LaunchedEffect
+        val result = sent.await()
+        app.routineDrafts.settle(sent)
+        creation = null
+        result.onSuccess { created ->
             app.showToast(tr(isZh, "Routine created", "定时任务已创建"))
             onBack()
-            onNavigate(AppRoute.RoutineDetail(host.id, created.id))
+            onNavigate(AppRoute.RoutineDetail(sent.host.id, created.id))
+        }.onFailure { err ->
+            lastCreation = sent
+            val earlier = if (sent === resumed) {
+                tr(isZh, "The routine you sent earlier didn’t go through. ", "上次提交的定时任务没有建成。")
+            } else ""
+            submitError = earlier + failureWords(err, sent.host.name)
         }
     }
 

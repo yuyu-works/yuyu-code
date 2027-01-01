@@ -21,6 +21,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
@@ -156,6 +157,19 @@ internal suspend fun runMarketUpdateAll(
                 }
                 if (isPluginIndividuallyBusy(snap.installingKeys, current.id, listingId)) continue
 
+                fun resolvePluginTimeout(): MarketUpdateOutcome {
+                    val afterTimeout = latestState()
+                    if (!afterTimeout.isCurrent()) return MarketUpdateOutcome.FAILED
+                    if (afterTimeout.held(current.id)) return MarketUpdateOutcome.NEEDS_CONFIRMATION
+                    val latest = afterTimeout.plugins.firstOrNull { it.id == current.id }
+                    val resolved = MarketUpdateOutcome.forPluginUpdate(before = current, after = latest)
+                    return if (resolved == MarketUpdateOutcome.NEEDS_CONFIRMATION || resolved == MarketUpdateOutcome.UPDATED) {
+                        resolved
+                    } else {
+                        MarketUpdateOutcome.FAILED
+                    }
+                }
+
                 val outcome = runCatchingActive check@{
                     val found = checkPluginUpdates(current.id)
                     val checked = found.firstOrNull { it.id == current.id }
@@ -180,6 +194,7 @@ internal suspend fun runMarketUpdateAll(
                         }
                         MarketUpdateOutcome.forPluginUpdate(before = current, after = applied)
                     } catch (e: HostRpcException) {
+                        if (e.code == "timeout") return@check resolvePluginTimeout()
                         if ((e.code != "conflict" && e.code != "restricted") || !latestState().isCurrent()) {
                             return@check MarketUpdateOutcome.FAILED
                         }
@@ -197,7 +212,9 @@ internal suspend fun runMarketUpdateAll(
                             MarketUpdateOutcome.FAILED
                         }
                     }
-                }.getOrElse { MarketUpdateOutcome.FAILED }
+                }.getOrElse { error ->
+                    if (isPluginUpdateTimeout(error)) resolvePluginTimeout() else MarketUpdateOutcome.FAILED
+                }
                 outcomes += outcome
             }
 
@@ -343,6 +360,10 @@ internal fun formatMarketUpdateAllSummary(summary: MarketUpdateBatchSummary): St
     val separator = if (YuyuStrings.isChinese()) "，" else ", "
     return parts.joinToString(separator)
 }
+
+private fun isPluginUpdateTimeout(error: Throwable): Boolean =
+    error is TimeoutCancellationException ||
+        (error is HostRpcException && error.code == "timeout")
 
 private fun isPluginIndividuallyBusy(installingKeys: Set<String>, pluginId: String, listingId: String): Boolean =
     "plugin:$pluginId" in installingKeys || "community:$listingId" in installingKeys
