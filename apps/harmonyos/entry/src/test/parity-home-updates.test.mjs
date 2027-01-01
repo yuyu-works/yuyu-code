@@ -10,6 +10,27 @@ import { workflowParts } from './workflow-parts.mjs';
 
 const NOW = 1798000000000;
 
+function deepFreeze(value, seen = new WeakSet()) {
+  if (value === null || typeof value !== 'object' || seen.has(value)) return value;
+  seen.add(value);
+  if (value instanceof Map || value instanceof Set) return value;
+  for (const key of Object.keys(value)) deepFreeze(value[key], seen);
+  return Object.freeze(value);
+}
+
+function deepClone(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(deepClone);
+  if (value instanceof Map) {
+    const out = new Map();
+    value.forEach((v, k) => out.set(k, deepClone(v)));
+    return out;
+  }
+  const out = {};
+  for (const key of Object.keys(value)) out[key] = deepClone(value[key]);
+  return out;
+}
+
 const baseParts = workflowParts({
   scaledFont: (n, step) => n * (step === 6 ? 1.32 : 1),
   ...kit,
@@ -155,6 +176,7 @@ function createHomeHarness() {
  * (copied from origin/dev before perf/harmony-home-pictures) for differential testing.
  */
 function createOldReferencePage(scope, props) {
+  const { input: initialInput, ...rest } = props;
   class OldHomeRows {
     constructor() {
       this.rows = [];
@@ -179,7 +201,8 @@ function createOldReferencePage(scope, props) {
   }
 
   const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', scope);
-  const page = open(YuyuHomePage, props);
+  const box = new model.HomeInputBox(deepClone(initialInput));
+  const page = open(YuyuHomePage, { ...rest, inputBox: box, inputVersion: 1 });
 
   // Override ONLY the changed methods back to the exact origin/dev implementation.
   page.currentRow = function oldCurrentRow(row) { return row; };
@@ -269,12 +292,14 @@ function defaultUIContext() {
 }
 
 function openHome(harness, input, extra = {}) {
+  const frozen = deepFreeze(input);
   return open(harness.YuyuHomePage, {
     palette: { desk: '#fff', card: '#f8f', ink: '#111', ink2: '#444', ink3: '#888', att: '#f60',
       attDot: '#f60', fox: '#f60', control: '#06f', controlTint: '#def', danger: '#d00',
       dangerTint: '#fdd', info: '#06c', infoTint: '#ddf', line: '#ddd', lineSubtle: '#eee',
       lineStrong: '#bbb', subtle: '#f2f', success: '#0a0', warning: '#fa0' },
-    input,
+    inputBox: new model.HomeInputBox(frozen),
+    inputVersion: 1,
     nowMs: NOW,
     reduceMotion: true,
     getUIContext: defaultUIContext,
@@ -283,8 +308,11 @@ function openHome(harness, input, extra = {}) {
 }
 
 function setPageInput(page, next) {
-  page.input = next;
+  const frozen = deepFreeze(next);
+  page.inputBox.current = frozen;
+  page.inputVersion++;
   textOn(page);
+  assert.equal(page.input, frozen, 'YuyuHomePage must keep the exact HomeInput reference without copying');
 }
 
 // ============================================================================
@@ -1128,23 +1156,28 @@ test('500 randomized multi-step scenarios match the pre-change reference in head
 
   const rng = mulberry32(20270102);
   const first = randomHomeStep(rng, 0);
-  const commonProps = {
+  const baseProps = {
     palette: {},
-    input: first.input,
     language: first.language,
     nowMs: first.nowMs,
     reduceMotion: true,
     getUIContext: defaultUIContext,
   };
-  const oldPage = createOldReferencePage(oldHarness.scope, { ...commonProps, ...makeCallbacks(oldEvents) });
-  const newPage = open(newHarness.YuyuHomePage, { ...commonProps, ...makeCallbacks(newEvents) });
+  const firstFrozen = deepFreeze(first.input);
+  const newBox = new model.HomeInputBox(firstFrozen);
+  const oldPage = createOldReferencePage(oldHarness.scope, { ...baseProps, input: first.input, ...makeCallbacks(oldEvents) });
+  const newPage = open(newHarness.YuyuHomePage, { ...baseProps, inputBox: newBox, inputVersion: 1, ...makeCallbacks(newEvents) });
 
   for (let step = 0; step < 500; step++) {
     const s = step === 0 ? first : randomHomeStep(rng, step);
-    oldPage.input = s.input;
+    const frozen = step === 0 ? firstFrozen : deepFreeze(s.input);
+    // Simulate pre-change @Prop deep copy on the old reference page, and zero-copy box handoff on the new page.
+    oldPage.input = deepClone(s.input);
     oldPage.language = s.language;
     oldPage.nowMs = s.nowMs;
-    newPage.input = s.input;
+    oldPage.update();
+    newBox.current = frozen;
+    newPage.inputVersion++;
     newPage.language = s.language;
     newPage.nowMs = s.nowMs;
 
@@ -1185,13 +1218,51 @@ test('a section that disappears and reappears between frames keeps its HomeRows 
   assert.match(textOn(page), /2 chats.*Second/);
   const rowsBefore = page.lanes.find(l => l.section.key === 'bots').rows;
   // Two updates before the next render: section vanishes then returns with different rows
-  page.input = makeInput({ layout: 'flat', bots: [] });
-  page.update();
-  page.input = makeInput({ layout: 'flat', bots: [bot2] });
-  page.update();
+  page.inputBox.current = deepFreeze(makeInput({ layout: 'flat', bots: [] }));
+  page.inputVersion++;
+  page.syncInput();
+  page.inputBox.current = deepFreeze(makeInput({ layout: 'flat', bots: [bot2] }));
+  page.inputVersion++;
+  page.syncInput();
   const rowsAfter = page.lanes.find(l => l.section.key === 'bots').rows;
   assert.equal(rowsAfter, rowsBefore, 'HomeRows instance must stay tied to section.key');
   const rendered = textOn(page);
   assert.match(rendered, /1 chat/);
   assert.doesNotMatch(rendered, /Second/);
+});
+
+test('YuyuHomeRoute reuses one HomeInputBox instance and bumps inputVersion without mutating frozen inputs', async () => {
+  const { fixture, summary } = await import('./home-route-fixture.mjs');
+  const { store, render } = fixture('Home', { sessions: [summary('a', 'one')] });
+  const firstProps = render();
+  const box = firstProps.inputBox;
+  const firstVersion = firstProps.inputVersion;
+  const firstInput = box.current;
+  assert.ok(box instanceof model.HomeInputBox);
+  assert.ok(firstVersion >= 1);
+
+  // Unrelated store change keeps the same box, version, and input reference
+  store.toast = 'Saved';
+  const sameProps = render();
+  assert.equal(sameProps.inputBox, box);
+  assert.equal(sameProps.inputVersion, firstVersion);
+  assert.equal(sameProps.inputBox.current, firstInput);
+
+  // Session update keeps the exact same HomeInputBox instance and bumps inputVersion
+  store.sessions = [summary('a', 'two', { phase: 'running' })];
+  const nextProps = render();
+  assert.equal(nextProps.inputBox, box, 'HomeInputBox instance must never be recreated');
+  assert.equal(nextProps.inputVersion, firstVersion + 1);
+  assert.notEqual(nextProps.inputBox.current, firstInput);
+
+  // Passing the deeply frozen route input directly into YuyuHomePage keeps reference equality and never mutates
+  const frozen = deepFreeze(nextProps.inputBox.current);
+  box.current = frozen;
+  const harness = createHomeHarness();
+  const page = open(harness.YuyuHomePage, {
+    palette: {}, inputBox: box, inputVersion: nextProps.inputVersion, nowMs: NOW, reduceMotion: true,
+    getUIContext: defaultUIContext,
+  });
+  assert.equal(page.input, frozen);
+  assert.match(textOn(page), /two/);
 });

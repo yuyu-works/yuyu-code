@@ -24,7 +24,7 @@ import { sourceRowLine } from '../YuyuWorkflowWords';
 import type { WorkflowLine } from '../YuyuWorkflowWords';
 import { homeCardLine, workflowCard, YuyuHomeCard, YuyuHomeHeading, YuyuHomeShorten, YuyuHomeSmallMark, YuyuHomeStatus } from './YuyuHomeCards';
 import type { HomeCardData, HomeFace, HomeHeadingData } from './YuyuHomeCards';
-import { blockActions, homeAway, homeTarget, hostActions, lineActions, homeCan, homeNested, homeOnline, homeRun, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
+import { blockActions, homeAway, homeTarget, HomeInputBox, hostActions, lineActions, homeCan, homeNested, homeOnline, homeRun, homeSelection, homeStack, homeView, retainHomeOrder, toggleHomeMode } from './YuyuHomeModel';
 import type { HomeAction, HomeTarget, HomeBlock, HomeInput, HomeLine, HomeMode, HomeNested, HomeSection, HomeSelection, HomeStack, HomeTab, HomeView } from './YuyuHomeModel';
 import { homeAll, homeChildren, homeOther, homeRound, homeRunning, homeSent, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 
@@ -120,7 +120,9 @@ function homeFace(bot: BotView): HomeFace {
 @Component
 export struct YuyuHomePage {
   @StorageLink(RECORD_SINCE_KEY) @Watch('update') recordSince: number = 0;
-  @Prop @Watch('update') input: HomeInput;
+  // Hold the latest HomeInput by reference in a stable box to avoid ArkUI @Prop deep copying on every update.
+  inputBox: HomeInputBox = new HomeInputBox();
+  @Prop @Watch('syncInput') inputVersion: number = 0;
   @Prop @Watch('update') language: AppLanguage = 'en';
   @Prop palette: ThemePalette;
   @Prop clearBackground: boolean = false;
@@ -169,6 +171,7 @@ export struct YuyuHomePage {
   @State private recordShown: boolean = false;
   @State private recordOf: string = '';
   private commands: PopEntry[] = [];
+  @State private input: HomeInput = { hosts: [], readings: [], sessions: [], projectsByHost: {}, bots: [] };
   @State private view: HomeView = { sections: [], empty: false, pair: false, failedPairing: false };
   @State private lanes: HomeLane[] = [];
   private list: ListScroller = new ListScroller();
@@ -242,8 +245,13 @@ export struct YuyuHomePage {
     this.onWriteMode(key, mode);
   }
 
-  aboutToAppear(): void {
+  private syncInput(): void {
+    this.input = this.inputBox.current;
     this.update();
+  }
+
+  aboutToAppear(): void {
+    this.syncInput();
   }
 
   private connection(section: HomeSection, host: HostSummary): string {
