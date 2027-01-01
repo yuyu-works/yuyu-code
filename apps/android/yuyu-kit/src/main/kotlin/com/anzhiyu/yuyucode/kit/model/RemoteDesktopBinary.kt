@@ -56,6 +56,23 @@ import java.nio.charset.CodingErrorAction
 // `rd/video` 24-byte BE header + raw H.264/JPEG payload), immediate receive-ack backpressure
 // scheduling, and `RemoteDesktopBinarySession` managing `rd/control` + `rd/video` over `ClientDataLane`.
 
+const val REMOTE_DESKTOP_AUDIO_LISTEN_CAPABILITY: String = "audio.listen"
+const val REMOTE_DESKTOP_AUDIO_MUTE_CAPABILITY: String = "audio.mute"
+
+/** Host-reported state for muting the remote computer's own speaker output. */
+enum class RemoteDesktopMuteState(val rawValue: String) {
+    OFF("off"),
+    ON("on"),
+    LOCAL("local"),
+    UNSUPPORTED("unsupported"),
+    ;
+
+    companion object {
+        fun fromRaw(raw: String?): RemoteDesktopMuteState? =
+            entries.firstOrNull { it.rawValue == raw }
+    }
+}
+
 /** Wire constants for the binary Remote Desktop Data Lane protocol (`sh.kettu.remote-desktop`). */
 object RemoteDesktopBinaryConstants {
     const val PLUGIN_ID: String = "sh.kettu.remote-desktop"
@@ -540,6 +557,7 @@ class RemoteDesktopControlDecoder(
                     RemoteDesktopBinaryException.Reason.INVALID_CONTROL_JSON,
                     "Invalid JSON object on rd/control",
                 )
+                if (length > RemoteDesktopCursorImage.MAX_BYTES && decoded.str("type") == "cursor.image") continue
                 messages.add(decoded)
             }
         } finally {
@@ -628,6 +646,7 @@ sealed class RemoteDesktopViewerToHostControl {
     data class SessionSetMode(val mode: RemoteDesktopMode) : RemoteDesktopViewerToHostControl()
     data class SessionSetLocalCursor(val localCursor: Boolean) : RemoteDesktopViewerToHostControl()
     data class SessionSetPrivacy(val on: Boolean) : RemoteDesktopViewerToHostControl()
+    data class AudioMute(val on: Boolean) : RemoteDesktopViewerToHostControl()
     data object SessionTakeOver : RemoteDesktopViewerToHostControl()
     data class SessionPing(val id: Int, val sentAtMs: Long) : RemoteDesktopViewerToHostControl()
     data class Clipboard(val part: RemoteDesktopClipboardPart) : RemoteDesktopViewerToHostControl()
@@ -676,6 +695,10 @@ sealed class RemoteDesktopViewerToHostControl {
             put("type", "session.setPrivacy")
             put("on", on)
         }
+        is AudioMute -> buildJsonObject {
+            put("type", REMOTE_DESKTOP_AUDIO_MUTE_CAPABILITY)
+            put("on", on)
+        }
         SessionTakeOver -> buildJsonObject {
             put("type", "session.takeOver")
         }
@@ -718,6 +741,7 @@ sealed class RemoteDesktopHostToViewerControl {
     ) : RemoteDesktopHostToViewerControl()
 
     data class CursorState(val cursor: RemoteDesktopCursorState) : RemoteDesktopHostToViewerControl()
+    data class CursorImage(val image: RemoteDesktopCursorImage) : RemoteDesktopHostToViewerControl()
 
     data class ModeChanged(
         val viewerId: String,
@@ -728,6 +752,12 @@ sealed class RemoteDesktopHostToViewerControl {
     data class PrivacyChanged(
         val state: RemoteDesktopPrivacy.State,
         val removable: Boolean,
+    ) : RemoteDesktopHostToViewerControl()
+
+    data class AudioMuteState(
+        val state: RemoteDesktopMuteState,
+        val requested: Boolean,
+        val denied: Boolean = false,
     ) : RemoteDesktopHostToViewerControl()
 
     data class Notice(
@@ -801,15 +831,17 @@ sealed class RemoteDesktopHostToViewerControl {
                         activeDisplayIndex = obj.int("activeDisplayIndex") ?: 0,
                     )
                 }
+                "cursor.image" -> RemoteDesktopCursorImage.fromJson(obj)?.let(::CursorImage)
                 "cursor.state" -> {
-                    val x = obj.double("x") ?: return null
-                    val y = obj.double("y") ?: return null
+                    val x = obj.double("x")?.takeIf { it.isFinite() } ?: return null
+                    val y = obj.double("y")?.takeIf { it.isFinite() } ?: return null
                     CursorState(
                         RemoteDesktopCursorState(
                             x = x.coerceIn(0.0, 1.0),
                             y = y.coerceIn(0.0, 1.0),
                             visible = obj.bool("visible") ?: true,
                             shape = obj.str("shape") ?: "arrow",
+                            image = RemoteDesktopCursorImage.identifier(obj["image"]),
                         ),
                     )
                 }
@@ -830,6 +862,20 @@ sealed class RemoteDesktopHostToViewerControl {
                     },
                     removable = obj["removable"] == JsonPrimitive(true),
                 )
+                "audio.mute.state" -> {
+                    val state = RemoteDesktopMuteState.fromRaw(obj.str("state")) ?: return null
+                    val requested = when (obj["requested"]) {
+                        JsonPrimitive(true) -> true
+                        JsonPrimitive(false) -> false
+                        else -> return null
+                    }
+                    val denied = if ("denied" in obj) {
+                        if (obj["denied"] == JsonPrimitive(true)) true else return null
+                    } else {
+                        false
+                    }
+                    AudioMuteState(state = state, requested = requested, denied = denied)
+                }
                 "notice" -> {
                     val code = obj.str("code") ?: return null
                     Notice(code, obj.str("message") ?: "", obj.captureSequence("afterSeq"))
@@ -1166,6 +1212,7 @@ class RemoteDesktopBinarySession internal constructor(
     }
 
     private var audioAllowed = false
+    private var audioMuteAllowed = false
     private var audio: RemoteDesktopAudioPath? = null
 
     // Either session.ready or the video acknowledgement may arrive first.
@@ -1204,6 +1251,7 @@ class RemoteDesktopBinarySession internal constructor(
     fun send(message: RemoteDesktopViewerToHostControl) {
         synchronized(lock) {
             if (_closed) return
+            if (message is RemoteDesktopViewerToHostControl.AudioMute && !audioMuteAllowed) return
             if (message is RemoteDesktopViewerToHostControl.SessionSetMode) pendingMode = message.mode
             if (message == RemoteDesktopViewerToHostControl.SessionTakeOver) pendingMode = RemoteDesktopMode.CONTROL
             if (videoStream == null && message.isSetting) early.add(message)
@@ -1416,6 +1464,7 @@ class RemoteDesktopBinarySession internal constructor(
             lane = path
             imagesAllowed = false
             audioAllowed = false
+            audioMuteAllowed = false
             ownsLane = owns
             _routeKind = route
             val mode = pendingMode ?: params.mode
@@ -1529,6 +1578,7 @@ class RemoteDesktopBinarySession internal constructor(
         stream: MuxStream, routeKind: RemoteDesktopRouteKind, waiting: Job, clipboard: Boolean,
     ) {
         val decoder = RemoteDesktopControlDecoder()
+        var cursorImages = false
         for (event in stream.events) {
             if (isClosed) return
             when (event) {
@@ -1551,7 +1601,16 @@ class RemoteDesktopBinarySession internal constructor(
                     }
                     stream.consume(event.data.size)
                     for (json in messages) {
-                        val msg = RemoteDesktopHostToViewerControl.fromJson(json) ?: continue
+                        if (!cursorImages && json.str("type") == "cursor.image") continue
+                        val parsed = RemoteDesktopHostToViewerControl.fromJson(json) ?: continue
+                        val msg = if (!cursorImages &&
+                            parsed is RemoteDesktopHostToViewerControl.CursorState &&
+                            parsed.cursor.image != null
+                        ) {
+                            parsed.copy(cursor = parsed.cursor.copy(image = null))
+                        } else {
+                            parsed
+                        }
                         val event = RemoteDesktopBinaryInbound.Control(msg, viewerId)
                         if (msg is RemoteDesktopHostToViewerControl.SessionClosed) return closeWithEvent(event)
                         synchronized(lock) {
@@ -1559,11 +1618,14 @@ class RemoteDesktopBinarySession internal constructor(
                             if (media?.receive(json, msg) == false) return@synchronized
                             if (media?.retiredVideo == true) refreshVideoLocked()
                             if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.viewerId == viewerId) {
-                                audioAllowed = "audio.listen" in msg.capabilities
+                                cursorImages = REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY in msg.capabilities
+                                audioAllowed = REMOTE_DESKTOP_AUDIO_LISTEN_CAPABILITY in msg.capabilities
+                                audioMuteAllowed = audioAllowed && REMOTE_DESKTOP_AUDIO_MUTE_CAPABILITY in msg.capabilities
                                 imagesAllowed = clipboard && msg.clipboard && json["clipboard"] == JsonPrimitive(true) &&
                                     "clipboard.image" in msg.capabilities
                                 if (imagesAllowed) openClipLocked() else clip?.retire()
                             }
+                            if (msg is RemoteDesktopHostToViewerControl.AudioMuteState && !audioMuteAllowed) return@synchronized
                             if (msg is RemoteDesktopHostToViewerControl.ModeChanged) pendingMode = msg.mode
                             // An older host may still list our previous viewer as the controller.
                             if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.mode == RemoteDesktopMode.VIEW &&
@@ -1726,6 +1788,7 @@ class RemoteDesktopBinarySession internal constructor(
             params.mapPrimaryModifier?.let { map["mapPrimaryModifier"] = JsonPrimitive(it) }
             params.localCursor?.let { map["localCursor"] = JsonPrimitive(it) }
             if (params.clipboard) map["clipboard"] = JsonPrimitive(true)
+            map["cursorImages"] = JsonPrimitive(true)
             return JsonObject(map)
         }
 

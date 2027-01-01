@@ -33,7 +33,6 @@ import {
   type Components,
   type ExtraProps,
 } from 'streamdown'
-import { useTranslation } from 'react-i18next'
 import { githubIssueUrl } from '@shared/git'
 import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
 import { fenceBareJson } from '@shared/markdown-bare-json'
@@ -195,16 +194,6 @@ function BareReference({
   )
 }
 
-/** A link to a session or request this window does not list: its words, and why it opens nothing. */
-function UnlistedRef({ children }: { children: ReactNode }) {
-  const { t } = useTranslation('session')
-  return (
-    <span title={t('threadRef.gone')} className="text-secondary">
-      <InsideLink value>{children}</InsideLink>
-    </span>
-  )
-}
-
 function renderLinkBody(
   props: ComponentProps<'a'> & ExtraProps & IconGapProps,
   raw: string,
@@ -263,14 +252,7 @@ function renderLinkBody(
   const threadRef = unopened !== null ? parseThreadRefLink(unopened) : null
   if (threadRef) {
     const bare = isBareThreadRefLabel(labelText, threadRef)
-    return (
-      <SessionRef
-        target={threadRef}
-        label={bare ? undefined : props.children}
-        fallback={<UnlistedRef>{labelText.trim() ? props.children : threadRef.id}</UnlistedRef>}
-        {...gap}
-      />
-    )
+    return <SessionRef target={threadRef} label={bare ? undefined : props.children} {...gap} />
   }
   if (unopened !== null) {
     return (

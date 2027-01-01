@@ -633,8 +633,8 @@ struct OverviewView: View {
     switch item.payload {
     case .workflow(let task):
       app.open(TaskRef(hostId: item.host.id, taskId: task.id))
-    case .session(let summary, _, _, _):
-      app.open(SessionRef(hostId: item.host.id, sessionId: summary.id), regular: inSplitList)
+    case .session(let summary, _, _, _, _):
+      app.openSessionOrBotChat(summary.id, on: item.host, summary: summary, regular: inSplitList)
     case .routine(let routine):
       app.open(.routine(hostId: item.host.id, routineId: routine.id))
     case .inboxHandOff(let thread):
@@ -1018,7 +1018,7 @@ private struct OverviewWorkRow: View {
                 BotAvatarView(
                   avatar: bot.avatar,
                   size: 19,
-                  host: item.host,
+                  host: item.botHost ?? item.host,
                   botId: bot.id,
                   fallbackName: item.botName ?? bot.name
                 )

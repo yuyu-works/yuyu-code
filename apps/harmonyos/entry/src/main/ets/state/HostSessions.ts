@@ -116,6 +116,22 @@ function saysSomething(update: LiveSessionUpdate): boolean {
   return Object.values(update).some((value: unknown): boolean => value !== undefined);
 }
 
+/** Keeps pending list/summary fields when a later thread-only patch arrives in the same frame. */
+function mergePendingThreadUpdate(previous: LiveSessionUpdate, next: LiveSessionUpdate): LiveSessionUpdate {
+  const merged: LiveSessionUpdate = { ...previous };
+  if (next.thread !== undefined) merged.thread = next.thread;
+  if (next.summary !== undefined) merged.summary = next.summary;
+  if (next.sessions !== undefined) merged.sessions = next.sessions;
+  if (next.subSessions !== undefined) merged.subSessions = next.subSessions;
+  if (next.archivedSessions !== undefined) merged.archivedSessions = next.archivedSessions;
+  if (next.botSessions !== undefined) merged.botSessions = next.botSessions;
+  if (next.taskSessions !== undefined) merged.taskSessions = next.taskSessions;
+  if (next.routineSessions !== undefined) merged.routineSessions = next.routineSessions;
+  if (next.hostNow !== undefined) merged.hostNow = next.hostNow;
+  if (next.hydratedEntry !== undefined) merged.hydratedEntry = next.hydratedEntry;
+  return merged;
+}
+
 /**
  * One computer's calls and events. Every update `LiveSessions` reads is published: there is no list
  * of the kinds to pass on here, so a new event cannot be read and then lost.
@@ -199,7 +215,7 @@ export class HostSessions {
   async call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
     mode?: CallMode, uploadGate?: UploadGate,
     verified?: 'bots.answerChange' | 'sessions.answerBotTargetAccess' | 'permissions.respond' |
-      'plugins.install' | 'plugins.applyUpdate', answering?: () => void): Promise<LiveSessionUpdate> {
+      'plugins.install' | 'plugins.applyUpdate', answering?: () => void, timeoutMs?: number): Promise<LiveSessionUpdate> {
     // A recipient, Bot or plugin batch can require authentication before the first request.
     if (mode === 'resumeBotAnswer' && (verified !== 'permissions.respond' || verified !== request.method || !canSend)) {
       mode = 'noReplay';
@@ -226,9 +242,9 @@ export class HostSessions {
         throw new HostRequestNotStarted(message);
       }
     }
-    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode, answering, uploadGate);
+    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode, answering, uploadGate, timeoutMs);
     return this.pictures.following(request, upload,
-      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode, answering, uploadGate));
+      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode, answering, uploadGate, timeoutMs));
   }
 
   /** Reads a session snapshot beside user-awaited requests: no slow-line wait, no 60s timer, no UI publish. */
@@ -277,20 +293,20 @@ export class HostSessions {
   }
 
   private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
-    mode?: CallMode, answering?: () => void, uploadGate?: UploadGate): Promise<LiveSessionUpdate> {
+    mode?: CallMode, answering?: () => void, uploadGate?: UploadGate, timeoutMs?: number): Promise<LiveSessionUpdate> {
     // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
-    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode, answering, uploadGate);
+    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode, answering, uploadGate, undefined, timeoutMs);
     if (isSlowWatchedMethod(request.method)) {
       const finishSlow = this.slowMonitor.begin();
       return this.rawCall(request, upload, (): void => {
         finishSlow();
         if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
-      }, canSend, mode, answering, uploadGate);
+      }, canSend, mode, answering, uploadGate, undefined, timeoutMs);
     }
     if (isReadAheadYieldMethod(request.method)) {
-      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend, mode, answering, uploadGate);
+      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend, mode, answering, uploadGate, undefined, timeoutMs);
     }
-    return this.rawCall(request, upload, undefined, canSend, mode, answering, uploadGate);
+    return this.rawCall(request, upload, undefined, canSend, mode, answering, uploadGate, undefined, timeoutMs);
   }
 
   archive(request: LiveSessionRequest, valid: HostSendCheck, write: ArchiveWriter): Promise<LiveSessionUpdate> {
@@ -306,6 +322,7 @@ export class HostSessions {
     answering?: () => void,
     uploadGate?: UploadGate,
     writeArchive?: ArchiveWriter,
+    timeoutMs?: number,
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const answer = answerNameOf(request.method, request.params);
@@ -325,7 +342,7 @@ export class HostSessions {
       if (uploadGate && (request.method === 'bots.sendMain' || request.method === 'bots.sendChat')) {
         call.shareDelivery = true;
       }
-      const timeout = REQUEST_TIMEOUT_MS.get(request.method.startsWith('roles.') ? 'roles.*' : request.method);
+      const timeout = timeoutMs ?? REQUEST_TIMEOUT_MS.get(request.method.startsWith('roles.') ? 'roles.*' : request.method);
       if (timeout !== undefined) {
         call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'), timeout);
       }
@@ -421,8 +438,9 @@ export class HostSessions {
     }
     if (update.thread !== undefined && update.ack === undefined && update.error === undefined) {
       const id = update.thread.sessionId;
-      this.updates.delete(id);
-      this.updates.set(id, update);
+      const previous = this.updates.get(id);
+      if (update.sessions !== undefined) this.updates.delete(id);
+      this.updates.set(id, previous === undefined ? update : mergePendingThreadUpdate(previous, update));
       if (this.frame === undefined) this.frame = setTimeout((): void => this.flush(), 16);
     } else if (saysSomething(update)) {
       this.flush();

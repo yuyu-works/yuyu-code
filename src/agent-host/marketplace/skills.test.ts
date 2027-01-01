@@ -903,11 +903,12 @@ describe('a refused or failed skill change', () => {
   const ID = 'kettu:lst-fd'
 
   /** A skill at v2 with its v1 to roll back to; `next` is what the Marketplace then lists. */
-  async function updatedSkill() {
+  async function updatedSkill(now = Date.now) {
     const kept: MarketSkill[] = []
     const next = { name: 'alpha', version: '1.0.0' }
     const log = () => {}
     const service = new MarketSkillsService({
+      now,
       userDataPath,
       file: skillsCatalogFile(userDataPath, log),
       log,
@@ -956,6 +957,35 @@ describe('a refused or failed skill change', () => {
     )
     return { files, entries }
   }
+
+  it.each(['3.0.0', '2.0.0'])(
+    'keeps a replacement skill backup until it is confirmed (%s)',
+    async (version) => {
+      let clock = Date.now()
+      const { service, kept, save, next } = await updatedSkill(() => clock)
+      const [shown] = await service.recentUpdates()
+      expect(shown!.fromVersion).toBe('1.0.0')
+      clock++
+      next.version = version
+      await service.add({ kind: 'kettu', id: 'lst-fd' }, save)
+      const settings = structuredClone(kept)
+      const before = await state(service)
+      await expect(service.rollBackSkill(ID, save, shown!.updatedAt)).rejects.toMatchObject({
+        code: 'not_found',
+      })
+      expect(kept).toEqual(settings)
+      expect(await state(service)).toEqual(before)
+      const [replacement] = await service.recentUpdates()
+      expect(replacement).toMatchObject({
+        fromVersion: '2.0.0',
+        toVersion: version,
+        updatedAt: clock,
+      })
+      await service.rollBackSkill(ID, save, replacement!.updatedAt)
+      expect(kept[0]!.version).toBe('2.0.0')
+      expect(await service.recentUpdates()).toEqual([])
+    },
+  )
 
   it('refuses a rollback to a taken name before touching anything', async () => {
     const { service, kept, save } = await updatedSkill()

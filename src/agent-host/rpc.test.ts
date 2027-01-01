@@ -591,6 +591,21 @@ describe("a paired device's requests", () => {
     ).toEqual(Array.from({ length: 12 }, (_, index) => `a${index + 1}`))
   })
 
+  it('keeps Bot spend off the device request slots while another host answers', async () => {
+    const { hub: h, calls, release } = hub()
+    const port = new FakePort()
+    h.add(port, DEVICE)
+    port.request(1, 'bots.spend', { botId: 'a', from: 0, to: 1 })
+    port.request(2, 'usage.sessions', { sessionIds: ['b'], from: 0, to: 1 })
+    for (let id = 3; id < DEVICE_RUNNING + 3; id++) {
+      port.request(id, 'bots.get', { botId: String(id) })
+    }
+    await settle()
+    expect(calls).toHaveLength(DEVICE_RUNNING + 2)
+    for (let i = 0; i < calls.length; i++) release(0)
+    await settle()
+  })
+
   it('keep every vendor refresh method in the refresh lane without holding back normal requests', async () => {
     const { hub: h, calls, release } = hub()
     const port = new FakePort()

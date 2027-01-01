@@ -36,7 +36,7 @@ import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useSameList } from '@renderer/lib/use-same-list'
-import { useBotsStore } from '@renderer/stores/bots'
+import { botMissing, useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { hostOfSession, type SessionNode } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -281,6 +281,7 @@ function BotWorkGroupMenuItems({
   onToggle: () => void
 }) {
   const { t } = useTranslation('sidebar')
+  const missing = useBotsStore((s) => botMissing(s, botId))
   // Work with a request still active is not finished, whatever its session shows.
   const activeIds = useBotsStore(
     useSameList((s) =>
@@ -349,7 +350,7 @@ function BotWorkGroupMenuItems({
   return (
     <>
       <DropdownMenuGroup>
-        <DropdownMenuItem onClick={() => openBot(botId)}>
+        <DropdownMenuItem disabled={missing} onClick={() => openBot(botId)}>
           <MenuGlyph icon={ViewIcon} />
           {t('botWork.open', { bot: name })}
         </DropdownMenuItem>

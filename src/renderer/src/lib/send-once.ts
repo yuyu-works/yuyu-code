@@ -175,6 +175,8 @@ export function sendOnce<T>(options: {
   scope: string
   sent: unknown
   route?: string
+  /** Keep the id for a retry that needs the result itself, even when the host has a receipt. */
+  untilAnswered?: boolean
   send(requestId: string, again: boolean): Promise<T>
   onArrived?(): void
 }): Promise<T> {
@@ -209,16 +211,15 @@ export function sendOnce<T>(options: {
         if (kept.get(key)?.pending === pending) kept.delete(key)
         throw error
       }
-      const current = kept.get(key)
+      let current = kept.get(key)
       if (current?.pending === pending) {
         for (const notify of onArrived) current.onArrived.add(notify)
-        startReceiptCheck(hostId, key, current)
       } else {
-        const keptEntry: KeptSend = { pending, onArrived: new Set(onArrived), checking: null }
-        kept.set(key, keptEntry)
+        current = { pending, onArrived: new Set(onArrived), checking: null }
+        kept.set(key, current)
         if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value!)
-        startReceiptCheck(hostId, key, keptEntry)
       }
+      if (!options.untilAnswered) startReceiptCheck(hostId, key, current)
       throw error
     } finally {
       if (inFlight.get(key) === entry) {

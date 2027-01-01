@@ -1,3 +1,4 @@
+import { targetComputerNotPairedText } from '../../../entry/src/main/ets/yuyu/YuyuWorkflowText.ts';
 import { needWords } from '../../../entry/src/main/ets/yuyu/parity/YuyuNeedText.ts';
 import { formatCount } from '../../../entry/src/main/ets/state/CountWords.ts';
 import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
@@ -35,6 +36,7 @@ const palette = {
 const { open, settled } = answerPageClock();
 
 const parts = {
+  targetComputerNotPairedText,
   needWords,
   ownAnswers, formatCount, ...botFeedback, ...requestFeedback, ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
   ...kit,
@@ -94,6 +96,8 @@ for (const path of [
   'theme/RoutineStrings.ets',
   'theme/SshSessionStrings.ets',
   'theme/WorktreeStrings.ets',
+  'theme/ThreadRefStrings.ets',
+  'state/ThreadRefDirectory.ets',
   'yuyu/YuyuBotDiscard.ets',
   'yuyu/YuyuBotMemoryStrings.ets',
   'yuyu/YuyuOverviewNoteStrings.ets',

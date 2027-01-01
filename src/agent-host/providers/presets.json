@@ -1,7 +1,7 @@
 {
-  "sequence": 13,
-  "updatedAt": "2026-12-21T00:00:00Z",
-  "pricesAsOf": "2026-12-21",
+  "sequence": 14,
+  "updatedAt": "2027-01-01T00:00:00Z",
+  "pricesAsOf": "2027-01-01",
   "presets": [
     {
       "id": "yuyu",
@@ -148,9 +148,9 @@
           "reasoning": true,
           "price": {
             "currency": "USD",
-            "input": 0.75,
-            "output": 3.75,
-            "cacheRead": 0.075
+            "input": 1.5,
+            "output": 7.5,
+            "cacheRead": 0.15
           }
         }
       ]
@@ -522,7 +522,7 @@
           "id": "gemini-flash-latest",
           "contextWindow": 1048576,
           "reasoning": true,
-          "price": { "currency": "USD", "input": 0.75, "output": 3.75, "cacheRead": 0.075 }
+          "price": { "currency": "USD", "input": 1.5, "output": 7.5, "cacheRead": 0.15 }
         }
       ]
     },

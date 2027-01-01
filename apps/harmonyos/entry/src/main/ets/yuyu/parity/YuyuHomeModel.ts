@@ -1,7 +1,7 @@
 import {
   canPinSessionSummary, allBotChats, openChatCount, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
   homeNodeParentId, homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, isSubSessionWaiting, orderBotsWithPersonalFirst, orderHomeBots,
-  activeProjectOwnerByPath, orderProjectTreeNodes, projectGroupPath, resolveHomeTreeOpenStates, WorkflowPairs, WorkflowSources, yuyuActivityTitle,
+  activeProjectOwnerByPath, orderProjectTreeNodes, projectGroupPath, resolveHomeTreeOpenStates, stepSessionKey, WorkflowPairs, WorkflowSources, yuyuActivityTitle,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChannelView, BotChat, BotView, HomeChild, HomeNode, HomeTreeProjectMeta, HomeProjectLayout, HomeProjectRowModel, HomeProjectSort,
@@ -22,6 +22,7 @@ export interface HomeReading {
   missing?: string[];
   offlineSince?: number;
   updateRequired?: boolean;
+  directOnlyUnreachable?: boolean;
   personalBotId?: string;
   mutedSessions?: string[];
   noForkAgents?: string[];
@@ -40,6 +41,7 @@ export function isProjectListed(session: SessionSummary, visibility?: HomeWorkVi
 export interface HomeInput {
   hosts: HostSummary[];
   hostsUnread?: boolean;
+  isPhone?: boolean;
   readings: HomeReading[];
   sessions: SessionSummary[];
   subSessions?: SessionSummary[];
@@ -773,7 +775,7 @@ function stepRow(step: TaskStepSummary, hostId: string, child?: HomeChild): Home
   return {
     key: 'step:' + step.id, step, title: step.name, level: 1, session: child?.session,
     agentId: child?.agentId ?? step.agentId ?? '',
-    sessionId: child?.sessionId ?? (id && !id.startsWith(hostId + '/') ? hostId + '/' + id : id),
+    sessionId: child?.sessionId ?? (id && id.length > 0 ? stepSessionKey(hostId, id) : undefined),
     waiting, running: !waiting && step.state === 'running', done: step.state === 'done',
   };
 }

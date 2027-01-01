@@ -8,15 +8,21 @@ public struct PendingSend: Codable, Hashable, Sendable {
   public let requestId: String
   /// What it was to, as its host knows it: the id of a session or a Bot.
   public let scope: String
+  /// Which computer it went to, when that differs from the computer whose drafts store holds it.
+  public let hostId: String?
   /// Fingerprints of the message, and of what else decides how it runs, such as the model.
   public let message: String
   public let options: String
   /// It went out and no answer came, so it is neither done nor failed.
   public private(set) var unsure: Bool
 
-  public init(scope: String, message: String, options: String, requestId: String = UUID().uuidString.lowercased()) {
+  public init(
+    scope: String, message: String, options: String, hostId: String? = nil,
+    requestId: String = UUID().uuidString.lowercased()
+  ) {
     self.requestId = requestId
     self.scope = scope
+    self.hostId = hostId
     self.message = message
     self.options = options
     unsure = false
@@ -24,11 +30,15 @@ public struct PendingSend: Codable, Hashable, Sendable {
 
   /// The send of a message: the one that waits for its answer when nothing of it changed, else a
   /// new one.
-  public static func next(after before: PendingSend?, scope: String, message: String, options: String)
-    -> PendingSend
-  {
-    if let before, before.scope == scope, before.message == message, before.options == options { return before }
-    return PendingSend(scope: scope, message: message, options: options)
+  public static func next(
+    after before: PendingSend?, scope: String, message: String, options: String, hostId: String? = nil
+  ) -> PendingSend {
+    if let before, before.scope == scope, before.hostId == hostId, before.message == message,
+      before.options == options
+    {
+      return before
+    }
+    return PendingSend(scope: scope, message: message, options: options, hostId: hostId)
   }
 
   /// A cold start while waiting for a reply must check the send before treating its draft as unsent.

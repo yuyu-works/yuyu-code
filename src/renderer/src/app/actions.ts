@@ -215,6 +215,7 @@ import {
 import { focusSession, forgetSession } from '@renderer/stores/threads'
 import { clearFileReviewsSession } from '@renderer/stores/file-reviews'
 import { forgetFilePanel } from '@renderer/stores/files'
+import { forgetPreviewChatSession } from '@renderer/stores/preview-chat'
 import { clearReplyCommentsSession, commentsOf } from '@renderer/stores/reply-comments'
 import { clearSideChatSession } from '@renderer/stores/side-chat'
 import { clearSideWindow } from '@renderer/stores/sides'
@@ -1617,6 +1618,7 @@ function cleanupDeletedSession(sessionId: string): void {
   clearSideWindow(sessionId)
   clearFileReviewsSession(sessionId)
   forgetFilePanel(sessionId)
+  forgetPreviewChatSession(sessionId)
   clearFloatingBoardAutoHidden(sessionId)
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])

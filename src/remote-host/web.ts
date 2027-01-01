@@ -5,7 +5,7 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream, type Stats } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
 import path from 'node:path'
@@ -24,6 +24,7 @@ import {
   sandboxFrameHeaders,
 } from '@shared/artifact-policy'
 import { VIEWER_PREFIX, viewerBase, viewerPage } from '@shared/artifact-types'
+import { builtAssets } from '@shared/built-assets'
 import { fileAnswer } from '@shared/byte-range'
 import { EMBEDDED_DIAGRAMS_PATH } from '@shared/diagram-embed'
 import { t } from '@shared/hosts-text'
@@ -570,11 +571,9 @@ function isPageRoute(pathname: string): boolean {
 /** The files under `root` by their URL path, without symbolic links. */
 async function readRoot(root: string): Promise<Map<string, WebFile>> {
   const files = new Map<string, WebFile>()
-  for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue
-    const file = path.join(entry.parentPath, entry.name)
-    const type = TYPES[path.extname(entry.name).toLowerCase()] ?? 'application/octet-stream'
-    files.set(`/${path.relative(root, file).split(path.sep).join('/')}`, { file, type })
+  for (const [name, file] of await builtAssets(root)) {
+    const type = TYPES[path.extname(name).toLowerCase()] ?? 'application/octet-stream'
+    files.set(`/${name}`, { file, type })
   }
   return files
 }

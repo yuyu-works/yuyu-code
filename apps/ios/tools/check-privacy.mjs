@@ -494,8 +494,12 @@ export function resolveXcodeTargets(projectRoot) {
     })
   }
 
-  const targets = []
+  const byProduct = new Map()
+  const phases = parseSectionBlocks(pbxproj, 'PBXFrameworksBuildPhase')
+  const files = parseSectionBlocks(pbxproj, 'PBXBuildFile')
   for (const [targetId, block] of nativeTargets) {
+    const type = parseScalarField(block, 'productType')
+    if (type === 'com.apple.product-type.bundle') continue
     const name = parseScalarField(block, 'name')
     const ownGroupIds = new Set(parseListField(block, 'fileSystemSynchronizedGroups'))
     const depIds = parseListField(block, 'packageProductDependencies')
@@ -548,7 +552,11 @@ export function resolveXcodeTargets(projectRoot) {
       }
     }
 
-    targets.push({
+    byProduct.set(parseScalarField(block, 'productReference'), {
+      type,
+      linked: parseListField(block, 'buildPhases')
+        .flatMap((id) => parseListField(phases.get(id) ?? '', 'files'))
+        .map((id) => parseScalarField(files.get(id) ?? '', 'fileRef')),
       name,
       manifestPath: manifestRel,
       manifestExcluded,
@@ -556,6 +564,20 @@ export function resolveXcodeTargets(projectRoot) {
     })
   }
 
+  // A static library ships in its consumer. Check a framework both on its own and in each client.
+  const targets = []
+  for (const { type, linked, ...target } of byProduct.values()) {
+    if (type === 'com.apple.product-type.library.static') continue
+    const sources = new Set(target.swiftFiles)
+    const products = new Set(linked)
+    for (const id of products) {
+      const library = byProduct.get(id)
+      if (!library) continue
+      for (const source of library.swiftFiles) sources.add(source)
+      for (const dependency of library.linked) products.add(dependency)
+    }
+    targets.push({ ...target, swiftFiles: [...sources].sort() })
+  }
   return targets
 }
 

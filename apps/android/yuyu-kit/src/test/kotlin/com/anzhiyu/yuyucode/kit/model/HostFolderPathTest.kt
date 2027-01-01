@@ -31,6 +31,39 @@ class HostFolderPathTest {
         }
     }
 
+    private val windowsNames = mapOf(
+        "draft." to HostFolderPath.WindowsNameProblem.ENDING,
+        "draft " to HostFolderPath.WindowsNameProblem.ENDING,
+        "a:b" to HostFolderPath.WindowsNameProblem.CHARACTERS,
+        "what?" to HostFolderPath.WindowsNameProblem.CHARACTERS,
+        "<new>" to HostFolderPath.WindowsNameProblem.CHARACTERS,
+        "a\\b" to HostFolderPath.WindowsNameProblem.CHARACTERS,
+        "CON" to HostFolderPath.WindowsNameProblem.RESERVED,
+        "nul.txt" to HostFolderPath.WindowsNameProblem.RESERVED,
+        "Com1" to HostFolderPath.WindowsNameProblem.RESERVED,
+    )
+
+    @Test
+    fun windowsComputersTakeNoFolderNameWindowsRefuses() {
+        val platform = HostFolderPlatform.detect("Windows 11")
+        for ((name, problem) in windowsNames) assertEquals(problem, HostFolderPath.windowsNameProblem(name, platform), name)
+        for (name in listOf("config", "com10", "a.b", "nul-old", "新建")) {
+            assertNull(HostFolderPath.windowsNameProblem(name, platform), name)
+        }
+    }
+
+    @Test
+    fun macComputersKeepTheNamesWindowsRefuses() {
+        val platform = HostFolderPlatform.detect("macOS 26.1 (arm64)")
+        for (name in windowsNames.keys) assertNull(HostFolderPath.windowsNameProblem(name, platform), name)
+    }
+
+    @Test
+    fun linuxAndUnknownComputersKeepTheNamesWindowsRefuses() {
+        for (platform in listOf(HostFolderPlatform.detect("Ubuntu 24.04.1 LTS"), HostFolderPlatform.detect(null))) {
+            for (name in windowsNames.keys) assertNull(HostFolderPath.windowsNameProblem(name, platform), name)
+        }
+    }
 
     private class StubChannel(private val response: JsonElement) : HostChannel {
         val methods = mutableListOf<String>()

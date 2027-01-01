@@ -60,6 +60,7 @@ import {
   actionableTaskNeeds,
   taskNeedKey,
   textShownWhole,
+  threadRefTargetOf,
 } from '@yuyu/kit';
 import type {
   AgentInboxAnswer,
@@ -86,7 +87,10 @@ import type {
   PermissionOption,
   PermissionRequest,
   QuestionAnswer,
+  MarkdownBlock,
+  MarkdownSpan,
   ReviewView,
+  ThreadRefTarget,
 } from '@yuyu/kit';
 import type { AnswerOutcome, AppStore } from '../../state/AppStore';
 import { evaluateAnswerOutcome } from '../../state/RequestAnswerFeedback';
@@ -95,6 +99,7 @@ import type { BotActionError } from '../../state/BotActionFeedback';
 import { HOST_FOREGROUND_KEY } from '../../entryability/EntryAbility';
 import { NoticeSubjects } from '../../state/NotificationAnswers';
 import { ownAnswers } from '../../state/HostSessions';
+import { resolveThreadRefBotChat, ThreadRefDirectory } from '../../state/ThreadRefDirectory';
 import {
   permissionAnswerNote,
   shouldClearPendingOverviewNote,
@@ -108,6 +113,7 @@ import type {
 } from '../../state/OverviewDecisionNote';
 import { needWords } from './YuyuNeedText';
 import { overviewNoteStrings } from '../YuyuOverviewNoteStrings';
+import { targetComputerNotPairedText } from '../YuyuWorkflowText';
 import type { NeedItem } from '../../state/RequestStore';
 import { discardQuestion } from '../../state/WorktreeQuestions';
 import { resolveProtectedPalette } from '../../theme/Palette';
@@ -196,12 +202,12 @@ export struct YuyuInboxDetailPage {
   onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   /** Key of the review item to open (`need.id`, `bot-delivery:...`, or `msg:...`); see `view` for the one shown. */
   @Prop @Watch('onTargetChanged') rowId: string = '';
-  @Prop hostId: string = '';
+  @Prop @Watch('syncThreadRefs') hostId: string = '';
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop embedded: boolean = false;
   @Prop palette: ThemePalette;
-  @Prop lang: AppLanguage = 'en';
+  @Prop @Watch('syncThreadRefs') lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
 
   private approvalPalette(): ThemePalette {
@@ -213,6 +219,8 @@ export struct YuyuInboxDetailPage {
   onOpenSession: (sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenBot?: (hostId: string, botId: string) => void;
+  onOpenBotChat: (hostId: string, botId: string, chatId: string) => void = () => {};
+  onOpenBotTasks: (hostId: string, botId: string, requestId?: string) => void = () => {};
   onOpenDocument?: (hostId: string, artifactId: string, title: string, version?: number) => void;
   onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
   onOpenLink?: (url: string) => void;
@@ -254,6 +262,7 @@ export struct YuyuInboxDetailPage {
   /** Counts how often the item was drawn anew because the screen did not match its buttons. */
   @State redraws: number = 0;
   private refreshTimer: number = -1;
+  private threadRefs: ThreadRefDirectory = new ThreadRefDirectory();
   /** What the page shows began to ask something else by itself a moment ago; see `AnswerPause`. */
   @State answersWait: boolean = false;
   @State titleOpacity: number = 1;
@@ -268,8 +277,11 @@ export struct YuyuInboxDetailPage {
   });
 
   aboutToAppear(): void {
+    this.closed = false;
+    this.threadRefs.onOpen = (target: ThreadRefTarget): void => this.openThreadRef(target);
     this.desk.open(this.rowId, this.queueItems());
     this.view = this.desk.view;
+    this.syncThreadRefs();
     this.onForegroundChanged();
     this.pause.show(this.askedNow());
     this.syncDraftForActiveItem();
@@ -279,6 +291,41 @@ export struct YuyuInboxDetailPage {
     this.closed = true;
     clearTimeout(this.refreshTimer);
     this.pause.dispose();
+    this.threadRefs.dispose();
+  }
+
+  private syncThreadRefs(): void {
+    if (this.closed) return;
+    const hostId = this.view.item?.hostId ?? (this.hostId || (this.hostScope ?? ''));
+    if (hostId.length === 0) return;
+    this.threadRefs.syncLists(this.store, hostId, this.lang);
+  }
+
+  private openThreadRef(target: ThreadRefTarget): void {
+    if (this.closed || !this.pageVisible || !this.visitCurrent(true)) return;
+    const record = this.threadRefs.find(target);
+    if (record === null) return;
+    const session = record.session;
+    if (session !== undefined) {
+      const targetChat = resolveThreadRefBotChat(this.store, session);
+      if (targetChat !== undefined) {
+        this.onOpenBotChat(targetChat.hostId, targetChat.botId, targetChat.chatId);
+        return;
+      }
+      this.onOpenSession(session.id);
+    } else if (record.request !== undefined) {
+      this.onOpenBotTasks(record.request.hostId, record.request.botId, record.request.id);
+    }
+  }
+
+  private hasRichLink(text: string): boolean {
+    if (containsArtifactLink(text)) return true;
+    if (!text.includes('://') && !text.includes('`')) return false;
+    return parseMarkdown(text).some((block: MarkdownBlock): boolean =>
+      block.spans.some((span: MarkdownSpan): boolean => threadRefTargetOf(span) !== null) ||
+      (block.rows !== undefined && block.rows.some((row: MarkdownSpan[][]): boolean =>
+        row.some((cell: MarkdownSpan[]): boolean =>
+          cell.some((span: MarkdownSpan): boolean => threadRefTargetOf(span) !== null)))));
   }
 
   onForegroundChanged(): void {
@@ -325,6 +372,7 @@ export struct YuyuInboxDetailPage {
 
   /** Several changes made at once are read once. */
   onQueueChanged(): void {
+    this.syncThreadRefs();
     clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout((): void => this.refreshQueue(), 0);
   }
@@ -346,6 +394,7 @@ export struct YuyuInboxDetailPage {
     if (!same || before.index !== next.index || before.count !== next.count || before.gone !== next.gone) {
       this.view = next;
     }
+    this.syncThreadRefs();
     this.pause.show(this.askedNow());
     const previousId = before.item === undefined ? '' : reviewItemAnswerId(before.item);
     const nextId = next.item === undefined ? '' : reviewItemAnswerId(next.item);
@@ -1387,6 +1436,21 @@ export struct YuyuInboxDetailPage {
     void this.submitAgentInbox(item, msg, res.answer);
   }
 
+  private canOpenBotOnHost(hostId: string, botId: string): boolean {
+    if (!hostId || !botId || !this.store.hasPairedHost(hostId)) return false;
+    return this.store.botById(hostId, botId) !== undefined || !this.store.hasCurrentBotList(hostId);
+  }
+
+  private openSessionChecked(fullSid: string): void {
+    const slash = fullSid.indexOf('/');
+    const targetHost = slash > 0 ? fullSid.substring(0, slash) : '';
+    if (targetHost.length > 0 && this.store.hostById(targetHost) === undefined) {
+      this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+      return;
+    }
+    this.onOpenSession(fullSid);
+  }
+
   private openItemSource(item: UnifiedReviewItem): void {
     if (item.kind === 'blocking' && item.needItem !== undefined) {
       const n = item.needItem;
@@ -1396,7 +1460,7 @@ export struct YuyuInboxDetailPage {
       }
       if (n.kind === 'bot_work' && n.botId !== undefined && this.onOpenBot !== undefined) {
         const homeId = n.botHomeHostId ?? n.hostId;
-        if (this.store.hasPairedHost(homeId)) {
+        if (this.canOpenBotOnHost(homeId, n.botId)) {
           this.onOpenBot(homeId, n.botId);
           return;
         }
@@ -1405,9 +1469,14 @@ export struct YuyuInboxDetailPage {
     if (item.kind === 'bot_delivery' && item.botRequest !== undefined) {
       const fullSid = reviewItemFullSessionId(item);
       if (fullSid !== undefined) {
-        this.onOpenSession(fullSid);
+        this.openSessionChecked(fullSid);
       } else if (this.onOpenBot !== undefined) {
-        this.onOpenBot(item.botRequest.hostId, item.botRequest.botId);
+        const reqHost = item.botRequest.hostId;
+        if (reqHost.length > 0 && this.store.hostById(reqHost) === undefined) {
+          this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+        } else if (this.canOpenBotOnHost(reqHost, item.botRequest.botId)) {
+          this.onOpenBot(reqHost, item.botRequest.botId);
+        }
       }
       return;
     }
@@ -1420,7 +1489,7 @@ export struct YuyuInboxDetailPage {
       return;
     }
     const sid = reviewItemFullSessionId(item);
-    if (sid !== undefined) this.onOpenSession(sid);
+    if (sid !== undefined) this.openSessionChecked(sid);
   }
 
   private openSourceLabel(item: UnifiedReviewItem | undefined): string {
@@ -1429,7 +1498,15 @@ export struct YuyuInboxDetailPage {
     if (item.kind === 'blocking' && item.needItem?.kind === 'task') return s.detailOpenTask;
     if (item.kind === 'blocking' && item.needItem?.kind === 'bot_work') {
       const homeId = item.needItem.botHomeHostId ?? item.needItem.hostId;
-      return this.store.hasPairedHost(homeId) ? s.detailOpenBot : s.detailOpenSession;
+      const botId = item.needItem.botId ?? '';
+      return this.canOpenBotOnHost(homeId, botId) ? s.detailOpenBot : s.detailOpenSession;
+    }
+    if (item.kind === 'bot_delivery' && item.botRequest !== undefined &&
+      reviewItemFullSessionId(item) === undefined) {
+      const reqHost = item.botRequest.hostId;
+      if (this.onOpenBot === undefined || reqHost.length === 0) return '';
+      if (this.store.hostById(reqHost) === undefined) return s.detailOpenBot;
+      return this.canOpenBotOnHost(reqHost, item.botRequest.botId) ? s.detailOpenBot : '';
     }
     if (item.kind === 'message' && item.inboxItem?.routineId) return needWords(this.lang).openRoutine;
     if (item.kind === 'message' && item.inboxItem?.taskId !== undefined) return s.detailOpenTask;
@@ -1552,7 +1629,7 @@ export struct YuyuInboxDetailPage {
           this.onOpenArtifactLink(rawUrl, this.contextSheetItem?.hostId ?? this.hostId);
         }
       },
-      onOpenSession: (sid: string): void => this.onOpenSession(sid),
+      onOpenSession: (sid: string): void => this.openSessionChecked(sid),
     });
   }
 
@@ -1653,7 +1730,7 @@ export struct YuyuInboxDetailPage {
   @Builder
   private SourceActions() {
     Row({ space: 4 }) {
-      if (this.view.item !== undefined) {
+      if (this.view.item !== undefined && this.openSourceLabel(this.view.item).length > 0) {
         Row({ space: 4 }) {
           Text(this.openSourceLabel(this.view.item))
             .flexShrink(1)
@@ -2024,7 +2101,7 @@ export struct YuyuInboxDetailPage {
         isDark: this.isDark,
         hideReplyInstead: true,
         inSheet: true,
-        onOpenRequest: (): void => { if (need.sessionId !== undefined) this.onOpenSession(need.sessionId); },
+        onOpenRequest: (): void => { if (need.sessionId !== undefined) this.openSessionChecked(need.sessionId); },
         pendingRead: () => this.pendingRead(item),
         check: this.checkFor(item),
         onAnswered: (): void => {
@@ -2162,7 +2239,7 @@ export struct YuyuInboxDetailPage {
           palette: this.approvalPalette(),
           lang: this.lang,
           isDark: this.isDark,
-          onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenSession: (fid: string): void => this.openSessionChecked(fid),
           check: this.checkFor(item),
           onAnswered: (): void => this.advanceAfterResolve(item.key),
         });
@@ -2231,13 +2308,14 @@ export struct YuyuInboxDetailPage {
   @Builder
   private LastAgentMessage(item: UnifiedReviewItem) {
     if (this.lastAgentMsgOf(item).length > 0) {
-      if (containsArtifactLink(this.lastAgentMsgOf(item))) {
+      if (this.hasRichLink(this.lastAgentMsgOf(item))) {
         MarkdownText({
           blocks: parseMarkdown(this.lastAgentMsgOf(item)),
           palette: this.approvalPalette(),
           language: this.lang,
           textSizeIndex: this.textStep(),
           isDark: this.isDark,
+          threadRefs: this.threadRefs,
           onOpenArtifactLink: (rawUrl: string): void => {
             if (this.onOpenArtifactLink !== undefined) {
               this.onOpenArtifactLink(rawUrl, item.hostId);
@@ -2391,6 +2469,7 @@ export struct YuyuInboxDetailPage {
           language: this.lang,
           textSizeIndex: this.textStep(),
           isDark: this.isDark,
+          threadRefs: this.threadRefs,
           onOpenArtifactLink: (rawUrl: string): void => {
             if (this.onOpenArtifactLink !== undefined) {
               this.onOpenArtifactLink(rawUrl, item.hostId);
@@ -2527,7 +2606,7 @@ export struct YuyuInboxDetailPage {
       this.onOpenDocument?.(item.hostId, art.id, art.title, art.version);
     } else if (attachment.opensSession) {
       const sessionId = reviewItemFullSessionId(item);
-      if (sessionId) this.onOpenSession(sessionId);
+      if (sessionId) this.openSessionChecked(sessionId);
     }
   }
 
@@ -2570,6 +2649,7 @@ export struct YuyuInboxDetailPage {
           language: this.lang,
           textSizeIndex: this.textStep(),
           isDark: this.isDark,
+          threadRefs: this.threadRefs,
           onOpenArtifactLink: (rawUrl: string): void => {
             if (this.onOpenArtifactLink !== undefined) {
               this.onOpenArtifactLink(rawUrl, item.hostId);
@@ -2692,7 +2772,7 @@ export struct YuyuInboxDetailPage {
       .alignItems(VerticalAlign.Center);
 
       if (opt.summary !== undefined && opt.summary.length > 0) {
-        if (containsArtifactLink(opt.summary)) {
+        if (this.hasRichLink(opt.summary)) {
           Column() {
             MarkdownText({
               blocks: parseMarkdown(opt.summary),
@@ -2700,6 +2780,7 @@ export struct YuyuInboxDetailPage {
               language: this.lang,
               textSizeIndex: this.textStep(),
               isDark: this.isDark,
+              threadRefs: this.threadRefs,
               onOpenArtifactLink: (rawUrl: string): void => {
                 if (this.onOpenArtifactLink !== undefined) {
                   this.onOpenArtifactLink(rawUrl, item.hostId);
@@ -2915,7 +2996,7 @@ export struct YuyuInboxDetailPage {
       return;
     }
     if (id === 'open_session') {
-      if (need.sessionId !== undefined) this.onOpenSession(need.sessionId);
+      if (need.sessionId !== undefined) this.openSessionChecked(need.sessionId);
       return;
     }
     if (id === 'open') {
@@ -2926,7 +3007,7 @@ export struct YuyuInboxDetailPage {
         this.accessOpenedKey = key;
         this.diffOpenedKey = key;
       } else if (need.sessionId !== undefined) {
-        this.onOpenSession(need.sessionId);
+        this.openSessionChecked(need.sessionId);
       }
       return;
     }
@@ -2981,7 +3062,7 @@ export struct YuyuInboxDetailPage {
         .opacity(this.submitting ? 0.5 : 1)
         .onClick((): void => {
           if (!this.planApprovalId(perm)) {
-            if (need.sessionId) this.onOpenSession(need.sessionId);
+            if (need.sessionId) this.openSessionChecked(need.sessionId);
           } else {
             void this.submitPlanDecision(item, need, perm, true);
           }

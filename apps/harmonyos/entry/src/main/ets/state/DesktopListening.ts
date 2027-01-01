@@ -23,6 +23,8 @@ export interface DesktopAudioOutput {
   visibilityChanged?(): void;
   load(hostId: string): boolean;
   save(hostId: string, enabled: boolean): void;
+  loadMute?(hostId: string): boolean;
+  saveMute?(hostId: string, enabled: boolean): void;
   notice(code: DesktopAudioError): void;
   create(events: DesktopAudioEvents): DesktopAudioPlayer;
 }
@@ -44,6 +46,7 @@ export class DesktopListening {
   private interrupted = false;
   private unwatchScreen?: () => void;
   private receiving = false;
+  private active = false;
   private generation = 0;
 
   constructor(session: RemoteDesktopBinarySession, output: DesktopAudioOutput, hostId: string,
@@ -56,6 +59,7 @@ export class DesktopListening {
   }
 
   get listening(): boolean { return this.wanted; }
+  get live(): boolean { return this.active; }
 
   restore(): void {
     try { this.wanted = this.output.load(this.hostId); } catch { return; }
@@ -89,11 +93,14 @@ export class DesktopListening {
     const held = this.suspended || !!this.output.screenBlocked?.();
     this.player?.suspend?.(held);
     if (held || this.interrupted) {
+      const wasActive = this.active;
+      this.active = false;
       if (this.receiving) {
         this.receiving = false;
         this.session.listen();
         this.silencing = this.player?.pause();
       }
+      if (wasActive) this.publish();
       return;
     }
     if (this.receiving) return;
@@ -114,9 +121,15 @@ export class DesktopListening {
         });
       }
       const player = this.player;
+      const openedGeneration = this.generation;
       this.session.listen({
         opened: () => {
-          try { player.start(); } catch { this.playbackFailed(); }
+          try { player.start(); } catch { this.playbackFailed(); return; }
+          if (openedGeneration === this.generation && this.receiving && !this.interrupted &&
+              !this.suspended && !this.output.screenBlocked?.() && !this.active) {
+            this.active = true;
+            this.publish();
+          }
         },
         nowMs: this.now,
         packet: (packet, done, receivedMs) => {
@@ -137,6 +150,7 @@ export class DesktopListening {
 
   private ended(code?: DesktopAudioError): void {
     if (!this.wanted || !this.session.canListen) return;
+    const wasActive = this.active;
     this.release();
     if (code === 'audio_failed' && !this.retried) {
       this.retried = true;
@@ -144,6 +158,7 @@ export class DesktopListening {
         this.retry = undefined;
         this.sync();
       }, 1000);
+      if (wasActive) this.publish();
       return;
     }
     this.stopWatching();
@@ -157,6 +172,7 @@ export class DesktopListening {
   private release(): void {
     this.generation++;
     this.receiving = false;
+    this.active = false;
     this.interrupted = false;
     this.session.listen();
     this.player?.close();

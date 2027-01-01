@@ -173,6 +173,8 @@ test('HostViewPage icon picker sheet uses two-way binding and clears iconPickerP
     stopWatchingHostLoad: () => {},
     hostActiveRoute: () => undefined,
     hostRelayPreference: () => 'auto',
+    isDirectOnlyUnreachableHost: () => false,
+    isPhoneDevice: () => true,
     hostDirectAddress: () => undefined,
     hostOwnRelayUrl: () => undefined,
     hostOfficialRelayRegion: () => undefined,

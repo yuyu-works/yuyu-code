@@ -1,3 +1,4 @@
+import * as subDraft from '../main/ets/state/SubSessionDraft.ts';
 import { pendingPlanKey } from '../main/ets/state/RequestStore.ts';
 import { downloadOnlyUnsupportedText, supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 import assert from 'node:assert/strict';
@@ -7,6 +8,7 @@ import { setImmediate as settle } from 'node:timers/promises';
 import * as recoveryText from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
 import { localizeTurnFailedTitle } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 import { all, controls, load, mountedComponent, mountedComponents, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { AttachmentDraft, attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { hasUpdatableAgents, tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
@@ -1279,6 +1281,7 @@ test('computer shortcuts reach their own panels without changing the home comput
 test('screen setup only shows the permission guide until the user retries', () => {
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
     ...load('yuyu/RemoteDesktopStrings.ets'), yuyuShownName: kit.yuyuShownName,
+    shortcutOS: kit.shortcutOS, shortcutGroups: kit.shortcutGroups,
     loadStoredBooleanPref: (_key, value) => value, loadStoredNumberPref: (_key, value) => value,
   });
   const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
@@ -2046,26 +2049,67 @@ for (const width of [390, 1366]) {
   });
 }
 
-test('a session notice for a known Bot main conversation visits its profile above the original chat', async () => {
-  const { page, store } = phone(true, { noticedRequest });
+test('a session notice, widget, request, or external link for a Bot conversation opens its chat without leaving a hidden session', async () => {
+  const { page, store, link } = phone(true, { noticedRequest });
   page.openBotChat('a', 'assistant', 'side');
   const source = page.topRoute();
-  store.findSession = () => ({ hostId: 'b', origin: 'bot_main', bot: { botId: 'helper' }, projectPath: '' });
+  store.findSession = id => ({
+    hostId: 'b',
+    origin: 'bot_main',
+    bot: { botId: 'helper' },
+    projectPath: '',
+  });
   store.resolveBotHomeHost = () => 'b';
   store.hasPairedHost = () => true;
-  store.botById = () => ({ id: 'helper' });
+
+  // 1. Matching Bot chat without entryId (notification / widget / request / external link) opens that chat, never botAbout.
+  store.botById = () => ({
+    id: 'helper',
+    chats: [{ id: 'side', kind: 'user', sessionId: 'incoming' }],
+  });
   await page.handleNoticePress({ ...incomingNotice, entryId: '' });
-  const home = page.topRoute();
-  assert.deepEqual(home.parity, { kind: 'botAbout', hostId: 'b', botId: 'helper' });
+  const fromNotice = page.topRoute();
+  assert.deepEqual([fromNotice.kind, fromNotice.hostId, fromNotice.botId, fromNotice.chatId, fromNotice.entryId],
+    ['bot_chat', 'b', 'helper', 'side', '']);
   assert.equal(store.activeSessionId, null);
   page.onBackPress();
   assert.equal(page.topRoute(), source);
-  // While the chat list is still loading, keep the exact message in the session.
+  assert.equal(store.activeSessionId, null);
+
+  link({ kind: 'session', hostId: 'b', sessionId: 'incoming' });
+  const fromLink = page.topRoute();
+  assert.deepEqual([fromLink.kind, fromLink.hostId, fromLink.botId, fromLink.chatId, fromLink.entryId],
+    ['bot_chat', 'b', 'helper', 'side', '']);
+  assert.equal(store.activeSessionId, null);
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+
+  // Matching Bot chat with entryId still forwards entryId to that chat.
   await page.handleNoticePress(incomingNotice);
+  const fromEntry = page.topRoute();
+  assert.deepEqual([fromEntry.kind, fromEntry.hostId, fromEntry.botId, fromEntry.chatId, fromEntry.entryId],
+    ['bot_chat', 'b', 'helper', 'side', incomingNotice.entryId]);
+  assert.equal(store.activeSessionId, null);
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+
+  // 2. While the chat list does not match the session, fall back to the session itself (never botAbout) both with and without entryId.
+  store.botById = () => ({ id: 'helper' });
+  await page.handleNoticePress({ ...incomingNotice, entryId: '' });
+  assert.equal(page.topRoute().kind, 'session');
+  assert.equal(page.topRoute().sessionId, incomingNotice.sessionId);
+  assert.equal(page.topRoute().entryId, '');
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+  assert.equal(store.activeSessionId, null);
+
+  await page.handleNoticePress(incomingNotice);
+  assert.equal(page.topRoute().kind, 'session');
   assert.equal(page.topRoute().sessionId, incomingNotice.sessionId);
   assert.equal(page.topRoute().entryId, incomingNotice.entryId);
   page.onBackPress();
   assert.equal(page.topRoute(), source);
+  assert.equal(store.activeSessionId, null);
 });
 
 for (const [width, height] of [[390, 900], [1366, 900], [820, 920]]) {
@@ -2108,7 +2152,7 @@ test('an external Bot job has a new profile parent while a message opens its exa
   store.findSession = id => ({ hostId: 'a', origin: id === 'a/job' ? 'bot_work' : 'bot_main',
     bot: { botId: 'same' }, projectPath: '' });
   store.resolveBotHomeHost = () => 'b';
-  store.hasPairedHost = id => id === 'b';
+  store.hasPairedHost = id => id === 'a' || id === 'b';
   store.botById = () => ({ id: 'same', chats: [{ id: 'side', kind: 'user', sessionId: 'source' }] });
   link({ kind: 'session', hostId: 'a', sessionId: 'job', entryId: 'hit' });
   assert.equal(page.topRoute().sessionId, 'a/job');
@@ -3442,7 +3486,7 @@ test('covering a child form keeps its draft until its own route is removed', () 
   assert.equal(discarded, 1);
 });
 
-const { NewSubSessionPage } = load('pages/NewSubSessionPage.ets', { ...kit, attachmentsReady });
+const { NewSubSessionPage } = load('pages/NewSubSessionPage.ets', { ...kit, ...subDraft, attachmentsReady });
 
 function sendingChild(split) {
   const { page, store, show, accountSession } = heldPages(['NewSubSessionPage'], split);
@@ -3452,8 +3496,41 @@ function sendingChild(split) {
     findSession: id => ({ id, agentId: 'agent' }), hostAgentsByHost: { a: [{ id: 'agent' }] },
     agentOptionsByHost: { a: [] }, hostSignal: () => 'connected', isOfficialDisabled: () => false,
     refreshHostAgents() {}, refreshHostModelProviders() {}, refreshAgentOptions: async () => true,
-    defaultProviderView: () => null, makeAttachmentDraft: (host, saved, changed) =>
-      new AttachmentDraft(host, saved, {}, changed),
+    defaultProviderView: () => null,
+    workflowOwner: () => 'owner',
+    draftsMap: new Map(),
+    boxesMap: new Map(),
+    openDraftBox(id, host) {
+      let box = store.boxesMap.get(id);
+      if (!box) {
+        box = new AttachmentDraft(host, [], {}, () => {
+          const prev = store.draftsMap.get(id) ?? { text: '' };
+          store.draftsMap.set(id, { ...prev, attachments: box.records() });
+        });
+        store.boxesMap.set(id, box);
+      }
+      return box;
+    },
+    closeDraftBox() {},
+    draftText(id) { return store.draftsMap.get(id)?.text ?? ''; },
+    draftOptions(id) { return store.draftsMap.get(id)?.options; },
+    setDraft(id, text) {
+      const prev = store.draftsMap.get(id) ?? { text: '' };
+      store.draftsMap.set(id, { ...prev, text });
+    },
+    setDraftOptions(id, options) {
+      const prev = store.draftsMap.get(id) ?? { text: '' };
+      store.draftsMap.set(id, { ...prev, options });
+    },
+    clearSentDraft(id) {
+      store.setDraft(id, '');
+      store.setDraftOptions(id, undefined);
+    },
+    prepareDraftSend: () => true,
+    draftGuard(id) {
+      const snap = store.draftsMap.get(id);
+      return () => store.draftsMap.get(id) === snap;
+    },
     sendOnce: () => answer.promise,
     openSession(id) { opened.push(id); store.activeSessionId = id; },
   });
@@ -3590,5 +3667,186 @@ test('unlock consumes a child receipt only for the same submission and account',
     page.security.locked = false;
     page.onSecurityChange();
     assert.equal(store.activeSessionId === 'a/child', change === 'none', change);
+  }
+});
+
+test('ShellNav openBotChat forwards string entryId from inbox without marking fromParitySearch', () => {
+  const { page } = phone();
+  page.pushShell({ kind: 'need', hostId: 'b', targetId: 'b/s::q', entryId: 'e1' });
+  const nav = page.shellNav();
+  nav.openBotChat('b', 'helper', 'side', 'e1');
+  const route = page.topRoute();
+  assert.deepEqual([route.kind, route.hostId, route.botId, route.chatId, route.entryId, route.fromParitySearch],
+    ['bot_chat', 'b', 'helper', 'side', 'e1', false]);
+});
+
+test('Index blocks unpaired computers across session, need, and external deep links without false alarms on cold start', async () => {
+  const { page, store, link } = phone();
+  const toasts = [];
+  store.showToast = (text, _a, _b, tone) => toasts.push([text, tone]);
+  store.hasPairedHost = id => store.hosts.some(h => h.id === id);
+  const expected = [targetComputerNotPairedText('en'), 'alert'];
+
+  // 1. Warm app: unpaired targets across openSessionInStack, openNeedItem, openSessionWithExternalPlan, and all 4 deep-link kinds.
+  const calls = [
+    () => page.openSessionInStack('unpaired/s1'),
+    () => page.openSessionWithExternalPlan('unpaired/s1'),
+    () => page.openNeedItem({ kind: 'bot_work', hostId: 'unpaired', sessionId: 'unpaired/s1' }),
+    () => page.openNeedItem({ kind: 'bot_work', hostId: 'a', botHomeHostId: 'unpaired', botId: 'bot-1' }),
+    () => page.openNeedItem({ kind: 'task', hostId: 'unpaired', task: { id: 't1', projectPath: '' } }),
+    () => link({ kind: 'session', hostId: 'unpaired', sessionId: 's1' }),
+    () => link({ kind: 'task', hostId: 'unpaired', taskId: 't1' }),
+    () => link({ kind: 'bot', hostId: 'unpaired', botId: 'bot-1' }),
+    () => link({ kind: 'bot', hostId: 'unpaired', botId: 'bot-1', chatId: 'main' }),
+    () => link({ kind: 'routine', hostId: 'unpaired', routineId: 'r1' }),
+    () => link({ kind: 'routine', hostId: 'unpaired' }),
+  ];
+  for (const run of calls) {
+    toasts.length = 0;
+    run();
+    assert.equal(page.topRoute(), undefined);
+    assert.equal(store.activeSessionId, null);
+    assert.deepEqual(toasts, [expected]);
+  }
+
+  const coldOpts = {
+    ...parts, ...trail, YuyuShellPage, YuyuShellTabs, IOS_PARITY_UI: true,
+    accountScopeKey: () => 'account', accountSession: { state: { status: 'signedIn' }, sessionGeneration: 1 },
+    securityLock: { isLocked: false, nowMs: () => 1234 },
+    teamOverviewRows: () => [], showComputers() {}, emptyInstanceSnapshot: () => ({ activeId: 'first', gate: '', certAlert: null, policy: {} }),
+  };
+  // 2. Cold start: deep link for a paired host waits for restoreHosts instead of falsely claiming unpaired.
+  const cold = launch(coldOpts);
+  const coldToasts = [];
+  Object.assign(cold.page.store, {
+    hosts: [], hostsUnread: false, unreadableHostIds: [],
+    hasPairedHost: id => cold.page.store.hosts.some(h => h.id === id),
+    findSession: () => undefined, openSession(id) { cold.page.store.activeSessionId = id; },
+    showToast: (text, _a, _b, tone) => coldToasts.push([text, tone]),
+  });
+  cold.page.teamInFrontId = () => '';
+  cold.page.pendingDeepLink = JSON.stringify({ link: { kind: 'session', hostId: 'b', sessionId: 's-cold' } });
+  cold.page.aboutToAppear();
+  // Before restoreHosts finishes, must NOT have toasted not-paired or navigated yet.
+  assert.deepEqual(coldToasts, []);
+  assert.equal(cold.page.topRoute(), undefined);
+  // Paired hosts finish loading from disk -> link opens cleanly without error.
+  cold.page.store.hosts = [{ id: 'b' }];
+  cold.restored.resolve();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(coldToasts, []);
+  assert.equal(cold.page.topRoute()?.sessionId, 'b/s-cold');
+
+  // 3. Cold start: deep link for an unpaired host waits for restoreHosts and then toasts not-paired.
+  const coldUnpaired = launch(coldOpts);
+  const unpairedToasts = [];
+  Object.assign(coldUnpaired.page.store, {
+    hosts: [], hostsUnread: false, unreadableHostIds: [],
+    hasPairedHost: id => coldUnpaired.page.store.hosts.some(h => h.id === id),
+    findSession: () => undefined, openSession(id) { coldUnpaired.page.store.activeSessionId = id; },
+    showToast: (text, _a, _b, tone) => unpairedToasts.push([text, tone]),
+  });
+  coldUnpaired.page.teamInFrontId = () => '';
+  coldUnpaired.page.pendingDeepLink = JSON.stringify({ link: { kind: 'task', hostId: 'ghost', taskId: 't1' } });
+  coldUnpaired.page.aboutToAppear();
+  assert.deepEqual(unpairedToasts, []);
+  coldUnpaired.page.store.hosts = [{ id: 'b' }];
+  coldUnpaired.restored.resolve();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(unpairedToasts, [expected]);
+  assert.equal(coldUnpaired.page.topRoute(), undefined);
+
+  // 3b. Cold start: notification press for a paired host waits for restoreHosts instead of falsely claiming unpaired.
+  const coldNotice = launch({ ...coldOpts, resolvePendingPressEnvelope: raw => JSON.parse(raw) });
+  const noticeToasts = [];
+  Object.assign(coldNotice.page.store, {
+    hosts: [], hostsUnread: false, unreadableHostIds: [],
+    hasPairedHost: id => coldNotice.page.store.hosts.some(h => h.id === id),
+    findSession: () => undefined, openSession(id) { coldNotice.page.store.activeSessionId = id; },
+    showToast: (text, _a, _b, tone) => noticeToasts.push([text, tone]),
+  });
+  coldNotice.page.consumeNotificationAction = Object.getPrototypeOf(coldNotice.page).consumeNotificationAction;
+  coldNotice.page.teamInFrontId = () => '';
+  coldNotice.page.pendingNotificationAction = JSON.stringify({
+    action: 'open', sessionId: 'b/s-notice', entryId: '', itemId: '', requestId: '', replyText: '',
+  });
+  coldNotice.page.aboutToAppear();
+  assert.deepEqual(noticeToasts, []);
+  assert.equal(coldNotice.page.topRoute(), undefined);
+  coldNotice.page.store.hosts = [{ id: 'b' }];
+  coldNotice.restored.resolve();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(noticeToasts, []);
+  assert.equal(coldNotice.page.topRoute()?.sessionId, 'b/s-notice');
+
+  // 4. Unreadable pairing store never falsely reports a computer as unpaired.
+  toasts.length = 0;
+  store.hostsUnread = true;
+  page.openSessionInStack('unreadable-host/s1');
+  assert.deepEqual(toasts, []);
+  assert.equal(page.topRoute()?.sessionId, 'unreadable-host/s1');
+  store.hostsUnread = false;
+  page.onBackPress();
+
+  store.unreadableHostIds = ['locked-host'];
+  page.openSessionInStack('locked-host/s2');
+  assert.deepEqual(toasts, []);
+  assert.equal(page.topRoute()?.sessionId, 'locked-host/s2');
+  store.unreadableHostIds = [];
+  page.onBackPress();
+});
+
+
+test('Index opens Home sessions for computers in the list with other_account, removed, or rejected reasons, and rejects absent computers', () => {
+  const expected = [targetComputerNotPairedText('en'), 'alert'];
+  for (const reason of ['other_account', 'removed', 'rejected']) {
+    let home;
+    const { page, store } = phone(true, { HomeSessionsTab(props) { home = props; } });
+    const toasts = [];
+    store.hosts = [{ id: 'a' }, { id: 'b', connectionReason: reason }];
+    store.hostById = id => store.hosts.find(h => h.id === id);
+    store.hasPairedHost = id => kit.isPairedBotHomeHost(store.hostById(id));
+    store.showToast = (text, _a, _b, tone) => toasts.push([text, tone]);
+    assert.equal(store.hasPairedHost('b'), false, reason);
+    assert.ok(store.hostById('b'), reason);
+
+    page.build = () => page.ShellLayout();
+    textOn(page);
+    assert.ok(home && typeof home.onSelectSession === 'function', reason);
+
+    // Home session tap for a listed host with connectionReason opens normally with no alert toast.
+    home.onSelectSession('b/s-home');
+    assert.equal(page.topRoute()?.kind, 'session', reason);
+    assert.equal(page.topRoute()?.sessionId, 'b/s-home', reason);
+    assert.equal(store.activeSessionId, 'b/s-home', reason);
+    assert.deepEqual(toasts, [], reason);
+    page.onBackPress();
+
+    // External session plan for the same listed host also opens normally with no alert toast.
+    page.openSessionWithExternalPlan('b/s-ext');
+    assert.equal(page.topRoute()?.kind, 'session', reason);
+    assert.equal(page.topRoute()?.sessionId, 'b/s-ext', reason);
+    assert.deepEqual(toasts, [], reason);
+    page.onBackPress();
+
+    // openNeedItem for Bot home on that host does NOT toast "not paired", and keeps hasPairedHost guard against opening Bot.
+    page.openNeedItem({ kind: 'bot_work', hostId: 'a', botHomeHostId: 'b', botId: 'bot-1' });
+    assert.equal(page.topRoute(), undefined, reason);
+    assert.deepEqual(toasts, [], reason);
+
+    // Home session tap for a host completely absent from store.hosts toasts not-paired and does not open.
+    home.onSelectSession('ghost/s-gone');
+    assert.equal(page.topRoute(), undefined, reason);
+    assert.equal(store.activeSessionId, null, reason);
+    assert.deepEqual(toasts.splice(0), [expected], reason);
+
+    // External session plan for an absent host also toasts not-paired and does not open.
+    page.openSessionWithExternalPlan('ghost/s-gone');
+    assert.equal(page.topRoute(), undefined, reason);
+    assert.equal(store.activeSessionId, null, reason);
+    assert.deepEqual(toasts.splice(0), [expected], reason);
   }
 });

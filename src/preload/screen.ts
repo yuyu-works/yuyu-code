@@ -20,6 +20,12 @@ function systemLocale(): Locale {
 }
 
 const api: ScreenWindowApi = {
+  smallScreen: (ratio) => invoke('screen-window:small', ratio),
+  displayWindows: {
+    select: (id, index) => invoke('screen-window:select', id, index),
+    send: (action) => send('screen-window:display', action),
+    subscribe: subscribe('screen-window:displays'),
+  },
   platform: process.platform,
   client: 'desktop',
   systemLocale: systemLocale(),
@@ -36,7 +42,8 @@ const api: ScreenWindowApi = {
   window: { onFullScreen: subscribe('window:fullscreen') },
   remoteDesktop: {
     qualityPreference: (hostId, value) => invoke('screen-window:quality', hostId, value),
-    soundPreference: (hostId, value) => invoke('screen-window:sound', hostId, value),
+    soundPreference: (hostId, value, mute) =>
+      invoke('screen-window:sound', hostId, value, mute === true),
     clipboard: ownClipboard,
     systemKeys,
     openBinaryViewer: (hostId, params) => {
@@ -54,11 +61,14 @@ const api: ScreenWindowApi = {
   },
   screen: {
     target: () => invoke('screen-window:target'),
+    shortcutAccount: () => invoke('screen-window:shortcut-account'),
+    shortcuts: (items) => invoke('screen-window:shortcuts', items),
     onHostOnline: subscribe('screen-window:host-online'),
     taken: (watchOnly, choiceAt) => send('screen-window:taken', watchOnly, choiceAt),
     failed: (error) => send('screen-window:failed', error),
     saveLastFrame: (dataUrl) => send('screen-window:last-frame', dataUrl),
     giveBack: (handover) => send('screen-window:give-back', handover),
+    onOwner: subscribe('screen-window:owner'),
     onAskedBack: (listener) => subscribe('screen-window:asked-back')(() => listener()),
     onHandBack: (listener) =>
       subscribe('screen-window:mark-hand-back')((intent) => {

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -12,6 +12,7 @@ import {
   findForbiddenViewerModules,
   PARTS_FILE,
 } from '../../../tools/build/viewer-parts.ts'
+import { stageAssets, verifyAssets } from '../../../tools/workflow/desktop-assets.mjs'
 import { ViewerFiles } from './viewers'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url))
@@ -79,6 +80,40 @@ function evaluateViewerModuleWithoutHostBridge(entryPath: string): void {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
 }
+
+it('shares only byte-identical desktop assets and rejects missing targets', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'desktop-assets-'))
+  try {
+    const out = path.join(dir, 'out')
+    const archive = path.join(dir, 'app.asar')
+    const packed = path.join(archive, 'out')
+    for (const root of ['web', 'viewers', 'renderer']) {
+      mkdirSync(path.join(out, root), { recursive: true })
+    }
+    writeFileSync(path.join(out, 'renderer/font.woff2'), 'font')
+    writeFileSync(path.join(out, 'renderer/app.js'), 'desktop')
+    writeFileSync(path.join(out, 'web/app.js'), 'web')
+    writeFileSync(path.join(out, 'web/font.woff2'), 'font')
+    writeFileSync(path.join(out, 'viewers/alias.woff2'), 'font')
+    writeFileSync(path.join(out, 'viewers/common.js'), 'web')
+    await stageAssets(out)
+    cpSync(path.join(out, 'desktop-assets'), packed, { recursive: true })
+    cpSync(path.join(out, 'renderer'), path.join(packed, 'renderer'), { recursive: true })
+    const extract = (file: string) => readFileSync(path.join(archive, file))
+    await verifyAssets(out, extract)
+    const viewers = new ViewerFiles(path.join(packed, 'viewers'))
+    const font = path.join(packed, 'renderer/font.woff2')
+    expect(await viewers.find('alias.woff2')).toBe(font)
+    expect(await viewers.find('common.js')).toBe(path.join(packed, 'web/app.js'))
+    expect(await viewers.find('desktop-assets.json')).toBeNull()
+    expect(await viewers.find('../renderer/app.js')).toBeNull()
+    expect(readFileSync(path.join(out, 'web/font.woff2'), 'utf8')).toBe('font')
+    rmSync(font)
+    await expect(verifyAssets(out, extract)).rejects.toThrow(/font.woff2/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 describe('viewer bundle build guards', () => {
   it('detects static and dynamic chunk back-references into viewer entry files', () => {

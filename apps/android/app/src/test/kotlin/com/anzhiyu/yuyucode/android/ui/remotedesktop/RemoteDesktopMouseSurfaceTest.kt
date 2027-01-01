@@ -787,6 +787,96 @@ class RemoteDesktopMouseSurfaceTest {
     }
 
     @Test
+    fun splitScreenNarrowThenWideRestoresStationaryMouseAndEdgePanUnlessReallyLeft() = scene {
+        // Stationary mouse at x=350 in 400px wide picture -> narrow to 300px -> widen to 500px -> click lands at 350/500 = 0.7.
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 350f)
+        assertEquals(MouseMove(0.875, 0.5), sent.last())
+        area.value = DesktopMouseArea(0f, 0f, 300f, 400f, 0f, 0f, 300f, 400f)
+        idle()
+        assertFalse(surface.overPicture)
+        assertFalse(screenInput.mousePointing)
+        val whileOutside = sent.size
+        dispatch(MotionEvent.ACTION_SCROLL, 350f)
+        assertEquals(whileOutside, sent.size)
+        area.value = DesktopMouseArea(0f, 0f, 500f, 400f, 0f, 0f, 500f, 400f)
+        idle()
+        assertTrue(surface.overPicture)
+        assertTrue(screenInput.mousePointing)
+        val move = sent.last() as MouseMove
+        assertEquals(0.7, move.x, 0.0001)
+        assertEquals(0.5, move.y, 0.0001)
+        assertEquals(whileOutside + 1, sent.size)
+        dispatch(MotionEvent.ACTION_DOWN, 350f, MotionEvent.BUTTON_PRIMARY)
+        dispatch(MotionEvent.ACTION_UP, 350f)
+        val down = sent.filterIsInstance<MouseButton>().first { it.action == DOWN }
+        assertEquals(0.7, requireNotNull(down.x), 0.0001)
+        assertEquals(0.5, requireNotNull(down.y), 0.0001)
+
+        // Near a zoomed edge: narrow stops panning, widening back resumes edge panning.
+        area.value = DesktopMouseArea(0f, 0f, 400f, 400f, 0f, 0f, 400f, 400f)
+        view = TrackpadViewportState(zoom = 2f)
+        idle()
+        dispatch(MotionEvent.ACTION_HOVER_MOVE, 395f)
+        assertTrue(view.panX > 0.5f && view.panX < 0.75f)
+        area.value = DesktopMouseArea(0f, 0f, 300f, 400f, 0f, 0f, 300f, 400f)
+        idle()
+        assertFalse(surface.overPicture)
+        val stoppedPan = view.panX
+        assertTrue(stoppedPan < 0.75f)
+        idle(200)
+        assertEquals(stoppedPan, view.panX, 0f)
+        area.value = DesktopMouseArea(0f, 0f, 400f, 400f, 0f, 0f, 400f, 400f)
+        idle(160)
+        assertTrue(surface.overPicture)
+        assertTrue(view.panX > stoppedPan)
+
+        // Dragging while the window narrows past the pointer releases once on the visible point.
+        sent.clear()
+        area.value = DesktopMouseArea(0f, 0f, 400f, 400f, 0f, 0f, 400f, 400f)
+        view = TrackpadViewportState()
+        idle()
+        dispatch(MotionEvent.ACTION_DOWN, 340f, MotionEvent.BUTTON_PRIMARY)
+        area.value = DesktopMouseArea(0f, 0f, 300f, 400f, 0f, 0f, 300f, 400f)
+        idle()
+        assertFalse(surface.overPicture)
+        assertEquals(listOf(DOWN), sent.filterIsInstance<MouseButton>().map { it.action })
+        dispatch(MotionEvent.ACTION_UP, 340f)
+        val dragButtons = sent.filterIsInstance<MouseButton>()
+        assertEquals(listOf(DOWN, UP), dragButtons.map { it.action })
+        assertNull(dragButtons.last().x)
+        assertNull(dragButtons.last().y)
+
+        // Hover exit, finger touch, or unplugging while outside prevents layout recovery.
+        for ((index, reason) in listOf("exit", "touch", "unplug").withIndex()) {
+            val px = 350f + index * 10f
+            area.value = DesktopMouseArea(0f, 0f, 400f, 400f, 0f, 0f, 400f, 400f)
+            view = TrackpadViewportState()
+            idle()
+            surface.devices(setOf(2))
+            dispatch(MotionEvent.ACTION_HOVER_MOVE, px)
+            assertTrue(reason, surface.overPicture)
+            assertTrue(reason, screenInput.mousePointing)
+            area.value = DesktopMouseArea(0f, 0f, 300f, 400f, 0f, 0f, 300f, 400f)
+            idle()
+            assertFalse(reason, surface.overPicture)
+            when (reason) {
+                "exit" -> dispatch(MotionEvent.ACTION_HOVER_EXIT, px)
+                "touch" -> {
+                    dispatch(MotionEvent.ACTION_DOWN, 100f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3)
+                    dispatch(MotionEvent.ACTION_UP, 100f, tool = MotionEvent.TOOL_TYPE_FINGER, device = 3)
+                }
+                "unplug" -> surface.removed(2)
+            }
+            val afterLeave = sent.size
+            area.value = DesktopMouseArea(0f, 0f, 500f, 400f, 0f, 0f, 500f, 400f)
+            idle()
+            assertFalse(reason, surface.overPicture)
+            assertFalse(reason, screenInput.mousePointing)
+            assertEquals(reason, afterLeave, sent.size)
+        }
+    }
+
+    @Test
     fun changingDisplaysDropsTheStationaryMouseAndItsPan() = scene {
         view = view.copy(zoom = 2f)
         dispatch(MotionEvent.ACTION_DOWN, 395f, MotionEvent.BUTTON_SECONDARY)

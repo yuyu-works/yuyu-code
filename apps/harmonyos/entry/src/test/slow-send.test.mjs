@@ -34,6 +34,7 @@ import {
   SessionSendCoordinator,
 } from '../main/ets/state/SessionSendCoordinator.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
+import { subSessionDraftId } from '../main/ets/state/SubSessionDraft.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import {
   connectionDroppedUnansweredText,
@@ -146,6 +147,7 @@ function createAppStoreHarness({ deviceId = 'dev-harmony', initialDrafts = {}, o
     LiveHost: { forgetHost: async () => {}, pairingKey: id => id },
     normalizeLoadedDraft,
     SessionSendCoordinator,
+    subSessionDraftId,
     showAppToast: () => {},
     askLinkConfirmation: () => true,
     deleteAppearancePref: key => persisted.delete(key),

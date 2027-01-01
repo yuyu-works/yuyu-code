@@ -480,8 +480,10 @@ function NewRoutineForm({
           ...keptRunFields(effectiveKept),
         },
         targetHostId,
+        submittedDraft.draftId,
       )
-      if (botId && deliverTo) {
+      // A retried create returns the current routine, including delivery set elsewhere.
+      if (botId && deliverTo && !routine.deliverTo) {
         // The Routine is made by now: finish wiring delivery even if the user left the form.
         await useRoutinesStore
           .getState()

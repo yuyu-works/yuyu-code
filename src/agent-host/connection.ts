@@ -845,6 +845,7 @@ export interface SessionOptions {
   /** An imported Claude transcript has no usable original working directory. */
   searchAllProjects?: true
   mcpServers?: readonly McpServer[]
+  codexStdio?: () => import('./mcp-router/codex-stdio').StdioAccess | undefined
   /**
    * Whether Kettu gave the session up as it opened, for one handed the bridge to Kettu's own server.
    * The bridge's token ended then, so that it failed says nothing of what the agent takes.
@@ -898,6 +899,8 @@ export interface SessionOptions {
   workspace?: string
   /** Bot main conversation context block (role, memory, authorized targets, active work). */
   botContext?: string
+  /** Host-local sink for a personal Bot chat, never part of its prompt or transcript. */
+  onCompactSummary?(summary: string): Promise<void>
   /** Canonical session directory when `cwd` uses a Windows mapped drive letter, for permission checks. */
   canonicalCwd?: string
   /** Canonical roots granted to the session, never their mapped launch aliases. */
@@ -1194,6 +1197,7 @@ export interface AgentConnection {
     options?: SessionOptions,
     point?: ForkPoint,
   ): Promise<OpenedSession>
+  hasNativeSubagents?(sessionId: string): boolean
   /**
    * `waitExit`: settle only once a process of the session's own has exited, or reject.
    * `keepSubagents`: a temporary detach leaves native children available on reattach.

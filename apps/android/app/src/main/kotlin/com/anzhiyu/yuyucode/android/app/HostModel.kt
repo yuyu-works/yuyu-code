@@ -42,6 +42,7 @@ import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
 import com.anzhiyu.yuyucode.android.system.LiveUpdateReducer
 import com.anzhiyu.yuyucode.android.system.ApprovalGate
 import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
+import com.anzhiyu.yuyucode.android.ui.bots.BotSpendPollRegistry
 import com.anzhiyu.yuyucode.android.ui.bots.isAskedInAnotherBotsChat
 import com.anzhiyu.yuyucode.android.ui.bots.isBotRequestAwaitingApproval
 import com.anzhiyu.yuyucode.android.ui.common.BotAvatarFetchResult
@@ -82,6 +83,7 @@ import com.anzhiyu.yuyucode.kit.client.archiveDoneBotRequests
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.client.bindBotChannel
 import com.anzhiyu.yuyucode.kit.client.bot
+import com.anzhiyu.yuyucode.kit.client.botSpend
 import com.anzhiyu.yuyucode.kit.client.botChannelsList
 import com.anzhiyu.yuyucode.kit.client.botDeliveryAction
 import com.anzhiyu.yuyucode.kit.client.botMemoryProposals
@@ -247,6 +249,7 @@ import com.anzhiyu.yuyucode.kit.model.BotPersonalState
 import com.anzhiyu.yuyucode.kit.model.BotReassignParams
 import com.anzhiyu.yuyucode.kit.model.BotReassignResult
 import com.anzhiyu.yuyucode.kit.model.BotRoutingMode
+import com.anzhiyu.yuyucode.kit.model.BotSpend
 import com.anzhiyu.yuyucode.kit.model.PERSONAL_AGENT_V1_FEATURE
 import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotNewChatResult
@@ -347,6 +350,7 @@ import com.anzhiyu.yuyucode.kit.remote.HostRelayPreference
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.OwnRelayEndpoint
+import com.anzhiyu.yuyucode.kit.remote.BOT_WORK_SPEND_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.BROWSER_CONTROL_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.QUEUE_REORDER_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.Relay
@@ -421,6 +425,8 @@ data class HostUiState(
     val relayRoutePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
     /** Direct LAN/VPN addresses last reported by this host. */
     val directAddresses: List<DirectAddress> = emptyList(),
+    /** Whether the saved record for this computer has any usable relay; null when unknown/incomplete. */
+    val hasUsableRelay: Boolean? = null,
     /** 最近一次连接失败或离线时的中继归因。 */
     val missedProblem: RelayProblem? = null,
     /** Structured failure reason for the latest failed connection/reconnection attempt. */
@@ -440,6 +446,8 @@ data class HostUiState(
     val supportsQueueReorder: Boolean = false,
     /** Whether this phone may drive the host's browser (`browser-control`), or only watch it. */
     val supportsBrowserControl: Boolean = false,
+    /** Whether the connected host advertises `bot-work-spend` in welcome features. */
+    val supportsBotWorkSpend: Boolean = false,
     val updateReadyVersion: String? = null,
     /** 主机 `host.info` 详情与能力标记（含 `updates`、`remoteUpdateFlow` 等）。 */
     val hostDetails: HostDetails? = null,
@@ -1221,6 +1229,29 @@ data class HostUiState(
 }
 
 /**
+ * Whether a navigation entry to a Bot on a computer with [isPaired] / [hasSyncedBots] /
+ * [botPresent] can open the Bot's page or chat. Before the computer has synced its Bot list
+ * (`hasSyncedBots == false`), an empty list is not treated as missing.
+ */
+internal fun canOpenBotEntry(
+    isPaired: Boolean,
+    hasSyncedBots: Boolean,
+    botPresent: Boolean,
+): Boolean = isPaired && (botPresent || !hasSyncedBots)
+
+/** Whether [botId] is confirmed absent from this computer (Bot list synced and no match). */
+internal fun HostUiState.isBotConfirmedMissing(botId: String?): Boolean =
+    hasSyncedBots && !botId.isNullOrBlank() && bot(botId) == null
+
+/** Whether [botId] can still be opened on this computer without landing on "Bot not found". */
+internal fun HostUiState?.canOpenBotOnHost(botId: String?): Boolean =
+    this != null && !botId.isNullOrBlank() && canOpenBotEntry(
+        isPaired = isPairedBotHomeHost,
+        hasSyncedBots = hasSyncedBots,
+        botPresent = bot(botId) != null,
+    )
+
+/**
  * 单台 Kettu 主机的运行时控制器（1:1 复刻 iOS HostModel.swift）。
  * 封装加密通道 `RemoteChannel`（或测试 `FixtureChannel`）、`HostClient`、离线缓存、会话状态池与实时负载轮询。
  */
@@ -1314,6 +1345,7 @@ class HostModel(
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
+    internal val desktopShortcuts = DesktopShortcutStore(scope)
 
     /** Parent job inherited by child [SessionModel] scopes so stopping the host cancels them automatically. */
     internal val scopeJob: Job?
@@ -1333,6 +1365,13 @@ class HostModel(
     )
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     val sessionWatches = SessionWatchCoordinator(client, scope)
+    /** Shared per-Bot daily spend poller so multiple visible surfaces share one poll loop. */
+    internal val botSpendPolls = BotSpendPollRegistry(
+        scope = scope,
+        hostId = id,
+        fetch = { botId, from, to -> botSpend(botId, from, to) },
+        nowMs = nowMs,
+    )
     private val hostCache = HostCache()
     private val readAhead: ThreadReadAhead? = deviceCache?.let { cache ->
         val snapshotClient = HostClient(channel)
@@ -1668,8 +1707,15 @@ class HostModel(
             officialRelayActive = computeOfficialRelayActive(initialUsesKettu),
             relayRoutePreference = currentKnownHost.relayRoutePreference,
             directAddresses = currentKnownHost.addresses,
+            hasUsableRelay = resolveHasUsableRelay(
+                relay = currentKnownHost.relay,
+                usesOfficialRelay = initialUsesKettu,
+                ownRelays = initialOwnEndpoints,
+                directAddresses = currentKnownHost.addresses,
+            ),
             supportsQueueReorder = channel.hasFeature(QUEUE_REORDER_FEATURE),
             supportsBrowserControl = channel.hasFeature(BROWSER_CONTROL_FEATURE),
+            supportsBotWorkSpend = channel.hasFeature(BOT_WORK_SPEND_FEATURE),
         ),
     )
     val state: StateFlow<HostUiState> = _state.asStateFlow()
@@ -1913,6 +1959,12 @@ class HostModel(
                         relayPolicy = hostRelay?.policy,
                         usesKettuRelay = usesOfficial,
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
+                        hasUsableRelay = resolveHasUsableRelay(
+                            relay = hostRelay,
+                            usesOfficialRelay = usesOfficial,
+                            ownRelays = ownEndpoints,
+                            directAddresses = currentKnownHost.addresses,
+                        ),
                     )
                     val nextLabel = updated.displayReachLabel(snapshot, main)
                     val withLabel = updated.copy(reachLabel = nextLabel)
@@ -2363,6 +2415,12 @@ class HostModel(
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
                         relayRoutePreference = h.relayRoutePreference,
                         directAddresses = h.addresses,
+                        hasUsableRelay = resolveHasUsableRelay(
+                            relay = h.relay,
+                            usesOfficialRelay = usesOfficial,
+                            ownRelays = ownEndpoints,
+                            directAddresses = h.addresses,
+                        ),
                     )
                     updated.copy(reachLabel = updated.displayReachLabel(snapshot, main))
                 }
@@ -2486,10 +2544,13 @@ class HostModel(
                     persistLists()
                 }
                 val canReorder = QUEUE_REORDER_FEATURE in msg.features
+                val supportsWorkSpend = BOT_WORK_SPEND_FEATURE in msg.features
+                if (!supportsWorkSpend) botSpendPolls.clear()
                 _state.update { cur ->
                     cur.copy(
                         supportsQueueReorder = canReorder,
                         supportsBrowserControl = BROWSER_CONTROL_FEATURE in msg.features,
+                        supportsBotWorkSpend = supportsWorkSpend,
                     )
                 }
             }
@@ -2540,10 +2601,12 @@ class HostModel(
                     lastReportedShownIds = null
                     disposeAllSessionModels()
                     sessionOutputsCache.clear()
+                    botSpendPolls.clear()
                     _state.update {
                         it.copy(
                             supportsQueueReorder = false,
                             supportsBrowserControl = false,
+                            supportsBotWorkSpend = false,
                             browserTabsBySession = emptyMap(),
                             sessionViewers = emptyMap(),
                             appIssue = null,
@@ -2782,9 +2845,13 @@ class HostModel(
                     settleBotOrder()
                 }
                 if (parsed is HostEventMessage.BotChanged) {
+                    app?.botRename?.clearUnlessChatExists(this@HostModel, parsed.bot.id) {
+                        hostCache.bots[parsed.bot.id]?.chat(it) != null
+                    }
                     reconcileSingleBotAvatar(previousBotForAvatar, parsed.bot)
                 }
                 if (parsed is HostEventMessage.BotRemoved) {
+                    app?.botRename?.clearBot(this@HostModel, parsed.botId)
                     evictCachedBotAvatar(parsed.botId)
                     app?.onHostBotRemoved(id, parsed.botId)
                 }
@@ -2844,6 +2911,7 @@ class HostModel(
                 }
                 notifySessionModels(parsed)
                 if (parsed is HostEventMessage.Other) {
+                    if (parsed.type == "settings.changed") desktopShortcuts.changes.update { it + 1 }
                     if (parsed.type == "devices.restarted") {
                         deviceListWatcher.onDevicesRestarted()
                     }
@@ -3485,9 +3553,11 @@ class HostModel(
                         .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
                         .toSet()
                     forgetArchivedTaskThreads(archivedBotChats)
-                    botSnapshotReconcile = previousBots to hostCache.bots.toMap()
+                    val syncedBots = hostCache.bots.toMap()
+                    botSnapshotReconcile = previousBots to syncedBots
                     hasSyncedBotList = true
-                    app?.onHostBotsSynced(id, hostCache.bots.keys.toSet())
+                    app?.botRename?.pruneForHost(this@HostModel) { bid, cid -> syncedBots[bid]?.chat(cid) != null }
+                    app?.onHostBotsSynced(id, syncedBots.keys)
                 }
             }
         }
@@ -3624,6 +3694,7 @@ class HostModel(
                     changed = delta.changed,
                     removed = delta.removed,
                     clearPreparedOnFull = !keepPrepared,
+                    unread = delta.unread,
                 )
                 if (!delta.full && delta.removed.isNotEmpty()) {
                     var shownChanged = false
@@ -3664,7 +3735,7 @@ class HostModel(
                 }
             }
             is SessionsFetchResult.Legacy -> {
-                hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared)
+                hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared, unread = result.data.unread)
                 replayConcurrentSessionEvents(
                     concurrentEvents = concurrentEvents,
                     deltaRev = null,
@@ -4317,6 +4388,8 @@ class HostModel(
 
     private fun botDraftKey(botId: String, chatId: String): String = "bot-chat:$botId:$chatId"
 
+    internal fun subSessionDraftKey(parentSessionId: String): String = "sub-session:$parentSessionId"
+
     private fun forgetBotComposer(botId: String, chatId: String) {
         val key = botDraftKey(botId, chatId)
         botComposers.remove(key)?.dispose() ?: saveDraft(key, SessionDraft())
@@ -4410,6 +4483,7 @@ class HostModel(
             }
             genUiDrafts.removeSession(id, sessionId)
             saveDraft(sessionId, SessionDraft())
+            saveDraft(subSessionDraftKey(sessionId), SessionDraft())
         }
     }
 
@@ -6126,8 +6200,11 @@ class HostModel(
         }
 
     /** Updates an existing Bot on this host and updates cached state immediately. */
-    suspend fun updateBot(botId: String, changes: BotChanges): Result<BotView> =
-        runCatching {
+    suspend fun updateBot(botId: String, changes: BotChanges): Result<BotView> {
+        if ((changes.work != null || changes.clearWork) && !_state.value.supportsBotWorkSpend) {
+            return Result.failure(HostRpcException("unsupported", "Host does not support Bot work model"))
+        }
+        return runCatching {
             val previousBot = hostCache.bots[botId]
             val updated = client.updateBot(botId, changes)
             if (changes.avatar != null) {
@@ -6150,6 +6227,13 @@ class HostModel(
             persistLists()
             updated
         }
+    }
+
+    /** Fetches daily spend for a Bot (`bots.spend`); returns null without sending when unsupported. */
+    suspend fun botSpend(botId: String, from: Long, to: Long): Result<BotSpend?> {
+        if (!_state.value.supportsBotWorkSpend) return Result.success(null)
+        return runCatchingActive { client.botSpend(botId, from, to) }
+    }
 
     /** Deletes a Bot on this host, removes it from cache immediately, and refreshes sessions. */
     suspend fun deleteBot(botId: String, keepSessions: Boolean = true): Result<Unit> =
@@ -6172,7 +6256,9 @@ class HostModel(
             }
             client.deleteBot(botId, keepSessions = keepSessions)
             _state.value.bots.firstOrNull { it.id == botId }?.allChats?.forEach { forgetBotComposer(botId, it.id) }
+            app?.botRename?.clearBot(this@HostModel, botId)
             evictCachedBotAvatar(botId)
+            botSpendPolls.clearBot(botId)
             hostCache.apply(HostEventMessage.BotRemoved(botId))
             if (removedSessions.isNotEmpty()) {
                 for (sid in removedSessions) {
@@ -6476,7 +6562,8 @@ class HostModel(
         forgetArchivedTaskThreads(archivedBotChats)
         val currentBots = hostCache.bots.toMap()
         hasSyncedBotList = true
-        app?.onHostBotsSynced(id, currentBots.keys.toSet())
+        app?.botRename?.pruneForHost(this@HostModel) { bid, cid -> currentBots[bid]?.chat(cid) != null }
+        app?.onHostBotsSynced(id, currentBots.keys)
         publishCache()
         reconcileBotListAvatars(previousBots, currentBots)
         persistLists()
@@ -6570,6 +6657,7 @@ class HostModel(
     /** Moves an idle Bot to another paired computer (`bots.moveHome`). */
     suspend fun moveBotHome(botId: String, hostId: String): Result<Unit> = runCatching {
         client.moveBotHome(botId, hostId)
+        app?.botRename?.clearBot(this@HostModel, botId)
         evictCachedBotAvatar(botId)
         hostCache.apply(HostEventMessage.BotRemoved(botId))
         app?.onHostBotRemoved(id, botId)
@@ -6665,7 +6753,10 @@ class HostModel(
         hostCache.applyBotAnswer(updated)
         val merged = hostCache.bots[botId] ?: updated
         // Empty chats disappear. Archived chats and the last open blank still own their drafts.
-        if (merged.allChats.none { it.id == chatId }) forgetBotComposer(botId, chatId)
+        if (merged.allChats.none { it.id == chatId }) {
+            forgetBotComposer(botId, chatId)
+            app?.botRename?.clearChat(this@HostModel, botId, chatId)
+        }
         if (previousSessionId != null) {
             val updatedChat = merged.allChats.firstOrNull { it.sessionId == previousSessionId }
             if (updatedChat == null) {
@@ -6706,6 +6797,7 @@ class HostModel(
             ?.takeIf(String::isNotBlank)
         val updated = client.deleteBotChat(botId, chatId)
         forgetBotComposer(botId, chatId)
+        app?.botRename?.clearChat(this@HostModel, botId, chatId)
         hostCache.applyBotAnswer(updated)
         val merged = hostCache.bots[botId] ?: updated
         if (previousSessionId != null && merged.allChats.none { it.sessionId == previousSessionId }) {
@@ -7300,6 +7392,7 @@ class HostModel(
             gitWatchTails.clear()
         }
         stopSavingCache()
+        botSpendPolls.clear()
         sessionWatches.disconnected()
         disposeAllSessionModels()
         scope.cancel()

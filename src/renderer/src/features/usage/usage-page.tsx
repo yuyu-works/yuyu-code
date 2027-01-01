@@ -71,6 +71,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useClock, useNow } from '@renderer/lib/use-now'
+import { subscribeViewAttention } from '@renderer/lib/view-attention'
 import { AGENT_NAMES } from '@renderer/stores/agents'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import {
@@ -336,9 +337,13 @@ function Page() {
     const onVisibility = (): void => {
       if (document.visibilityState === 'visible') triggerUsageFocusSync()
     }
+    const offAttention = subscribeViewAttention((next, prev) => {
+      if (prev === 'away' && next !== 'away' && next !== 'hidden') triggerUsageFocusSync()
+    })
     window.addEventListener('focus', onFocus)
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
+      offAttention()
       window.removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onVisibility)
       if (

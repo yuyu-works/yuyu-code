@@ -238,9 +238,12 @@ fun BotSettingsScreen(
         }
     }
 
-    LaunchedEffect(isOnline, bot?.agentId) {
+    LaunchedEffect(isOnline, bot?.agentId, bot?.work?.agentId) {
         val currentBot = bot
-        if (isOnline && currentBot != null && hostState.agentOptions.none { it.agentId == currentBot.agentId }) {
+        val missingMain = currentBot != null && hostState.agentOptions.none { it.agentId == currentBot.agentId }
+        val workAgentId = currentBot?.work?.agentId
+        val missingWork = workAgentId != null && hostState.agentOptions.none { it.agentId == workAgentId }
+        if (isOnline && (missingMain || missingWork)) {
             host.refreshAgentOptions()
         }
     }
@@ -1458,6 +1461,7 @@ private fun BotModelSettingsCard(
     var modelMenuOpen by remember { mutableStateOf(false) }
     var effortMenuOpen by remember { mutableStateOf(false) }
     var levelMenuOpen by remember { mutableStateOf(false) }
+    var workPickerOpen by remember(bot.id) { mutableStateOf(false) }
 
     val availableAgents = remember(hostState.agents) {
         val listed = hostState.agents.menuAgents()
@@ -1478,6 +1482,10 @@ private fun BotModelSettingsCard(
     val effortChoices = effortOption?.choices.orEmpty()
         .filterNot { it.value.equals("default", ignoreCase = true) }
 
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
     BotFormSectionCard(
         title = YuyuStrings.t("Model"),
         footer = botChatLevelSettingsFooter(bot.chatLevel),
@@ -1720,6 +1728,49 @@ private fun BotModelSettingsCard(
                 }
             }
         }
+    }
+
+        if (hostState.supportsBotWorkSpend) {
+            BotFormSectionCard(
+                footer = YuyuStrings.t("Same as main chat by default. Pick a cheaper one to save."),
+            ) {
+                val workSummary = botWorkModelSummary(hostState, bot.work)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { workPickerOpen = true }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = YuyuStrings.t("Dispatched work (Bot)"),
+                        style = YuyuType.facts,
+                        color = colors.ink3,
+                    )
+                    Text(
+                        text = workSummary,
+                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        modifier = Modifier.weight(1f),
+                    )
+                    YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
+                }
+            }
+        }
+    }
+
+    if (workPickerOpen && hostState.supportsBotWorkSpend) {
+        BotWorkModelPickerSheet(
+            hostState = hostState,
+            bot = bot,
+            isOnline = isOnline,
+            onUpdate = onUpdate,
+            onDismiss = { workPickerOpen = false },
+        )
     }
 }
 

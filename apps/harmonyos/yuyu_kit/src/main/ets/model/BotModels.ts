@@ -506,6 +506,29 @@ export interface BotChannelHold {
   channelKey: string;
 }
 
+export interface BotWorkModel {
+  agentId: string;
+  model: string | null;
+  effort: string | null;
+}
+
+export interface BotSpendCost {
+  currency: string;
+  amount: number;
+}
+
+export interface BotSessionSpend {
+  costs: BotSpendCost[];
+  tokens: number;
+  unpricedTokens: number;
+}
+
+export interface BotSpend {
+  chat: BotSessionSpend;
+  work: BotSessionSpend;
+  missingHosts: string[];
+}
+
 export interface BotView {
   showWorkInProjects?: boolean;
   id: string;
@@ -514,6 +537,8 @@ export interface BotView {
   handle: string;
   description: string;
   avatar: BotAvatar;
+  /** Absent to follow the conversation dispatching the work. */
+  work?: BotWorkModel;
   agentId: string;
   model?: string;
   effort?: string;
@@ -566,6 +591,7 @@ export interface BotDraft {
   handle?: string;
   description?: string;
   avatar?: BotAvatar;
+  work?: BotWorkModel;
   agentId: string;
   model?: string;
   effort?: string;
@@ -589,6 +615,8 @@ export interface BotChanges {
   handle?: string;
   description?: string;
   avatar?: BotAvatar;
+  /** Null returns to following the dispatching conversation. */
+  work?: BotWorkModel | null;
   agentId?: string;
   model?: string;
   effort?: string;
