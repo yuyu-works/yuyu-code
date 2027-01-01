@@ -15,7 +15,8 @@
       "In Overview, select several low-risk permission requests and tap Allow once or Deny",
       "Join a team on your phone, view shared skills and prompts, and approve new devices. You can join from an invite link before you add a computer",
       "When you come back to a new sub-session, what you started typing is still there",
-      "The list of model providers now shows icons. If you use the app in Chinese, you’ll see Chinese names where available"
+      "The list of model providers now shows icons. If you use the app in Chinese, you’ll see Chinese names where available",
+      "The app takes up about a third less space."
     ],
     "zh": [
       "收件箱里点「打开会话」，会直接打开那个会话，在另一台电脑上跑的也能打开",
@@ -29,7 +30,8 @@
       "在「总览」里选中多条低风险的授权请求，就能一起「允许一次」或「拒绝」",
       "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备；还没添加电脑，也能用邀请链接加入",
       "新建子会话时写了一半的文字，离开再回来还在",
-      "添加模型服务商时，列表里会显示图标，并优先使用中文名"
+      "添加模型服务商时，列表里会显示图标，并优先使用中文名",
+      "安装后占用的空间少了约三分之一"
     ]
   },
   {
