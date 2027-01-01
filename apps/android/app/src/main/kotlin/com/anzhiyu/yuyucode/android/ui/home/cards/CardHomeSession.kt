@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.resolveStepSessionRoute
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -66,11 +67,11 @@ internal fun CardHomeSession(
             onOpen = onOpen, onLongClick = onLongClick,
             onSession = { state.actions.navigate(AppRoute.Session(SessionRef(node.host.id, it))) },
             onStep = { child, sessionId ->
-                val hostId = child.hostId?.takeIf { it.isNotBlank() } ?: node.host.id
-                if (hostId == node.host.id || state.app.hostById(hostId) != null) {
-                    state.actions.navigate(AppRoute.Session(SessionRef(hostId, sessionId)))
+                val route = resolveStepSessionRoute(node.host.id, child.hostId, sessionId) { state.app.hostById(it) != null }
+                if (route != null) {
+                    state.actions.navigate(route)
                 } else {
-                    state.actions.navigate(row.route)
+                    state.app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
                 }
             },
             channel = row.channel, channelIcon = row.channelIcon, dispatchedBy = row.bot?.bot?.takeIf { row.chat == null },

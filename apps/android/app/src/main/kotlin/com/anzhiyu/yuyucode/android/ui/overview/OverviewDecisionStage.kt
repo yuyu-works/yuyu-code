@@ -64,6 +64,7 @@ import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.isUnpairedTaskQuestionReply
 import com.anzhiyu.yuyucode.android.app.permissionOptionId
 import com.anzhiyu.yuyucode.android.app.work
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -388,20 +389,26 @@ internal fun OverviewDecisionStage(
             is OverviewReviewItem.Blocking -> {
                 val taskKind = item.entry.needItem.kind as? NeedItem.Kind.Task
                 val taskView = taskKind?.let { requestSnapshot.taskViewFor(item.host.id, it.task.id) }
-                val route = item.entry.needItem.openRoute(allHostStates, taskView)
-                val label = when (item.entry.needItem.kind) {
-                    is NeedItem.Kind.Task -> {
-                        val isQuestionReply = route is AppRoute.Session
-                        if (isQuestionReply) YuyuStrings.t("Open session to reply") else YuyuStrings.t("Open task")
+                if (item.entry.needItem.isUnpairedTaskQuestionReply(allHostStates, taskView)) {
+                    YuyuStrings.t("Open session to reply") to {
+                        app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
                     }
-                    is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
-                    else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) {
-                        YuyuStrings.t("Open Bot")
-                    } else {
-                        YuyuStrings.t("Open session")
+                } else {
+                    val route = item.entry.needItem.openRoute(allHostStates, taskView)
+                    val label = when (item.entry.needItem.kind) {
+                        is NeedItem.Kind.Task -> {
+                            val isQuestionReply = route is AppRoute.Session
+                            if (isQuestionReply) YuyuStrings.t("Open session to reply") else YuyuStrings.t("Open task")
+                        }
+                        is NeedItem.Kind.BotMain -> YuyuStrings.t("Open Bot")
+                        else -> if (item.entry.needItem.bot(allHostStates)?.let { allHostStates[it.hostId]?.isPairedBotHomeHost == true } == true) {
+                            YuyuStrings.t("Open Bot")
+                        } else {
+                            YuyuStrings.t("Open session")
+                        }
                     }
+                    label to { onNavigate(route) }
                 }
-                label to { onNavigate(route) }
             }
             is OverviewReviewItem.BotWorktreeDelivery -> {
                 val (label, action) = resolveDeliverySourceAction(item, allHostStates, app::hostById)

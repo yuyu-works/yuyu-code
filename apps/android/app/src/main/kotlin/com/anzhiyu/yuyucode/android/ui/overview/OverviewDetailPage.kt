@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.resolveStepSessionRoute
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -213,9 +214,9 @@ private fun WorkflowBody(
                 StepFacts(
                     row, view, host, hostById = app::hostById,
                     openSession = { onHost, sessionId ->
-                        val id = onHost?.takeIf { it.isNotBlank() } ?: host.id
-                        if (app.hostById(id) != null) onNavigate(AppRoute.Session(SessionRef(id, sessionId)))
-                        else onNavigate(AppRoute.Task(TaskRef(host.id, task.id)))
+                        val route = resolveStepSessionRoute(host.id, onHost, sessionId) { app.hostById(it) != null }
+                        if (route != null) onNavigate(route)
+                        else app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
                     },
                 )
                 val round = view.rounds.lastOrNull { it.stepId == row.id }
