@@ -2322,4 +2322,13 @@ private func sampleInboxItemJSON(
     #expect(inbox.contains("TeamInboxGroup(isDone: true)"))
     #expect(inbox.contains("threads.isEmpty && !teamWaiting && !teamHandled"))
   }
+
+  @Test func botThreadsAndFullSessionShareBotTargetResolution() throws {
+    let list = try source("InboxView.swift")
+    let page = try source("InboxDetailPage.swift")
+    #expect(list.contains("app.inboxBotTarget(for: thread)"))
+    #expect(page.contains("app.inboxBotTarget(for: thread)"))
+    #expect(!list.contains("BotRef(hostId: thread.hostId"))
+    #expect(!page.contains("BotRef(hostId: host.id, botId: thread.sender.id)"))
+  }
 }

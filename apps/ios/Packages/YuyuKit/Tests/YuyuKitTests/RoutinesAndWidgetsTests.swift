@@ -947,6 +947,26 @@ import YuyuKit
           stack: [.bot(hostId: "h1", botId: "bot-1"), .session(hostId: "h2", sessionId: "s-work")],
           needsBackfill: false))
 
+    let unknownBotWork = ExternalSessionContext(
+      hostId: "h2",
+      sessionId: "s-work",
+      origin: .botWork,
+      botId: "bot-1",
+      botHomeHostId: "h1",
+      botKnown: false)
+    let unknownBotWorkAction = ExternalNavigationPlanner.planSession(
+      currentTab: .home,
+      currentStacks: [:],
+      hostId: "h2",
+      sessionId: "s-work",
+      context: unknownBotWork)
+    #expect(
+      unknownBotWorkAction
+        == .replace(
+          tab: .home,
+          stack: [.session(hostId: "h2", sessionId: "s-work")],
+          needsBackfill: false))
+
     // Cold-launch backfill prepends BotPage beneath a single-layer session.
     let backfilled = ExternalNavigationPlanner.backfillSession(
       tab: .home,

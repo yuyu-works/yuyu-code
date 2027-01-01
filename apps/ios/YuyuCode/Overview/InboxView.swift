@@ -223,6 +223,12 @@ struct InboxView: View {
 
   private func isSelected(_ thread: InboxSenderThread) -> Bool {
     guard inSplitList else { return false }
+    if let selected = app.selection {
+      guard thread.sender.kind == .bot,
+        case .session(let hostId, let sessionId) = app.inboxBotTarget(for: thread)
+      else { return false }
+      return selected.hostId == hostId && selected.sessionId == sessionId
+    }
     guard let first = app.paths[.home]?.first else { return false }
     switch first {
     case .inboxDetail(.sender(let hostId, let sender)):
@@ -231,35 +237,61 @@ struct InboxView: View {
       guard hostId == thread.hostId else { return false }
       if let sender { return sender == thread.sender }
       return thread.allItems.contains { $0.id == itemId }
+    case .session(let ref):
+      guard thread.sender.kind == .bot,
+        case .session(let hostId, let sessionId) = app.inboxBotTarget(for: thread)
+      else { return false }
+      return ref.hostId == hostId && ref.sessionId == sessionId
     case .bot(let ref):
-      return thread.sender.kind == .bot && ref.hostId == thread.hostId && ref.botId == thread.sender.id
+      guard thread.sender.kind == .bot,
+        case .bot(let hostId, let botId) = app.inboxBotTarget(for: thread)
+      else { return false }
+      return ref.hostId == hostId && ref.botId == botId
     case .botChat(let route):
-      return thread.sender.kind == .bot && route.hostId == thread.hostId && route.botId == thread.sender.id
+      guard thread.sender.kind == .bot,
+        case .bot(let hostId, let botId) = app.inboxBotTarget(for: thread)
+      else { return false }
+      return route.hostId == hostId && route.botId == botId
     default:
       return false
     }
   }
 
   private func open(_ thread: InboxSenderThread) {
-    let route: AppRoute
     if let detail = thread.inboxRoute(drafts: app.agentInbox.drafts) {
-      route = .inboxDetail(detail)
+      let route = AppRoute.inboxDetail(detail)
       if inSplitList, case .inboxDetail(let selected) = app.paths[.home]?.first,
         let item = detail.unreadOnReselection(of: selected, in: thread), let host = app.host(thread.hostId),
         !app.agentInbox.isSending(hostId: host.id, itemId: item.id)
       {
         app.agentInbox.markRead(host: host, item: item)
       }
-    } else {
-      if let host = app.host(thread.hostId) {
-        app.agentInbox.markRead(host: host, item: thread.latest)
+      if inSplitList {
+        app.openInPlace(route)
+      } else {
+        app.open(route)
       }
-      route = .bot(BotRef(hostId: thread.hostId, botId: thread.sender.id))
+      return
     }
-    if inSplitList {
-      app.openInPlace(route)
-    } else {
-      app.open(route)
+    if let host = app.host(thread.hostId) {
+      app.agentInbox.markRead(host: host, item: thread.latest)
+    }
+    switch app.inboxBotTarget(for: thread) {
+    case .bot(let hostId, let botId):
+      let route = AppRoute.bot(BotRef(hostId: hostId, botId: botId))
+      if inSplitList {
+        app.openInPlace(route)
+      } else {
+        app.open(route)
+      }
+    case .session(let hostId, let sessionId):
+      let ref = SessionRef(hostId: hostId, sessionId: sessionId)
+      if inSplitList {
+        app.prefetch(ref)
+        app.openInPlace(.session(ref))
+      } else {
+        app.open(ref)
+      }
     }
   }
 

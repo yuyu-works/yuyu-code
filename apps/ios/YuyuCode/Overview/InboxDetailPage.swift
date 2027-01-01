@@ -750,7 +750,12 @@ struct InboxDetailPage: View {
     {
       app.open(.routineRun(RoutineRunRef(host: host, routine: routine, run: run, sessionId: item.sessionId)))
     } else if thread.sender.kind == .bot {
-      app.open(BotRef(hostId: host.id, botId: thread.sender.id))
+      switch app.inboxBotTarget(for: thread) {
+      case .bot(let hostId, let botId):
+        app.open(BotRef(hostId: hostId, botId: botId))
+      case .session(let hostId, let sessionId):
+        app.open(SessionRef(hostId: hostId, sessionId: sessionId), regular: splitCanDockColumns)
+      }
     } else {
       app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
     }

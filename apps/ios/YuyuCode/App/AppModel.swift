@@ -2465,6 +2465,18 @@ final class AppModel {
     return (bot, home)
   }
 
+  /// Resolves whether a Bot sender's Inbox row or "Full session" opens a Bot page or its session.
+  func inboxBotTarget(for thread: InboxSenderThread) -> InboxBotTarget {
+    let host = host(thread.hostId)
+    return thread.botTarget(
+      summary: host?.summary(thread.latest.sessionId),
+      bot: host?.bot(thread.sender.id)
+    ) { ref in
+      guard let host else { return nil }
+      return resolveBot(for: ref, fallbackHost: host)?.host.id
+    }
+  }
+
   /// 在首页编辑电脑顺序时重排当前可见主机，同时保留其他账号主机的原槽位。
   func moveHosts(from source: IndexSet, to destination: Int) {
     let shownIds = hosts.map(\.id)
