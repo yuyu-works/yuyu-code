@@ -2331,4 +2331,15 @@ private func sampleInboxItemJSON(
     #expect(!list.contains("BotRef(hostId: thread.hostId"))
     #expect(!page.contains("BotRef(hostId: host.id, botId: thread.sender.id)"))
   }
+
+  @Test func detailContextUsesMarkdownTextWithArtifactHost() throws {
+    let page = try source("InboxDetailPage.swift")
+    let section = try #require(page.components(separatedBy: "if let context = item.context, !context.isEmpty {").last)
+    let body = try #require(section.components(separatedBy: "if !isSummary, let options = item.options").first)
+    #expect(body.contains("MarkdownText("))
+    #expect(body.contains(#"\.artifactLinkHost"#))
+    #expect(body.contains("tallAt: 17"))
+    #expect(body.contains("projectPath: item.projectPath ?? info.summary?.projectPath"))
+    #expect(!body.contains("Text(verbatim: context)"))
+  }
 }

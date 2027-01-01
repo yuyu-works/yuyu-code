@@ -243,13 +243,15 @@ struct InboxDetailPage: View {
             .padding(.top, 5)
 
           if let context = item.context, !context.isEmpty {
-            Text(verbatim: context)
-              .font(Typography.scaled(17, relativeTo: .body))
-              .tracking(-0.2)
-              .foregroundStyle(Palette.ink)
-              .lineSpacing(4)
-              .fixedSize(horizontal: false, vertical: true)
-              .padding(.top, 9)
+            MarkdownText(
+              markdown: context,
+              font: Typography.scaled(17, relativeTo: .body),
+              tallAt: 17,
+              projectPath: item.projectPath ?? info.summary?.projectPath
+            )
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.artifactLinkHost, host)
+            .padding(.top, 9)
           }
 
           if !isSummary, let options = item.options, !options.isEmpty {
