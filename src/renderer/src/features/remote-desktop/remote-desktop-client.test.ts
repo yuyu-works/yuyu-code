@@ -3615,7 +3615,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       mime: 'image/jpeg',
     })
     t.fake.emit({ type: 'clip', viewerId: 'v', data: clipFrame(2, 1) })
-    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(2) // First send allowed by ClipPace.
     expect(t.sent[1]?.subarray(16)).toEqual(bytes)
     expect(t.inputs()).toEqual([])
   })
