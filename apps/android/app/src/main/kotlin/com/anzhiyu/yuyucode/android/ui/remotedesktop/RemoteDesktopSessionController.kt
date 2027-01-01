@@ -158,6 +158,7 @@ internal class RemoteDesktopSessionController(
     private var nextPingId: Int = 1
 
     private val receipts = RemoteDesktopVideoReceipts(_uiState)
+    private val localMetrics = RemoteDesktopLocalMetrics(_uiState)
     private val cursorPictures = cursorPicturesFactory(scope, _uiState)
     private val legacyAckCoalescer = RemoteDesktopAckCoalescer()
     private val inputCoalescer = RemoteDesktopInputCoalescer()
@@ -194,11 +195,6 @@ internal class RemoteDesktopSessionController(
 
     private val keyframes = DesktopKeyframes(scope, elapsedRealtimeMs, resumed)
     private var pictureGeneration: Long = 0L
-    private var lastVideoSeq: UInt? = null
-    private val recentFrameTimesMs = ArrayDeque<Long>()
-    private val recentByteSamples = ArrayDeque<Pair<Long, Int>>()
-    private val recentIdrTimesMs = ArrayDeque<Long>()
-    private var localDroppedFrames: Int = 0
 
     val decoder: RemoteDesktopVideoDecoder = createDecoder(decoderExecutor, codecFactory)
 
@@ -651,7 +647,7 @@ internal class RemoteDesktopSessionController(
         clipboard?.interrupt()
         releaseHeldInputs()
         displayGeneration++
-        lastVideoSeq = null
+        localMetrics.resetSequence()
         decoder.reset()
         val target = displays.firstOrNull { it.index == displayIndex }
         _uiState.update { cur ->
@@ -797,7 +793,7 @@ internal class RemoteDesktopSessionController(
         val before = _uiState.value
         if (code == "display_asleep" && before.hostWait.display == code) return
         if (code == "permission_lost" && !before.permissionLost) {
-            captures.check(lastVideoSeq)
+            captures.check(localMetrics.lastVideoSeq)
             clipboard?.interrupt()
         }
         if (code == "capture_failed" || code == "permission_lost") releaseHeldInputs()
@@ -1268,7 +1264,7 @@ internal class RemoteDesktopSessionController(
         }
 
         // Track sequence gaps and rolling local FPS / bitrate / IDR/min telemetry.
-        recordLocalPacketMetrics(packet.kind, packet.seq, wireBytes, nowMs)
+        localMetrics.record(packet.kind, packet.seq, wireBytes, nowMs)
 
         if (_uiState.value.hardwareEncoded != packet.hardwareEncoded) {
             _uiState.update { it.copy(hardwareEncoded = packet.hardwareEncoded) }
@@ -1353,7 +1349,7 @@ internal class RemoteDesktopSessionController(
                             return
                         }
                         val nowMs = elapsedRealtimeMs()
-                        recordLocalPacketMetrics(frame.kind, frame.seq.toUInt(), frame.data.size, nowMs)
+                        localMetrics.record(frame.kind, frame.seq.toUInt(), frame.data.size, nowMs)
                         if (_uiState.value.hardwareEncoded != frame.hardwareEncoded) {
                             _uiState.update { it.copy(hardwareEncoded = frame.hardwareEncoded) }
                         }
@@ -1746,64 +1742,6 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private fun recordLocalPacketMetrics(
-        kind: RemoteDesktopFrameKind,
-        seq: UInt,
-        wireBytes: Int,
-        nowMs: Long,
-    ) {
-        if (kind != RemoteDesktopFrameKind.CONFIG) {
-            val prev = lastVideoSeq
-            if (prev != null && seq > prev + 1u) {
-                val gap = (seq - prev - 1u).toInt().coerceIn(0, 1000)
-                localDroppedFrames += gap
-            }
-            lastVideoSeq = seq
-
-            recentFrameTimesMs.addLast(nowMs)
-            val fpsCutoff = nowMs - 2_000L
-            while (recentFrameTimesMs.isNotEmpty() && recentFrameTimesMs.first() < fpsCutoff) {
-                recentFrameTimesMs.removeFirst()
-            }
-        }
-        if (kind == RemoteDesktopFrameKind.KEY) {
-            recentIdrTimesMs.addLast(nowMs)
-        }
-        val idrCutoff = nowMs - 60_000L
-        while (recentIdrTimesMs.isNotEmpty() && recentIdrTimesMs.first() < idrCutoff) {
-            recentIdrTimesMs.removeFirst()
-        }
-
-        recentByteSamples.addLast(nowMs to wireBytes)
-        val brCutoff = nowMs - 2_000L
-        while (recentByteSamples.isNotEmpty() && recentByteSamples.first().first < brCutoff) {
-            recentByteSamples.removeFirst()
-        }
-
-        val fpsSpanSec = if (recentFrameTimesMs.size >= 2) {
-            maxOf(0.5, (nowMs - recentFrameTimesMs.first()) / 1_000.0)
-        } else {
-            1.0
-        }
-        val localFps = if (recentFrameTimesMs.isNotEmpty()) recentFrameTimesMs.size / fpsSpanSec else null
-        val totalBytes = recentByteSamples.sumOf { it.second }
-        val brSpanSec = if (recentByteSamples.size >= 2) {
-            maxOf(0.5, (nowMs - recentByteSamples.first().first) / 1_000.0)
-        } else {
-            1.0
-        }
-        val localBitrateBps = if (totalBytes > 0) (totalBytes * 8.0) / brSpanSec else null
-
-        _uiState.update { cur ->
-            cur.copy(
-                localFps = localFps,
-                localBitrateBps = localBitrateBps,
-                localIdrPerMin = recentIdrTimesMs.size,
-                localDroppedFrames = localDroppedFrames,
-            )
-        }
-    }
-
     private fun clearLifecycleAndReconnectState() {
         retry.stop()
         wasActiveOrConnectingBeforePause = false
@@ -1943,11 +1881,7 @@ internal class RemoteDesktopSessionController(
         receipts.reset()
         legacyAckCoalescer.reset()
         inputCoalescer.reset()
-        lastVideoSeq = null
-        recentFrameTimesMs.clear()
-        recentByteSamples.clear()
-        recentIdrTimesMs.clear()
-        localDroppedFrames = 0
+        localMetrics.reset()
         decoder.reset()
 
         if (closeRemoteViewer && wasLegacy && closingViewerId != null) {
