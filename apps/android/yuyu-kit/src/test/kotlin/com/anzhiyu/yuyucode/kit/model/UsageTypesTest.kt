@@ -584,6 +584,41 @@ class UsageTypesTest {
     }
 
     @Test
+    fun hourlyMergeChecksTheWholeLocalDayAndIgnoresUnrelatedRows() {
+        val local = UsageCalendar(zoneId = ZoneId.of("America/New_York"))
+        val today = LocalDate.of(2026, 11, 1).atStartOfDay(local.zoneId).toInstant().toEpochMilli().toDouble()
+        val range = local.range(UsageRange.Days(1), today, null)
+        val starts = local.hourStarts(range)
+        assertEquals(26, starts.size)
+        val yesterday = local.addDays(-1, today)
+        fun snapshot(tokens: Long, hour: Int, boundaries: List<Double>): UsagePageSnapshot {
+            val row = DayUsage(1, "codex", TokenParts(input = tokens))
+            return UsagePageSnapshot(
+                local, today, listOf(yesterday, today, range.to), range, UsageSummary(days = listOf(row)),
+                HourlyUsageSnapshot(boundaries, UsageSummary(days = listOf(row.copy(day = hour)))),
+            )
+        }
+        val a = snapshot(500, 1, starts)
+        val b = snapshot(200, 2, starts)
+        fun merge(vararg pages: UsagePageSnapshot) =
+            requireNotNull(mergeUsagePageSnapshots(pages.toList(), local, targetRange = range))
+        val hours = requireNotNull(merge(a, b).hourTotals(null))
+        assertEquals(500L, hours[1].total)
+        assertEquals(200L, hours[2].total)
+
+        val shifted = starts.toMutableList().apply { this[2] += 900_000.0 }
+        val wrong = snapshot(200, 2, shifted)
+        assertNull(merge(a, wrong).hourly)
+        assertNull(merge(wrong, wrong).hourly)
+        assertNull(merge(wrong).hourly)
+        assertEquals(700L, merge(a, wrong).dayTotals(null).last().total)
+
+        // The heatmap covers today but this host has usage only on the previous day.
+        val idle = b.copy(summary = UsageSummary(days = listOf(b.summary.days.single().copy(day = 0))), hourly = null)
+        assertEquals(500L, requireNotNull(merge(idle, a).hourTotals(null))[1].total)
+    }
+
+    @Test
     fun mergeUsagePageSnapshotsWithTargetRangeDoesNotWidenFixedRangeAndPreservesHourly() {
         val today = LocalDate.of(2026, 12, 18)
         val todayMs = today.atStartOfDay(utcZone).toInstant().toEpochMilli().toDouble()

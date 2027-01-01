@@ -568,6 +568,18 @@ internal class RemoteDesktopSessionController(
             (state.activeController == null || state.activeController.viewerId == state.viewerId)
     }
 
+    /** Only lost control forgets what both sides have. A pause or a lock here just interrupts. */
+    private fun checkClipboard() {
+        val state = _uiState.value
+        // Until a new viewer is ready, a status can name it before this phone knows it as its own.
+        val other = state.activeController?.takeIf { it.viewerId != state.viewerId && binarySession?.viewerId == state.viewerId }
+        if (state.mode != RemoteDesktopMode.CONTROL || other != null) {
+            clipboard?.forgetCopies()
+        } else if (!canShareClipboard()) {
+            clipboard?.interrupt()
+        }
+    }
+
     private fun longClipboardText(): String =
         YuyuStrings.t("The text you copied is too long to carry over. The limit is a million characters.")
 
@@ -1116,7 +1128,7 @@ internal class RemoteDesktopSessionController(
                 agentOperator = status.agentOperator,
             )
         }
-        if (!canShareClipboard()) clipboard?.interrupt()
+        checkClipboard()
     }
 
     private fun handleBinaryControl(message: RemoteDesktopHostToViewerControl, gen: Int) {
@@ -1152,7 +1164,7 @@ internal class RemoteDesktopSessionController(
                     )
                 }
                 clipboard?.attach(binarySession?.clipPath)
-                if (!canShareClipboard()) clipboard?.interrupt()
+                checkClipboard()
             }
 
             is RemoteDesktopHostToViewerControl.DisplaysChanged -> {
@@ -1181,7 +1193,7 @@ internal class RemoteDesktopSessionController(
                         takingOver = false,
                     )
                 }
-                if (!canShareClipboard()) clipboard?.interrupt()
+                checkClipboard()
             }
 
             is RemoteDesktopHostToViewerControl.PrivacyChanged -> {

@@ -520,12 +520,11 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
   if (code === 'screen_locked') {
     entry.afterSeq = afterSeq
     clearWatchdogs(entry)
+    releaseEntryInputs(entry, true)
     if (afterSeq === undefined) {
       entry.lockedAt = transport.monotonicMs()
-      entry.clipboard.cancelInput(true)
       return commitSnapshot(entry, { locked: 'dark' })
     }
-    releaseEntryInputs(entry, true)
     // Only a numbered host reports sleep again if the display is still off.
     if (asleep) entry.sleep.clear()
     commitSnapshot(entry, {
@@ -536,6 +535,7 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
     return
   }
   if (code === 'screen_unlocked') {
+    if (entry.snapshot.locked && entry.keyTracker.size) releaseEntryInputs(entry)
     if (!asleep && entry.snapshot.hasFirstFrame) return commitSnapshot(entry, { locked: null })
     if (!asleep && awaitingUnlockPicture(entry)) return
     if (asleep) entry.sleep.clear()
@@ -593,6 +593,7 @@ function recordFrameMetrics(
     awaitingUnlockPicture(entry) ||
     (entry.snapshot.locked === 'dark' &&
       (entry.afterSeq !== undefined || now - entry.lockedAt > 3_000))
+  if (entry.sleep.waking && entry.keyTracker.size) releaseEntryInputs(entry)
   if (awake) entry.sleep.clear()
   if (entry.watchdogTimers.length || entry.retryPicture !== undefined) clearWatchdogs(entry)
   entry.returning = false

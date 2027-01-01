@@ -89,7 +89,7 @@ test('a selected day and the chart axis use currency symbols resolved for the wh
 
 test('a disk total shows only the overview until a complete reading supplies the details', () => {
   const { UsageDashboard } = load('components/UsageDashboard.ets', {
-    ...format, ...stats, projectStrings: () => ({ readingDots: 'Reading…' }),
+    ...format, ...stats, scaledFont, projectStrings: () => ({ readingDots: 'Reading…' }),
   });
   const sections = ['overview', 'trendCard', 'breakdown', 'timeOfDay', 'activityCard'];
   for (const provisional of [true, false]) {
@@ -102,10 +102,17 @@ test('a disk total shows only the overview until a complete reading supplies the
     textOn(board);
     assert.deepEqual(shown, provisional ? ['overview'] : sections);
     if (!provisional) {
+      delete board.trendCard;
+      board.loading = true;
+      board.rangeLabel = 'Today';
+      board.agentOrder = ['a'];
       board.clockValues = [];
       shown.length = 0;
-      assert.ok(textOn(board).includes('Reading…'));
+      const pending = textOn(board);
+      assert.ok(pending.includes('Reading…') && pending.includes('By hour · Today'));
       assert.deepEqual(shown, ['overview', 'breakdown', 'activityCard']);
+      board.loading = false;
+      assert.ok(textOn(board).includes('By day · Today'));
     }
   }
 });

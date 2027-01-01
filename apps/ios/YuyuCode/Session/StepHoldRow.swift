@@ -1,6 +1,42 @@
 import YuyuKit
 import SwiftUI
 
+struct StepHoldControls: View {
+  let step: StepSessionModel
+  let shown: StepHoldTarget
+  let generation: Int
+  let returnToOrigin: (String) -> Void
+  @State private var confirming = false
+
+  private var host: HostModel { step.session.host }
+
+  var body: some View {
+    let busy = step.holdActions.busy || step.task?.busy == true || host.stoppingWorkflows.contains(shown.taskId)
+    StepHoldRow(
+      state: shown.state, busy: busy, connected: host.state.isConnected,
+      onKeepGoing: { submit(stop: false) },
+      onStopWorkflow: {
+        if case .talking = shown.state { confirming = true } else { submit(stop: true) }
+      },
+      onReturnToOrigin: {
+        if !busy, host.welcomeGeneration == generation, step.hold == shown, let id = shown.origin {
+          returnToOrigin(id)
+        }
+      }
+    )
+    .stopWorkflowAlert(
+      isPresented: $confirming,
+      prompt: step.view.map { WorkflowStopPrompt(view: $0, preferredStepId: shown.stepId) }
+    ) { submit(stop: true) }
+    .onChange(of: shown) { confirming = false }
+    .onChange(of: generation) { confirming = false }
+  }
+
+  private func submit(stop: Bool) {
+    Task { await step.act(on: shown, stop: stop, generation: generation) }
+  }
+}
+
 /// The row tucked behind `ComposerTray`'s upper edge (matching `ComposerQueue`'s single card)
 /// when a workflow step is held by the user or its workflow has stopped.
 ///
@@ -64,7 +100,7 @@ struct StepHoldRow: View {
           id: "origin",
           title: String(localized: "Back to the conversation"),
           primary: false,
-          enabled: true,
+          enabled: rpcEnabled,
           run: onReturnToOrigin
         )
       ]

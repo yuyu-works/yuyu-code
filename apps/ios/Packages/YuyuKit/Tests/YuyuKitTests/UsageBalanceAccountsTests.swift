@@ -51,7 +51,7 @@ import YuyuKit
     let cases:
       [(
         name: String, sources: [Source], cards: Int, sum: Double?, title: String,
-        tile: String, shown: Double?, ring: Int?
+        tile: String?, shown: Double?, ring: Int?
       )] = [
         ("a new first", [key, legacy, wallet], 2, 30, "sum", "balance", 30, nil),
         ("a old first", [legacy, copy("new", 7, scope: "key", at: 3), wallet], 2, 30, "sum", "balance", 30, nil),
@@ -64,7 +64,12 @@ import YuyuKit
         ("c another service", [current, stale, other], 3, 35, "sum", "balance", 35, nil),
         ("d capped", [capped], 1, 7, "keys", "quota", 7, 65),
         ("d legacy cap", [auto], 1, 128.5, "keys", "quota", 128.5, 14),
-        ("d remaining only", [key], 1, nil, "keys", "keyQuota", 7, nil),
+        ("d remaining only", [key], 1, 7, "keys", "keyQuota", 7, nil),
+        (
+          "d mixed keys",
+          [copy("cap", 37.66, scope: "key", limit: 50), copy("new", 18.50, scope: "key", suffix: "5678")],
+          2, 56.16, "keys", nil, nil, nil
+        ),
         ("e unlimited", [free], 1, nil, "unlimited", "unlimited", nil, nil),
         ("f one custom", [custom], 1, 4, "sum", "balance", 4, nil),
         ("f two custom", [custom, other], 2, 9, "sum", "balance", 9, nil),
@@ -275,6 +280,17 @@ import YuyuKit
     #expect(failed.cards.first?.reading.old == 11)
     #expect(failed.cards.first?.target.hostId == "b")
     #expect(failed.page.title.failed == 1)
+  }
+
+  @Test func matchingNamesShowTheOnlineTargetOfTheSharedKey() throws {
+    let latest = copy("a", 20, scope: "key", at: 2)
+    let offline = Source(hostId: latest.hostId, provider: latest.provider, online: false, agents: [])
+    let online = copy("b", 10, scope: "key")
+    let other = copy("c", 5, scope: "key", suffix: "5678")
+    let card = try #require(UsageBalanceAccounts([offline, online, other]).cards.first)
+    #expect(card.source.hostId == "a")
+    #expect(card.target.hostId == "b")
+    #expect(card.labelHostId == "b")
   }
 
   @Test func aliasesKeepSeparateCardsAndOneTotal() {

@@ -65,7 +65,9 @@ async function connect({
   isScreenLocked,
   cover,
   media,
+  onPaste,
 }: {
+  onPaste?: () => void
   platform?: NodeJS.Platform
   shareClipboard?: boolean
   meta?: Record<string, unknown>
@@ -98,7 +100,15 @@ async function connect({
     probe: async () => state,
     requestPermission: async () => state,
     openViewerStreams: async () => ({
-      sendControl: async (message) => void toEngine.push(message),
+      sendControl: async (message) => {
+        toEngine.push(message)
+        if (
+          message.type === 'input' &&
+          message.event.kind === 'key' &&
+          message.event.code === 'KeyV'
+        )
+          onPaste?.()
+      },
       onControl: (listener) => {
         fromEngine = listener
         return () => {}
@@ -185,7 +195,7 @@ async function connect({
 const ENTER = { kind: 'key', code: 'Enter', action: 'press' } as const
 const pasteOf = (text: string) => clipboardParts(0, text, true)[0]!
 
-async function privacyClipboard() {
+async function privacyClipboard(onPaste?: () => void) {
   const pending: ((result: CoverResult) => void)[] = []
   const files: string[][] = []
   const images: Uint8Array[] = []
@@ -204,6 +214,7 @@ async function privacyClipboard() {
   shelf.stage = async () => ['/mock/note.txt']
   shelf.finish = async (paths) => paths
   const s = await connect({
+    onPaste,
     meta: { mode: 'control', clipboard: true, clipboardFiles: true },
     cover: {
       set: () => new Promise<CoverResult>((resolve) => pending.push(resolve)),
@@ -339,6 +350,10 @@ async function privacyClipboard() {
     confirm,
     copy,
     pressCopy,
+    file,
+    messages,
+    inputs: s.inputs,
+    send: s.send,
     image,
     blocked,
     shared,
@@ -346,6 +361,35 @@ async function privacyClipboard() {
 }
 
 describe('clipboard sharing with a privacy screen', () => {
+  it.each([
+    ['image', 'before', 'stored'],
+    ['image', 'after', 'pasted'],
+    ['files', 'before', 'stored'],
+    ['files', 'after', 'done'],
+  ])('reports the %s paste when focus moves %s the shortcut', async (kind, when, status) => {
+    const click = (): void =>
+      h.send({ type: 'input', event: { kind: 'mouseButton', button: 'left', action: 'down' } })
+    const h = await privacyClipboard(when === 'after' ? click : undefined)
+    h.picture()
+    h.ack()
+    const finish = kind === 'image' ? await h.image() : h.file()
+    await vi.advanceTimersByTimeAsync(0)
+    const gate = Promise.withResolvers<void>()
+    const viewer = h.service['viewers'].get('one')!
+    const queued = viewer.writes.send(async () => {}, gate.promise)
+    if (typeof finish === 'number') h.send({ type: 'clipboard.files', id: finish, action: 'done' })
+    else finish()
+    await vi.advanceTimersByTimeAsync(0)
+    if (when === 'before') click()
+    gate.resolve()
+    await queued
+    await vi.advanceTimersByTimeAsync(250)
+    expect(
+      h.inputs().filter((event) => event.kind === 'key' && event.code === 'KeyV'),
+    ).toHaveLength(when === 'before' ? 0 : 1)
+    expect(h.messages()).toContainEqual({ type: `clipboard.${kind}`, id: 1, status })
+  })
+
   it('resumes text, image and file sharing after covering during control', async () => {
     const h = await privacyClipboard()
     h.picture()

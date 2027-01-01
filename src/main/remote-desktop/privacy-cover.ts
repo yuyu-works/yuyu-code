@@ -344,6 +344,8 @@ export class PrivacyCover<V extends PrivacyViewer> {
     this.finishReleaseReplies()
     this.target = 'show'
     this.wait()
+    this.confirmed = false
+    this.host?.changed()
     if (!this.channel) {
       this.channel = channel
       this.handoff = this.previewJob?.take()
@@ -371,9 +373,8 @@ export class PrivacyCover<V extends PrivacyViewer> {
         offInput()
         offState()
       }
-      this.host?.changed()
     }
-    this.refresh()
+    this.updateContent()
   }
 
   private outcome(ok: boolean, displays: number[] = []) {

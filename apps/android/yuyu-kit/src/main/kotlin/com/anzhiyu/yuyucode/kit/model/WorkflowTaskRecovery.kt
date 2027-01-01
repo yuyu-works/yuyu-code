@@ -217,6 +217,8 @@ enum class WorkflowStepTrayKind {
     WORKFLOW_STOPPED,
 }
 
+sealed interface WorkflowStepPrompt
+
 /** Resolved state for the one-row workflow strip above a step session's composer. */
 data class WorkflowStepTrayState(
     val taskId: String,
@@ -249,7 +251,7 @@ data class WorkflowTaskInterruption(
     val continueAction: WorkflowContinueAction?,
     val retryNeed: TaskNeed? = null,
     val waitingSince: Double? = null,
-)
+) : WorkflowStepPrompt
 
 /**
  * Finds the owning workflow task for a session opened in `SessionScreen`:

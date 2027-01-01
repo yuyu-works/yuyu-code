@@ -152,6 +152,43 @@ struct UsageCacheTests {
     #expect(both.page?.hourTotals(agent: nil)?.last?.total == 68)
   }
 
+  @Test func singleDayReservesOnlyBegunHoursForEveryFigure() throws {
+    var today = page()
+    today.range = today.calendar.range(.days(1), today: today.today, first: nil)
+    let calendar = today.calendar
+    let starts = calendar.hourStarts(today.range)
+    let now = starts[10]
+    let pending = try #require(today.figureBuckets(span: nil, now: now))
+    #expect(today.needsHourlySummary && !today.exportable && today.chartClock.isEmpty)
+    #expect(pending.begun == 11)
+    #expect(pending.starts == starts)
+    today.hours = .init(starts: starts, summary: today.summary)
+    let ready = try #require(today.figureBuckets(span: nil, now: now))
+    #expect(!today.needsHourlySummary && ready.begun == pending.begun)
+    for metric in UsageMetric.allCases {
+      let empty = calendar.hourBars(pending.totals, starts: pending.starts, metric: metric).filter { $0.from <= now }
+      let bars = calendar.hourBars(ready.totals, starts: ready.starts, metric: metric).filter { $0.from <= now }
+      #expect(empty.count == 11 && empty.allSatisfy { $0.total == 0 })
+      #expect(empty.map(\.from) == bars.map(\.from))
+      #expect(bars.contains { $0.total > 0 })
+    }
+  }
+
+  @Test func planWindowKeepsItsOwnBuckets() {
+    var today = page()
+    today.range = today.calendar.range(.days(1), today: today.today, first: nil)
+    let span = DayRange(from: today.today + 900_000, to: today.today + 3_600_000)
+    #expect(today.figureBuckets(span: span, now: span.to) == nil)
+    today.hours = .init(starts: [span.from, span.to], summary: today.summary)
+    #expect(today.figureBuckets(span: span, now: span.to)?.starts == [span.from, span.to])
+  }
+
+  @Test func sevenDaysKeepDailyFigures() {
+    let week = page()
+    #expect(week.figureBuckets(span: nil, now: week.today) == nil)
+    #expect(week.calendar.trend(week.days(agent: nil), range: week.range).bars.count == 7)
+  }
+
   @Test func todayWaitsForHoursAndPreviewsCannotStandInForAnotherRange() throws {
     var today = page()
     let calendar = today.calendar
