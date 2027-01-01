@@ -824,6 +824,7 @@ class AppModel(val context: Context) {
             ThreadMediaCache.forCacheDir(activeScope.layout.cacheRoot).prune()
         }
         scope.launch(Dispatchers.IO) { RemoteDesktopImageFiles(activeScope.layout.cacheRoot).sweep() }
+        scope.launch(Dispatchers.IO) { sweepFileCopies(activeScope.layout.cacheRoot) }
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
