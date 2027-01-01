@@ -110,13 +110,10 @@ final class ThreadRefDirectory {
     }
     if let session = record.session, let computer = computer(record.hostId) {
       Self.dismissSheets()
-      let ref = SessionRef(hostId: computer.id, sessionId: session.id)
-      if session.isBotMain, let owner = session.bot, let found = app.resolveBot(for: owner, fallbackHost: computer),
-        let chat = found.bot.chats?.first(where: { $0.sessionId == session.id })
-      {
-        app.open(.botChat(BotChatRoute(hostId: found.host.id, botId: found.bot.id, chatId: chat.id)))
+      if let route = app.botChatRoute(for: session, on: computer) {
+        app.open(.botChat(route))
       } else {
-        app.open(ref, regular: app.regular)
+        app.open(SessionRef(hostId: computer.id, sessionId: session.id), regular: app.regular)
       }
       return true
     }

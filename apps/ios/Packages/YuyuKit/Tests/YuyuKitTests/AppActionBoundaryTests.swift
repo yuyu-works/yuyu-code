@@ -208,4 +208,18 @@ struct AppActionBoundaryTests {
     #expect(table.contains("LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil)"))
     #expect(table.contains("piece.link = nil"))
   }
+
+  @Test func inboxFullSessionAndThreadRefsShareBotChatRouteWithoutDefaultFallback() throws {
+    let helper = try source("App/AppModel", from: "func botChatRoute(for session:", to: "func inboxBotTarget(")
+    #expect(helper.contains("session.isBotMain"))
+    #expect(helper.contains("resolveBot(for: owner, fallbackHost: host)"))
+    #expect(helper.contains("found.bot.chats?.first(where: { $0.sessionId == session.id })"))
+    #expect(!helper.contains("defaultChat"))
+    let threadRef = try source("Session/ThreadReferences", from: "if let session = record.session", to: "if let request = record.request")
+    #expect(threadRef.contains("app.botChatRoute(for: session, on: computer)"))
+    #expect(threadRef.contains("app.open(.botChat(route))"))
+    let detail = try source("Overview/InboxDetailPage", from: "private func openFullSession(", to: "if item.autoArchiveSummary == true")
+    #expect(detail.contains("app.botChatRoute(for:"))
+    #expect(detail.contains("app.open(.botChat(route))"))
+  }
 }

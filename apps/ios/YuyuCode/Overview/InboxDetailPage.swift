@@ -742,7 +742,11 @@ struct InboxDetailPage: View {
     let item = thread.latest
     guard app.pairedBotHomeHost(host.id) === host else { return }
     if case .message = current {
-      app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+      if let route = app.botChatRoute(for: info.summary ?? host.summary(item.sessionId), on: host) {
+        app.open(.botChat(route))
+      } else {
+        app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+      }
       return
     }
     if item.autoArchiveSummary == true {

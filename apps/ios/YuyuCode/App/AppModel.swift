@@ -2465,6 +2465,16 @@ final class AppModel {
     return (bot, home)
   }
 
+  /// Resolves the Bot chat route for a `bot_main` session when the Bot and its matching chat
+  /// exist; returns nil otherwise without falling back to the Bot's default chat.
+  func botChatRoute(for session: SessionSummary?, on host: HostModel) -> BotChatRoute? {
+    guard let session, session.isBotMain, let owner = session.bot,
+      let found = resolveBot(for: owner, fallbackHost: host),
+      let chat = found.bot.chats?.first(where: { $0.sessionId == session.id })
+    else { return nil }
+    return BotChatRoute(hostId: found.host.id, botId: found.bot.id, chatId: chat.id)
+  }
+
   /// Resolves whether a Bot sender's Inbox row or "Full session" opens a Bot page or its session.
   func inboxBotTarget(for thread: InboxSenderThread) -> InboxBotTarget {
     let host = host(thread.hostId)
