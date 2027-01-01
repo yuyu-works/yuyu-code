@@ -216,6 +216,7 @@ import com.anzhiyu.yuyucode.kit.model.GitHubStarState
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuRole
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
+import com.anzhiyu.yuyucode.kit.model.NewSessionMode
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import com.anzhiyu.yuyucode.kit.model.NewSessionWorkspace
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
@@ -294,6 +295,7 @@ internal class NewSessionFormState(
     initialDraft: String,
     initialPluginMentions: List<PluginMentionRef>,
     initialDocuments: List<NewSessionDraftDocument>,
+    initialMode: NewSessionMode? = null,
 ) {
     var nowMs by mutableLongStateOf(System.currentTimeMillis())
     var selectedHostId by mutableStateOf(initialHostId)
@@ -318,10 +320,36 @@ internal class NewSessionFormState(
         switchHost(firstOnline, null, null, firstOnline.state.value)
     }
 
-    fun draftPlace(paired: Set<String>): NewSessionPlace? {
-        val hostId = selectedHostId?.takeIf { it in paired && !agentNeedsChoice } ?: return null
+    /** Null only without a computer, or once it is removed. One [saved] but not [visible] now keeps its draft. */
+    fun draftPlace(visible: Set<String>, saved: Set<String> = emptySet()): NewSessionPlace? {
+        val hostId = selectedHostId?.takeIf { it in visible || it in saved } ?: return null
         return NewSessionPlace(hostId = hostId, projectPath = effectiveProjectPath, noProject = noProject,
-            agentId = effectiveAgentId?.takeIf { agentUserSelected }, accountId = accountChoice?.accountId)
+            agentId = effectiveAgentId?.takeIf { agentUserSelected }, accountId = accountChoice?.accountId,
+            agentNeedsChoice = agentNeedsChoice)
+    }
+
+    /** What a reopened page picks up again, or still waits to pick up. */
+    fun draftMode(): NewSessionMode? {
+        val (optionId, value) = manualMode ?: return keptMode
+        return NewSessionMode(selectedHostId ?: return null, effectiveAgentId ?: return null, optionId, value)
+    }
+
+    /**
+     * Picks the draft's permission again once the computer offers it. It is forgotten on another
+     * computer or agent, or when what it offers is [settled] without it; no other one stands in for it.
+     */
+    fun restoreMode(state: HostUiState?, options: List<ConfigOption>, settled: Boolean): Pair<String, ConfigValue>? {
+        val kept = keptMode ?: return null
+        val agentId = startAgent(state)
+        if (submitting || state == null || agentId == null || options.isEmpty()) return null
+        val offered = options.any {
+            it.id == kept.optionId && it.category == ConfigOption.Category.MODE && it.takes(kept.value)
+        }
+        if (!offered && !settled) return null
+        keptMode = null
+        val shown = state.agents.firstOrNull { it.id == agentId } ?: return null
+        if (!offered || state.id != kept.hostId || agentId != kept.agentId) return null
+        return if (selectMode(state, shown, kept.optionId, kept.value)) manualMode else null
     }
 
     var noProject by mutableStateOf(initialNoProject)
@@ -336,8 +364,9 @@ internal class NewSessionFormState(
         private set
     val agentUserSelected: Boolean get() = accountChoice != null
     // Acknowledging or dropping a prepared option must not change what the user chose.
-    var manualMode: Pair<String, ConfigValue>? = null
+    var manualMode by mutableStateOf<Pair<String, ConfigValue>?>(null)
         private set
+    private var keptMode by mutableStateOf(initialMode)
     var draftProvider by mutableStateOf<SessionProviderArg?>(null)
 
     var hostRoles by mutableStateOf<List<YuyuRole>>(emptyList())
@@ -420,6 +449,7 @@ internal class NewSessionFormState(
         if (submitting) return
         if (status.id != selectedAgentId || agentNeedsChoice || accountChoice?.matches(status) == false) {
             manualMode = null
+            keptMode = null
             if (error is NewSessionError.UnavailableMode) error = null
             selectedAgentId = status.id
             draftProvider = null
@@ -443,6 +473,7 @@ internal class NewSessionFormState(
         markAgentUserSelected(state.agents)
         if (!agentUserSelected) return false
         manualMode = key to value
+        keptMode = null
         if (error is NewSessionError.UnavailableMode) error = null
         return true
     }
@@ -451,7 +482,9 @@ internal class NewSessionFormState(
         (error as? NewSessionError.UnavailableMode)?.let { pills.permissionSheet(it.pick) }
 
     fun showUnavailableMode(pills: NewSessionComposerPillsState) {
-        val pick = manualMode?.second
+        val pick = draftMode()?.value
+        // One the computer never offered has nothing to pick again, so it is asked for only once.
+        keptMode = null
         // A switch cannot reselect its current value. After the warning, another send accepts it.
         if (pills.usesPermissionSwitch(pick)) manualMode = null
         error = NewSessionError.UnavailableMode(pick)
@@ -557,6 +590,7 @@ internal class NewSessionFormState(
                 (prevHostState == null || sessionStartAgent(prevHostState, prevAid, accountChoice) == null)),
         )
         manualMode = null
+        keptMode = null
         selectedHostId = nextHost.id
         selectedProjectPath = resolved.projectPath
         noProject = resolved.noProject
@@ -646,7 +680,8 @@ fun NewSessionScreen(
             initialDraft = opened.draft.text,
             initialPluginMentions = opened.draft.pluginMentions,
             initialDocuments = opened.draft.documents,
-        )
+            initialMode = opened.draft.mode,
+        ).apply { agentNeedsChoice = draftPlace?.agentNeedsChoice == true }
     }
 
     LaunchedEffect(Unit) {
@@ -805,6 +840,14 @@ fun NewSessionScreen(
             selectedHostState, preparedState, startKey, effectiveAgentId, startProvider, hints,
         ).config
     }
+    LaunchedEffect(
+        form, selectedHost, effectiveAgentId, activeOptions, isOnline, preparedState.isRefreshingOptions, form.submitting,
+    ) {
+        val settled = isOnline && !preparedController.state.value.isRefreshingOptions
+        form.restoreMode(selectedHostState, activeOptions, settled)?.let { (optionId, value) ->
+            preparedController.pickOption(selectedHost, effectiveAgentId, optionId, value)
+        }
+    }
 
     // Attachment previews and pickers
     val attachmentsState by attachmentsController.state.collectAsState()
@@ -844,14 +887,17 @@ fun NewSessionScreen(
 
     // Keep the draft with the place it is written for
     val draftText = form.draftFieldValue.text
-    val draftPlace = form.draftPlace(hostStates.keys)
+    val savedHosts by app.knownHostStore.hostsFlow.collectAsState()
+    val draftPlace = form.draftPlace(hostStates.keys, savedHosts.mapTo(HashSet()) { it.id })
+    val draftMode = form.draftMode()
     val adding = attachmentsState.isBusy || attachmentsState.isNotEmpty
     fun keepDraft() {
         drafts.keep(
             opened.draft.id, target, form.draftFieldValue.text, form.pendingPluginMentions, form.documents, draftPlace, adding,
+            draftMode,
         )
     }
-    LaunchedEffect(opened, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding) {
+    LaunchedEffect(opened, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding, draftMode) {
         keepDraft()
     }
     DisposableEffect(drafts) { onDispose { drafts.store.flush() } }
@@ -1454,8 +1500,8 @@ internal fun submitNewSession(
         val (startOpts, candidateId, pickedOpts, usedConfig) = preparedController.optionsForStart(
             h, latestKey, agentId, draftProvider, roleRef, hints,
         )
-        val mode = form.manualMode
-        if (composeKind == ComposeKind.Session && mode != null && startOpts[mode.first] != mode.second) {
+        val mode = form.draftMode()?.takeIf { it.agentId == agentId }
+        if (composeKind == ComposeKind.Session && mode != null && startOpts[mode.optionId] != mode.value) {
             form.showUnavailableMode(resolveNewSessionComposerPills(usedConfig, agentId, selectedAgent.name))
             form.submitting = false
             return@launch
