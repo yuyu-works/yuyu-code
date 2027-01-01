@@ -390,10 +390,16 @@ export struct DesktopShortcutEditor {
     }.width('100%');
   }
 
+  private tabLabel(index: number): string {
+    if (index === 0) return this.words().lettersAndNumbers;
+    if (index === 1) return this.words().functionKeys;
+    return this.words().otherKeys;
+  }
+
   @Builder
-  private KeyTab(index: number, label: string) {
+  private KeyTab(index: number) {
     Column() {
-      Text(label)
+      Text(this.tabLabel(index))
         .fontSize(13.5).minFontSize(9).maxFontSize(13.5).maxFontScale(1.25)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .fontWeight(this.tab === index ? FontWeight.Bold : FontWeight.Normal)
@@ -403,7 +409,7 @@ export struct DesktopShortcutEditor {
         .backgroundColor(this.tab === index ? this.palette.raised : Color.Transparent);
     }
     .layoutWeight(1).height('100%').padding(3)
-    .accessibilityGroup(true).accessibilityText(label).accessibilitySelected(this.tab === index)
+    .accessibilityGroup(true).accessibilityText(this.tabLabel(index)).accessibilitySelected(this.tab === index)
     .onClick((): void => { this.tab = index; });
   }
 
@@ -477,9 +483,9 @@ export struct DesktopShortcutEditor {
           Text(this.words().thenPress).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.ink2)
             .width('100%').padding({ left: 4, top: 14, bottom: 8 });
           Row() {
-            this.KeyTab(0, this.words().lettersAndNumbers);
-            this.KeyTab(1, this.words().functionKeys);
-            this.KeyTab(2, this.words().otherKeys);
+            this.KeyTab(0);
+            this.KeyTab(1);
+            this.KeyTab(2);
           }.width('100%').height(48).borderRadius(14).backgroundColor(this.palette.hover);
           if (this.tab === 0) {
             this.LettersGrid();

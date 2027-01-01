@@ -91,16 +91,16 @@ export struct DesktopShortcutFace {
   }
 
   @Builder
-  private MacFitted(fitted: CompactMacFace) {
-    if (fitted.stacked) {
+  private MacFitted() {
+    if (this.macFace().stacked) {
       Column({ space: 1 }) {
         Row({ space: this.gap }) {
           ForEach(this.macModifiers(), (mod: RemoteDesktopModifier) => {
-            YuyuIcon({ icon: 'mac-' + mod, iconSize: fitted.iconSize, tint: this.tint });
-          }, (mod: RemoteDesktopModifier): string => mod + ':' + fitted.iconSize);
+            YuyuIcon({ icon: 'mac-' + mod, iconSize: this.macFace().iconSize, tint: this.tint });
+          }, (mod: RemoteDesktopModifier): string => mod + ':' + this.macFace().iconSize);
         }.alignItems(VerticalAlign.Center);
         Text(this.macMainFace())
-          .fontSize(this.fontSize * fitted.textScale).maxFontScale(this.maxFontScale)
+          .fontSize(this.fontSize * this.macFace().textScale).maxFontScale(this.maxFontScale)
           .fontWeight(this.fontWeight).fontColor(this.tint)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Clip })
           .textAlign(this.textAlign);
@@ -108,10 +108,10 @@ export struct DesktopShortcutFace {
     } else {
       Row({ space: this.gap }) {
         ForEach(this.macModifiers(), (mod: RemoteDesktopModifier) => {
-          YuyuIcon({ icon: 'mac-' + mod, iconSize: fitted.iconSize, tint: this.tint });
-        }, (mod: RemoteDesktopModifier): string => mod + ':' + fitted.iconSize);
+          YuyuIcon({ icon: 'mac-' + mod, iconSize: this.macFace().iconSize, tint: this.tint });
+        }, (mod: RemoteDesktopModifier): string => mod + ':' + this.macFace().iconSize);
         Text(this.macMainFace())
-          .fontSize(this.fontSize * fitted.textScale).maxFontScale(this.maxFontScale)
+          .fontSize(this.fontSize * this.macFace().textScale).maxFontScale(this.maxFontScale)
           .fontWeight(this.fontWeight).fontColor(this.tint)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Clip })
           .textAlign(this.textAlign);
@@ -120,22 +120,22 @@ export struct DesktopShortcutFace {
   }
 
   @Builder
-  private WindowsFitted(fitted: FittedWindowsFace) {
-    if (fitted.lines.length <= 1) {
-      Text(fitted.lines.length === 1 ? fitted.lines[0] : '')
-        .fontSize(this.fontSize * fitted.textScale).maxFontScale(this.maxFontScale)
+  private WindowsFitted() {
+    if (this.windowsFace().lines.length <= 1) {
+      Text(this.windowsFace().lines.length === 1 ? this.windowsFace().lines[0] : '')
+        .fontSize(this.fontSize * this.windowsFace().textScale).maxFontScale(this.maxFontScale)
         .fontWeight(this.fontWeight).fontColor(this.tint)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Clip })
         .textAlign(this.textAlign);
     } else {
       Column({ space: 1 }) {
-        ForEach(fitted.lines, (line: string) => {
+        ForEach(this.windowsFace().lines, (line: string) => {
           Text(line)
-            .fontSize(this.fontSize * fitted.textScale).maxFontScale(this.maxFontScale)
+            .fontSize(this.fontSize * this.windowsFace().textScale).maxFontScale(this.maxFontScale)
             .fontWeight(this.fontWeight).fontColor(this.tint)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Clip })
             .textAlign(this.textAlign);
-        }, (line: string, index: number): string => index + ':' + line + ':' + fitted.textScale);
+        }, (line: string, index: number): string => index + ':' + line + ':' + this.windowsFace().textScale);
       }.alignItems(this.columnAlign());
     }
   }
@@ -143,7 +143,7 @@ export struct DesktopShortcutFace {
   build() {
     if (this.os === 'mac') {
       if (!this.singleLine && this.maxWidth > 0) {
-        this.MacFitted(this.macFace());
+        this.MacFitted();
       } else {
         Row({ space: this.gap }) {
           ForEach(this.macModifiers(), (mod: RemoteDesktopModifier) => {
@@ -156,7 +156,7 @@ export struct DesktopShortcutFace {
         }.alignItems(VerticalAlign.Center);
       }
     } else if (!this.singleLine && this.maxWidth > 0) {
-      this.WindowsFitted(this.windowsFace());
+      this.WindowsFitted();
     } else {
       Text(desktopShortcutSymbol(this.language, 'windows', this.item))
         .fontSize(this.fontSize).maxFontScale(this.maxFontScale)

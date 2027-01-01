@@ -191,20 +191,20 @@ export struct DesktopShortcutStrip {
   }
 
   @Builder
-  private Keys(widths: number[]) {
+  private Keys() {
     ForEach(this.items, (item: RemoteDesktopShortcut, index: number) => {
-      this.Key(item, this.vertical ? DESKTOP_HAND_SIDE_WIDTH : widths[index]);
+      this.Key(item, this.vertical ? DESKTOP_HAND_SIDE_WIDTH : this.widths()[index]);
     }, (item: RemoteDesktopShortcut, index: number): string =>
       this.language + this.os + this.supportsLiteral + this.vertical + this.textScale +
-      (this.vertical ? DESKTOP_HAND_SIDE_WIDTH : widths[index]) + JSON.stringify(item));
+      (this.vertical ? DESKTOP_HAND_SIDE_WIDTH : this.widths()[index]) + JSON.stringify(item));
   }
 
   build() {
     Scroll() {
       if (this.vertical) {
-        Column({ space: 6 }) { this.Keys([]); }
+        Column({ space: 6 }) { this.Keys(); }
       } else {
-        Row({ space: 6 }) { this.Keys(this.widths()); }.padding({ left: 8, right: 8 })
+        Row({ space: 6 }) { this.Keys(); }.padding({ left: 8, right: 8 })
       }
     }.width('100%').height('100%').scrollable(this.vertical ? ScrollDirection.Vertical : ScrollDirection.Horizontal)
     .align(this.vertical ? Alignment.Top : Alignment.Start).scrollBar(BarState.Off).clip(true);
