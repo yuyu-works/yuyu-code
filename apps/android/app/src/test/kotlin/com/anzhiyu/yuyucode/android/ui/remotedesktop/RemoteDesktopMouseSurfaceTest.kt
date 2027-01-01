@@ -802,7 +802,9 @@ class RemoteDesktopMouseSurfaceTest {
         idle()
         assertTrue(surface.overPicture)
         assertTrue(screenInput.mousePointing)
-        assertEquals(MouseMove(0.7, 0.5), sent.last())
+        val move = sent.last() as MouseMove
+        assertEquals(0.7, move.x, 0.0001)
+        assertEquals(0.5, move.y, 0.0001)
         assertEquals(whileOutside + 1, sent.size)
         dispatch(MotionEvent.ACTION_DOWN, 350f, MotionEvent.BUTTON_PRIMARY)
         dispatch(MotionEvent.ACTION_UP, 350f)

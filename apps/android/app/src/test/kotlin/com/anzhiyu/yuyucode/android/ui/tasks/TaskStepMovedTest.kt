@@ -50,10 +50,10 @@ class TaskStepMovedTest {
         "needs":[{"kind":"review","stepId":"plan","roundId":"r$round"}]}"""
     }
 
-    private fun LargeTextAndNarrowLayoutTest.Scene.hasText(words: String): Boolean =
+    private fun LargeTextAndNarrowLayoutTest.Scene.hasWords(words: String): Boolean =
         textNodes().values.any { words in it.layoutInput.text.text }
 
-    private fun LargeTextAndNarrowLayoutTest.Scene.shows(round: Int): Boolean = hasText("Draft $round")
+    private fun LargeTextAndNarrowLayoutTest.Scene.shows(round: Int): Boolean = hasWords("Draft $round")
 
     private fun LargeTextAndNarrowLayoutTest.Scene.approve() = clickableAncestor(findTextNode("Approve").first)
 

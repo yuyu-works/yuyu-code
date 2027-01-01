@@ -836,14 +836,14 @@ class WorkflowTaskRecoveryTest {
         val held = taskWith("raw_review", "Code review", StepState.WAITING, HeldByUser.TALKING, error = false)
         assertEquals(
             "Code review",
-            resolveWorkflowStepTrayState(held, "sess-review", view = null)?.stepName,
+            resolveWorkflowStepTrayState(held, "sess-review", sessionTaskRef = null, view = null)?.stepName,
         )
         assertEquals("Code review", resolveActiveWorkflowStepName(held, view = null))
 
         val heldBlank = taskWith("", "   ", StepState.WAITING, HeldByUser.TALKING, error = false)
         assertEquals(
             "review",
-            resolveWorkflowStepTrayState(heldBlank, "sess-review", view = null)?.stepName,
+            resolveWorkflowStepTrayState(heldBlank, "sess-review", sessionTaskRef = null, view = null)?.stepName,
         )
         assertEquals("review", resolveActiveWorkflowStepName(heldBlank, view = null))
 

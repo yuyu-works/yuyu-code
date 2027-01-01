@@ -129,6 +129,12 @@ class BotRenameHostEventsTest {
             host = liveHost
             dispatcher.scheduler.runCurrent()
 
+            @Suppress("UNCHECKED_CAST")
+            val registered = AppModel::class.java.getDeclaredField("hostModels")
+                .apply { isAccessible = true }
+                .get(app) as MutableMap<String, HostModel>
+            registered[liveHost.id] = liveHost
+
             val epoch = liveHost.state.value.connectionEpoch
             runBlocking {
                 liveHost.loadBotChats(BOT_ID, createdAt = 1.0, connectionEpoch = epoch, archived = false)

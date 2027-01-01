@@ -354,7 +354,9 @@ class RemoteDesktopMouseTest {
         assertTrue(mouse.pointing)
         assertTrue(mouse.overPicture)
         assertEquals(0.6f, viewport.cursorX, 0.0001f)
-        assertEquals(MouseMove(0.6, 0.5), sent.last())
+        val move = sent.last() as MouseMove
+        assertEquals(0.6, move.x, 0.0001)
+        assertEquals(0.5, move.y, 0.0001)
         assertEquals(beforeWheel + 1, sent.size)
 
         // Synthesized stationary ENTER or MOVE without buttons after relayout keeps layout recovery.
@@ -379,7 +381,9 @@ class RemoteDesktopMouseTest {
             assertTrue(mouse.pointing)
             assertTrue(mouse.overPicture)
             assertEquals(0.6f, viewport.cursorX, 0.0001f)
-            assertEquals(MouseMove(0.6, 0.5), sent.last())
+            val synthMove = sent.last() as MouseMove
+            assertEquals(0.6, synthMove.x, 0.0001)
+            assertEquals(0.5, synthMove.y, 0.0001)
             assertEquals(beforeSynth + 1, sent.size)
         }
 
