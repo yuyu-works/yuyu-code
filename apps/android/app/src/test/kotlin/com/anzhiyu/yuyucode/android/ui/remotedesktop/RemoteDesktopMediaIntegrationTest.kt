@@ -658,7 +658,10 @@ class RemoteDesktopMediaIntegrationTest {
         )))
         pump { state.canWake(false) }
         lockAfter(sequence)
-        assertTrue(state.canWake(false))
+        // A sequenced lock replaces the sleep notice, but the capture boundary still applies.
+        assertFalse(state.canWake(false))
+        assertTrue(state.waitingForLockPicture)
+        assertNull(state.pictureNotice)
         media(key = true, capturedUs = lastCapture)
         media(key = true)
         pump { codec.queuedInputs.lastOrNull()?.presentationTimeUs == ui.testScheduler.currentTime * 1_000 + sequence }

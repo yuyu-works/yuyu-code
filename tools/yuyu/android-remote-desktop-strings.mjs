@@ -1,3 +1,5 @@
+import { MAC_CONTROL, MAC_SCREEN } from './ios-strings.mjs'
+
 // The viewer can offer different actions while waiting for a picture.
 export const DESKTOP_PICTURE_TEXT = [
   ['Wake', '唤醒'],
@@ -10,9 +12,10 @@ export const DESKTOP_PICTURE_TEXT = [
     '那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。',
   ],
   [
-    'That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.',
-    '那台电脑没有给录屏或辅助功能权限。请在它的系统设置里打开，再重试。',
+    `That computer hasn’t allowed Screen Recording or Accessibility. In its System Settings, allow Yuyu Code under ${MAC_SCREEN.en} and ${MAC_CONTROL.en}, then retry.`,
+    `那台电脑没有给录屏或辅助功能权限。请在它的系统设置里，为鱼鱼 Code 打开${MAC_SCREEN.zh}和${MAC_CONTROL.zh}，再重试。`,
   ],
+  ['Screen recording or control permission was revoked', '录屏或控制权限已被收回'],
   [
     'That computer can’t capture its screen right now. Retrying automatically.',
     '那台电脑暂时抓不到画面，正在自动重试。',
@@ -20,6 +23,7 @@ export const DESKTOP_PICTURE_TEXT = [
 ]
 
 export const OLD_PICTURE_KEYS = [
+  'That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.',
   'Screen Recording or Accessibility permission was revoked on the computer.',
   'Host display is asleep and could not be woken.',
   'No active display is available on the host computer.',

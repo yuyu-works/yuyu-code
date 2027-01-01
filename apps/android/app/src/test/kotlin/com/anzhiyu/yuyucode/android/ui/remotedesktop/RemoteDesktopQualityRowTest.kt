@@ -56,14 +56,15 @@ class RemoteDesktopQualityRowTest {
                 checkRow(false)
             }
             // The replacement streams may already be live while the old image is still on screen.
-            state.value = state.value.copy(phase = Phase.Live, reconnecting = true, hasRenderedVideo = true)
-            checkRow(false)
-            state.value = state.value.copy(reconnecting = false)
-            checkRow(true)
-            assertEquals(
-                listOf(RemoteDesktopQuality.SMOOTH, RemoteDesktopQuality.AUTO, RemoteDesktopQuality.CRISP, RemoteDesktopQuality.NATIVE),
-                taps,
-            )
+            for (waiting in listOf(true, false)) {
+                state.value = state.value.copy(phase = Phase.Live, reconnecting = waiting, hasRenderedVideo = true)
+                taps.clear()
+                checkRow(true)
+                assertEquals(
+                    listOf(RemoteDesktopQuality.SMOOTH, RemoteDesktopQuality.AUTO, RemoteDesktopQuality.CRISP, RemoteDesktopQuality.NATIVE),
+                    taps,
+                )
+            }
         }
     }
 
