@@ -226,6 +226,229 @@ test('mouse readiness requires a presented picture from the current display, eve
   assert.equal(f.state.hasPicture, true);
 });
 
+for (const [mode, order] of [
+  ['control', ['empty', 'sleep']],
+  ['control', ['empty', 'sleep', 'old lock']],
+  ['control', ['sleep', 'empty', 'old lock']],
+  ['control', ['empty', 'lock', 'sleep']],
+  ['view', ['empty', 'sleep', 'old lock']],
+]) {
+  test('sleep with no listed display in ' + mode + ': ' + order.join(', '), async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    f.control('session.ready', { mode, activeDisplayIndex: 0, displays });
+    f.video(1);
+    f.presented();
+    const prior = f.presented;
+    const wake = keyEvent('ShiftLeft', 'press');
+    const inputs = () => f.messages.filter(m => m.type === 'input').map(m => m.event);
+    for (const step of order) {
+      if (step === 'empty') f.emit('status', { status: { ...ready, displays: [] } });
+      if (step === 'sleep') f.control('notice', { code: 'display_asleep' });
+      if (step === 'lock') f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+      if (step === 'old lock') f.control('notice', { code: 'screen_locked' });
+    }
+    f.now += 20000;
+    t.mock.timers.tick(20000);
+    assert.notEqual(f.state.phase, 'stopped');
+    assert.equal(f.state.notice, 'display_asleep');
+    assert.equal(f.state.awaitingWake, mode === 'control');
+    f.video(20002);
+    prior();
+    assert.equal(f.state.hasPicture, false);
+    assert.deepEqual(f.packets.map(p => p.seq), [1]);
+    for (const event of [enterKey, move, buttonEvent('click'), { ...wake, modifiers: ['meta'] }, wake]) f.viewer.input(event);
+    await setImmediate();
+    assert.deepEqual(inputs(), mode === 'control' ? [wake] : []);
+    f.control('notice', { code: 'no_active_display' });
+    assert.equal(f.state.notice, 'no_active_display');
+    assert.equal(f.state.awaitingWake, false);
+    f.control('notice', { code: 'display_asleep' });
+    assert.equal(f.state.notice, 'no_active_display');
+    f.viewer.input(wake);
+    f.viewer.input(move);
+    await setImmediate();
+    assert.deepEqual(inputs(), mode === 'control' ? [wake] : []);
+    f.control('displays.changed', { activeDisplayIndex: 0, displays });
+    f.video(20003);
+    f.viewer.input(enterKey);
+    assert.deepEqual(inputs(), mode === 'control' ? [wake] : []);
+    f.presented();
+    f.viewer.input(enterKey);
+    assert.deepEqual(inputs(), mode === 'control' ? [wake, enterKey] : []);
+  });
+}
+
+for (const [mode, lockFirst, numbered] of [
+  ['control', false, true], ['view', false, false], ['control', true, false], ['view', true, true],
+]) {
+  test('confirmed display loss survives a ' + (numbered ? 'numbered' : 'legacy') +
+    ' lock ' + (lockFirst ? 'before' : 'after') + ' removal in ' + mode, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    f.control('session.ready', { mode, activeDisplayIndex: 0, displays });
+    f.video(1);
+    f.presented();
+    const lock = () => f.control('notice', { code: 'screen_locked', afterSeq: numbered ? 7 : undefined });
+    if (lockFirst) lock();
+    f.control('notice', { code: 'no_active_display' });
+    if (!lockFirst) lock();
+    assert.equal(f.state.notice, 'no_active_display');
+    assert.equal(f.state.screenLocked, true);
+    f.control('notice', { code: 'screen_unlocked' });
+    f.now += 30000;
+    t.mock.timers.tick(30000);
+    assert.notEqual(f.state.phase, 'stopped');
+    assert.equal(f.state.notice, 'no_active_display');
+    assert.equal(f.state.awaitingWake, false);
+    assert.equal(f.state.lockCover, true);
+    f.control('displays.changed', { activeDisplayIndex: 0, displays });
+    assert.equal(f.state.notice, '');
+    f.video(30002);
+    f.viewer.input(enterKey);
+    assert.equal(f.state.lockCover, true);
+    assert.ok(!f.messages.some(m => m.type === 'input'));
+    f.presented();
+    assert.equal(f.state.hasPicture, true);
+    assert.equal(f.state.lockCover, false);
+  });
+}
+
+test('a screen saver behind the no-display card still defers recovery after reattachment', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+  f.control('notice', { code: 'no_active_display' });
+  f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+  f.control('notice', { code: 'screen_saver_active' });
+  assert.equal(f.state.notice, 'no_active_display');
+  f.control('displays.changed', { activeDisplayIndex: 0, displays });
+  assert.equal(f.state.notice, 'screen_locked');
+  assert.equal(f.state.lockCover, true);
+  assert.equal(requests(), 0);
+  f.control('notice', { code: 'screen_saver_cleared' });
+  assert.equal(requests(), 1);
+  f.video(2);
+  f.presented();
+  assert.equal(f.state.lockCover, false);
+  assert.equal(f.state.screenLocked, true);
+});
+
+for (const report of ['status', 'displays.changed']) {
+  for (const codec of ['jpeg', 'h264']) {
+    for (const early of [true, false]) {
+      const order = early ? 'before' : 'after';
+      test('picture recovery: static ' + codec + ' wakes ' + order + ' ' + report, async t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const f = await binary(t);
+        const step = (ms = 1600) => { f.now += ms; t.mock.timers.tick(ms); };
+        const list = rows => {
+          if (report === 'status') f.emit('status', { status: { ...ready, displays: rows } });
+          else f.control('displays.changed', { activeDisplayIndex: 0, displays: rows });
+        };
+        const picture = seq => {
+          if (codec === 'h264') f.video(seq - 1, 0, 'config');
+          f.video(seq, 0, codec === 'jpeg' ? 'jpeg' : 'key');
+        };
+        const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+        f.ready();
+        picture(2);
+        f.presented();
+        const old = f.presented;
+        step();
+        list([]);
+        f.control('notice', { code: 'display_asleep' });
+        const wake = keyEvent('ShiftLeft', 'press');
+        f.viewer.input(wake);
+        const before = f.packets.length;
+        step();
+        if (early) picture(4000);
+        assert.equal(f.packets.length, before);
+        assert.equal(requests(), 0);
+        step();
+        list(displays);
+        list(displays);
+        assert.equal(requests(), 1);
+        assert.equal(f.state.notice, 'display_asleep');
+        assert.equal(f.state.awaitingWake, true);
+        step(21000);
+        assert.equal(f.state.phase, 'opening');
+        assert.equal(requests(), 1);
+        assert.ok(!f.messages.some(m => m.type === 'video.pause'));
+        // A static desktop only repeats the lost picture in response to the request.
+        if (!early || requests()) picture(30000);
+        old();
+        f.viewer.input(enterKey);
+        assert.equal(f.state.hasPicture, false);
+        assert.equal(f.state.notice, 'display_asleep');
+        assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [wake]);
+        f.presented();
+        assert.equal(f.state.notice, '');
+        assert.equal(f.state.hasPicture, true);
+        assert.equal(f.state.awaitingWake, false);
+        step(21000);
+        assert.equal(f.state.phase, 'live');
+        assert.equal(requests(), 1);
+      });
+    }
+  }
+}
+
+for (const lane of [true, false]) {
+  for (const lockFirst of [true, false]) {
+    const route = lane ? 'rd/control' : 'RPC';
+    test('static legacy lock on ' + route + (lockFirst ? ' before sleep' : ' after sleep'), async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const f = lane ? await binary(t) : fixture(t);
+      if (lane) f.ready();
+      else await f.start();
+      const step = ms => { f.now += ms; t.mock.timers.tick(ms); };
+      const list = rows => lane ? f.control('displays.changed', { activeDisplayIndex: 0, displays: rows }) :
+        f.emit('status', { status: { ...ready, displays: rows } });
+      const notice = code => lane ? f.control('notice', { code }) : f.emit('notice', { code });
+      const requests = () => lane ? f.messages.filter(m => m.type === 'video.requestKeyframe').length :
+        f.sent('requestKeyframe').length;
+      const picture = lane ? f.video : f.frame;
+      picture(1);
+      f.presented();
+      step(1600);
+      list([]);
+      notice(lockFirst ? 'screen_locked' : 'display_asleep');
+      notice(lockFirst ? 'display_asleep' : 'screen_locked');
+      const stale = f.presented;
+      const wake = keyEvent('ShiftLeft', 'press');
+      f.viewer.input(wake);
+      step(1600);
+      picture(8001);
+      assert.deepEqual(f.packets.map(p => p.seq), [1]);
+      assert.equal(requests(), 0);
+      step(1600);
+      list(displays);
+      list(displays);
+      assert.equal(requests(), 1);
+      assert.equal(f.state.notice, 'display_asleep');
+      assert.equal(f.state.lockCover, true);
+      step(21000);
+      assert.equal(requests(), 1);
+      picture(30000);
+      stale();
+      f.viewer.input(enterKey);
+      assert.equal(f.state.lockCover, true);
+      assert.equal(f.state.hasPicture, false);
+      const inputs = lane ? f.messages.filter(m => m.type === 'input') : f.sent('input');
+      assert.deepEqual(inputs.map(m => m.event), [wake]);
+      f.presented();
+      assert.equal(f.state.hasPicture, true);
+      assert.equal(f.state.lockCover, false);
+      assert.equal(f.state.screenLocked, true);
+      assert.equal(f.state.notice, '');
+      assert.equal(requests(), 1);
+    });
+  }
+}
+
 for (const source of ['status', 'displays.changed', 'session.ready']) {
   test('empty display list from ' + source + ' retires held and queued input without inventing a notice', async t => {
     const f = await binary(t);
@@ -485,12 +708,316 @@ test('a display-list update takes priority over an older selection reply', async
   assert.equal(f.state.screen, 0);
 });
 
-test('permission loss and disconnect release the binding exactly once and drop further input and video', async t => {
-  for (const reason of ['permission', 'disconnected']) {
+for (const [reason, statusFirst] of [
+  ['recording', true], ['recording', false], ['empty', true], ['empty', false], ['accessibility', true],
+]) {
+  test('permission after a live picture: ' + reason + ', ' + (statusFirst ? 'status' : 'notice') + ' first', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    f.ready();
+    f.video(1);
+    f.presented();
+    const status = () => f.emit('status', { status: {
+      ...ready, permissionsReady: false, displays: reason === 'empty' ? [] : displays,
+      permissions: { screenRecording: reason !== 'recording', accessibility: reason === 'recording' },
+    } });
+    if (statusFirst) {
+      status();
+      if (reason !== 'accessibility') assert.equal(f.state.issue, 'permission');
+    }
+    f.control('notice', { code: 'permission_lost' });
+    if (!statusFirst) status();
+    if (reason === 'accessibility') {
+      f.video(2);
+      assert.equal(f.state.notice, 'permission_lost');
+      f.viewer.dismissPermission();
+      assert.equal(f.state.notice, '');
+      assert.equal(f.state.hasPicture, true);
+      assert.deepEqual(f.packets.map(p => p.seq), [1, 2]);
+      return;
+    }
+    assert.equal(f.state.phase, 'stopped');
+    assert.equal(f.state.issue, 'permission');
+    assert.equal(f.state.hasPicture, false);
+    f.viewer.dismissPermission();
+    f.viewer.input(buttonEvent('click'));
+    f.viewer.selectDisplay(1);
+    f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+    f.control('notice', { code: 'screen_unlocked' });
+    t.mock.timers.tick(16000);
+    assert.equal(f.state.issue, 'permission');
+    assert.ok(!f.messages.some(m => ['input', 'session.selectDisplay', 'video.requestKeyframe'].includes(m.type)));
+    assert.equal(f.disposed, 1);
+  });
+}
+
+async function permissionLane(t, status, before = 0) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.answers.status = status;
+  f.deny = () => f.control('notice', { viewerId: undefined, code: 'permission_lost', message: 'Permission lost' });
+  f.tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+  f.requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+  f.tick(before);
+  f.deny();
+  return f;
+}
+
+test('pending denial releases held inputs and discards the paste queue without replay', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.viewer.input(keyEvent('ShiftLeft', 'down'));
+  f.viewer.input(buttonEvent('down'));
+  const read = Promise.withResolvers();
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.input(enterKey);
+  const status = Promise.withResolvers();
+  f.answers.status = () => status.promise;
+  const start = f.messages.length;
+  f.control('notice', { code: 'permission_lost' });
+  f.viewer.dismissPermission();
+  f.viewer.input(buttonEvent('click'));
+  f.viewer.input(enterKey);
+  f.viewer.input({ kind: 'wheel', deltaX: 0, deltaY: 20 });
+  f.video(2);
+  f.viewer.input(enterKey);
+  await setImmediate();
+  const sent = () => f.messages.slice(start).filter(m => m.type.startsWith('input'));
+  assert.deepEqual(sent().map(m => m.type), ['input.releaseAll']);
+  f.presented();
+  read.resolve({ text: 'stale', shareable: false });
+  status.resolve({ permissions: { screenRecording: true, accessibility: false } });
+  await setImmediate();
+  assert.equal(sent().length, 1);
+  f.viewer.input(enterKey);
+  assert.deepEqual(sent().map(m => m.event), [undefined, enterKey]);
+});
+
+test('rd/control permission: recording revoked after the first draw, no main-link push', async t => {
+  const f = await permissionLane(t, () => ({
+    ...ready, permissionsReady: false, permissions: { screenRecording: false, accessibility: true },
+  }));
+  await setImmediate();
+  assert.equal(f.state.issue, 'permission');
+  assert.equal(f.state.phase, 'stopped');
+  assert.equal(f.state.hasPicture, false);
+  f.tick(16000);
+  assert.equal(f.requests(), 0);
+  assert.equal(f.disposed, 1);
+
+  // Restore the previous dial before installing the replacement viewer's mock.
+  t.mock.restoreAll();
+  f.choices.openedByUser();
+  const restored = await binary(t, f.choices);
+  restored.ready();
+  restored.video(1);
+  restored.presented();
+  assert.equal(restored.state.hasPicture, true);
+  assert.equal(restored.state.notice, '');
+});
+
+test('rd/control permission: accessibility alone leaves the stream and dismissible banner live', async t => {
+  const f = await permissionLane(t, () => ({
+    ...ready, permissionsReady: false, permissions: { screenRecording: true, accessibility: false },
+  }));
+  await setImmediate();
+  assert.equal(f.sent('status').length, 2);
+  f.tick(1500);
+  assert.equal(f.requests(), 1);
+  f.video(2);
+  f.presented();
+  assert.equal(f.state.notice, 'permission_lost');
+  assert.equal(f.state.hasPicture, true);
+  f.viewer.dismissPermission();
+  f.tick(15000);
+  assert.equal(f.state.notice, '');
+  assert.equal(f.state.phase, 'live');
+  assert.equal(f.requests(), 1);
+});
+
+test('rd/control permission: a restored picture beats a late denial from the main link', async t => {
+  const status = Promise.withResolvers();
+  const f = await permissionLane(t, () => status.promise);
+  const previous = f.presented;
+  f.tick(1500);
+  f.video(2);
+  assert.notEqual(f.presented, previous);
+  f.presented();
+  status.resolve({ ...ready, permissionsReady: false, permissions: { screenRecording: false, accessibility: true } });
+  await setImmediate();
+  f.tick(16000);
+  assert.equal(f.state.phase, 'live');
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.requests(), 1);
+  f.deny();
+  await setImmediate();
+  assert.equal(f.state.issue, 'permission');
+});
+
+test('rd/control permission: offline status and unpresented packets cannot keep a frozen picture alive', async t => {
+  const f = await permissionLane(t, () => { throw new Error('offline'); });
+  await setImmediate();
+  const oldDraw = f.presented;
+  f.tick(1500);
+  f.video(2, 1);
+  f.video(3, 0, 'config');
+  f.control('notice', { code: 'display_ready' });
+  f.tick(2500);
+  f.deny();
+  f.viewer.dismissPermission();
+  f.video(4);
+  oldDraw();
+  f.tick(10999);
+  assert.equal(f.state.phase, 'live');
+  assert.equal(f.requests(), 2);
+  assert.equal(f.sent('status').length, 2);
+  f.tick(1);
+  assert.equal(f.state.issue, 'permission');
+  assert.equal(f.state.hasPicture, false);
+});
+
+test('rd/control permission: a pending check belongs only to the picture that was visible', async t => {
+  const status = Promise.withResolvers();
+  const f = await permissionLane(t, () => status.promise);
+  f.video(2);
+  const lateDraw = f.presented;
+  assert.equal(f.sent('status').length, 2);
+  f.control('notice', { code: 'screen_locked' });
+  status.resolve({ ...ready, permissionsReady: false, permissions: { screenRecording: true, accessibility: false } });
+  await setImmediate();
+  lateDraw();
+  f.tick(16000);
+  assert.equal(f.state.phase, 'live');
+  assert.equal(f.state.lockCover, true);
+  f.control('notice', { code: 'screen_unlocked' });
+  lateDraw();
+  f.tick(15000);
+  assert.equal(f.state.issue, 'timeout');
+});
+
+test('rd/control permission: a lock-screen picture can freeze too, but only expires after unlock', async t => {
+  const f = await permissionLane(t, () => { throw new Error('offline'); });
+  f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+  f.video(2);
+  f.presented();
+  f.deny();
+  f.viewer.dismissPermission();
+  f.tick(20000);
+  assert.equal(f.state.phase, 'live');
+  f.control('notice', { code: 'screen_unlocked' });
+  f.tick(14999);
+  assert.equal(f.state.phase, 'live');
+  f.tick(1);
+  assert.equal(f.state.issue, 'permission');
+});
+
+for (const queued of [true, false]) {
+  test('rd/control permission: a capture failure that recovers restarts the check, queued=' + queued, async t => {
+    for (const recovers of [true, false]) {
+      const f = await permissionLane(t, () => { throw new Error('offline'); });
+      const inputs = () => f.messages.filter(m => m.type === 'input').length;
+      if (queued) f.video(2);
+      f.control('notice', { code: 'capture_failed' });
+      if (queued) f.presented();
+      f.tick(20000);
+      assert.equal(f.state.phase, 'live');
+      f.control('notice', { code: 'display_ready' });
+      f.viewer.input(enterKey);
+      assert.equal(inputs(), 0);
+      const before = f.requests();
+      f.tick(1500);
+      assert.equal(f.requests(), before + 1);
+      if (recovers) {
+        f.video(30000);
+        f.presented();
+        f.viewer.input(enterKey);
+        assert.equal(inputs(), 1);
+      }
+      f.tick(13500);
+      assert.equal(f.state.phase, recovers ? 'live' : 'stopped');
+      if (!recovers) assert.equal(f.state.issue, 'permission');
+      t.mock.restoreAll();
+      t.mock.timers.reset();
+    }
+  });
+}
+
+for (const end of ['denied', 'fresh picture', 'nothing']) {
+  test('rd/control permission: a picture from before the check only lifts an old lock, then ' + end, async t => {
+    const status = Promise.withResolvers();
+    const f = await permissionLane(t, () => status.promise, 1000);
+    const inputs = () => f.messages.filter(m => m.type === 'input').length;
+    f.control('notice', { code: 'screen_locked' });
+    f.tick(500);
+    f.video(2, 0, 'jpeg', 500000);
+    f.presented();
+    assert.equal(f.state.lockCover, false);
+    assert.equal(f.state.hasPicture, true);
+    f.viewer.input(enterKey);
+    assert.equal(inputs(), 0);
+    if (end === 'denied') {
+      status.resolve({ ...ready, permissionsReady: false, permissions: { screenRecording: false } });
+      await setImmediate();
+      assert.equal(f.state.issue, 'permission');
+      return;
+    }
+    status.reject(new Error('offline'));
+    await setImmediate();
+    f.tick(20000);
+    assert.equal(f.state.phase, 'live');
+    f.control('notice', { code: 'screen_unlocked' });
+    f.tick(1500);
+    if (end === 'fresh picture') {
+      f.video(3, 0, 'jpeg', 22000000);
+      f.presented();
+      f.viewer.input(enterKey);
+      assert.equal(inputs(), 1);
+    }
+    f.tick(13500);
+    assert.equal(f.state.phase, end === 'nothing' ? 'stopped' : 'live');
+    if (end === 'nothing') assert.equal(f.state.issue, 'permission');
+  });
+}
+
+test('live permission loss keeps video running and can be dismissed even when status arrives first', async t => {
+  for (const statusFirst of [false, true]) {
     const f = fixture(t);
     await f.start();
     f.frame(1);
     f.presented();
+    if (statusFirst) f.emit('status', { status: { ...ready, permissionsReady: false } });
+    f.emit('notice', { code: 'permission_lost' });
+    assert.equal(f.state.notice, 'permission_lost');
+    assert.equal(f.state.phase, 'live');
+    assert.equal(f.state.hasPicture, true);
+    f.frame(2);
+    assert.deepEqual(f.packets.map(p => p.seq), [1, 2]);
+    f.viewer.dismissPermission();
+    assert.equal(f.state.notice, '');
+    assert.equal(f.disposed, 0);
+    f.emit('notice', { code: 'permission_lost' });
+    assert.equal(f.state.notice, 'permission_lost');
+    f.emit('notice', { code: 'display_asleep' });
+    f.viewer.dismissPermission();
+    assert.equal(f.state.notice, 'display_asleep');
+    f.emit('notice', { code: 'permission_lost' });
+    assert.equal(f.state.issue, 'permission');
+    assert.equal(f.state.phase, 'stopped');
+  }
+});
+
+test('permission loss before a draw and disconnect release the binding once and drop further input and video', async t => {
+  for (const reason of ['permission', 'disconnected']) {
+    const f = fixture(t);
+    await f.start();
+    f.frame(1);
+    if (reason !== 'permission') f.presented();
     if (reason === 'permission') f.emit('notice', { code: 'permission_lost' });
     else f.emit('closed');
     const sent = f.calls.length;
@@ -592,7 +1119,7 @@ function offerLane(t, connect) {
 }
 
 // Keep the real binary session, packet decoders and input gate. Replace only the dialed lane.
-async function binary(t, choices, modern = false, hostAnswers, route = 'p2p', node, statusDisplays) {
+async function binary(t, choices, modern = false, hostAnswers, route = 'p2p', node, statusDisplays, early = []) {
   const f = fixture(t, 'cloud', '1.1.1', choices);
   if (statusDisplays !== undefined) f.answers.status = () => ({ ...ready, displays: statusDisplays });
   f.binding.link.features = [DATA_LANE_FEATURE, ...(modern ? ['remote-desktop-replaces'] : [])];
@@ -613,6 +1140,11 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p', no
           f.id = config.meta.viewerId;
         }
         assert.equal(config.meta.viewerId, f.id);
+        if (channel === 'rd/video') {
+          for (const message of early) {
+            streams.get('rd/control')(encodeRemoteDesktopControlMessage({ viewerId: f.id, ...message }));
+          }
+        }
         return {
           onData(callback) { streams.set(channel, callback); },
           onEnd(callback) { f.end = callback; },
@@ -659,6 +1191,83 @@ test('a host without separate video keeps playing an unlisted active display unt
   f.viewer.selectDisplay(0);
   await setImmediate();
   assert.deepEqual(f.messages.filter(m => m.type === 'session.selectDisplay').map(m => m.displayIndex), [0]);
+});
+
+for (const lane of ['binary', 'legacy']) {
+  test(lane + ' omits unchosen quality and sends the first Auto only once', async t => {
+    const choices = new DesktopChoices();
+    const saved = [];
+    choices.saveQuality = value => saved.push(value);
+    const connect = async () => {
+      if (lane === 'binary') {
+        const f = await binary(t, choices);
+        f.ready();
+        return { f, params: f.meta, updates: () => f.messages.filter(m => m.type === 'session.setQuality') };
+      }
+      const f = fixture(t, 'direct', '1.1.1', choices);
+      await f.start();
+      return { f, params: f.sent('open')[0], updates: () => f.sent('setQuality') };
+    };
+    const first = await connect();
+    assert.equal(Object.hasOwn(first.params, 'quality'), false);
+    assert.equal(first.f.state.quality, undefined);
+    assert.deepEqual(first.updates(), []);
+    first.f.viewer.close('paused');
+    const again = await connect();
+    assert.equal(Object.hasOwn(again.params, 'quality'), false);
+    again.f.viewer.setQuality('auto');
+    again.f.viewer.setQuality('auto');
+    await setImmediate();
+    assert.deepEqual(again.updates().map(m => m.quality), ['auto']);
+    assert.deepEqual(saved, ['auto']);
+    again.f.viewer.close('paused');
+    const last = await connect();
+    assert.equal(last.params.quality, 'auto');
+    assert.deepEqual(last.updates(), []);
+    assert.deepEqual(saved, ['auto']);
+    assert.equal(last.f.sent('takeOver').length, 0);
+  });
+}
+
+test('only the active viewer saves quality and an older reply cannot replace Auto', async t => {
+  const f = fixture(t);
+  const saved = [];
+  f.choices.saveQuality = q => saved.push(q);
+  const crisp = Promise.withResolvers();
+  f.answers.setQuality = p => p.quality === 'crisp' ? crisp.promise : {};
+  await f.start();
+  f.viewer.setQuality('crisp');
+  f.viewer.setQuality('auto');
+  crisp.resolve({ quality: 'crisp' });
+  await setImmediate();
+  f.watching = false;
+  f.viewer.setQuality('native');
+  f.watching = true;
+  f.binding.allowed = () => false;
+  f.viewer.setQuality('smooth');
+  f.viewer.close('paused');
+  f.viewer.setQuality('native');
+  assert.deepEqual(saved, ['crisp', 'auto']);
+  assert.deepEqual(f.sent('setQuality').map(m => m.quality), saved);
+  assert.equal(f.choices.quality, 'auto');
+});
+
+test('a resolution retry uses Smooth on just one opening and preserves the manual choice', async t => {
+  for (const quality of [undefined, 'native']) {
+    const choices = new DesktopChoices();
+    choices.quality = quality;
+    choices.smoothOnce = true;
+    choices.saveQuality = assert.fail;
+    const retry = await binary(t, choices);
+    assert.equal(retry.meta.quality, 'smooth');
+    retry.ready();
+    retry.viewer.close('paused');
+    assert.equal(choices.quality, quality);
+    const next = fixture(t, 'direct', '1.1.1', choices);
+    await next.start(true);
+    assert.equal(Object.hasOwn(next.sent('open')[0], 'quality'), quality !== undefined);
+    assert.equal(next.sent('open')[0].quality, quality);
+  }
 });
 
 test('the host sends the keys the phone shows, without swapping Ctrl and Command', async t => {
@@ -748,6 +1357,441 @@ test('a viewer that only looks on sends no click to a computer that takes the co
   assert.equal(lane.messages.some(m => m.type === 'input'), false);
 });
 
+test('capture failure covers an old picture, blocks input and ends on ready or a fresh draw', async t => {
+  for (const ready of [true, false]) {
+    const f = await binary(t);
+    f.ready();
+    f.video(1);
+    const old = f.presented;
+    old();
+    const notice = code => f.control('notice', { code, message: '' });
+    notice('capture_failed');
+    notice('display_waiting');
+    notice('future_notice');
+    old();
+    f.video(2, 0, 'config');
+    f.viewer.input(move);
+    f.viewer.input(enterKey);
+    assert.equal(f.state.notice, 'capture_failed');
+    assert.ok(!f.messages.some(m => m.type === 'input'));
+    if (ready) notice('display_ready');
+    else {
+      f.video(3);
+      assert.equal(f.state.notice, 'capture_failed');
+      f.presented();
+    }
+    assert.equal(f.state.notice, '');
+    notice('future_notice');
+    assert.equal(f.state.notice, '');
+  }
+});
+
+test('capture failure suspends the first picture timeout and ready restarts it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  await f.start();
+  f.emit('notice', { code: 'capture_failed', message: '' });
+  t.mock.timers.tick(30000);
+  assert.equal(f.state.notice, 'capture_failed');
+  assert.equal(f.state.phase, 'opening');
+  f.emit('notice', { code: 'display_ready' });
+  assert.equal(f.state.notice, '');
+  t.mock.timers.tick(15000);
+  assert.equal(f.state.issue, 'timeout');
+});
+
+test('an early capture failure clears on the first draw even without a ready notice', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  f.answers.open = () => {
+    f.emit('notice', { code: 'capture_failed', message: '' });
+    return opened;
+  };
+  await f.start();
+  t.mock.timers.tick(16000);
+  assert.equal(f.state.notice, 'capture_failed');
+  f.frame(1);
+  assert.equal(f.state.notice, 'capture_failed');
+  f.presented();
+  assert.equal(f.state.notice, '');
+  assert.equal(f.state.hasPicture, true);
+});
+
+test('numbered locks end sleep, request a fresh frame and never expire on the login screen', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+  f.ready();
+  f.control('notice', { code: 'display_asleep' });
+  f.control('notice', { code: 'screen_locked', afterSeq: 7 });
+  assert.equal(f.state.awaitingWake, false);
+  assert.equal(f.state.notice, 'screen_locked');
+  f.control('notice', { code: 'display_asleep' });
+  assert.equal(f.state.awaitingWake, true);
+  f.viewer.input(keyEvent('ShiftLeft', 'press'));
+  const before = requests();
+  f.control('notice', { code: 'screen_locked', afterSeq: 9 });
+  assert.equal(f.state.notice, 'screen_locked');
+  assert.equal(f.state.numberedLock, true);
+  assert.equal(f.state.awaitingWake, false);
+  assert.equal(requests(), before + 1);
+  f.video(9);
+  f.presented();
+  assert.equal(f.state.lockCover, true);
+  t.mock.timers.tick(20000);
+  assert.equal(requests(), before + 1);
+  assert.notEqual(f.state.phase, 'stopped');
+  f.video(10);
+  assert.equal(f.state.lockCover, true);
+  f.presented();
+  assert.equal(f.state.lockCover, false);
+  assert.equal(f.state.screenLocked, true);
+});
+
+for (const mode of ['control', 'view']) {
+  test('unlock restarts a full 15 seconds with immediate, 1.5s and 4s requests in ' + mode, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+    const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+    f.control('session.ready', { mode, activeDisplayIndex: 0, displays });
+    tick(1000);
+    f.control('notice', { code: 'screen_locked', afterSeq: 7 });
+    tick(20000);
+    assert.notEqual(f.state.phase, 'stopped');
+    const before = requests();
+    f.control('notice', { code: 'screen_unlocked' });
+    assert.equal(f.state.lockCover, true);
+    assert.equal(f.state.screenLocked, false);
+    assert.equal(requests(), before + 1);
+    tick(1499);
+    assert.equal(requests(), before + 1);
+    tick(1);
+    assert.equal(requests(), before + 2);
+    f.control('notice', { code: 'screen_unlocked' });
+    tick(2499);
+    assert.equal(requests(), before + 2);
+    tick(1);
+    assert.equal(requests(), before + 3);
+    tick(10999);
+    assert.notEqual(f.state.phase, 'stopped');
+    tick(1);
+    assert.equal(f.state.issue, 'timeout');
+    assert.equal(f.state.phase, 'stopped');
+    assert.equal(requests(), before + 3);
+  });
+}
+
+test('unlock keeps input and clipboard covered until a fresh draw, which cancels both retries', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await clipboardLane(t);
+  const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+  f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+  f.control('notice', { code: 'display_asleep' });
+  f.control('notice', { code: 'screen_unlocked' });
+  assert.equal(f.state.awaitingWake, false);
+  assert.equal(f.state.notice, '');
+  const before = requests();
+  f.receive(11, 0, 1, 'before draw');
+  f.viewer.input(move);
+  await setImmediate();
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.actions(), []);
+  f.video(2);
+  f.presented();
+  f.receive(12, 0, 1, 'after draw');
+  f.viewer.input(move);
+  await setImmediate();
+  assert.deepEqual(f.writes, ['after draw']);
+  assert.deepEqual(f.actions().map(m => m.event), [move]);
+  t.mock.timers.tick(16000);
+  assert.equal(f.state.phase, 'live');
+  assert.equal(requests(), before);
+});
+
+for (const end of ['display_asleep', 'screen_locked', 'legacy lock', 'permission_lost', 'paused']) {
+  test('the unlock retries and deadline stop on ' + end, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture(t);
+    await f.start();
+    f.frame(1);
+    f.presented();
+    f.emit('notice', { code: 'screen_locked', afterSeq: 1 });
+    const requests = () => f.sent('requestKeyframe').length;
+    const before = requests();
+    f.emit('notice', { code: 'screen_unlocked' });
+    assert.equal(requests(), before + 1);
+    if (end === 'paused') f.viewer.close('paused');
+    else if (end === 'legacy lock') f.emit('notice', { code: 'screen_locked' });
+    else f.emit('notice', { code: end, afterSeq: 2 });
+    f.now += 1000;
+    t.mock.timers.tick(1000); // A legacy lock can have its own throttled keyframe request.
+    const count = requests();
+    f.now += 16000;
+    t.mock.timers.tick(16000);
+    assert.equal(requests(), count);
+    if (end === 'permission_lost' || end === 'paused') {
+      assert.equal(f.state.issue, end === 'paused' ? 'paused' : 'permission');
+    } else assert.equal(f.state.phase, 'live');
+  });
+}
+
+test('unlock queued before video opens keeps both retries and skips the startup resume', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t, undefined, true, undefined, 'p2p', undefined, displays, [
+    { type: 'session.ready', mode: 'control', activeDisplayIndex: 0, displays },
+    { type: 'notice', code: 'screen_locked', afterSeq: 3 },
+    { type: 'notice', code: 'screen_unlocked' },
+  ]);
+  const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+  const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+  assert.equal(f.state.lockCover, true);
+  assert.equal(requests(), 2, 'one on lock, one immediately on unlock');
+  tick(1500);
+  assert.equal(requests(), 3);
+  tick(2500);
+  assert.equal(requests(), 4);
+  assert.ok(!f.messages.some(m => m.type === 'video.pause'));
+  tick(10999);
+  assert.notEqual(f.state.phase, 'stopped');
+  tick(1);
+  assert.equal(f.state.issue, 'timeout');
+});
+
+for (const delay of [500, 5000]) {
+  test('switch confirmation ' + delay + ' ms after unlock takes over retries without moving the deadline', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+    const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+    f.ready();
+    f.video(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    await setImmediate();
+    f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+    tick(20000);
+    f.control('notice', { code: 'screen_unlocked' });
+    tick(delay);
+    assert.equal(requests(), 0, 'no request for the previous display');
+    f.control('displays.changed', { activeDisplayIndex: 1, displays });
+    assert.equal(f.state.screen, 1);
+    assert.equal(requests(), 1);
+    tick(1499);
+    assert.equal(requests(), 1);
+    tick(1);
+    assert.equal(requests(), 2);
+    tick(2500);
+    assert.equal(requests(), 3);
+    tick(10999 - delay);
+    assert.ok(!f.messages.some(m => m.type === 'video.pause'));
+    assert.notEqual(f.state.phase, 'stopped');
+    tick(1);
+    assert.equal(f.state.issue, 'timeout');
+  });
+}
+
+for (const order of [['switch', 'sleep'], ['sleep', 'switch']]) {
+  test('waiting for Wake never times out when ' + order.join(' and ') + ' beat the first video stream', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const steps = {
+      switch: { type: 'displays.changed', activeDisplayIndex: 1, displays },
+      sleep: { type: 'notice', code: 'display_asleep' },
+    };
+    const f = await binary(t, undefined, false, undefined, 'p2p', undefined, undefined, [
+      { type: 'session.ready', mode: 'control', activeDisplayIndex: 0, displays }, ...order.map(step => steps[step]),
+    ]);
+    const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+    assert.equal(f.state.screen, 1);
+    tick(20000);
+    assert.notEqual(f.state.phase, 'stopped');
+    assert.equal(f.state.awaitingWake, true);
+    const wake = keyEvent('ShiftLeft', 'press');
+    f.viewer.input(wake);
+    assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [wake]);
+    assert.ok(!f.messages.some(m => m.type === 'video.pause'));
+    f.video(21000, 1);
+    tick(14999);
+    assert.notEqual(f.state.phase, 'stopped');
+    if (order[0] === 'switch') {
+      f.presented();
+      assert.equal(f.state.hasPicture, true);
+    }
+    tick(1);
+    assert.equal(f.state.phase, order[0] === 'switch' ? 'live' : 'stopped');
+  });
+}
+
+for (const confirmed of [true, false]) {
+  test('a sleeping display selected during opening waits for Wake only once confirmed=' + confirmed, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const choices = new DesktopChoices();
+    Object.assign(choices, { screen: 1, displayId: 11, listed: true });
+    const rows = [{ index: 0, id: 10 }, { index: 1, id: 11 }];
+    const f = await binary(t, choices, false, undefined, 'p2p', undefined, undefined, [
+      { type: 'session.ready', mode: 'control', activeDisplayIndex: 0, displays: rows },
+      { type: 'notice', code: 'display_asleep' },
+    ]);
+    await setImmediate();
+    assert.deepEqual(f.messages.filter(m => m.type === 'session.selectDisplay').map(m => m.displayIndex), [1]);
+    assert.equal(f.state.awaitingWake, false);
+    t.mock.timers.tick(14999);
+    assert.notEqual(f.state.phase, 'stopped');
+    if (confirmed) f.control('displays.changed', { activeDisplayIndex: 1, displays: rows });
+    assert.equal(f.state.awaitingWake, confirmed);
+    t.mock.timers.tick(20000);
+    assert.equal(f.state.phase === 'stopped', !confirmed);
+    if (!confirmed) assert.equal(f.state.issue, 'timeout');
+  });
+}
+
+test('unlock restarts the deadline even when a display switch has not been confirmed', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+  t.mock.timers.tick(20000);
+  assert.equal(f.state.lockCover, true);
+  f.control('notice', { code: 'screen_unlocked' });
+  t.mock.timers.tick(14999);
+  assert.notEqual(f.state.phase, 'stopped');
+  assert.equal(f.state.hasPicture, false);
+  t.mock.timers.tick(1);
+  assert.equal(f.state.issue, 'timeout');
+});
+
+test('a queued frame cannot extend the unlock deadline while the canvas is still covered', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  f.emit('notice', { code: 'display_asleep' });
+  f.emit('notice', { code: 'screen_locked' });
+  f.emit('notice', { code: 'screen_unlocked' });
+  f.now += 14000;
+  t.mock.timers.tick(14000);
+  f.frame(15000);
+  f.viewer.input(move);
+  assert.deepEqual(f.sent('input'), []);
+  assert.equal(f.state.lockCover, true);
+  t.mock.timers.tick(1000);
+  assert.equal(f.state.issue, 'timeout');
+  f.presented();
+  assert.equal(f.state.hasPicture, false);
+});
+
+test('a locked picture ends the cover but clipboard sharing still waits for unlock', async t => {
+  const f = await clipboardLane(t);
+  f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+  f.video(2);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  f.receive(1, 0, 1, 'locked');
+  await setImmediate();
+  assert.deepEqual(f.writes, []);
+  f.control('notice', { code: 'screen_unlocked' });
+  f.receive(2, 0, 1, 'unlocked');
+  await setImmediate();
+  assert.deepEqual(f.writes, ['unlocked']);
+});
+
+test('sleep over a lock keeps the old desktop covered until the lock picture is drawn', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  const notice = code => f.control('notice', { code, afterSeq: 2 });
+  notice('screen_locked');
+  assert.equal(f.state.hasPicture, false);
+  assert.equal(f.state.lockCover, true);
+  f.viewer.input(move);
+  notice('display_asleep');
+  assert.equal(f.state.lockCover, true);
+  assert.equal(f.state.screenLocked, true);
+  assert.equal(f.state.awaitingWake, true);
+  assert.equal(f.state.notice, 'display_asleep');
+  const wake = keyEvent('ShiftLeft', 'press');
+  f.viewer.input(wake);
+  assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [wake]);
+  notice('screen_locked');
+  assert.equal(f.state.hasPicture, false);
+  assert.equal(f.state.notice, 'screen_locked');
+  assert.equal(f.state.awaitingWake, false, 'the numbered lock means the display is awake');
+  f.viewer.input(move);
+  f.viewer.input(wake);
+  assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [wake]);
+  f.video(2);
+  f.presented();
+  assert.equal(f.state.hasPicture, false);
+  f.video(3);
+  assert.equal(f.state.hasPicture, false);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.state.lockCover, false);
+  assert.equal(f.state.screenLocked, true);
+  assert.equal(f.state.notice, '');
+  notice('screen_unlocked');
+  assert.equal(f.state.screenLocked, false);
+  assert.equal(f.state.notice, '');
+});
+
+test('a mouse can wake a sleeping legacy host under the lock cover without uncovering an old picture', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  f.now += 100;
+  f.emit('notice', { code: 'screen_locked' });
+  const covered = f.presented;
+  f.viewer.input(move);
+  f.emit('notice', { code: 'display_asleep' });
+  f.viewer.input(buttonEvent('click'));
+  f.viewer.input(enterKey);
+  f.viewer.input(move);
+  assert.deepEqual(f.sent('input').map(p => p.event), [move]);
+  f.emit('modeChanged', { mode: 'view' });
+  f.viewer.input(move);
+  assert.equal(f.sent('input').length, 1);
+  f.frame(2);
+  covered();
+  assert.equal(f.state.lockCover, true);
+  assert.equal(f.state.notice, 'display_asleep');
+  f.frame(102);
+  covered();
+  assert.equal(f.state.lockCover, true);
+  f.presented();
+  assert.equal(f.state.lockCover, false);
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.state.notice, '');
+});
+
+test('a ready notice after a quick unlock cannot expose the previous desktop', async t => {
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+  for (const code of ['screen_unlocked', 'capture_failed', 'display_ready']) f.control('notice', { code });
+  assert.equal(f.state.notice, '');
+  assert.equal(f.state.hasPicture, false);
+  f.video(2);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.state.lockCover, false);
+});
+
+test('missing permissions during open use the permission card', async t => {
+  const f = fixture(t);
+  f.answers.open = () => { throw new LaneRequestError({ code: 'forbidden', dataReason: 'rd_permissions_missing', message: '' }); };
+  await f.start();
+  assert.equal(f.state.issue, 'permission');
+});
+
 test('display_ready clears only a pending display wait on the legacy viewer', async t => {
   const f = fixture(t);
   await f.start();
@@ -831,13 +1875,17 @@ test('a locked sleeping computer without a frame boundary can still wake on mous
   await f.start();
   f.emit('notice', { code: 'display_asleep' });
   f.emit('notice', { code: 'screen_locked' });
+  assert.equal(f.state.notice, 'display_asleep');
+  assert.equal(f.state.awaitingWake, true);
+  const wake = keyEvent('ShiftLeft', 'press');
+  f.viewer.input(wake);
   f.viewer.input(move);
   f.viewer.input(enterKey);
   f.viewer.input(buttonEvent('click'));
-  assert.deepEqual(f.sent('input').map(m => m.event), [move]);
+  assert.deepEqual(f.sent('input').map(m => m.event), [wake, move]);
 });
 
-test('locking during wake releases held keys and allows only wake moves until the fresh draw', async t => {
+test('a numbered lock releases held keys and blocks wake moves until the fresh draw', async t => {
   const f = await binary(t);
   const inputs = () => f.messages.filter(m => m.type === 'input').map(m => m.event);
   f.ready();
@@ -847,7 +1895,7 @@ test('locking during wake releases held keys and allows only wake moves until th
   f.viewer.input(keyEvent('ShiftLeft', 'up'));
   f.viewer.input(move);
   f.viewer.input(enterKey);
-  assert.deepEqual(inputs(), [keyEvent('ShiftLeft', 'down'), move]);
+  assert.deepEqual(inputs(), [keyEvent('ShiftLeft', 'down')]);
   f.video(1);
   f.control('notice', { code: 'screen_unlocked' });
   f.viewer.input(move);
@@ -856,11 +1904,11 @@ test('locking during wake releases held keys and allows only wake moves until th
   assert.equal(f.messages.filter(m => m.type === 'input.releaseAll').length, 1);
   assert.deepEqual(f.packets.map(p => p.seq), [2]);
   assert.equal(f.state.hasPicture, false);
-  assert.deepEqual(inputs(), [keyEvent('ShiftLeft', 'down'), move, move]);
+  assert.deepEqual(inputs(), [keyEvent('ShiftLeft', 'down')]);
   f.presented();
   f.viewer.input(move);
   assert.equal(f.state.hasPicture, true);
-  assert.deepEqual(inputs(), [keyEvent('ShiftLeft', 'down'), move, move, move]);
+  assert.deepEqual(inputs(), [keyEvent('ShiftLeft', 'down'), move]);
 });
 
 test('initial sleep allows wake input and releases, then waits for the new picture', async t => {
@@ -891,7 +1939,7 @@ test('initial sleep allows wake input and releases, then waits for the new pictu
   assert.deepEqual(inputs(), [move, down, up, enterKey]);
 });
 
-test('wake moves need confirmation and cannot extend the display switch deadline', async t => {
+test('sleep does not suspend the deadline for an unconfirmed switch', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = await binary(t);
   f.ready();
@@ -901,19 +1949,75 @@ test('wake moves need confirmation and cannot extend the display switch deadline
   await setImmediate();
   f.control('notice', { code: 'display_asleep' });
   f.viewer.input(move);
+  f.viewer.input(keyEvent('ShiftLeft', 'press'));
   assert.equal(f.state.awaitingWake, false);
-  t.mock.timers.tick(14000);
-  f.control('displays.changed', { activeDisplayIndex: 1, displays });
-  assert.equal(f.state.awaitingWake, true);
-  assert.equal(f.state.hasPicture, false);
-  f.viewer.input(move);
-  f.viewer.input(buttonEvent('click'));
-  f.viewer.input({ kind: 'wheel', deltaX: 0, deltaY: 3 });
-  f.viewer.input(enterKey);
-  assert.deepEqual(f.messages.filter(m => m.type === 'input').map(m => m.event), [move]);
-  t.mock.timers.tick(1000);
+  assert.ok(!f.messages.some(m => m.type === 'input'));
+  t.mock.timers.tick(15000);
   assert.equal(f.state.issue, 'timeout');
   assert.equal(f.state.awaitingWake, false);
+});
+
+for (const when of ['before confirmation', 'after confirmation', 'while locked', 'during unlock']) {
+  test('confirmed switch allows Wake and stops waiting for a picture on sleep ' + when, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+    const confirm = () => f.control('displays.changed', { activeDisplayIndex: 1, displays });
+    const inputs = () => f.messages.filter(m => m.type === 'input').map(m => m.event);
+    const wake = keyEvent('ShiftLeft', 'press');
+    f.ready();
+    f.video(1);
+    f.presented();
+    f.viewer.selectDisplay(1);
+    await setImmediate();
+    if (when === 'after confirmation' || when === 'during unlock') confirm();
+    if (when === 'while locked' || when === 'during unlock') f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+    if (when === 'during unlock') f.control('notice', { code: 'screen_unlocked' });
+    const before = f.messages.length;
+    f.control('notice', { code: 'display_asleep' });
+    if (when === 'before confirmation' || when === 'while locked') {
+      tick(14000);
+      confirm();
+    }
+    assert.equal(f.state.awaitingWake, true);
+    assert.equal(f.state.hasPicture, false);
+    f.viewer.input(move);
+    f.viewer.input(buttonEvent('click'));
+    f.viewer.input({ kind: 'wheel', deltaX: 0, deltaY: 3 });
+    f.viewer.input(enterKey);
+    f.viewer.input(wake);
+    tick(5000);
+    f.viewer.input(wake);
+    assert.deepEqual(inputs(), [move, wake, wake]);
+    f.control('mode.changed', { mode: 'view' });
+    f.viewer.input(wake);
+    assert.equal(inputs().length, 3);
+    tick(15000);
+    assert.notEqual(f.state.phase, 'stopped');
+    assert.ok(!f.messages.slice(before).some(m => ['video.pause', 'video.requestKeyframe'].includes(m.type)));
+    f.video(40000, 1);
+    f.presented();
+    assert.equal(f.state.hasPicture, true);
+  });
+}
+
+test('a fresh packet restarts the draw timeout after a confirmed sleeping switch', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.viewer.selectDisplay(1);
+  await setImmediate();
+  f.control('displays.changed', { activeDisplayIndex: 1, displays });
+  f.control('notice', { code: 'display_asleep' });
+  t.mock.timers.tick(20000);
+  f.video(2, 1);
+  assert.equal(f.state.awaitingWake, false);
+  t.mock.timers.tick(14999);
+  assert.notEqual(f.state.phase, 'stopped');
+  t.mock.timers.tick(1);
+  assert.equal(f.state.issue, 'timeout');
 });
 
 test('the next sleep uses the restarted capture clock and still accepts untimed video', async t => {
@@ -1918,7 +3022,7 @@ for (const end of ['presented', 'changed', 'closed', 'screen_locked', 'display_a
     assert.equal(count(), end === 'changed' || end === 'screen_locked' ? 2 : 1);
     if (end === 'screen_locked') {
       f.control('notice', { code: 'screen_unlocked' });
-      assert.equal(count(), 2);
+      assert.equal(count(), 3, 'unlock immediately requests a new picture');
     }
   });
 }
@@ -2055,7 +3159,7 @@ for (const [blocked, cleared] of [
 ]) {
   for (const wake of [false, true]) {
     const kind = wake ? 'failed wake JPEG' : 'config-only startup';
-    test(kind + ' recovers once after ' + cleared + ' without extending the deadline', async t => {
+    test(kind + ' gets a fresh deadline after unlock only: ' + cleared, async t => {
       t.mock.timers.enable({ apis: ['setTimeout'] });
       const f = await binary(t);
       const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
@@ -2079,12 +3183,12 @@ for (const [blocked, cleared] of [
       tick(3000);
       assert.deepEqual(requests(), during);
       notice(cleared);
-      const expected = wake ? (locking ? during : [key]) : [...during, { type: 'video.pause', paused: false }];
+      const expected = locking ? [...during, key] : wake ? [key] : [{ type: 'video.pause', paused: false }];
       assert.deepEqual(requests(), expected);
       notice(cleared);
-      tick(11999);
+      tick(locking ? 14999 : 11999);
       assert.notEqual(f.state.phase, 'stopped');
-      assert.deepEqual(requests(), expected);
+      assert.deepEqual(requests(), locking ? [...expected, key, key] : expected);
       tick(1);
       assert.equal(f.state.issue, 'timeout');
     });
@@ -2129,7 +3233,7 @@ test('a newer failed keyframe survives a throttled retry while locked', async t 
   const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
   assert.equal(requests(), 2);
   f.control('notice', { code: 'screen_unlocked' });
-  assert.equal(requests(), 2);
+  assert.equal(requests(), 3);
 });
 
 test('a legacy decode retry due while locked is retired by a successful draw or sent once', async t => {
@@ -2146,7 +3250,7 @@ test('a legacy decode retry due while locked is retired by a successful draw or 
     t.mock.timers.tick(1000);
     assert.equal(f.sent('requestKeyframe').length, drawn ? 1 : 2);
     f.emit('notice', { code: 'screen_unlocked' });
-    assert.equal(f.sent('requestKeyframe').length, drawn ? 1 : 2);
+    assert.equal(f.sent('requestKeyframe').length, drawn ? 1 : 3);
   }
 });
 

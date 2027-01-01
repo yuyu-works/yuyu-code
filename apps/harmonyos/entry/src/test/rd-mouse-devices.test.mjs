@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, load, mountedComponent, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { DesktopMouseAxis } from '../main/ets/state/DesktopMouseAxis.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
 import * as toolbar from '../main/ets/state/RemoteDesktopToolbarInput.ts';
-import { DesktopChoices, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import { DesktopChoices, DesktopReconnect, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
 
 const parts = { ...kit, ...gestures, ...layout, ...pointer, ...toolbar, desktopHaptic() {}, supportsVoiceInput: () => true };
 const { RemoteDesktopCanvas } = load('components/RemoteDesktopCanvas.ets', {
@@ -213,6 +213,68 @@ test('hiding the toolbar at full pan exposes the last columns instead of leaving
   assert.equal(g.zoomed().x + g.zoomed().width, 800);
 });
 
+function threeFingers(f) {
+  const fingers = [1, 2, 3].map(id => ({ id, x: 200 + id * 40, y: 200 }));
+  for (const type of ['Down', 'Up']) {
+    f.stack().onTouch[0]({ type: 'TouchType.' + type, touches: type === 'Up' ? [] : fingers,
+      changedTouches: fingers, stopPropagation() {} });
+  }
+  return f.canvas().gestures;
+}
+
+for (const from of ['mouse', 'direct touch', 'pointer', 'view only']) {
+  test('a three-finger tap at full pan leaves no strip where the toolbar was, from ' + from, t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+    for (const sideways of [true, false]) {
+      const f = desktop(t);
+      f.stage.trackpad = from === 'pointer';
+      if (from === 'view only') f.live({ control: false });
+      f.resize(...(sideways ? [800, 450, 1600, 900] : [450, 800, 900, 1600]));
+      const g = f.canvas().gestures;
+      const end = () => Math.round(1000 * (sideways ? g.zoomed().x + g.zoomed().width :
+        g.zoomed().y + g.zoomed().height)) / 1000;
+      const before = sideways ? 736 : f.stage.plan.bar.y;
+      g.pinch({ x: 200, y: 200 }, 2);
+      if (from === 'mouse') {
+        f.mouse(1, 'Move', ...(sideways ? [731, 220] : [220, before - 5]));
+        for (let frame = 0; frame < 120; frame++) t.mock.timers.tick(16);
+      } else g.pinch({ x: 200, y: 200 }, 1, -2000, -2000);
+      assert.equal(end(), before);
+      threeFingers(f);
+      assert.equal(f.stage.chrome, false);
+      f.stack();
+      assert.equal(end(), 800);
+      g.pinch({ x: 200, y: 200 }, 1, -50, -50);
+      assert.equal(end(), 800, 'panning on keeps the edge');
+      const kept = g.zoomed();
+      threeFingers(f);
+      assert.equal(f.stage.chrome, true);
+      f.stack();
+      if (from !== 'pointer') assert.deepEqual(g.zoomed(), kept, 'the toolbar comes back over the picture');
+    }
+  });
+}
+
+test('the toolbar never comes back over the pointer, and leaves a picture that is not at an edge alone', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+  const f = desktop(t);
+  f.stage.trackpad = true;
+  f.resize(800, 450, 1600, 900);
+  const g = f.canvas().gestures;
+  g.pinch({ x: 400, y: 225 }, 2);
+  const middle = g.zoomed();
+  threeFingers(f);
+  f.stack();
+  assert.deepEqual(g.zoomed(), middle);
+  f.stage.cursorX = 1;
+  f.stage.cursorY = 0.5;
+  f.stack();
+  assert.equal(g.cursor().x, 800);
+  threeFingers(f);
+  f.stack();
+  assert.ok(g.cursor().x <= 736, 'the pointer is at ' + g.cursor().x);
+});
+
 test('the keyboard returns the side strip but keeps its key row, safe insets and black bars out of mouse input', t => {
   const f = desktop(t);
   Object.assign(f.stage, { side: 10, bottom: 12 });
@@ -235,7 +297,7 @@ test('the keyboard returns the side strip but keeps its key row, safe insets and
 
 // Keep the mounted stage and canvas, but let a real viewer publish readiness
 // and send input. The test controls presentation.
-async function connected(t, binary = false, capabilities) {
+async function connected(t, binary = false, capabilities, resume = false) {
   const f = desktop(t);
   const viewerId = 'mouse';
   f.now = 1000;
@@ -251,7 +313,10 @@ async function connected(t, binary = false, capabilities) {
   const binding = {
     allowed: () => true, dispose() {}, options: { host: { id: 'mac' } },
     link: { hostId: 'mac', route: 'direct', features: [], async request(method, params) {
-      if (method === 'remoteDesktop.status') return { supported: true, installed: true, enabled: true, permissionsReady: true };
+      if (method === 'remoteDesktop.status') {
+        if (f.readStatus) return f.readStatus();
+        return { supported: true, installed: true, enabled: true, permissionsReady: true };
+      }
       if (method === 'remoteDesktop.open') {
         return { viewerId, mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0 }], capabilities };
       }
@@ -260,12 +325,21 @@ async function connected(t, binary = false, capabilities) {
       return { ok: true };
     } },
   };
-  if (binary) await connectStreams(t, f, viewer, binding);
+  if (resume) {
+    const opened = Promise.withResolvers();
+    f.stage.reconnect = new DesktopReconnect(() => true, () => {
+      f.stage.streamed = false;
+      opened.resolve(connectStreams(t, f, viewer, binding, true));
+    }, active => { f.stage.reconnecting = active; }, () => f.now);
+    f.stage.reconnect.resume();
+    t.mock.timers.tick(0);
+    await opened.promise;
+  } else if (binary) await connectStreams(t, f, viewer, binding);
   else await viewer.start(binding, new DesktopChoices(), false);
   return f;
 }
 
-async function connectStreams(t, f, viewer, binding) {
+async function connectStreams(t, f, viewer, binding, resume = false) {
   const decoder = new kit.RemoteDesktopControlDecoder();
   const phone = new kit.StreamMux({ role: 'initiator', transport: { async send(frame) { host.receive(frame); } } });
   const host = new kit.StreamMux({
@@ -273,8 +347,12 @@ async function connectStreams(t, f, viewer, binding) {
     onIncoming({ open, accept }) {
       const stream = accept();
       if (open.target.channel === 'rd/control') {
+        f.messages = [];
         stream.onData(bytes => {
-          for (const m of decoder.push(bytes).messages) if (m.type === 'input') f.sent.push(m.event);
+          for (const m of decoder.push(bytes).messages) {
+            f.messages.push(m);
+            if (m.type === 'input') f.sent.push(m.event);
+          }
           stream.consume(bytes.length);
         });
         f.control = (type, data) => stream.write(kit.encodeRemoteDesktopControlMessage({
@@ -282,8 +360,8 @@ async function connectStreams(t, f, viewer, binding) {
         }));
       } else {
         assert.equal(open.target.channel, 'rd/video');
-        f.frame = seq => stream.write(kit.encodeRemoteDesktopVideoFrame({
-          seq, displayIndex: 0, kind: 'jpeg', timestampUs: seq * 1000, width: 1600, height: 900,
+        f.frame = (seq, displayIndex = 0) => stream.write(kit.encodeRemoteDesktopVideoFrame({
+          seq, displayIndex, kind: 'jpeg', timestampUs: seq * 1000, width: 1600, height: 900,
           cursorIncluded: false, hardwareEncoded: false, payload: Uint8Array.of(seq),
         }));
       }
@@ -296,9 +374,10 @@ async function connectStreams(t, f, viewer, binding) {
     return phone;
   });
   binding.link.features = [kit.DATA_LANE_FEATURE];
-  await viewer.start(binding, new DesktopChoices(), false);
+  await viewer.start(binding, f.stage.choices, resume);
   dial.mock.restore();
-  await f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0 }] });
+  f.ready = mode => f.control('session.ready', { mode, activeDisplayIndex: 0, displays: [{ index: 0 }] });
+  if (!resume) await f.ready('control');
 }
 
 function tap(f, x, y, stack) {
@@ -533,6 +612,314 @@ test('a lock and unlock cannot restore a missing monitor before a new draw at th
   attempt();
   assert.deepEqual(f.buttons(), ['left down', 'left up']);
   assert.equal(f.sent.filter(e => e.kind === 'wheel').length, 1);
+});
+
+test('a lock received before the resumed session is ready still shows Reconnecting', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const f = await connected(t, true, undefined, true);
+  await f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+  assert.match(textOn(f.stage), /Reconnecting/);
+  assert.doesNotMatch(textOn(f.stage), /is locked/);
+  assert.equal(f.stage.mouseAvailable(true), false);
+  await f.ready('control');
+  assert.match(textOn(f.stage), /is locked/);
+  assert.doesNotMatch(textOn(f.stage), /Reconnecting/);
+});
+
+async function reconnectingDesktop(t, mode, latency, empty = true, waitingFirst = false) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const f = await connected(t, true, undefined, true);
+  f.stage.showsLatency = latency;
+  f.button = label => controls(f.stage).find(c => c.label === label);
+  f.tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+  f.displays = displays => f.control('displays.changed', { activeDisplayIndex: 0, displays });
+  assert.match(textOn(f.stage), /Reconnecting/);
+  assert.equal(f.button('Wake'), undefined);
+  if (waitingFirst) {
+    await f.control('notice', { code: 'display_waiting' });
+    assert.match(textOn(f.stage), /Reconnecting/);
+    assert.doesNotMatch(textOn(f.stage), /Waiting for a picture/);
+  }
+  await f.ready(mode);
+  if (empty) await f.displays([]);
+  if (!waitingFirst) assert.match(textOn(f.stage), /Reconnecting/);
+  return f;
+}
+
+for (const mode of ['control', 'view']) {
+  for (const latency of [true, false]) {
+    for (const first of [true, false]) {
+      const order = first ? 'before' : 'after';
+      test('resumed display_waiting ' + order + ' ready, ' + mode + ', latency=' + latency, async t => {
+        const f = await reconnectingDesktop(t, mode, latency, false, first);
+        if (!first) await f.control('notice', { code: 'display_waiting' });
+        f.tick(8000);
+        assert.equal(f.stage.info.lockCover, false);
+        assert.deepEqual(f.stage.info.screens, [0]);
+        assert.doesNotMatch(textOn(f.stage), /Reconnecting/);
+        assert.match(textOn(f.stage), /Waiting for a picture from this display…/);
+        f.stage.language = 'zh-CN';
+        assert.match(textOn(f.stage), /正在等待这块显示器的画面…/);
+        assert.equal(f.button('重试'), undefined);
+        await f.control('notice', { code: 'capture_failed' });
+        assert.doesNotMatch(textOn(f.stage), /正在重新连接|正在等待这块显示器/);
+        assert.match(textOn(f.stage), /那台电脑暂时抓不到画面/);
+        assert.ok(f.button('重试'));
+        await f.frame(9000);
+        assert.ok(f.button('重试'));
+        f.present();
+        assert.equal(f.stage.info.hasPicture, true);
+        assert.doesNotMatch(textOn(f.stage), /正在重新连接|正在等待这块显示器|暂时抓不到画面/);
+        assert.equal(f.button('重试'), undefined);
+      });
+    }
+  }
+}
+
+for (const [mode, lock] of [['control', 'none'], ['control', 'legacy'], ['control', 'numbered'], ['view', 'legacy']]) {
+  test('picture recovery: reconnected before the first draw, asleep, ' + mode + ' ' + lock, async t => {
+    const f = await reconnectingDesktop(t, mode, lock === 'numbered');
+    if (lock === 'numbered') await f.control('notice', { code: 'screen_locked', afterSeq: 1 });
+    await f.control('notice', { code: 'display_asleep' });
+    if (lock === 'legacy') await f.control('notice', { code: 'screen_locked' });
+    f.tick(21000);
+    assert.equal(f.stage.reconnect.isActive, true);
+    assert.equal(f.stage.info.hasPicture, false);
+    assert.doesNotMatch(textOn(f.stage), /Reconnecting/);
+    assert.match(textOn(f.stage), /display is asleep/);
+    assert.equal(f.stage.mouseAvailable(), false);
+    assert.equal(f.stage.mouseAvailable(true), mode === 'control');
+    if (mode === 'control') {
+      const wake = f.button('Wake').press;
+      f.stage.inactive = true;
+      wake();
+      await setImmediate();
+      assert.deepEqual(f.sent, []);
+      f.stage.inactive = false;
+      wake();
+      f.tick(4999);
+      wake();
+      await setImmediate();
+      const key = { kind: 'key', action: 'press', code: 'ShiftLeft' };
+      assert.deepEqual(f.sent, [key]);
+      f.tick(1);
+      f.button('Wake').press();
+      await setImmediate();
+      assert.deepEqual(f.sent, [key, key]);
+    } else {
+      assert.equal(f.button('Wake'), undefined);
+      f.stage.wakeDisplay();
+      await setImmediate();
+      assert.deepEqual(f.sent, []);
+    }
+    await f.displays([{ index: 0 }]);
+    await f.frame(30000);
+    f.present();
+    assert.equal(f.stage.info.hasPicture, true);
+    assert.equal(f.stage.reconnect.isActive, false);
+    assert.doesNotMatch(textOn(f.stage), /Reconnecting|display is asleep/);
+    assert.equal(f.button('Wake'), undefined);
+  });
+}
+
+for (const [code, message, empty = true] of [
+  ['no_active_display', /Connect one or open the lid/],
+  ['capture_failed', /can’t capture its screen/],
+  ['capture_failed', /can’t capture its screen/, false],
+  ['screen_locked', /is locked/],
+]) {
+  test('picture recovery: a reconnected host reports ' + code + (empty ? ' after an empty list' : ' directly'), async t => {
+    const f = await reconnectingDesktop(t, 'control', code !== 'capture_failed', empty);
+    await f.control('notice', { code, afterSeq: 1 });
+    assert.doesNotMatch(textOn(f.stage), /Reconnecting/);
+    assert.match(textOn(f.stage), message);
+    if (code === 'screen_locked') {
+      assert.equal(f.button('Retry'), undefined);
+      await f.control('notice', { code: 'screen_unlocked' });
+      assert.match(textOn(f.stage), /Waiting for a picture/);
+    }
+    assert.equal(f.button('Wake'), undefined);
+    let retries = 0;
+    f.stage.onRetry = () => { retries++; };
+    f.button('Retry').press();
+    assert.equal(retries, 1);
+    await f.displays([{ index: 0 }]);
+    await f.frame(2);
+    f.present();
+    assert.equal(f.stage.info.hasPicture, true);
+    assert.doesNotMatch(textOn(f.stage), /Reconnecting|Waiting for a picture/);
+    assert.doesNotMatch(textOn(f.stage), message);
+    assert.equal(f.button('Retry'), undefined);
+  });
+}
+
+test('Wake on an empty screen list reaches the computer until it confirms there is no display', async t => {
+  const f = await connected(t, true);
+  await f.frame(1);
+  f.present();
+  const button = label => controls(f.stage).find(c => c.label === label);
+  f.emit('status', { status: { supported: true, installed: true, enabled: true, permissionsReady: true, displays: [] } });
+  assert.equal(button('Wake'), undefined);
+  await f.control('notice', { code: 'display_asleep' });
+  await f.control('notice', { code: 'screen_locked' });
+  assert.ok(button('Wake'));
+  button('Wake').press();
+  await setImmediate();
+  assert.deepEqual(f.sent, [{ kind: 'key', action: 'press', code: 'ShiftLeft' }]);
+  await f.control('notice', { code: 'no_active_display' });
+  for (const code of ['screen_locked', 'screen_unlocked']) {
+    await f.control('notice', { code, afterSeq: 1 });
+    assert.match(textOn(f.stage), /Connect one or open the lid/);
+    assert.ok(button('Retry'));
+    assert.equal(button('Wake'), undefined);
+  }
+});
+
+async function pendingPermission(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const f = await connected(t, true);
+  f.tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+  f.list = (activeDisplayIndex, displays) => f.control('displays.changed', { activeDisplayIndex, displays });
+  f.status = Promise.withResolvers();
+  f.readStatus = () => f.status.promise;
+  f.retry = () => controls(f.stage).find(c => c.label === 'Retry');
+  await f.frame(1);
+  f.present();
+  return f;
+}
+
+const permissionMessage = /That computer hasn’t allowed Screen Recording or Accessibility\. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and Accessibility \(macOS 27: Device Control and Data Access; 27\.3 and later: System & App Protection Override\), then retry\./;
+
+for (const transition of ['empty list', 'switch', 'lock and unlock']) {
+  test('pending denial survives ' + transition + ' without a fresh draw', async t => {
+    const f = await pendingPermission(t);
+    const screens = [{ index: 0 }, { index: 1 }];
+    await f.list(0, screens);
+    await f.control('notice', { code: 'permission_lost' });
+    f.stage.viewer.dismissPermission();
+    f.tick(3000);
+    await f.frame(3001);
+    const stale = f.present;
+    if (transition === 'empty list') await f.list(0, []);
+    if (transition === 'switch') {
+      f.stage.viewer.selectDisplay(1);
+      await f.list(1, screens);
+    }
+    if (transition === 'lock and unlock') {
+      await f.control('notice', { code: 'screen_locked', afterSeq: 3001 });
+      await f.control('notice', { code: 'screen_unlocked' });
+    }
+    stale();
+    f.tick(1200);
+    f.status.resolve({ permissionsReady: false, permissions: { screenRecording: false, accessibility: true } });
+    await setImmediate();
+    assert.equal(f.stage.info.issue, 'permission');
+    assert.match(textOn(f.stage), permissionMessage);
+    const count = f.messages.length;
+    f.stage.viewer.input({ kind: 'key', action: 'press', code: 'Enter' });
+    f.tick(20000);
+    assert.equal(f.messages.length, count);
+    let retried = false;
+    f.stage.onRetry = () => { retried = true; };
+    f.retry().press();
+    assert.equal(retried, true);
+  });
+}
+
+test('pending denial leaves Retry when the status lookup fails and the display disappears', async t => {
+  const f = await pendingPermission(t);
+  await f.control('notice', { code: 'permission_lost' });
+  f.stage.viewer.dismissPermission();
+  f.status.reject(new Error('offline'));
+  await setImmediate();
+  await f.list(0, []);
+  f.tick(20000);
+  assert.match(textOn(f.stage), permissionMessage);
+  assert.ok(f.retry());
+});
+
+test('pending denial cannot close a newly drawn display', async t => {
+  const f = await pendingPermission(t);
+  const screens = [{ index: 0 }, { index: 1 }];
+  await f.list(0, screens);
+  await f.control('notice', { code: 'permission_lost' });
+  f.stage.viewer.selectDisplay(1);
+  await f.list(1, screens);
+  await f.frame(2, 1);
+  f.present();
+  f.status.resolve({ permissions: { screenRecording: false } });
+  await setImmediate();
+  f.tick(16000);
+  assert.equal(f.stage.info.hasPicture, true);
+  assert.equal(f.stage.info.screen, 1);
+  assert.equal(f.retry(), undefined);
+});
+
+for (const offline of [false, true]) {
+  test('pending denial blocks taps, mouse, wheel and keys until a draw, offline=' + offline, async t => {
+    const f = await pendingPermission(t);
+    f.stage.trackpad = false;
+    const key = () => f.stack().onKeyEvent[0]({
+      keyCode: 2047, type: 'KeyType.Down', getModifierKeyState: ([name]) => name === 'Shift',
+    });
+    tap(f, 160, 420);
+    await f.control('notice', { code: 'permission_lost' });
+    if (offline) f.status.reject(new Error('offline'));
+    await setImmediate();
+    f.sent.length = 0;
+    f.tick(3500);
+    assert.equal(f.stage.info.hasPicture, true);
+    assert.match(textOn(f.stage), permissionMessage);
+    f.stage.viewer.dismissPermission();
+    tap(f, 160, 420);
+    f.click();
+    f.wheel();
+    key();
+    f.tick(500);
+    await f.frame(4001);
+    f.click();
+    await setImmediate();
+    assert.deepEqual(f.sent, []);
+    f.present();
+    f.tick(600);
+    await setImmediate();
+    assert.deepEqual(f.sent, []);
+    f.click();
+    await setImmediate();
+    assert.deepEqual(f.buttons(), ['left down', 'left up']);
+    if (!offline) f.status.resolve({ permissions: { screenRecording: true, accessibility: false } });
+  });
+}
+
+test('rd/control permission: a frozen display gets the permission card and Retry without a status push', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const f = await connected(t, true);
+  await f.frame(1);
+  f.present();
+  await f.control('notice', { code: 'permission_lost' });
+  let retried = false;
+  f.stage.onRetry = () => { retried = true; };
+  const retry = () => controls(f.stage).find(c => c.label === 'Retry');
+  assert.equal(retry(), undefined);
+  f.now += 15000;
+  t.mock.timers.tick(15000);
+  assert.match(textOn(f.stage), permissionMessage);
+  retry().press();
+  assert.equal(retried, true);
+});
+
+test('an explicit recording denial replaces the live banner with the permission retry card', async t => {
+  const f = await connected(t, true);
+  await f.frame(1);
+  f.present();
+  await f.control('notice', { code: 'permission_lost' });
+  assert.ok(!controls(f.stage).some(c => c.label === 'Retry'));
+  f.emit('status', { status: {
+    supported: true, installed: true, enabled: true, permissionsReady: false,
+    permissions: { screenRecording: false, accessibility: true }, displays: [{ index: 0 }],
+  } });
+  assert.match(textOn(f.stage), permissionMessage);
+  assert.ok(controls(f.stage).some(c => c.label === 'Retry'));
 });
 
 test('a queued edge tick cannot wake the display between a sleep notice and the next page draw', async t => {

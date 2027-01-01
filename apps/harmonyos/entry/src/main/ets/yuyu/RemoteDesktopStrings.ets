@@ -83,9 +83,14 @@ export interface DesktopStrings {
   zoom: string;
   limited: string;
   displayWaiting: string;
+  displayConfirming: string;
   asleep: string;
+  asleepViewOnly: string;
+  wake: string;
+  captureFailed: string;
   noActiveDisplay: string;
   screenLocked: string;
+  numberedLock: string;
   screenSaverViewOnly: string;
   screenSaverProtected: string;
   screenSaverActive: string;
@@ -127,7 +132,7 @@ const EN_DESKTOP: DesktopStrings = {
   unsupported: 'Update %s on the computer to use Remote Desktop.',
   install: 'On the computer, install Remote Desktop in Settings, then turn it on under Remote Access.',
   enable: 'Turn on Remote Desktop in Settings › Remote Access on the computer.',
-  permission: 'In System Settings on the computer, allow %s under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.',
+  permission: 'That computer hasn’t allowed Screen Recording or Accessibility. In its System Settings, allow %s under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.',
   checking: 'Checking this computer…',
   opening: 'Connecting…',
   reconnecting: 'Reconnecting…',
@@ -178,9 +183,14 @@ const EN_DESKTOP: DesktopStrings = {
   zoom: 'Zoom',
   limited: 'An elevated window is blocking input.',
   displayWaiting: 'Waiting for a picture from this display…',
-  asleep: 'Wake the display on the computer.',
-  noActiveDisplay: 'No active display is available on the host computer.',
+  displayConfirming: 'Waiting for that computer to confirm which display to show…',
+  asleep: 'The display is asleep. Tap Wake to continue.',
+  asleepViewOnly: 'The display is asleep. The picture returns when it wakes.',
+  wake: 'Wake',
+  captureFailed: 'That computer can’t capture its screen right now. Retrying automatically.',
+  noActiveDisplay: 'No display is on at that computer. Connect one or open the lid, and the picture will appear.',
   screenLocked: '%s is locked. Unlock it at the computer itself.',
+  numberedLock: '%s is locked',
   screenSaverViewOnly: 'The screen saver on %1$s is on. This phone only watches, so %2$s leaves it on. The picture appears by itself when it ends.',
   screenSaverProtected: 'The screen saver on %1$s is on and asks for a sign-in there, so %2$s can’t close it. The picture appears by itself once someone signs in.',
   screenSaverActive: 'The screen saver on %1$s is on and %2$s couldn’t close it. The picture appears by itself when it ends.',
@@ -222,7 +232,7 @@ const ZH_DESKTOP: DesktopStrings = {
   unsupported: '请先在电脑上更新 %s，再使用远程桌面。',
   install: '请在电脑的设置中安装远程桌面插件，再到「远程访问」中开启远程桌面。',
   enable: '请在电脑的「设置 › 远程访问」中开启远程桌面。',
-  permission: '请在电脑的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），然后重试。',
+  permission: '那台电脑没有给录屏或辅助功能权限。请在它的系统设置里，为 %s 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），再重试。',
   checking: '正在检查电脑设置…',
   opening: '正在连接…',
   reconnecting: '正在重新连接',
@@ -273,9 +283,14 @@ const ZH_DESKTOP: DesktopStrings = {
   zoom: '缩放',
   limited: '管理员窗口阻止了远程输入。',
   displayWaiting: '正在等待这块显示器的画面…',
-  asleep: '请唤醒电脑显示器。',
-  noActiveDisplay: '电脑上没有可用的活动显示器。',
+  displayConfirming: '正在等那台电脑确认用哪块显示器…',
+  asleep: '显示器睡着了，点「唤醒」就能接着看。',
+  asleepViewOnly: '显示器睡着了，要等那台电脑亮屏。',
+  wake: '唤醒',
+  captureFailed: '那台电脑暂时抓不到画面，正在自动重试。',
+  noActiveDisplay: '那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。',
   screenLocked: '%s 已锁屏，请到那台电脑前解锁。',
+  numberedLock: '%s 已锁屏',
   screenSaverViewOnly: '%1$s 正在运行屏幕保护程序。这部手机只是观看，所以%2$s 不会关掉它。它结束后，画面会自动出现。',
   screenSaverProtected: '%1$s 正在运行屏幕保护程序，退出它需要在那边登录，所以%2$s 关不掉它。有人登录后，画面会自动出现。',
   screenSaverActive: '%1$s 正在运行屏幕保护程序，%2$s 没能关掉它。它结束后，画面会自动出现。',

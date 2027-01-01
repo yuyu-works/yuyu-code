@@ -31,7 +31,8 @@ export struct RemoteDesktopKeyRow {
   onInput: (event: RemoteDesktopInputEvent) => void = () => {};
   onClose: () => void = () => {};
   onPasteKey?: (event: KeyEvent) => boolean;
-  onBeforeModifier: () => void = (): void => {};
+  // Runs before a key takes the modifiers that were tapped once.
+  onBeforeKey: () => void = (): void => {};
   @State private typed: string[] = ['', ''];
   @State private word: string = '';
   @State private active: RemoteDesktopModifier[] = [];
@@ -65,11 +66,15 @@ export struct RemoteDesktopKeyRow {
   }
 
   private sendKey(code: string): void {
-    if (this.canControl) this.send([toolbarKey(code, this.sticky)]);
+    if (!this.canControl) return;
+    this.onBeforeKey();
+    this.send([toolbarKey(code, this.sticky)]);
   }
 
   private commit(text: string): void {
-    if (this.canControl && text.length > 0) this.send(toolbarCommit(text, false, this.sticky));
+    if (!this.canControl || text.length === 0) return;
+    this.onBeforeKey();
+    this.send(toolbarCommit(text, false, this.sticky));
   }
 
   private focus(): void {
@@ -120,6 +125,7 @@ export struct RemoteDesktopKeyRow {
       return;
     }
     if (!this.canControl) return;
+    this.onBeforeKey();
     // A one-shot modifier stays on for as long as the key is held.
     const event = toolbarKey(code, this.sticky);
     this.stickyRevision++;
@@ -170,7 +176,7 @@ export struct RemoteDesktopKeyRow {
     .accessibilityDescription(this.copy().modifierHint)
     .onClick((): void => {
       if (!this.canControl) return;
-      this.onBeforeModifier();
+      this.onBeforeKey();
       this.sticky.tap(mod, Date.now());
       this.stickyRevision++;
     });

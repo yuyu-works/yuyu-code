@@ -142,6 +142,7 @@ async function desktop(t, initialDisplays = [original, beside], mode = 'control'
   f.old = f.videos[0];
   assert.equal(f.old.meta.media, true);
   f.old.picture(1, active.index);
+  assert.ok(!f.messages.some(m => m.type === 'session.ping' && m.id < 0), 'wait for the first draw before probing');
   f.draws[0]();
   assert.equal(f.state.phase, 'live');
   f.viewer.input(click);
@@ -244,6 +245,7 @@ test('blocked reliable frames release the host window exactly once without start
   f.depth = 0;
   f.viewer.drained();
   current.picture(11, 1);
+  assert.equal(probes(), before, 'the new display has not drawn yet');
   f.draws.at(-1)();
   assert.deepEqual(acks(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   assert.deepEqual(f.frames, [1, 2, 11, 12]);
@@ -422,6 +424,57 @@ for (const first of ['replacement', 'lock']) {
     assert.equal(f.state.hasPicture, true);
     assert.equal(f.state.lockCover, false);
     assert.equal(f.controls, 1);
+  });
+}
+
+test('a sleeping display with a replacement video port waits for that port without an extra request', async t => {
+  const f = await desktop(t, [original]);
+  f.report('displays.changed', original, []);
+  f.send({ type: 'notice', code: 'display_asleep' });
+  f.status([original]);
+  await setImmediate();
+  assert.equal(f.videos.length, 1);
+  f.report('displays.changed', original, [original]);
+  await setImmediate();
+  assert.equal(f.videos.length, 2);
+  assert.equal(f.state.notice, 'display_asleep');
+  assert.ok(!f.messages.some(m => m.type === 'video.requestKeyframe'));
+  f.videos[1].ack.resolve();
+  await setImmediate();
+  f.videos[1].picture(10);
+  assert.equal(f.state.hasPicture, false);
+  f.draws.at(-1)();
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.state.notice, '');
+});
+
+for (const code of ['display_asleep', 'no_active_display']) for (const confirms of [true, false]) {
+  test(code + ' says it waits for the active screen after an empty list, confirms=' + confirms, async t => {
+    const f = await desktop(t, [original]);
+    f.status([]);
+    f.send({ type: 'notice', code });
+    f.tick(20000);
+    assert.equal(f.state.confirmingDisplay, false);
+    f.status([original]);
+    assert.equal(f.state.notice, code);
+    assert.equal(f.state.confirmingDisplay, true);
+    f.tick(14999);
+    f.status([original]);
+    assert.equal(f.state.phase, 'opening');
+    if (confirms) {
+      f.report('displays.changed', original, [original]);
+      assert.equal(f.state.confirmingDisplay, false);
+      await setImmediate();
+      f.videos[1].ack.resolve();
+      await setImmediate();
+      f.videos[1].picture(10, 0, f.now * 1000);
+      f.draws.at(-1)();
+      assert.equal(f.state.hasPicture, true);
+      assert.equal(f.state.notice, '');
+    }
+    f.tick(1);
+    assert.equal(f.state.phase, confirms ? 'live' : 'stopped');
+    if (!confirms) assert.equal(f.state.issue, 'timeout');
   });
 }
 

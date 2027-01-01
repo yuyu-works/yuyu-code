@@ -175,11 +175,18 @@ export class RemoteDesktopGestures {
     const videoWidth = desktopWidth > 0 ? desktopWidth : 16;
     const videoHeight = desktopHeight > 0 ? desktopHeight : 9;
     if (place === this.place && videoWidth === this.desktopWidth && videoHeight === this.desktopHeight) {
-      if (this.mouseOver && (old.x !== mouseArea.x || old.y !== mouseArea.y || old.width !== mouseArea.width ||
-          oldBar !== mouseBar?.y || oldEdge !== this.mouseEdge(this.mousePoint))) {
+      if (old.x !== mouseArea.x || old.y !== mouseArea.y || old.width !== mouseArea.width ||
+          oldBar !== mouseBar?.y || oldEdge !== this.mouseEdge(this.mousePoint)) {
         // The desktop may already be panned to the old toolbar edge.
-        this.viewport = this.framed();
-        this.reprojectMouse();
+        const next = this.framed();
+        if (this.mouseOver) {
+          this.viewport = next;
+          this.reprojectMouse();
+        } else {
+          // A toolbar that comes back must not cover the pointer.
+          const smaller = mouseArea.width < old.width || (mouseBar !== undefined && oldBar === undefined);
+          this.update(smaller && this.pad && this.control && !this.keepView ? next.withEdgeFollowPan() : next);
+        }
       }
       return;
     }
@@ -212,8 +219,10 @@ export class RemoteDesktopGestures {
   }
 
   private framed(): TrackpadViewport {
-    const free = this.mouseOver ? this.mouseArea : this.free;
-    const bottom = this.mouseOver ? this.mouseEdge() : free.y + free.height;
+    // With the toolbar away, fingers get the edges that a mouse has.
+    const whole = this.mouseOver || (!this.ime && !this.mouseBar);
+    const free = whole ? this.mouseArea : this.free;
+    const bottom = whole ? this.mouseEdge() : free.y + free.height;
     const picture = this.picture;
     return this.viewport.withFrame({
       left: (free.x - picture.x) / picture.width, top: (free.y - picture.y) / picture.height,
@@ -727,7 +736,7 @@ export class RemoteDesktopGestures {
     this.keyboard.clear();
   }
 
-  // Establish the destination before a paste or its shortcut modifiers reach the host.
+  // Establish the destination before a key or a paste reaches the host.
   finishClicks(): void {
     this.stopGlide();
     this.mouseClick = undefined;
@@ -747,9 +756,9 @@ export class RemoteDesktopGestures {
   key(code: number, down: boolean, ctrl: boolean, alt: boolean, shift: boolean, meta: boolean): boolean {
     const mapped = harmonyKeyCodeToW3C(code);
     if (!this.control || this.ime || !mapped) return false;
-    // With Ctrl or Command held, what is left of it would zoom the page.
-    if (down && (mapped.startsWith('Control') || mapped.startsWith('Meta') ||
-        (mapped === 'KeyV' && (ctrl || meta)))) this.finishClicks();
+    // With Ctrl or Command held, what is left of a glide would zoom the page. A key that is only held
+    // can accompany a double tap.
+    if (down && !this.keys.has(mapped)) this.finishClicks();
     else if (down) this.stopGlide();
     const plan = this.keys.plan(down ? 'down' : 'up', {
       code: mapped, ctrlKey: ctrl, altKey: alt, shiftKey: shift, metaKey: meta,
