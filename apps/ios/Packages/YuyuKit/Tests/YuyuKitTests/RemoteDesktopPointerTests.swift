@@ -727,6 +727,65 @@ import Testing
     #expect(screen.context.lift > mouseLift)
   }
 
+  @Test(arguments: [false, true])
+  func stationaryMouseFollowsSplitViewAndReleasesAtTheVisiblePoint(drag: Bool) throws {
+    var screen = Screen()
+    screen.context.viewport = .init(scale: 2)
+    screen.context.windowOrigin = .init(x: 50, y: 10)
+    let start = Point(x: 300, y: 100)
+    let press = screen.send(drag ? .buttons([.right], taps: 1) : .hover, at: start)
+    #expect(press.count == 1 && screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
+    screen.context.container.width = 240
+    let outside = screen.pointer.relayout(in: screen.context)
+    #expect(outside == nil && screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
+    screen.context.container.width = 320
+    screen.context.windowOrigin = .init(x: 32, y: 30)
+    let point = Point(x: 318, y: 80)
+    let target = try #require(screen.context.target(at: point))
+    let resized = screen.pointer.relayout(in: screen.context)
+    #expect(resized == target && screen.pointer.location == point)
+    let next = try #require(screen.pointer.pan(in: screen.context, seconds: 0.016))
+    screen.context = next
+    let visible = try #require(next.target(at: point))
+    #expect(visible.x > target.x)
+    let overlay = screen.pointer.overlay(for: .init(x: 0, y: 0), included: false, in: next)
+    #expect(overlay?.x == visible.x && overlay?.y == visible.y)
+    if !drag {
+      #expect(
+        screen.send(.buttons([.right], taps: 1), at: point) == [
+          .mouseButton(button: .right, action: .down, x: visible.x, y: visible.y)
+        ])
+    }
+    #expect(
+      screen.send(.buttons([]), at: point) == [
+        .mouseButton(button: .right, action: .up, x: visible.x, y: visible.y)
+      ])
+    #expect(screen.pointer.release().isEmpty)
+  }
+
+  @Test(arguments: ["leave", "finger", "display", "control", "outside"])
+  func wideningTheWindowCannotRestoreADepartedMouse(_ exit: String) {
+    var screen = Screen()
+    screen.context.viewport = .init(scale: 2)
+    _ = screen.send(.hover, at: .init(x: 398, y: 100))
+    screen.context.container.width = 300
+    _ = screen.pointer.relayout(in: screen.context)
+    switch exit {
+    case "leave": screen.pointer.endHover()
+    case "finger": screen.pointer.fingerMoved()
+    case "display": _ = screen.pointer.release()
+    case "control":
+      screen.context.canControl = false
+      _ = screen.pointer.relayout(in: screen.context)
+      screen.context.canControl = true
+    default: _ = screen.send(.hover, at: .init(x: 360, y: 100))
+    }
+    screen.context.container.width = 400
+    let restored = screen.pointer.relayout(in: screen.context)
+    #expect(restored == nil && screen.pointer.location == nil)
+    #expect(screen.pointer.pan(in: screen.context, seconds: 0.016) == nil)
+  }
+
   @Test func stationaryEdgePansFasterAndStopsAtTheLimit() throws {
     var screen = Screen()
     screen.context.viewport = .init(scale: 2)

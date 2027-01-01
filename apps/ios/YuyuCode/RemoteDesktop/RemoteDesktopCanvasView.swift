@@ -122,6 +122,8 @@ final class RemoteDesktopCanvasUIView: UIView {
   private var lift: CGFloat = 0
   private var viewport = RemoteDesktopViewport()
   private var lastBoundsSize: CGSize = .zero
+  private var lastOrigin = CGPoint.zero
+  private var panningAfterResize = false
 
   var onViewportChange: ((RemoteDesktopViewport) -> Void)?
 
@@ -386,6 +388,9 @@ final class RemoteDesktopCanvasUIView: UIView {
     if lastBoundsSize != .zero, bounds.size != lastBoundsSize {
       stopScrollGlide()
     }
+    let origin = convert(CGPoint.zero, to: nil)
+    if lastBoundsSize != bounds.size || lastOrigin != origin { panningAfterResize = true }
+    lastOrigin = origin
     lastBoundsSize = bounds.size
     stage.frame = CGRect(x: 0, y: -lift, width: bounds.width, height: bounds.height)
     var clamped = viewport
@@ -407,10 +412,15 @@ final class RemoteDesktopCanvasUIView: UIView {
     fallbackImageView.frame = videoContainer.bounds
     updateCursorOverlay(layout: true)
     pointerInput.refresh()
+    if panningAfterResize { updateEdgeClock() }
   }
 
   private func updateCursorOverlay(layout: Bool = false) {
     if keyboardTop != nil { liftForKeyboard(layout: layout) }
+    if layout, panningAfterResize {
+      stream.layoutPointer(in: pointerContext)
+      readCursor()
+    }
     let videoBounds = videoContainer.bounds
     guard hasPicture, videoBounds.width > 0, videoBounds.height > 0,
       let cursor = stream.pointer.overlay(
@@ -442,11 +452,14 @@ final class RemoteDesktopCanvasUIView: UIView {
   // MARK: - Mouse and trackpad
 
   var pointerContext: RemoteDesktopHardwarePointer.Context {
-    .init(
+    var context = RemoteDesktopHardwarePointer.Context(
       viewport: viewport, video: video, container: container, lift: lift, keyboardTop: keyboardTop.map { Double($0) },
       canControl: canControl && stream.canControl, hasPicture: hasPicture && !stream.isSwitchingDisplay,
       live: pointerEnabled && stream.pointerLive && window != nil, isMac: hostIsMacOS,
       screenWidth: activeDisplayScrollWidth, controls: pointerControls)
+    let origin = convert(CGPoint.zero, to: nil)
+    context.windowOrigin = .init(x: origin.x, y: origin.y)
+    return context
   }
 
   func mouseChanged(connected: Bool) {
@@ -456,9 +469,14 @@ final class RemoteDesktopCanvasUIView: UIView {
   }
 
   func receivePointer(_ action: RemoteDesktopHardwarePointer.Action, at point: CGPoint, flags: UIKeyModifierFlags) {
+    panningAfterResize = false
     if !stream.nativePointer { stream.nativePointer = true }
     stream.sendPointer(action, at: .init(x: point.x, y: point.y), flags: flags, in: pointerContext)
     syncCursorOverlayFromStream()
+    updateEdgeClock()
+  }
+
+  private func updateEdgeClock() {
     if stream.pointer.pan(in: pointerContext, seconds: 1.0 / 60) == nil {
       stopEdgeClock()
     } else if edgeClock == nil {
@@ -474,6 +492,8 @@ final class RemoteDesktopCanvasUIView: UIView {
     else { return stopEdgeClock() }
     lift = next.lift
     commitViewport(next.viewport)
+    // Layout moves the desktop locally. The next physical event carries the new hotspot.
+    guard !panningAfterResize else { return }
     stream.sendPointer(.hover, at: point, flags: [], in: pointerContext, panning: true)
     syncCursorOverlayFromStream()
   }

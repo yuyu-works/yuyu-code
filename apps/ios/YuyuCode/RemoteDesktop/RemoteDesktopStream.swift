@@ -1058,12 +1058,22 @@ final class RemoteDesktopStream {
     let events = pointer.handle(sample, modifiers: panning ? nil : keys, sticky: &stickyModifiers)
     guard !events.isEmpty else { return }
     if pointer.location != nil, let target = sample.target {
-      cursorReconcileTask?.cancel()
-      cursorReconcileTask = nil
-      cursorSync.applyDirectPosition(x: target.x, y: target.y, at: Self.monotonicSeconds())
-      cursor = cursorSync.cursor
+      positionPointer(at: target)
     }
     for event in events { enqueueInput(event) }
+  }
+
+  func layoutPointer(in context: RemoteDesktopHardwarePointer.Context) {
+    if let target = pointer.relayout(in: context), cursor.x != target.x || cursor.y != target.y {
+      positionPointer(at: target)
+    }
+  }
+
+  private func positionPointer(at target: RemoteDesktopViewport.Point) {
+    cursorReconcileTask?.cancel()
+    cursorReconcileTask = nil
+    cursorSync.applyDirectPosition(x: target.x, y: target.y, at: Self.monotonicSeconds())
+    cursor = cursorSync.cursor
   }
 
   /// Moves the host pointer to normalized `[0, 1]` coordinates (used by Direct Touch mode).

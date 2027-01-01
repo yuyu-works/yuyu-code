@@ -32,6 +32,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     public var viewport: RemoteDesktopViewport
     public var video: Size
     public var container: Size
+    public var windowOrigin = Point(x: 0, y: 0)
     public var lift: Double
     public var keyboardTop: Double?
     /// Hit testing can expose a hidden toolbar without moving the picture underneath it.
@@ -98,6 +99,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
   }
 
   public private(set) var location: Point?
+  private var windowLocation: Point?
   public var countsClicks = false {
     didSet {
       fingers.countsClicks = countsClicks
@@ -139,10 +141,25 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     return .init(x: target.x, y: target.y, shape: cursor.shape)
   }
 
-  private mutating func moved(to point: Point) {
+  private mutating func moved(to point: Point, in context: Context) {
     fingers.endRow()
     lastMoveWasMouse = true
     location = point
+    windowLocation = Point(x: point.x + context.windowOrigin.x, y: point.y + context.windowOrigin.y)
+  }
+
+  /// A split view can temporarily put the picture out of reach without a physical mouse exit.
+  public mutating func relayout(in context: Context) -> Point? {
+    guard let windowLocation else { return nil }
+    guard context.canControl, context.hasPicture, context.live else {
+      leave()
+      return nil
+    }
+    let point = Point(x: windowLocation.x - context.windowOrigin.x, y: windowLocation.y - context.windowOrigin.y)
+    let target = context.target(at: point)
+    location = target == nil ? nil : point
+    if let click, click.picture != context.displayedPicture { endClicks() }
+    return target
   }
 
   public mutating func fingerMoved() {
@@ -163,6 +180,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
 
   /// A finger may take over motion while another device still holds a button.
   public mutating func leave() {
+    windowLocation = nil
     location = nil
     scrolling = false
     scroll.stop()
@@ -239,7 +257,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
         leave()
         return []
       }
-      moved(to: point)
+      moved(to: point, in: context)
       return [.mouseMove(x: target.x, y: target.y)]
 
     case .buttons(let next, let taps, let time):
@@ -261,7 +279,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       if next.count > 1 || target == nil { endClicks() }
       let onlyReleasing = next.isStrictSubset(of: previous)
       if onlyReleasing && !lastMoveWasMouse { target = nil }
-      if target != nil { moved(to: point) } else { location = nil }
+      if target != nil { moved(to: point, in: context) } else { leave() }
       if previous == next, let target { return [.mouseMove(x: target.x, y: target.y)] }
       let buttons: [Button] = [.left, .right, .middle]
       var events: [Event] = []
@@ -309,7 +327,7 @@ public struct RemoteDesktopHardwarePointer: Sendable {
         endClicks()
       }
       guard scrolling else { return [] }
-      moved(to: point)
+      moved(to: point, in: context)
       // UIKit delivers the system's content translation, including its own momentum.
       let scale = desktopScrollScale(
         screenWidth: context.screenWidth, shownWidth: context.picture.width, isMac: context.isMac)
