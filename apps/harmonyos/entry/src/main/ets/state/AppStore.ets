@@ -3,6 +3,8 @@
 import { AgentUpdates } from '../yuyu/parity/YuyuAgentUpdates';
 import { forgetHomeModes } from '../yuyu/parity/YuyuHomeModeStore';
 import { parseDeviceActivityList } from './HostAdminProtocol';
+import { buildBotSpendParams, parseBotSpend } from './BotProtocol';
+import type { BotSpendRequestParams } from './BotProtocol';
 import { buildSessionsSnapshotParams } from './SwarmProtocol';
 import { withRoutineRuns } from './RoutineProtocol';
 import {
@@ -156,6 +158,7 @@ import {
   BotShareQueue,
   BotShowTransport,
   BotSpaceList,
+  BotSpend,
   BotSshAccessDecision,
   BotSshGrantLevel,
   BotTargetAccessDecision,
@@ -175,6 +178,7 @@ import {
   emptySshVaultSnapshot,
   findBotWorkRequest,
   hostBotsShowOrigamiSupport,
+  hostHasBotWorkSpendFeature,
   hostSupportsOrigamiBotAvatars,
   isBotPersonalAgent,
   isInvalidBotAvatarError,
@@ -9183,14 +9187,39 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return hostSupportsOrigamiBotAvatars(this.hostById(hostId)?.version, hostBots);
   }
 
-  private withWireDraftAvatar(draft: BotDraft, supportsOrigami: boolean, supportsPersonalAgent: boolean): BotDraft {
+  hostSupportsBotWorkSpend(hostId: string): boolean {
+    return hostHasBotWorkSpendFeature(this.hostWelcomeFeatures(hostId));
+  }
+
+  async fetchBotSpend(
+    hostId: string,
+    botId: string,
+    from: number,
+    to: number,
+    onCancel?: (cancel: () => void) => void,
+    valid?: () => boolean,
+  ): Promise<BotSpend | undefined> {
+    if (!this.hostSupportsBotWorkSpend(hostId) || !this.isHostConnected(hostId)) return undefined;
+    const params: BotSpendRequestParams = buildBotSpendParams(botId, from, to);
+    const raw = await this.requestHost(hostId, 'bots.spend', params as Object, onCancel, valid);
+    return parseBotSpend(raw);
+  }
+
+  private withWireDraftAvatar(
+    draft: BotDraft,
+    supportsOrigami: boolean,
+    supportsPersonalAgent: boolean,
+    supportsBotWorkSpend: boolean,
+  ): BotDraft {
     const stripRouting = !supportsPersonalAgent && draft.routing !== undefined;
-    if (draft.avatar === undefined && !stripRouting) return draft;
-    return {
+    const stripWork = !supportsBotWorkSpend && draft.work !== undefined;
+    if (draft.avatar === undefined && !stripRouting && !stripWork) return draft;
+    const wireDraft: BotDraft = {
       name: draft.name,
       handle: draft.handle,
       description: draft.description,
       avatar: draft.avatar !== undefined ? wireBotAvatarForHost(draft.avatar, supportsOrigami) : undefined,
+      work: supportsBotWorkSpend ? draft.work : undefined,
       agentId: draft.agentId,
       model: draft.model,
       effort: draft.effort,
@@ -9208,22 +9237,31 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       chatLevel: draft.chatLevel,
       routing: supportsPersonalAgent ? draft.routing : undefined,
     };
+    return wireDraft;
   }
 
-  private withWireChangesAvatar(changes: BotChanges, supportsOrigami: boolean, supportsPersonalAgent: boolean): BotChanges {
+  private withWireChangesAvatar(
+    changes: BotChanges,
+    supportsOrigami: boolean,
+    supportsPersonalAgent: boolean,
+    supportsBotWorkSpend: boolean,
+  ): BotChanges {
     const stripRouting = !supportsPersonalAgent && (changes.routing !== undefined || changes.clearRouting === true);
-    if (changes.avatar === undefined && !stripRouting) return changes;
-    return {
+    const stripWork = !supportsBotWorkSpend && changes.work !== undefined;
+    if (changes.avatar === undefined && !stripRouting && !stripWork) return changes;
+    const wireChanges: BotChanges = {
       name: changes.name,
       handle: changes.handle,
       description: changes.description,
       avatar: changes.avatar !== undefined ? wireBotAvatarForHost(changes.avatar, supportsOrigami) : undefined,
+      work: supportsBotWorkSpend ? changes.work : undefined,
       agentId: changes.agentId,
       model: changes.model,
       effort: changes.effort,
       clearModel: changes.clearModel,
       clearEffort: changes.clearEffort,
       grants: changes.grants,
+      baseGrants: changes.baseGrants,
       authorizedHosts: changes.authorizedHosts,
       unassignedTargetPolicy: changes.unassignedTargetPolicy,
       targetMode: changes.targetMode,
@@ -9240,14 +9278,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       routing: supportsPersonalAgent ? changes.routing : undefined,
       clearRouting: supportsPersonalAgent ? changes.clearRouting : undefined,
     };
+    return wireChanges;
   }
 
   async createBot(hostId: string, draft: BotDraft, current?: () => boolean): Promise<BotView> {
     const client = this.requireHostClient(hostId);
     const supports = this.hostSupportsOrigamiAvatars(hostId);
     const supportsPa = this.hostSupportsPersonalAgent(hostId);
+    const supportsWork = this.hostSupportsBotWorkSpend(hostId);
     const send = (origami: boolean): Promise<LiveSessionUpdate> => client.call(
-      client.wire.createBot(this.withWireDraftAvatar(draft, origami, supportsPa)), undefined, current, 'noReplay',
+      client.wire.createBot(this.withWireDraftAvatar(draft, origami, supportsPa, supportsWork)), undefined, current, 'noReplay',
     );
     let res: LiveSessionUpdate;
     try {
@@ -9267,15 +9307,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const client = this.requireBotClient(hostId);
     const supports = this.hostSupportsOrigamiAvatars(hostId);
     const supportsPa = this.hostSupportsPersonalAgent(hostId);
+    const supportsWork = this.hostSupportsBotWorkSpend(hostId);
     let res: LiveSessionUpdate;
     try {
-      res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, supports, supportsPa)),
+      res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, supports, supportsPa, supportsWork)),
         undefined, current, current ? 'noReplay' : undefined);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (supports && changes.avatar !== undefined && changes.avatar.kind === 'preset' && isInvalidBotAvatarError(msg)) {
         this.markLegacyBotAvatarHost(hostId);
-        res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, false, supportsPa)),
+        res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, false, supportsPa, supportsWork)),
           undefined, current, current ? 'noReplay' : undefined);
       } else {
         throw error instanceof Error ? error : new Error(msg);

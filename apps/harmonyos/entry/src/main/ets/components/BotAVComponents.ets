@@ -100,6 +100,7 @@ export struct BotAVProfileHeader {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
+  @Prop spendText: string = '';
 
   private hostName(): string {
     return this.store.hostById(this.hostId)?.name ?? this.hostId;
@@ -235,6 +236,13 @@ export struct BotAVProfileHeader {
           .fontColor(this.palette.ink2)
           .maxLines(this.compact ? 2 : 3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%');
+      }
+
+      if (this.spendText.length > 0) {
+        Text(this.spendText)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
           .width('100%');
       }
     }

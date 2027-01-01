@@ -2,13 +2,15 @@ import { initialAccountState } from '@yuyu/kit';
 import type { AccountViewState, BotSettingsTab, BotView } from '@yuyu/kit';
 import { ACCOUNT_STATE_KEY, accountSession } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
-import { parseBotMemoryProposals, parseBotSpaceList, parseBotView, parseBotWorkspaceList } from '../../state/BotProtocol';
+import { buildBotSpendParams, parseBotMemoryProposals, parseBotSpaceList, parseBotSpend, parseBotView, parseBotWorkspaceList } from '../../state/BotProtocol';
+import type { BotSpendRequestParams } from '../../state/BotProtocol';
 import type { HostWireEvent } from '../../state/LiveSessions';
 import { parseRoutineList } from '../../state/RoutineProtocol';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { BotAboutActions } from './YuyuBotAboutActions';
-import type { BotAboutPanel, BotAboutRead, BotAboutRow } from './YuyuBotAboutModel';
+import { BotSpendPoller, hostOffersBotSpend, todayBotSpendRange } from './YuyuBotAboutModel';
+import type { BotAboutPanel, BotAboutRead, BotAboutRow, BotSpend, BotSpendDaySpan, BotSpendPollHost } from './YuyuBotAboutModel';
 import { YuyuBotAboutPage } from './YuyuBotAboutPage';
 
 interface BotParams { botId: string; }
@@ -45,10 +47,13 @@ export struct YuyuBotAboutRoute {
   onOpenPausedCalls: (hostId: string, botId: string) => void = () => {};
 
   @State private readings: BotAboutRead[] = [];
+  @State private spend: BotSpend | undefined = undefined;
   private stopConnections?: () => void;
   private stopEvents?: () => void;
   @State private actionEpoch: number = 0;
   private actions: BotAboutActions = new BotAboutActions();
+  private spendPoller: BotSpendPoller | undefined = undefined;
+  private spendTargetKey: string = '';
   private selecting: boolean = false;
   private attempt: number = 0;
   private targetKey: string = '';
@@ -74,9 +79,16 @@ export struct YuyuBotAboutRoute {
     this.stopConnections = undefined;
     this.stopEvents = undefined;
     this.targetKey = '';
+    this.spendTargetKey = '';
     this.selecting = false;
+    this.spendPoller?.stop();
+    this.spendPoller = undefined;
     this.actions.dispose();
     this.cancel();
+  }
+
+  private spendTarget(): string {
+    return JSON.stringify([this.hostId, this.botId, accountSession.sessionGeneration]);
   }
 
   // ArkUI updates both props in one render but invokes their watchers separately.
@@ -84,6 +96,14 @@ export struct YuyuBotAboutRoute {
     if (!this.stopConnections || this.selecting) return;
     this.selecting = true;
     this.cancel();
+    const nextSpendTarget = this.spendTarget();
+    if (this.spendTargetKey !== nextSpendTarget) {
+      this.spendPoller?.stop();
+      this.spend = undefined;
+      this.spendTargetKey = '';
+    } else {
+      this.spendPoller?.onConnectionChange();
+    }
     this.readings = [];
     const attempt = this.attempt;
     void Promise.resolve().then((): void => {
@@ -103,6 +123,9 @@ export struct YuyuBotAboutRoute {
   private removed(): void {
     this.resetActions();
     this.cancel();
+    this.spendPoller?.stop();
+    this.spend = undefined;
+    this.spendTargetKey = '';
     this.seen = undefined;
     this.readings = [{ hostId: this.hostId, botId: this.botId, phase: 'ready', bot: null }];
   }
@@ -135,12 +158,45 @@ export struct YuyuBotAboutRoute {
     }
   }
 
+  private syncSpendPolling(refresh: boolean): void {
+    if (!this.stopConnections || this.selecting) return;
+    if (this.spendPoller === undefined) {
+      const host: BotSpendPollHost = {
+        isConnected: (id: string): boolean => this.store.isHostConnected(id),
+        supportsSpend: (id: string): boolean => hostOffersBotSpend(this.store, id),
+        inForeground: (): boolean => this.stopConnections !== undefined && this.store.inForeground !== false,
+        scopeKey: (_id: string): string => String(accountSession.sessionGeneration),
+        daySpan: (nowMs: number): BotSpendDaySpan => todayBotSpendRange(nowMs),
+        fetchSpend: async (
+          hostId: string,
+          botId: string,
+          from: number,
+          to: number,
+          onCancel: (cancel: () => void) => void,
+          valid: () => boolean,
+        ): Promise<BotSpend | undefined> => {
+          const params: BotSpendRequestParams = buildBotSpendParams(botId, from, to);
+          const raw = await this.store.requestHost(hostId, 'bots.spend', params as Object, onCancel, valid);
+          return parseBotSpend(raw);
+        },
+        onSpendChange: (next: BotSpend | undefined): void => {
+          if (this.stopConnections !== undefined) this.spend = next;
+        },
+      };
+      this.spendPoller = new BotSpendPoller(host);
+    }
+    this.spendTargetKey = this.spendTarget();
+    this.spendPoller.start(this.hostId, this.botId);
+    if (refresh) this.spendPoller.refresh();
+  }
+
   private start(refresh: boolean): void {
     this.cancel();
     this.targetKey = this.target();
     const hostId = this.hostId;
     const botId = this.botId;
     this.seen = this.store.botById(hostId, botId);
+    this.syncSpendPolling(refresh);
     if (!hostId || !botId || !this.store.isHostConnected(hostId)) {
       this.readings = [];
       return;
@@ -276,7 +332,7 @@ export struct YuyuBotAboutRoute {
 
   build() {
     YuyuBotAboutPage({
-      store: this.store, hostId: this.hostId, botId: this.botId, readings: this.readings, palette: this.palette,
+      store: this.store, hostId: this.hostId, botId: this.botId, readings: this.readings, spend: this.spend, palette: this.palette,
       language: this.language, textSizeIndex: this.textSizeIndex, isDark: this.isDark, reduceMotion: this.reduceMotion,
       topInset: this.topInset, bottomInset: this.bottomInset, onLeave: this.onLeave, actionEpoch: this.actionEpoch,
       onNewChat: (host: string, bot: string): void => this.act(host, bot),

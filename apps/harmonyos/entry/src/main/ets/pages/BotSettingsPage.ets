@@ -43,6 +43,7 @@ import {
   botGrantWithSshLevel,
   botMemoryScope,
   botSpaceTotalFileCount,
+  botWorkSpendCopy,
   buildRoutingProfileForAutoRouteToggle,
   buildRoutingProfileForSpecialtiesSave,
   displayYuyuMcpToolName,
@@ -50,6 +51,7 @@ import {
   effectiveAcceptAutoRoute,
   defaultBotAvatar,
   effectiveBotGrants,
+  hostOffersBotSpend,
   isBotDefaultChat,
   isBotMcpToolGrant,
   isDefaultChoice,
@@ -89,6 +91,7 @@ import type {
   BotWebhook,
   BotWebhookAuthMode,
   BotWebhookSecretResult,
+  BotWorkModel,
   ConfigChoice,
   HostSummary,
   MemoryDraft,
@@ -992,6 +995,82 @@ export struct BotSettingsPage {
     return this.store.formatEffortChoiceLabel(this.hostId, this.currentAgentId(), this.currentModelId(), effort) ?? effort;
   }
 
+  private supportsBotWorkSpend(): boolean {
+    return hostOffersBotSpend(this.store, this.hostId);
+  }
+
+  private currentWorkModel(): BotWorkModel | undefined {
+    return this.bot()?.work;
+  }
+
+  private currentWorkAgentId(): string {
+    return this.currentWorkModel()?.agentId ?? '';
+  }
+
+  private currentWorkModelId(): string {
+    return this.currentWorkModel()?.model ?? '';
+  }
+
+  private currentWorkEffortId(): string {
+    return this.currentWorkModel()?.effort ?? '';
+  }
+
+  private currentWorkAgentLabel(): string {
+    const work = this.currentWorkModel();
+    if (work === undefined || work.agentId.length === 0) {
+      return botWorkSpendCopy(this.lang()).workSameAsMain;
+    }
+    return this.store.agentNameForHost(this.hostId, work.agentId);
+  }
+
+  private workModelChoices(): ConfigChoice[] {
+    const agentId = this.currentWorkAgentId();
+    if (agentId.length === 0) return [];
+    return this.store.selectableModelChoices(this.hostId, agentId, this.currentWorkModelId());
+  }
+
+  private workModelMenuChoices(): NamedModelChoice[] {
+    const agentId = this.currentWorkAgentId();
+    if (agentId.length === 0) return [];
+    return this.workModelChoices().map((choice: ConfigChoice): NamedModelChoice => {
+      const item: NamedModelChoice = {
+        value: choice.value,
+        words: this.store.modelWordsFor(this.hostId, agentId, choice.value),
+      };
+      return item;
+    });
+  }
+
+  private workEffortChoices(): ConfigChoice[] {
+    const agentId = this.currentWorkAgentId();
+    if (agentId.length === 0) return [];
+    const opt = this.agentOptionsFor(agentId);
+    const modelOpt = opt?.config.find((c): boolean => c.category === 'model');
+    const defaultModel = typeof modelOpt?.value === 'string' ? modelOpt.value : undefined;
+    const activeModel = this.currentWorkModelId() || defaultModel;
+    const choices = this.store.selectableEffortOption(this.hostId, agentId, activeModel)?.choices ?? [];
+    return choices.filter((c: ConfigChoice): boolean => !isDefaultChoice(c));
+  }
+
+  private currentWorkModelWords(): ModelWords {
+    const model = this.currentWorkModelId();
+    if (model.length === 0) {
+      return modelNameOnly(botV2Strings(this.lang()).agentDefault);
+    }
+    return this.store.modelWordsFor(this.hostId, this.currentWorkAgentId(), model);
+  }
+
+  private currentWorkEffortLabel(): string {
+    const effort = this.currentWorkEffortId();
+    if (effort.length === 0) return botV2Strings(this.lang()).agentDefault;
+    return this.store.formatEffortChoiceLabel(
+      this.hostId,
+      this.currentWorkAgentId(),
+      this.currentWorkModelId(),
+      effort,
+    ) ?? effort;
+  }
+
   private grants(bot: BotView): BotGrant[] {
     return effectiveBotGrants(bot);
   }
@@ -1579,6 +1658,156 @@ export struct BotSettingsPage {
   @Builder
   private EffortMenu() {
     ChoiceMenu({ items: this.effortMenuItems(), lang: this.lang() });
+  }
+
+  private workAgentMenuItems(): ChoiceMenuItem[] {
+    const shown = this.bot();
+    if (shown === undefined || !this.supportsBotWorkSpend()) return [];
+    const activeWork = shown.work;
+    const sameItem: ChoiceMenuItem = {
+      key: 'wag-same',
+      label: botWorkSpendCopy(this.lang()).workSameAsMain,
+      selected: activeWork === undefined,
+      action: (): void => {
+        if (this.menuBot(shown) === undefined || !this.supportsBotWorkSpend()) return;
+        void this.queueBotPatch('work:same', (bot: BotView): BotChanges | undefined => {
+          if (!this.supportsBotWorkSpend() || bot.work === undefined) return undefined;
+          const patch: BotChanges = { work: null };
+          return patch;
+        });
+      },
+    };
+    const items: ChoiceMenuItem[] = [sameItem];
+    const agents = this.store.hostAgentsByHost[this.hostId] ?? [];
+    for (let i = 0; i < agents.length; i++) {
+      const agent = agents[i];
+      const item: ChoiceMenuItem = {
+        key: `wag-${agent.id}`,
+        label: agent.name,
+        selected: activeWork !== undefined && activeWork.agentId === agent.id,
+        action: (): void => {
+          if (this.menuBot(shown) === undefined || !this.supportsBotWorkSpend()) return;
+          void this.queueBotPatch(`work:agent:${agent.id}`, (): BotChanges | undefined => {
+            if (!this.supportsBotWorkSpend()) return undefined;
+            const nextWork: BotWorkModel = { agentId: agent.id, model: null, effort: null };
+            const patch: BotChanges = { work: nextWork };
+            return patch;
+          });
+        },
+      };
+      items.push(item);
+    }
+    return items;
+  }
+
+  @Builder
+  private WorkAgentMenu() {
+    ChoiceMenu({ items: this.workAgentMenuItems(), lang: this.lang() });
+  }
+
+  @Builder
+  private WorkModelMenu(shown: BotView) {
+    Menu() {
+      MenuItem(ModelMenuItem('', modelNameOnly(botV2Strings(this.lang()).agentDefault),
+        this.currentWorkModelId().length === 0, this.palette))
+        .onClick((): void => {
+          const shownWork = shown.work;
+          if (shownWork === undefined || !this.supportsBotWorkSpend()) return;
+          if (this.menuBot(shown)?.work?.agentId !== shownWork.agentId) return;
+          void this.queueBotPatch('work:model:__default__', (bot: BotView): BotChanges | undefined => {
+            if (!this.supportsBotWorkSpend() || bot.work?.agentId !== shownWork.agentId) return undefined;
+            const nextWork: BotWorkModel = { agentId: bot.work.agentId, model: null, effort: null };
+            const patch: BotChanges = { work: nextWork };
+            return patch;
+          });
+        });
+      ForEach(this.workModelMenuChoices(), (choice: NamedModelChoice) => {
+        MenuItem(ModelMenuItem('', choice.words, this.currentWorkModelId() === choice.value, this.palette))
+          .onClick((): void => {
+            const shownWork = shown.work;
+            if (shownWork === undefined || !this.supportsBotWorkSpend()) return;
+            if (this.menuBot(shown)?.work?.agentId !== shownWork.agentId) return;
+            const store = this.store;
+            const hostId = this.hostId;
+            const modelValue = choice.value;
+            void this.queueBotPatch(`work:model:${modelValue}`, (bot: BotView): BotChanges | undefined => {
+              if (!this.supportsBotWorkSpend() || bot.work?.agentId !== shownWork.agentId) return undefined;
+              const nextEffort = store.selectableEffortOption(hostId, bot.work.agentId, modelValue);
+              const effort = bot.work.effort ?? '';
+              const keep = effort.length > 0 && nextEffort?.choices.some((c: ConfigChoice): boolean => c.value === effort) === true;
+              const nextWork: BotWorkModel = {
+                agentId: bot.work.agentId,
+                model: modelValue,
+                effort: keep ? bot.work.effort : null,
+              };
+              const patch: BotChanges = { work: nextWork };
+              return patch;
+            });
+          });
+      }, (c: NamedModelChoice): string =>
+        `wsm-${this.currentWorkAgentId()}-${c.value}-${this.currentWorkModelId() === c.value ? '1' : '0'}`);
+    }
+  }
+
+  private workEffortMenuItems(): ChoiceMenuItem[] {
+    const shown = this.bot();
+    const shownWork = shown?.work;
+    if (shown === undefined || shownWork === undefined || !this.supportsBotWorkSpend()) return [];
+    const active = shownWork.effort ?? '';
+    const matches = (bot: BotView | undefined): boolean =>
+      bot !== undefined &&
+      bot.work !== undefined &&
+      bot.work.agentId === shownWork.agentId &&
+      bot.work.model === shownWork.model;
+    const defaultItem: ChoiceMenuItem = {
+      key: 'wse-default',
+      label: botV2Strings(this.lang()).agentDefault,
+      selected: active.length === 0,
+      action: (): void => {
+        if (!this.supportsBotWorkSpend() || !matches(this.menuBot(shown))) return;
+        void this.queueBotPatch('work:effort:__default__', (bot: BotView): BotChanges | undefined => {
+          if (!this.supportsBotWorkSpend() || !matches(bot) || bot.work === undefined) return undefined;
+          const nextWork: BotWorkModel = { agentId: bot.work.agentId, model: bot.work.model, effort: null };
+          const patch: BotChanges = { work: nextWork };
+          return patch;
+        });
+      },
+    };
+    const items: ChoiceMenuItem[] = [defaultItem];
+    const choices = this.workEffortChoices();
+    for (let i = 0; i < choices.length; i++) {
+      const choice = choices[i];
+      const item: ChoiceMenuItem = {
+        key: `wse-${choice.value}`,
+        label: this.store.formatEffortChoiceLabel(
+          this.hostId,
+          this.currentWorkAgentId(),
+          this.currentWorkModelId(),
+          choice.value,
+        ) ?? choice.name,
+        selected: active === choice.value,
+        action: (): void => {
+          if (!this.supportsBotWorkSpend() || !matches(this.menuBot(shown))) return;
+          void this.queueBotPatch(`work:effort:${choice.value}`, (bot: BotView): BotChanges | undefined => {
+            if (!this.supportsBotWorkSpend() || !matches(bot) || bot.work === undefined) return undefined;
+            const nextWork: BotWorkModel = {
+              agentId: bot.work.agentId,
+              model: bot.work.model,
+              effort: choice.value,
+            };
+            const patch: BotChanges = { work: nextWork };
+            return patch;
+          });
+        },
+      };
+      items.push(item);
+    }
+    return items;
+  }
+
+  @Builder
+  private WorkEffortMenu() {
+    ChoiceMenu({ items: this.workEffortMenuItems(), lang: this.lang() });
   }
 
   private grantLevelMenuItems(shown: BotView, grantId: string): ChoiceMenuItem[] {
@@ -2519,6 +2748,81 @@ export struct BotSettingsPage {
           .enabled(this.online())
           .opacity(this.online() ? 1 : 0.45)
           .bindMenu(this.EffortMenu);
+        }
+
+        if (this.supportsBotWorkSpend()) {
+          Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+          Row({ space: 8 }) {
+            Column({ space: 2 }) {
+              Text(botWorkSpendCopy(this.lang()).workSectionLabel)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink);
+              Text(botWorkSpendCopy(this.lang()).workSectionDesc)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start);
+            Text(this.currentWorkAgentLabel())
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .textAlign(TextAlign.End)
+              .constraintSize({ maxWidth: '45%' })
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+          .alignItems(VerticalAlign.Center)
+          .enabled(this.online())
+          .opacity(this.online() ? 1 : 0.45)
+          .bindMenu(this.WorkAgentMenu);
+
+          if (this.currentWorkModel() !== undefined && this.workModelChoices().length > 0) {
+            Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+            Flex({ alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(8) } }) {
+              Text(botV2Strings(this.lang()).modelLabel)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink)
+                .flexGrow(1)
+                .flexShrink(0);
+              ModelNameLine({
+                words: this.currentWorkModelWords(),
+                textSize: scaledFont(13.5, this.store.textSizeIndex),
+                nameColor: this.palette.ink2,
+                originColor: this.palette.ink3,
+              }).flexShrink(1);
+              YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint }).flexShrink(0);
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+            .enabled(this.online())
+            .opacity(this.online() ? 1 : 0.45)
+            .bindMenu(this.WorkModelMenu(this.bot()!));
+          }
+
+          if (this.currentWorkModel() !== undefined && this.workEffortChoices().length > 0) {
+            Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+            Row({ space: 8 }) {
+              Text(botV2Strings(this.lang()).effortLabel)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink);
+              Text(this.currentWorkEffortLabel())
+                .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .textAlign(TextAlign.End)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1);
+              YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+            .enabled(this.online())
+            .opacity(this.online() ? 1 : 0.45)
+            .bindMenu(this.WorkEffortMenu);
+          }
         }
 
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });

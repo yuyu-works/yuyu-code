@@ -74,6 +74,7 @@ const BEHIND_FEATURE = {
     'browser.handedBack',
   ],
   [kit.SYNC_APPROVALS_FEATURE]: ['sync.resolveGateItems', 'sync.approveKeyHandoff', 'sync.rejectKeyHandoff'],
+  [kit.BOT_WORK_SPEND_FEATURE]: ['bots.spend'],
 };
 // In the host's table for the computer that shows the browser. The host refuses it from a phone.
 const NOT_FROM_PHONES = 'browser.handedBack';
@@ -115,7 +116,7 @@ const READ_ONLY = new Set([
   'artifacts.versions', 'artifacts.watch',
   'attachments.held', 'attachments.read',
   'bots.channelsList', 'bots.chats', 'bots.checkFolder', 'bots.export', 'bots.get', 'bots.groups', 'bots.list', 'bots.listTargets',
-  'bots.memoryProposals', 'bots.readAvatar', 'bots.show', 'bots.spaceList', 'bots.workspaceList',
+  'bots.memoryProposals', 'bots.readAvatar', 'bots.show', 'bots.spaceList', 'bots.spend', 'bots.workspaceList',
   'bots.workspaceRead',
   'browser.screenshot', 'browser.tabs',
   'commands.list',

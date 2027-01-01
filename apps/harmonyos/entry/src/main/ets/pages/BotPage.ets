@@ -18,9 +18,11 @@ import {
   botTotalChatCount,
   botChatCeiling,
   botMemoryScope,
+  BotSpendPoller,
   buildPinMenuModel,
   defaultBotChat,
   emptyBotSpaceList,
+  hostOffersBotSpend,
   isBotChatOutsideGroup,
   isBotDefaultChat,
   isMemoryLayerDegraded,
@@ -36,6 +38,9 @@ import type {
   BotMemoryProposal,
   BotRequest,
   BotSpaceList,
+  BotSpend,
+  BotSpendDaySpan,
+  BotSpendPollHost,
   BotView,
   MemoryEntry,
   MemoryOverview,
@@ -44,6 +49,7 @@ import type {
   SessionSummary,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatBotSpendLine, todayBotSpendRange } from '../state/BotSpendFormat';
 import { botPauseActionKey } from '../state/BotActionFeedback';
 import { formatBotCount } from '../state/BotCountText';
 import type { ThemePalette } from '../theme/Palette';
@@ -86,7 +92,7 @@ let botHubScreenSeq: number = 0;
 export struct BotPage {
   private closed: boolean = false;
   @ObjectLink store: AppStore;
-  @Prop @Watch('closeInitialPanel') hostId: string;
+  @Prop @Watch('onHostChanged') hostId: string;
   @Prop @Watch('onInitialActionChanged') initialAction: '' | 'dispatch' | 'pausedCalls' | 'pause' | 'resume' = '';
   takeAction?: (hostId: string, botId: string, action: string) => boolean;
   private initialPanel: boolean = false;
@@ -122,8 +128,11 @@ export struct BotPage {
   @State renamingChat: BotChat | null = null;
   @State renameDraft: string = '';
   @State pinTarget: PinTarget | null = null;
+  @State private botSpend: BotSpend | undefined = undefined;
   private screenId: string = '';
   private scroller: ListScroller = new ListScroller();
+  private spendPoller: BotSpendPoller | undefined = undefined;
+  private stopSpendConnection: () => void = (): void => {};
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
@@ -131,6 +140,13 @@ export struct BotPage {
   aboutToAppear(): void {
     botHubScreenSeq += 1;
     this.screenId = `bot-hub-${botHubScreenSeq}`;
+    if (typeof this.store.onHostConnectionChange === 'function') {
+      this.stopSpendConnection = this.store.onHostConnectionChange((id: string): void => {
+        if (!this.closed && (id.length === 0 || id === this.hostId)) {
+          this.spendPoller?.onConnectionChange();
+        }
+      });
+    }
     this.registerAndRefresh();
     this.openInitialAction();
   }
@@ -189,6 +205,11 @@ export struct BotPage {
     }, current, (): void => {});
   }
 
+  private onHostChanged(): void {
+    this.closeInitialPanel();
+    this.syncSpendPolling();
+  }
+
   closeInitialPanel(): void {
     if (!this.initialPanel) return;
     this.initialPanel = false;
@@ -199,6 +220,10 @@ export struct BotPage {
   aboutToDisappear(): void {
     this.closed = true;
     this.closeInitialPanel();
+    this.stopSpendConnection();
+    this.stopSpendConnection = (): void => {};
+    this.spendPoller?.stop();
+    this.spendPoller = undefined;
     this.pendingActions.dispose();
     if (this.screenId.length > 0) {
       this.store.botDisappear(this.hostId, this.screenId);
@@ -259,6 +284,38 @@ export struct BotPage {
     this.store.botAppear(this.hostId, this.screenId, this.botId);
     void this.store.refreshAgentOptions(this.hostId);
     void this.loadPreviewData();
+    this.syncSpendPolling();
+  }
+
+  private syncSpendPolling(): void {
+    if (this.closed) return;
+    if (this.spendPoller === undefined) {
+      const host: BotSpendPollHost = {
+        isConnected: (id: string): boolean => this.store.isHostConnected(id),
+        supportsSpend: (id: string): boolean => hostOffersBotSpend(this.store, id),
+        inForeground: (): boolean => !this.closed && this.store.inForeground !== false,
+        scopeKey: (_id: string): string => String(accountSession.sessionGeneration),
+        daySpan: (nowMs: number): BotSpendDaySpan => todayBotSpendRange(nowMs),
+        fetchSpend: (
+          hostId: string,
+          botId: string,
+          from: number,
+          to: number,
+          onCancel: (cancel: () => void) => void,
+          valid: () => boolean,
+        ): Promise<BotSpend | undefined> =>
+          this.store.fetchBotSpend(hostId, botId, from, to, onCancel, valid),
+        onSpendChange: (spend: BotSpend | undefined): void => {
+          if (!this.closed) this.botSpend = spend;
+        },
+      };
+      this.spendPoller = new BotSpendPoller(host);
+    }
+    this.spendPoller.start(this.hostId, this.botId);
+  }
+
+  private spendLine(): string {
+    return this.botSpend !== undefined ? formatBotSpendLine(this.botSpend, this.lang()) : '';
   }
 
   private async loadPreviewData(): Promise<void> {
@@ -1133,6 +1190,7 @@ export struct BotPage {
         palette: this.palette,
         lang: this.lang(),
         isDark: this.isDark,
+        spendText: this.spendLine(),
       });
     }
   }

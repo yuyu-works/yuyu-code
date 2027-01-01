@@ -21,6 +21,7 @@ import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
 import { withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
+import { buildBotSpendParams, parseBotSpend } from '../main/ets/state/BotProtocol.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import * as notes from '../main/ets/state/WorkflowNote.ts';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
@@ -62,7 +63,7 @@ export function openApp(disk = new Map(), system = {}) {
     ...kit, forgetHomeModes() {}, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ...notes, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
     HostRequestNotStarted, HostSessions, isUnsentHostRequest, transferQueuedShare,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
-    personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withRoutineRuns, withSessionChanges, withThread,
+    personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withRoutineRuns, buildBotSpendParams, parseBotSpend, withSessionChanges, withThread,
     HarmonyChannelCompression: class {},
     currentHostStorageScope: () => 'official',
     relayRegions: { companyRelays: undefined },
