@@ -2502,6 +2502,21 @@ final class AppModel {
     return BotChatRoute(hostId: found.host.id, botId: found.bot.id, chatId: chat.id)
   }
 
+  /// Opens a session's matched Bot chat when it is a `bot_main` conversation, otherwise opens
+  /// the session itself.
+  func openSessionOrBotChat(
+    _ sessionId: String,
+    on host: HostModel,
+    summary: SessionSummary? = nil,
+    regular: Bool = false
+  ) {
+    if let route = botChatRoute(for: summary ?? host.summary(sessionId), on: host) {
+      open(.botChat(route))
+    } else {
+      open(SessionRef(hostId: host.id, sessionId: sessionId), regular: regular)
+    }
+  }
+
   /// Resolves whether a Bot sender's Inbox row or "Full session" opens a Bot page or its session.
   func inboxBotTarget(for thread: InboxSenderThread) -> InboxBotTarget {
     let host = host(thread.hostId)

@@ -244,4 +244,48 @@ struct AppActionBoundaryTests {
     #expect(detailBot.contains("app.open(.botChat(chat))"))
     #expect(detailBot.contains("app.open(BotRef(hostId: hostId, botId: botId))"))
   }
+
+  @Test func sessionActorLabelPrefersResolvedBotNameThenRecordedThenAgent() {
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: "Scout", recordedBotName: "Old Scout", agentName: "Codex")
+        == "Scout")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: nil, recordedBotName: "Old Scout", agentName: "Codex")
+        == "Old Scout")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: "", recordedBotName: "Old Scout", agentName: "Codex")
+        == "Old Scout")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: nil, recordedBotName: "", agentName: "Codex")
+        == "Codex")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: nil, recordedBotName: nil, agentName: "Codex")
+        == "Codex")
+  }
+
+  @Test func overviewUsesResolvedBotHostNameAndSharedBotChatSessionOpener() throws {
+    let helper = try source("App/AppModel", from: "func openSessionOrBotChat(", to: "func inboxBotTarget(")
+    #expect(helper.contains("botChatRoute(for: summary ?? host.summary(sessionId), on: host)"))
+    #expect(helper.contains("open(.botChat(route))"))
+    #expect(helper.contains("open(SessionRef(hostId: host.id, sessionId: sessionId), regular: regular)"))
+
+    let payload = try source("Overview/OverviewStore", from: "enum Payload {", to: "var canDelete:")
+    #expect(payload.contains("botHost: HostModel?"))
+    #expect(payload.contains("var botHost: HostModel?"))
+
+    let row = try source("Overview/OverviewView", from: "if let bot = item.bot {", to: "if let task = item.task")
+    #expect(row.contains("host: item.botHost ?? item.host"))
+
+    let openDirect = try source("Overview/OverviewView", from: "private func openDirect(", to: "// MARK: - Top Bar")
+    #expect(
+      openDirect.contains("app.openSessionOrBotChat(summary.id, on: item.host, summary: summary, regular: inSplitList)")
+    )
+
+    let detailSession = try source(
+      "Overview/OverviewDetailPage", from: "OverviewRequestBody(item: need, openBelow: true)",
+      to: "private func sessionFooter(")
+    #expect(detailSession.components(separatedBy: "app.openSessionOrBotChat(").count - 1 == 3)
+    #expect(detailSession.contains("SessionActorLabel.resolve("))
+    #expect(detailSession.contains("app.resolveBot(for: $0, fallbackHost: host)?.bot.name"))
+  }
 }
