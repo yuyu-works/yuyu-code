@@ -15,6 +15,7 @@ import {
 } from '@renderer/lib/page-visibility'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostsStore, useHostWelcomes } from '@renderer/stores/hosts'
+import { useSettingsStore } from '@renderer/stores/settings'
 
 const REFRESH_MS = 60_000
 
@@ -55,7 +56,8 @@ function MissingSpend({ names, home }: { names: string[]; home: string | null })
 export function BotProfileSpend({ botId }: { botId: string }) {
   const home = botHost(botId)
   const supported = useHostWelcomes(home, BOT_WORK_SPEND_FEATURE)
-  return supported ? <Today key={botId} botId={botId} home={home} /> : null
+  const enabled = useSettingsStore((s) => s.settings.usage.fromComputer)
+  return enabled && supported ? <Today key={botId} botId={botId} home={home} /> : null
 }
 
 function Today({ botId, home }: { botId: string; home: string | null }) {
@@ -67,6 +69,7 @@ function Today({ botId, home }: { botId: string; home: string | null }) {
     let visible = false
     let pending = false
     let next = 0
+    let previousDay: number | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     function refresh() {
       clearTimeout(timer)
@@ -83,7 +86,9 @@ function Today({ botId, home }: { botId: string; home: string | null }) {
         .catch(() => null)
         .then((value) => {
           if (stopped) return
-          setSpend(value)
+          // A failed refresh keeps today's last reading, never yesterday's.
+          if (value !== null || previousDay !== from) setSpend(value)
+          previousDay = from
           pending = false
           refresh()
         })
