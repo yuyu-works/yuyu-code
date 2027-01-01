@@ -53,7 +53,8 @@ class ImageRead {
   expired = false
   marked = false
   discarded = false
-  constructor(public waiting: boolean) {}
+  waiting = false
+  constructor(public before: Promise<void> | null) {}
   private cut = false
 
   allows(event: RemoteDesktopInputEvent): boolean {
@@ -125,7 +126,7 @@ export class ViewerClipboard {
       if (event.kind === 'key' || event.kind === 'text') return
       if (event.kind === 'mouseButton' && event.action !== 'up') {
         this.localImage.stop.resolve()
-        if (!this.localImage.waiting) {
+        if (!this.localImage.waiting && !this.localImage.before) {
           this.localImage = undefined
           this.pasting = null
         }
@@ -146,9 +147,9 @@ export class ViewerClipboard {
     const image = this.localImage
     if (!image) return pending.then(send)
     if (event.kind === 'key' && event.action === 'up') {
-      if (!image.waiting) return send()
+      if (!image.waiting) return image.before ? image.before.then(send) : send()
     } else if (event.kind === 'key' || event.kind === 'text') image.waiting = true
-    else if (event.kind !== 'mouseButton' || !image.waiting) return send()
+    else if (event.kind !== 'mouseButton' || (!image.waiting && !image.before)) return send()
     return pending.then(() => {
       if (image.allows(event)) return send()
     })
@@ -388,13 +389,14 @@ export class ViewerClipboard {
     }
     const before = this.pasting
     const link = this.link
-    const local = !text && image && shares && link ? new ImageRead(!!before) : undefined
+    const local = !text && image && shares && link ? new ImageRead(before) : undefined
     this.localImage = local
     const files = eventFiles && this.files
     // Only a paste with no event items can use the system file list on its own.
     const inspected = eventFiles?.length ? files?.inspect(eventFiles, true) : files?.inspect()
     const work = (async () => {
       if (before || !local) await before
+      if (local) local.before = null
       if (local?.expired) return
       if (generation !== this.generation || (files && files !== this.files)) return
       if (files && (await files.paste(undefined, focus, inspected))) return
@@ -403,7 +405,8 @@ export class ViewerClipboard {
       else if (image && local && link === this.link && link)
         await this.readImage(image, focus, link, local)
     })()
-    const pasting = local ? Promise.race([work, local.stop.promise]) : work
+    // A click can end this read but cannot pass input queued on the previous paste.
+    const pasting = local ? Promise.race([work, local.stop.promise.then(() => before)]) : work
     this.pasting = pasting
     try {
       await pasting

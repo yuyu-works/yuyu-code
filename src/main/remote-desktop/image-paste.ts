@@ -17,6 +17,7 @@ export class ImagePaste {
   private waiting = false
   private focus?: number
   private previous?: ImagePaste
+  private preceding?: Promise<void>
   before?: Promise<void>
   pressed = false
 
@@ -33,8 +34,9 @@ export class ImagePaste {
     const input = this.input
     this.previous = input.image
     if (this.previous?.declined) this.previous.finish(false)
-    this.before = input.paste
+    this.before = this.preceding = input.paste
     const aim = () => {
+      this.preceding = undefined
       if (this.previous?.failed) this.failed = true
       this.previous = undefined
       this.focus = focus()
@@ -87,25 +89,25 @@ export class ImagePaste {
     this.finish(false)
   }
 
-  wait(event?: RemoteDesktopInputEvent): boolean {
+  wait(event?: RemoteDesktopInputEvent): Promise<void> | undefined {
     // The paste modifier may already be down. Release it before a wheel can use it.
-    if (event?.kind === 'key' && event.action === 'up') return this.waiting || !!this.before
+    if (event?.kind === 'key' && event.action === 'up')
+      return this.waiting ? this.input.paste : this.preceding
     if (event?.kind === 'mouseButton') {
       if (event.action !== 'up') {
         this.previous?.wait(event)
         this.finish(false)
-        if (!this.waiting && !this.before) this.failed = false
+        if (!this.waiting && !this.preceding) this.failed = false
       }
-      return this.waiting || !!this.before
+      return this.waiting ? this.input.paste : this.preceding
     }
-    if (event && event.kind !== 'key' && event.kind !== 'text') return false
+    if (event && event.kind !== 'key' && event.kind !== 'text') return
     if (this.declined) {
-      if (event?.kind !== 'key' || (event.code !== 'Enter' && event.code !== 'NumpadEnter'))
-        return false
+      if (event?.kind !== 'key' || (event.code !== 'Enter' && event.code !== 'NumpadEnter')) return
       this.finish(false)
     }
     this.waiting = true
-    return true
+    return this.input.paste
   }
 
   allows(event?: RemoteDesktopInputEvent): boolean {

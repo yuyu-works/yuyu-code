@@ -2390,8 +2390,9 @@ export class RemoteDesktopHostService {
       if (!current()) return
       const image = target.image
       const event = parsed.type === 'input' ? parsed.event : undefined
-      if (!image || image.wait(event)) {
-        await target.paste
+      const pending = image ? image.wait(event) : target.paste
+      if (pending) {
+        await pending
         if (!current() || (image && !image.allows(event))) return
       }
     }

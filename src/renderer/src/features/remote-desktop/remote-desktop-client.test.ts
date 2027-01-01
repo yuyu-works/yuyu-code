@@ -3898,6 +3898,38 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     },
   )
 
+  it.each(['success', 'early release', 'queued A', 'click'])(
+    'orders releases between consecutive image reads on %s',
+    async (why) => {
+      const t = await readingPicture(false)
+      const down = { kind: 'key', code: 'ControlLeft', action: 'down' } as const
+      const up = { ...down, action: 'up' } as const
+      const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
+      const a = { ...enter, code: 'KeyA' }
+      const next = Promise.withResolvers<ArrayBuffer>()
+      const bytes = Uint8Array.from(Buffer.from('ffd8ffc0000b080002000201011100ffd9', 'hex'))
+      const file = new File([bytes], 'next.jpg', { type: 'image/jpeg' })
+      vi.spyOn(file, 'arrayBuffer').mockReturnValue(next.promise)
+      sendRemoteDesktopInput('pointer', down)
+      pasteIntoRemoteDesktop('pointer', '', [file])
+      if (why === 'early release') sendRemoteDesktopInput('pointer', up)
+      if (why === 'click') sendRemoteDesktopInput('pointer', click)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual([])
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const queued = why === 'queued A'
+      if (queued) sendRemoteDesktopInput('pointer', a)
+      if (why !== 'early release') sendRemoteDesktopInput('pointer', up)
+      sendRemoteDesktopInput('pointer', wheel)
+      const before = [down, ...(why === 'click' ? [click] : []), ...(queued ? [] : [up]), wheel]
+      expect(t.inputs()).toEqual(before)
+      next.resolve(bytes.buffer)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual([...before, ...(queued ? [a, up] : [])])
+    },
+  )
+
   it('sends a fresh draft immediately after clicking away during an image read', async () => {
     const t = await readingPicture(false)
     const text = { kind: 'text', text: 'new draft' } as const

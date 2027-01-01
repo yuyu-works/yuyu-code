@@ -422,6 +422,46 @@ describe('input following an image paste', () => {
     },
   )
 
+  it.each(['success', 'cancel', 'early release', 'queued A'])(
+    'orders releases between consecutive images on %s',
+    async (why) => {
+      const h = await ready()
+      const first = await h.image()
+      const send = (event: RemoteDesktopInputEvent) => h.send({ type: 'input', event })
+      const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
+      send(meta)
+      h.send({ type: 'clipboard.target', id: 3 })
+      if (why === 'early release') send(release)
+      expect(h.inputs()).toEqual([])
+      first()
+      await advance()
+      const header = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))
+      h.clip.push(clipFrame(1, 3, h.png.length, header, true))
+      await advance(200)
+      expect(h.clip.written.at(-1)).toEqual(clipFrame(2, 3))
+      if (why === 'queued A') send(select)
+      if (why !== 'early release') {
+        expect(h.inputs()).toEqual([paste, meta])
+        send(release)
+      }
+      const pressed = h.service['viewers'].get('one')!.pressedKeys
+      const queued = why === 'queued A'
+      expect([...pressed]).toEqual(queued ? [meta.code] : [])
+      send(wheel)
+      const before = [paste, meta, ...(queued ? [] : [release]), wheel]
+      expect(h.inputs()).toEqual(before)
+      if (why === 'cancel') h.clip.push(clipFrame(4, 3))
+      else h.clip.push(clipFrame(3, 3, 0, h.png))
+      await advance(200)
+      expect(h.inputs()).toEqual([
+        ...before,
+        ...(why === 'cancel' ? [] : [paste]),
+        ...(queued ? [select, release] : []),
+      ])
+      expect([...pressed]).toEqual([])
+    },
+  )
+
   it('remembers an offer declined before the new route is acknowledged', async () => {
     const h = await ready()
     h.send({ type: 'session.setMode', mode: 'view' })
