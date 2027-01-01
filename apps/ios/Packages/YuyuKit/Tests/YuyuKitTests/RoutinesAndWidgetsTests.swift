@@ -532,6 +532,57 @@ import YuyuKit
     let afterRefusalId = try #require(afterRefusal.last?.params["requestId"]?.stringValue)
     #expect(afterRefusalId != refusedId)
   }
+
+  @Test @MainActor func duplicateRoutineThroughSendOnceReusesRequestIdOnlyAfterLostAnswer() async throws {
+    let routineA = try makeRoutine(["id": "r-a", "name": "Review"])
+    let routineB = try makeRoutine(["id": "r-b", "name": "Review"])
+    let copyA = try makeRoutine(["id": "r-a-copy", "name": "Review copy", "enabled": false, "state": "off"])
+    let copyB = try makeRoutine(["id": "r-b-copy", "name": "Review copy", "enabled": false, "state": "off"])
+    let copyAJSON = try JSONValue(encoding: copyA)
+    let copyBJSON = try JSONValue(encoding: copyB)
+
+    let sendOnce = SendOnce(wait: { _ in })
+    func duplicate(_ source: Routine, through channel: CallRecorder) async throws -> HostClient.RoutineCopyStatus {
+      let client = HostClient(channel: channel)
+      return try await client.duplicateRoutine(
+        source, name: "\(source.name) copy",
+        create: { draft in
+          try await sendOnce(
+            from: "copy-routine/\(source.id)", on: "host-a", to: "routines.create", sent: try draft.json,
+            client: client, untilAnswered: true,
+            send: { try await client.createRoutine(draft, requestId: $0) })
+        },
+        isCurrent: { true }, apply: { _ in })
+    }
+
+    // 1) First duplicate of A times out; requestId is kept without calling sessions.checkSend.
+    let timedOutA = CallRecorder(
+      errors: ["routines.create": HostRequestError(code: "timeout", message: "Timed out")])
+    await #expect(throws: HostRequestError.self) {
+      _ = try await duplicate(routineA, through: timedOutA)
+    }
+    let firstAId = try #require(timedOutA.last?.params["requestId"]?.stringValue)
+    await Task.yield()
+    #expect(timedOutA.requests.map(\.method) == ["routines.create"])
+
+    // 2) Duplicating B (with identical fields) uses its own requestId and does not disturb A.
+    let createdB = CallRecorder(["routines.create": copyBJSON])
+    let statusB = try await duplicate(routineB, through: createdB)
+    let bId = try #require(createdB.last?.params["requestId"]?.stringValue)
+    #expect(statusB == .disabled && bId != firstAId)
+
+    // 3) Retrying A after the lost answer reuses A's original requestId.
+    let retriedA = CallRecorder(["routines.create": copyAJSON])
+    let statusA = try await duplicate(routineA, through: retriedA)
+    let retryAId = try #require(retriedA.last?.params["requestId"]?.stringValue)
+    #expect(statusA == .disabled && retryAId == firstAId)
+
+    // 4) Duplicating A again after receiving an answer gets a fresh requestId.
+    let secondA = CallRecorder(["routines.create": copyAJSON])
+    let statusA2 = try await duplicate(routineA, through: secondA)
+    let secondAId = try #require(secondA.last?.params["requestId"]?.stringValue)
+    #expect(statusA2 == .disabled && secondAId != firstAId && secondAId != bId)
+  }
 }
 
 @Suite struct RoutineAgentSelectionTests {
