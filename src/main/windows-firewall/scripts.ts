@@ -44,7 +44,7 @@ try {
     if (@($product.RuleCategories) -contains 2) { $thirdParty = $true }
   }
 } catch {}
-@{profiles=$profiles; rules=$rules; thirdParty=$thirdParty} | ConvertTo-Json -Depth 4 -Compress
+@{profiles=$profiles; rules=$rules; thirdParty=$thirdParty; modify=[int]$policy.LocalPolicyModifyState} | ConvertTo-Json -Depth 4 -Compress
 `
 
 // Start-Process joins ArgumentList with spaces. Pass the path as data in a single

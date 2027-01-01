@@ -6,7 +6,7 @@ const env = { USERPROFILE: "c:\\users\\小鱼 & O'Brien" }
 const block = { app: '%UserProfile%/YUYU CODE.exe', profiles: 2, ports: '*', action: 0 }
 const allow = { ...block, action: 1 }
 const profile = { physical: true, id: 2, enabled: true, all: false, defaultAction: 0 }
-const sample = { profiles: [profile], rules: [block], thirdParty: false }
+const sample = { profiles: [profile], rules: [block], thirdParty: false, modify: 0 }
 function check(data: Partial<typeof sample>, age = 60_000) {
   return firewallPolicy(JSON.stringify({ ...sample, ...data }), exe, 443, age, env)
 }
@@ -52,6 +52,12 @@ describe('direct listener firewall policy', () => {
   it('stays silent when a third-party firewall filters traffic', () => {
     expect(check({ thirdParty: true }).state).toBe('unknown')
     expect(check({ thirdParty: false }).state).toBe('blocked')
+  })
+  it('stays silent when group policy overrides local rules, but keeps block-all settings', () => {
+    expect(check({ modify: 1 }).state).toBe('unknown')
+    expect(check({ modify: 2, profiles: [{ ...profile, all: true }], rules: [allow] }).state).toBe(
+      'settings',
+    )
   })
   it('stays silent without LAN addresses or with an unresolved category', () => {
     expect(check({ profiles: [] }).state).toBe('unknown')
