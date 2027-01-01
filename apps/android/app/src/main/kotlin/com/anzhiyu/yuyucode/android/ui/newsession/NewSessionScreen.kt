@@ -264,15 +264,16 @@ private fun NewSessionComposerPillsState.usesPermissionSwitch(pick: ConfigValue?
     (pick is ConfigValue.Bool || mode?.choices.isNullOrEmpty()) &&
         modelSheetOptions.any { it.category == ConfigOption.Category.MODE && it.isBoolean }
 
-internal val NewSessionComposerPillsState.permissionSheet: NewSessionSheetKind
-    get() = if (usesPermissionSwitch()) NewSessionSheetKind.Model else NewSessionSheetKind.Mode
+/** The sheet that holds the permission [pick] was for: its switch, or the list of modes. */
+internal fun NewSessionComposerPillsState.permissionSheet(pick: ConfigValue? = null): NewSessionSheetKind =
+    if (usesPermissionSwitch(pick)) NewSessionSheetKind.Model else NewSessionSheetKind.Mode
 
 private sealed interface NewSessionError {
     val text: String
 
     data class Message(override val text: String) : NewSessionError
 
-    data object UnavailableMode : NewSessionError {
+    data class UnavailableMode(val pick: ConfigValue?) : NewSessionError {
         override val text: String
             get() = YuyuStrings.t("The permission mode you chose is unavailable. Choose again.")
     }
@@ -419,7 +420,7 @@ internal class NewSessionFormState(
         if (submitting) return
         if (status.id != selectedAgentId || agentNeedsChoice || accountChoice?.matches(status) == false) {
             manualMode = null
-            if (error == NewSessionError.UnavailableMode) error = null
+            if (error is NewSessionError.UnavailableMode) error = null
             selectedAgentId = status.id
             draftProvider = null
             activeRole = null
@@ -442,17 +443,18 @@ internal class NewSessionFormState(
         markAgentUserSelected(state.agents)
         if (!agentUserSelected) return false
         manualMode = key to value
-        if (error == NewSessionError.UnavailableMode) error = null
+        if (error is NewSessionError.UnavailableMode) error = null
         return true
     }
 
     fun errorSheet(pills: NewSessionComposerPillsState): NewSessionSheetKind? =
-        if (error == NewSessionError.UnavailableMode) pills.permissionSheet else null
+        (error as? NewSessionError.UnavailableMode)?.let { pills.permissionSheet(it.pick) }
 
     fun showUnavailableMode(pills: NewSessionComposerPillsState) {
+        val pick = manualMode?.second
         // A switch cannot reselect its current value. After the warning, another send accepts it.
-        if (pills.usesPermissionSwitch(manualMode?.second)) manualMode = null
-        error = NewSessionError.UnavailableMode
+        if (pills.usesPermissionSwitch(pick)) manualMode = null
+        error = NewSessionError.UnavailableMode(pick)
     }
 
     fun pickModelOption(

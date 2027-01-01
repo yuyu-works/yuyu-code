@@ -34,6 +34,7 @@ import com.anzhiyu.yuyucode.android.app.ShareLogin
 import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.agentColorValue
+import com.anzhiyu.yuyucode.android.ui.composer.modelMenuSwitches
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.str
@@ -1471,7 +1472,27 @@ class NewSessionLogicTest {
     fun removedTextModeAllowsCurrentSwitchOnSecondSend() =
         checkPermissionSwitch(rejected = false, keepCurrent = true)
 
-    private fun checkPermissionSwitch(rejected: Boolean, keepCurrent: Boolean = false) = runBlocking {
+    @Test
+    fun blockedPermissionOpensTheModeListOrTheSwitchItWasPickedIn() =
+        checkPermissionSwitch(rejected = true, withModes = true)
+
+    @Test
+    fun permissionSwitchStaysInTheModelMenuWithoutModelSources() {
+        fun switch(id: String, category: ConfigOption.Category) =
+            ConfigOption(id = id, name = id, type = "boolean", category = category, value = ConfigValue.Bool(false))
+        val permission = switch("__mode", ConfigOption.Category.MODE)
+        val fast = switch("fast", ConfigOption.Category.MODEL_CONFIG)
+        val options = listOf(submitModelOption("sonnet"), permission, fast)
+        assertEquals(listOf(permission, fast), modelMenuSwitches(options, noModelSources = false))
+        assertEquals(listOf(permission), modelMenuSwitches(options, noModelSources = true))
+        assertTrue(modelMenuSwitches(listOf(fast), noModelSources = true).isEmpty())
+    }
+
+    private fun checkPermissionSwitch(
+        rejected: Boolean,
+        keepCurrent: Boolean = false,
+        withModes: Boolean = false,
+    ) = runBlocking {
         val codex = agent("codex", "Work")
         val rig = submitHostRig(listOf(codex), onSetConfigOption = {
             if (rejected) error("Permission change refused")
@@ -1488,8 +1509,8 @@ class NewSessionLogicTest {
             id = "__mode", name = "Read only", type = "boolean", category = ConfigOption.Category.MODE,
             value = ConfigValue.Bool(false),
         )
-        fun show(option: ConfigOption): NewSessionComposerPillsState {
-            val config = listOf(submitModelOption("sonnet"), option)
+        fun show(vararg options: ConfigOption): NewSessionComposerPillsState {
+            val config = listOf(submitModelOption("sonnet"), *options)
             val held = requireNotNull(host.state.value.prepared)
             host.holdPrepared(held.copy(prepared = PreparedInfo(config = config, openedAt = 2_000.0)), key)
             return resolveNewSessionComposerPills(config, codex.id, codex.name)
@@ -1525,13 +1546,33 @@ class NewSessionLogicTest {
                 host, codex.id, form.effectiveProjectPath, true, host.state.value.connectionEpoch,
                 codex.sessionLoginId(), form.accountChoice,
             )
+            if (withModes) {
+                val read = ConfigValue.Text("read-only")
+                val modes = toggle.copy(
+                    id = "autonomy_level", type = "select", value = ConfigValue.Text("ask"),
+                    choices = listOf(ConfigOption.Choice("ask", "Ask"), ConfigOption.Choice(read.value, "Read only")),
+                )
+                val both = show(modes, toggle)
+                assertTrue(form.selectMode(host.state.value, codex, modes.id, read))
+                controller.pickOption(host, codex.id, modes.id, read)
+                controller.awaitSettled()
+                send()
+                assertTrue(rig.createCalls.isEmpty())
+                assertEquals(NewSessionSheetKind.Mode, form.errorSheet(both))
+
+                form.pickModelOption(host, codex, toggle, ConfigValue.Bool(true), controller)
+                controller.awaitSettled()
+                blockedOnce()
+                assertEquals(NewSessionSheetKind.Model, form.errorSheet(both))
+                return@runBlocking
+            }
             if (!rejected) {
                 val read = ConfigValue.Text("read-only")
                 val mode = toggle.copy(
                     id = "autonomy_level", type = "select", value = read,
                     choices = listOf(ConfigOption.Choice(read.value, "Read only")),
                 )
-                assertEquals(NewSessionSheetKind.Mode, show(mode).permissionSheet)
+                assertEquals(NewSessionSheetKind.Mode, show(mode).permissionSheet())
                 assertTrue(form.selectMode(host.state.value, codex, mode.id, read))
                 controller.pickOption(host, codex.id, mode.id, read)
                 controller.awaitSettled()
@@ -1546,7 +1587,7 @@ class NewSessionLogicTest {
                     toggle.copy(id = "fast", category = ConfigOption.Category.MODEL_CONFIG),
                     toggle.copy(id = "reasoning", category = ConfigOption.Category.THOUGHT_LEVEL),
                 )) {
-                    assertEquals(NewSessionSheetKind.Mode, show(other).permissionSheet)
+                    assertEquals(NewSessionSheetKind.Mode, show(other).permissionSheet())
                     form.pickModelOption(host, codex, other, ConfigValue.Bool(true), controller)
                     controller.awaitSettled()
                     assertEquals(mode.id to read, form.manualMode)
@@ -1555,7 +1596,7 @@ class NewSessionLogicTest {
                 blockedOnce()
             }
             val pills = show(toggle)
-            assertEquals(NewSessionSheetKind.Model, pills.permissionSheet)
+            assertEquals(NewSessionSheetKind.Model, pills.permissionSheet())
             val option = pills.modelSheetOptions.single { it.id == toggle.id }
             val picked = ConfigValue.Bool(true)
             form.pickModelOption(host, codex, option, picked, controller)
