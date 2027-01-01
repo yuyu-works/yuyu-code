@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Synchronization
 import Testing
 
@@ -705,6 +706,42 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
 }
 
 @Suite struct TaskList {
+  @Observable @MainActor fileprivate final class StepHost { var tasks: [String: TaskSummary] = [:] }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor func findsStepWhenListArrivesAfterOpeningSession() async throws {
+    let host = StepHost()
+    let task: TaskSummary = try taskView().decode()
+    let expected = SessionTaskRef(taskId: task.id, stepId: "build", roundId: "r2")
+    var reads: [String] = []
+    let found = await StepSessionLookup.find(
+      session: "s-build", project: task.projectPath,
+      tasks: {
+        // Deliver the list on the main actor only after the first empty read.
+        if host.tasks.isEmpty { Task { @MainActor in host.tasks = [task.id: task] } }
+        return host.tasks
+      }, generation: { 1 }, reference: { reads.contains(task.id) ? expected : nil }, load: { reads.append($0) })
+    #expect(found == expected)
+    #expect(reads == [task.id])
+  }
+
+  @Test func missingStepDoesNotRereadTheProjectOnEveryEvent() throws {
+    var lookup = StepSessionLookup()
+    var task: TaskSummary = try taskView().decode()
+    func reads(_ generation: Int? = 1) -> [String] {
+      lookup.candidates([task.id: task], session: "missing", project: task.projectPath, generation: generation)
+    }
+    #expect(reads() == [task.id])
+    for _ in 0..<20 {
+      task.updatedAt += 1
+      #expect(reads().isEmpty)
+    }
+    task.steps[1].sessionId = "missing"
+    #expect(reads() == [task.id])
+    #expect(reads().isEmpty)
+    #expect(reads(nil).isEmpty)
+    #expect(reads(2) == [task.id])
+  }
+
   @Test func followsTheTaskEventsAndKeepsThemInTheSavedLists() throws {
     var cache = HostCache()
     cache.apply(try HostEvent(json: ["type": "task.changed", "task": taskView()]))

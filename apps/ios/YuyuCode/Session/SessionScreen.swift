@@ -3035,7 +3035,7 @@ private struct SessionTasksModifier: ViewModifier {
         }
         await model.host.ensureBrowserTabs(for: model.id)
       }
-      .task(id: isStep ? model.id : nil) {
+      .task(id: isStep ? ObjectIdentifier(model) : nil) {
         guard isStep else {
           step = nil
           return

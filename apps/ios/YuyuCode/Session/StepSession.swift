@@ -105,7 +105,7 @@ final class StepSessionModel {
   /// Finds the task, then reads and follows it while the page shows.
   func start() async {
     if ref == nil { ref = await find() }
-    guard let ref else { return }
+    guard !Task.isCancelled, let ref else { return }
     let task = TaskPageModel(host: host, taskId: ref.taskId)
     self.task = task
     await task.start()
@@ -114,18 +114,10 @@ final class StepSessionModel {
   private func find() async -> SessionTaskRef? {
     let id = session.id
     if let ref = host.summary(id)?.task { return ref }
-    // The latest round of each step names its session; an earlier one is in its task's sessions.
-    let tasks = host.tasks.values.sorted { $0.updatedAt > $1.updatedAt }
-    if let task = tasks.first(where: { $0.steps.contains { $0.sessionId == id } }) {
-      await host.loadTaskSessions(task.id)
-      if let ref = host.summary(id)?.task { return ref }
-    }
-    let path = session.session?.projectPath
-    for task in tasks where path == nil || task.projectPath == path {
-      await host.loadTaskSessions(task.id)
-      if let ref = host.summary(id)?.task { return ref }
-    }
-    return nil
+    return await StepSessionLookup.find(
+      session: id, project: session.session?.projectPath, tasks: { host.tasks },
+      generation: { host.state.isConnected ? host.welcomeGeneration : nil },
+      reference: { host.summary(id)?.task }, load: { await host.loadTaskSessions($0) })
   }
 }
 
