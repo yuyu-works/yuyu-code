@@ -235,6 +235,19 @@ public struct SessionDraft: Codable, Hashable, Sendable {
 
   public var hasSharedFiles: Bool { !localFiles.isEmpty }
 
+  public typealias WaitingItems = (hostId: String, items: [Item])
+
+  public func waitingItems(on hostId: String?) -> WaitingItems? {
+    guard let hostId, !items.isEmpty else { return nil }
+    return (hostId, items)
+  }
+
+  public mutating func keepWaitingItems(_ waiting: WaitingItems?) -> String? {
+    guard let waiting, items.isEmpty, surfaces.isEmpty, sharedFiles.isEmpty else { return nil }
+    items = waiting.items
+    return waiting.hostId
+  }
+
   /// Older shares have a local file but no placement record or share key.
   public static func keepOnHostSwitch(hasAppliedShares: Bool, hasShareKeys: Bool, hasSharedFile: Bool) -> Bool {
     hasAppliedShares || hasShareKeys || hasSharedFile

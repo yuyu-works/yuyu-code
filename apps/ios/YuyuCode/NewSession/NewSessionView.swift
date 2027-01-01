@@ -74,6 +74,7 @@ struct NewSessionView: View {
   @State private var keyboard = KeyboardInsetObserver()
   /// The pictures and files for the first message, added on the host they were picked for.
   @State private var drafts: DraftAttachments?
+  @State private var waitingItems: SessionDraft.WaitingItems?
   @State private var appliedShares: Set<UUID> = []
   @State private var awaitingPlacement: PendingShare?
   @State private var placement: Task<Void, Never>?
@@ -169,6 +170,7 @@ struct NewSessionView: View {
     return drafts.host
   }
   private var isEmpty: Bool { prompt.isEmpty && (drafts?.isEmpty ?? true) }
+  private var hasDraftAttachments: Bool { drafts?.isEmpty == false || drafts?.surfaces.isEmpty == false }
   private var documentLinks: [String] { drafts?.documents.map(\.link) ?? [] }
   /// The computer, agent, folder and documents the session would start with.
   private var startKey: String {
@@ -542,6 +544,7 @@ struct NewSessionView: View {
         highlighted = 0
         promptSaves.changed(prompt, save: savePrompt)
       }
+      .onChange(of: hasDraftAttachments) { if hasDraftAttachments { waitingItems = nil } }
       .onChange(of: drafts?.saved.items) { keepDraft() }
       .onChange(of: choice) { if !isEmpty { keepDraft() } }
       .onChange(of: draftProvider) { if !isEmpty { keepDraft() } }
@@ -599,7 +602,6 @@ struct NewSessionView: View {
     let sameHost = saved?.hostId == nil || saved?.hostId == target.hostId
     let canRestore =
       saved.map { draft, owner in
-        if !draft.items.isEmpty && owner.flatMap(app.host) == nil { return false }
         let bound =
           !draft.surfaces.isEmpty || draft.hasSharedFiles || draft.appliedShares?.isEmpty == false
           || draft.items.contains { $0.shareKey != nil } || draft.newSessionAgent != nil
@@ -711,6 +713,7 @@ struct NewSessionView: View {
       releaseDeferredShare()
       awaitingPlacement = nil
       keeping = .separate
+      waitingItems = nil
       appliedShares = []
       prompt = ""
       drafts = nil
@@ -755,8 +758,11 @@ struct NewSessionView: View {
 
   /// A computer this device no longer pairs with takes what it held with it.
   private func dropRemoved() {
-    guard drafts?.host?.wasRemoved ?? true else { return }
-    drafts = nil
+    if drafts?.host?.wasRemoved ?? true {
+      drafts = nil
+    } else if waitingItems == nil {
+      return
+    }
     followHost()
   }
 
@@ -1682,6 +1688,7 @@ struct NewSessionView: View {
     } else {
       prompt = ""
       drafts = nil
+      waitingItems = nil
       appliedShares = []
     }
   }
@@ -1689,7 +1696,11 @@ struct NewSessionView: View {
   private func restoreDraft(_ saved: (draft: SessionDraft, hostId: String?)) {
     prompt = saved.draft.text
     appliedShares = Set(saved.draft.appliedShares ?? [])
-    guard let owner = saved.hostId.flatMap(app.host) else { return }
+    guard let owner = saved.hostId.flatMap(app.host) else {
+      waitingItems = saved.draft.waitingItems(on: saved.hostId)
+      return
+    }
+    waitingItems = nil
     hostId = target.hostId ?? owner.id
     if hostId == owner.id {
       projectPath = saved.draft.newSessionProjectPath
@@ -1699,10 +1710,14 @@ struct NewSessionView: View {
       draftProvider = saved.draft.newSessionProvider
       choice = savedChoice
     }
+    restoreAttachments((saved.draft, owner))
+  }
+
+  private func restoreAttachments(_ saved: (draft: SessionDraft, host: HostModel)) {
     guard !saved.draft.items.isEmpty || !saved.draft.sharedFiles.isEmpty || !saved.draft.surfaces.isEmpty else {
       return
     }
-    let restored = DraftAttachments(host: owner, kept: true, newSessionOwner: openedAccount)
+    let restored = DraftAttachments(host: saved.host, kept: true, newSessionOwner: openedAccount)
     restored.restore(saved.draft)
     drafts = restored
     restored.addNewSessionShares(opening: nil, slot: app.newSessionDraftSlot)
@@ -1757,7 +1772,10 @@ struct NewSessionView: View {
     draft.newSessionAgent = explicitAgent
     draft.newSessionAccountID = choice?.accountID
     draft.newSessionProvider = draftProvider
-    let owner = items.isEmpty && surfaces.isEmpty && draft.sharedFiles.isEmpty ? hostId : drafts?.host?.id
+    if waitingItems != nil, hasDraftAttachments { waitingItems = nil }
+    let owner =
+      draft.keepWaitingItems(waitingItems)
+      ?? (items.isEmpty && surfaces.isEmpty && draft.sharedFiles.isEmpty ? hostId : drafts?.host?.id)
     if owner == hostId {
       draft.newSessionProjectPath = projectPath
       draft.newSessionNoProject = noProject ? true : nil
@@ -1846,6 +1864,7 @@ struct NewSessionView: View {
       keeping == .separate
         || store.clearNewSession(ifUnchanged: revision, slot: app.newSessionDraftSlot, owner: openedAccount)
     else { return false }
+    waitingItems = nil
     keeping = .sent
     return true
   }
@@ -1853,6 +1872,10 @@ struct NewSessionView: View {
   private func followHost() {
     guard ready, openedAccount === app.newSessionOwner, openedAccount.id == app.account.signedInId.value, let place
     else { return }
+    if let waitingItems, !hasDraftAttachments, let owner = paired.first(where: { $0.id == waitingItems.hostId }) {
+      self.waitingItems = nil
+      restoreAttachments((SessionDraft(text: prompt, items: waitingItems.items), owner))
+    }
     if drafts?.host !== place, drafts?.isEmpty ?? true || drafts?.host == nil {
       let made = DraftAttachments(host: place, kept: keeping != .separate, newSessionOwner: openedAccount)
       drafts = made

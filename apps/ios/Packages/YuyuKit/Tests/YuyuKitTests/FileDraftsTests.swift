@@ -121,6 +121,39 @@ struct FileDraftsTests {
     #expect(reopen().newSessionDraft()?.draft == SessionDraft(text: "continued"))
   }
 
+  @Test("keep new-session drafts per account", arguments: ["draft", ""])
+  func keepNewSessionDraftsPerAccount1(_ text: String) throws {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let current = Mutex("first")
+    func reopen() -> DraftStore {
+      DraftStore(folder: folder, delay: 60, inbox: nil, voiceAccount: { current.withLock { $0 } })
+    }
+    let photo = SessionDraft.Item(attachment: .init(id: "photo", type: "image", name: "one.jpg"))
+    let store = reopen()
+    store.saveNewSession(.init(text: text, items: [photo]), on: "desk")
+    store.flushNow()
+    let page = reopen()
+    let owner = DraftStore.NewSessionOwner("first")
+    let saved = try #require(page.newSessionDraft(opening: true, owner: owner))
+    let waiting = try #require(saved.draft.waitingItems(on: saved.hostId))
+    var edit = SessionDraft(text: saved.draft.text)
+    if !text.isEmpty { edit.text += " edited" }
+    let host = edit.keepWaitingItems(waiting) ?? "other"
+    current.withLock { $0 = "second" }
+    page.saveNewSession(edit, on: host, owner: owner)
+    page.flushNow()
+    current.withLock { $0 = "first" }
+    let cold = try #require(reopen().newSessionDraft())
+    #expect(cold.hostId == "desk")
+    #expect(cold.draft.text == (text.isEmpty ? "" : "draft edited"))
+    #expect(cold.draft.items == [photo])
+    let replacement = SessionDraft.Item(attachment: .init(id: "next", type: "image", name: "two.jpg"))
+    var next = SessionDraft(text: text, items: [replacement])
+    let kept = next.keepWaitingItems(waiting)
+    #expect(kept == nil)
+    #expect(next.items == [replacement])
+  }
+
   @Test func leavingAfterAnUploadKeepsVoiceAndTheUploadedFile() async {
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = DraftStore(folder: folder, delay: 60, inbox: nil)
