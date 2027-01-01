@@ -11,9 +11,11 @@ import {
 export function useDisplayWindows(
   session: RemoteDesktopSessionSnapshot | null,
   additional?: boolean,
-  doc = document,
+  doc?: Document,
 ) {
-  const [api] = useState(() => window.kettu.displayWindows)
+  const [api] = useState(() =>
+    typeof window === 'undefined' ? undefined : window.kettu?.displayWindows,
+  )
   const hostId = session?.hostId
   const from = displayController(session)
   const activate = useCallback(
@@ -28,12 +30,13 @@ export function useDisplayWindows(
     const lostControl = controlledHost.current === hostId && session?.mode === 'view'
     controlledHost.current = session?.mode === 'control' ? (hostId ?? null) : null
     if (from === null || !session?.hasFirstFrame) return
+    const page = doc ?? document
     const onFocus = () => {
-      if (from && !doc.hidden && doc.hasFocus()) activate()
+      if (from && !page.hidden && page.hasFocus()) activate()
     }
     if (opening.current || lostControl) onFocus()
     opening.current = false
-    const win = doc.defaultView
+    const win = page.defaultView
     if (!win || !from) return
     win.addEventListener('focus', onFocus)
     return () => win.removeEventListener('focus', onFocus)
