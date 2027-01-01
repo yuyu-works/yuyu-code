@@ -21,13 +21,14 @@ const vectors = JSON.parse(readFileSync(
 // Phone toolbar reuses its existing English words for All windows and Desktop per spec section 1.
 const PHONE_EN_NAME = { allWindows: 'All windows', showDesktop: 'Desktop' };
 
-test('rd shortcuts match the shared normalization vector without mutating input', () => {
-  const { os, input, expected } = vectors.normalize;
-  const raw = { [os]: structuredClone(input) };
+test('rd shortcuts match the shared normalization vector for mac and windows without mutating input', () => {
+  const { input, expected, expectedWindows } = vectors.normalize;
+  const raw = { mac: structuredClone(input), windows: structuredClone(input) };
   const before = structuredClone(raw);
   const clean = readRemoteDesktopShortcuts(raw);
   assert.deepEqual(raw, before);
-  assert.deepEqual(clean[os], expected);
+  assert.deepEqual(clean.mac, expected);
+  assert.deepEqual(clean.windows, expectedWindows);
 });
 
 test('rd shortcuts match the shared systems preset/menu tables and platform detection', () => {
@@ -97,7 +98,8 @@ test('rd shortcuts restrict custom main keys, reject bad modifiers, and support 
   for (const code of [null, 'MetaLeft', 'ControlRight', 'Keyz', 'Digit10', 'F0', 'F25', 'toString', '__proto__']) {
     assert.equal(isShortcutCode(code), false);
   }
-  assert.equal(isValidCustomKey({ code: 'MetaLeft', modifiers: [] }), false);
+  assert.equal(isValidCustomKey({ code: 'MetaLeft', modifiers: [] }, 'mac'), false);
+  assert.equal(isValidCustomKey({ code: 'MetaLeft', modifiers: [] }, 'windows'), true);
   const id = 'u-11111111';
   for (const modifiers of [null, {}, ['ctrl', 'ctrl'], ['toString'], ['alt', 'ctrl', 'shift', 'meta', 'cmd']]) {
     assert.equal(readShortcut({ id, key: { code: 'KeyV', modifiers } }), undefined);
@@ -132,7 +134,7 @@ for (const example of vectors.cases) {
     assert.deepEqual(events.map(sanitizeRemoteDesktopInputEvent), example.events);
 
     // Literal Ctrl rule (spec section 3.8): only Mac shortcuts containing ctrl need input.literal.
-    const needsLiteral = os === 'mac' && key.modifiers.includes('ctrl');
+    const needsLiteral = example.literal === true;
     assert.equal(needsLiteralControl(os, key), needsLiteral);
     assert.equal(shortcutCanSend(item, os, true), true);
     assert.equal(shortcutCanSend(item, os, false), !needsLiteral);

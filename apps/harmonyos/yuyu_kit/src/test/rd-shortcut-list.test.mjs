@@ -37,6 +37,7 @@ for (let i = 0; i < vectors.edits.length; i++) {
       assert.deepEqual(result, { error: example.error });
     } else {
       assert.deepEqual(result, { items: example.expected });
+      if (example.noWrite) assert.equal(result.items, example.input);
     }
   });
 }

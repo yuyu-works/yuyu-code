@@ -109,7 +109,7 @@ const MODIFIERS = new Map<RemoteDesktopModifier, ModifierKey>([
 
 const SPECIAL = new Map<string, KeyLabel>([
   ['Tab', { mac: '⇥', windows: 'Tab' }],
-  ['Escape', { mac: '⎋', windows: 'Esc' }],
+  ['Escape', { mac: 'Esc', windows: 'Esc' }],
   ['Enter', { mac: '↩', windows: 'Enter' }],
   ['Backspace', { mac: '⌫', windows: 'Backspace' }],
   ['Delete', { mac: '⌦', windows: 'Del' }],
@@ -134,14 +134,20 @@ function isStandaloneWinKey(value: ShortcutKey): boolean {
     value.code === 'MetaLeft' && Array.isArray(value.modifiers) && value.modifiers.length === 0;
 }
 
-export function isValidCustomKey(value: ShortcutKey): boolean {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !isShortcutCode(value.code)) return false;
+export function isShortcutKey(value: ShortcutKey, os?: ShortcutOS): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const held = value.modifiers;
-  if (!Array.isArray(held) || held.length > MODIFIERS.size) return false;
+  if (!Array.isArray(held)) return false;
+  if (value.code === 'MetaLeft') return os === 'windows' && held.length === 0;
+  if (!isShortcutCode(value.code) || held.length > MODIFIERS.size) return false;
   for (let i = 0; i < held.length; i++) {
     if (!MODIFIERS.has(held[i]) || held.indexOf(held[i]) !== i) return false;
   }
   return true;
+}
+
+export function isValidCustomKey(value: ShortcutKey, os?: ShortcutOS): boolean {
+  return isShortcutKey(value, os);
 }
 
 export function cleanShortcutName(raw: string | undefined): { ok: boolean; name?: string } {
@@ -168,7 +174,7 @@ export function readShortcut(raw: RemoteDesktopShortcut, os?: ShortcutOS): Remot
     if (isHand) return { id, hand: true };
     return undefined;
   }
-  if (!/^u-[a-z0-9]{8}$/.test(id) || !raw.key || !isValidCustomKey(raw.key)) return undefined;
+  if (!/^u-[a-z0-9]{8}$/.test(id) || !raw.key || !isShortcutKey(raw.key, os)) return undefined;
   const checked = cleanShortcutName(raw.name);
   if (!checked.ok) return undefined;
   const clean: RemoteDesktopShortcut = {

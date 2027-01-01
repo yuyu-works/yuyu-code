@@ -215,7 +215,7 @@ export struct DesktopShortcutEditor {
     if (!cleanShortcutName(this.label).ok) return false;
     if (this.isDuplicate()) return false;
     if (this.unchangedPresetKey() && !this.nameEdited) return true;
-    return isValidCustomKey({ code: this.code, modifiers: this.modifiers });
+    return isValidCustomKey({ code: this.code, modifiers: this.modifiers }, this.os);
   }
 
   private submit(): void {

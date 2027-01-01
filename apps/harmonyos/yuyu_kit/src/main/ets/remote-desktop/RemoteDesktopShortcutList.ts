@@ -240,22 +240,25 @@ export function applyShortcutEdit(
     if (!item || !item.key) return { error: 'invalid' };
     const match = rows.find((row: RemoteDesktopShortcut): boolean => sameShortcutKey(shortcutKey(row, os), item.key!));
     if (edit.kind === 'add') {
+      if (match && (match.key !== undefined || edit.nameChanged === true || match.hand === true || item.hand !== true)) {
+        return { error: 'duplicate' };
+      }
       if (rows.length >= MAX_SHORTCUTS) return { error: 'full' };
       const preset = matchingPresetId(item.key, os);
-      if (preset !== undefined && edit.nameChanged !== true && !match?.key) {
-        if (match?.hand !== true) {
-          remove(preset);
-          if (item.hand === true) items.push({ id: preset, hand: true });
-        }
+      if (preset !== undefined && edit.nameChanged !== true) {
+        remove(preset);
+        if (item.hand === true) items.push({ id: preset, hand: true });
         return { items };
       }
-      if (match) return { error: 'duplicate' };
       if (items.some((row: RemoteDesktopShortcut): boolean => row.id === item.id)) return { error: 'invalid' };
       items.push(item);
       return { items };
     }
     const old = rows.find((row: RemoteDesktopShortcut): boolean => row.id === edit.id);
     if (!old) return { error: 'invalid' };
+    if (old.key === undefined && edit.nameChanged === false && sameShortcutKey(shortcutKey(old, os), item.key)) {
+      return { items: base };
+    }
     if (match && match.id !== edit.id) return { error: 'duplicate' };
     const updated: RemoteDesktopShortcut = {
       id: old.key ? old.id : item.id,
@@ -387,7 +390,7 @@ export function addShortcut(
 ): ShortcutMutationResult {
   const clean = cleanDelta(stored, os);
   const checkedName = cleanShortcutName(draft.name);
-  if (!checkedName.ok || !isValidCustomKey(draft.key)) {
+  if (!checkedName.ok || !isValidCustomKey(draft.key, os)) {
     return { ok: false, items: clean, error: 'invalid' };
   }
   const item: RemoteDesktopShortcut = {
@@ -418,7 +421,7 @@ export function editShortcut(
       return draft.hand ? pinShortcut(clean, os, targetId) : unpinShortcut(clean, os, targetId);
     }
   }
-  if (!isValidCustomKey(draft.key)) return { ok: false, items: clean, error: 'invalid' };
+  if (!isValidCustomKey(draft.key, os)) return { ok: false, items: clean, error: 'invalid' };
   const wasHand = shortcutGroups(clean, os).hand.some((row: RemoteDesktopShortcut): boolean => row.id === targetId);
   const item: RemoteDesktopShortcut = {
     id: targetIsPreset ? draft.id : targetId,
