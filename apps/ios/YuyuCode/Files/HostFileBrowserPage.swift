@@ -213,7 +213,13 @@ struct HostFileBrowserPage: View {
       isPresented: Binding(get: { download.retry != nil }, set: { if !$0 { download.dismissRetry() } }),
       presenting: download.retry
     ) { retry in
-      Button("Retry") { downloadAndOpen(retry.entry, shareOnly: retry.shareOnly) }
+      Button("Retry") {
+        if let entry = retry.current(in: entries) {
+          downloadAndOpen(entry, shareOnly: retry.shareOnly)
+        } else {
+          error = String(localized: "File not found")
+        }
+      }
       Button("Cancel", role: .cancel) {}
     } message: { retry in
       Text(retry.message)
