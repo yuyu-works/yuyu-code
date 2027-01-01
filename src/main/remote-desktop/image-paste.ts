@@ -54,13 +54,14 @@ export class ImagePaste {
     })
   }
 
-  focused(input: ViewerRecord['inputTarget'], focus: number): boolean {
+  focused(input: ViewerRecord['inputTarget'], focus: number, settleMs: number): boolean {
     return (
       !this.settled &&
       !this.declined &&
       this.input === input &&
       this.focus === focus &&
-      performance.now() < this.deadline
+      // Do not press paste if the timeout would release the caption while the app is still reading.
+      performance.now() + settleMs < this.deadline
     )
   }
 

@@ -3782,8 +3782,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
   }
 
   async function readingPicture(desktop: boolean) {
-    const t = desktop ? await fileSession() : await paintedSession()
-    if ('files' in t) t.files.mockResolvedValueOnce(null)
+    const device = desktop ? await fileSession() : undefined
+    const t = device ?? (await paintedSession())
+    if (device) device.files.mockResolvedValueOnce(null)
     else {
       t.control(imageSharing)
       t.fake.handle.writeClip = async () => {}
@@ -3868,6 +3869,23 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     t.finish()
     await vi.advanceTimersByTimeAsync(0)
     expect(t.sent().some((m) => m.type === 'clipboard.target')).toBe(false)
+  })
+
+  it.each(['mismatch', 'timeout'])('keeps Enter local on an image file lookup %s', async (why) => {
+    const t = await fileSession()
+    const inspected = Promise.withResolvers<FileSelection | 'pasteAgain'>()
+    t.files.mockReturnValueOnce(inspected.promise)
+    const file = new File(['image'], 'shot.jpg', { type: 'image/jpeg' })
+    t.paste(false, file)
+    sendRemoteDesktopInput('pointer', enter)
+    if (why === 'timeout') await vi.advanceTimersByTimeAsync(1_000)
+    inspected.resolve(why === 'timeout' ? t.selection : 'pasteAgain')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.inputs()).toEqual([])
+    expect(t.sent).toEqual([])
+    expect(t.fake.sent.some((m) => m.type === 'clipboard.target')).toBe(false)
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([enter])
   })
 
   it('pastes the event image at the session entry and stops on a file mismatch', async () => {

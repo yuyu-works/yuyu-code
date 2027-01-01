@@ -303,7 +303,7 @@ export class ClipboardShare {
         const current = () =>
           offer.current() &&
           (image
-            ? image.focused(viewer.inputTarget, this.focus)
+            ? image.focused(viewer.inputTarget, this.focus, PASTE_MS)
             : file?.id === offer.id &&
               file.focus === this.focus &&
               file.input === viewer.inputTarget)

@@ -530,6 +530,19 @@ describe('input following an image paste', () => {
     expect(h.messages()).toContainEqual({ type: 'clipboard.image', status: 'stored', id: 1 })
   })
 
+  it('stores the image if the shortcut cannot settle before the deadline', async () => {
+    const h = await ready()
+    const finish = await h.image()
+    h.send({ type: 'input', event: text })
+    h.send({ type: 'input', event: ENTER })
+    await advance(7_900)
+    finish()
+    await advance(100)
+    expect(h.images).toEqual([h.png])
+    expect(h.inputs()).toEqual([text])
+    expect(h.messages()).toContainEqual({ type: 'clipboard.image', status: 'stored', id: 1 })
+  })
+
   it.each(['display', 'lock', 'takeover', 'pause', 'close'])(
     'retires the entire wait on %s',
     async (change) => {

@@ -155,7 +155,10 @@ export class ViewerClipboard {
           this.deps.fileAction,
           () => this.focus,
           () => this.deps.active?.() ?? true,
-          (id) => this.deps.aim?.(id),
+          (id) => {
+            if (this.localImage) this.localImage.marked = true
+            this.deps.aim?.(id)
+          },
           () => {
             this.both = null
           },
@@ -377,10 +380,7 @@ export class ViewerClipboard {
       if (before || !local) await before
       if (local?.expired) return
       if (generation !== this.generation || (files && files !== this.files)) return
-      if (files && (await files.paste(undefined, focus, inspected))) {
-        if (local) local.marked = true
-        return
-      }
+      if (files && (await files.paste(undefined, focus, inspected))) return
       if (generation !== this.generation || local?.expired) return
       if (text) await this.pasteNow(text, shares, generation)
       else if (image && local && link === this.link && link)
@@ -392,6 +392,7 @@ export class ViewerClipboard {
       await pasting
     } finally {
       clearTimeout(local?.timer)
+      if (local?.expired) files?.dismiss()
       if (this.pasting === pasting) {
         this.pasting = null
         this.localImage = undefined
