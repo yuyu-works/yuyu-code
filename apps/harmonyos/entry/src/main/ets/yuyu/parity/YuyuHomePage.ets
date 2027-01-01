@@ -53,6 +53,11 @@ class HomeRows implements IDataSource {
   private keys: string[] = [];
   private byRowKey: Map<string, HomeRow> = new Map();
   private listeners: Set<DataChangeListener> = new Set();
+  private moved: boolean = false;
+
+  markMoved(): void {
+    this.moved = true;
+  }
 
   indexOf(key: string): number {
     return this.rows.findIndex((row: HomeRow): boolean => row.key === key);
@@ -77,7 +82,9 @@ class HomeRows implements IDataSource {
     const indexByKey = new Map<string, HomeRow>();
     for (const row of rows) indexByKey.set(row.key, row);
     this.byRowKey = indexByKey;
-    if (previous.length === rows.length) {
+    const moved = this.moved;
+    this.moved = false;
+    if (!moved && previous.length === rows.length) {
       let sameOrder = true;
       const changed: number[] = [];
       for (let i = 0; i < rows.length; i++) {
@@ -1073,7 +1080,10 @@ export struct YuyuHomePage {
                 .onMove(this.input.style === 'drilldown' && (this.input.sort ?? 'custom') === 'custom' ?
                   (from: number, to: number): void => {
                     const live = this.laneFor(lane.section.key);
-                    if (live) this.move(live, from, to);
+                    if (live) {
+                      live.rows.markMoved();
+                      this.move(live, from, to);
+                    }
                   } : undefined)
             }
           }, (lane: HomeLane): string => lane.key)

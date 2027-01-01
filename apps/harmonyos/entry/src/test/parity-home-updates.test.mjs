@@ -59,6 +59,7 @@ function createHomeHarness() {
   };
   const caches = new WeakMap();
   const listeners = new WeakMap();
+  const moveHandlers = new WeakMap();
 
   function ensureCache(rows) {
     let state = caches.get(rows);
@@ -138,7 +139,11 @@ function createHomeHarness() {
       const entry = state.order[i];
       GlassGroup({ palette: { card: '#fff', line: '#eee' }, content: () => draw(entry.row, i) });
     }
-    return { onMove() {} };
+    return {
+      onMove(handler) {
+        moveHandlers.set(rows, handler);
+      },
+    };
   }
 
   const scope = {
@@ -168,7 +173,7 @@ function createHomeHarness() {
     stats.rowReuses = 0;
   }
 
-  return { YuyuHomePage, stats, resetStats, scope };
+  return { YuyuHomePage, stats, resetStats, scope, moveHandlers };
 }
 
 /**
@@ -1265,4 +1270,153 @@ test('YuyuHomeRoute reuses one HomeInputBox instance and bumps inputVersion with
   });
   assert.equal(page.input, frozen);
   assert.match(textOn(page), /two/);
+});
+
+
+test('drag reorder that is not kept (noop, host unsupported, save failure tick++) reloads once on next unchanged update, then zero', () => {
+  const makeDrillInput = ({ missing = [], betaTitle = 'Beta' } = {}) => makeInput({
+    style: 'drilldown',
+    sort: 'custom',
+    showEmpty: true,
+    readings: [{ hostId: 'a', phase: 'ready', missing, mutedSessions: [], noForkAgents: [] }],
+    projectsByHost: {
+      a: [
+        makeProject('Alpha', '/alpha', { movable: true, order: 0 }),
+        makeProject(betaTitle, '/beta', { movable: true, order: 1 }),
+      ],
+    },
+  });
+
+  // 1a) noop drag (dragged back to original slot: from === to)
+  {
+    const harness = createHomeHarness();
+    const reorders = [];
+    const page = openHome(harness, makeDrillInput(), { onReorder: change => reorders.push(change) });
+    textOn(page);
+    const lane = page.lanes.find(l => l.section.key === 'host:a');
+    assert.ok(lane);
+    const onMove = harness.moveHandlers.get(lane.rows);
+    assert.equal(typeof onMove, 'function');
+
+    harness.resetStats();
+    onMove(0, 0);
+    assert.deepEqual(reorders, []);
+    // Next update with identical keys must reload once to snap visual order back
+    setPageInput(page, makeDrillInput());
+    assert.equal(harness.stats.reloaded, 1);
+    assert.deepEqual(harness.stats.itemChanges, []);
+    // Following unchanged update must emit zero notifications
+    harness.resetStats();
+    setPageInput(page, makeDrillInput());
+    assert.equal(harness.stats.reloaded, 0);
+    assert.deepEqual(harness.stats.itemChanges, []);
+  }
+
+  // 1b) host does not allow projects.move (homeCan returns false)
+  {
+    const harness = createHomeHarness();
+    const reorders = [];
+    const page = openHome(harness, makeDrillInput({ missing: ['projects.move'] }), {
+      onReorder: change => reorders.push(change),
+    });
+    textOn(page);
+    const lane = page.lanes.find(l => l.section.key === 'host:a');
+    const onMove = harness.moveHandlers.get(lane.rows);
+    assert.equal(typeof onMove, 'function');
+
+    harness.resetStats();
+    onMove(0, 1);
+    assert.deepEqual(reorders, []);
+    setPageInput(page, makeDrillInput({ missing: ['projects.move'] }));
+    assert.equal(harness.stats.reloaded, 1);
+    assert.deepEqual(harness.stats.itemChanges, []);
+    harness.resetStats();
+    setPageInput(page, makeDrillInput({ missing: ['projects.move'] }));
+    assert.equal(harness.stats.reloaded, 0);
+    assert.deepEqual(harness.stats.itemChanges, []);
+  }
+
+  // 1c) save failure (applyReorder fails and only bumps tick / re-renders unchanged input)
+  {
+    const harness = createHomeHarness();
+    const reorders = [];
+    const page = openHome(harness, makeDrillInput(), {
+      onReorder: change => reorders.push(change),
+    });
+    textOn(page);
+    const lane = page.lanes.find(l => l.section.key === 'host:a');
+    const onMove = harness.moveHandlers.get(lane.rows);
+    assert.equal(typeof onMove, 'function');
+
+    harness.resetStats();
+    onMove(0, 1);
+    assert.equal(reorders.length, 1);
+    assert.equal(reorders[0].kind, 'host_move');
+    // Unchanged update after tick++ must reload once
+    setPageInput(page, makeDrillInput());
+    assert.equal(harness.stats.reloaded, 1);
+    assert.deepEqual(harness.stats.itemChanges, []);
+    // Even if one row key changes on the recovery tick, moved must bypass partial onDataChange
+    harness.resetStats();
+    onMove(0, 1);
+    setPageInput(page, makeDrillInput({ betaTitle: 'Beta Renamed' }));
+    assert.equal(harness.stats.reloaded, 1);
+    assert.deepEqual(harness.stats.itemChanges, []);
+    // Subsequent unchanged update emits zero notifications
+    harness.resetStats();
+    setPageInput(page, makeDrillInput({ betaTitle: 'Beta Renamed' }));
+    assert.equal(harness.stats.reloaded, 0);
+    assert.deepEqual(harness.stats.itemChanges, []);
+  }
+});
+
+test('drag reorder that succeeds reloads the group once for the new order, and undragged unchanged updates emit zero', () => {
+  const alpha = makeProject('Alpha', '/alpha', { movable: true, order: 0 });
+  const beta = makeProject('Beta', '/beta', { movable: true, order: 1 });
+  const makeOrdered = (swapped) => makeInput({
+    style: 'drilldown',
+    sort: 'custom',
+    showEmpty: true,
+    projectsByHost: {
+      a: swapped
+        ? [{ ...beta, order: 0 }, { ...alpha, order: 1 }]
+        : [alpha, beta],
+    },
+  });
+
+  // 2) drag succeeds and new order arrives -> one full group reload, then zero
+  const harness = createHomeHarness();
+  const reorders = [];
+  const page = openHome(harness, makeOrdered(false), {
+    onReorder: change => reorders.push(change),
+  });
+  textOn(page);
+  const lane = page.lanes.find(l => l.section.key === 'host:a');
+  const onMove = harness.moveHandlers.get(lane.rows);
+  assert.equal(typeof onMove, 'function');
+
+  // 3) without any drag, an unchanged update still emits zero reloads and zero item changes
+  harness.resetStats();
+  setPageInput(page, makeOrdered(false));
+  assert.equal(harness.stats.reloaded, 0);
+  assert.deepEqual(harness.stats.itemChanges, []);
+
+  // Now drag Alpha past Beta and apply the new persisted order
+  harness.resetStats();
+  onMove(0, 1);
+  assert.equal(reorders.length, 1);
+  assert.equal(reorders[0].kind, 'host_move');
+  setPageInput(page, makeOrdered(true));
+  assert.equal(harness.stats.reloaded, 1);
+  assert.deepEqual(harness.stats.itemChanges, []);
+  assert.deepEqual(
+    Array.from({ length: lane.rows.totalCount() }, (_, i) => lane.rows.getData(i).heading?.title),
+    ['Beta', 'Alpha'],
+  );
+
+  // Follow-up unchanged update after a kept drag emits zero notifications (moved flag was cleared)
+  harness.resetStats();
+  setPageInput(page, makeOrdered(true));
+  assert.equal(harness.stats.reloaded, 0);
+  assert.deepEqual(harness.stats.itemChanges, []);
 });
