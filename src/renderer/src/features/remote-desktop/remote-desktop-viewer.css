@@ -464,6 +464,14 @@
   place-items: start center;
 }
 
+.k-rd-drop-hint {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 10;
+  justify-self: stretch;
+  pointer-events: none;
+}
+
 .k-rd-viewport {
   position: relative;
   isolation: isolate;
@@ -693,6 +701,10 @@
 
 .k-rd-overlay[data-soft] {
   background: transparent;
+}
+
+.k-rd-overlay .k-rd-retry {
+  align-self: flex-start;
 }
 
 /* One line on the last picture, which stays until the next one comes. */

@@ -24,6 +24,7 @@ tasks.processResources {
 }
 
 tasks.processTestResources {
+    from(rootProject.file("../../src/shared/remote/rd-media-vectors.json"))
     from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/workflow-fixtures.json"))
     from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/rd-token-fields.json"))
     from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/session-contract.json"))

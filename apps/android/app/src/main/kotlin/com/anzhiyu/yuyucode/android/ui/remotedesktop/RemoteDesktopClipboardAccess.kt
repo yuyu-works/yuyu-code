@@ -1,0 +1,72 @@
+package com.anzhiyu.yuyucode.android.ui.remotedesktop
+
+import android.view.View
+import android.view.ViewTreeObserver
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+
+internal class RemoteDesktopClipboardAccess(
+    private val releaseInputs: (keepPasteRepeat: Boolean) -> Unit,
+    private val loseFocus: () -> Unit,
+    private val interrupt: () -> Unit,
+) : ViewTreeObserver.OnWindowFocusChangeListener {
+    private var focused by mutableStateOf(true)
+    val acceptsInput get() = focused && allowed
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        focused = hasFocus
+        if (!hasFocus) {
+            loseFocus()
+            releaseInputs(true)
+        }
+    }
+
+    @Composable
+    fun WatchFocus(view: View) {
+        DisposableEffect(view, this) {
+            val observer = view.viewTreeObserver
+            observer.addOnWindowFocusChangeListener(this@RemoteDesktopClipboardAccess)
+            onDispose {
+                if (observer.isAlive) observer.removeOnWindowFocusChangeListener(this@RemoteDesktopClipboardAccess)
+            }
+        }
+    }
+
+    var viewOnly by mutableStateOf(false)
+        private set
+
+    private var locked by mutableStateOf(false)
+    private var blockedNow: () -> Boolean = { false }
+    val allowed get() = !viewOnly && !locked && !blockedNow()
+
+    fun updateLock(value: Boolean, current: () -> Boolean, temporary: Boolean = false) {
+        blockedNow = current
+        locked = value
+        if (value) {
+            interrupt()
+            releaseInputs(temporary)
+        }
+    }
+
+    fun setLocalViewOnly(value: Boolean) {
+        viewOnly = value
+        if (value) {
+            interrupt()
+            releaseInputs(false)
+        }
+    }
+}
+
+internal fun RemoteDesktopSessionController.onToggleViewOnly(denied: () -> Unit, toggled: (Boolean) -> Unit) {
+    val session = uiState.value
+    val watching = session.mode == RemoteDesktopMode.VIEW
+    val occupied = !session.activeController?.deviceName.isNullOrBlank()
+    if (watching && occupied && !clipboardAccess.viewOnly) return denied()
+    clipboardAccess.setLocalViewOnly(!clipboardAccess.viewOnly && !watching)
+    toggled(clipboardAccess.viewOnly)
+    if (watching && !occupied) requestControl()
+}

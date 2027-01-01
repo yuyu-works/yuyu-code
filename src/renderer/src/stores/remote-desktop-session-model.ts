@@ -66,7 +66,7 @@ export interface RemoteDesktopSessionSnapshot {
   ownLane: boolean
   viewerId: string | null
   mode: RemoteDesktopMode
-  quality: RemoteDesktopQuality
+  quality?: RemoteDesktopQuality
   codec: RemoteDesktopCodec
   displays: RemoteDesktopDisplay[]
   activeDisplayIndex: number
@@ -81,6 +81,7 @@ export interface RemoteDesktopSessionSnapshot {
   clipboardNotice: ClipboardNotice | null
   /** The computer is locked: with pictures of it still coming, or with none since. */
   locked: 'pictured' | 'dark' | null
+  unlocking?: boolean
   closedReason: RemoteDesktopCloseReason | null
   viewerError: RemoteDesktopViewerError | null
   fps: number
@@ -115,6 +116,7 @@ interface DeferredVideoAck {
 }
 
 export interface ManagedSession {
+  qualityKey?: string | null
   key: string
   hostId: string | null
   hostName: string
@@ -144,7 +146,6 @@ export interface ManagedSession {
   afterSeq?: number
   drawnSeq?: number
   configSeq?: number
-  unlocking?: boolean
   pingSeq: number
   privacyTimer?: ReturnType<typeof setTimeout>
   pingTimer: ReturnType<typeof setInterval> | null
@@ -154,6 +155,7 @@ export interface ManagedSession {
   /** The picture's line broke, and none has come since. */
   returning: boolean
   cancelReturn: (() => void) | null
+  endOpening?: (error?: RemoteDesktopViewerError) => boolean
   idleTimer: ReturnType<typeof setTimeout> | null
   documentHidden: boolean
   moves: PointerMoves
@@ -195,6 +197,27 @@ export interface RemoteDesktopAttachOptions extends ScreenChoice {
     watch: (choice: ScreenChoice) => void,
   ) => void
   replaces?: string
+}
+
+export function syncNativeCursor(entry: ManagedSession): void {
+  const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
+  entry.pointer.attach(
+    phase === 'live' &&
+      mode === 'control' &&
+      entry.sink?.interactive !== false &&
+      hasFirstFrame &&
+      !cursorIncluded
+      ? entry.sink?.canvas?.style
+      : undefined,
+  )
+}
+
+/** Sizes a canvas that shows nothing yet; one with a picture takes the size of the next one. */
+export function fitCanvas(entry: ManagedSession, width: number, height: number): void {
+  const { hasFirstFrame, heldFrame } = entry.snapshot
+  if (width > 0 && height > 0 && !hasFirstFrame && !heldFrame) {
+    entry.sink?.resizeCanvas(width, height)
+  }
 }
 
 export function remoteDesktopSessionKey(hostId: string | null): string {
@@ -263,7 +286,6 @@ export function createEmptyRemoteDesktopSnapshot(
     ownLane: false,
     viewerId: null,
     mode: 'control',
-    quality: 'auto',
     codec,
     displays: [],
     activeDisplayIndex: 0,
@@ -296,18 +318,17 @@ export function createEmptyRemoteDesktopSnapshot(
 
 // The cover stays up after unlock until a fresh picture actually reaches the canvas.
 export function awaitingUnlockPicture(entry: ManagedSession): boolean {
-  return entry.snapshot.locked === 'dark' && entry.unlocking === true
+  return entry.snapshot.unlocking === true
+}
+
+export function canReportCaptureFailure(entry: ManagedSession): boolean {
+  const { phase, attached, locked, unlocking } = entry.snapshot
+  return phase === 'live' && attached && !entry.documentHidden && (!locked || !!unlocking)
 }
 
 export function waitingForPicture(entry: ManagedSession): boolean {
-  const { phase, attached, hasFirstFrame, locked } = entry.snapshot
-  return (
-    phase === 'live' &&
-    attached &&
-    !entry.documentHidden &&
-    !hasFirstFrame &&
-    (locked !== 'dark' || entry.unlocking === true)
-  )
+  const { phase, attached, hasFirstFrame } = entry.snapshot
+  return phase === 'live' && attached && !entry.documentHidden && !hasFirstFrame
 }
 
 export function displayUnavailable(entry: ManagedSession): boolean {
@@ -333,6 +354,21 @@ export function lockedPicture(entry: ManagedSession, afterSeq: number): Partial<
     lastFrameDataUrl: null,
     heldFrame: false,
   }
+}
+
+export function thumbnail(entry: ManagedSession, provided?: string | null): string | null {
+  if (entry.snapshot.locked === 'dark') return null
+  return provided || entry.sink?.captureThumbnail?.() || entry.snapshot.lastFrameDataUrl
+}
+
+/** Clear a covered canvas before the window switches to its reconnecting view. */
+export function reconnectingPicture(entry: ManagedSession): Partial<LiveSnapshot> {
+  const { locked, hasFirstFrame, heldFrame } = entry.snapshot
+  if (locked === 'dark' || (locked === 'pictured' && entry.afterSeq === undefined)) {
+    entry.sink?.cover?.()
+    return { heldFrame: false, lastFrameDataUrl: null }
+  }
+  return { heldFrame: hasFirstFrame || heldFrame }
 }
 
 export function closeDecoder(entry: ManagedSession): void {

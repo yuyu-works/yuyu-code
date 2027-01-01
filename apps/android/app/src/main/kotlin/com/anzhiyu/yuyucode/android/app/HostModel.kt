@@ -427,6 +427,7 @@ data class HostUiState(
     val failureReason: ConnectionFailure? = null,
     /** 主机主动关闭连接时的终止原因（如已移除、需升级版本等）。 */
     val closingReason: ClosingReason? = null,
+    val desktopStopping: Boolean = false,
     val lastOnlineMs: Long? = null,
     /** Timestamp (epoch ms) when this host last lost its connection, used for live reconnect elapsed minutes. */
     val disconnectedAtMs: Long? = null,
@@ -972,6 +973,15 @@ data class HostUiState(
     fun isActivelyRestartingForUpdate(nowMs: Long = System.currentTimeMillis()): Boolean =
         updateTracker.isRestarting && !updateTracker.isRestartTimedOut(nowMs)
 
+    internal fun desktopWait(zh: Boolean, nowMs: Long): String? = when {
+        linkVisual == HostLinkVisual.Online -> null
+        desktopStopping -> if (zh) "${name} 上的鱼鱼 Code 正在退出或重启，回来后会自动接上"
+            else "Yuyu Code is quitting or restarting on $name. Remote Desktop will reconnect automatically when it’s back."
+        isActivelyRestartingForUpdate(nowMs) -> if (zh) "${name} 正在更新鱼鱼 Code，装好后会自动接上"
+            else "$name is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes."
+        else -> if (zh) "${name} 离线了，上线后会自动接上" else "$name is offline. Remote Desktop will reconnect automatically when it’s back online."
+    }
+
     /** 主机是否支持新版远程更新生命周期与时机确认协议（旧版主机回退本地兼容逻辑）。 */
     val supportsRemoteUpdateFlow: Boolean
         get() = hostDetails?.remoteUpdateFlow == true || updateStatus?.phase != null
@@ -1139,6 +1149,19 @@ data class HostUiState(
     val isPairedBotHomeHost: Boolean
         get() = com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(closingReason)
 
+    internal fun closingNotice(): String? = when (closingReason) {
+        ClosingReason.REMOVED -> YuyuStrings.t("Removed on this computer")
+        ClosingReason.REJECTED -> YuyuStrings.t("Pairing was declined on this computer")
+        ClosingReason.UPDATE_CLIENT -> YuyuStrings.t("Update Kettu on this device to connect")
+        ClosingReason.UPDATE_HOST -> YuyuStrings.t("Update Kettu on this computer to connect")
+        ClosingReason.REMOTE_OFF -> YuyuStrings.t("Remote access is off on this computer")
+        ClosingReason.OTHER_ACCOUNT -> YuyuStrings.t("Signed in to another Kettu account")
+        ClosingReason.STOPPING -> YuyuStrings.t("Kettu is restarting on this computer")
+        ClosingReason.UNAVAILABLE -> YuyuStrings.t("Kettu on this computer is temporarily unavailable")
+        ClosingReason.INVALID -> YuyuStrings.t("Connection rejected by this computer")
+        null -> null
+    }
+
     /**
      * Produces a clear, specific explanation when the computer is offline or reconnection fails.
      */
@@ -1146,18 +1169,7 @@ data class HostUiState(
         if (linkVisual != HostLinkVisual.Online && isActivelyRestartingForUpdate()) {
             return YuyuStrings.t("Restarting to install update…")
         }
-        when (closingReason) {
-            ClosingReason.REMOVED -> return YuyuStrings.t("Removed on this computer")
-            ClosingReason.REJECTED -> return YuyuStrings.t("Pairing was declined on this computer")
-            ClosingReason.UPDATE_CLIENT -> return YuyuStrings.t("Update Kettu on this device to connect")
-            ClosingReason.UPDATE_HOST -> return YuyuStrings.t("Update Kettu on this computer to connect")
-            ClosingReason.REMOTE_OFF -> return YuyuStrings.t("Remote access is off on this computer")
-            ClosingReason.OTHER_ACCOUNT -> return YuyuStrings.t("Signed in to another Kettu account")
-            ClosingReason.STOPPING -> return YuyuStrings.t("Kettu is restarting on this computer")
-            ClosingReason.UNAVAILABLE -> return YuyuStrings.t("Kettu on this computer is temporarily unavailable")
-            ClosingReason.INVALID -> return YuyuStrings.t("Connection rejected by this computer")
-            null -> Unit
-        }
+        closingNotice()?.let { return it }
         val ownName = ownRelayName
         when (failureReason) {
             ConnectionFailure.COMPANY_RELAY_DENIED -> return YuyuStrings.t("Your company hasn't allowed this relay.")
@@ -1245,6 +1257,7 @@ class HostModel(
     }
 
     val id: String = knownHost.id
+    internal val desktopPairing = Any() // A new HostModel replaces this token on re-pair, even with the same ID.
     /** Test-only override for [AppModel.fileEditorDrafts] when [app] is null. */
     internal var fileEditorDraftsOverride: FileEditorDraftStore? = null
     /** 按 HostUiState 引用精确命中的单槽首页树与项目派生缓存，供首页、顶栏与弹窗共享复用。 */
@@ -2179,6 +2192,7 @@ class HostModel(
                 disconnectedAtMs = nextDisconnectedAt,
                 retryAttempt = if (st is ConnectionState.Online) 0 else cur.retryAttempt,
                 retryUntilMs = if (st is ConnectionState.Online) 0L else cur.retryUntilMs,
+                desktopStopping = st !is ConnectionState.Online && (cur.desktopStopping || nextClosing == ClosingReason.STOPPING),
                 closingReason = nextClosing,
                 missedProblem = nextProblem,
                 failureReason = nextFailure,
@@ -2490,6 +2504,7 @@ class HostModel(
                 val clearPairedLinks = !com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(msg.reason)
                 _state.update { cur ->
                     val updated = cur.copy(
+                        desktopStopping = cur.desktopStopping || msg.reason == ClosingReason.STOPPING,
                         closingReason = msg.reason,
                         boardRoundPending = false,
                         pairedDeviceHostIds = if (clearPairedLinks) emptyMap() else cur.pairedDeviceHostIds,

@@ -2,6 +2,7 @@ import type { ComputerAct, RemoteComputerCallResult } from '@shared/computer-use
 import type { PortChannel } from '@shared/port-channel'
 import type {
   RemoteDesktopCodec,
+  RemoteDesktopDisplay,
   RemoteDesktopHostToPluginControl,
   RemoteDesktopMode,
   RemoteDesktopQuality,
@@ -86,6 +87,7 @@ export interface ViewerRecord {
   readonly portEntry: ClientPortEntry | null
   readonly pluginStreams: RemoteDesktopPluginViewerStreams
   capture?: CaptureGate
+  noPicture?: import('./no-picture').NoPicture
   readonly videoDecoder: RemoteDesktopVideoStreamDecoder
   mode: RemoteDesktopMode
   quality: RemoteDesktopQuality
@@ -136,6 +138,47 @@ export interface ViewerRecord {
   /** True from a `no_active_display` notice until a display is back. */
   noActiveDisplayNotified?: boolean
   closing: boolean
+}
+
+export function invalidateCachedConfig(viewer: ViewerRecord): void {
+  viewer.lastConfigPacket = null
+  viewer.dataLaneConfigPending = null
+  viewer.dataLaneNeedsConfig = true
+  viewer.needsConfigReplay = true
+}
+
+export function displayChanges(
+  before: readonly RemoteDesktopDisplay[],
+  after: readonly RemoteDesktopDisplay[],
+) {
+  const previous = new Map(before.map((d) => [d.index, d]))
+  const displays = new Map(after.map((d) => [d.index, d]))
+  const changed = new Set<number>()
+  for (const [index, prev] of previous) {
+    const next = displays.get(index)
+    if (!next || next.id !== prev.id || next.width !== prev.width || next.height !== prev.height)
+      changed.add(index)
+  }
+  return { displays, changed, layoutChanged: changed.size > 0 || displays.size !== previous.size }
+}
+
+export function updateDisplayConfig(
+  viewer: ViewerRecord,
+  index: number,
+  { displays, changed }: ReturnType<typeof displayChanges>,
+  viewers: Iterable<ViewerRecord>,
+): void {
+  const active = displays.get(index)
+  if (active) {
+    viewer.width = active.width
+    viewer.height = active.height
+  }
+  if (viewer.lastConfigPacket !== null && viewer.lastConfigPacket.displayIndex !== index)
+    invalidateCachedConfig(viewer)
+  if (!changed.size) return
+  for (const other of viewers) {
+    if (changed.has(other.displayIndex)) invalidateCachedConfig(other)
+  }
 }
 
 export function viewerStats(msg: RemoteDesktopSessionStats): RemoteDesktopSessionStats {

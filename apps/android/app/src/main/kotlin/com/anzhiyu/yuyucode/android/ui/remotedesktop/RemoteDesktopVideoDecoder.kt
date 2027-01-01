@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal interface DecoderExecutor {
     val isCurrentThread: Boolean
     fun post(task: Runnable): Boolean
+    fun postDelayed(delayMs: Long, task: Runnable): Boolean
     fun postAtFrontOfQueue(task: Runnable): Boolean
     fun removeCallbacks(task: Runnable)
     fun quitSafely()
@@ -39,6 +40,8 @@ private class HandlerThreadDecoderExecutor : DecoderExecutor {
         get() = Thread.currentThread() === thread
 
     override fun post(task: Runnable): Boolean = handler.post(task)
+
+    override fun postDelayed(delayMs: Long, task: Runnable): Boolean = handler.postDelayed(task, delayMs)
 
     override fun postAtFrontOfQueue(task: Runnable): Boolean = handler.postAtFrontOfQueue(task)
 
@@ -100,7 +103,20 @@ internal data class VideoCodecConfig(
 internal data class VideoOutputFrame(
     val index: Int,
     val size: Int,
+    val presentationTimeUs: Long,
 )
+
+/** Captured at submission. A codec can release this picture while accepting a later input. */
+internal class DecodedPicture(
+    val generation: Long,
+    val cursorIncluded: Boolean,
+    val jpeg: Bitmap? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    private val current: (() -> Boolean)? = null,
+) {
+    val valid get() = current?.invoke() != false
+}
 
 internal sealed interface VideoOutputPollResult {
     data class Buffer(val frame: VideoOutputFrame) : VideoOutputPollResult
@@ -119,7 +135,7 @@ internal interface VideoCodecInstance {
         isKeyFrame: Boolean,
     )
     fun dequeueOutput(timeoutUs: Long): VideoOutputPollResult
-    fun setOnFrameRenderedListener(listener: () -> Unit)
+    fun setOnFrameRenderedListener(listener: (Long) -> Unit)
     fun releaseOutputBuffer(index: Int, render: Boolean)
     fun stop()
     fun release()
@@ -152,7 +168,12 @@ private class AndroidMediaCodecInstance(
     override fun dequeueOutput(timeoutUs: Long): VideoOutputPollResult {
         val outIndex = codec.dequeueOutputBuffer(bufferInfo, timeoutUs)
         return when {
-            outIndex >= 0 -> VideoOutputPollResult.Buffer(VideoOutputFrame(outIndex, bufferInfo.size))
+            outIndex >= 0 -> {
+                val config = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                VideoOutputPollResult.Buffer(
+                    VideoOutputFrame(outIndex, if (config) 0 else bufferInfo.size, bufferInfo.presentationTimeUs),
+                )
+            }
             outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                 val outFormat = codec.outputFormat
                 val (w, h) = extractOutputSize(outFormat)
@@ -162,8 +183,8 @@ private class AndroidMediaCodecInstance(
         }
     }
 
-    override fun setOnFrameRenderedListener(listener: () -> Unit) {
-        codec.setOnFrameRenderedListener({ _, _, _ -> listener() }, Handler(checkNotNull(Looper.myLooper())))
+    override fun setOnFrameRenderedListener(listener: (Long) -> Unit) {
+        codec.setOnFrameRenderedListener({ _, pts, _ -> listener(pts) }, Handler(checkNotNull(Looper.myLooper())))
     }
 
     override fun releaseOutputBuffer(index: Int, render: Boolean) {
@@ -198,7 +219,7 @@ private class AndroidMediaCodecInstance(
     }
 }
 
-private object AndroidMediaCodecFactory : VideoCodecFactory {
+internal object AndroidMediaCodecFactory : VideoCodecFactory {
     override fun createAndStart(surface: DecoderSurface, config: VideoCodecConfig): VideoCodecInstance? {
         val androidSurface = (surface as? AndroidDecoderSurface)?.surface ?: return null
         var instance: MediaCodec? = null
@@ -238,19 +259,21 @@ private object AndroidMediaCodecFactory : VideoCodecFactory {
  * serially on a dedicated background [HandlerThread] so the Compose UI thread is never blocked.
  */
 internal class RemoteDesktopVideoDecoder internal constructor(
-    private val onVideoSizeChanged: (width: Int, height: Int) -> Unit,
-    private val onHardwareFrameRendered: () -> Unit,
-    private val onJpegFrameDecoded: (bitmap: Bitmap, width: Int, height: Int) -> Unit,
+    private val onVideoSizeChanged: (width: Int, height: Int, generation: Long) -> Unit,
+    private val onPicture: (DecodedPicture) -> Unit,
     private val onHardwareDecoderUnavailable: () -> Unit,
     private val onKeyframeNeeded: () -> Unit = {},
     private val executor: DecoderExecutor = HandlerThreadDecoderExecutor(),
     private val codecFactory: VideoCodecFactory = AndroidMediaCodecFactory,
     private val detachTimeoutMs: Long = DEFAULT_DETACH_TIMEOUT_MS,
+    private val needsRenderFallback: Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
 ) {
     private val released = AtomicBoolean(false)
+    private val surfaceAttached = AtomicBoolean(false)
     private val pendingFrames = AtomicInteger(0)
     private val latestJpegSeq = AtomicInteger(Int.MIN_VALUE)
     private val surfaceGeneration = AtomicLong(0L)
+    private val resetGeneration = AtomicLong(0L)
     private val releaseFinishedLatch = CountDownLatch(1)
     private val pendingFrameTasks = ConcurrentHashMap.newKeySet<PendingFrameTask>()
     private val frameGate = RemoteDesktopFrameGate()
@@ -258,6 +281,14 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     /** Number of video frames currently queued or decoding on the decoder thread. */
     val pendingDecodeCount: Int
         get() = pendingFrames.get().coerceAtLeast(0)
+
+    /** Monotonic token bumped on [reset] so callbacks from a previous session or display are ignored. */
+    val currentResetGeneration: Long
+        get() = resetGeneration.get()
+
+    /** Whether a valid rendering surface is currently attached for hardware decoding. */
+    val hasSurface: Boolean
+        get() = surfaceAttached.get()
 
     private var surface: DecoderSurface? = null
     private var avccConfig: AvccConfig? = null
@@ -267,6 +298,8 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     private var outputWidth: Int = 0
     private var outputHeight: Int = 0
     private var syntheticPtsUs: Long = 0L
+    private var configGeneration = 0L
+    private val picturesByPts = LinkedHashMap<Long, DecodedPicture>()
     private var maxInputSizeHint: Int = 0
     private var configuredMaxInputSize: Int = 0
     private var maxInputSizeRejected: Boolean = false
@@ -345,8 +378,9 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             if (surface == newSurface && codec != null) return@post
             stopCodecLocked()
             surface = newSurface
+            surfaceAttached.set(newSurface.isValid)
             frameGate.onSurfaceOrCodecReset(preserveConfig = true)
-            if (avccConfig != null) {
+            if (avccConfig != null && configGeneration == resetGeneration.get()) {
                 startCodecLocked()
                 onKeyframeNeeded()
             }
@@ -365,6 +399,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         if (executor.isCurrentThread) {
             stopCodecLocked()
             surface = null
+            surfaceAttached.set(false)
             frameGate.onSurfaceOrCodecReset(preserveConfig = true)
             return
         }
@@ -377,6 +412,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             try {
                 stopCodecLocked()
                 surface = null
+                surfaceAttached.set(false)
                 frameGate.onSurfaceOrCodecReset(preserveConfig = true)
             } finally {
                 latch.countDown()
@@ -396,12 +432,20 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     fun submitFrame(
         frame: RemoteDesktopFrame,
         onProcessed: (seq: Int, decodeMs: Double?, rendered: Boolean) -> Unit,
+    ) = submitFrame(frame, null, onProcessed)
+
+    fun submitFrame(
+        frame: RemoteDesktopFrame,
+        current: (() -> Boolean)?,
+        onProcessed: (seq: Int, decodeMs: Double?, rendered: Boolean) -> Unit,
     ) {
         if (released.get()) {
             onProcessed(frame.seq, null, false)
             return
         }
-        val payloadCopy = frame.data.copyOf()
+        val submitResetGen = resetGeneration.get()
+        // Reassembled media payloads have one owner until onProcessed.
+        val payloadCopy = if (current != null) frame.data else frame.data.copyOf()
         if (frame.kind == RemoteDesktopFrameKind.JPEG) {
             while (true) {
                 val cur = latestJpegSeq.get()
@@ -410,9 +454,14 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         }
         pendingFrames.incrementAndGet()
         val task = PendingFrameTask(frame.seq, onProcessed) {
+            if (resetGeneration.get() != submitResetGen || current?.invoke() == false) {
+                onProcessed(frame.seq, null, false)
+                return@PendingFrameTask
+            }
             when (frame.kind) {
                 RemoteDesktopFrameKind.CONFIG -> {
                     val startNs = System.nanoTime()
+                    configGeneration = submitResetGen
                     configureLocked(payloadCopy, frame.width, frame.height)
                     val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
                     onProcessed(frame.seq, elapsedMs, false)
@@ -429,15 +478,15 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                         BitmapFactory.decodeByteArray(payloadCopy, 0, payloadCopy.size)
                     }.getOrNull()
                     val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-                    if (bitmap != null) {
+                    if (bitmap != null && resetGeneration.get() == submitResetGen) {
                         val w = if (frame.width > 0) frame.width else bitmap.width
                         val h = if (frame.height > 0) frame.height else bitmap.height
                         if (w != outputWidth || h != outputHeight) {
                             outputWidth = w
                             outputHeight = h
-                            onVideoSizeChanged(w, h)
+                            onVideoSizeChanged(w, h, submitResetGen)
                         }
-                        onJpegFrameDecoded(bitmap, w, h)
+                        onPicture(DecodedPicture(submitResetGen, frame.cursorIncluded, bitmap, w, h, current))
                         onProcessed(frame.seq, elapsedMs, true)
                     } else {
                         onProcessed(frame.seq, elapsedMs, false)
@@ -457,8 +506,9 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                         timestampUs = frame.timestampUs,
                         frameWidth = frame.width,
                         frameHeight = frame.height,
+                        picture = DecodedPicture(submitResetGen, frame.cursorIncluded, current = current),
                     )
-                    if (!outcome.inputQueued && !outcome.recoveryTriggered) {
+                    if (!outcome.inputQueued && !outcome.recoveryTriggered && resetGeneration.get() == submitResetGen) {
                         frameGate.onSurfaceOrCodecReset(preserveConfig = avccConfig != null)
                         onKeyframeNeeded()
                     }
@@ -477,19 +527,20 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     }
 
     /** Clears decoder state across display switches or pause/resume transitions. */
-    fun reset(preserveConfig: Boolean = false, onReset: () -> Unit = {}) {
+    fun reset(preserveConfig: Boolean = false) {
         if (released.get()) return
+        val generation = resetGeneration.incrementAndGet()
         latestJpegSeq.set(Int.MIN_VALUE)
+        cancelPendingFrameTasks()
         executor.post {
             if (released.get()) return@post
             stopCodecLocked()
-            if (!preserveConfig) avccConfig = null
+            if (preserveConfig) configGeneration = generation else avccConfig = null
             outputWidth = 0
             outputHeight = 0
             maxInputSizeHint = 0
             maxInputSizeRejected = false
-            frameGate.onSurfaceOrCodecReset(preserveConfig = preserveConfig)
-            onReset()
+            frameGate.onSurfaceOrCodecReset(preserveConfig = preserveConfig && avccConfig != null)
         }
     }
 
@@ -518,6 +569,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             stopCodecLocked()
             avccConfig = null
             surface = null
+            surfaceAttached.set(false)
             maxInputSizeHint = 0
             maxInputSizeRejected = false
             frameGate.onSurfaceOrCodecReset(preserveConfig = false)
@@ -616,14 +668,12 @@ internal class RemoteDesktopVideoDecoder internal constructor(
 
         if (started != null) {
             codec = started
-            started.setOnFrameRenderedListener {
-                if (codec === started) onHardwareFrameRendered()
-            }
+            started.setOnFrameRenderedListener { pts -> confirmPicture(started, pts) }
             configuredMaxInputSize = appliedMaxInputSize
             if (outputWidth != w || outputHeight != h) {
                 outputWidth = w
                 outputHeight = h
-                onVideoSizeChanged(w, h)
+                onVideoSizeChanged(w, h, configGeneration)
             }
         } else {
             stopCodecLocked()
@@ -656,7 +706,9 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         timestampUs: Long,
         frameWidth: Int,
         frameHeight: Int,
+        picture: DecodedPicture,
     ): DecodeOutcome {
+        val submitResetGen = picture.generation
         val config = avccConfig ?: return DecodeOutcome(inputQueued = false, rendered = false)
         if (frameWidth > 0 && frameHeight > 0 && (frameWidth != widthHint || frameHeight != heightHint)) {
             widthHint = frameWidth
@@ -673,7 +725,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             var inputQueued = false
             val inputIndex = instance.dequeueInputBuffer(INPUT_DEQUEUE_TIMEOUT_US)
             if (inputIndex >= 0) {
-                when (submitToInputBufferLocked(instance, inputIndex, annexB, isKeyFrame, timestampUs)) {
+                when (submitToInputBufferLocked(instance, inputIndex, annexB, isKeyFrame, timestampUs, picture)) {
                     InputSubmitResult.Queued -> inputQueued = true
                     InputSubmitResult.BufferUnavailable -> {
                         return@runCatching DecodeOutcome(inputQueued = false, rendered = false)
@@ -688,17 +740,25 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                 }
             }
 
-            val drain = drainOutputsLocked(instance, firstTryTimeoutUs = OUTPUT_DEQUEUE_TIMEOUT_US)
+            val drain = drainOutputsLocked(
+                instance,
+                firstTryTimeoutUs = OUTPUT_DEQUEUE_TIMEOUT_US,
+                submitResetGen = submitResetGen,
+            )
             var rendered = drain.rendered
 
             // If input slots were transiently full and draining freed output buffers, retry input once.
-            if (!inputQueued && drain.drainedAny) {
+            if (!inputQueued && drain.drainedAny && resetGeneration.get() == submitResetGen) {
                 val retryIndex = instance.dequeueInputBuffer(0L)
                 if (retryIndex >= 0) {
-                    when (submitToInputBufferLocked(instance, retryIndex, annexB, isKeyFrame, timestampUs)) {
+                    when (submitToInputBufferLocked(instance, retryIndex, annexB, isKeyFrame, timestampUs, picture)) {
                         InputSubmitResult.Queued -> {
                             inputQueued = true
-                            val followUp = drainOutputsLocked(instance, firstTryTimeoutUs = 0L)
+                            val followUp = drainOutputsLocked(
+                                instance,
+                                firstTryTimeoutUs = 0L,
+                                submitResetGen = submitResetGen,
+                            )
                             if (followUp.rendered) rendered = true
                         }
                         InputSubmitResult.BufferUnavailable -> {
@@ -728,6 +788,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         annexB: ByteArray,
         isKeyFrame: Boolean,
         timestampUs: Long,
+        picture: DecodedPicture,
     ): InputSubmitResult {
         val inputBuf = instance.getInputBuffer(inputIndex)
         if (inputBuf == null) {
@@ -757,6 +818,9 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             syntheticPtsUs
         }
         instance.queueInputBuffer(inputIndex, 0, annexB.size, pts, isKeyFrame = isKeyFrame)
+        picturesByPts[pts] = picture
+        // Some decoders silently drop inputs. Bound the entries that will never be returned.
+        if (picturesByPts.size > MAX_PENDING_PICTURES) picturesByPts.remove(picturesByPts.keys.first())
         return InputSubmitResult.Queued
     }
 
@@ -779,9 +843,10 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     private fun drainOutputsLocked(
         instance: VideoCodecInstance,
         firstTryTimeoutUs: Long,
+        submitResetGen: Long,
     ): DrainOutcome {
         // Drain all ready output buffers and render ONLY the newest frame when queued.
-        val readyIndices = ArrayList<Int>(4)
+        var newest: VideoOutputFrame? = null
         var drainedAny = false
         var drainTries = 0
         while (drainTries < 8) {
@@ -791,7 +856,11 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                 is VideoOutputPollResult.Buffer -> {
                     drainedAny = true
                     if (poll.frame.size > 0) {
-                        readyIndices.add(poll.frame.index)
+                        newest?.let { previous ->
+                            picturesByPts.remove(previous.presentationTimeUs)
+                            instance.releaseOutputBuffer(previous.index, false)
+                        }
+                        newest = poll.frame
                     } else {
                         instance.releaseOutputBuffer(poll.frame.index, false)
                     }
@@ -804,22 +873,40 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                 VideoOutputPollResult.TryAgainLater -> break
             }
         }
-        if (readyIndices.isEmpty()) {
-            return DrainOutcome(drainedAny = drainedAny, rendered = false)
+        val output = newest ?: return DrainOutcome(drainedAny = drainedAny, rendered = false)
+        // Releasing a buffer schedules a draw. Keep the metadata for the first confirmation.
+        val picture = picturesByPts[output.presentationTimeUs]
+        if (picture == null || !picture.valid || picture.generation != submitResetGen ||
+            resetGeneration.get() != picture.generation
+        ) {
+            picturesByPts.remove(output.presentationTimeUs)
+            instance.releaseOutputBuffer(output.index, false)
+            return DrainOutcome(drainedAny = true, rendered = false)
         }
-        val lastIdx = readyIndices.lastIndex
-        for (i in 0 until lastIdx) {
-            instance.releaseOutputBuffer(readyIndices[i], false)
+        instance.releaseOutputBuffer(output.index, true)
+        if (!picture.valid || resetGeneration.get() != picture.generation || released.get()) {
+            return DrainOutcome(drainedAny = true, rendered = false)
         }
-        instance.releaseOutputBuffer(readyIndices[lastIdx], true)
+        // Before Android 14 a static desktop can leave the last buffer without a render callback.
+        val pts = output.presentationTimeUs
+        if (needsRenderFallback && picturesByPts[pts] === picture) {
+            executor.postDelayed(100L) { confirmPicture(instance, pts) }
+        }
         return DrainOutcome(drainedAny = true, rendered = true)
+    }
+
+    // Both callbacks run on the decoder thread. Only one can claim a given picture.
+    private fun confirmPicture(started: VideoCodecInstance, pts: Long) {
+        if (codec !== started || released.get()) return
+        val picture = picturesByPts.remove(pts) ?: return
+        if (picture.valid && resetGeneration.get() == picture.generation) onPicture(picture)
     }
 
     private fun updateOutputSize(w: Int, h: Int) {
         if (w > 0 && h > 0 && (w != outputWidth || h != outputHeight)) {
             outputWidth = w
             outputHeight = h
-            onVideoSizeChanged(w, h)
+            onVideoSizeChanged(w, h, configGeneration)
         }
     }
 
@@ -830,6 +917,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     }
 
     private fun stopCodecLocked() {
+        picturesByPts.clear()
         val current = codec
         codec = null
         configuredMaxInputSize = 0
@@ -842,6 +930,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         internal const val MIN_INPUT_BUFFER_BYTES: Int = 256 * 1024
         internal const val MAX_INPUT_BUFFER_BYTES: Int = 8 * 1024 * 1024
         internal const val DEFAULT_DETACH_TIMEOUT_MS: Long = 300L
+        private const val MAX_PENDING_PICTURES = 64
         private const val INPUT_DEQUEUE_TIMEOUT_US: Long = 15_000L
         private const val OUTPUT_DEQUEUE_TIMEOUT_US: Long = 12_000L
 

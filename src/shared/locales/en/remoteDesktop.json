@@ -152,7 +152,7 @@
     "agentBanner": "{{agent}} is using Computer Use on this computer. Taking control will pause the agent.",
     "uipiBanner": "An elevated administrator window is in focus on Windows; remote mouse and keyboard input is temporarily blocked by Windows UIPI.",
     "jpegFallbackBanner": "Using JPEG for the picture. Motion may be less smooth.",
-    "permissionLostBanner": "Screen Recording or Accessibility permission was revoked on the host computer.",
+    "permissionLostBanner": "That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.",
     "clipboard": {
       "files_one": "The other computer copied {{count}} file ({{size}}).",
       "files_other": "The other computer copied {{count}} files ({{size}}).",
@@ -182,7 +182,11 @@
     },
     "noActiveDisplay": {
       "title": "No active display",
-      "summary": "The host computer has no active display to show. Connect a display to it, and the picture appears here by itself."
+      "summary": "No display is on at that computer. Connect one or open the lid, and the picture will appear."
+    },
+    "captureFailed": {
+      "title": "Waiting for the picture to return",
+      "summary": "That computer can’t capture its screen right now. Retrying automatically."
     },
     "displayAsleep": {
       "title": "The other computer’s display is asleep",
@@ -192,6 +196,7 @@
     "locked": {
       "title": "The other computer is locked",
       "waiting": "Waiting for the lock screen",
+      "afterUnlock": "Waiting for a new picture",
       "summary": "Unlock it at the computer itself. The picture comes back here by itself.",
       "banner": "The other computer is locked. Unlock it at the computer itself."
     },
@@ -216,7 +221,7 @@
       "host_unsupported": "Remote Desktop is not supported on this computer.",
       "plugin_not_installed": "Install the Remote Desktop plugin on this computer first.",
       "host_disabled": "Remote Desktop is disabled on this computer. Enable it locally first.",
-      "permissions_missing": "Screen Recording and Accessibility permissions are not granted on this computer.",
+      "permissions_missing": "That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.",
       "control_permission_missing": "The Remote Desktop plugin does not have desktop control permission.",
       "window_viewer_busy": "Another window viewer currently holds control.",
       "too_many_requests": "Too many Remote Desktop requests are in flight. Try again shortly.",

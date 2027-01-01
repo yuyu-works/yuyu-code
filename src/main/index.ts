@@ -2620,6 +2620,7 @@ async function start(): Promise<void> {
     const status = hostsStatus(lastRemoteHostNames)
     const currentHosts = status.hosts
     hostSessions.connections(currentHosts)
+    screenWindows.hostsChanged(status.hostsReadFailed ? null : currentHosts)
     island.remoteHosts(
       (currentHosts ?? [])
         .filter((host) => !host.removed)
@@ -2856,6 +2857,7 @@ async function start(): Promise<void> {
     hostClosed: (hostId, port) => hostSessions.closed(hostId, port),
   })
   remoteHostRef = remoteHost
+  const screenWindows = new ScreenWindows({ systemLocale, appState, account, remoteHost })
   const userForwardsStatus = (): UserForwardsStatus => ({
     enabled: settings.get().remote.allowUserForwards,
     activeTunnels: remoteHost.activeUserForwards,
@@ -3911,7 +3913,7 @@ async function start(): Promise<void> {
       sender.postMessage('remote-desktop:port', null, [port2])
       closePortWithPage(sender, port1)
     },
-    screenWindows: new ScreenWindows({ systemLocale, appState }),
+    screenWindows,
     artifacts,
     resultFiles,
     genUiFrames,

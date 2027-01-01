@@ -18,6 +18,30 @@ afterEach(async () => {
 })
 
 describe('AppStateStore local rollout and beta fields', () => {
+  it('loads only explicit desktop quality tiers after a restart', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'desktop-quality-'))
+    tempDirs.push(dir)
+    const store = await AppStateStore.load(dir)
+    await store.flush()
+    store.update({
+      desktopQuality: { first: 'auto', second: 'smooth', third: 'native', fourth: 'crisp' },
+    })
+    await store.flush()
+    const path = join(dir, 'app-state.json')
+    const raw = JSON.parse(await readFile(path, 'utf8'))
+    raw.desktopQuality.broken = 'legacy'
+    raw.desktopQuality.bad = null
+    await writeFile(path, JSON.stringify(raw))
+    const again = await AppStateStore.load(dir)
+    expect(again.get().desktopQuality).toEqual({
+      first: 'auto',
+      second: 'smooth',
+      third: 'native',
+      fourth: 'crisp',
+    })
+    await again.flush()
+  })
+
   it('keeps listening local to each computer across restarts and ignores malformed choices', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'desktop-sound-'))
     tempDirs.push(dir)

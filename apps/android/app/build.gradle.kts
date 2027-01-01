@@ -23,11 +23,27 @@ val appVersionCode: Int = run {
 android {
     namespace = "com.anzhiyu.yuyucode.android"
     compileSdk = 36
+    ndkVersion = "27.2.12479018"
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     defaultConfig {
         // Keep the application id in sync with YuyuBrand.APPLICATION_ID.
         applicationId = "com.anzhiyu.yuyucode.android"
         minSdk = 26
+        // Match the ABIs shipped by the existing data-channel library.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+                targets += "yuyu_rd_media"
+            }
+        }
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersion
@@ -81,6 +97,8 @@ android {
         checkReleaseBuilds = false
     }
 
+    sourceSets.getByName("test").java.srcDir("../yuyu-kit/src/test/kotlin/fixtures")
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -126,6 +144,7 @@ abstract class WriteThirdPartyNotices : DefaultTask() {
 val writeThirdPartyNotices = tasks.register<WriteThirdPartyNotices>("writeThirdPartyNotices") {
     licenseNotice.set(layout.projectDirectory.file("../../../LICENSE-EXCEPTION"))
     notices.from(
+        "src/main/cpp/Peer-LICENSES.txt",
         "src/main/kotlin/com/anzhiyu/yuyucode/android/theme/Hugeicons-LICENSE.txt",
         "src/main/assets/licenses/JetBrainsMono-OFL.txt",
         "src/main/assets/licenses/Outfit-OFL.txt",

@@ -150,7 +150,7 @@
     "agentBanner": "{{agent}} 正在此电脑上执行桌面操控，接管控制后将自动暂停智能体。",
     "uipiBanner": "Windows 远端当前聚焦于管理员权限窗口，受系统 UIPI 保护限制，键鼠输入暂时无法注入。",
     "jpegFallbackBanner": "当前用 JPEG 传画面，流畅度可能下降",
-    "permissionLostBanner": "那台电脑上的屏幕录制或辅助功能权限已被撤销。",
+    "permissionLostBanner": "那台电脑没有给录屏或辅助功能权限。请在它的系统设置里打开，再重试。",
     "clipboard": {
       "files_other": "那边复制了 {{count}} 个文件，共 {{size}}",
       "confirmFiles_other": "要把这 {{count}} 个文件送到那边吗？共 {{size}}",
@@ -178,7 +178,11 @@
     },
     "noActiveDisplay": {
       "title": "没有可用的显示器",
-      "summary": "那台电脑当前没有活跃的显示器，因此没有画面可显示。接上显示器后，画面会自动出现。"
+      "summary": "那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。"
+    },
+    "captureFailed": {
+      "title": "等待画面恢复",
+      "summary": "那台电脑暂时抓不到画面，正在自动重试。"
     },
     "displayAsleep": {
       "title": "对方电脑的显示器已休眠",
@@ -188,6 +192,7 @@
     "locked": {
       "title": "对方电脑已锁屏",
       "waiting": "正在等锁屏画面",
+      "afterUnlock": "正在等新画面",
       "summary": "请到电脑前解锁，画面会自动恢复。",
       "banner": "对方电脑已锁屏，请到电脑前解锁。"
     },
@@ -212,7 +217,7 @@
       "host_unsupported": "此电脑不支持远程桌面。",
       "plugin_not_installed": "请先在该电脑安装远程桌面插件。",
       "host_disabled": "该电脑已关闭远程桌面，请先在本机开启。",
-      "permissions_missing": "该电脑尚未授予屏幕录制与辅助功能权限。",
+      "permissions_missing": "那台电脑没有给录屏或辅助功能权限。请在它的系统设置里打开，再重试。",
       "control_permission_missing": "远程桌面插件缺少桌面控制权限。",
       "window_viewer_busy": "当前有窗口查看器正在占用控制权。",
       "too_many_requests": "当前远程桌面请求过多，请稍后重试。",

@@ -13,6 +13,7 @@ export const SCREEN_CHANNELS = new Set<string>([
   'remote-desktop:open-accessibility',
   'screen-window:target',
   'screen-window:sound',
+  'screen-window:quality',
   'screen-window:needs-consent',
   'screen-window:taken',
   'screen-window:failed',

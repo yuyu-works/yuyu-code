@@ -1,4 +1,4 @@
-import { useEffect, type Ref, type RefObject } from 'react'
+import { useEffect, type RefObject } from 'react'
 import { InformationCircleIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { storageBytes } from '@renderer/lib/format'
@@ -10,6 +10,7 @@ import {
   remoteDesktopSessionKey,
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
+import type { useFileConfirmation } from './use-file-confirmation'
 import './remote-desktop-viewer.css'
 
 const LONG_SHOWN_MS = 8_000
@@ -19,11 +20,11 @@ export function ClipboardBanner({
   canvas,
   hostId,
   host,
-  confirmationRef,
+  confirmation,
   capturing,
 }: {
   capturing?: boolean
-  confirmationRef: Ref<HTMLDivElement>
+  confirmation: ReturnType<typeof useFileConfirmation>
   canvas: RefObject<HTMLCanvasElement | null>
   hostId: string | null
   host: string
@@ -59,7 +60,7 @@ export function ClipboardBanner({
   // Keep the stage focused. Blurring it cancels the paste before the button click.
   return (
     <div
-      ref={'accept' in notice ? confirmationRef : undefined}
+      ref={'accept' in notice ? confirmation.bind : undefined}
       data-confirm-send={notice.kind === 'confirmFiles' || undefined}
       data-captures-keys={('accept' in notice && capturing) || undefined}
       className="k-rd-banner"
@@ -67,6 +68,7 @@ export function ClipboardBanner({
       onMouseDown={(event) => event.preventDefault()}
       onClickCapture={(event) => {
         if (!current()) event.stopPropagation()
+        else if ('accept' in notice) confirmation.focus()
       }}
     >
       <span className="k-rd-banner__lead">

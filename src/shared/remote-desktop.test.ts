@@ -92,6 +92,11 @@ describe('remote-desktop protocol codecs & validators', () => {
     expect(isRemoteDesktopNoticeCode(ready.code)).toBe(true)
     expect(REMOTE_DESKTOP_PICTURELESS_NOTICES.has(waiting.code)).toBe(false)
     expect(REMOTE_DESKTOP_PICTURELESS_NOTICES.has('display_asleep')).toBe(true)
+    const failed: Notice = { code: 'capture_failed', message: '' }
+    expect(REMOTE_DESKTOP_PICTURELESS_NOTICES.has(failed.code)).toBe(true)
+    expect(remoteDesktopNoticeAfter(null, failed, true)).toBe(failed)
+    expect(remoteDesktopNoticeAfter(failed, waiting)).toBe(failed)
+    expect(remoteDesktopNoticeAfter(failed, { code: 'display_ready', message: '' })).toBeNull()
     expect(remoteDesktopNoticeAfter(null, waiting)).toBe(waiting)
     expect(remoteDesktopNoticeAfter(waiting, ready)).toBeNull()
     expect(remoteDesktopNoticeAfter(null, ready)).toBeNull()

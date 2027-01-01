@@ -69,6 +69,7 @@ export function deliverDataLaneVideoBytes(
       offset += take
       viewer.dataLanePacketRemaining -= take
       if (viewer.dataLanePacketRemaining === 0) {
+        if (viewer.noPicture?.partial === viewer.displayIndex) viewer.noPicture.picture()
         viewer.dataLaneSkippingPacket = false
         viewer.dataLaneConfigPending = null
       }
@@ -106,6 +107,16 @@ export function deliverDataLaneVideoBytes(
     }
 
     const packetTotal = REMOTE_DESKTOP_VIDEO_HEADER_BYTES + payloadLength
+    if (
+      !viewer.capture &&
+      viewer.noPicture &&
+      kind !== 'config' &&
+      displayIndex === viewer.displayIndex &&
+      payloadLength
+    ) {
+      if (remaining >= packetTotal) viewer.noPicture.picture()
+      else viewer.noPicture.partial = displayIndex
+    }
     if (kind === 'config') {
       if (remaining >= packetTotal) {
         const parsed = decodeRemoteDesktopVideoFrame(bytes.subarray(offset, offset + packetTotal))
