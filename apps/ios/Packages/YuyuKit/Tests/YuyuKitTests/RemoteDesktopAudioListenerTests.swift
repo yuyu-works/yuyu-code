@@ -1078,26 +1078,13 @@ import Testing
     let paste = try #require(RemoteDesktopShortcut.preset("paste", isMac: mac))
     let key = paste.key(isMac: mac)
     let custom = try #require(RemoteDesktopShortcut.custom(id: "u-1234abcd", key: key))
-    var offers = 0
-    func press(_ item: RemoteDesktopShortcut, shared: Bool) -> Bool {
-      input.send(
-        item, isMac: mac,
-        paste: {
-          offers += 1
-          return shared
-        },
-        legacy: { _ in Issue.record("A binary shortcut must not use RPC") })
-    }
-    #expect(press(paste, shared: true))
-    try await desktop.exchange()
-    #expect(desktop.messages.allSatisfy { $0["type"] != "input" || $0["event"]?["code"] == "Tab" })
-    #expect(press(paste, shared: false))
-    #expect(press(custom, shared: true))
-    #expect(offers == 2)
+    #expect(paste.usesLocalClipboard && !custom.usesLocalClipboard)
+    let sent = input.send(custom, isMac: mac) { _ in Issue.record("A binary shortcut must not use RPC") }
+    #expect(sent)
     try await desktop.exchange()
     let messages = desktop.messages.filter { $0["type"] == "input" && $0["event"]?["code"] != "Tab" }
     let expected = key.events.map { RemoteDesktopViewerToHostControl.input($0).json }
-    #expect(messages == expected + expected)
+    #expect(messages == expected)
   }
 
   @Test(arguments: [false, true])
@@ -1122,9 +1109,7 @@ import Testing
     var expected: [JSONValue] = []
     for item in [allWindows, lockScreen, customCtrl] {
       #expect(input.canSend(item, isMac: true) == offersLiteral)
-      let sent = input.send(
-        item, isMac: true, paste: { false },
-        legacy: { _ in Issue.record("A binary shortcut must not use RPC") })
+      let sent = input.send(item, isMac: true) { _ in Issue.record("A binary shortcut must not use RPC") }
       #expect(sent == offersLiteral)
       if offersLiteral {
         expected += item.key(isMac: true).events(literal: true).map {
@@ -1135,11 +1120,11 @@ import Testing
 
     // Non-Ctrl Mac shortcut and Windows Ctrl shortcut always send without literal: true.
     #expect(input.canSend(copy, isMac: true))
-    #expect(input.send(copy, isMac: true, paste: { false }, legacy: { _ in Issue.record("Unexpected RPC") }))
+    #expect(input.send(copy, isMac: true) { _ in Issue.record("Unexpected RPC") })
     expected += copy.key(isMac: true).events.map { RemoteDesktopViewerToHostControl.input($0).json }
 
     #expect(input.canSend(taskManager, isMac: false))
-    #expect(input.send(taskManager, isMac: false, paste: { false }, legacy: { _ in Issue.record("Unexpected RPC") }))
+    #expect(input.send(taskManager, isMac: false) { _ in Issue.record("Unexpected RPC") })
     expected += taskManager.key(isMac: false).events.map { RemoteDesktopViewerToHostControl.input($0).json }
 
     try await desktop.exchange()

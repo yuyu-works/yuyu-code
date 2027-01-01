@@ -204,7 +204,9 @@ public enum RemoteDesktopShortcutList {
       }
       guard let old = rows.first(where: { $0.id == id }) else { return .failure(.invalid) }
       let key = item.key(isMac: isMac)
-      if !old.isCustom, !nameChanged, old.key(isMac: isMac).matches(key) {
+      if (!old.isCustom && !nameChanged || old.isCustom && old.name == item.name),
+        old.key(isMac: isMac).matches(key)
+      {
         return .success(base)
       }
       if let match = rows.first(where: { $0.key(isMac: isMac).matches(key) }), match.id != id {

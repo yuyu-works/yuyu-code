@@ -360,13 +360,13 @@ import Testing
     for item in [allWindows, lockScreen, customCtrl, inputSource] {
       #expect(!oldHost.canSend(item, isMac: true))
       var blocked: [RemoteDesktopInputEvent] = []
-      let blockedSent = oldHost.send(item, isMac: true, paste: { false }, legacy: { blocked.append($0) })
+      let blockedSent = oldHost.send(item, isMac: true) { blocked.append($0) }
       #expect(!blockedSent)
       #expect(blocked.isEmpty)
 
       #expect(literalHost.canSend(item, isMac: true))
       var sent: [RemoteDesktopInputEvent] = []
-      let literalSent = literalHost.send(item, isMac: true, paste: { false }, legacy: { sent.append($0) })
+      let literalSent = literalHost.send(item, isMac: true) { sent.append($0) }
       #expect(literalSent)
       #expect(sent == item.key(isMac: true).events(literal: true))
       #expect(sent.allSatisfy { $0.json["literal"] == .bool(true) })
@@ -377,7 +377,7 @@ import Testing
       #expect(oldHost.canSend(item, isMac: mac))
       #expect(literalHost.canSend(item, isMac: mac))
       var events: [RemoteDesktopInputEvent] = []
-      let ok = literalHost.send(item, isMac: mac, paste: { false }, legacy: { events.append($0) })
+      let ok = literalHost.send(item, isMac: mac) { events.append($0) }
       #expect(ok)
       #expect(events == item.key(isMac: mac).events)
       #expect(events.allSatisfy { $0.json["literal"] == nil })

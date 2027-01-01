@@ -1060,4 +1060,44 @@ import Testing
     phone.startEditing(copy, title: "Copy")
     #expect(editor.mode == .list)
   }
+
+  @Test func editingCustomShortcutWithDifferentModifierOrderDoesNotWrite() async throws {
+    let named = try #require(
+      RemoteDesktopShortcut.custom(
+        id: "u-1234abcd", name: "Build", key: .init(code: "KeyS", modifiers: [.shift, .meta]), hand: true,
+        isMac: false))
+    let unnamed = try #require(
+      RemoteDesktopShortcut.custom(
+        id: "u-5678ef01", name: nil, key: .init(code: "KeyK", modifiers: [.shift, .ctrl]), hand: false,
+        isMac: false))
+    let host = ShortcutComputer(["windows": [named.json, unnamed.json]])
+    let phone = viewer(host, mac: false)
+    defer { phone.stop() }
+
+    phone.openEditor()
+    try await wait { phone.isReady }
+    let editor = try #require(phone.editor)
+    #expect(phone.items == [named, unnamed])
+
+    // Opening and saving without changing name, key, or At hand sends no write despite modifier reordering.
+    phone.startEditing(named, title: "Build")
+    #expect(phone.draftKey == .init(code: "KeyS", modifiers: [.meta, .shift]))
+    let savedNamed = phone.saveDraft()
+    #expect(savedNamed && editor.mode == .list && !phone.isSaving && host.writes.isEmpty)
+    #expect(phone.items == [named, unnamed])
+
+    phone.startEditing(unnamed, title: "")
+    #expect(phone.draftKey == .init(code: "KeyK", modifiers: [.ctrl, .shift]))
+    let savedUnnamed = phone.saveDraft()
+    #expect(savedUnnamed && editor.mode == .list && !phone.isSaving && host.writes.isEmpty)
+    #expect(phone.items == [named, unnamed])
+
+    // Changing only At hand still writes the pin change.
+    phone.startEditing(unnamed, title: "")
+    editor.atHand = true
+    let pinnedUnnamed = phone.saveDraft()
+    #expect(pinnedUnnamed && editor.mode == .list)
+    try await wait { phone.isReady && host.writes.count == 1 }
+    #expect(phone.handItems.map(\.id) == ["u-1234abcd", "u-5678ef01"])
+  }
 }

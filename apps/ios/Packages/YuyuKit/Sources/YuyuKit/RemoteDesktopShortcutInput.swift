@@ -38,14 +38,12 @@ public struct RemoteDesktopShortcutInput: Sendable {
     canSend(item.key(isMac: isMac), isMac: isMac)
   }
 
-  /// A handled paste must not also paste the computer's previous clipboard contents.
+  /// Sends a shortcut item's key chord without consuming local sticky modifiers.
   @discardableResult
   public func send(
-    _ item: RemoteDesktopShortcut, isMac: Bool, paste: () -> Bool, legacy: (RemoteDesktopInputEvent) -> Void
+    _ item: RemoteDesktopShortcut, isMac: Bool, legacy: (RemoteDesktopInputEvent) -> Void
   ) -> Bool {
-    guard canSend(item, isMac: isMac) else { return false }
-    if item.id == "paste", paste() { return true }
-    return send(item.key(isMac: isMac), isMac: isMac, legacy: legacy)
+    send(item.key(isMac: isMac), isMac: isMac, legacy: legacy)
   }
 
   /// Each combination owns its modifiers. It never consumes the keyboard's sticky keys.

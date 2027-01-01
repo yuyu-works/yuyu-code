@@ -1297,14 +1297,19 @@ final class RemoteDesktopStream {
     }
   }
 
-  /// The paste preset first offers the phone's clipboard. Other shortcuts send their chord directly,
-  /// tagging Mac Ctrl shortcuts with `literal: true` when the computer supports `input.literal`.
+  /// The paste preset shares the mainline clipboard paste path. Other shortcuts send their chord
+  /// directly, tagging Mac Ctrl shortcuts with `literal: true` when the computer supports `input.literal`.
   @discardableResult
   func sendShortcut(_ item: RemoteDesktopShortcut) -> Bool {
     let available = shortcuts.handItems.contains(item) || shortcuts.panelItems.contains(item)
     guard available, canSendShortcut(item) else { return false }
+    if item.usesLocalClipboard {
+      stopScrollGlide()
+      pasteFromHere(hostIsMacOS ? .meta : .ctrl)
+      return true
+    }
     prepareShortcut()
-    return shortcutInput.send(item, isMac: hostIsMacOS, paste: { clipboard.paste() }, legacy: enqueueInput)
+    return shortcutInput.send(item, isMac: hostIsMacOS, legacy: enqueueInput)
   }
 
   private func prepareShortcut() {

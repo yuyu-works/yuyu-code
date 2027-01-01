@@ -740,7 +740,7 @@ import Testing
         canControl: host.display.allowsShortcuts, connection: .connected, foreground: true, session: host.session)
       #expect(input.enabled == allowed)
       #expect(input.visible(typing: false, dictating: false, panelOpen: false) == allowed)
-      let sent = input.send(save, isMac: true, paste: { false }, legacy: { _ in Issue.record("Unexpected RPC") })
+      let sent = input.send(save, isMac: true) { _ in Issue.record("Unexpected RPC") }
       #expect(sent == allowed)
       if allowed {
         expectedKeyEvents += expectedEdges

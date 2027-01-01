@@ -149,6 +149,7 @@ public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
   }
 
   public var isPreset: Bool { !isCustom }
+  public var usesLocalClipboard: Bool { isPreset && id == "paste" }
 
   private init(id: String, name: String?, isAtHand: Bool, isOff: Bool, binding: Binding) {
     self.id = id

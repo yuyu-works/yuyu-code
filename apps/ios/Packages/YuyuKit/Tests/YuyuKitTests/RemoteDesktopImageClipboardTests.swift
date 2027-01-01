@@ -2430,13 +2430,13 @@ private let png = Data(
     var pasteAttempts = 0
     host.board.text = "sample"
     func press(_ item: RemoteDesktopShortcut) -> Bool {
-      input.send(
-        item, isMac: true,
-        paste: {
-          pasteAttempts += 1
-          return host.phone.paste()
-        },
-        legacy: { _ in Issue.record("Unexpected RPC") })
+      guard input.canSend(item, isMac: true) else { return false }
+      if item.usesLocalClipboard {
+        pasteAttempts += 1
+        host.pasteFromPanel()
+        return true
+      }
+      return input.send(item, isMac: true) { _ in Issue.record("Unexpected RPC") }
     }
     #expect(!input.visible(typing: false, dictating: false, panelOpen: false))
     #expect(!press(save))
@@ -2502,10 +2502,8 @@ private let png = Data(
       canControl: true, connection: .connected, foreground: true, session: host.session)
     let paste = try #require(RemoteDesktopShortcut.preset("paste", isMac: true))
     for _ in 0..<2 {
-      let sent = input.send(paste, isMac: true, paste: { host.phone.paste() }) { _ in
-        Issue.record("Unexpected RPC")
-      }
-      #expect(sent)
+      #expect(input.canSend(paste, isMac: true))
+      host.pasteFromPanel()
     }
     let key = RemoteDesktopShortcut.Key(code: "KeyK", modifiers: [.meta])
     input.send(key) { _ in Issue.record("Unexpected RPC") }
@@ -2513,6 +2511,49 @@ private let png = Data(
     try await eventually { host.offers.count == 1 && host.keyEvents.count >= key.events.count }
     #expect(!host.offers[0].paste && host.board.imageReads == 1)
     #expect(host.keyEvents == key.events.map(\.json))
+  }
+
+  @Test(arguments: [true, false], [true, false])
+  func pasteShortcutFallsBackToPrimaryKeyVWhenClipboardIsEmpty(mac: Bool, images: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.mac = mac
+    host.board.image = nil
+    host.board.text = nil
+    try await host.open(images: images)
+    let input = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: host.session)
+    let paste = try #require(RemoteDesktopShortcut.preset("paste", isMac: mac))
+    let custom = try #require(RemoteDesktopShortcut.custom(id: "u-1234abcd", key: paste.key(isMac: mac)))
+    #expect(paste.usesLocalClipboard && !custom.usesLocalClipboard)
+    let primary: RemoteDesktopModifier = mac ? .meta : .ctrl
+    let expectedPress = RemoteDesktopInputEvent.key(code: "KeyV", action: .press, modifiers: [primary]).json
+
+    #expect(input.canSend(paste, isMac: mac))
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.keyEvents == [expectedPress])
+    #expect(!host.messages.contains { $0["type"] == "clipboard" })
+
+    host.board.changeCount += 1
+    host.board.text = ""
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.keyEvents == [expectedPress, expectedPress])
+
+    host.board.changeCount += 1
+    host.board.text = "hello"
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.messages.contains { $0["type"] == "clipboard" && $0["text"] == "hello" })
+    #expect(host.keyEvents == [expectedPress, expectedPress])
+
+    let textReadsBefore = host.board.textReads
+    let sentCustom = input.send(custom, isMac: mac) { _ in Issue.record("Unexpected RPC") }
+    #expect(sentCustom)
+    try await host.flushInput()
+    #expect(host.board.textReads == textReadsBefore)
+    #expect(host.keyEvents == [expectedPress, expectedPress] + custom.key(isMac: mac).events.map(\.json))
   }
 
   @Test(arguments: [true, false])
