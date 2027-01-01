@@ -17594,6 +17594,77 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     )
 
+    it.each(['first read failed', 'older cache', 'offline'] as const)(
+      'reinstalls a skill with current web host settings (%s)',
+      async (mode) => {
+        kettuClient = 'web'
+        const { LOCAL_SCOPE: scope } = await import('./host-scope')
+        const { WebSettings } = await import('@renderer/web/settings')
+        const { hostSettingsPart } = await import('@shared/remote/host-admin')
+        const { DEFAULT_SETTINGS } = await import('@shared/settings')
+        const { installSkill } = await import('@renderer/features/marketplace/actions')
+        const current: typeof githubNotes = {
+          ...githubNotes,
+          on: true,
+          projects: { mode: 'only', paths: ['/work'] },
+        }
+        const host = hostSettingsPart(structuredClone(DEFAULT_SETTINGS))
+        const settings = new WebSettings(null)
+        const read = vi.fn().mockImplementation(async () => structuredClone(host))
+        if (mode !== 'older cache') read.mockRejectedValueOnce(new Error('first read'))
+        if (mode === 'offline') {
+          read
+            .mockRejectedValueOnce(new Error('offline'))
+            .mockRejectedValueOnce(new Error('offline'))
+        }
+        settings.attach({
+          request: read,
+          onAdminEvent: () => () => {},
+          onState(listener) {
+            listener({ kind: 'connected' } as import('@shared/remote/link').LinkState)
+            return () => {}
+          },
+        })
+        await flushMicrotasks()
+        Object.assign(window.kettu, { settings })
+        const update = vi.fn().mockResolvedValue(undefined)
+        scope.useSettingsStore.setState({ update })
+        const fresh = { ...githubNotes, agents: 'all', on: true, version: '2' }
+        hostMock.mockImplementation(async (method) => {
+          if (method === 'market.addSkill') {
+            host.marketplace = { ...host.marketplace, skills: [current] }
+            return fresh
+          }
+          if (method === 'market.skillUsage') return { trackedSince: 0, usage: {} }
+          throw Error(method)
+        })
+        const ok = await installSkill(
+          scope,
+          { kind: 'github', url: current.origin },
+          'all',
+          current.id,
+        )
+        if (mode === 'offline') {
+          expect(ok).toBe(false)
+          for (let retry = 0; retry < 2; retry++) {
+            expect(update).not.toHaveBeenCalled()
+            expect(toastMock.mock.calls[retry]![2].tone).toBe('warning')
+            toastMock.mock.calls[retry]![1].onClick()
+            await vi.advanceTimersByTimeAsync(0)
+          }
+        } else expect(ok).toBe(true)
+        expect(hostMock.mock.calls.filter(([method]) => method === 'market.addSkill')).toHaveLength(
+          1,
+        )
+        expect(update).toHaveBeenCalledExactlyOnceWith({
+          marketplace: { skillsEdit: { put: [{ ...current, version: '2' }] } },
+        })
+        const notice = toastMock.mock.calls.at(-1)![2]
+        expect(notice.tone).toBe('success')
+        expect(notice.secondaryAction).toBeUndefined()
+      },
+    )
+
     it.each(['default', 'picked', 'picked all', 'copy', 'late event'] as const)(
       'keeps a disabled skill on same-version reinstall without offering removal (%s)',
       async (mode) => {

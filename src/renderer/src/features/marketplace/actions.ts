@@ -109,11 +109,14 @@ export function keptServers(scope: HostScope): MarketServer[] {
   return scope.useSettingsStore.getState().settings.marketplace.mcp
 }
 
-async function readMarketplace(scope: HostScope): Promise<HostSettingsPart['marketplace']> {
+async function readMarketplace(
+  scope: HostScope,
+  mode?: 'fresh',
+): Promise<HostSettingsPart['marketplace']> {
   const id = scope.hostId
   const latest =
     id === null
-      ? await window.kettu.settings.get()
+      ? await window.kettu.settings.get(mode)
       : ((await window.kettu.hosts.request(id, 'settings.get', undefined)) as HostSettingsPart)
   return latest.marketplace
 }
@@ -497,10 +500,9 @@ export async function installSkill(
 
   async function current(id: string) {
     // A first install isn't saved yet. A remote settings event can trail the add reply.
-    const skills =
-      scope.hostId === null || source.kind === 'local'
-        ? keptSkills(scope)
-        : (await readMarketplace(scope)).skills
+    const local =
+      window.kettu.client !== 'web' && (scope.hostId === null || source.kind === 'local')
+    const skills = local ? keptSkills(scope) : (await readMarketplace(scope, 'fresh')).skills
     return skills.find((s) => s.id === id)
   }
 
