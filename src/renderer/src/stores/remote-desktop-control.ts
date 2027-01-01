@@ -12,7 +12,7 @@ import {
 import type { RemoteDesktopSessionSnapshot } from './remote-desktop-sessions'
 import { useScreenWindowsStore } from './screen-window-list'
 
-const GRANT_WAIT_MS = 5000
+export const GRANT_WAIT_MS = 5000
 
 type Snapshot = RemoteDesktopSessionSnapshot
 type Reason = 'desktop' | 'open' | 'temporary' | 'pane-watch' | 'pane-control' | 'demoted'

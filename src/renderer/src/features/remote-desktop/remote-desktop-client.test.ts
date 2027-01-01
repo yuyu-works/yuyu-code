@@ -962,6 +962,31 @@ function createFakeBinaryHandle() {
   }
 }
 
+function jpeg(displayIndex: number) {
+  return {
+    kind: 'jpeg' as const,
+    displayIndex,
+    seq: 1,
+    width: 800,
+    height: 600,
+    cursorIncluded: true,
+    hardwareEncoded: false,
+    timestampUs: 1000,
+    payload: new Uint8Array([1]),
+  }
+}
+
+async function paint(
+  fake: ReturnType<typeof createFakeBinaryHandle>,
+  displayIndex = 0,
+  timestampUs = 1000,
+  seq = 1,
+) {
+  vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
+  fake.emit({ type: 'video', packet: { ...jpeg(displayIndex), timestampUs, seq } })
+  await flushMicrotasks()
+}
+
 const noopCanvasSink: RemoteDesktopCanvasSink = {
   drawFrame: () => true,
   resizeCanvas: () => {},
@@ -2506,31 +2531,6 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       useRemoteDesktopSessionsStore.getState().byKey[remoteDesktopSessionKey('pointer')]!
     const inputs = () => fake.sent.flatMap((m) => (m.type === 'input' ? [m.event] : []))
     return { fake, control, ready, state, snapshot, open, style, frame, inputs }
-  }
-
-  function jpeg(displayIndex: number) {
-    return {
-      kind: 'jpeg' as const,
-      displayIndex,
-      seq: 1,
-      width: 800,
-      height: 600,
-      cursorIncluded: true,
-      hardwareEncoded: false,
-      timestampUs: 1000,
-      payload: new Uint8Array([1]),
-    }
-  }
-
-  async function paint(
-    fake: ReturnType<typeof createFakeBinaryHandle>,
-    displayIndex = 0,
-    timestampUs = 1000,
-    seq = 1,
-  ) {
-    vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 600, close() {} }))
-    fake.emit({ type: 'video', packet: { ...jpeg(displayIndex), timestampUs, seq } })
-    await flushMicrotasks()
   }
 
   const screen = (index: number, id = index) => ({
@@ -8082,6 +8082,66 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       disconnectRemoteDesktopSession(id)
       attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink)
       expect(w.params.at(-1)?.mode).toBe(watchOnly ? 'view' : 'control')
+    } finally {
+      w.restore()
+    }
+  })
+
+  it('lets a painted return time out and retry without accepting a late grant', async () => {
+    const w = await windowHandover()
+    const hostId = 'host-back'
+    const target: ScreenHandover = {
+      hostId,
+      hostName: 'Studio',
+      requestId: 'win',
+      mode: 'control',
+      replaces: 'source',
+      routeKind: 'direct',
+    }
+    const start = () => {
+      w.screens.takeScreenBack(target)
+      const attach = w.state().returning[hostId]
+      expect(attach).toBeDefined()
+      attachRemoteDesktopViewer(hostId, 'Studio', noopCanvasSink, attach)
+      w.live()
+      return w.lanes.at(-1)!
+    }
+    const grant = (lane: ReturnType<typeof start>, viewerId: string) =>
+      lane.emit({
+        type: 'control',
+        message: {
+          type: 'session.ready',
+          viewerId,
+          mode: 'control',
+          codec: 'jpeg',
+          hardware: false,
+          width: 800,
+          height: 600,
+          displays: [],
+          activeDisplayIndex: 0,
+        },
+      })
+    try {
+      w.hooks.changed?.([{ ...target, taken: true }])
+      const first = start()
+      const session = () => useRemoteDesktopSessionsStore.getState().byKey[hostId]
+      await paint(first)
+      expect(session()).toMatchObject({ phase: 'live', hasFirstFrame: true, viewerId: null })
+      vi.advanceTimersByTime(4999)
+      expect(w.state().returning[hostId]).toBeDefined()
+      vi.advanceTimersByTime(1)
+      expect(w.state().returning[hostId]).toBeUndefined()
+      expect(w.state().windows).toMatchObject([{ hostId, taken: true }])
+      expect(first.isClosed()).toBe(true)
+      grant(first, 'late')
+      expect(session()?.viewerId).toBeNull()
+      const retry = start()
+      grant(first, 'late')
+      expect(w.close).not.toHaveBeenCalled()
+      grant(retry, 'new')
+      expect(w.close).toHaveBeenCalledExactlyOnceWith(hostId, 'win')
+      vi.advanceTimersByTime(5000)
+      expect(session()?.viewerId).toBe('new')
     } finally {
       w.restore()
     }
