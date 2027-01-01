@@ -15,6 +15,7 @@ final class StepSessionModel {
   let session: SessionModel
   private(set) var ref: SessionTaskRef?
   private(set) var task: TaskPageModel?
+  let holdActions = StepHoldActions()
 
   init(session: SessionModel) {
     self.session = session
@@ -63,6 +64,42 @@ final class StepSessionModel {
       return step.heldByUser
     }
     return nil
+  }
+
+  var hold: StepHoldTarget? {
+    guard let ref, let task, !task.removed, let view, let summary,
+      summary.archivedAt == nil, summary.status == view.status, summary.createdAt == view.createdAt,
+      summary.workflowId == view.workflowId, summary.updatedAt <= view.updatedAt,
+      let live = session.session, session.cachedAt == nil, !host.isArchived(session.id),
+      host.archivedProject(for: session.summary) == nil
+    else { return nil }
+    let current = host.summary(session.id)?.task ?? ref
+    guard current.taskId == ref.taskId, current.stepId == ref.stepId,
+      view.status == .cancelled || heldByUser != nil
+    else { return nil }
+    return StepHoldTarget(
+      view: view, ref: current, taskHostId: task.host.id, sessionHostId: host.id, sessionId: session.id,
+      connected: host.state.isConnected, isActivelyRunning: live.isActivelyRunning, stepName: stepName ?? ref.stepId)
+  }
+
+  func act(on shown: StepHoldTarget, stop: Bool, generation: Int) async {
+    guard let task, let app = host.app else { return }
+    func connected() -> Bool {
+      host.welcomeGeneration == generation && host.state.isConnected && app.host(host.id) === host
+    }
+    do {
+      let next = try await holdActions.send(
+        shown, stop: stop, client: host.client,
+        canSend: {
+          connected() && !app.lock.locked && !app.lock.unlocking && self.task === task
+            && !task.busy && !self.host.stoppingWorkflows.contains(shown.taskId) && self.hold == shown
+        },
+        verify: { await AppLock.mayAllow() },
+        stopWorkflow: { try await self.host.stopWorkflowView($0) })
+      if let next, connected(), self.task === task { task.applyStepResponse(next) }
+    } catch {
+      if !Task.isCancelled, app.host(host.id) === host { task.actionError = host.words(for: error) }
+    }
   }
 
   /// Finds the task, then reads and follows it while the page shows.

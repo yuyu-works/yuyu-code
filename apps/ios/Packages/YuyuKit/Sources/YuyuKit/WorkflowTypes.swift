@@ -1202,6 +1202,7 @@ public struct RoundView: Decodable, Hashable, Sendable, Identifiable {
   public var reasonKind: String?
   public var reasonParams: JSONObject?
   public var sessionId: String?
+  public var hostId: String? = nil
   /// The branch it works on: the task's, or a parallel branch's; nil outside Git.
   public var branch: String?
   public var queuedAt: Double
@@ -1502,6 +1503,7 @@ public struct TaskStepSummary: Codable, Hashable, Sendable, Identifiable {
   /// The agent of its latest round; nil before one, or on a person's step.
   public var agentId: String?
   public var sessionId: String?
+  public var hostId: String? = nil
   public var startedAt: Double?
   /// Start timestamp of the latest round (epoch ms) when a step runs again after send-back.
   public var roundStartedAt: Double? = nil
