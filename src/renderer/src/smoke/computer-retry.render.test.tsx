@@ -3067,17 +3067,19 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges]
         const giveBack = retryFirst || (handoff && kind !== 'handoff before owner')
         expect(t.modes()).toEqual(giveBack ? [returned] : [])
         await toggle(t.view.container.querySelector('.k-rd-stage')!)
-        const requests = [
-          ...(giveBack ? [returned] : []),
-          { type: 'session.setMode', mode: 'control' },
-        ]
+        const controlRequest = { type: 'session.setMode', mode: 'control' }
+        const requests = [...(giveBack ? [returned] : []), controlRequest]
         expect(t.modes()).toEqual(requests)
         attempt()
         expect(inputs()).toEqual([])
+        // Pausing now keeps display membership alive, so clicking the shared picture while still
+        // awaiting grant also requests control until the host confirms it.
+        const beforeGrant = retry ? requests : [...requests, controlRequest]
+        expect(t.modes()).toEqual(beforeGrant)
         t.change('control', myself)
         attempt()
         expect(inputs()).toEqual(['mouseButton', 'mouseButton', 'key'])
-        expect(t.modes()).toEqual(requests)
+        expect(t.modes()).toEqual(beforeGrant)
         return
       }
       if (quick) {
