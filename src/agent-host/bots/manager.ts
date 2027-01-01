@@ -7184,7 +7184,7 @@ export class BotManager {
           botHandle: next.handle,
         })
       }
-      if (syncOutcome.roleChanged || next.work !== prevBot.work) {
+      if (syncOutcome.roleChanged || !isDeepStrictEqual(next.work, prevBot.work)) {
         for (const sessionId of this.openChatSessions(next)) {
           this.deps.sessions.markBotContextDirty?.(sessionId)
         }

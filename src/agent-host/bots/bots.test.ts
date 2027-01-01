@@ -615,6 +615,38 @@ describe('BotManager & BotTools', () => {
     expect(other.effort).toBeFalsy()
   })
 
+  it('refreshes Bot context only for changed synced work settings', async () => {
+    const work = { agentId: 'codex' as const, model: 'fast', effort: 'low' }
+    const bot = await manager.create({
+      name: 'Ops',
+      handle: 'ops',
+      agentId: 'codex',
+      avatar: IMAGE_AVATAR_STAND_IN,
+      work,
+    })
+    const { sessionId } = await manager.sendMain({ botId: bot.id, text: 'Start' })
+    const { roleMarkdown } = await manager.get(bot.id)
+    const item: HostSyncBotPersonaItem = {
+      kind: 'bot_persona',
+      id: bot.id,
+      name: bot.name,
+      handle: bot.handle,
+      description: '',
+      avatar: IMAGE_AVATAR_STAND_IN,
+      agentId: 'codex',
+      model: null,
+      effort: null,
+      roleMarkdown,
+      limits: { ...DEFAULT_BOT_LIMITS },
+      work: { ...work },
+    }
+    sessions.dirtyMainSessions.length = 0
+    await manager.syncUpsertPersona(item)
+    expect(sessions.dirtyMainSessions).not.toContain(sessionId)
+    await manager.syncUpsertPersona({ ...item, work: { ...work, effort: 'high' } })
+    expect(sessions.dirtyMainSessions).toContain(sessionId)
+  })
+
   it('records the dispatching chat or the chosen worker on each request', async () => {
     const bot = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'codex' })
     const active = { agentId: 'claude-code' as const, model: 'sonnet', effort: 'high' }
