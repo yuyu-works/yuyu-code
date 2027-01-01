@@ -74,6 +74,28 @@
         }
       }
     },
+    "A workflow is waiting for you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有个工作流在等你处理"
+          }
+        }
+      }
+    },
+    "A workflow ended": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有个工作流已结束"
+          }
+        }
+      }
+    },
     "A subscription needs your attention": {
       "extractionState": "manual",
       "localizations": {
@@ -856,6 +878,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "没下完，请再试一次。"
+          }
+        }
+      }
+    },
+    "The file changed during download. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件在下载时被改动，请重试。"
           }
         }
       }

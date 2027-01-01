@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -11,6 +13,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
@@ -24,6 +27,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.RequestAnswerer
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
@@ -38,6 +42,8 @@ import com.anzhiyu.yuyucode.android.ui.routines.cards.routineQuickPermission
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.Pace
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
@@ -48,6 +54,7 @@ import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskStepSummary
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.TaskView
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.Workflow
 import com.anzhiyu.yuyucode.kit.model.WorkflowStep
 import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
@@ -184,9 +191,12 @@ class WaitingRequestReadsTest {
     }
 
     /** What Overview and "Needs you" list for the session. */
-    private fun RequestStore.shows(computer: Computer): List<WaitingRequestEntry> {
+    private fun RequestStore.shows(
+        computer: Computer,
+        answerer: RequestAnswerer = computer.host.answers,
+    ): List<WaitingRequestEntry> {
         val states = mapOf(computer.host.id to computer.ui())
-        val answers = mapOf(computer.host.id to computer.host.answers.state.value)
+        val answers = mapOf(computer.host.id to answerer.state.value)
         return collectEntries(listOf(computer.host), states, answers).filter { it.sessionId == session.id }
     }
 
@@ -292,6 +302,32 @@ class WaitingRequestReadsTest {
 
             assertEquals(2, computer.asks)
             assertNotNull(store.state.value.asksByKey["${computer.host.id}/session-1"])
+        }
+    }
+
+    @Test
+    fun `a request has ended only once its computer says so`() {
+        val computer = Computer(1)
+        computer.asks("first", "second")
+        check(computer) { store, recompose ->
+            val host = computer.host
+            assertFalse(store.hasEnded(host, session.id, "second"))
+            computer.become(ConnectionState.Online)
+            recompose()
+            assertFalse(store.hasEnded(host, session.id, "second"))
+
+            // Another device answers the second one.
+            computer.asks("first")
+            computer.says(store, 0)
+            computer.says(store, 1)
+            recompose()
+            assertTrue(store.hasEnded(host, session.id, "second"))
+            assertFalse(store.hasEnded(host, session.id, "first"))
+
+            computer.become(ConnectionState.Reconnecting)
+            recompose()
+            assertFalse(store.hasEnded(host, session.id, "second"))
+            assertTrue(computer.channel.recorded.none { it.method == "permissions.respond" })
         }
     }
 
@@ -473,6 +509,120 @@ class WaitingRequestReadsTest {
         computer.reportZero(store)
         store.invalidateSession(host.id, session.id)
         assertEquals(1, computer.asks)
+    }
+
+    @Test
+    fun `target conflict rereads the same Bot chat once in Overview and Needs you before a new approval`() = runTest {
+        for (inbox in listOf(true, false)) for (register in listOf(true, false)) {
+            val computer = Computer(1)
+            val host = computer.host
+            val store = RequestStore(storeScope, hostById = { host })
+            computer.said = session.copy(origin = SessionOrigin.BOT_MAIN, attention = SessionAttention.PERMISSION)
+            computer.become(ConnectionState.Online)
+            host.holdPrepared(computer.said, session.id)
+            val epoch = host.state.value.connectionEpoch
+            val first = if (register) null else 1L
+            val next = if (register) 1L else 2L
+            var revision = first
+            computer.askReply = {
+                buildJsonObject {
+                    put("entries", buildJsonArray {
+                        add(buildJsonObject {
+                            put("kind", "bot_target_access")
+                            put("id", "target")
+                            put("requestedProjectPath", "/repo")
+                            put("requestedFolder", register)
+                            put("grantsChecked", true)
+                            put("level", "commands")
+                            put("existingFolderGrantLevel", "write")
+                            if (revision == first) put("existingComputerGrantLevel", "full")
+                            revision?.let { put("grantRevision", it) }
+                        })
+                    })
+                }
+            }
+            val method = "sessions.answerBotTargetAccess"
+            fun sent() = computer.channel.recorded.filter { it.method == method }.map { it.params }
+            computer.channel.handle(method) {
+                if (sent().size == 1) {
+                    revision = next
+                    throw HostRpcException("conflict", "Access changed")
+                }
+                null
+            }
+            fun waiting() = store.state.value.waitingRequestsFor(host.id, session.id)
+            var answered = 0
+            val answerer = RequestAnswerer(
+                client = host.client, scope = storeScope, mayAuthorize = { _, _ -> true }, computerName = { "Mac" },
+                currentRequest = { _, id -> waiting().singleOrNull { it.answerKey == id } },
+                refreshRequests = { store.rereadSession(host, it) },
+            )
+            fun approve(card: ThreadRequest.BotTargetAccess, level: BotGrantLevel) {
+                val summary = buildBotTargetAccessCardSummary(card.entry, level)
+                answerer.answerWithFallback(
+                    trackingSessionId = session.id, targetSessionId = session.id, request = card,
+                    decision = "allow_permanent",
+                    payload = mapOf(
+                        "level" to level, "registerProject" to register, "grantPreview" to summary.preview,
+                        "projectMode" to BotHostProjectMode.SELECTED_PROJECTS, "projectPaths" to listOf("/repo"),
+                    ),
+                    awaitCurrent = if (inbox) suspend { store.waitUntilCurrent(host, session.id, epoch) } else null,
+                    beforeSend = if (inbox) {
+                        { store.isCurrent(host, session.id, epoch) && matchesInboxRequest(card, waiting()) }
+                    } else null,
+                    onAnswered = { answered++ },
+                )
+            }
+            lateinit var selection: MutableState<BotGrantLevel>
+            withComposition(content = {
+                WaitingRequestReads(
+                    store, listOf(host), mapOf(host.id to computer.ui()), reading = true,
+                    overviewShown = inbox, sheetShown = !inbox,
+                )
+                val snapshot by store.state.collectAsState()
+                val card = snapshot.waitingRequestsFor(host.id, session.id).singleOrNull() as? ThreadRequest.BotTargetAccess
+                if (card != null) selection = rememberTargetGrantLevel(card.entry)
+            }) { pump ->
+                pump()
+                val old = store.shows(computer, answerer).single().request as ThreadRequest.BotTargetAccess
+                assertEquals(1, computer.asks)
+                assertTrue(store.isCurrent(host, session.id, epoch))
+                assertEquals(first, old.entry.grantRevision)
+                selection.value = BotGrantLevel.READ
+                pump()
+                assertTrue(buildBotTargetAccessCardSummary(old.entry, selection.value).preview!!.computer)
+                if (!register) revision = next
+                approve(old, selection.value)
+                pump()
+                pump()
+                assertEquals(2, computer.asks)
+                assertEquals(0, answered)
+                assertTrue(store.isCurrent(host, session.id, epoch))
+                assertEquals(first?.let { JsonPrimitive(it) }, sent().single()["grantRevision"])
+                assertEquals(JsonPrimitive("read"), sent().single()["level"])
+                assertEquals(if (register) JsonPrimitive(true) else null, sent().single()["registerProject"])
+                val state = answerer.state.value.getValue(session.id)
+                assertFalse(state.hides(old))
+                assertNotNull(state.failure(old))
+                val fresh = store.shows(computer, answerer).single().request as ThreadRequest.BotTargetAccess
+                assertEquals(next, fresh.entry.grantRevision)
+                assertNull(fresh.entry.existingComputerGrantLevel)
+                assertEquals(BotGrantLevel.COMMANDS, selection.value)
+                approve(old, BotGrantLevel.READ)
+                assertEquals(1, sent().size)
+                approve(fresh, selection.value)
+                assertEquals(1, answered)
+                assertEquals(
+                    listOf(first?.let { JsonPrimitive(it) }, JsonPrimitive(next)),
+                    sent().map { it["grantRevision"] },
+                )
+                assertEquals(JsonPrimitive("commands"), sent().last()["level"])
+                assertEquals(2, computer.asks)
+                assertEquals(computer.said.updatedAt, host.sessionSummary(session.id)?.updatedAt)
+                assertEquals(1, host.sessionSummary(session.id)?.permissionCount)
+                assertEquals(epoch, host.state.value.connectionEpoch)
+            }
+        }
     }
 
     @Test

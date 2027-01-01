@@ -163,7 +163,7 @@ class BotWorkReplyRouteTest {
         val answers = RequestAnswerer(
             client = work, scope = scope, mayAuthorize = { _, _ -> true }, computerName = { "Studio" },
             currentRequest = { _, _ -> request }, openLink = { actions += "browser" },
-            gone = { actions += "gone" }, answered = { _, _ -> actions += "answered" },
+            gone = { _, _ -> actions += "gone" }, answered = { _, _ -> actions += "answered" },
         )
         try {
             assertTrue(answers.answerWithFallback(

@@ -502,3 +502,30 @@ test('the Library never starts Web renderers for thumbnails, even when only one 
   press(page, 'Document 2');
   assert.deepEqual(seen, [first, second]);
 });
+
+test('completed task finds its pull request when the last step ran on another computer', () => {
+  const data = input();
+  data.tasks = [
+    task('a', 1, {
+      status: 'done',
+      steps: [
+        { id: 'prep', name: 'Prep', state: 'done', rounds: 1, startedAt: 101, sessionId: 's-local' },
+        { id: 'ship', name: 'Ship', state: 'done', rounds: 1, startedAt: 105, sessionId: 'b/s-remote' },
+      ],
+    }),
+    task('a', 2, {
+      status: 'done',
+      steps: [
+        { id: 'only', name: 'Only', state: 'done', rounds: 1, startedAt: 101, sessionId: 's-own' },
+      ],
+    }),
+  ];
+  data.taskSessions = [
+    { id: 'b/s-remote', hostId: 'b', pr: { number: 77, url: 'https://example.com/pr/77', title: 'Remote PR', state: 'open' } },
+    { id: 'a/s-own', hostId: 'a', pr: { number: 12, url: 'https://example.com/pr/12', title: 'Local PR', state: 'open' } },
+  ];
+  const page = view(data);
+  const finished = page.groups.find(g => g.stand === 'finished').rows;
+  assert.equal(finished.find(r => r.task.id === 't1')?.pr?.number, 77);
+  assert.equal(finished.find(r => r.task.id === 't2')?.pr?.number, 12);
+});

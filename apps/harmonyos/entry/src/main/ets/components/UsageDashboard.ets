@@ -1,4 +1,5 @@
 import type { ThemePalette } from '../theme/Palette';
+import { usageNumberFont, usageTracking } from '../theme/UsageNumbers';
 import { scaledFont } from '../theme/Typography';
 import { projectStrings } from '../theme/ProjectStrings';
 import { emptyParts, partsTotal } from '../state/UsageTypes';
@@ -60,6 +61,7 @@ struct UsageStat {
   build() {
     Column({ space: 1 }) {
       Text(this.value).fontSize(scaledFont(this.large ? 22 : 15, this.textSizeIndex)).fontWeight(600)
+        .fontFamily(usageNumberFont(this.value)).letterSpacing(usageTracking(scaledFont(this.large ? 22 : 15, this.textSizeIndex), this.value))
         .fontColor(this.palette.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       Text(this.label).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
@@ -91,10 +93,12 @@ struct UsageLegendRow {
         Text(this.name).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
       }
-      Text(this.value).fontSize(scaledFont(12.5, this.textSizeIndex)).fontWeight(FontWeight.Medium)
+      Text(this.value).fontSize(scaledFont(12.5, this.textSizeIndex)).fontWeight(600)
+        .fontFamily(usageNumberFont(this.value)).letterSpacing(usageTracking(scaledFont(12.5, this.textSizeIndex), this.value))
         .fontColor(this.palette.ink).maxLines(1).flexShrink(0);
       if (this.share !== '') {
         Text(this.share).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3)
+          .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(scaledFont(12, this.textSizeIndex)))
           .width(this.textSizeIndex > 3 ? 48 : 32).textAlign(TextAlign.End).maxLines(1).flexShrink(0);
       }
     }.width('100%').alignItems(VerticalAlign.Center).accessibilityGroup(true);
@@ -112,6 +116,7 @@ export struct UsageDashboard {
   @Prop agentNames: Record<string, string> = {};
   @Prop agentOrder: string[] = [];
   @Prop rangeLabel: string = '';
+  @Prop loading: boolean = false;
   @State private selected: number = -1;
   @State private selectedSlice: string | null = null;
   @State private selectedHour: number = -1;
@@ -198,6 +203,7 @@ export struct UsageDashboard {
 
   private text(english: string, chinese: string): string { return usageText(this.language, english, chinese); }
   private kind(): UsageKind { return usageKind(this.metric, this.page.scope); }
+  private readingHours(): boolean { return this.loading && !this.page.dailyOnly && this.clockValues.length === 0; }
   private rangeName(): string { return this.rangeLabel || UsageFormat.range(this.page.range, this.language); }
   private dollarSign(): string { return this.currencySymbols.get('USD') ?? '$'; }
   private amount(value: number): string {
@@ -319,27 +325,28 @@ export struct UsageDashboard {
         UsageStat({ value: this.metric === 'cost' && !this.facts.priced ? this.text('No price', '无价格') : this.figure(this.facts.total),
           label: UsageFormat.metric(this.kind(), this.language), note: this.rangeName(), palette: this.palette,
           textSizeIndex: this.textSizeIndex }).layoutWeight(1);
-        UsageStat({ value: (this.metric === 'cost' && !this.facts.priced) || this.averages.average === undefined ? '—' : this.figure(this.averages.average),
-          label: this.page.hours ? this.text('Per active hour', '每个活跃小时') : this.text('Per active day', '每个活跃日'),
-          note: this.page.hours ? this.text(`${this.averages.activeDays} active hours`, `${this.averages.activeDays} 个活跃小时`) :
+        UsageStat({ value: this.readingHours() || (this.metric === 'cost' && !this.facts.priced) || this.averages.average === undefined ? '—' : this.figure(this.averages.average),
+          label: this.page.hours || this.readingHours() ? this.text('Per active hour', '每个活跃小时') : this.text('Per active day', '每个活跃日'),
+          note: this.readingHours() ? '—' : this.page.hours ? this.text(`${this.averages.activeDays} active hours`, `${this.averages.activeDays} 个活跃小时`) :
             this.text(`${this.averages.activeDays} active days`, `${this.averages.activeDays} 天有用量`),
           palette: this.palette, textSizeIndex: this.textSizeIndex }).layoutWeight(1);
       }.width('100%');
       Row({ space: 12 }) {
-        UsageStat({ value: (this.metric === 'cost' && !this.facts.priced) || !this.averages.peak ? '—' : this.figure(this.averages.peak.total),
-          label: this.page.hours ? this.text('Busiest hour', '用量最多的一小时') : this.text('Busiest day', '用量最多的一天'),
-          note: this.averages.peak ? (this.page.hours ? UsageFormat.hourSpan(new Date(this.averages.peak.day).getHours(), this.language) :
+        UsageStat({ value: this.readingHours() || (this.metric === 'cost' && !this.facts.priced) || !this.averages.peak ? '—' : this.figure(this.averages.peak.total),
+          label: this.page.hours || this.readingHours() ? this.text('Busiest hour', '用量最多的一小时') : this.text('Busiest day', '用量最多的一天'),
+          note: !this.readingHours() && this.averages.peak ? (this.page.hours ? UsageFormat.hourSpan(new Date(this.averages.peak.day).getHours(), this.language) :
             UsageFormat.weekdayDay(this.averages.peak.day, this.language)) : '—',
           palette: this.palette, textSizeIndex: this.textSizeIndex }).layoutWeight(1);
         UsageStat({ value: this.metric === 'tokens' ? UsageFormat.whole(this.otherFacts.total, this.language) :
           UsageFormat.figure(this.otherFacts.total, this.language),
           label: UsageFormat.metric(this.metric === 'tokens' ? usageKind('requests', this.page.scope) : 'tokens', this.language),
-          note: this.otherAverages.average === undefined ? '—' : `${UsageFormat.whole(this.otherAverages.average, this.language)} ${this.page.hours ?
+          note: this.readingHours() || this.otherAverages.average === undefined ? '—' : `${UsageFormat.whole(this.otherAverages.average, this.language)} ${this.page.hours ?
             this.text('per active hour', '/ 活跃小时') : this.text('per active day', '/ 活跃日')}`,
           palette: this.palette, textSizeIndex: this.textSizeIndex }).layoutWeight(1);
       }.width('100%').margin({ top: 14 });
       if (this.facts.parts.currencies !== undefined && this.billed(this.facts.parts.currencies).length > 0) {
         Text(this.billed(this.facts.parts.currencies))
+          .fontFamily(usageNumberFont()).fontWeight(600).letterSpacing(usageTracking(scaledFont(13, this.textSizeIndex)))
           .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
           .width('100%').margin({ top: 10 });
       }
@@ -371,10 +378,10 @@ export struct UsageDashboard {
   @Builder
   private trendCard() {
     Column({ space: 10 }) {
-      UsageCardHeader({ title: this.text('Trend', '趋势'), note: `${this.trend.unit === 'hour' ? this.text('By hour', '按小时') :
+      UsageCardHeader({ title: this.text('Trend', '趋势'), note: `${this.readingHours() || this.trend.unit === 'hour' ? this.text('By hour', '按小时') :
         this.trend.unit === 'day' ? this.text('By day', '按天') : this.trend.unit === 'week' ? this.text('By week', '按周') :
           this.text('By month', '按月')} · ${this.rangeName()}`, palette: this.palette, textSizeIndex: this.textSizeIndex });
-      if (this.picked()) {
+      if (!this.readingHours() && this.picked()) {
         Row({ space: 8 }) {
           Column({ space: 5 }) {
             Text(this.pickedLabel()).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink);
@@ -383,8 +390,11 @@ export struct UsageDashboard {
                 ForEach(this.pickedAgentShares(), (item: UsagePickedAgentShare) => {
                   Row({ space: 4 }) {
                     Rect().width(7).height(7).radius(2).fill(item.color);
-                    Text(`${item.name} ${item.share}`)
-                      .fontSize(scaledFont(12, this.textSizeIndex))
+                    Text() {
+                      Span(item.name + ' ');
+                      Span(item.share).fontFamily(usageNumberFont()).fontWeight(600)
+                        .letterSpacing(usageTracking(scaledFont(12, this.textSizeIndex)));
+                    }.fontSize(scaledFont(12, this.textSizeIndex))
                       .fontColor(this.palette.ink2);
                   }
                   .margin({ right: 10, bottom: 2 })
@@ -417,10 +427,15 @@ export struct UsageDashboard {
         .borderRadius(10)
         .border({ width: 0.5, color: this.palette.line });
       }
-      UsageBarChart({ bars: this.trend.bars, series: this.shownSeries(),
-        colors: this.shownSeries().map((id: string): string => this.agentColor(id)), palette: this.palette,
-        selected: this.selected, kind: this.kind(), dollar: this.dollarSign(), unit: this.trend.unit, language: this.language, now: Date.now(),
-        onSelect: (from: number): void => { this.selected = from; } });
+      if (this.readingHours()) {
+        Text(projectStrings(this.language === 'zh-CN' ? 'zh-CN' : 'en').readingDots).fontColor(this.palette.ink3)
+          .width('100%').height(146).textAlign(TextAlign.Center);
+      } else {
+        UsageBarChart({ axisSize: scaledFont(11, this.textSizeIndex), bars: this.trend.bars, series: this.shownSeries(),
+          colors: this.shownSeries().map((id: string): string => this.agentColor(id)), palette: this.palette,
+          selected: this.selected, kind: this.kind(), dollar: this.dollarSign(), unit: this.trend.unit, language: this.language, now: Date.now(),
+          onSelect: (from: number): void => { this.selected = from; } });
+      }
       GridRow({ columns: this.textSizeIndex > 3 ? 1 : 2, gutter: { x: 14, y: 6 } }) {
         ForEach(this.series(), (id: string) => {
           GridCol() {
@@ -457,6 +472,7 @@ export struct UsageDashboard {
         donutSize: 114, language: this.language, onSelect: (key: string | null): void => { this.selectedSlice = key; } });
       Column({ space: 0 }) {
         Text(this.amount(this.selectedRow()?.value ?? this.breakdownTotal())).fontSize(scaledFont(18, this.textSizeIndex))
+          .fontFamily(usageNumberFont()).letterSpacing(usageTracking(scaledFont(18, this.textSizeIndex)))
           .fontWeight(600).fontColor(this.palette.ink).maxLines(1);
         Text(this.selectedRow() ? this.rowName(this.selectedRow()!) : this.metric === 'cost' ? this.text('est.', '估算') : UsageFormat.metric(this.kind(), this.language))
           .fontSize(scaledFont(11.5, this.textSizeIndex)).fontColor(this.palette.ink3).maxLines(1)
@@ -528,10 +544,13 @@ export struct UsageDashboard {
         palette: this.palette, textSizeIndex: this.textSizeIndex });
       if (usageBusiestHours(this.clockValues)) {
         if (this.selectedHour >= 0) {
-          Text(`${UsageFormat.hourSpan(this.selectedHour, this.language)} · ${this.amount(this.clockValues[this.selectedHour])}`)
-            .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink).width('100%').textAlign(TextAlign.Start);
+          Text() {
+            Span(UsageFormat.hourSpan(this.selectedHour, this.language) + ' · ');
+            Span(this.amount(this.clockValues[this.selectedHour])).fontFamily(usageNumberFont()).fontWeight(600)
+              .letterSpacing(usageTracking(scaledFont(13, this.textSizeIndex)));
+          }.fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink).width('100%').textAlign(TextAlign.Start);
         }
-        UsageBarChart({ bars: this.clockBars, series: ['clock'], colors: [this.palette.attDot], palette: this.palette,
+        UsageBarChart({ axisSize: scaledFont(11, this.textSizeIndex), bars: this.clockBars, series: ['clock'], colors: [this.palette.attDot], palette: this.palette,
           timeOfDay: true, busyFrom: usageBusiestHours(this.clockValues)?.from ?? -1, kind: this.kind(), dollar: this.dollarSign(), language: this.language,
           selected: this.selectedHour, onSelect: (hour: number): void => { this.selectedHour = hour; } });
         Text(this.busyCaption()).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2).width('100%').textAlign(TextAlign.Start);
@@ -578,11 +597,7 @@ export struct UsageDashboard {
     Column({ space: 12 }) {
       this.overview();
       if (!this.page.provisional) {
-        if (!this.page.dailyOnly && this.clockValues.length === 0) {
-          Text(projectStrings(this.language === 'zh-CN' ? 'zh-CN' : 'en').readingDots).fontColor(this.palette.ink3);
-        } else {
-          this.trendCard();
-        }
+        this.trendCard();
         this.breakdown();
         if (this.clockValues.length > 0) { this.timeOfDay(); }
         this.activityCard();

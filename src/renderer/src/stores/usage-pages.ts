@@ -1,5 +1,6 @@
 // An entry owns the host replies and the merged page, never a separate copy per metric.
 import type { UsageSummary } from '@shared/usage'
+import { mergeSummaries } from '@shared/usage-merge'
 import { comparison, rangeOf } from '@renderer/features/usage/model'
 import type { UsageFilters, UsagePage } from './usage'
 import { useUsageCurrency } from './usage-currency'
@@ -101,19 +102,155 @@ export function unchanged(a: UsagePage, b: UsagePage): boolean {
   )
 }
 
+// Keep the original replies (and their receipt order), never a total that includes a removed host.
+function retained(page: UsagePage, keep: (host: Host) => boolean): UsagePage | null {
+  const select = (map: ReadonlyMap<Host, UsageSummary>) =>
+    new Map([...map].filter(([host]) => keep(host)))
+  const summaries = select(page.byHost.summaries)
+  if (!summaries.size) return null
+  const hours = select(page.byHost.hours)
+  const sameTime = select(page.byHost.sameTime)
+  return {
+    ...page,
+    byHost: { summaries, hours, sameTime },
+    summary: mergeSummaries([...summaries.values()]),
+    used: Object.fromEntries([...summaries].map(([id, answer]) => [id ?? '', answer.agents])),
+    hours: page.hours && { ...page.hours, summary: mergeSummaries([...hours.values()]) },
+    sameTime: sameTime.size === summaries.size ? mergeSummaries([...sameTime.values()]) : null,
+    missing: page.missing.filter(keep),
+  }
+}
+
 export class UsagePages {
-  private entries = new Map<string, { page: UsagePage; bytes: number; idle: boolean }>()
+  private entries = new Map<
+    string,
+    { page: UsagePage; before: Map<Host, UsagePage>; bytes: number; idle: boolean; stale: boolean }
+  >()
   private day: number | null = null
   private active: string | null = null
+  private idleFull = false
 
   clear(host?: Host): void {
-    for (const [key, { page }] of this.entries) {
-      if (host === undefined || page.byHost.summaries.has(host)) this.entries.delete(key)
+    this.idleFull = false
+    if (host === undefined) return this.entries.clear()
+    for (const [key, entry] of this.entries) {
+      const { page, before } = entry
+      if (!page.byHost.summaries.has(host) && !before.has(host) && !page.missing.includes(host))
+        continue
+      let current = retained(page, (id) => id !== host)
+      const prior = new Map<Host, UsagePage>()
+      let bytes = textBytes(key) + (current ? weight(current) : 0)
+      // A prior page may also contain superseded replies. Keep only its owners in this entry.
+      for (const old of new Set(before.values())) {
+        const kept = retained(old, (id) => id !== host && before.get(id) === old)
+        if (!kept) continue
+        bytes += weight(kept)
+        if (!current) current = kept
+        else for (const id of kept.byHost.summaries.keys()) prior.set(id, kept)
+      }
+      if (!current || bytes > MAX_BYTES) this.entries.delete(key)
+      else this.entries.set(key, { ...entry, page: current, before: prior, bytes, stale: true })
+    }
+    this.trim()
+  }
+
+  // A write invalidates the combined result, but other computers may now be offline.
+  invalidate(host: Host): void {
+    for (const entry of this.entries.values()) {
+      if (entry.page.byHost.summaries.has(host)) entry.stale = true
     }
   }
 
+  // Never re-read a range on every visit just to evict it immediately. Keep the last
+  // answers of disconnected hosts even when a different computer invalidated the page.
+  canWarm(online: (host: Host) => boolean): boolean {
+    for (const [key, entry] of this.entries) {
+      if (
+        key !== this.active &&
+        entry.stale &&
+        [...entry.page.byHost.summaries.keys(), ...entry.before.keys()].every(online)
+      ) {
+        this.entries.delete(key)
+        this.idleFull = false
+      }
+    }
+    return !this.idleFull && this.entries.size < MAX_PAGES
+  }
+
   has(key: string): boolean {
-    return this.entries.has(key)
+    return this.entries.get(key)?.stale === false
+  }
+
+  // Visiting a cached page or merging a different computer cannot refresh this answer.
+  private sequence = 0
+  private received = new WeakMap<UsageSummary, number>()
+
+  noteAnswers(page: UsagePage, hosts: readonly Host[]): void {
+    const order = ++this.sequence
+    for (const host of hosts) {
+      const answer = page.byHost.summaries.get(host)
+      if (answer) this.received.set(answer, order)
+    }
+  }
+
+  lastFor(
+    host: Host,
+    filters: UsageFilters,
+    today: number,
+    firstDay: number,
+    current: UsagePage | null,
+  ): UsagePage | null {
+    let latest: UsagePage | null = null
+    let newest = -1
+    const pages = Array.from(this.entries.values(), (entry) => entry.before.get(host) ?? entry.page)
+    for (const page of [current, ...pages]) {
+      if (
+        !page ||
+        page.today !== today ||
+        page.firstDay !== firstDay ||
+        page.filters.scope !== filters.scope ||
+        page.filters.model !== filters.model ||
+        page.filters.project !== filters.project ||
+        !equal(page.filters.range, filters.range)
+      )
+        continue
+      const answer = page.byHost.summaries.get(host)
+      if (!answer) continue
+      const order = this.received.get(answer) ?? 0
+      if (order > newest) {
+        latest = page
+        newest = order
+      }
+    }
+    return latest
+  }
+
+  offlineSummary(
+    host: Host,
+    last: UsagePage,
+    range: UsagePage['range'],
+    starts: number[],
+  ): UsageSummary | null {
+    const answer = last.byHost.summaries.get(host)
+    if (!answer || last.range.to !== range.to) return null
+    if (last.filters.range.kind !== 'all')
+      return last.range.from === range.from && equal(last.starts, starts) ? answer : null
+
+    // All time may start earlier for a group than for this computer alone.
+    if (answer.first !== null && answer.first < Math.max(last.range.from, range.from)) return null
+    let shift = starts.indexOf(last.starts[0]!)
+    if (shift === 0) return answer
+    if (shift < 0) {
+      const offset = last.starts.indexOf(starts[0]!)
+      if (offset < 0) return null
+      shift = -offset
+    }
+    const aligned = {
+      ...answer,
+      days: answer.days.map((row) => ({ ...row, day: row.day + shift })),
+    }
+    this.received.set(aligned, this.received.get(answer) ?? 0)
+    return aligned
   }
 
   private trim(): void {
@@ -128,7 +265,7 @@ export class UsagePages {
   }
 
   get(key: string, filters: UsageFilters, generation: number): UsagePage | null {
-    const entry = this.entries.get(key)
+    const entry = this.has(key) ? this.entries.get(key) : undefined
     this.active = entry ? key : null
     if (!entry) {
       this.trim()
@@ -145,25 +282,48 @@ export class UsagePages {
     return entry.page
   }
 
-  put(key: string, page: UsagePage, idle = false): void {
+  put(key: string, page: UsagePage, mode: 'active' | 'idle' | 'stale' = 'active'): void {
+    const idle = mode === 'idle'
+    const stale = mode === 'stale' || page.missing.length > 0
     if (this.day !== page.today) this.clear()
     this.day = page.today
     for (const [host, value] of page.byHost.summaries) {
       for (const entry of this.entries.values()) {
-        const last = entry.page.byHost.summaries.get(host)
+        const last = (entry.before.get(host) ?? entry.page).byHost.summaries.get(host)
         if (last && last.pricesAsOf !== value.pricesAsOf) {
           this.clear(host)
           break
         }
       }
     }
-    if (this.entries.get(key)?.page === page) return
-    this.entries.delete(key)
-    if (!idle) this.active = key
-    if (!page.missing.length) {
-      const bytes = weight(page) + textBytes(key)
-      if (bytes <= MAX_BYTES) this.entries.set(key, { page, bytes, idle })
+    const old = this.entries.get(key)
+    if (!stale && old?.page === page && this.has(key)) return
+    // Keep each missing computer's last answer in its original date range, never in the live page.
+    const before = new Map<Host, UsagePage>()
+    if (old) {
+      for (const host of page.missing) {
+        if (page.byHost.summaries.has(host)) continue
+        const prior = old.before.get(host) ?? old.page
+        if (prior.byHost.summaries.has(host)) before.set(host, prior)
+      }
     }
+    this.entries.delete(key)
+    let bytes = weight(page) + textBytes(key)
+    const extra = [...new Set(before.values())].reduce((sum, prior) => sum + weight(prior), 0)
+    if (bytes + extra > MAX_BYTES) before.clear()
+    else bytes += extra
+    if (!idle) {
+      this.active = key
+      this.idleFull = false
+    } else {
+      let required = bytes
+      for (const [other, entry] of this.entries) if (other !== this.active) required += entry.bytes
+      if (required > MAX_BYTES || this.entries.size >= MAX_PAGES) {
+        this.idleFull = true
+        return
+      }
+    }
+    if (bytes <= MAX_BYTES) this.entries.set(key, { page, before, bytes, idle, stale })
     this.trim()
   }
 }

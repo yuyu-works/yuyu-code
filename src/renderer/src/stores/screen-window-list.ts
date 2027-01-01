@@ -1,7 +1,7 @@
 // The windows that each show one computer's screen, as the parts that only read them see them.
 
 import { create } from 'zustand'
-import type { ScreenWindowState } from '@shared/screen-window'
+import type { ScreenChoice, ScreenWindowState } from '@shared/screen-window'
 import type { RemoteDesktopAttachOptions } from './remote-desktop-sessions'
 import { remoteDesktopSessionKey } from './remote-desktop-session-model'
 
@@ -18,7 +18,7 @@ export function useSmallScreen(hostId: string | null) {
 
 export interface ScreenReturn extends RemoteDesktopAttachOptions {
   stop(): void
-  choose(choice: ScreenWindowState): void
+  choose(choice: ScreenChoice): void
 }
 
 interface ScreenWindowsStore {

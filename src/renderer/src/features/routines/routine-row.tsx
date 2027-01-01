@@ -279,7 +279,9 @@ function Time({ routine, away, now }: { routine: RoutineView; away: boolean; now
       const resets = state.pause?.resetsAt ?? null
       return (
         <>
-          <Chip tone="hold">{t(`owed.${state.for}.title`)}</Chip>
+          <Chip tone="hold">
+            <span className="max-w-[40vw] truncate">{t(`owed.${state.for}.title`)}</span>
+          </Chip>
           <small>
             {resets !== null
               ? t('rows.resets', { when: whenWords(resets, now, true) })

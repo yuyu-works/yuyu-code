@@ -154,6 +154,7 @@ extension AppModel {
       return count > 0 ? yuyuText("Company server · \(count) teams") : yuyuText("Company server · Not signed in")
     }
     if let trouble = companyTrouble { return trouble.status(lastSeen: server.lastVerifiedAt) }
+    if teams.listNeedsUpdate { return yuyuText("company.status.update") }
     if count > 0 { return yuyuText("Company server · \(count) teams") }
     if !companyWatch.answered || !teams.isSettled { return yuyuText("Connecting…") }
     return yuyuText("Company server · No teams yet")

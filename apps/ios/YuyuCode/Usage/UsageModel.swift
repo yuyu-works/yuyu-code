@@ -2,7 +2,13 @@ import SwiftUI
 import YuyuKit
 
 /// The page's two parts, which its two tiles switch.
-enum UsagePart: Hashable { case stats, quota }
+enum UsagePart: Hashable, Sendable { case stats, quota }
+
+/// Repeated links must also reset the selection when the destination is already visible.
+struct UsageRequest: Hashable, Sendable {
+  let id = UUID()
+  let part: UsagePart
+}
 
 /// The agents the statistics keep to: one agent on every computer that has it, or the agents
 /// signed in to one account.
@@ -158,7 +164,8 @@ final class UsagePageModel {
   }
 
   var readingLimits: Bool { limitReads.values.contains(.reading) }
-  var busy: Bool { readingLimits || syncing }
+  private var refreshing = false
+  var busy: Bool { readingLimits || syncing || refreshing }
   /// The figures still answer the filters of a moment ago.
   private(set) var behind = false
   var canExport: Bool { !behind && board?.empty == false && page != nil }
@@ -168,6 +175,17 @@ final class UsagePageModel {
   var importing: ScanProgress? { status?.importing(neverCounted: neverCounted) }
 
   // MARK: Filters
+
+  func showRecentCost() {
+    let previous = ask
+    resetFiltersForHostChange()
+    scope = .computer
+    range = .days(30)
+    Self.keptRange = range
+    metric = .cost
+    Self.keptMetric = metric
+    if previous == ask { draw() } else { load() }
+  }
 
   func choose(range next: UsageRange) {
     guard next != range || window != nil else { return }
@@ -418,17 +436,44 @@ final class UsagePageModel {
 
   /// Read again: the plan limits, the other sources and the agents' logs.
   func refresh() async {
-    guard active else { return }
+    guard active, !refreshing else { return }
+    refreshing = true
+    defer { refreshing = false }
     let live = hosts.filter { $0.state.isConnected }
-    await withTaskGroup(of: Void.self) { group in
-      group.addTask { await self.readLimits(live, force: true) }
-      group.addTask { await QuotaSources.shared.read(live, again: true) }
+    let failedProviders = await withTaskGroup(of: [String].self) { group in
+      for host in live where !host.providers.isEmpty {
+        group.addTask { await self.refreshBalances(host) }
+      }
+      group.addTask {
+        await self.readLimits(live, force: true)
+        return []
+      }
+      group.addTask {
+        await QuotaSources.shared.read(live, again: true)
+        return []
+      }
       for host in live {
         group.addTask {
           await self.sync(host, refresh: true)
+          return []
         }
       }
+      var failures = Set<String>()
+      for await names in group { failures.formUnion(names) }
+      return failures.sorted()
     }
+    guard !Task.isCancelled, !failedProviders.isEmpty, live.allSatisfy({ shows($0) }) else { return }
+    let names = failedProviders.formatted(.list(type: .and).locale(ShownLanguage.locale))
+    refusal = String(localized: "Couldn’t refresh balances for \(names)", table: "Yuyu")
+  }
+
+  private func refreshBalances(_ host: HostModel) async -> [String] {
+    var failed: [String] = []
+    for provider in host.providers where !provider.isLocal && provider.balanceSpec != nil {
+      guard !Task.isCancelled, shows(host) else { return [] }
+      if !(await host.refreshUsageBalance(provider)) { failed.append(provider.name) }
+    }
+    return failed
   }
 
   @discardableResult
@@ -437,6 +482,12 @@ final class UsagePageModel {
     statuses[host.id] = status
     showStatus()
     return true
+  }
+
+  @ObservationIgnored private var visibleCards = Set<String>()
+
+  func markVisible(_ id: String, _ visible: Bool) {
+    if visible { visibleCards.insert(id) } else { visibleCards.remove(id) }
   }
 
   /// Asks for the plan limits once the computers said which agents they have. The page opens again
@@ -512,51 +563,64 @@ final class UsagePageModel {
     _ hosts: [HostModel], force: Bool = false, quiet: Bool = false, bypassCooldown: Bool = false,
     only: (String, String) -> Bool = { _, _ in true }
   ) async {
-    var own: [(key: String, client: HostClient, agentId: String)] = []
+    var indices: [String: Int] = [:]
     var accounts: [(key: String, through: [(running: Bool, client: HostClient, agentId: String)])] = []
     let identities =
       hosts.first?.app?.planReadings.accounts ?? AccountKeys(hosts.flatMap(\.agents).map(\.accountIdentity))
     for host in hosts {
       for agent in host.agents.listedAgents where only(host.id, agent.id) {
         if agent.providers != nil {
-          own.append((PlanCard.readKey(host.id, agent.id), host.client, agent.id))
+          accounts.append((PlanCard.readKey(host.id, agent.id), [(true, host.client, agent.id)]))
         } else if let account = identities.key(of: agent.accountIdentity),
           agent.state == "ready" || agent.state == "available",
           !agent.limits.isEmpty || agent.capabilities?.reports == true
         {
           let key = PlanCard.accountPrefix + account
           let way = (running: agent.state == "ready", client: host.client, agentId: agent.id)
-          if let index = accounts.firstIndex(where: { $0.key == key }) {
+          if let index = indices[key] {
             accounts[index].through.append(way)
           } else {
+            indices[key] = accounts.count
             accounts.append((key, [way]))
           }
         } else if agent.state == "ready" && !agent.limits.isEmpty {
-          own.append((PlanCard.readKey(host.id, agent.id), host.client, agent.id))
+          accounts.append((PlanCard.readKey(host.id, agent.id), [(true, host.client, agent.id)]))
         }
       }
     }
     let started = Set(
       Self.sharedReads.start(
-        own.map(\.key) + accounts.map(\.key), force: force, quiet: quiet, bypassCooldown: bypassCooldown))
-    own.removeAll { !started.contains($0.key) }
+        accounts.map(\.key), force: force, quiet: quiet, bypassCooldown: bypassCooldown))
     accounts.removeAll { !started.contains($0.key) }
-    guard !own.isEmpty || !accounts.isEmpty else { return }
+    guard !accounts.isEmpty else { return }
+    await Task.yield()
     await withTaskGroup(of: (String, Bool).self) { group in
-      for read in own {
-        group.addTask { (read.key, (try? await read.client.refreshLimits(read.agentId, force: force)) != nil) }
-      }
-      for account in accounts {
-        let ways = account.through.filter(\.running) + account.through.filter { !$0.running }
-        group.addTask {
-          for way in ways where !Task.isCancelled {
-            if (try? await way.client.refreshLimits(way.agentId, force: force)) != nil { return (account.key, true) }
+      // Put visible accounts into the next available slot without adding another request.
+      let queue = accounts
+      let byKey = Dictionary(queue.enumerated().map { ($0.element.key, $0.offset) }, uniquingKeysWith: { a, _ in a })
+      var pending = Set(queue.indices)
+      var cursor = 0
+      var active = 0
+      while !pending.isEmpty || active > 0 {
+        while active < 8 && !pending.isEmpty {
+          let visible = visibleCards.lazy.compactMap { byKey[$0] }.first { pending.contains($0) }
+          while cursor < queue.count && !pending.contains(cursor) { cursor += 1 }
+          let index = visible ?? cursor
+          pending.remove(index)
+          let account = queue[index]
+          active += 1
+          let ways = account.through.filter(\.running) + account.through.filter { !$0.running }
+          group.addTask {
+            for way in ways where !Task.isCancelled {
+              if (try? await way.client.refreshLimits(way.agentId, force: force)) != nil { return (account.key, true) }
+            }
+            return (account.key, false)
           }
-          return (account.key, false)
         }
-      }
-      for await (key, ok) in group {
-        Self.sharedReads.finish(key, ok: ok, quiet: quiet, cancelled: Task.isCancelled)
+        if let (key, ok) = await group.next() {
+          active -= 1
+          Self.sharedReads.finish(key, ok: ok, quiet: quiet, cancelled: Task.isCancelled)
+        }
       }
     }
   }

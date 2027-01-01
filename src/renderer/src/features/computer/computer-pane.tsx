@@ -1,3 +1,4 @@
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-hidden'
 import {
   useCallback,
   useEffect,
@@ -43,6 +44,10 @@ import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize
 import { useAppIcon } from '@renderer/features/session/app-icon'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { useRemotePointer } from '@renderer/features/remote-desktop/remote-pointer'
+import { CaptureFailure } from '@renderer/features/remote-desktop/capture-failure'
+import { ClipboardBanner } from '@renderer/features/remote-desktop/clipboard-banner'
+import { LockOverlay } from '@renderer/features/remote-desktop/lock-overlay'
+import { useFileConfirmation } from '@renderer/features/remote-desktop/use-file-confirmation'
 import { formatRemoteDesktopViewerError } from '@renderer/features/remote-desktop/viewer-error'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
@@ -293,13 +298,14 @@ function RemoteScreenWatch({
 
   const [paintedMirror, setPaintedMirror] = useState<typeof small>()
   const askId = control.kind === 'asks' ? control.ask.id : undefined
+  const asleep = session?.phase === 'live' && session.notice?.code === 'display_asleep'
   const interactive =
     (!small || paintedMirror === small) &&
     !readOnly &&
     (control.kind === 'you' || control.kind === 'asks') &&
     session?.phase === 'live' &&
     session.mode === 'control' &&
-    session.hasFirstFrame &&
+    (session.hasFirstFrame || asleep) &&
     canControlPane(hostId, pointer.id, turn, askId)
   const interactiveRef = useRef(interactive)
   const bindCanvas = useCallback(
@@ -373,6 +379,8 @@ function RemoteScreenWatch({
     const img = new Image()
     img.onload = () => {
       if (cancelled || drawnCanvasRef.current) return
+      const current = useRemoteDesktopSessionsStore.getState().byKey[sessionKey]
+      if (current?.locked || current?.lastFrameDataUrl !== dataUrl) return
       const canvas = canvasRef.current
       if (!canvas) return
       const width = existing.resolution?.width || img.naturalWidth
@@ -400,23 +408,27 @@ function RemoteScreenWatch({
       get canvas() {
         return canvasRef.current
       },
+      cover() {
+        drawnCanvasRef.current = null
+        const canvas = canvasRef.current
+        if (!canvas) return
+        const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
+        ctx?.clearRect(0, 0, canvas.width, canvas.height)
+      },
       interactive: interactiveRef.current,
       drawFrame: drawFrameToCanvas,
       resizeCanvas,
     }
     attachRemoteDesktopViewer(hostId, hostName, sink, { initialMode: initialModeRef.current })
+    const onVisibility = (hidden: boolean) => setRemoteDesktopDocumentHidden(hostId, hidden, sink)
+    onVisibility(isPageHidden())
+    const off = subscribePageVisibility(onVisibility)
     return () => {
+      off()
       const thumbnail = captureCanvasThumbnail(drawnCanvasRef.current)
       detachRemoteDesktopViewer(hostId, thumbnail, sink)
     }
   }, [hostId, hostName, drawFrameToCanvas, resizeCanvas])
-
-  // Pause video delivery while the window is hidden.
-  useEffect(() => {
-    const onVisibilityChange = () => setRemoteDesktopDocumentHidden(hostId, document.hidden)
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
-  }, [hostId])
 
   // Keep viewer mode aligned with take-over / asks / hand-back transitions (including composer dock Done).
   const wasOperating = useRef(false)
@@ -468,12 +480,16 @@ function RemoteScreenWatch({
     }
   }, [resolutionWidth, resolutionHeight])
 
-  const handleKeyDown = useCallback(
+  const confirmation = useFileConfirmation(imeRef)
+  const handleKey = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      if (!interactiveRef.current) return
+      const onBar = confirmation.contains(event.target as Node)
+      if (!onBar && event.target !== imeRef.current && event.target !== canvasRef.current) return
+      const down = event.type === 'keydown'
+      if (!interactiveRef.current || confirmation.local(event)) return
       const intercept = sendRemoteDesktopKeyEvent(
         hostId,
-        'down',
+        down ? 'down' : 'up',
         {
           code: event.code,
           repeat: event.repeat,
@@ -486,33 +502,12 @@ function RemoteScreenWatch({
         },
         { captureShortcuts: false },
       )
-      if (intercept) {
+      if (down && intercept) {
         event.preventDefault()
         event.stopPropagation()
       }
     },
-    [hostId],
-  )
-
-  const handleKeyUp = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      if (!interactiveRef.current) return
-      sendRemoteDesktopKeyEvent(
-        hostId,
-        'up',
-        {
-          code: event.code,
-          metaKey: event.metaKey,
-          ctrlKey: event.ctrlKey,
-          altKey: event.altKey,
-          shiftKey: event.shiftKey,
-          isComposing: event.nativeEvent.isComposing,
-          keyCode: event.keyCode,
-        },
-        { captureShortcuts: false },
-      )
-    },
-    [hostId],
+    [confirmation, hostId],
   )
 
   const handleStageBlur = useCallback(
@@ -555,7 +550,15 @@ function RemoteScreenWatch({
 
   const phase = session?.phase ?? 'connecting'
   const showErrorState = phase === 'error' || phase === 'closed'
-  const awaitsFrame = !showErrorState && !session?.hasFirstFrame
+  const lockedDark = phase !== 'reconnecting' && session?.locked === 'dark'
+  const failure =
+    phase === 'live' &&
+    (session?.notice?.code === 'no_active_display' ||
+      ((!session?.locked || session.unlocking) && session?.notice?.code === 'capture_failed'))
+      ? session.notice
+      : null
+  const showCover = asleep || lockedDark || !!failure
+  const awaitsFrame = !showErrorState && !showCover && !session?.hasFirstFrame
   const waitingMessage =
     phase === 'live' && !session?.locked && session?.notice?.code === 'display_waiting'
       ? trd('yuyu:remoteDesktop.displayWaiting')
@@ -572,10 +575,18 @@ function RemoteScreenWatch({
     <div
       ref={stageRef}
       className="kp-cframe"
-      onKeyDown={handleKeyDown}
-      onKeyUp={handleKeyUp}
+      onKeyDown={handleKey}
+      onKeyUp={handleKey}
       onBlur={handleStageBlur}
     >
+      {interactive && (
+        <ClipboardBanner
+          confirmation={confirmation}
+          canvas={canvasRef}
+          hostId={hostId}
+          host={hostName}
+        />
+      )}
       <textarea
         ref={imeRef}
         className="kp-cwin-ime"
@@ -634,6 +645,35 @@ function RemoteScreenWatch({
               if (interactiveRef.current) event.preventDefault()
             }}
           />
+          {(asleep || failure) && (
+            <div
+              className="k-rd-overlay"
+              data-locked={lockedDark || undefined}
+              data-passthrough={(asleep && interactive) || undefined}
+              data-soft={(failure?.code === 'capture_failed' && !lockedDark) || undefined}
+              role="status"
+            >
+              {failure ? (
+                <CaptureFailure
+                  pane
+                  notice={failure}
+                  reconnect={
+                    <button type="button" className="kp-btn" onClick={retryConnect}>
+                      {trd('viewer.reconnect')}
+                    </button>
+                  }
+                />
+              ) : (
+                <div className="k-rd-empty">
+                  <h2>{trd('viewer.displayAsleep.title')}</h2>
+                  {interactive && <p>{trd('viewer.displayAsleep.wakeHint')}</p>}
+                </div>
+              )}
+            </div>
+          )}
+          {lockedDark && !asleep && !failure && (
+            <LockOverlay compact afterSeq={session.lockAfterSeq} unlocking={session.unlocking} />
+          )}
           {showStatus && (
             <p className="kp-cwin-line" role="status">
               {waitingMessage ?? trd('viewer.reconnecting')}
@@ -658,7 +698,7 @@ function RemoteScreenWatch({
               />
             )}
           </AnimatePresence>
-          {!showConnecting && control.kind === 'agent' && at && (
+          {!showCover && !showConnecting && control.kind === 'agent' && at && (
             <ControlPointer
               id={pointer.id}
               name={pointer.name}

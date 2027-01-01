@@ -54,12 +54,19 @@ export function listSource(input: HomeInput, id: string): ListSource {
 
 // Workflow steps can be opened before their individual summaries arrive.
 export function listSessionExists(store: AppStore, id: string, session: string): boolean {
-  if (!session.startsWith(id + '/') || !store.hostById(id)) return false;
-  const live = store.findSession(session);
-  if (live) return live.hostId === id;
-  const raw = session.slice(id.length + 1);
-  return !!raw && store.tasks.some(t => t.hostId === id && t.archivedAt === undefined &&
-    t.steps.some(step => step.sessionId === raw || step.sessionId === session));
+  const slash = session.indexOf('/');
+  if (slash <= 0 || slash + 1 >= session.length) return false;
+  const sessionHost = session.slice(0, slash);
+  if (!store.hostById(id) || !store.hostById(sessionHost)) return false;
+  if (sessionHost === id) {
+    const live = store.findSession(session);
+    if (live) return live.hostId === id;
+    const raw = session.slice(slash + 1);
+    return store.tasks.some(t => t.hostId === id && t.archivedAt === undefined &&
+      t.steps.some(step => step.sessionId === raw || step.sessionId === session));
+  }
+  return store.tasks.some(t => t.hostId === id && t.archivedAt === undefined &&
+    t.steps.some(step => step.sessionId === session));
 }
 
 // Resolve against the real records even when the old list hides an otherwise

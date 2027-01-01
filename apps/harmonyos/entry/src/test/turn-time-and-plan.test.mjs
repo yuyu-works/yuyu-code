@@ -25,6 +25,7 @@ const HOUR = 3_600_000;
 const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
   .replace(/^@Observed\r?\n/gm, '')).replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
 const deps = {
+  systemDateTime: { getUptime: () => Date.now(), TimeType: { STARTUP: 0 } },
   ...kit, ...sends, normalizeLoadedDraft, SessionSendCoordinator, currentHostStorageScope: () => 'official', ...swarm, HostCallError, HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
   buildGlobalNeedItems, isSessionPending, pendingAskReadKey, listAllAgentProviders, listModelProviders,
   writeAppearancePref: () => {}, APPEARANCE_KEY_STAR_RECORD: 'star', util: { generateRandomUUID: randomUUID },
@@ -99,11 +100,31 @@ test('a list corrects each computer by its own clock before any session was open
   assert.deepEqual(Object.keys(store.threads), [], 'asking for the clock opened a session');
 });
 
-test('a computer where nothing runs is not asked for its clock', async () => {
-  const { hosts } = phone({ h1: HOUR });
+test('idle computers give clock samples on first list, reconnect and foreground', async () => {
+  const { store, hosts } = phone({ h1: HOUR });
+  const link = { connectionGeneration: 1, welcomeGeneration: 1, setForeground() {} };
+  store.connections.set('h1', link);
   hosts.h1.runs('ready');
   await settle();
-  assert.deepEqual(hosts.h1.asked, []);
+  assert.equal(hosts.h1.asked.length, 1);
+  link.connectionGeneration++;
+  store.connected({ id: 'h1', name: 'h1', addresses: [] }, true, '');
+  await settle();
+  assert.equal(hosts.h1.asked.length, 1, 'metadata on a probed connection is not another welcome');
+  link.welcomeGeneration++;
+  hosts.h1.ahead = -HOUR;
+  store.connected({ id: 'h1', name: 'h1', addresses: [] }, true, '');
+  await settle();
+  assert.equal(hosts.h1.asked.length, 2);
+  near(store.hostClockNow('h1'), Date.now() - HOUR, 'reconnected');
+  store.connectDeferredPairs = () => {};
+  store.foreground = false;
+  hosts.h1.ahead = 0;
+  store.setForeground(true);
+  await settle();
+  assert.equal(hosts.h1.asked.length, 3);
+  near(store.hostClockNow('h1'), Date.now(), 'foreground');
+  assert.deepEqual(Object.keys(store.threads), []);
 });
 
 test('the clock is measured again on the next connection, also when that one resumes', async () => {
@@ -111,6 +132,7 @@ test('the clock is measured again on the next connection, also when that one res
   hosts.h1.runs();
   await settle();
   hosts.h1.ahead = 0;
+  store.connections.set('h1', { connectionGeneration: 1, welcomeGeneration: 1 });
   store.connected({ id: 'h1', name: 'h1', addresses: [] }, true, '');
   await settle();
   assert.equal(store.onPhoneClock('h1', AT), AT);
@@ -126,7 +148,9 @@ test('a session that is read tells the clock too', async () => {
 // computer, five behind, and right.
 const DIFFERENCES = [300_000, -300_000, 0];
 
-test('a request in a session has the time the computer gave it', async () => {
+test('a request in a session has the time the computer gave it', async t => {
+  // Both clock samples must describe the same instant at the exact second boundary.
+  t.mock.timers.enable({ apis: ['Date'], now: AT });
   for (const ahead of DIFFERENCES) {
     const { store, hosts } = phone({ h1: -ahead });
     await hosts.h1.client.call(hosts.h1.client.wire.snapshotSession('s1'));
@@ -184,4 +208,15 @@ test('only a plan made in the latest turn is its progress', async () => {
     }
     client.close();
   }
+});
+
+test('a computer with only an inbox sender can give a sample before its session list', async () => {
+  const { store, hosts } = phone({ h1: HOUR });
+  store.agentInboxState = kit.applyAgentInboxList(store.agentInboxState, 'h1', [
+    { id: 'm1', sessionId: 'inbox-session', kind: 'hand_off', status: 'open', createdAt: AT, updatedAt: AT },
+  ], []);
+  store.connected({ id: 'h1', name: 'h1', addresses: [] }, true, '');
+  await settle();
+  assert.deepEqual(hosts.h1.asked.map(r => r.sessionId), ['inbox-session']);
+  near(store.hostClockNow('h1'), Date.now() + HOUR, 'sender');
 });

@@ -199,7 +199,7 @@ export class HostSessions {
   async call(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
     mode?: CallMode, uploadGate?: UploadGate,
     verified?: 'bots.answerChange' | 'sessions.answerBotTargetAccess' | 'permissions.respond' |
-      'plugins.install' | 'plugins.applyUpdate', answering?: () => void): Promise<LiveSessionUpdate> {
+      'plugins.install' | 'plugins.applyUpdate', answering?: () => void, timeoutMs?: number): Promise<LiveSessionUpdate> {
     // A recipient, Bot or plugin batch can require authentication before the first request.
     if (mode === 'resumeBotAnswer' && (verified !== 'permissions.respond' || verified !== request.method || !canSend)) {
       mode = 'noReplay';
@@ -226,9 +226,9 @@ export class HostSessions {
         throw new HostRequestNotStarted(message);
       }
     }
-    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode, answering, uploadGate);
+    if (this.pictures === undefined) return this.watchedCall(request, upload, canSend, mode, answering, uploadGate, timeoutMs);
     return this.pictures.following(request, upload,
-      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode, answering, uploadGate));
+      (): Promise<LiveSessionUpdate> => this.watchedCall(request, upload, canSend, mode, answering, uploadGate, timeoutMs));
   }
 
   /** Reads a session snapshot beside user-awaited requests: no slow-line wait, no 60s timer, no UI publish. */
@@ -277,20 +277,20 @@ export class HostSessions {
   }
 
   private watchedCall(request: LiveSessionRequest, upload?: Uint8Array, canSend?: HostSendCheck,
-    mode?: CallMode, answering?: () => void, uploadGate?: UploadGate): Promise<LiveSessionUpdate> {
+    mode?: CallMode, answering?: () => void, uploadGate?: UploadGate, timeoutMs?: number): Promise<LiveSessionUpdate> {
     // A panel refresh after reconnect must not interrupt an in-flight read-ahead.
-    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode, answering, uploadGate);
+    if (this.wire.isPanelSnapshot(request.id)) return this.rawCall(request, upload, undefined, canSend, mode, answering, uploadGate, undefined, timeoutMs);
     if (isSlowWatchedMethod(request.method)) {
       const finishSlow = this.slowMonitor.begin();
       return this.rawCall(request, upload, (): void => {
         finishSlow();
         if (this.slowMonitor.waitingCount === 0) this.cancelProbe();
-      }, canSend, mode, answering, uploadGate);
+      }, canSend, mode, answering, uploadGate, undefined, timeoutMs);
     }
     if (isReadAheadYieldMethod(request.method)) {
-      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend, mode, answering, uploadGate);
+      return this.rawCall(request, upload, this.beginReadAheadWait(), canSend, mode, answering, uploadGate, undefined, timeoutMs);
     }
-    return this.rawCall(request, upload, undefined, canSend, mode, answering, uploadGate);
+    return this.rawCall(request, upload, undefined, canSend, mode, answering, uploadGate, undefined, timeoutMs);
   }
 
   archive(request: LiveSessionRequest, valid: HostSendCheck, write: ArchiveWriter): Promise<LiveSessionUpdate> {
@@ -306,6 +306,7 @@ export class HostSessions {
     answering?: () => void,
     uploadGate?: UploadGate,
     writeArchive?: ArchiveWriter,
+    timeoutMs?: number,
   ): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       const answer = answerNameOf(request.method, request.params);
@@ -325,7 +326,7 @@ export class HostSessions {
       if (uploadGate && (request.method === 'bots.sendMain' || request.method === 'bots.sendChat')) {
         call.shareDelivery = true;
       }
-      const timeout = REQUEST_TIMEOUT_MS.get(request.method.startsWith('roles.') ? 'roles.*' : request.method);
+      const timeout = timeoutMs ?? REQUEST_TIMEOUT_MS.get(request.method.startsWith('roles.') ? 'roles.*' : request.method);
       if (timeout !== undefined) {
         call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'), timeout);
       }

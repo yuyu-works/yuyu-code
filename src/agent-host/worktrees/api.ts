@@ -90,6 +90,8 @@ export interface RemoveWorktreeOptions {
    * always run this check).
    */
   checkHiddenWork?: true
+  /** Task cleanup reports partial results and has no session to restore local files into. */
+  task?: true
   /** Without `confirmed`: finishes a removal that passed the check and left part of the folder. */
   finishLeftover?: true
   /** The branch `expected` was inspected with. */
@@ -130,6 +132,27 @@ function desktopReview(found: HiddenWork, details: readonly HiddenWork[]) {
   return { reason, params } as const
 }
 
+// Older phones retry conflicts without ever sending the draft they were shown.
+export function requireDraftConsent(
+  now: WorktreeInspection,
+  shown: WorktreeInspection,
+  keyOf: (path: string) => string,
+): void {
+  if (!shown.uncommitted || now.uncommitted !== shown.uncommitted) return
+  const before = new Map(shown.repositories?.map((part) => [keyOf(part.path), part]))
+  const needsDesktop =
+    (now.draft && shown.draft === undefined) ||
+    now.repositories?.some((part) => {
+      if (!part.draft) return false
+      const previous = before.get(keyOf(part.path))
+      return !shown.repositories || (previous?.uncommitted && previous.draft === undefined)
+    })
+  if (needsDesktop) {
+    const reason = 'worktree.draftNeedsDesktop'
+    throw new HostError('restricted', t(reason), { reason, params: {} })
+  }
+}
+
 /** A manual removal may be retried with the exact work the user saw. */
 export class HiddenWorkError extends HostError {
   constructor(
@@ -160,9 +183,12 @@ export function worktreeOutOfReach(folder: string): HostError {
 
 /** Outcome of removing a worktree or task folder. */
 export interface RemoveWorktreeResult {
+  notices?: string[]
   branchDeleted: boolean
   /** Repositories left behind in a task folder (for example, due to uncommitted changes). */
   kept?: WorktreeKeptRepository[]
+  /** Checkouts actually removed in this attempt, when part of a task folder stays. */
+  removedPaths?: string[]
   /** Commits nothing else led to, and the refs that keep them for now. */
   saved?: WorktreeSavedCommits[]
 }

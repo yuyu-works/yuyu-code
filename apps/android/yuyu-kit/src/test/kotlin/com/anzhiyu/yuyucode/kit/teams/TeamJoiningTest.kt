@@ -137,6 +137,79 @@ class TeamJoiningTest {
     // Reading one.
 
     @Test
+    fun `a required update stops only the affected invitation`() = runTest {
+        settle()
+        val first = team.appLink(team.send(tang))
+        val mark = world.asked.size
+        val update = TeamWorld.refusal(426, "client_upgrade_required")
+        world.instead = { path -> update.takeIf { path == "/team-invites/preview" } }
+        assertStuck(TeamTrouble.UPDATE_REQUIRED, first)
+        world.instead = { null }
+        assertStuck(TeamTrouble.UPDATE_REQUIRED, first)
+        assertEquals(listOf("/team-invites/preview"), world.asked.drop(mark))
+        assertNothingKept()
+        val next = team.appLink(team.send(tang))
+        val seen = preview(next)
+        world.instead = { path -> update.takeIf { path == "/team-invites/claim" } }
+        assertEquals(TeamTrouble.UPDATE_REQUIRED, join(next, seen))
+        assertNothingKept()
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `an update on the invitation chain or decline never invalidates the invitation`() = runTest {
+        settle()
+        val invite = team.send(tang)
+        val link = team.appLink(invite)
+        val update = TeamWorld.refusal(426, "client_upgrade_required")
+        world.instead = { path -> update.takeIf { path == "/team-invites/chain" } }
+        assertStuck(TeamTrouble.UPDATE_REQUIRED, link)
+        assertNothingKept()
+
+        phone.restart()
+        phone.app.load()
+        world.instead = { path -> update.takeIf { path == "/team-invites/decline" } }
+        val seen = preview(link)
+        assertEquals(TeamTrouble.UPDATE_REQUIRED, turnDown(link, seen))
+        val mark = world.asked.size
+        assertEquals(TeamTrouble.UPDATE_REQUIRED, turnDown(link, seen))
+        assertEquals(TeamTrouble.UPDATE_REQUIRED, join(link, seen))
+        assertEquals(mark, world.asked.size)
+        assertFalse(invite.isRevoked)
+        assertNull(invite.claimedBy)
+        assertNothingKept()
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun `an update after claiming an invite keeps the request for the new app`() = runTest {
+        settle()
+        val invite = team.send(tang)
+        val update = TeamWorld.refusal(426, "client_upgrade_required")
+        world.instead = { path -> update.takeIf { path.endsWith("/devices/requests") } }
+        assertEquals(TeamTrouble.UPDATE_REQUIRED, join(team.appLink(invite)))
+        assertTrue(view.updateRequired)
+        assertNull(view.stop)
+        assertSame(tang, invite.claimedBy)
+        val pending = request
+        assertEquals(RequestStage.SENDING, pending.stage)
+        val mark = world.asked.size
+        world.instead = { null }
+        look()
+        phone.app.refresh(timed = true)
+        assertEquals(listOf("/teams"), world.asked.drop(mark))
+
+        phone.restart()
+        phone.app.load()
+        assertFalse(view.updateRequired)
+        assertEquals(pending.id, request.id)
+        look()
+        assertEquals(RequestStage.WAITING, request.stage)
+        assertEquals(1, world.asked.count { it.endsWith("/claim") })
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
     fun `looking at an invitation leaves it and the phone as they were`() = runTest {
         settle(recovery = 2)
         repeat(3) { team.admit(Gear(Person("Somebody"))) }

@@ -5,15 +5,17 @@ import { isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import type { SettingFacts, SettingsCallAnswer } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
+import { MCP_LIST_SAVE_FAILED } from '@shared/mcp-server-edit'
 import type { SettingsFile } from '@shared/settings'
 import { t } from './i18n'
 import type { MarketKeys } from './market-keys'
-import type { SettingsStore } from './settings'
+import type { McpEditWrite, SettingsStore } from './settings'
 import { SettingsError, validateSettingsPatch, type MergeOptions } from './settings-schema'
 
 export interface SettingsOwner {
   settings: Pick<SettingsStore, 'get' | 'update'> &
-    Partial<Pick<SettingsStore, 'confirmMcpKeys' | 'saveMcpProjects'>>
+    Partial<Pick<SettingsStore, 'confirmMcpKeys' | 'saveMcpProjects'>> &
+    Partial<Pick<SettingsStore, 'flushWritten' | 'cannotSaveReason'>>
   /** Only the daemon accepts plugin confirmations through the host. */
   marketKeys?: Pick<MarketKeys, 'confirm'>
   /** The desktop app, whose window's and computer's rows apply. */
@@ -51,7 +53,23 @@ export function applySettingsChange(
   }
   return publish(() => {
     beforeWrite?.()
-    return settings.update(patch, options)
+    if (
+      !isRecord(patch) ||
+      !isRecord(patch.marketplace) ||
+      !patch.marketplace.mcpEdit ||
+      patch.marketplace.mcpExpectedRevision !== undefined
+    ) {
+      return settings.update(patch, options)
+    }
+    const write: McpEditWrite = {}
+    const next = settings.update(patch, options, write)
+    if (patch.marketplace.mcpUndo) {
+      return Promise.all([write.inputs, settings.flushWritten?.()]).then(([, saved]) => {
+        if (!saved || settings.cannotSaveReason) throw new Error(MCP_LIST_SAVE_FAILED)
+        return settings.get()
+      })
+    }
+    return write.inputs ? write.inputs.then(() => settings.get()) : next
   })
 }
 

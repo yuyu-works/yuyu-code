@@ -79,7 +79,8 @@ export struct YuyuProjectListRoute {
         this.actionVersion++;
       }
     }
-    if (home === this.last && source.phase === this.input.phase) return;
+    const defaultAgent = this.store.newSessionStartAgent(this.hostId)?.id;
+    if (home === this.last && source.phase === this.input.phase && defaultAgent === this.input.defaultAgent) return;
     this.last = home;
     const available = this.projectAvailable(this.hostId, this.path);
     const session = home.sessions.find(s => s.hostId === this.hostId && s.id === this.panelId);
@@ -94,7 +95,7 @@ export struct YuyuProjectListRoute {
       home, path: this.path || null, name: this.title, hostId: this.hostId, hostName: source.hostName,
       phase: source.phase, missing, branch: session?.branch, archivedCount: this.archivedCount,
       waitingElsewhere: this.waiting, canUseTerminal: available && host?.terminalAllowed === true,
-      defaultAgent: this.store.defaultStartAgentForHost(this.hostId)?.id,
+      defaultAgent,
     };
   }
 

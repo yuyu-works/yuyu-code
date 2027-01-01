@@ -61,7 +61,12 @@ import { planLimitWays, readLimitsThrough } from '@renderer/stores/usage'
 import { newSessionViewHost, useViewStore } from '@renderer/stores/view'
 import { useHostName, useShownHostAgents, useWindowHost } from '@renderer/stores/window-host'
 import { apiReadingText } from './api-reading'
-import { closeAccountMenu } from './menu-close'
+import {
+  closeFootPopovers,
+  closeHoverFootPopovers,
+  hasOtherFootPopoverOpen,
+  useFootPopover,
+} from './menu-close'
 import {
   apiCard,
   balanceTotal,
@@ -438,6 +443,8 @@ export function PlanRing({
   const view = useLimitView()
   const [open, setOpen] = useState(false)
   const [hoverOpen, setHoverOpen] = useState(false)
+  const closePlanPopover = useMemo(() => () => setOpen(false), [])
+  useFootPopover('plan', open, closePlanPopover, true)
   const [kept, setKept] = useState<RingCardRef | null>(
     () => resolvePlanRingCard(cards, shownKey, null, hasAgent, activeModelValue).kept,
   )
@@ -622,7 +629,7 @@ export function PlanRing({
 
   const toggle = () => {
     if (!open) {
-      closeAccountMenu()
+      closeFootPopovers('plan')
       setHoverOpen(false)
     }
     setOpen(!open)
@@ -632,7 +639,16 @@ export function PlanRing({
     <span className={inBar ? 'ui-as-anchor kettu-ab-ring-anchor' : 'kettu-plan-ring'}>
       <HoverCard
         open={hoverOpen && !open}
-        onOpenChange={(next) => setHoverOpen(open ? false : next)}
+        onOpenChange={(next) => {
+          if (next) {
+            if (open || hasOtherFootPopoverOpen('plan', true)) {
+              setHoverOpen(false)
+              return
+            }
+            closeHoverFootPopovers('plan')
+          }
+          setHoverOpen(open ? false : next)
+        }}
       >
         <HoverCardTrigger
           delay={350}

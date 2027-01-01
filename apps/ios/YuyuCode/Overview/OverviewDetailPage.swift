@@ -69,7 +69,7 @@ private struct OverviewDetailContent: View {
       await loadDetailOnDemand()
     }
     .onChange(of: selectedStepId) { _, _ in pendingSendBack = nil }
-    .onChange(of: loadedTaskView?.needs) { _, needs in
+    .onChange(of: loadedTaskView?.actionableNeeds()) { _, needs in
       if let pendingSendBack, needs?.contains(pendingSendBack) != true { self.pendingSendBack = nil }
     }
   }
@@ -78,7 +78,10 @@ private struct OverviewDetailContent: View {
     guard let host = app.host(route.hostId) else { return "\(route)" }
     let stamp: Double
     switch route {
-    case .workflow(_, let id): stamp = host.tasks[id]?.updatedAt ?? 0
+    case .workflow(_, let id):
+      // The lock covers this page without unmounting it. Retry a discarded read on unlock.
+      guard !app.lock.locked, !app.lock.unlocking else { return "locked" }
+      stamp = host.tasks[id]?.updatedAt ?? 0
     case .session(_, let id): stamp = host.summary(id)?.updatedAt ?? 0
     case .routine: stamp = 0
     }
@@ -91,10 +94,13 @@ private struct OverviewDetailContent: View {
     loadError = nil
     switch route {
     case .workflow(let hostId, let taskId):
-      guard let host = app.host(hostId), host.state.isConnected else { return }
+      guard !app.lock.locked, !app.lock.unlocking,
+        let host = app.host(hostId), host.state.isConnected else { return }
+      let generation = host.welcomeGeneration
       do {
         let view = try await host.client.task(taskId)
         guard !Task.isCancelled, app.host(hostId) === host, view.id == taskId,
+          generation == host.welcomeGeneration, host.state.isConnected, !app.lock.locked, !app.lock.unlocking,
           view.summary.updatedAt >= (host.tasks[taskId]?.updatedAt ?? 0) else { return }
         loadedTaskView = view
         if selectedStepId == nil {
@@ -139,10 +145,10 @@ private struct OverviewDetailContent: View {
     let subtitle = workflowSubtitle(host: host, summary: summary)
     let activeStepId = selectedStepId ?? loadedTaskView.flatMap(defaultStepId)
     let activeStepWaits =
-      loadedTaskView?.needs.contains(where: { $0.stepId == activeStepId }) == true
+      loadedTaskView?.actionableNeeds().contains(where: { $0.stepId == activeStepId }) == true
     let activeDocKey: String = {
       guard let view = loadedTaskView, let stepId = activeStepId,
-        let need = view.needs.first(where: { $0.stepId == stepId }),
+        let need = view.actionableNeeds().first(where: { $0.stepId == stepId }),
         case .review(_, let roundId) = need,
         let doc = view.rounds.first(where: { $0.id == roundId })?.document
       else { return "" }
@@ -295,16 +301,13 @@ private struct OverviewDetailContent: View {
         .accessibilityLabel("Open task")
       }
     }
-    .alert(
-      String(localized: "Stop \u{201C}\(title)\u{201D}?"),
-      isPresented: $confirmingStopWorkflow
+    .stopWorkflowAlert(
+      isPresented: $confirmingStopWorkflow,
+      prompt: loadedTaskView.map { WorkflowStopPrompt(view: $0) }
+        ?? summary.map { WorkflowStopPrompt(summary: $0) }
+        ?? WorkflowStopPrompt(title: title)
     ) {
-      Button("Keep going", role: .cancel) {}
-      Button("Stop", role: .destructive) {
-        stopWorkflow(host: host, taskId: taskId)
-      }
-    } message: {
-      Text("Running steps will stop and cannot be resumed. Step sessions, worktrees, and branches are kept.")
+      stopWorkflow(host: host, taskId: taskId)
     }
   }
 

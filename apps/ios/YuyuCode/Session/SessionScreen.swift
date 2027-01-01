@@ -1063,10 +1063,21 @@ struct SessionScreen: View {
             if !replyingToRequest, let project = model.host.archivedProject(for: summary) {
               ArchivedProjectBar(host: model.host, project: project)
             } else {
-              ComposerArea(
-                model: model, session: session, botContext: botHeader, keyboard: keyboard,
-                isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720,
-                openBoard: { openWorkbench(.board) })
+              VStack(spacing: 0) {
+                if let step, step.session === model, let hold = step.hold {
+                  StepHoldControls(step: step, shown: hold, generation: model.host.welcomeGeneration) { id in
+                    if let source = model.host.summary(id) {
+                      app.returnToSource(source, on: model.host)
+                    } else {
+                      goTo(.session(SessionRef(hostId: model.host.id, sessionId: id)))
+                    }
+                  }
+                }
+                ComposerArea(
+                  model: model, session: session, botContext: botHeader, keyboard: keyboard,
+                  isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720,
+                  openBoard: { openWorkbench(.board) })
+              }
             }
           }
         }
@@ -1304,6 +1315,8 @@ struct SessionScreen: View {
   private func insets(_ item: ConversationItem) -> EdgeInsets {
     let side = threadHorizontalInset
     switch item {
+    case .taskDelivery(let entry) where model.displaysWorkflowCard(entry.taskId):
+      return EdgeInsets()
     case .work: return EdgeInsets(top: 3, leading: side, bottom: 3, trailing: side)
     // The user's own bubble gets more room above and below, so a turn reads apart from the last reply
     // and the bubble does not touch the answer under it.
@@ -3022,7 +3035,7 @@ private struct SessionTasksModifier: ViewModifier {
         }
         await model.host.ensureBrowserTabs(for: model.id)
       }
-      .task(id: isStep ? model.id : nil) {
+      .task(id: isStep ? ObjectIdentifier(model) : nil) {
         guard isStep else {
           step = nil
           return

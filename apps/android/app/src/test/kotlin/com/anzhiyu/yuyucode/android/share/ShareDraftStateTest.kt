@@ -630,6 +630,25 @@ class ShareDraftStateTest {
     }
 
     @Test
+    fun shareFollowsLastUsedAgentWithoutMakingAnExplicitChoice() {
+        val host = HostUiState(
+            id = "host", name = "Office", loaded = true, settingsReadFinished = true,
+            agents = listOf(AgentStatus("claude-code", "Claude Code", "ready"), AgentStatus("codex", "Codex", "ready")),
+            defaultAgentUnset = "last", lastUsedAgentId = "codex",
+        )
+        val snapshot = shareDestinations(listOf(host), emptySet(), emptyList(), setOf(host.id), setOf(host.id))
+        val form = reconcileShareFormState(ShareFormState(targetMode = 1), snapshot)
+        assertEquals("codex", form.state.selectedAgentId)
+        assertEquals(sessionStartAgent(host, null), form.state.selectedAgentId)
+        assertFalse(form.state.agentUserSelected)
+        assertNull(form.newSessionTarget(snapshot, "draft", emptyList())!!.agentId)
+
+        val changed = host.copy(lastUsedAgentId = "claude-code")
+        val next = shareDestinations(listOf(changed), emptySet(), emptyList(), setOf(host.id), setOf(host.id))
+        assertEquals("claude-code", reconcileShareFormState(form.state, next).state.selectedAgentId)
+    }
+
+    @Test
     fun `share new session puts pinned projects ahead of recent projects in host pin order`() {
         val host = HostUiState(
             id = "host-1",

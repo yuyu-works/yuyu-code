@@ -24,6 +24,12 @@ describe('parseScreenHandover', () => {
       expect(parseScreenHandover({ ...HANDOVER, displayIndex })).toBeNull()
   })
 
+  it('keeps an unchosen quality absent from both sides of a handover', () => {
+    const { hostId, hostName, mode, routeKind } = HANDOVER
+    const unchosen = { hostId, hostName, mode, routeKind }
+    expect(parseScreenHandover(unchosen)).toStrictEqual(unchosen)
+  })
+
   it('takes what it knows and nothing else', () => {
     expect(parseScreenHandover({ ...HANDOVER, platform: 'win32' })?.platform).toBe('win32')
     const watching = { ...HANDOVER, replaces: 'current', watchOnly: 'owner' }
@@ -55,6 +61,8 @@ describe('parseScreenHandover', () => {
     { ...HANDOVER, hostName: undefined },
     { ...HANDOVER, mode: 'root' },
     { ...HANDOVER, quality: 'ultra' },
+    { ...HANDOVER, quality: '' },
+    { ...HANDOVER, quality: null },
   ])('refuses %j', (value) => {
     expect(parseScreenHandover(value)).toBeNull()
   })

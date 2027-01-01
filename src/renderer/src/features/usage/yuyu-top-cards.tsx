@@ -246,11 +246,14 @@ function UsageSummaryTile({
         ))}
       </span>
     )
+  } else if (!tile || tile.unavailable) {
+    num = <span>—</span>
+    foot = null
+    viz = <Bars values={NO_TILE_DAYS} reading={reading} />
   } else {
-    const todayCount = tile?.todayTokens ?? 0
-    const last30Tokens = tile?.last30Tokens ?? 0
+    const { todayTokens: todayCount, last30Tokens } = tile
     const { num: digits, unit } = splitCompactCount(tokens(read?.tokens ?? todayCount, tokenUnit))
-    const shownDay = read?.day ?? tile?.today ?? today
+    const shownDay = read?.day ?? tile.today
 
     num = (
       <>
@@ -299,9 +302,7 @@ function UsageSummaryTile({
         />
       )
     }
-    viz = (
-      <Bars values={tile ? tile.days.map((day) => day.tokens) : NO_TILE_DAYS} reading={reading} />
-    )
+    viz = <Bars values={tile.days.map((day) => day.tokens)} reading={reading} />
   }
 
   return (

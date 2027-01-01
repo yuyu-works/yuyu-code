@@ -146,7 +146,8 @@ public enum FileWriteLimits {
 }
 
 extension HostRequestError {
-  /// True when `files.write`, `files.create`, or `files.rename` rejected due to version or name conflict.
+  /// True when `files.write`, `files.create`, or `files.rename` rejected due to version or name conflict,
+  /// or a file changed while it was downloaded.
   public var isFileConflict: Bool { code == "conflict" }
 
   /// True when `files.delete` could not move to system Trash and requires permanent deletion confirmation.

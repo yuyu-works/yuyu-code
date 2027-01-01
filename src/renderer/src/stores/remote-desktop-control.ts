@@ -1,6 +1,11 @@
 import { randomId } from '@shared/random-id'
 import type { ScreenChoice, ScreenHandover } from '@shared/screen-window'
-import { REMOTE_DESKTOP_CONTROL_FROM, type RemoteDesktopMode } from '@shared/remote-desktop'
+import {
+  REMOTE_DESKTOP_CONTROL_FROM,
+  type RemoteDesktopInputEvent,
+  type RemoteDesktopMode,
+} from '@shared/remote-desktop'
+import { inputCanvas } from './remote-desktop-canvas'
 import type { SessionView } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import {
@@ -12,7 +17,7 @@ import {
 import type { RemoteDesktopSessionSnapshot } from './remote-desktop-sessions'
 import { useScreenWindowsStore } from './screen-window-list'
 
-const GRANT_WAIT_MS = 5000
+export const GRANT_WAIT_MS = 5000
 
 type Snapshot = RemoteDesktopSessionSnapshot
 type Reason = 'desktop' | 'open' | 'temporary' | 'pane-watch' | 'pane-control' | 'demoted'
@@ -21,6 +26,12 @@ type PaneAction = {
   askId?: number
   clickedAt?: number
   sentAt?: number
+  pending?: {
+    source: 'pane' | 'dock'
+    epoch: number
+    viewerId: Snapshot['viewerId']
+    reply: Promise<void>
+  }
   state: 'done' | 'awaiting-release' | 'pending' | 'ready' | 'checking' | 'sent' | 'granted'
 }
 
@@ -262,6 +273,27 @@ export function createViewerControl(
   commitSnapshot: (entry: ManagedSession, patch: Partial<RemoteDesktopSessionSnapshot>) => void,
   releaseEntryInputs: (entry: ManagedSession) => void,
 ) {
+  function controlled(
+    hostId: string | null,
+    input?: RemoteDesktopInputEvent | 'down' | 'up' | 'bind',
+  ): ManagedSession | null {
+    const entry = managed.get(remoteDesktopSessionKey(hostId))
+    if (
+      !entry ||
+      entry.documentHidden ||
+      entry.target.selecting ||
+      entry.snapshot.watchOnly === 'owner'
+    )
+      return null
+    if (entry.sink?.small && !inputCanvas(entry)?.interactive) return null
+    const { phase, mode, hasFirstFrame, notice, attached } = entry.snapshot
+    if (phase !== 'live' || mode !== 'control' || !attached) return null
+    if (notice?.code === 'permission_lost' || notice?.code === 'no_active_display') return null
+    if (notice?.code === 'display_asleep') return entry.sleep.allows(input) ? entry : null
+    if (entry.snapshot.locked === 'dark' || notice?.code === 'capture_failed') return null
+    return hasFirstFrame ? entry : null
+  }
+
   // Only the newest status read for this attachment may authorize an upgrade.
   async function probe(entry: ManagedSession, opening = false) {
     const read = { modeChanged: false, answered: false }
@@ -446,31 +478,29 @@ export function createViewerControl(
     if (!hostId) return host('computer.takeOver', { sessionId })
     const entry = getEntry(hostId, '')
     const { access, sink, connectEpoch } = entry
-    const { activeController } = entry.snapshot
+    const { activeController, viewerId } = entry.snapshot
+    const task = taskKey(sessionId, turn)
+    const pending = access.action?.task === task ? access.action.pending : undefined
+    // The pane may replace another viewer. It cannot settle for a request from the dock.
+    if (
+      pending &&
+      (pending.source === source || pending.source === 'pane') &&
+      pending.epoch === connectEpoch &&
+      pending.viewerId === viewerId
+    )
+      return pending.reply
     const click = choice()
-    const action: PaneAction = {
-      task: taskKey(sessionId, turn),
-      state: 'pending',
-      clickedAt: click.choiceAt,
-    }
+    const action: PaneAction = { task, state: 'pending', clickedAt: click.choiceAt }
     access.action = action
     try {
-      await host('computer.takeOver', { sessionId })
+      const reply = host('computer.takeOver', { sessionId })
+      action.pending = { source, epoch: connectEpoch, viewerId, reply }
+      await reply
+      action.pending = undefined
       if (access.action !== action) return
       const current = currentSession()
       const now = entry.snapshot.activeController?.viewerId
-      const { watchOnly } = entry.snapshot
-      if (
-        current?.turnStartedAt !== turn ||
-        current?.computer?.remoteHost?.hostId !== hostId ||
-        (now && now !== activeController?.viewerId) ||
-        ownerBlocksTakeover(entry.snapshot, click.choiceAt)
-      ) {
-        access.action = undefined
-        return
-      }
-      // The click supersedes only the owner's read-only decision that preceded it.
-      if (watchOnly === 'owner' && access.intent === 'demoted') access.intent = 'pane-watch'
+      const ownerReadOnly = entry.snapshot.watchOnly === 'owner'
       // Only the pane's explicit button can replace another viewer.
       const direct =
         source === 'pane' &&
@@ -478,9 +508,21 @@ export function createViewerControl(
         entry.connectEpoch === connectEpoch &&
         entry.snapshot.phase === 'live'
       const requestControl = direct && entry.snapshot.mode !== 'control'
+      const grantedHere = direct && !requestControl && now === entry.snapshot.viewerId
+      if (
+        current?.turnStartedAt !== turn ||
+        current?.computer?.remoteHost?.hostId !== hostId ||
+        (now && now !== activeController?.viewerId && !grantedHere) ||
+        ownerBlocksTakeover(entry.snapshot, click.choiceAt)
+      ) {
+        access.action = undefined
+        return
+      }
+      // The click supersedes only the owner's read-only decision that preceded it.
+      if (ownerReadOnly && access.intent === 'demoted') access.intent = 'pane-watch'
       if (requestControl) markSent(action)
       else action.state = direct ? 'granted' : 'ready'
-      if (watchOnly !== 'user') commitSnapshot(entry, click)
+      if (entry.snapshot.watchOnly !== 'user') commitSnapshot(entry, click)
       else if (!requestControl) commitSnapshot(entry, {})
       if (requestControl) await setRemoteDesktopMode(hostId, 'control')
     } catch (error) {
@@ -749,6 +791,7 @@ export function createViewerControl(
       api.send({ type: 'state', hostId, viewerId, index })
     },
     switchDisplayControl,
+    controlled,
     prepareCardWindow,
     remoteDesktopHandover,
     mergeWindowChoice(hostId: string, selection: ScreenChoice) {

@@ -124,6 +124,30 @@ export function countRecentReadyEntries(
   return count
 }
 
+/**
+ * Counts how many leading entries in a descending metric-sorted list (e.g. Most installed /
+ * Most tipped) are finalized before further server pages arrive. Local/catalog entries sit ahead
+ * of server entries on ties, so any leading entry with metric >= `lowestServerMetric` cannot be
+ * overtaken by subsequent server pages.
+ */
+export function countRankedReadyEntries(
+  entries: readonly { metric: number }[],
+  lowestServerMetric: number | null,
+  hasMorePages: boolean,
+): number {
+  if (!hasMorePages) return entries.length
+  if (lowestServerMetric === null) return 0
+  let count = 0
+  for (const entry of entries) {
+    if (entry.metric >= lowestServerMetric) {
+      count += 1
+    } else {
+      break
+    }
+  }
+  return count
+}
+
 export type McpCategory =
   'development' | 'cloud' | 'data' | 'search' | 'productivity' | 'design' | 'bots'
 

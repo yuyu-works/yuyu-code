@@ -47,7 +47,16 @@ struct MarketSignInView: View {
   var body: some View {
     Group {
       if case .ready(let account) = phase {
-        if next == nil {
+        if next == nil, let installed = model.keptServer(serverId), let notice = model.inputNotice(installed) {
+          VStack(spacing: 16) {
+            header(title: String(localized: "Installed"))
+            notice
+            MarketGrayCapsuleButton(title: Text("Done")) {
+              model.connecting = nil
+              putAway()
+            }
+          }
+        } else if next == nil {
           readyView(
             ReadySummary(
               title: title, account: account, audience: audiencePhrase(for: kept?.agents ?? agents),

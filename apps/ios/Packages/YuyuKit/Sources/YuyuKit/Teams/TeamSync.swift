@@ -38,6 +38,7 @@ public actor TeamSync {
   /// How asking for the account's list of teams went.
   public enum Listing: Sendable {
     case read
+    case updateRequired
     /// The server itself says no to it.
     case refused
     case unreached, signInNeeded
@@ -46,6 +47,7 @@ public actor TeamSync {
   /// What `check(again:)` came to.
   public enum Recheck: Sendable {
     case passed, stillPaused
+    case updateRequired
     /// The server does not answer or has less of the record than this phone, which says nothing of the pause.
     case unreached
   }
@@ -226,6 +228,7 @@ public actor TeamSync {
   init(_ account: TeamAccount, vault: TeamVault, files: TeamFiles, marks: TeamMarks, time: SessionTime) {
     var account = account
     let requests = TeamRequestBudget(window: account.window, time: time, owner: account.owner)
+    if account.api.firstHostedList?.requiresUpdate == true { account.window.requireUpdate(for: nil) }
     self.requests = requests
     account.api.budget = requests
     self.account = account
@@ -239,6 +242,11 @@ public actor TeamSync {
   deinit { publisher.finish() }
 
   // MARK: - For the app
+
+  /// A list response applies to the whole account. A team response only stops that team's work.
+  public nonisolated func requiresUpdate(_ team: String? = nil) -> Bool {
+    requests.window.requiresUpdate(team)
+  }
 
   /// What is saved, without asking the server.
   @discardableResult
@@ -294,17 +302,23 @@ public actor TeamSync {
   /// is given up for this, and an alarm stands until then.
   public func check(again id: String) async -> Recheck {
     guard !isOver, !Task.isCancelled else { return .unreached }
+    guard !requiresUpdate(id) else { return .updateRequired }
     if order == nil { load() }
     let api = account.api.forOneSync()
     let listed: [TeamWire.Team]
     do { listed = try await api.teams() } catch {
       guard !Task.isCancelled else { return .unreached }
+      if error == .updateRequired {
+        publish()
+        return .updateRequired
+      }
       show(id, reach: TeamReach(error))
       return .unreached
     }
     return await inTurn(id) {
       guard !isOver, !Task.isCancelled else { return .unreached }
       let look = await visit(id, api, listed, isRecheck: true)
+      guard !requiresUpdate(id) else { return .updateRequired }
       guard let held = teams[id], held.saved.scopes.values.contains(where: { $0.pause != nil }) else { return .passed }
       return look.failed.isEmpty && !look.gaps.isEmpty ? .unreached : .stillPaused
     }
@@ -331,7 +345,7 @@ public actor TeamSync {
 
   /// Puts it behind that this phone was taken out of a team, so that it can ask to be let in again.
   public func startOver(_ team: String) {
-    guard let held = teams[team], held.saved.detail.ending?.why == .revoked else { return }
+    guard !requiresUpdate(team), let held = teams[team], held.saved.detail.ending?.why == .revoked else { return }
     held.restoreRetryAt = nil
     held.saved = held.saved.startingOver(name: held.saved.detail.name)
     save(held)
@@ -412,10 +426,15 @@ public actor TeamSync {
     guard !isOver, !Task.isCancelled else { return .unreached }
     load()
     let before = Set(order ?? [])
+    guard !requiresUpdate() else { return .updateRequired }
     let api = account.api.forOneSync()
     let listed: [TeamWire.Team]
     do { listed = try await api.teams() } catch {
       guard !Task.isCancelled else { return .unreached }
+      if error == .updateRequired {
+        publish()
+        return .updateRequired
+      }
       if case .refused(let reason) = error, reason.status == 404 { listUnavailable = true }
       // Also when the server itself will not say: only a list that was read tells who is not in it.
       for id in order ?? [] { show(id, reach: TeamReach(error)) }
@@ -423,6 +442,7 @@ public actor TeamSync {
       case .unreached: .unreached
       case .signInNeeded: .signInNeeded
       case .refused: .refused
+      case .updateRequired: .updateRequired
       }
     }
     guard !isOver, !Task.isCancelled, let known = order else { return .unreached }
@@ -436,7 +456,7 @@ public actor TeamSync {
     for id in all.filter({ $0 == opened }) + all.filter({ $0 != opened }) {
       guard !isOver, !Task.isCancelled else { return .unreached }
       await inTurn(id) {
-        if Task.isCancelled || (timed && waitingForRestore(id)) { return }
+        if Task.isCancelled || requiresUpdate(id) || (timed && waitingForRestore(id)) { return }
         _ = await visit(id, api, listed)
       }
     }
@@ -457,11 +477,11 @@ public actor TeamSync {
       look.retryBackfill = !deferred.isEmpty
       await visit(id, look)
       deferred = look.deferredUploads
-      if Task.isCancelled { return look }
+      if Task.isCancelled || requiresUpdate(id) { return look }
       if !look.isBehind {
         if let held = teams[id], held.saved[nil].departure == nil, !held.saved.detail.isRestoring {
           await report(held, api)
-          if !Task.isCancelled, look.gaps.isEmpty { renewLater(held) }
+          if !Task.isCancelled, !requiresUpdate(id), look.gaps.isEmpty { renewLater(held) }
         }
         return look
       }
@@ -471,6 +491,7 @@ public actor TeamSync {
 
   /// Looks at one team: its record first, then this phone's place in it, and last what is in it.
   private func visit(_ id: String, _ look: Look) async {
+    guard !requiresUpdate(id) else { return look.missed(nil, .updateRequired) }
     guard !isOver, !Task.isCancelled, teams[id] != nil || order?.contains(id) != false else { return look.missed(nil) }
     let held: Held
     do { held = try hold(id) } catch {
@@ -577,7 +598,7 @@ public actor TeamSync {
       return save(held)
     }
     await follow(held, record, look)
-    guard !isOver, !look.isBehind, teams[id] === held else { return }
+    guard !isOver, !requiresUpdate(id), !look.isBehind, teams[id] === held else { return }
     guard held.device != nil || look.listed != nil else {
       // Before an open invite is confirmed there is nothing more to read.
       if look.isRecheck, !look.gaps.contains(nil) { held.saved[nil].pause = nil }
@@ -590,7 +611,7 @@ public actor TeamSync {
     let isDue = held.readInFullAt.map { time.now() - $0 >= Self.slowPace } ?? true
     let isFull = await read(
       held, record, look, isFull: look.isRecheck || opened == id || !pulled.commits.isEmpty || isDue)
-    guard !isOver, teams[id] === held else { return }
+    guard !isOver, !requiresUpdate(id), teams[id] === held else { return }
     if isFull {
       held.readInFullAt = look.isWhole && !look.retryBackfill ? time.now() : nil
       if look.isWhole { held.saved.detail.readAt = time.date() }
@@ -963,6 +984,7 @@ public actor TeamSync {
   // MARK: - Showing
 
   func show(_ id: String, reach: TeamReach) {
+    if requiresUpdate(id) { return publish() }
     guard let held = teams[id] else { return }
     held.saved.detail.reach = reach
     publish()
@@ -976,7 +998,11 @@ public actor TeamSync {
 
   func publish() {
     // Whether the account is in a team is not known before the server has taken its invite.
-    let all = (order ?? []).compactMap { teams[$0] }.filter { $0.invite?.isTaken != false }.compactMap(\.visibleDetail)
+    let all = (order ?? []).compactMap { id -> TeamDetail? in
+      guard let held = teams[id], held.invite?.isTaken != false, var detail = held.visibleDetail else { return nil }
+      detail.requiresUpdate = requiresUpdate(id)
+      return detail
+    }
     guard all != shown, !isOver else { return }
     shown = all
     publisher.yield(all)
@@ -997,6 +1023,8 @@ public actor TeamSync {
       await withCheckedContinuation { turns[team]?.append($0) }
     }
     let result = await work()
+    // A background write can be the first to learn that this team needs a newer app.
+    if requiresUpdate(team) { publish() }
     if turns[team]?.isEmpty == false {
       turns[team]?.removeFirst().resume()
     } else {
@@ -1010,7 +1038,10 @@ public actor TeamSync {
     _ team: String, _ work: () async throws(TeamObstacle) -> Value
   ) async throws(TeamObstacle) -> Value {
     let result = await inTurn(team) { () async -> Result<Value, TeamObstacle> in
-      do throws(TeamObstacle) { return .success(try await work()) } catch { return .failure(error) }
+      guard !requiresUpdate(team) else { return .failure(.updateRequired) }
+      do throws(TeamObstacle) { return .success(try await work()) } catch {
+        return .failure(requiresUpdate(team) && !error.isVerificationFailure ? .updateRequired : error)
+      }
     }
     return try result.get()
   }

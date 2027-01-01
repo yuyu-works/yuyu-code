@@ -35,6 +35,7 @@ import { Scrim } from './Scrim';
 
 interface FsMkdirParams {
   path: string;
+  parent: string;
 }
 
 @Component
@@ -206,7 +207,7 @@ export struct HostFolderBrowser {
       return;
     }
     const createdPath = hostFolderJoin(this.path, trimmed);
-    const params: FsMkdirParams = { path: createdPath };
+    const params: FsMkdirParams = { path: createdPath, parent: this.path };
     this.creatingFolder = true;
     this.newFolderError = '';
     try {

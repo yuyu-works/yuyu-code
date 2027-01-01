@@ -153,7 +153,7 @@ final class AppModel {
     @ObservationIgnored var lastNetwork: [String]?
     var networkChanges = 0
     @ObservationIgnored var cellularOnly = false
-    @ObservationIgnored var networkCost: ThreadReadAhead.Network?
+    var networkCost: ThreadReadAhead.Network?
     @ObservationIgnored var foreground = false
     @ObservationIgnored var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
@@ -845,6 +845,15 @@ final class AppModel {
     get { core.cellularOnly }
     set { core.cellularOnly = newValue }
   }
+  /// Sample the live path at video open and again when its acknowledgement arrives.
+  var desktopVideoNetwork: RemoteDesktopBinarySession.NetworkCost {
+    let monitor = core.network
+    return {
+      let path = monitor.currentPath
+      return (path.isExpensive, path.isConstrained)
+    }
+  }
+
   /// What the network costs, by which the hosts read sessions ahead; nil until the system says.
   private(set) var networkCost: ThreadReadAhead.Network? {
     get { core.networkCost }
@@ -1496,6 +1505,7 @@ final class AppModel {
         if status != .signingIn && id != accountId {
           for host in allHosts {
             host.isolateHeldShares(for: id)
+            agentInbox.clearPendingReads(hostId: host.id)
             if host.belongsElsewhere(signedIn: id) { agentInbox.removeHost(host.id) }
           }
           // What was queued while signed out waits for a computer this iPhone keeps after signing in.
@@ -1571,7 +1581,7 @@ final class AppModel {
     defer { lastNetwork = now }
     if availabilityChanged || lastNetwork.map({ $0 != now }) == true {
       companyWatch.restart(refreshingTeams: true)
-      if nowOffline { teams.pause() } else { teams.restart() }
+      if nowOffline { teams.pause() } else { teams.reconnected() }
     }
     // 首次拿到网络路径仅同步“仅蜂窝”标志，不额外触发重连；后续路径改变才通知各主机切网验证与并行重拨。
     guard let lastNetwork else {
@@ -2587,6 +2597,42 @@ final class AppModel {
     return path[path.count - 2] == route
   }
 
+  /// Whether `ref` is already present on the active navigation stack or as the split detail root.
+  func hasInNavigationStack(_ ref: SessionRef) -> Bool {
+    if isRootBacking, let active = core.preferredNavigationWindow {
+      return active.hasInNavigationStack(ref)
+    }
+    if usesSplitSelection, selection == ref { return true }
+    return (paths[stack] ?? []).contains(.session(ref))
+  }
+
+  /// Returns to a workflow's originating conversation: pops back when it is already on the
+  /// navigation stack or split detail root, otherwise opens it directly.
+  func returnToOriginSession(_ ref: SessionRef) {
+    if isRootBacking, let active = core.preferredNavigationWindow {
+      active.returnToOriginSession(ref)
+      return
+    }
+    markWindowActiveIfForeground()
+    resignKeyboardInWindow()
+    if usesSplitSelection, selection == ref {
+      paths[stack] = []
+      return
+    }
+    let path = paths[stack] ?? []
+    if let idx = path.lastIndex(of: .session(ref)) {
+      paths[stack] = Array(path.prefix(through: idx))
+      return
+    }
+    prefetch(ref)
+    if usesSplitSelection {
+      paths[stack] = []
+      selection = ref
+    } else {
+      open(.session(ref))
+    }
+  }
+
   /// Opens New session as a page of the stack in front, in place of one already on top.
   func startNewSession(_ target: NewSessionTarget = NewSessionTarget()) {
     if isRootBacking, let active = core.preferredNavigationWindow {
@@ -3102,9 +3148,9 @@ final class AppModel {
 
   /// Usage has its own computer selector. A subscription alert always opens its
   /// verified sender, even when Home shows all computers or the same computer.
-  func openExternalUsage(hostId: String?, scopeToSender: Bool = false) {
+  func openExternalUsage(hostId: String?, scopeToSender: Bool = false, agent: String? = nil) {
     if isRootBacking, let active = core.preferredNavigationWindow {
-      active.openExternalUsage(hostId: hostId, scopeToSender: scopeToSender)
+      active.openExternalUsage(hostId: hostId, scopeToSender: scopeToSender, agent: agent)
       return
     }
     artifactLink?.cancel()
@@ -3113,7 +3159,7 @@ final class AppModel {
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .home
     if selection != nil { selection = nil }
-    paths[.home] = [.usage(hostId: scopeToSender || scoped ? hostId : nil)]
+    paths[.home] = [.usage(hostId: scopeToSender || scoped ? hostId : nil, agent: agent, request: UsageRequest(part: .quota))]
   }
 
   /// Push a scoped page only when the computer filter would hide the requested routine.

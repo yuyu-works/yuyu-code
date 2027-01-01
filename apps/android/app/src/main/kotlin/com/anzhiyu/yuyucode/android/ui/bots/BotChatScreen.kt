@@ -1,5 +1,4 @@
 package com.anzhiyu.yuyucode.android.ui.bots
-import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.session.shownWaitingTitle
 import com.anzhiyu.yuyucode.android.ui.common.AnnounceItemByItself
@@ -121,6 +120,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -225,6 +228,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
+import com.anzhiyu.yuyucode.android.ui.common.rememberChatMediaOpener
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.ProjectFolderMark
@@ -263,8 +267,6 @@ import com.anzhiyu.yuyucode.android.ui.composer.reconcileComposerViewerState
 import com.anzhiyu.yuyucode.android.ui.composer.rememberMultiAttachmentPickers
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiTimelineCard
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
-import com.anzhiyu.yuyucode.android.system.ApkInstaller
-import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionCompareSheet
 import com.anzhiyu.yuyucode.android.ui.requests.DecisionThreadCard
 import com.anzhiyu.yuyucode.android.ui.requests.InlineQuestionsThreadCard
@@ -292,7 +294,6 @@ import com.anzhiyu.yuyucode.android.ui.session.NoticeCardActions
 import com.anzhiyu.yuyucode.android.ui.session.PluginDenialCard
 import com.anzhiyu.yuyucode.android.ui.session.ReaderScroll
 import com.anzhiyu.yuyucode.android.ui.session.RemoteDelegationRow
-import com.anzhiyu.yuyucode.android.ui.session.RemoteMediaPlayerDialog
 import com.anzhiyu.yuyucode.android.ui.session.SessionJumpButton
 import com.anzhiyu.yuyucode.android.ui.session.ThreadJumpControl
 import com.anzhiyu.yuyucode.android.ui.session.TranscriptFollowScrollMode
@@ -348,7 +349,6 @@ import com.anzhiyu.yuyucode.android.ui.session.relativeToProject
 import com.anzhiyu.yuyucode.android.ui.workflow.OutputOpener
 import com.anzhiyu.yuyucode.android.ui.workflow.rememberWorkflowThread
 import com.anzhiyu.yuyucode.kit.client.dismissFileAccessFallback
-import com.anzhiyu.yuyucode.kit.client.downloadMediaToDir
 import com.anzhiyu.yuyucode.kit.client.undoMemory
 import com.anzhiyu.yuyucode.kit.client.undoSettingsChange
 import com.anzhiyu.yuyucode.kit.model.ActiveSpeed
@@ -368,9 +368,7 @@ import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.LocalFileLink
-import com.anzhiyu.yuyucode.kit.model.MediaKind
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
-import java.io.File
 import com.anzhiyu.yuyucode.kit.model.PromptSuggestion
 import com.anzhiyu.yuyucode.kit.model.QueueMoveOutcome
 import com.anzhiyu.yuyucode.kit.model.QueueMovePlan
@@ -423,6 +421,7 @@ fun BotChatScreen(
     val bot = remember(hostState.bots, botId) { hostState.bots.firstOrNull { it.id == botId } }
 
     if (bot == null) {
+        LaunchedEffect(host, botId) { app.botRename.clearBot(host, botId) }
         BotMissingView(onBack = onBack)
         return
     }
@@ -716,8 +715,16 @@ fun BotChatScreen(
     var showQuickDispatch by remember(bot.id) { mutableStateOf(false) }
     var reassignRequest by remember(bot.id) { mutableStateOf<ReassignSheetRequest?>(null) }
     var creatingChat by remember(bot.id) { mutableStateOf(false) }
-    var renamingOpen by remember(bot.id, activeChatId) { mutableStateOf(false) }
-    var renameText by remember(bot.id, activeChatId) { mutableStateOf(currentChat?.title.orEmpty()) }
+    LaunchedEffect(host, bot.id, currentChat?.id) {
+        val cid = currentChat?.id
+        if (cid == null) {
+            app.botRename.clearBot(host, bot.id)
+        } else {
+            app.botRename.clearUnless(host, bot.id, cid)
+        }
+    }
+    val activeRename by app.botRename.active.collectAsState()
+    val rename = app.botRename.forEntry(activeRename, host, bot.id, currentChat?.id)
     var deleteChatConfirm by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     val workflows = if (sessionModel == null || sessionState == null) null else {
@@ -739,7 +746,13 @@ fun BotChatScreen(
     val chatWrites = currentChat?.archived != true
     var viewingImages by remember(bot.id, activeChatId) { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
     var viewingComposerImages by remember(bot.id, activeChatId) { mutableStateOf<ComposerViewerState?>(null) }
-    var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
+    val mediaSelection = selectedChatId
+    val openMedia = rememberChatMediaOpener(app, host, mainSessionId, bot.id to activeChatId) {
+        val live = host.state.value.bot(bot.id)
+        val chat = live?.shownChat(selectedChatId)
+        selectedChatId == mediaSelection && live != null && (chat?.id ?: selectedChatId) == activeChatId &&
+            resolveBotChatFindSessionId(live, chat) == mainSessionId
+    }
     var appliedQuote by rememberSaveable(host.id, bot.id, chatId, draftQuote) { mutableStateOf(false) }
 
     fun handleBotLink(url: String) {
@@ -763,35 +776,7 @@ fun BotChatScreen(
                 viewingImages = listOf(viewerImage) to 0
             }
             is LinkTapDecision.OpenMediaFile -> {
-                scope.launch {
-                    app.showToast(YuyuStrings.t("Downloading…"))
-                    runCatching {
-                        host.client.downloadMediaToDir(
-                            cacheRoot = File(context.serverCacheDir, "remote-media"),
-                            projectPath = botProjectPath,
-                            path = decision.path,
-                            sessionId = mainSessionId,
-                        )
-                    }.onSuccess { (file, media) ->
-                        val mime = media.mimeType.ifBlank {
-                            when (decision.kind) {
-                                MediaKind.VIDEO -> "video/mp4"
-                                MediaKind.AUDIO -> "audio/mpeg"
-                                MediaKind.DOCUMENT -> "application/pdf"
-                                else -> "application/octet-stream"
-                            }
-                        }
-                        if (decision.kind == MediaKind.VIDEO || decision.kind == MediaKind.AUDIO) {
-                            playingMediaFile = Triple(file, decision.kind, decision.title to mime)
-                        } else if (ApkInstaller.isApkFile(file.name, mime)) {
-                            app.apkInstaller.presentDownloadedApk(file, displayName = decision.title, mimeType = mime)
-                        } else {
-                            shareOrOpenExportedFile(context, file, mime, preferOpen = true)
-                        }
-                    }.onFailure { err ->
-                        app.showToast(err.message ?: YuyuStrings.t("Media file is not accessible"))
-                    }
-                }
+                openMedia(decision, botProjectPath)
             }
             is LinkTapDecision.OpenYuyuUri -> app.handleIncomingUri(Uri.parse(decision.uri), preferredHostId = host.id)
             is LinkTapDecision.ConfirmExternalUrl -> pendingExternalUrl = decision.url
@@ -1188,6 +1173,7 @@ fun BotChatScreen(
         sessionState?.suggestions,
         sessionState?.turnRunState,
         isPersonalAgent,
+        hostState.tasks,
     ) {
         if (sessionState == null) {
             emptyList()
@@ -1196,6 +1182,7 @@ fun BotChatScreen(
                 entries = if (isPersonalAgent) withoutHandOuts(sessionState.entries) else sessionState.entries,
                 suggestions = sessionState.suggestions,
                 lastTurnRunState = sessionState.turnRunState,
+                tasks = hostState.tasks,
             )
         }
     }
@@ -1444,7 +1431,7 @@ fun BotChatScreen(
             sessionId = activeSid,
             query = q,
             isOnline = isOnline,
-            loadedEntries = searchableEntries,
+            loadedEntries = searchableEntries.filterNot { it is ThreadEntry.Notice && it.entry.backgroundEnded == true },
         )
         val ids = outcome.matchIds
         findUsingLocalFallback = outcome.usingLocalFallback
@@ -1474,7 +1461,9 @@ fun BotChatScreen(
         val q = state.findQuery.trim()
         if (!findUsingLocalFallback || !state.findOpen || q.isEmpty()) return@LaunchedEffect
         val searchableEntries = if (isPersonalAgent) withoutHandOuts(state.entries) else state.entries
-        val localIds = searchableEntries.filter { entryMatchesQuery(it, q) }.map { it.id }
+        val localIds = searchableEntries.filter {
+            (it !is ThreadEntry.Notice || it.entry.backgroundEnded != true) && entryMatchesQuery(it, q)
+        }.map { it.id }
         findMatchIndex = resolveLocalFindRefreshIndex(
             previousMatchIds = findMatchIds,
             previousMatchIndex = findMatchIndex,
@@ -1891,11 +1880,11 @@ fun BotChatScreen(
                                 isOnline = host.isOnline,
                                 sending = preSessionState.sending,
                                 onPickSuggestion = { promptText ->
-                                    botComposer.updateDraft(promptText)
                                     botComposer.sendFirstChatMessage(
                                         bot = bot,
                                         chatId = activeChatId,
                                         agentOptions = hostState.agentOptions,
+                                        suggestion = promptText,
                                         onSuccess = { haptics.confirm() },
                                         onFailure = { msg ->
                                             haptics.reject()
@@ -1946,9 +1935,8 @@ fun BotChatScreen(
                                 isOnline = host.isOnline,
                                 sending = isMainRunning,
                                 onPickSuggestion = { promptText ->
-                                    sessionModel.updateDraft(promptText)
                                     haptics.confirm()
-                                    sessionModel.send(steerNow = false)
+                                    sessionModel.sendSuggestion(promptText)
                                 },
                                 onAttachPhotos = { attachmentPickers.pickImages() },
                                 onAttachFiles = { attachmentPickers.pickFiles() },
@@ -3528,35 +3516,50 @@ fun BotChatScreen(
     }
 
     // Rename chat dialog
-    if (renamingOpen && currentChat != null) {
+    val editing = rename
+    if (editing != null && currentChat != null) {
         AlertDialog(
-            onDismissRequest = { renamingOpen = false },
+            onDismissRequest = { app.botRename.clear(editing) },
             containerColor = colors.card,
             title = { Text(YuyuStrings.t("Rename chat"), style = YuyuType.navTitle, color = colors.ink) },
             text = {
-                YuyuDialogTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    placeholder = YuyuStrings.t("Chat title"),
-                    singleLine = true,
-                )
+                Column {
+                    YuyuDialogTextField(
+                        value = editing.text,
+                        onValueChange = { editing.text = it },
+                        placeholder = YuyuStrings.t("Chat title"),
+                        enabled = !editing.saving,
+                        singleLine = true,
+                    )
+                    editing.error?.let { Text(it, style = YuyuType.facts, color = colors.dangerStrong) }
+                }
             },
             dismissButton = {
-                TextButton(onClick = { renamingOpen = false }) {
+                TextButton(onClick = { app.botRename.clear(editing) }) {
                     Text(YuyuStrings.t("Cancel"), color = colors.ink2)
                 }
             },
             confirmButton = {
                 TextButton(
+                    enabled = !editing.saving && editing.text.isNotBlank(),
                     onClick = {
-                        val clean = renameText.trim()
-                        renamingOpen = false
-                        if (clean.isNotEmpty()) {
-                            scope.launch {
-                                host.renameBotChat(bot.id, currentChat.id, clean)
-                                    .onFailure { app.showToast(it.message ?: YuyuStrings.t("Rename failed")) }
-                            }
-                        }
+                        val chatIdToRename = currentChat.id
+                        app.botRename.submit(
+                            host = host,
+                            botId = bot.id,
+                            chatId = chatIdToRename,
+                            editing = editing,
+                            launch = app::launchPersistentAction,
+                            write = { host.renameBotChat(bot.id, chatIdToRename, it) },
+                            onClosedError = { message ->
+                                if (
+                                    app.hostById(host.id) === host &&
+                                    host.state.value.bot(bot.id)?.chat(chatIdToRename) != null
+                                ) {
+                                    app.showToast(message)
+                                }
+                            },
+                        )
                     },
                 ) {
                     Text(YuyuStrings.t("Save"), color = colors.control)
@@ -3655,6 +3658,7 @@ fun BotChatScreen(
             canDeleteCurrent = canDeleteCurrentChat,
             isEmptyCurrent = mainSessionId == null,
             onSelectChat = { nextId ->
+                if (nextId != activeChatId) app.botRename.clearUnless(host, bot.id, nextId)
                 selectedChatId = nextId
             },
             onNewChat = {
@@ -3664,6 +3668,7 @@ fun BotChatScreen(
                     host.newBotChat(bot.id)
                         .onSuccess { res ->
                             creatingChat = false
+                            app.botRename.clearUnless(host, bot.id, res.chatId)
                             selectedChatId = res.chatId
                         }
                         .onFailure { err ->
@@ -3679,9 +3684,14 @@ fun BotChatScreen(
                 null
             },
             onOpenBotPage = { onNavigate(AppRoute.BotPage(host.id, bot.id)) },
+            onCopySessionId = { id ->
+                if (com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard(context, null, id)) {
+                    app.showToast(YuyuStrings.t("Copied the session ID"))
+                }
+            },
             onRenameCurrent = {
-                renameText = currentChat?.title.orEmpty()
-                renamingOpen = true
+                val chat = currentChat ?: return@BotChatSwitcherSheet
+                app.botRename.open(host, bot.id, chat.id, chat.title.orEmpty())
             },
             onSetDefaultCurrent = {
                 val cid = currentChat?.id ?: return@BotChatSwitcherSheet
@@ -3854,16 +3864,6 @@ fun BotChatScreen(
                 }
             },
             onDismiss = { viewingComposerImages = null },
-        )
-    }
-
-    playingMediaFile?.let { (file, kind, meta) ->
-        RemoteMediaPlayerDialog(
-            file = file,
-            kind = kind,
-            title = meta.first,
-            mimeType = meta.second,
-            onDismiss = { playingMediaFile = null },
         )
     }
 }
@@ -5508,6 +5508,135 @@ internal fun botChatProjectsRoute(hostId: String, bot: BotView): AppRoute? =
 internal fun resolveBotChatFindSessionId(bot: BotView, currentChat: BotChat?): String? {
     val raw = currentChat?.sessionId ?: if (bot.chats.isNullOrEmpty()) bot.mainSessionId else null
     return raw?.takeIf { it.isNotBlank() }
+}
+
+internal class BotRename(title: String) {
+    var text by mutableStateOf(title)
+    var saving by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+
+    suspend fun save(write: suspend (String) -> Result<*>): Boolean {
+        if (saving || text.isBlank()) return false
+        saving = true
+        error = null
+        return try {
+            val result = write(text.trim())
+            result.onFailure { error = it.message?.takeIf(String::isNotBlank) ?: YuyuStrings.t("Rename failed") }
+            result.isSuccess
+        } finally {
+            saving = false
+        }
+    }
+}
+
+internal data class BotRenameKey(
+    val host: Any,
+    val botId: String,
+    val chatId: String,
+)
+
+/** Holds the active Bot chat rename outside composition so layout switches keep the draft and save. */
+internal class BotRenameStore {
+    private val _active = MutableStateFlow<Pair<BotRenameKey, BotRename>?>(null)
+    val active: StateFlow<Pair<BotRenameKey, BotRename>?> = _active.asStateFlow()
+
+    fun current(host: Any, botId: String, chatId: String): BotRename? =
+        forEntry(_active.value, host, botId, chatId)
+
+    fun forEntry(
+        entry: Pair<BotRenameKey, BotRename>?,
+        host: Any,
+        botId: String,
+        chatId: String?,
+    ): BotRename? {
+        if (entry == null || chatId == null) return null
+        return entry.second.takeIf { entry.first == BotRenameKey(host, botId, chatId) }
+    }
+
+    fun open(host: Any, botId: String, chatId: String, title: String): BotRename {
+        val next = BotRename(title)
+        _active.value = BotRenameKey(host, botId, chatId) to next
+        return next
+    }
+
+    fun clear(editing: BotRename? = null) {
+        _active.update { held ->
+            if (held == null || (editing != null && held.second !== editing)) held else null
+        }
+    }
+
+    fun clearUnless(host: Any, botId: String, chatId: String) {
+        val keep = BotRenameKey(host, botId, chatId)
+        _active.update { held -> if (held != null && held.first == keep) held else null }
+    }
+
+    fun clearChat(host: Any, botId: String, chatId: String) {
+        val drop = BotRenameKey(host, botId, chatId)
+        _active.update { held -> if (held != null && held.first == drop) null else held }
+    }
+
+    fun clearUnlessChatExists(host: Any, botId: String, exists: (String) -> Boolean) {
+        _active.update { held ->
+            if (held != null && held.first.host == host && held.first.botId == botId && !exists(held.first.chatId)) {
+                null
+            } else {
+                held
+            }
+        }
+    }
+
+    fun clearBot(host: Any, botId: String) {
+        _active.update { held ->
+            if (held != null && held.first.host == host && held.first.botId == botId) null else held
+        }
+    }
+
+    fun pruneForHost(host: Any, exists: (botId: String, chatId: String) -> Boolean) {
+        _active.update { held ->
+            if (held != null && held.first.host == host && !exists(held.first.botId, held.first.chatId)) {
+                null
+            } else {
+                held
+            }
+        }
+    }
+
+    fun clearHost(host: Any) {
+        _active.update { held ->
+            if (held != null && held.first.host == host) null else held
+        }
+    }
+
+    fun clearAll() {
+        _active.value = null
+    }
+
+    fun submit(
+        host: Any,
+        botId: String,
+        chatId: String,
+        editing: BotRename,
+        launch: (suspend () -> Unit) -> Job,
+        write: suspend (String) -> Result<*>,
+        onClosedError: (String) -> Unit,
+    ): Job? {
+        if (editing.saving || editing.text.isBlank()) return null
+        return launch {
+            var attempted = false
+            val saved = editing.save { title ->
+                attempted = true
+                write(title)
+            }
+            if (!attempted) return@launch
+            if (current(host, botId, chatId) !== editing) {
+                editing.error?.let(onClosedError)
+            } else if (saved) {
+                clear(editing)
+            }
+        }
+    }
 }
 
 /** Closes in-session Find on the outgoing Bot chat's [SessionModel] on switch or screen exit. */

@@ -278,6 +278,28 @@ class TerminalEmulatorTest {
     }
 
     @Test
+    fun `shrinking height during alt screen preserves main bottom lines in scrollback`() {
+        val output = (0..9).joinToString("\r\n") { "Line-$it" }
+        val control = TerminalEmulator(40, 10).apply { feed(output); resize(40, 8); resize(40, 6) }
+        val alt1049 = TerminalEmulator(40, 10).apply {
+            feed(output); feed("\u001B[?1049h\u001B[1;1HAlt"); resize(40, 8); resize(40, 6); feed("\u001B[?1049l")
+        }
+        assertEquals((4..9).map { "Line-$it" }, alt1049.plainLines())
+        assertEquals(control.plainLines(), alt1049.plainLines())
+        assertEquals(4, alt1049.scrollbackSize)
+        assertEquals(control.cursorRow, alt1049.cursorRow)
+        assertEquals(control.cursorCol, alt1049.cursorCol)
+        assertEquals((0..5).joinToString("\n") { "Line-$it" }, alt1049.snapshot(4).toPlainText())
+
+        val alt1047 = TerminalEmulator(40, 10).apply {
+            feed(output); feed("\u001B[?1047h"); resize(40, 6); feed("\u001B[?1047l")
+        }
+        assertEquals(control.plainLines(), alt1047.plainLines())
+        assertEquals(4, alt1047.scrollbackSize)
+        assertEquals(control.snapshot(4).toPlainText(), alt1047.snapshot(4).toPlainText())
+    }
+
+    @Test
     fun `realistic Windows ConPTY Claude Code TUI frame update renders cleanly without overlap`() {
         val emu = TerminalEmulator(initialCols = 52, initialRows = 14)
 

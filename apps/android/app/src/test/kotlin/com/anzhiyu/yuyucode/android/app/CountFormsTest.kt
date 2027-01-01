@@ -51,6 +51,9 @@ class CountFormsTest {
         assertEquals("0 files", YuyuStrings.tf("%lld files", 0))
         assertEquals("2 s · 1 request", YuyuStrings.tf("%@ s · %lld requests", "2", 1))
         assertEquals("1 unattended round", YuyuStrings.tf("%lld unattended rounds", 1))
+        val sendBack = "%@ sends back to %@, up to %lld times"
+        assertEquals("Reject sends back to Draft, up to 1 time", YuyuStrings.tf(sendBack, "Reject", "Draft", 1))
+        assertEquals("Reject sends back to Draft, up to 2 times", YuyuStrings.tf(sendBack, "Reject", "Draft", 2))
         assertEquals("Notes and 1 more deliverable · Tap to view", YuyuStrings.tf("%@ and %lld more deliverables · Tap to view", "Notes", 1))
     }
 

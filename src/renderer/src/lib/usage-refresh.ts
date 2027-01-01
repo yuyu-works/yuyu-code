@@ -53,6 +53,10 @@ export class UsageRefresh {
     this.schedule(hostId, read)
   }
 
+  isReading(hostId: Host): boolean {
+    return this.reads.get(hostId)?.finishedAt === null
+  }
+
   /** A partial answer cannot make the whole page fresh while another is outstanding. */
   hasOutstanding(except?: Host): boolean {
     for (const [hostId, read] of this.reads) {

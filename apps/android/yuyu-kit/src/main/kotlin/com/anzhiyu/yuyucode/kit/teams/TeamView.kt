@@ -415,6 +415,8 @@ data class TeamView(
     val savedAtMs: Long? = null,
     /** Hidden locally while the outcome or cleanup is still pending. */
     @kotlinx.serialization.Transient val pendingProjectLeaves: Set<String> = emptySet(),
+    /** Display only. A new app always checks the service again. */
+    @kotlinx.serialization.Transient val updateRequired: Boolean = false,
 ) {
     val onlyMemberIsMe: Boolean get() = members.singleOrNull()?.isMe == true
     val isManagedByMe: Boolean get() = role != TeamRole.MEMBER
@@ -427,7 +429,7 @@ data class TeamView(
 
     /** Whether this phone may sign anything for the team as things are. */
     val canSign: Boolean
-        get() = standing == TeamStanding.APPROVED && ending == null && stop == null && !isRestoring
+        get() = standing == TeamStanding.APPROVED && ending == null && stop == null && !isRestoring && !updateRequired
 
     /** Sync omits withdrawn versions. A team resource opened through a project also needs that active project. */
     fun canCopy(resource: TeamResourceView, fromProject: String? = null): Boolean {
@@ -464,6 +466,7 @@ enum class TeamTrouble {
     LAST_LEAD,
     UNREACHABLE,
     SIGN_IN,
+    UPDATE_REQUIRED,
 
     /** The phone does not give or take what is kept on it. */
     STORAGE,
@@ -535,6 +538,8 @@ data class TeamsState(
     val isRefreshing: Boolean = false,
     /** What was kept has been read, so that an empty list means there is nothing. */
     val isLoaded: Boolean = false,
+    /** The list itself needs an update, even if there is no team on this phone yet. */
+    val updateRequired: Boolean = false,
 )
 
 /** The one thing worth saying about a team in a list, the most pressing first. */

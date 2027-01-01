@@ -65,6 +65,11 @@
 .kp-cstage > .kp-empty {
   align-self: stretch;
 }
+.kp-cframe > .k-rd-banner {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+}
 .kp-cframe {
   position: relative;
   display: grid;

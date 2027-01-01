@@ -442,12 +442,16 @@ export class PushSender {
   }
 
   /** Immediately cancels queued and in-flight entries matching `key` for a device. */
-  cancel(deviceId: string, key: string): void {
+  cancel(deviceId: string, key: string, inboxItemId?: string): void {
+    const matches = ({ job }: Entry) => {
+      const id = 'event' in job && 'inboxItemId' in job.event && job.event.inboxItemId
+      return !inboxItemId || !id || id === inboxItemId
+    }
     this.dropDeferredKey(deviceId, key)
     const queue = this.queues.get(deviceId)
     if (queue) {
       for (const entry of queue) {
-        if (entry.key === key && !entry.cancelled) {
+        if (entry.key === key && !entry.cancelled && matches(entry)) {
           entry.cancelled = true
           entry.abort.abort()
           // Queued entries have never started a gateway request, so unsent starts can be cleared now.
@@ -463,7 +467,7 @@ export class PushSender {
       }
     }
     const current = this.active.get(deviceId)
-    if (current?.key === key && !current.cancelled) {
+    if (current?.key === key && !current.cancelled && matches(current)) {
       current.cancelled = true
       current.abort.abort()
     }
@@ -499,7 +503,7 @@ export class PushSender {
       }
     } else {
       key = `tag:${job.subject}`
-      this.cancel(deviceId, key)
+      this.cancel(deviceId, key, job.event.kind === 'withdraw' ? job.event.inboxItemId : undefined)
     }
     const queue = this.queues.get(deviceId) ?? []
     queue.push({
@@ -958,6 +962,10 @@ export class PushSender {
       case 'alert': {
         // Answering from a notification asks to see what it answers.
         const event = details ? job.event : withoutActions(job.event)
+        // Keep the message route in the sealed APNs alert with either preview setting.
+        if (!details && event.kind === 'turn-ended' && job.event.kind === 'turn-ended') {
+          event.inboxItemId = job.event.inboxItemId
+        }
         // A text that is cut or left out no longer says what its Allow once would allow.
         const unsaid = withoutAllowing(event)
         const text = details
@@ -1277,17 +1285,21 @@ export function withoutActions(event: PushEvent): PushEvent {
     'sideSessionId' in event && event.sideSessionId ? { sideSessionId: event.sideSessionId } : {}
   switch (event.kind) {
     case 'permission': {
-      const { kind, sessionId, requestId, actionKind } = event
+      const { kind, sessionId, taskId, requestId, actionKind } = event
       return {
         kind,
         sessionId,
+        ...(taskId ? { taskId } : {}),
         ...side,
         ...(requestId === undefined ? {} : { requestId }),
         // 仅保留提问类别标记以在隐私模式区分「等待审批」与「Agent 提问」，不暴露任何内容。
         ...(actionKind === 'question' ? { actionKind } : {}),
       }
     }
-    case 'turn-ended':
+    case 'turn-ended': {
+      const { kind, sessionId, taskId } = event
+      return { kind, sessionId, ...(taskId ? { taskId } : {}), ...side }
+    }
     case 'error':
     case 'routine-ended':
       return { kind: event.kind, sessionId: event.sessionId, ...side }

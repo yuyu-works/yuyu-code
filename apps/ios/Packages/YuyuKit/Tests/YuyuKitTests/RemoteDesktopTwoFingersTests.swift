@@ -437,10 +437,16 @@ import Testing
       apply(engine.touchesCancelled(cancelled, at: time, in: context))
     }
 
+    mutating func setControl(_ allowed: Bool) {
+      let changed = RemoteDesktopCanvasTouch.controlChanged(from: context.canControl, to: allowed)
+      context.canControl = allowed
+      if changed { environmentChange(controlChanged: true) }
+    }
+
     mutating func environmentChange(
       modeChanged: Bool = false,
       countsChanged: Bool = false,
-      controlLost: Bool = false,
+      controlChanged: Bool = false,
       displayChanged: Bool = false
     ) {
       active.removeAll()
@@ -448,7 +454,7 @@ import Testing
         engine.handleEnvironmentChange(
           modeChanged: modeChanged,
           countsChanged: countsChanged,
-          controlLost: controlLost,
+          controlChanged: controlChanged,
           displayChanged: displayChanged,
           countsClicks: context.countsClicks
         )
@@ -764,7 +770,7 @@ import Testing
         {
           $0.context.canControl = false
           _ = $0.engine.handleEnvironmentChange(
-            modeChanged: false, countsChanged: false, controlLost: true, displayChanged: false,
+            modeChanged: false, countsChanged: false, controlChanged: true, displayChanged: false,
             countsClicks: $0.context.countsClicks
           )
         }
@@ -774,7 +780,7 @@ import Testing
         {
           $0.context.isTrackpad.toggle()
           _ = $0.engine.handleEnvironmentChange(
-            modeChanged: true, countsChanged: false, controlLost: false, displayChanged: false,
+            modeChanged: true, countsChanged: false, controlChanged: false, displayChanged: false,
             countsClicks: $0.context.countsClicks
           )
         }
@@ -783,7 +789,7 @@ import Testing
         "switchedDisplay",
         {
           _ = $0.engine.handleEnvironmentChange(
-            modeChanged: false, countsChanged: false, controlLost: false, displayChanged: true,
+            modeChanged: false, countsChanged: false, controlChanged: false, displayChanged: true,
             countsClicks: $0.context.countsClicks
           )
         }
@@ -855,6 +861,7 @@ import Testing
     let startPanX = h.context.viewport.panX
 
     h.down(Harness.pair(x: 200, y: 200))
+    h.setControl(false)
     h.slide(to: Harness.pair(x: 140, y: 200), duration: 0.2)
     h.up()
     h.wait(1.0)
@@ -1245,6 +1252,34 @@ import Testing
     #expect(!activeDrag && !activeSteer)
     #expect(!h.engine.hasActiveFingers)
   }
+  @Test(arguments: [false, true], ["tap", "drag", "scroll", "twoFingerTap"])
+  func restoringControlRequiresANewTouch(isTrackpad: Bool, gesture: String) {
+    var h = Harness(isTrackpad: isTrackpad, canControl: false)
+    let center = Point(x: 200, y: 200)
+    let pair = gesture == "scroll" || gesture == "twoFingerTap"
+    h.down(pair ? Harness.pair() : [Finger(id: 1, point: center)])
+    h.wait(0.03)
+    h.setControl(false)
+    #expect(h.engine.hasActiveFingers)
+    h.setControl(true)
+    #expect(!h.engine.hasActiveFingers)
+    if gesture == "scroll" {
+      h.slide(to: Harness.pair(y: 265), duration: 0.12)
+    } else if gesture == "drag" {
+      h.slide(to: [Finger(id: 1, point: Point(x: 260, y: 200))], duration: 0.12)
+    }
+    h.up()
+    h.settleTap()
+    #expect(h.actions.isEmpty && !h.engine.isGliding)
+
+    h.down([Finger(id: 3, point: center)])
+    h.wait(0.04)
+    h.up()
+    h.settleTap()
+    let expected: Action = isTrackpad ? .trackpad([.click]) : .directClick(point: center, order: .first)
+    #expect(h.actions == [expected])
+  }
+
   @Test func displayChangeDuringSingleFingerTouchClearsFingersAndReleasesDrag() {
     // 1. Direct touch mid-drag when display switches: releases left button and leaves no ghost finger.
     var direct = Harness(isTrackpad: false)

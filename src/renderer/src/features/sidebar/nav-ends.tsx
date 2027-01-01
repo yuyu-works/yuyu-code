@@ -1,5 +1,5 @@
 import { Badge } from '@renderer/components/ui/badge'
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, type MouseEvent, type ReactNode } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SidebarMarketplaceSignal } from '@shared/marketplace-updates'
@@ -24,6 +24,7 @@ import { loadToday, useUsageStore } from '@renderer/stores/usage'
 import { usePlanReadings } from '@renderer/stores/agents'
 import { useActiveHostId, useShownHostAgents } from '@renderer/stores/window-host'
 import { costText } from './usage-row'
+import { useTodayCachedText } from './usage-tooltip'
 
 // What the sidebar menu's rows end with: New session's shortcut, and the Routines and Usage marks.
 
@@ -88,10 +89,25 @@ export function PluginBadgeMark({ badge }: { badge: PluginBadge }) {
  * Marketplace nav row end (dual-tier):
  * - Yellow count pill when something needs a sign-in, a setting or a look (`attention`)
  * - Single quiet 7px Kettu-blue dot when only routine updates are available (`updates`)
+ * When `onClick` is supplied, clicking the badge directly jumps to local Installed › Pending
+ * without affecting the row body's state-restoring click behavior.
  */
-export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSignal }) {
+export function MarketplaceSignalMark({
+  signal,
+  onClick,
+}: {
+  signal: SidebarMarketplaceSignal
+  onClick?: () => void
+}) {
   const { t } = useTranslation('sidebar')
   if (!signal) return null
+  const handleClick = onClick
+    ? (event: MouseEvent<HTMLSpanElement>) => {
+        event.stopPropagation()
+        event.preventDefault()
+        onClick()
+      }
+    : undefined
   if (signal.kind === 'attention') {
     const label = t('nav.marketplaceAttention', { count: signal.count })
     return (
@@ -99,8 +115,10 @@ export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSi
         <span
           className="kettu-overview-badge__pill"
           data-tone="warning"
+          data-clickable={onClick ? '' : undefined}
           title={label}
           aria-label={label}
+          onClick={handleClick}
         >
           {formatHomeBadgeCount(signal.count)}
         </span>
@@ -110,7 +128,13 @@ export function MarketplaceSignalMark({ signal }: { signal: SidebarMarketplaceSi
   }
   const label = t('nav.marketplaceUpdates', { count: signal.count })
   return (
-    <span className="kettu-market-signal__slot" title={label} aria-label={label}>
+    <span
+      className="kettu-market-signal__slot"
+      data-clickable={onClick ? '' : undefined}
+      title={label}
+      aria-label={label}
+      onClick={handleClick}
+    >
       <span aria-hidden className="kettu-market-signal__dot" />
     </span>
   )
@@ -269,14 +293,16 @@ export function TodayTokens() {
   const { t } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
   const today = useUsageStore((s) => s.today)
+  const cached = useTodayCachedText()
   const day = dayOf(useNow())
   // A new day starts from nothing, whether or not a turn ends to say so.
   useEffect(() => void loadToday(), [day])
   // Quiet until there is something to count.
   if (!today) return null
   const formatted = tokens(today, tokenUnit)
+  const count = exactCount(today)
   return (
-    <span className={ROW_END} title={exactCount(today)}>
+    <span className={ROW_END} title={cached ? `${count}\n${cached}` : count}>
       <span aria-hidden>{formatted}</span>
       <span className="sr-only">{t('nav.today', { tokens: formatted })}</span>
     </span>
@@ -286,6 +312,7 @@ export function TodayTokens() {
 export function TodayCost() {
   const { t } = useTranslation('usage')
   const today = useUsageStore((s) => s.todayCosts)
+  const cached = useTodayCachedText()
   const day = dayOf(useNow())
   // A new day starts from nothing, whether or not a turn ends to say so.
   useEffect(() => void loadToday(), [day])
@@ -301,6 +328,7 @@ export function TodayCost() {
       <TooltipContent className="flex-col items-start">
         {today.length > 2 && <b>{costs(today, ' · ')}</b>}
         {t('nav.costEstimate')}
+        {cached && <span>{cached}</span>}
       </TooltipContent>
     </Tooltip>
   )

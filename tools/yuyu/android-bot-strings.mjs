@@ -1,6 +1,10 @@
 // Android Bot UI strings whose wording is maintained alongside Yuyu.xcstrings.
 const TEXT = [
   [
+    'This permission mode is unavailable in this chat. Choose another mode before sending.',
+    '当前对话不能使用这个权限模式，请重新选择后再发送。',
+  ],
+  [
     'Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.',
     '未能确认项目已添加。Bot 暂时无法访问“%@”，请重试添加项目。',
   ],
@@ -26,6 +30,7 @@ const TEXT = [
     'You, and people you set to “Act without asking” on the computer, are answered right away.',
     '你问的，和你在电脑上设成「直接做」的人问的，答完就直接发回去。',
   ],
+  ['Applies to all Bots on this computer.', '适用于这台电脑上的所有 Bot。'],
 ]
 
 /** Each key with its English and its Chinese. */

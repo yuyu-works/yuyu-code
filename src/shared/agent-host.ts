@@ -7,7 +7,12 @@ import type {
 import type { AgentGateway, AgentGatewayModels, AgentGatewayUpdate } from './agent-gateway'
 import type { BotTargetAccessParams } from './bot-grants'
 import type { BotToolSet } from './bot-tools'
-import { EXTERNAL_BOTS, MARKETPLACE_CARDS, MARKETPLACE_PEOPLE } from './yuyu/features'
+import {
+  EXTERNAL_BOTS,
+  MARKETPLACE_CARDS,
+  MARKETPLACE_PEOPLE,
+  MARKETPLACE_TEMPLATES,
+} from './yuyu/features'
 import type { ShownPart } from './yuyu/shown-parts'
 import {
   BOT_REMOTE_HANDOFF_METHODS,
@@ -17,6 +22,14 @@ import {
 import { AVATAR_PACK_METHODS, type AvatarPackContract } from './avatar-pack-calls'
 import type { PackAvatarBundle } from './avatar-packs'
 import { CARD_METHODS, type CardContract } from './market-card-calls'
+import {
+  TEMPLATE_METHODS,
+  type EditableKettuRole,
+  type YuyuRole,
+  type RoleNeeds,
+  type SaveKettuRoleParams,
+  type TemplateContract,
+} from './market-template-calls'
 import type {
   GitAmendCommitParams,
   GitCommitChangesParams,
@@ -55,8 +68,10 @@ import type {
   MigratedTranscriptTurn,
   MigrationApplyOptions,
   MigrationApplyParams,
+  MigrationApplyPhase,
   MigrationApplyResult,
   MigrationCacheStatus,
+  MigrationCancelApplyParams,
   MigrationCancelScanParams,
   MigrationDetectResult,
   MigrationImportTier,
@@ -85,8 +100,10 @@ export type {
   MigratedTranscriptTurn,
   MigrationApplyOptions,
   MigrationApplyParams,
+  MigrationApplyPhase,
   MigrationApplyResult,
   MigrationCacheStatus,
+  MigrationCancelApplyParams,
   MigrationCancelScanParams,
   MigrationDetectResult,
   MigrationImportTier,
@@ -2099,55 +2116,15 @@ export function isActivelyRunning(summary: Pick<SessionSummary, 'status' | 'phas
   )
 }
 
-/** Allowlisted reasons why automatic continuation after a plan limit reset was paused. */
-export const CONTINUE_PAUSED_REASONS = ['cold_cache'] as const
-
-export type ContinuePausedReason = (typeof CONTINUE_PAUSED_REASONS)[number]
-
-/** Structured metadata explaining why Kettu paused automatic continuation on a limit-stopped turn. */
-export interface ContinuePausedInfo {
-  reason: ContinuePausedReason
-  /** Context size in tokens that triggered the pause, when known. */
-  contextTokens?: number
-}
-
-const CONTINUE_PAUSED_REASON_SET: ReadonlySet<unknown> = new Set(CONTINUE_PAUSED_REASONS)
-
-export function isContinuePausedReason(value: unknown): value is ContinuePausedReason {
-  return CONTINUE_PAUSED_REASON_SET.has(value)
-}
-
-/** Strict validator for persisted or wire `ContinuePausedInfo` objects. */
-export function isContinuePausedInfo(value: unknown): value is ContinuePausedInfo {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const record = value as Record<string, unknown>
-  if (!isContinuePausedReason(record.reason)) return false
-  if (record.contextTokens !== undefined) {
-    if (
-      typeof record.contextTokens !== 'number' ||
-      !Number.isInteger(record.contextTokens) ||
-      record.contextTokens <= 0
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-/** Sanitizes persisted `ContinuePausedInfo`, dropping invalid token counts or unknown reasons. */
-export function sanitizeContinuePaused(value: unknown): ContinuePausedInfo | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const record = value as Record<string, unknown>
-  if (!isContinuePausedReason(record.reason)) return undefined
-  const rawTokens = record.contextTokens
-  const contextTokens =
-    typeof rawTokens === 'number' && Number.isInteger(rawTokens) && rawTokens > 0
-      ? rawTokens
-      : undefined
-  return contextTokens !== undefined
-    ? { reason: record.reason, contextTokens }
-    : { reason: record.reason }
-}
+import type { ContinuePausedInfo } from './continue-paused'
+export {
+  CONTINUE_PAUSED_REASONS,
+  isContinuePausedInfo,
+  isContinuePausedReason,
+  sanitizeContinuePaused,
+  type ContinuePausedInfo,
+  type ContinuePausedReason,
+} from './continue-paused'
 
 /**
  * How a session's last turn ended. `failed` and `limit` are turns that ended with an error, the
@@ -2157,6 +2134,8 @@ export interface LastTurn {
   /** The turn_end entry of a Bot work session, when recorded. */
   botTurnId?: string
   reason: StopReason | 'failed' | 'limit'
+  /** True when the user explicitly stopped this turn (Stop / Esc) rather than a system abort. */
+  cancelledByUser?: true
   /** When it ended, in ms since the epoch. */
   endedAt: number
   /** How long the turn worked, in ms, when known. */
@@ -2365,49 +2344,7 @@ export interface RoleSuggests {
 }
 
 /** One of Kettu's roles that a file holds, a plugin's or the user's own. */
-export interface YuyuRole {
-  /** What names it where a session starts as it: its own name, qualified when two share it. */
-  ref: string
-  title: string
-  description: string
-  suggests: RoleSuggests
-  origin: CommandOrigin
-}
-
-/** Skill and MCP server names a role declares in its front matter. */
-export interface RoleNeeds {
-  skills: string[]
-  mcp: string[]
-}
-
-/** Full editable/inspectable representation of a role on a host. */
-export interface EditableKettuRole {
-  /** Role reference (`<slug>` or `<qualifier>:<slug>` when duplicated). */
-  ref: string
-  /** File slug (`<slug>` from `<slug>.md` or plugin resource name). */
-  slug: string
-  title: string
-  description: string
-  suggests: RoleSuggests
-  needs: RoleNeeds
-  /** Instructions Markdown body injected into sessions using this role. */
-  body: string
-  origin: CommandOrigin
-  /** Absolute file path on the host. */
-  file: string
-}
-
-/** Input to create or update a user-owned role under `marketplace/roles/<slug>.md`. */
-export interface SaveKettuRoleParams {
-  slug: string
-  /** Existing slug being updated (equal to `slug` for in-place edits, different for renames); omitted when creating a new role. */
-  previousSlug?: string
-  title: string
-  description?: string
-  suggests?: RoleSuggests
-  needs?: RoleNeeds
-  body: string
-}
+export type { EditableKettuRole, YuyuRole, RoleNeeds, SaveKettuRoleParams }
 
 /**
  * What only a prepared session carries: New session shows its options and slash commands before
@@ -2555,6 +2492,7 @@ export interface HostContract
     SideContract,
     AvatarPackContract,
     CardContract,
+    TemplateContract,
     BotRemoteHandoffContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
@@ -2851,7 +2789,7 @@ export interface HostContract
   // Returns tracked Skill last-used timestamps and recent 7-day rollbackable Skill updates.
   'market.skillUsage': { params: void; result: MarketSkillUsageResult }
   // Rolls back a recently updated Skill to its previous version on disk.
-  'market.rollBackSkill': { params: { id: string }; result: MarketSkill }
+  'market.rollBackSkill': { params: { id: string; updatedAt?: number }; result: MarketSkill }
   /** Takes back a skill removed in the last minutes, as it was, while its files are kept. */
   'market.restoreSkill': { params: { id: string }; result: MarketSkill }
   // 读取 Kettu 内置 kettu-* 技能列表、启停状态及文件内容。
@@ -2964,7 +2902,7 @@ export interface HostContract
   // arguments take and gives the server to keep; cancel removes what was staged.
   'market.bundlePrepare': { params: { id: string }; result: BundlePlan }
   // 校验并暂存本机磁盘上的 .mcpb 包，不启动进程；用户确认后走 market.bundleCommit 安装。
-  'market.bundlePrepareLocal': { params: { path: string }; result: BundlePlan }
+  'market.bundlePrepareLocal': { params: { path: string; review?: boolean }; result: BundlePlan }
   'market.bundleCommit': {
     params: { token: string; values: Record<string, string> }
     result: CatalogServer
@@ -3289,7 +3227,7 @@ export interface HostContract
   }
   // Routines: the saved prompts and their runs. See routines.
   'routines.list': { params: void; result: RoutineList }
-  'routines.create': { params: RoutineDraft; result: RoutineView }
+  'routines.create': { params: RoutineDraft & { requestId?: string }; result: RoutineView }
   'routines.update': {
     params: { routineId: string; changes: RoutineChanges; shown?: ShownPart[] }
     result: RoutineView
@@ -3757,6 +3695,10 @@ export interface HostContract
     result: WireWorkflowEntry
   }
   'workflows.remove': { params: { workflowId: string }; result: void }
+  'workflows.removeBroken': {
+    params: { workflowId: string; file: string; hash: string }
+    result: { remaining: boolean }
+  }
   // Who does a step for every task of the workflow; null goes back to Auto.
   'workflows.pin': {
     params: { workflowId: string; stepId: string; pick: StepPick | null }
@@ -3868,7 +3810,7 @@ export interface HostContract
     }
     result: TaskView
   }
-  // Lets a step that waits for the user go on.
+  // Lets a step that waits for the user, or is held by them, go on.
   'tasks.retry': { params: { taskId: string; stepId: string; note?: string }; result: TaskView }
   // 清除失效或卡死的异步待答标志并唤醒当前步骤续报（兜底 KR-P4SZS2）。
   'tasks.clearAsking': { params: { taskId: string; roundId: string }; result: TaskView }
@@ -4839,7 +4781,7 @@ export interface HostContract
     params: { path: string; text: string; version: string | null }
     result: FileWritten
   }
-  'fs.mkdir': { params: { path: string }; result: void }
+  'fs.mkdir': { params: { path: string; parent?: string }; result: void }
   'fs.rename': { params: { from: string; to: string }; result: void }
   'fs.delete': { params: { paths: string[]; permanently?: boolean }; result: void }
   // `path` as the thread writes it: absolute, `~/`, a `file:` URI, or relative to `projectPath`,
@@ -5270,7 +5212,12 @@ export interface HostContract
   'memory.get': { params: { scope: MemoryScope; id: string }; result: MemoryEntry | null }
   // Writes the user's entry: a new one when `id` is null, else that entry changed.
   'memory.save': {
-    params: { scope: MemoryScope; id: string | null; draft: MemoryDraft }
+    params: {
+      scope: MemoryScope
+      id: string | null
+      draft: MemoryDraft
+      expectedFingerprint?: string
+    }
     result: MemoryEntry
   }
   'memory.remove': { params: { scope: MemoryScope; id: string }; result: void }
@@ -5605,6 +5552,7 @@ export interface HostContract
     result: MigrationPlanPreview
   }
   'migration.apply': { params: MigrationApplyParams; result: MigrationApplyResult }
+  'migration.cancelApply': { params: MigrationCancelApplyParams; result: { cancelled: boolean } }
 }
 
 export type HostMethod = keyof HostContract
@@ -6057,6 +6005,7 @@ export const HOST_METHODS = [
   'bots.readAvatar',
   ...AVATAR_PACK_METHODS,
   ...(MARKETPLACE_CARDS ? CARD_METHODS : []),
+  ...(MARKETPLACE_TEMPLATES ? TEMPLATE_METHODS : []),
   ...BOT_REMOTE_HANDOFF_METHODS,
   'bots.detachSession',
   'bots.copyAsMySession',
@@ -6103,6 +6052,7 @@ export const HOST_METHODS = [
   'workflows.keepMine',
   'workflows.undoApprove',
   'workflows.remove',
+  'workflows.removeBroken',
   'workflows.pin',
   'workflows.setEnabled',
   'workflows.settings',
@@ -6435,6 +6385,7 @@ export const HOST_METHODS = [
   'migration.cancelScan',
   'migration.inspectOffline',
   'migration.apply',
+  'migration.cancelApply',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
@@ -6537,6 +6488,8 @@ export type HostEvent =
   | PluginPlatformEvent // what only the platform's pages, jobs and first-use permissions say
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again
   | { type: 'cards.changed' } // The cards for replies changed; a view of them reads them again
+  | { type: 'botTemplates.changed' } // The downloaded Bot templates changed
+  | { type: 'roles.changed' } // The host's roles (user or Marketplace) changed
   // A server's sign-in changed; `loginId` and `error` close a Connect the window started.
   | {
       type: 'market.connectionChanged'

@@ -57,6 +57,7 @@ import {
   resolveHomeMessagePrimary,
   resolveHomeMessageSentFeedback,
   sendAnswer,
+  actionableTaskNeeds,
   taskNeedKey,
   textShownWhole,
 } from '@yuyu/kit';
@@ -297,7 +298,7 @@ export struct YuyuInboxDetailPage {
     }
     if (need?.task !== undefined) {
       const view = this.store.taskViewFor(need.hostId, need.task.id);
-      const stepNeed = view !== undefined && view.needs.length > 0 ? view.needs[0] : undefined;
+      const stepNeed = view !== undefined ? actionableTaskNeeds(view)[0] : undefined;
       if (stepNeed !== undefined) {
         return { key: `${need.id}\n${taskNeedKey(stepNeed)}`, answers: [], loading: false, waitsAfterAnswer: true };
       }
@@ -1336,8 +1337,13 @@ export struct YuyuInboxDetailPage {
     if (item.kind === 'message' && item.inboxItem !== undefined) {
       this.submitting = true;
       try {
-        await this.store.laterAgentInbox(item.hostId, item.inboxItem.id, undefined, this.checkFor(item));
-        this.store.showToast(s.toastMovedToEnd);
+        const id = item.inboxItem.id;
+        // A newer report can keep the sender in place when an older hand-off is deferred.
+        const position = (): number => this.store.inboxThreads().findIndex(row =>
+          row.hostId === item.hostId && row.allItems.some(message => message.id === id));
+        const before = position();
+        await this.store.laterAgentInbox(item.hostId, id, undefined, this.checkFor(item));
+        this.store.showToast(before >= 0 && position() > before ? s.toastMovedToEnd : s.tagDeferred);
         this.advanceAfterResolve(item.key);
       } catch (err) {
         this.store.showToast(rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).requestFailed, item.hostName));

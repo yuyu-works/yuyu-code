@@ -7,7 +7,7 @@ import {
   Timer02Icon,
   UserSwitchIcon,
 } from '@hugeicons/core-free-icons'
-import { AnimatePresence, motion } from 'motion/react'
+import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { harnessOf, type AgentId } from '@shared/agents'
 import type { PendingProviderSwitch, ProviderDownNoticeState } from '@shared/agent-providers'
@@ -15,6 +15,7 @@ import { CACHE_NOTICE_MIN_TOKENS, type PromptCacheDrop } from '@shared/prompt-ca
 import { Trans } from '@renderer/components/trans'
 import { Button } from '@renderer/components/ui/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { VisitPresence } from '@renderer/features/split/each-visit'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { tokens, usd } from '@renderer/lib/format'
 import { fadeExit, glide } from '@renderer/lib/motion'
@@ -550,7 +551,7 @@ export const ComposerNotices = memo(function ComposerNotices({
   onDismissSendUnsure: () => void
 }) {
   return (
-    <AnimatePresence initial={false}>
+    <VisitPresence initial={false}>
       {sharedAccount ? (
         <SharedAccountNotice key="shared-account" {...sharedAccount} />
       ) : geminiTrustPrompt && harnessOf(agentId) === 'gemini' ? (
@@ -590,6 +591,6 @@ export const ComposerNotices = memo(function ComposerNotices({
           onDismiss={onDismissSendUnsure}
         />
       ) : null}
-    </AnimatePresence>
+    </VisitPresence>
   )
 })

@@ -255,6 +255,7 @@ describe('remote host artifact list errors and targeted retry', () => {
       },
     )
     try {
+      useArtifactsStore.setState({ hidden: new Set([ART_ERASED]) })
       artifactsAccountChanged()
       artifactsHostOpened(REMOTE_HOST)
       retryArtifacts(REMOTE_HOST)
@@ -262,6 +263,7 @@ describe('remote host artifact list errors and targeted retry', () => {
       const state = useArtifactsStore.getState()
       expect(state.hostsRead).toContain(REMOTE_HOST)
       expect(state.hidden.has(ART_A)).toBe(true)
+      expect(artifactStanding(state, ART_ERASED)).toBe('hidden')
       expect(state.remoteLists.get(REMOTE_HOST)).toEqual({
         list: [live],
         deleted: [deleted],

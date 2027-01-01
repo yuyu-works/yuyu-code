@@ -41,6 +41,8 @@ struct FilePreview: View {
   @State private var downloading = false
   @State private var downloadProgress: Double?
   @State private var downloadError: String?
+  /// The file changed on the host while it was read, for the page or to share.
+  @State private var retry: Retry?
   @State private var sharingFile: SharedFileItem?
   /// Retries the initial load under the structured `.task` lifecycle when "Try again" is tapped.
   @State private var loadAttempt = 0
@@ -64,6 +66,11 @@ struct FilePreview: View {
   private struct LoadKey: Equatable {
     let target: FileTarget
     let attempt: Int
+  }
+
+  private struct Retry {
+    let sharing: Bool
+    let message: String
   }
 
   private nonisolated struct RenderedPreviewBody: Sendable {
@@ -188,6 +195,18 @@ struct FilePreview: View {
         .progressViewStyle(.dots)
       }
       .failureAlert($downloadError)
+      .alert(
+        "Couldn't read file",
+        isPresented: Binding(get: { retry != nil }, set: { if !$0 { retry = nil } }),
+        presenting: retry
+      ) { retry in
+        Button("Retry") {
+          if retry.sharing { Task { await downloadAndShare() } } else { loadAttempt &+= 1 }
+        }
+        Button("Cancel", role: .cancel) {}
+      } message: { retry in
+        Text(retry.message)
+      }
       .navigationDestination(isPresented: $showingChanges) {
         SingleFileDiffDestination(
           host: host, projectPath: projectPath, path: target.path,
@@ -392,6 +411,7 @@ struct FilePreview: View {
     renderCoordinator.reset(path: path)
     state = .loading
     blocks = nil
+    retry = nil
     do {
       switch try await host.client.readFile(projectPath, path: path) {
       case .text(_, let size, let text, let version, let editable):
@@ -478,6 +498,7 @@ struct FilePreview: View {
           } catch let error as HostRequestError where error.unknownMethod {
             state = .failed(host.words(for: error) ?? error.localizedDescription)
           } catch {
+            offerRetry(after: error, sharing: false)
             state = .downloadable(
               icon: .pdf,
               title: Text(verbatim: FilePath.name(path)),
@@ -525,6 +546,7 @@ struct FilePreview: View {
         return url
       }
     } catch {
+      offerRetry(after: error, sharing: false)
       return nil
     }
     guard !Task.isCancelled else { return nil }
@@ -566,8 +588,17 @@ struct FilePreview: View {
       downloadedFile = downloaded.url
       sharingFile = SharedFileItem(url: downloaded.url, name: downloaded.name)
     } catch {
+      guard !offerRetry(after: error, sharing: true) else { return }
       downloadError = host.words(for: error) ?? error.localizedDescription
     }
+  }
+
+  /// Only a file that changed while it was read can be read again at once.
+  @discardableResult
+  private func offerRetry(after error: any Error, sharing: Bool) -> Bool {
+    guard !Task.isCancelled, let error = error as? HostRequestError, error.isFileConflict else { return false }
+    retry = Retry(sharing: sharing, message: error.localizedDescription)
+    return true
   }
 
   private func cleanupDownloadedFile() {

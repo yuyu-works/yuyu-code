@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.Velocity
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
+import com.anzhiyu.yuyucode.kit.model.desktopWheelUnitsPerDp
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import kotlin.math.abs
 import kotlin.math.max
@@ -162,18 +163,5 @@ internal class RemoteDesktopScroll(private val decay: FloatDecayAnimationSpec) {
     }
 }
 
-/** For a computer that does not say how wide its desktop is. */
-private const val USUAL_DESKTOP_WIDTH = 1920.0
-
-/**
- * How many units of the wheel a page goes by for each dp of the fingers, so that it stays under them.
- * [shownWidth] is how wide the picture of the [display] is here in dp, with its zoom.
- *
- * On a Mac a unit is a point of the desktop. Elsewhere 40 units are a notch of the wheel, which is about
- * 100 pixels.
- */
-internal fun wheelUnitsPerDp(display: RemoteDesktopDisplay?, shownWidth: Float, mac: Boolean): Double {
-    if (!(shownWidth >= 1f)) return 0.0
-    val width = display?.let { it.width / it.scaleFactor }?.takeIf { it in 100.0..32_768.0 } ?: USUAL_DESKTOP_WIDTH
-    return width / shownWidth * if (mac) 1.0 else 0.4
-}
+internal fun wheelUnitsPerDp(display: RemoteDesktopDisplay?, shownWidth: Float, mac: Boolean): Double =
+    desktopWheelUnitsPerDp(display, shownWidth, mac)

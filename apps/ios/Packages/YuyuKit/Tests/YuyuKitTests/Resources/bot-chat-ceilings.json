@@ -1,0 +1,34 @@
+[
+  {
+    "name": "legacy host",
+    "bot": {"id":"b","name":"Dev","channels":{"plugin:tg:bot":{"enabled":true,"maxLevel":"full"}}},
+    "readOnly": false
+  },
+  {
+    "name": "channel on hold",
+    "bot": {"id":"b","name":"Dev","channels":{"plugin:tg:bot":{"enabled":true,"maxLevel":"full","access":{"owner":"act"}}},
+      "grantHolds":[{"kind":"channel","channelKey":"plugin:tg:bot","was":"write"}]},
+    "readOnly": true
+  },
+  {
+    "name": "hold removed",
+    "bot": {"id":"b","name":"Dev","channels":{"plugin:tg:bot":{"enabled":true,"maxLevel":"full","access":{"owner":"act"}}},"grantHolds":[]},
+    "readOnly": false
+  },
+  {
+    "name": "owner asks",
+    "bot": {"id":"b","name":"Dev","channels":{"plugin:tg:bot":{"enabled":true,"maxLevel":"full","access":{"owner":"ask","member":"act"}}}},
+    "readOnly": true
+  },
+  {
+    "name": "owner ignored",
+    "bot": {"id":"b","name":"Dev","channels":{"plugin:tg:bot":{"enabled":true,"maxLevel":"full","access":{"owner":"ignore"}}}},
+    "readOnly": true
+  },
+  {
+    "name": "different channel and role",
+    "bot": {"id":"b","name":"Dev","channels":{"plugin:tg:bot":{"enabled":true,"maxLevel":"full","access":{"owner":"act","member":"ask"}}},
+      "grantHolds":[{"kind":"channel","channelKey":"plugin:tg:bot2"},{"kind":"webhook","webhookId":"plugin:tg:bot"}]},
+    "readOnly": false
+  }
+]

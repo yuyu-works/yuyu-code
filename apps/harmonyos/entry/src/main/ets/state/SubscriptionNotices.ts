@@ -125,6 +125,10 @@ export class SubscriptionInbox {
     return !withdraw;
   }
 
+  holds(hostId: string): boolean {
+    return this.waiting.get(hostId)?.event !== undefined;
+  }
+
   confirmed(hostId: string, requestId?: number): HostWireEvent | undefined {
     const pending = this.waiting.get(hostId);
     if (!pending || (pending.requestId !== undefined && (requestId === undefined || requestId < pending.requestId))) {

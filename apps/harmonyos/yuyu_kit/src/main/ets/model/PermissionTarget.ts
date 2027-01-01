@@ -742,16 +742,42 @@ function legacyTargetLine(target: PermissionTarget, legacyTitle: string): string
   return `${line} · ${detailLine(target.detail)}`;
 }
 
+// Check the original input before the one-line preview normalizes whitespace.
+const OVERVIEW_CONTROL = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+
+function overviewColumns(text: string): number {
+  let width = 0;
+  for (let i = 0; i < text.length && width <= TARGET_LINE_UNITS; i++) {
+    const c = text.codePointAt(i) ?? 0;
+    if (c > 0xffff) i++;
+    width += (c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0x24f) ? 1 : 2;
+  }
+  return width;
+}
+
 /**
  * Whether a place with one line may allow the request: `permissionTargetLine` shows all of it, it is short,
  * and it is one step or one file. The computer has the same rule for the notifications it sends.
  */
 export function permissionFitsLine(
-  permission: PermissionRequest, folder: string = '', layout: 'line' | 'batch' = 'line',
+  permission: PermissionRequest, folder: string = '', layout: 'line' | 'batch' | 'overview' = 'line',
 ): boolean {
   if (permission.mustAsk || permission.commandInput !== undefined || !permissionArrivedWhole(permission)) return false;
   const target = permissionTarget(permission, folder);
   if (target.missing || target.inputMissing) return false;
+  if (layout === 'overview') {
+    const original = target.kind === 'tool' ? permission.title : target.text;
+    // The host indents Claude's single-path object. Only ignore that exact serialization.
+    const formattedRead = permission.toolKind === 'read' && permission.locationPaths?.length === 1 &&
+      permission.rawInput === JSON.stringify({ file_path: permission.locationPaths[0] }, null, 2);
+    if (permission.description || permission.summary || target.detail.length > 0 || target.text.includes(' '.repeat(16)) ||
+      (!formattedRead && OVERVIEW_CONTROL.test(permission.rawInput ?? '')) || OVERVIEW_CONTROL.test(permission.command ?? '') ||
+      OVERVIEW_CONTROL.test(permission.filePath ?? '') || permission.locationPaths?.some(path => OVERVIEW_CONTROL.test(path)) ||
+      OVERVIEW_CONTROL.test(original) || overviewColumns(original) > TARGET_LINE_UNITS) return false;
+    if (original !== target.text && (OVERVIEW_CONTROL.test(target.text) ||
+      overviewColumns(target.text) > TARGET_LINE_UNITS)) return false;
+  }
+  const measure = layout === 'overview' ? overviewColumns : widthUnits;
   const text = lineSource(target.text);
   if (target.kind === 'command' && SEVERAL_STEPS.test(text)) return false;
   if (target.kind !== 'tool' && target.detail.length > 0) return false;
@@ -759,15 +785,15 @@ export function permissionFitsLine(
   const raw = permissionTargetLine(target, true, 'raw');
   const limit = layout === 'batch' && target.kind === 'command' && raw === text
     ? BATCH_COMMAND_UNITS : TARGET_LINE_UNITS;
-  if (widthUnits(raw) > limit) return false;
+  if (measure(raw) > limit) return false;
   if (target.legacyTitle !== undefined) {
     // Legacy titles can expand into escape marks. Check the whole spelling before the preview cuts it,
     // then the actual line including its input and any line-count prefix (longer in English).
-    if (widthUnits(visibleText(target.legacyTitle)) > TARGET_LINE_UNITS) return false;
-    if (widthUnits(legacyTargetLine(target, target.legacyTitle)) > TARGET_LINE_UNITS) return false;
+    if (measure(visibleText(target.legacyTitle)) > TARGET_LINE_UNITS) return false;
+    if (measure(legacyTargetLine(target, target.legacyTitle)) > TARGET_LINE_UNITS) return false;
   }
-  if (widthUnits(permissionTargetLine(target, true)) > limit) return false;
-  if (widthUnits(permissionTargetLine(target, false)) > limit) return false;
+  if (measure(permissionTargetLine(target, true)) > limit) return false;
+  if (measure(permissionTargetLine(target, false)) > limit) return false;
   return true;
 }
 

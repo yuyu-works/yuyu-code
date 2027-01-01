@@ -2,9 +2,9 @@
 // (Discover, the kinds, search results, Installed, Publish and the pages of single things). All of it
 // shares one host scope, which follows only the app's computer picker, and the Add dialog.
 
-import { MARKET_REPLY_CARDS } from './market-kinds'
+import { hiddenMarketTab } from './market-kinds'
 import './market-styles'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import {
@@ -12,7 +12,11 @@ import {
   tabToSearchKind,
   type DiscoverSearchKind,
 } from '@shared/marketplace-discover'
-import { isPublishedReadyForAccount, reviewVersions } from '@shared/market-publish'
+import {
+  isPublishableKind,
+  isPublishedReadyForAccount,
+  reviewVersions,
+} from '@shared/market-publish'
 import { marketplaceCatalogEnabled } from '@shared/settings'
 import { css as integrationsCss } from '@renderer/components/affect/integrations'
 import { css as generalCss } from '@renderer/components/affect/settings-general'
@@ -45,6 +49,7 @@ import { InstalledView, YourListingsPage } from './lazy-views'
 import { Directory } from './directory'
 import { useAttentionSummary } from './hooks'
 import { useLinkHeld } from './link-held'
+import { readListMemory, useListMemory } from './list-memory'
 import { SkillSheetHost } from './skill-sheet'
 import { BotAvatarChooserHost } from './bot-avatar-chooser'
 import { useMarketAddController } from './market-add-host'
@@ -107,7 +112,13 @@ export default function MarketplacePage({
     <HostScopeContext.Provider value={scope}>
       <AgentMarkHost.Provider value={scope.hostId}>
         <MarketplaceScopeContext.Provider value={scopeInfo}>
-          <MarketplaceShell item={item} tab={tab} subtab={subtab} hostId={hostId} from={from} />
+          <MarketplaceShell
+            item={hiddenMarketTab(tab) ? null : item}
+            tab={hiddenMarketTab(tab) ? 'all' : tab}
+            subtab={subtab && hiddenMarketTab(subtab) ? 'all' : subtab}
+            hostId={hostId}
+            from={from}
+          />
         </MarketplaceScopeContext.Provider>
       </AgentMarkHost.Provider>
     </HostScopeContext.Provider>
@@ -221,11 +232,9 @@ function MarketplaceShell({
 
   const listingsNeeds = useMemo(() => {
     if (!isPublishedReadyForAccount(hostAccount, published)) return 0
-    let count = published.drafts.filter(
-      (draft) => MARKET_REPLY_CARDS || draft.manifest.kind !== 'card',
-    ).length
+    let count = published.drafts.filter((draft) => isPublishableKind(draft.manifest.kind)).length
     for (const listing of published.mine?.listings ?? []) {
-      if (!MARKET_REPLY_CARDS && listing.kind === 'card') continue
+      if (listing.kind !== 'plugin' && !isPublishableKind(listing.kind)) continue
       for (const version of reviewVersions(listing)) {
         if (version.status === 'refused') count += 1
       }
@@ -244,14 +253,11 @@ function MarketplaceShell({
   const query = useMarketplaceStore((s) => s.query)
   const searching = query.trim().length > 0
   const reading = useMarketplaceStore((s) => s.catalogLoading || s.skillsLoading)
-  const [searchScopeState, setSearchScopeState] = useState<{
-    hostId: string | null
-    kind: DiscoverSearchKind
-  } | null>(null)
-  const scopedSearchKind =
-    searching && searchScopeState && searchScopeState.hostId === scope.hostId
-      ? searchScopeState.kind
-      : null
+  const [savedSearchScope, setSavedSearchScope] = useListMemory<DiscoverSearchKind | null>(
+    'search.scope',
+    null,
+  )
+  const scopedSearchKind = searching ? savedSearchScope : null
   const activeSearchScope: DiscoverSearchKind = searching
     ? (scopedSearchKind ?? tabToSearchKind(tab))
     : tabToSearchKind(tab)
@@ -262,37 +268,38 @@ function MarketplaceShell({
       if (state.query || state.pluginFilter !== 'all') {
         useMarketplaceStore.setState({ query: '', pluginFilter: 'all' })
       }
-      setSearchScopeState(null)
+      setSavedSearchScope(null)
       setMarketplaceTab(nextTab)
     },
-    [useMarketplaceStore],
+    [setSavedSearchScope, useMarketplaceStore],
   )
 
   const handleSearchChange = useCallback(
     (next: string) => {
       const prev = useMarketplaceStore.getState().query
-      setSearchScopeState((current) => {
-        const currentKind = current && current.hostId === scope.hostId ? current.kind : null
-        const resolved = nextSearchKindOnQueryChange(prev, next, currentKind, tab)
-        return resolved ? { hostId: scope.hostId, kind: resolved } : null
-      })
+      const currentKind = readListMemory<DiscoverSearchKind | null>(
+        scope.hostId,
+        'search.scope',
+        null,
+      )
+      const resolved = nextSearchKindOnQueryChange(prev, next, currentKind, tab)
+      setSavedSearchScope(resolved)
       useMarketplaceStore.setState({ query: next })
       if (item !== null && next.trim().length > 0) {
         setMarketplaceTab(tab)
       }
     },
-    [item, scope.hostId, tab, useMarketplaceStore],
+    [item, scope.hostId, setSavedSearchScope, tab, useMarketplaceStore],
   )
 
   const handleSearchKindChange = useCallback(
     (nextKind: DiscoverSearchKind) => {
-      setSearchScopeState({ hostId: scope.hostId, kind: nextKind })
+      setSavedSearchScope(nextKind)
     },
-    [scope.hostId],
+    [setSavedSearchScope],
   )
 
   useEffect(() => {
-    if (!MARKET_REPLY_CARDS && tab === 'cards' && item === null) setMarketplaceTab('all')
     if (
       ((!publishing && hostAccount !== undefined) || cloudOff) &&
       tab === 'published' &&
@@ -319,7 +326,12 @@ function MarketplaceShell({
       pluginFilter,
     } = useMarketplaceStore.getState()
     // An item opened from the results comes back under its own kind's tab; the results are the same.
-    const place = currentQuery.trim() ? `search:${activeSearchScope}` : `${tab}|${subtab ?? ''}`
+    const list = `${tab}.${tab === 'plugins' ? pluginFilter : 'all'}`
+    const filter = readListMemory<string | null>(scope.hostId, `${list}.filter`, null) ?? ''
+    const maker = readListMemory<string | null>(scope.hostId, `${list}.maker`, null) ?? ''
+    const place = currentQuery.trim()
+      ? `search:${activeSearchScope}`
+      : `${tab}|${subtab ?? ''}|${filter}|${maker}`
     return `${scope.hostId ?? ''}|dir|${place}|${currentQuery}|${skillPublisher}|${pluginRuntime}|${pluginSort}|${pluginFilter}`
   }
 
@@ -443,6 +455,7 @@ function MarketplaceShell({
           showPublishing={publishing && !cloudOff}
           disabled={chosenOffline}
           installedNeeds={summary.attentionCount}
+          installedUpdates={summary.updateCount}
           publishNeeds={signedIn ? listingsNeeds + (unanswered ?? 0) : 0}
           onAdd={() => addController.openAdd()}
           onPrefetchInstalled={prefetchInstalled}
@@ -476,7 +489,7 @@ function MarketplaceShell({
               ) : searching ? (
                 <Directory
                   key="search"
-                  tab={!MARKET_REPLY_CARDS && tab === 'cards' ? 'all' : tab}
+                  tab={tab}
                   subtab={subtab ?? lastInstalledTab}
                   forceSearch
                   searchKind={activeSearchScope}
@@ -490,7 +503,7 @@ function MarketplaceShell({
               ) : (
                 <Directory
                   key={scope.hostId ?? 'local'}
-                  tab={!MARKET_REPLY_CARDS && tab === 'cards' ? 'all' : tab}
+                  tab={tab}
                   subtab={subtab ?? lastInstalledTab}
                   searchKind={activeSearchScope}
                   onSearchKindChange={handleSearchKindChange}

@@ -326,6 +326,22 @@ async function expectRefused({ vault, here, conflict }: Omit<Conflicted, 'other'
 }
 
 describe('keeping both versions of a sync conflict (#9723)', () => {
+  it('returns the current skill conflict for a choice of an older remote version', async () => {
+    const { here, other, conflict } = await conflicted('skills')
+    other.set(ITEMS.skills('new remote draft'))
+    await other.service.syncNow()
+    const { conflicts } = await here.service.syncNow()
+    const latest = conflicts.find((c) => c.domain === 'skills')!
+    expect(latest.remotePreview).not.toEqual(conflict.remotePreview)
+    const writes = here.applied.length
+    const stale = await here.service.resolveConflict({ id: conflict.id, strategy: 'remote' })
+    expect.soft(here.applied).toHaveLength(writes)
+    expect(stale.conflicts).toEqual([latest])
+    const settled = await here.service.resolveConflict({ id: latest.id, strategy: 'remote' })
+    expect(settled.conflicts).toEqual([])
+    expect(here.applied).toHaveLength(writes + 1)
+  })
+
   it.each(DOMAINS.filter((domain) => !KEEPS_BOTH.some((kept) => kept === domain)))(
     'is not offered for %s, and refused without losing either version',
     async (domain) => {

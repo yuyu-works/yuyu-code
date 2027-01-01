@@ -5,6 +5,7 @@
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import { classifyTurnError } from '@shared/plan-limits'
 import { isAgySessionLoadFallbackError } from './acp/agy-session-load-fallback'
+import { DoubaoModeRefused } from './acp/doubao-mode'
 import { AgentRequestError } from './connection'
 import { HostError } from './errors'
 import { t } from './i18n'
@@ -71,6 +72,7 @@ const SAYS_MISSING: Partial<Record<HarnessId, (said: Said) => boolean>> = {
 export function resumeFailure(agentId: AgentId, sessionId: string, error: unknown): ResumeFailure {
   // Kettu's own refusals, such as an agent that did not start, say nothing of the session.
   if (error instanceof HostError) return 'temporary'
+  if (error instanceof DoubaoModeRefused && harnessOf(agentId) === 'doubao') return 'missing'
   const request = error instanceof AgentRequestError ? error : null
   if (request && request.kind !== 'agent_error') return 'temporary'
   if (harnessOf(agentId) === 'antigravity' && isAgySessionLoadFallbackError(error)) {
@@ -106,6 +108,7 @@ const OTHER_NOT_FOUND = /\bresource not found\s*:\s*(?!["'`(]*<id>)\S/i
  */
 export function sessionGone(agentId: AgentId, sessionId: string, error: unknown): boolean {
   if (!(error instanceof AgentRequestError)) return false
+  if (error instanceof DoubaoModeRefused && harnessOf(agentId) === 'doubao') return true
   if (harnessOf(agentId) === 'antigravity' && isAgySessionLoadFallbackError(error)) return false
   const failure = resumeFailure(agentId, sessionId, error)
   if (failure === 'temporary') return false

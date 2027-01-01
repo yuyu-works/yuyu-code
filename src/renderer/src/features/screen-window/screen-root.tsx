@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { ScreenHandover } from '@shared/screen-window'
 import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
 import { hasCaptionButtons, isMac } from '@renderer/lib/platform'
+import { registerScreenWindowHost } from '@renderer/stores/remote-desktop-return'
 import {
   markHandBack,
   mergeWindowChoice,
@@ -70,6 +71,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
   const giveBack = useCallback(() => {
     const session = useRemoteDesktopSessionsStore.getState().byKey[key]
     if (session?.lastFrameDataUrl) screenApi.screen.saveLastFrame(session.lastFrameDataUrl)
+    const quality = session ? session.quality : target.quality
     screenApi.screen.giveBack({
       hostId,
       hostName,
@@ -77,7 +79,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
         ? remoteDesktopHandover(session)
         : { mode: target.mode, watchOnly: target.watchOnly, choiceAt: target.choiceAt }),
       displayIndex: session?.activeDisplayIndex,
-      quality: session?.quality ?? target.quality,
+      ...(quality ? { quality } : {}),
       routeKind: session?.routeKind ?? target.routeKind,
     })
   }, [hostId, hostName, key, target])
@@ -89,6 +91,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
       ),
     [hostId],
   )
+  useEffect(() => registerScreenWindowHost(hostId, screenApi.screen.onHostOnline), [hostId])
   useEffect(() => screenApi.screen.onHandBack((intent) => markHandBack(hostId, intent)), [hostId])
 
   const attach = useMemo(
@@ -96,7 +99,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
       initialMode: target.mode,
       displayIndex: target.displayIndex,
       additional: target.additional,
-      quality: target.quality,
+      ...(target.quality ? { quality: target.quality } : {}),
       handover: true,
       watchOnly: target.watchOnly,
       choiceAt: target.choiceAt,
@@ -122,6 +125,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
             screenApi.screen.close()
           },
         }}
+        reconnectHint="automatic"
         onThumbnail={sendLastFrame}
         barEnd={
           hasCaptionButtons && (

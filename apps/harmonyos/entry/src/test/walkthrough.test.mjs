@@ -232,7 +232,9 @@ test('pairing and welcome paste buttons use opaque backgrounds in light and dark
   const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', kit);
   const deps = { ...parts, ...load('theme/SystemTabletStrings.ets'), ...load('theme/Typography.ets') };
   const { PairingSheet } = load('pages/PairingSheet.ets', { ...deps, canScanQr: () => true });
-  const { WelcomeView } = load('pages/WelcomeView.ets', { ...deps, emptyNotificationSnapshot: () => ({}) });
+  const { WelcomeView } = load('pages/WelcomeView.ets', {
+    ...deps, emptyAccountComputers: () => ({ status: 'loading', computers: [] }), emptyNotificationSnapshot: () => ({}),
+  });
   for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
     const props = {
       palette, isDark: palette === DARK_PALETTE, strings: parts.stringsFor('zh-CN'),

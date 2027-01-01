@@ -1,33 +1,35 @@
 // Shared models, runtime validators, and binary/JSON stream codecs for Remote Desktop.
 // Uses only cross-platform standard primitives declared in `runtime.d.ts`.
 
+import {
+  AUDIO_MUTE,
+  parseMuteRequest,
+  type MuteRequest,
+  type MuteStatus,
+} from './remote-desktop-mute'
 import type {
   RemoteDesktopPrivacyChanged,
   RemoteDesktopPrivacyNoticeCode,
   RemoteDesktopSetPrivacy,
 } from './remote-desktop-privacy'
-import type { RemoteDesktopNoticeCode } from './remote-desktop-notices'
+import type { RemoteDesktopNotice, RemoteDesktopNoticeCode } from './remote-desktop-notices'
 import type { CursorImage, CursorState } from './remote-desktop-cursor'
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
 import type { SettingsFile } from './settings'
+import { parseFileAction, type FileAction, type FileStatus } from './remote-desktop-files'
 import {
   parseClipboardPart,
+  parseClipboardTarget,
   type RemoteDesktopClipboardPart,
-  type RemoteDesktopOwnClipboard,
+  type PageClipboard,
 } from './remote-desktop-clipboard'
 import { wholeJson } from './whole-text'
 
-/**
- * What its channels between computers, and its program's handshake, go by. It was a plugin once, and
- * older apps and phones still ask for it by that plugin's id.
- */
+/** Stable channel identity retained for older viewers. */
 export const REMOTE_DESKTOP_ID = 'sh.kettu.remote-desktop' as const
 
-/**
- * The version of the protocol with its program, in the initial `kettu.handshake` stdio frame.
- * Distinct from `PLUGIN_STREAM_BUS_PROTOCOL_VERSION` (1) and `REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION` (1).
- */
+/** Handshake version, independent of the Stream Bus and video versions. */
 export const REMOTE_DESKTOP_IPC_PROTOCOL_VERSION = 4
 
 /** Stream Bus / Data Lane logical channel for bidirectional length-prefixed UTF-8 JSON control. */
@@ -109,16 +111,16 @@ export const REMOTE_DESKTOP_MOUSE_ACTIONS = ['down', 'up', 'click', 'doubleClick
 export const REMOTE_DESKTOP_MAX_CLICKS = 9
 /** Takes `clicks` on a `mouseButton` event. */
 export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks'
-/**
- * What this host passes on to a plugin that names it in `rd.ready`. A viewer sends nothing named
- * here before the host has answered with it. Never rename or drop an entry.
- */
+/** Send only negotiated capabilities. Never remove or rename published entries. */
 export const REMOTE_DESKTOP_CAPABILITIES = [
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
   'input.sideButtons',
   'input.zoom',
   'cursor.image',
   'video.rate',
+  'audio.capture',
+  'audio.listen',
+  AUDIO_MUTE,
 ] as const
 /**
  * A host names this in `welcome.features` when it reads `replaces` on an open request, over RPC and
@@ -128,6 +130,7 @@ export const REMOTE_DESKTOP_CAPABILITIES = [
  */
 export const REMOTE_DESKTOP_REPLACES_FEATURE = 'remote-desktop-replaces'
 export const REMOTE_DESKTOP_MEDIA_FEATURE = 'remote-desktop-media'
+export const MEDIA_ACK_INTERVAL_MS = 500
 export type RemoteDesktopMouseAction = (typeof REMOTE_DESKTOP_MOUSE_ACTIONS)[number]
 
 export const REMOTE_DESKTOP_KEY_ACTIONS = ['down', 'up', 'press'] as const
@@ -448,6 +451,7 @@ export const REMOTE_DESKTOP_CONTROL_FROM = 'session.controlFrom'
 
 /** Control messages sent from viewer to host over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopViewerToHostControl =
+  | MuteRequest
   | RemoteDesktopSetPrivacy
   | { type: 'input'; event: RemoteDesktopInputEvent }
   | { type: 'input.releaseAll' }
@@ -465,11 +469,15 @@ export type RemoteDesktopViewerToHostControl =
   | { type: 'session.setMode'; mode: RemoteDesktopMode; from?: string }
   | { type: 'session.setLocalCursor'; localCursor: boolean }
   | { type: 'session.takeOver' }
+  | FileAction
+  | { type: 'clipboard.target'; id: number }
+  | { type: 'clipboard.cancel' }
   | { type: 'session.ping'; id: number; sentAtMs: number }
   | RemoteDesktopClipboardPart
 
 /** Control messages sent from host to viewer over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopHostToViewerControl =
+  | MuteStatus
   | RemoteDesktopPrivacyChanged
   | {
       type: 'session.ready'
@@ -501,11 +509,7 @@ export type RemoteDesktopHostToViewerControl =
       mode: RemoteDesktopMode
       activeController: RemoteDesktopControllerInfo | null
     }
-  | {
-      type: 'notice'
-      code: RemoteDesktopNoticeCode | RemoteDesktopPrivacyNoticeCode
-      message: string
-    }
+  | ({ type: 'notice' } & RemoteDesktopNotice<RemoteDesktopPrivacyNoticeCode>)
   | ({ type: 'session.stats' } & RemoteDesktopSessionStats)
   | {
       type: 'session.closed'
@@ -520,10 +524,14 @@ export type RemoteDesktopHostToViewerControl =
     }
   | RemoteDesktopClipboardPart
   /** Something was copied there that is too long to be carried over. */
+  | FileStatus
   | { type: 'clipboard.long' }
+  | { type: 'clipboard.image'; status: 'large' | 'stored' | 'pasted'; id?: number }
 
 /** Control messages sent from the Remote Desktop program to host over `rd/control`. */
 export type RemoteDesktopPluginToHostControl =
+  | { type: 'capture.paused'; reason: 'locked' | 'unlocked' | 'sleep' | 'interrupted' | 'waiting' }
+  | { type: 'capture.resumed'; seq: number; locked: boolean }
   | {
       type: 'session.ready'
       viewerId: string
@@ -712,12 +720,7 @@ export type RemoteDesktopEvent =
       mode: RemoteDesktopMode
       activeController: RemoteDesktopControllerInfo | null
     }
-  | {
-      type: 'remoteDesktop.notice'
-      viewerId: string
-      code: RemoteDesktopNoticeCode
-      message: string
-    }
+  | ({ type: 'remoteDesktop.notice'; viewerId: string } & RemoteDesktopNotice)
   | {
       type: 'remoteDesktop.stats'
       viewerId: string
@@ -798,8 +801,13 @@ export interface RemoteDesktopBinaryViewerOpenParams extends RemoteDesktopOpenPa
   nodeDeclined?: boolean
 }
 
+export type { ViewerAudioPacket } from './remote-desktop-audio'
+
 /** Messages flowing from the binary viewer bridge (`remote-host` or `WebDataLane`) to the viewer UI. */
 export type RemoteDesktopViewerInbound =
+  | import('./remote-desktop-audio').ViewerAudioEvent
+  | import('./remote-desktop-clip-lane').ClipEvent
+  | { type: 'clip.written'; serial: number; ok: boolean; withdrawn?: boolean }
   | { type: 'rd-consent'; nodeName: string }
   | {
       type: 'phase'
@@ -810,7 +818,12 @@ export type RemoteDesktopViewerInbound =
       viewerId?: string
       nodeDeclined?: boolean
     }
-  | { type: 'control'; message: RemoteDesktopHostToViewerControl }
+  | {
+      type: 'control'
+      message: RemoteDesktopHostToViewerControl
+      /** On desktop, session.ready names the window for control, not necessarily its current picture. */
+      sourceViewerId?: string
+    }
   | { type: 'video'; packet: RemoteDesktopVideoPacket }
   | { type: 'fallback-rpc'; routeKind: RemoteDesktopRouteKind }
   | { type: 'error'; error: RemoteDesktopViewerError }
@@ -823,12 +836,16 @@ export type RemoteDesktopViewerInbound =
 
 /** Messages flowing from the viewer UI to the binary viewer bridge. */
 export type RemoteDesktopViewerOutbound =
+  | { type: 'listen'; requestId?: number | undefined; on: boolean }
+  | { type: 'clip'; viewerId: string; data: Uint8Array; serial: number }
   | { type: 'rd-consent'; allow: boolean }
   | { type: 'control'; message: RemoteDesktopViewerToHostControl }
   | { type: 'close' }
 
 /** Live binary viewer session handle (raw `Uint8Array` frames, zero base64, fire-and-forget input). */
 export interface RemoteDesktopBinaryViewerHandle {
+  listen?(on: boolean, requestId?: number): void
+  writeClip?: import('./remote-desktop-clip-lane').ClipWrite
   answerConsent?(allow: boolean): void
   send(message: RemoteDesktopViewerToHostControl): void
   onMessage(listener: (message: RemoteDesktopViewerInbound) => void): () => void
@@ -852,6 +869,12 @@ export interface SystemKeys {
 
 /** Renderer bridge exposed as `window.kettu.remoteDesktop`. */
 export interface RemoteDesktopApi {
+  // Null reads either local preference. Only the window that owns the screen can write it.
+  soundPreference?(hostId: string, value: boolean | null, mute?: true): Promise<boolean | null>
+  qualityPreference?(
+    hostId: string,
+    value: RemoteDesktopQuality | null,
+  ): Promise<RemoteDesktopQuality | null>
   request<M extends RemoteDesktopMethod>(
     method: M,
     params?: RemoteDesktopParams<M>,
@@ -867,7 +890,7 @@ export interface RemoteDesktopApi {
     params?: RemoteDesktopBinaryViewerOpenParams,
   ): RemoteDesktopBinaryViewerHandle
   /** This device's clipboard, which a page in a browser may not read by itself. */
-  clipboard?: RemoteDesktopOwnClipboard
+  clipboard?: PageClipboard
   systemKeys?: SystemKeys
 }
 
@@ -1109,10 +1132,7 @@ export function isRemoteDesktopInputEvent(value: unknown): value is RemoteDeskto
   return true
 }
 
-/**
- * Validates and normalizes an untrusted viewer-to-host control message received over `rd/control`.
- * Returns `null` when the message type is unknown or required fields are malformed.
- */
+/** Invalid or unknown viewer commands are ignored. */
 export function parseRemoteDesktopViewerControl(
   value: unknown,
 ): RemoteDesktopViewerToHostControl | null {
@@ -1164,6 +1184,8 @@ export function parseRemoteDesktopViewerControl(
         value.displayIndex >= 0
         ? { type: 'session.selectDisplay', displayIndex: value.displayIndex }
         : null
+    case AUDIO_MUTE:
+      return parseMuteRequest(value.on)
     case 'session.setPrivacy':
       return typeof value.on === 'boolean' ? { type: 'session.setPrivacy', on: value.on } : null
     case 'session.setMode':
@@ -1189,6 +1211,12 @@ export function parseRemoteDesktopViewerControl(
         Number.isFinite(value.sentAtMs)
         ? { type: 'session.ping', id: value.id, sentAtMs: value.sentAtMs }
         : null
+    case 'clipboard.files':
+      return parseFileAction(value)
+    case 'clipboard.cancel':
+      return { type: 'clipboard.cancel' }
+    case 'clipboard.target':
+      return parseClipboardTarget(value)
     case 'clipboard':
       return parseClipboardPart(value)
     default:
@@ -1715,11 +1743,19 @@ function isModifierFlagActive(
 export function planRemoteDesktopKeyEvent(
   action: 'down' | 'up',
   key: RemoteDesktopKeyboardInputLike,
-  options: { mode: RemoteDesktopMode; captureShortcuts?: boolean },
+  options: { mode: RemoteDesktopMode; captureShortcuts?: boolean; pasteModifier?: 'meta' | 'ctrl' },
 ): RemoteDesktopKeyPlan {
   if (options.mode !== 'control') return { event: null, intercept: false }
   if (key.isComposing || key.keyCode === 229) return { event: null, intercept: false }
 
+  if (
+    options.pasteModifier &&
+    key.code === 'KeyV' &&
+    !key.altKey &&
+    !key.shiftKey &&
+    (options.pasteModifier === 'meta' ? key.metaKey && !key.ctrlKey : key.ctrlKey && !key.metaKey)
+  )
+    return { event: null, intercept: false }
   const captureShortcuts = options.captureShortcuts === true
   const hasSystemMod = key.metaKey || key.ctrlKey || key.altKey
   const isStandaloneSystemMod = REMOTE_DESKTOP_SYSTEM_MODIFIER_CODES.has(key.code)
@@ -1784,7 +1820,11 @@ export class RemoteDesktopKeyTracker {
   plan(
     action: 'down' | 'up',
     key: RemoteDesktopKeyboardInputLike,
-    options: { mode: RemoteDesktopMode; captureShortcuts?: boolean },
+    options: {
+      mode: RemoteDesktopMode
+      captureShortcuts?: boolean
+      pasteModifier?: 'meta' | 'ctrl'
+    },
   ): RemoteDesktopTrackedKeyPlan {
     if (options.mode !== 'control' || key.isComposing || key.keyCode === 229) {
       return { events: [], intercept: false }

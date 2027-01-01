@@ -12,9 +12,12 @@ import {
 } from 'electron'
 import type { IpcInvokeChannel, IpcInvokeResult, IpcSendContract } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
+import { isRemoteDesktopQuality, type RemoteDesktopQuality } from '@shared/remote-desktop'
+import type { HostStatus } from '@shared/remote/hosts'
 import {
   DisplayWindows,
   type DisplayAction,
+  desktopQualityKey,
   parseScreenHandover,
   parseScreenLastFrameDataUrl,
   parseScreenWindowError,
@@ -23,11 +26,12 @@ import {
   type ScreenWindowError,
   type ScreenWindowState,
 } from '@shared/screen-window'
+import type { AppState } from '../app-state'
 import { broadcast, limitBroadcasts, sendCommand, sendEvent } from '../events'
 import { liveContents } from '../live-contents'
 import { createLogger } from '../log'
 import { loadRenderer, rendererPage } from '../renderer'
-import { createScreenWindow, currentWindow, showMainWindow } from '../window'
+import { appWindows, createScreenWindow, currentWindow, showMainWindow } from '../window'
 import { openSmallWindow, prepareSmallWindow } from './small-window'
 
 const log = createLogger('screen-window')
@@ -37,15 +41,23 @@ const MIN_SIZE = { width: 480, height: 320 }
 /** How far the next window sits from the one opened before it. */
 const STEP = 28
 
+type ViewerPreferences = Pick<AppState, 'desktopSound' | 'desktopQuality'>
+
 interface Entry {
   key: string | symbol
+  qualityKey: string | null
   window: BrowserWindow
   target: ScreenHandover
   taken: boolean
   deferred: boolean
   readyToShow: boolean
   small?: BrowserWindow
+  /** Set while its computer is away, with the account that was signed in. */
+  offline?: { account?: string }
   pendingMark?: { id: string; done: () => void }
+  waiting: Set<WebContents>
+  released: PromiseWithResolvers<void>
+  closed: PromiseWithResolvers<void>
 }
 
 export class ScreenWindows {
@@ -115,7 +127,98 @@ export class ScreenWindows {
     this.displays.receive(sender, message)
   }
 
-  constructor(private readonly deps: { systemLocale: Locale }) {}
+  private readonly readers = new WeakMap<WebContents, Set<string>>()
+  private readonly qualityReaders = new WeakMap<WebContents, Map<string, string>>()
+
+  constructor(
+    private readonly deps: {
+      systemLocale: Locale
+      account?: { signedIn(): { id: string } | null }
+      remoteHost?: { readonly deviceId: string | null }
+      appState?: {
+        get(): ViewerPreferences
+        update(patch: ViewerPreferences): void
+      }
+    },
+  ) {}
+
+  private qualityKey(hostId: string) {
+    const { account, remoteHost } = this.deps
+    return desktopQualityKey(account?.signedIn()?.id, remoteHost?.deviceId, hostId)
+  }
+
+  private currentChoice(target: ScreenHandover, key: string | null) {
+    if (!target.quality || key === this.qualityKey(target.hostId)) return target
+    const next = { ...target }
+    delete next.quality
+    return next
+  }
+
+  quality(sender: WebContents, hostId: string, value: RemoteDesktopQuality | null) {
+    const state = this.deps.appState
+    const key = this.qualityKey(hostId)
+    if (!state || !key) return null
+    const entry = this.entryOf(sender)
+    if (entry) {
+      if (entry.target.hostId !== hostId || entry.qualityKey !== key) return null
+      if (value && !entry.taken) return null
+    } else {
+      if (!appWindows().some((win) => liveContents(win) === sender)) return null
+      if (value && this.byHost.get(hostId)?.taken) return null
+    }
+    const choices = state.get().desktopQuality
+    // Bind a main-window click to the identity that opened this computer.
+    if (value === null) {
+      const readers = this.qualityReaders.get(sender) ?? new Map<string, string>()
+      readers.set(hostId, key)
+      this.qualityReaders.set(sender, readers)
+      return choices?.[key] ?? null
+    }
+    if (this.qualityReaders.get(sender)?.get(hostId) !== key) return null
+    if (entry) entry.target = { ...entry.target, quality: value }
+    if (choices?.[key] !== value) state.update({ desktopQuality: { ...choices, [key]: value } })
+    return value
+  }
+
+  // Screen and main use different origins. Read only on takeover, after the
+  // outgoing player stops, so a last click in the old window is honored.
+  async sound(
+    sender: WebContents,
+    hostId: string,
+    value: boolean | null,
+    mute = false,
+  ): Promise<boolean | null> {
+    const state = this.deps.appState
+    if (!state) return null
+    const entry = this.byHost.get(hostId)
+    if (entry && liveContents(entry.window) === sender) {
+      if (value === null) await entry.released.promise
+      if (!entry.taken || entry.waiting.size || this.entryOf(sender) !== entry) return null
+    } else {
+      const main = () => appWindows().some((win) => liveContents(win) === sender)
+      if (!main()) return null
+      if (value === null && entry?.taken) {
+        await entry.closed.promise
+        if (!main() || this.byHost.get(hostId)?.taken) return null
+      } else if (entry?.taken && !entry.waiting.has(sender)) return null
+      const hosts = this.readers.get(sender) ?? new Set<string>()
+      hosts.add(hostId)
+      this.readers.set(sender, hosts)
+    }
+    const choices = state.get().desktopSound
+    const key = mute ? `mute:${hostId}` : hostId
+    if (value === null) return choices?.[key] === true
+    state.update({ desktopSound: { ...choices, [key]: value } })
+    return value
+  }
+
+  releaseSound(sender: WebContents, hostId: string, requestId: unknown): void {
+    const entry = this.byHost.get(hostId)
+    if (!entry?.taken || requestId !== entry.target.requestId || !entry.waiting.delete(sender))
+      return
+    this.readers.get(sender)?.delete(hostId)
+    if (!entry.waiting.size) entry.released.resolve()
+  }
 
   list(): ScreenWindowState[] {
     return [...this.byHost.values()].map(({ target, taken, small }) => ({
@@ -130,8 +233,23 @@ export class ScreenWindows {
     }))
   }
 
+  /** A screen can hear its own computer return, but never receives the host list. */
+  hostsChanged(hosts: readonly Pick<HostStatus, 'id' | 'connection' | 'removed'>[] | null): void {
+    const account = this.deps.account?.signedIn()?.id
+    for (const entry of this.byHost.values()) {
+      if (entry.offline?.account !== account) entry.offline = undefined
+      // A list that cannot be read for now says nothing about the computer.
+      if (!hosts) continue
+      const state = hosts.find((host) => host.id === entry.target.hostId && !host.removed)
+        ?.connection.state
+      const returned = entry.offline && state === 'online'
+      entry.offline = state === 'offline' || state === 'connecting' ? { account } : undefined
+      if (returned) sendEvent(liveContents(entry.window), 'screen-window:host-online', null)
+    }
+  }
+
   /** A handover uses its computer's slot. Other displays have independent lifetimes. */
-  open(target: ScreenHandover): void {
+  open(target: ScreenHandover, sender?: WebContents): void {
     const open = target.additional
       ? [...this.byHost.values()].find(
           ({ target: t }) =>
@@ -144,11 +262,17 @@ export class ScreenWindows {
     }
     const entry: Entry = {
       key: target.additional ? Symbol(target.hostId) : target.hostId,
+      qualityKey: this.qualityKey(target.hostId),
       window: null as unknown as BrowserWindow,
-      target,
+      target: sender
+        ? this.currentChoice(target, this.qualityReaders.get(sender)?.get(target.hostId) ?? null)
+        : target,
       taken: false,
       deferred: target.deferShow === true,
       readyToShow: false,
+      waiting: new Set(),
+      released: Promise.withResolvers<void>(),
+      closed: Promise.withResolvers<void>(),
     }
     const window = this.create(target, entry)
     entry.window = window
@@ -156,6 +280,8 @@ export class ScreenWindows {
     this.byHost.set(entry.key, entry)
     window.once('closed', () => {
       entry.pendingMark?.done()
+      entry.closed.resolve()
+      entry.released.resolve()
       this.displays.forget(contents)
       if (this.byHost.get(entry.key)?.window !== window) return
       this.byHost.delete(entry.key)
@@ -188,7 +314,7 @@ export class ScreenWindows {
       : this.byHost.get(hostId)
     if (!entry) return
     entry.pendingMark?.done()
-    if (requestId) {
+    if (requestId && !entry.taken) {
       // Retire the sender before its asynchronous close, allowing an immediate retry.
       this.byHost.delete(entry.key)
       this.changed()
@@ -202,7 +328,8 @@ export class ScreenWindows {
 
   /** What the page of `contents` is to show. */
   targetOf(contents: WebContents): ScreenHandover | null {
-    return this.entryOf(contents)?.target ?? null
+    const entry = this.entryOf(contents)
+    return entry ? this.currentChoice(entry.target, entry.qualityKey) : null
   }
 
   /** The page of `contents` is connected, so the main window lets go of the computer. */
@@ -218,7 +345,22 @@ export class ScreenWindows {
     )
       return
     entry.target = { ...entry.target, watchOnly, choiceAt }
+    if (entry.taken) return this.changed()
     entry.taken = true
+    const { hostId, requestId } = entry.target
+    for (const window of appWindows()) {
+      const reader = liveContents(window)
+      if (!reader || !this.readers.get(reader)?.has(hostId)) continue
+      entry.waiting.add(reader)
+      const gone = () => this.releaseSound(reader, hostId, requestId)
+      reader.once('destroyed', gone)
+      reader.once('render-process-gone', gone)
+      void entry.released.promise.then(() => {
+        reader.removeListener('destroyed', gone)
+        reader.removeListener('render-process-gone', gone)
+      })
+    }
+    if (!entry.waiting.size) entry.released.resolve()
     this.reveal(contents)
     this.changed()
   }
@@ -294,7 +436,10 @@ export class ScreenWindows {
     if (!entry || entry.target.additional || handover.hostId !== entry.target.hostId) return
     sendCommand({
       kind: 'show-screen',
-      handover: { ...handover, requestId: entry.target.requestId },
+      handover: {
+        ...this.currentChoice(handover, entry.qualityKey),
+        requestId: entry.target.requestId,
+      },
     })
   }
 
@@ -402,10 +547,24 @@ export function registerScreenWindowIpc(
     const id = screenHostId(value)
     if (id) screenWindows.handBackMarked(event.sender, id)
   })
+  handle('screen-window:quality', 2, ({ event }, id, value) => {
+    const hostId = screenHostId(id)
+    if (!hostId || (value !== null && !isRemoteDesktopQuality(value))) return null
+    return screenWindows.quality(event.sender, hostId, value)
+  })
+  handle('screen-window:sound', 3, ({ event }, id, value, mute) => {
+    const hostId = screenHostId(id)
+    if (!hostId || (value !== null && typeof value !== 'boolean')) return null
+    return screenWindows.sound(event.sender, hostId, value, mute === true)
+  })
+  on('screen-window:sound-released', (event, id, requestId) => {
+    const hostId = screenHostId(id)
+    if (hostId) screenWindows.releaseSound(event.sender, hostId, requestId)
+  })
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
-  on('screen-window:open', (_, value) => {
+  on('screen-window:open', (event, value) => {
     const handover = parseScreenHandover(value)
-    if (handover) screenWindows.open(handover)
+    if (handover) screenWindows.open(handover, event.sender)
   })
   on('screen-window:focus', (_, value) => {
     const hostId = screenHostId(value)

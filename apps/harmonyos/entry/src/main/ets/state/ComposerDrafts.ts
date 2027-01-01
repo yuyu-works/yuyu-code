@@ -377,8 +377,9 @@ export function draftOwnerOnServer(owner: string | undefined, scope: string): bo
   }
 }
 
+/** Matches workflow notes and sub-session drafts scoped to a server and account. */
 export function workflowNoteOnServer(id: string, scope: string): boolean {
-  const note = /^(?:[^/]+\/|\/[^/]+\/[0-9]+\/)workflow\/[^/]+\/(\[.*\])$/.exec(id);
+  const note = /^(?:[^/]+\/|\/[^/]+\/[0-9]+\/)(?:workflow|sub-session)\/[^/]+\/(\[.*\])$/.exec(id);
   return note !== null && draftOwnerOnServer(NEW_SESSION_DRAFT_PREFIX + note[1], scope);
 }
 
@@ -689,7 +690,9 @@ export class ComposerDrafts {
       draft.pending !== undefined) return false;
     const bot = id.includes('/bot-chat/');
     if (bot && draft.firstOwner !== owner && !id.endsWith('/' + owner)) return false;
-    const separate = !bot && owner !== id;
+    const sub = id.includes('/sub-session/');
+    if (sub && (!owner.startsWith(NEW_SESSION_DRAFT_PREFIX) || !id.endsWith('/' + owner.slice(NEW_SESSION_DRAFT_PREFIX.length)))) return false;
+    const separate = !bot && !sub && owner !== id;
     const share = id.startsWith('new-session:') && draft.sharedFileIds !== undefined;
     if (separate && (this.voiceOwner !== owner || (!share && this.openId !== id))) return false;
     // Two matching interruptions can be delivered in the same account change. The
@@ -857,8 +860,8 @@ export class ComposerDrafts {
     if (draft.text !== before) return false;
     // A regular session can share a key across accounts. Scope interrupted text
     // before a foreground profile check has a chance to change its owner.
-    if (this.voiceOwner && id !== this.voiceOwner && !id.includes('/bot-chat/') && !draft.pending &&
-      !this.voices.has(id)) this.voices.set(id, new Map<string, string>());
+    if (this.voiceOwner && id !== this.voiceOwner && !id.includes('/bot-chat/') && !id.includes('/sub-session/') &&
+      !draft.pending && !this.voices.has(id)) this.voices.set(id, new Map<string, string>());
     if (draft.pending) {
       const delivery = firstBotDelivery(id, draft);
       if (!delivery || !draft.pending.unsure) return false;

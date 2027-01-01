@@ -2,6 +2,46 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
+/// The server needs a newer client. Saved pages stay readable, while a blocked operation can be closed.
+struct TeamAppUpdate: View {
+  var close: (() -> Void)?
+  var team: TeamDetail?
+  @Environment(AppModel.self) private var app
+  @Environment(\.openURL) private var openURL
+  @State private var updatesElsewhere = false
+
+  nonisolated static var title: String {
+    yuyuText("This team uses a newer feature. Update Yuyu Code to open it again.")
+  }
+
+  private var result: TeamTrouble? {
+    guard let team, case .over(let end) = team.joining?.step else { return nil }
+    return team.words(on: end, hosted: app.activeInstance.isOfficial)
+  }
+
+  var body: some View {
+    let note = app.words(for: .updateRequired(minimum: nil), updatesElsewhere: updatesElsewhere).note
+    if let close {
+      let text = result.map { [$0.title, $0.text].compactMap { $0 }.joined(separator: "\n") }
+      TeamStep(reach: .cut, other: .users, title: Self.title, text: text, note: note) {
+        update
+        SteadyButton(title: String(localized: "Not now"), action: close)
+      }
+    } else {
+      if let result { TeamCard(icon: .phone, title: result.title, text: result.text) }
+      TeamCard(icon: .refresh, title: Self.title, text: note) { update }
+    }
+  }
+
+  @ViewBuilder private var update: some View {
+    if !app.companyManagesDevice {
+      SteadyButton(title: CompanyAction.checkForUpdates.title, kind: .primary) {
+        openURL(.updates) { opened in updatesElsewhere = !opened }
+      }
+    }
+  }
+}
+
 // What a team says of itself: that this phone is out of it, that its record does not match, that it is paused or
 // restored, and what everybody in it should know of.
 
@@ -22,7 +62,9 @@ struct TeamEnded: View {
           .background(Palette.subtle, in: Circle())
       }
     } actions: {
-      if ending.why == .revoked {
+      if team.requiresUpdate {
+        TeamAppUpdate()
+      } else if ending.why == .revoked {
         WideButton(title: yuyuText("Approve this phone again"), kind: .primary) { app.teams.startOver(team.id) }
       }
       if canLeave {
@@ -75,6 +117,7 @@ struct TeamStopped: View {
         Tile(icon: .alert, tone: .bad, size: .large)
       }
     } actions: {
+      if team.requiresUpdate { TeamAppUpdate() }
       CopyDetailsButton(details: team.details(of: pause), kind: .primary)
       WideButton(title: yuyuText("View saved content")) { app.teams.pass(pause) }
     }
@@ -118,7 +161,7 @@ struct TeamPauseCard: View {
     } else {
       TeamCard(icon: .alert, tone: .bad, title: title, text: text) {
         if stillPaused { CopyDetailsButton(details: team.details(of: pause)) }
-        WideButton(title: action, icon: .refresh) { check() }.disabled(isChecking)
+        WideButton(title: action, icon: .refresh) { check() }.disabled(isChecking || team.requiresUpdate)
       }
     }
   }
@@ -150,7 +193,7 @@ struct TeamPauseCard: View {
       case .passed: stillPaused = false
       case .stillPaused: stillPaused = true
       // It says nothing of the record.
-      case .unreached: break
+      case .unreached, .updateRequired: break
       }
       isChecking = false
     }

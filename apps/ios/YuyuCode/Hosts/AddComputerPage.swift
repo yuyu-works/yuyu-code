@@ -21,7 +21,9 @@ struct AddComputerPage: View {
         }
         Button {
           // iOS may refuse this read without asking: then the scanner opens, with its own Paste.
-          app.pairing = PairingStart(pasting: UIPasteboard.general.string)
+          let text = UIPasteboard.general.string
+          if let text, app.openTeamInput(text) { return }
+          app.pairing = PairingStart(pasting: text)
         } label: {
           ChevronRow { Label("Type a code or paste a link", image: .keyboard) }
         }

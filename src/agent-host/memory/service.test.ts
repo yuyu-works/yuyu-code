@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/agents'
+import { memorySyncFingerprint } from '@shared/config-sync-bridge'
 import {
   MEMORY_BODY_CHARS,
   MEMORY_ENTRIES_PER_LAYER,
@@ -40,7 +41,13 @@ import { BuiltinMarkdownDriver, contentKey, sha256 } from './builtin-driver'
 import { ClaudeMemoryCache, claudeMemoryDir, readClaudeMemory } from './claude-import'
 import { isMemoryIndexFile, isReservedMemoryId, isValidBuiltinMemoryId, newId } from './entry-file'
 import { INDEX_BYTES } from './index-text'
-import { MemoryError, MemoryService, projectDirName, type MemoryServiceDeps } from './service'
+import {
+  MemoryError,
+  MemoryService,
+  projectDirName,
+  verifyMemoryEdit,
+  type MemoryServiceDeps,
+} from './service'
 import {
   FORGET_MEMORY_TOOL,
   LIST_MEMORIES_TOOL,
@@ -204,6 +211,24 @@ describe('MemoryService store', () => {
     const odd = entries.find((entry) => entry.id === 'odd')!
     expect(odd.source).toEqual({ agentId: null, sessionId: null })
     expect(Number.isFinite(odd.createdAt)).toBe(true)
+  })
+
+  it('compares the opened memory inside the write queue, even at the same timestamp', async () => {
+    const memory = service()
+    const { entry } = await memory.save(GLOBAL, null, draft('Note', 'Old'), USER)
+    const verify = verifyMemoryEdit(memorySyncFingerprint(entry))
+    const newer = { ...draft('Note', 'Old'), description: 'From A' }
+    const syncing = memory.save(GLOBAL, entry.id, newer, USER)
+    const stale = memory.save(GLOBAL, entry.id, draft('Note', 'From B'), USER, verify)
+    const { entry: synced } = await syncing
+    expect(await code(stale)).toBe('stale')
+    expect(await memory.get(GLOBAL, entry.id)).toEqual(synced)
+    const next = verifyMemoryEdit(memorySyncFingerprint(synced))
+    const updated = await memory.save(GLOBAL, entry.id, { ...newer, body: 'From B' }, USER, next)
+    expect(updated.entry).toMatchObject({ description: 'From A', body: 'From B' })
+    await memory.remove(GLOBAL, entry.id, USER)
+    await expect(memory.save(GLOBAL, entry.id, newer, USER, next)).rejects.toThrow()
+    expect(await memory.get(GLOBAL, entry.id)).toBeNull()
   })
 
   it('updates an entry in place, keeping its id and creation time', async () => {
@@ -399,6 +424,26 @@ describe('MemoryService store', () => {
     const index = await readFile(path.join(root, 'global', 'MEMORY.md'), 'utf8')
     expect(index).toContain('(tabs.md)')
     expect(index).toContain('(tabs-2.md)')
+  })
+
+  it('removes only the new copy if a move cannot write the global index', async () => {
+    const memory = service()
+    const { entry: existing } = await memory.save(GLOBAL, null, draft('Tabs'), USER)
+    const { entry } = await memory.save(scopeOf(), null, draft('Tabs', 'Project copy.'), BY)
+    const index = path.join(root, 'global', 'MEMORY.md')
+    await rm(index)
+    await mkdir(index)
+
+    await expect(memory.moveToGlobal(project, entry.id)).rejects.toHaveProperty('syscall', 'rename')
+    expect(await memory.list(scopeOf())).toEqual([entry])
+    expect(await memory.list(GLOBAL)).toEqual([existing])
+
+    await rm(index, { recursive: true })
+    const moved = await memory.moveToGlobal(project, entry.id)
+    expect(moved).toEqual({ ...entry, id: 'tabs-2' })
+    expect(await memory.list(scopeOf())).toEqual([])
+    expect((await memory.list(GLOBAL)).map((item) => item.id).sort()).toEqual(['tabs', 'tabs-2'])
+    expect(await readFile(index, 'utf8')).toContain('(tabs-2.md)')
   })
 
   it('allows body/description edits and undo on duplicate-titled entries while rejecting new title conflicts (#7563)', async () => {

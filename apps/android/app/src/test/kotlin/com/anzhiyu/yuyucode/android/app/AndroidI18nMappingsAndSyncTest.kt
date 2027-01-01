@@ -15,6 +15,8 @@ import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionAgentFormat
 import com.anzhiyu.yuyucode.android.ui.overview.localizedInboxOutcomeLabel
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopFailure
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopSessionUiState
+import com.anzhiyu.yuyucode.android.ui.remotedesktop.localizedSoundFailure
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioFailure
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.localizedNoticeMessage
 import com.anzhiyu.yuyucode.android.ui.requests.OrderedPermissionOption
 import com.anzhiyu.yuyucode.android.ui.requests.PermissionActionRole
@@ -305,17 +307,37 @@ class AndroidI18nMappingsAndSyncTest {
         assertNotEquals(enNotice, zhNotice)
     }
 
+    @Test
+    fun soundFailuresUseTheViewerLanguage() {
+        YuyuStrings.currentLocale = "en"
+        assertEquals("This computer can't share its sound", localizedSoundFailure(RemoteDesktopAudioFailure.UNSUPPORTED))
+        assertEquals("Allow audio recording in that computer's system settings", localizedSoundFailure(RemoteDesktopAudioFailure.DENIED))
+        assertEquals("The sound stopped. Tap to try again", localizedSoundFailure(RemoteDesktopAudioFailure.FAILED))
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("那台电脑还听不了声音", localizedSoundFailure(RemoteDesktopAudioFailure.UNSUPPORTED))
+        assertEquals("那台电脑还没允许录制声音，在它的系统设置里打开", localizedSoundFailure(RemoteDesktopAudioFailure.DENIED))
+        assertEquals("声音断了，再点一次试试", localizedSoundFailure(RemoteDesktopAudioFailure.FAILED))
+    }
+
     // ---- S-01: Remote desktop notice codes ----
 
     @Test
     fun `S-01 maps display_asleep and no_active_display and hides unknown host notice copy`() {
         YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("正在等锁屏画面", YuyuStrings.t("Waiting for the lock screen…"))
         assertEquals(
-            "电脑显示器处于休眠状态，无法唤醒。",
-            localizedNoticeMessage("display_asleep", "Studio"),
+            "显示器睡着了，点「唤醒」就能接着看。",
+            localizedNoticeMessage("display_asleep", "Studio", canWake = true),
         )
+        assertEquals("唤醒", YuyuStrings.t("Wake"))
+        assertEquals("显示器睡着了，要等那台电脑亮屏。", localizedNoticeMessage("display_asleep", "Studio"))
+        assertEquals("那台电脑暂时抓不到画面，正在自动重试。", localizedNoticeMessage("capture_failed", "Studio"))
+        val denied = RemoteDesktopFailure.PermissionsMissing
+        assertEquals("那台电脑没有给录屏或辅助功能权限。请在它的系统设置里，为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），再重试。", denied.localizedMessage())
+        assertEquals(denied.localizedMessage(), localizedNoticeMessage("permission_lost", "Studio"))
+        assertEquals("录屏或控制权限已被收回", YuyuStrings.t("Screen recording or control permission was revoked"))
         assertEquals(
-            "电脑上没有可用的活动显示器。",
+            "那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。",
             localizedNoticeMessage("no_active_display", "Studio"),
         )
         val zhUnknown = localizedNoticeMessage("future_code", "Studio")
@@ -325,11 +347,18 @@ class AndroidI18nMappingsAndSyncTest {
 
         YuyuStrings.currentLocale = "en"
         assertEquals(
-            "Host display is asleep and could not be woken.",
-            localizedNoticeMessage("display_asleep", "Studio"),
+            "The display is asleep. Tap Wake to continue.",
+            localizedNoticeMessage("display_asleep", "Studio", canWake = true),
         )
+        assertEquals("The display is asleep. The picture returns when it wakes.", localizedNoticeMessage("display_asleep", "Studio"))
+        assertEquals("That computer can’t capture its screen right now. Retrying automatically.", localizedNoticeMessage("capture_failed", "Studio"))
         assertEquals(
-            "No active display is available on the host computer.",
+            "That computer hasn’t allowed Screen Recording or Accessibility. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.",
+            denied.localizedMessage(),
+        )
+        assertEquals(denied.localizedMessage(), localizedNoticeMessage("permission_lost", "Studio"))
+        assertEquals(
+            "No display is on at that computer. Connect one or open the lid, and the picture will appear.",
             localizedNoticeMessage("no_active_display", "Studio"),
         )
         val enUnknown = localizedNoticeMessage("future_code", "Studio")

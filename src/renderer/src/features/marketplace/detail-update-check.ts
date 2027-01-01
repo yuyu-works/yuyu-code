@@ -6,7 +6,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { i18n } from '@renderer/lib/i18n'
 import type { HostScope } from '@renderer/stores/host-scope'
 import { installedTextOf } from './installed-text'
-import { updateFor } from './model'
+import { skillVersion, updateFor } from './model'
 
 const t = i18n.getFixedT(null, 'marketplace')
 
@@ -148,7 +148,7 @@ export async function checkInstalledSkillUpdate({
   if (info?.hasUpdate) {
     toast(
       info.latest
-        ? t('updates.foundVersion', { name, version: info.latest.slice(0, 7) })
+        ? t('updates.foundVersion', { name, version: skillVersion(info.latest) })
         : t('updates.found', { name }),
       undefined,
       { tone: 'success' },

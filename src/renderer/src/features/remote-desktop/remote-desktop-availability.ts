@@ -7,12 +7,12 @@ import { useEffect, useMemo } from 'react'
 import { remoteDesktopSwitch, type RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import { isWeb, multiHost } from '@renderer/lib/platform'
 import { isHostOnline, useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
+import type { RemoteDesktopSessionSnapshot } from '@renderer/stores/remote-desktop-sessions'
 import {
   isRemoteDesktopSessionAlive,
   pruneRemoteDesktopSessions,
   useRemoteDesktopSessionsStore,
-  type RemoteDesktopSessionSnapshot,
-} from '@renderer/stores/remote-desktop-sessions'
+} from '@renderer/stores/remote-desktop-session-store'
 import { useScreenWindowCount } from '@renderer/stores/screen-window-list'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -90,7 +90,7 @@ export function useRemoteDesktopAvailability(): RemoteDesktopAvailability {
     (s) => !isWeb && remoteDesktopSwitch(s.loaded ? s.settings : undefined) === true,
   )
   const otherHosts = useOtherHosts()
-  const hostsReported = useHostsStore((s) => s.status !== null)
+  const hostsReported = useHostsStore((s) => s.status?.hosts != null && !s.status.hostsReadFailed)
   const webHost = useWebHostStore((s) => (isWeb ? s.host : null))
   const webOnline = isWeb && webHost?.connection.state === 'online'
   const { status: webStatus } = useRemoteDesktopHostStatus(null, webOnline)

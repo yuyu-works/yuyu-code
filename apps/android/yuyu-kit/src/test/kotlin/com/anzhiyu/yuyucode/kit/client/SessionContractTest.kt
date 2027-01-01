@@ -87,6 +87,7 @@ class SessionContractTest {
         val lastTurn = checkNotNull(summary.lastTurn)
         assertEquals(lastTurnGaps, unread(sentSummary.jsonObject.getValue("lastTurn"), lastTurn))
         assertEquals(LastTurn.Reason.CANCELLED, lastTurn.reason)
+        assertEquals(true, lastTurn.cancelledByUser)
         assertEquals(6000.0, lastTurn.endedAt)
     }
 

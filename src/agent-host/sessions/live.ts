@@ -20,6 +20,7 @@ import type { MappedDriveRoot } from '@shared/mapped-drive'
 import type { PermissionScope } from '@shared/routines'
 import type {
   AgentId,
+  CompactionTrigger,
   ConfigOption,
   FromDevice,
   FromSession,
@@ -43,6 +44,7 @@ import type { BotTargetAccessAnswer } from '../bots/tools'
 import type {
   AgentConnection,
   AgentRequestError,
+  HistoryMessage,
   PermissionAnswer,
   SessionTarget,
 } from '../connection'
@@ -53,10 +55,11 @@ import { pathKey } from '../paths'
 import { responseTimeout } from '../response-timeout'
 import type { FolderServer, FolderSettings } from '../project-settings'
 import type { AgyAutoCompactState } from '../acp/agy-compact'
+import type { AutoCompactPolicy } from '../auto-compact/effective-window'
 import type { BackgroundCompactTrigger } from './compact-usage'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
 import type { ModeRank, StartedScope } from '../started-mode'
-import type { SessionRecord } from '../storage'
+import type { PendingCarry, SessionRecord } from '../storage'
 import type { MarkerSuggestStatus } from '../next-message-marker'
 import type { ToolActivity } from '../session-activity'
 import type { TurnScope } from '../session-updates'
@@ -163,7 +166,7 @@ export function waitForPiStop(
 export function resetWaitSegment(
   turn: Turn,
   now: number,
-  options?: { spontaneous?: boolean },
+  options?: { spontaneous?: boolean; ownerReportTurn?: boolean },
 ): void {
   turn.segmentStartedAt = now
   turn.settledByWait = false
@@ -171,9 +174,39 @@ export function resetWaitSegment(
   turn.reportedByWait = false
   turn.waitingTurnEndId = null
   turn.hadOutput = false
-  if (options?.spontaneous !== true) turn.userAttended = false
+  if (options?.spontaneous !== true) {
+    turn.userAttended = false
+    turn.ownerReportTurn = options?.ownerReportTurn === true
+  }
   turn.waitSpontaneousWake =
     options?.spontaneous === true && (turn.waitReported?.size ?? 0) > 0 ? true : undefined
+}
+
+/** Captures the active model, provider, and agent when a turn dispatches its prompt. */
+export function noteTurnModel(
+  live: Live,
+  turn: Turn,
+  model: string | null,
+  codexModel: string | null,
+): void {
+  const activeModel = live.record.provider?.model ?? model ?? live.record.model ?? null
+  turn.ranModel = activeModel?.trim() ? activeModel : null
+  turn.ranProviderId = live.record.provider?.providerId ?? null
+  turn.ranAgentId = live.record.agentId
+  if (codexModel !== null) turn.codexModel = codexModel
+}
+
+/** Optional model/provider/agent fields persisted onto `turn_end` entries. */
+export function turnEndModelFields(turn: Pick<Turn, 'ranModel' | 'ranProviderId' | 'ranAgentId'>): {
+  model?: string
+  providerId?: string
+  agentId?: AgentId
+} {
+  return {
+    ...(turn.ranModel ? { model: turn.ranModel } : {}),
+    ...(turn.ranProviderId ? { providerId: turn.ranProviderId } : {}),
+    ...(turn.ranAgentId ? { agentId: turn.ranAgentId } : {}),
+  }
 }
 
 /** The level a message from outside runs at, with Kettu's gate for it and the one it replaced. */
@@ -255,6 +288,12 @@ export interface Turn {
   explainsStop?: boolean
   /** The user resumed a paused queue before this cancellation settled. */
   resumeQueueAfterCancel?: boolean
+  /** True when the user explicitly stopped this turn (Stop / Esc) rather than an internal cancel. */
+  userCancelled?: boolean
+  /** True when this turn carries an immediate workflow-step stop so trailing queue items stay paused. */
+  stepStopped?: boolean
+  /** Latest own-user message text that started or joined this turn (for workflow stop intent). */
+  lastUserText?: string | null
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
   promptDispatched?: boolean
   /** The sender's mode came back between attempts. Wake held messages once the retry goes out. */
@@ -328,6 +367,8 @@ export interface Turn {
   hadOutput: boolean
   /** True once the human user directly steered a message in Kettu during this turn. */
   userAttended?: boolean
+  /** True when this turn was woken by a completion report from the owner's own work/subsession. */
+  ownerReportTurn?: boolean
   /** True once this turn explicitly posted a `failed` item via `post_inbox`. */
   postedFailedInbox?: boolean
   /** Told once it has ended, as an edit from a message waits for the turn it stops. */
@@ -344,6 +385,10 @@ export interface Turn {
   offlineSince?: number
   /** Codex model active when this turn dispatched its prompt, for compaction recovery tracking. */
   codexModel?: string | null
+  /** Model, provider, and agent active when this turn dispatched its prompt. */
+  ranModel?: string | null
+  ranProviderId?: string | null
+  ranAgentId?: AgentId
   /** Snapshot and observed events for post-turn prompt cache hit-drop evaluation. */
   cacheCheck: TurnCacheCheck
   /** Kettu-initiated automatic `/compact` turn triggered to recover from context overflow. */
@@ -561,6 +606,12 @@ export interface Live {
   counter: number
   scope: TurnScope
   replaying: boolean
+  /**
+   * True while an external-sync replay runs over an already-cached thread: suppresses
+   * `status: 'starting'` and buffers `[thread.reset, ...]` patches until replay settles so
+   * watchers render the updated thread atomically without flashing an empty skeleton.
+   */
+  silentReplay: boolean
   turn: Turn | null
   /** For a subagent: whether its own work is running, from its last state. */
   childRunning: boolean
@@ -636,6 +687,17 @@ export interface Live {
   handoffGeneration: number
   /** Monotonic history generation bumped on rewind, put-back, branch switch, takeover, and undo. */
   historyGeneration: number
+  /** A memory switch or compaction invalidates even a preamble still being prepared. */
+  memoryRevision?: number
+  /** Stop can end the turn before the agent answers the history write. */
+  injecting?: {
+    record: SessionRecord
+    payload: string
+    generation: number
+    closingGeneration?: number
+    sessionId: string
+    result: Promise<boolean>
+  }
   /** Set while the session's tree closes, so no late update brings a child back. */
   closing: boolean
   /** Set while a native branch switch is in progress for this session. */
@@ -731,6 +793,10 @@ export interface Live {
   > | null
   /** Linked plan step session ids snapshotted before a replay reset so step-to-child links survive replay. */
   replayPlanItems: PlanItem[] | null
+  /** Compaction trigger/summary metadata snapshotted by user-turn index before a replay reset. */
+  replayCompactions: { turn: number; trigger?: CompactionTrigger; summary: string }[] | null
+  /** Count of non-shown user entries seen so far during the active replay. */
+  replayUserTurns: number
   checkpointTimer: ReturnType<typeof setTimeout> | null
   /** Something was sent or set since it went live; one only opened to read is let go sooner. */
   used: boolean
@@ -867,6 +933,8 @@ export interface Live {
   routineTurnEnded: boolean
   /** True once a human user takes over a routine session after turn 1 (prompt or mode switch). */
   routineUserTakenOver: boolean
+  /** Invalidates sends still preparing when the routine cleanup failed. */
+  failedRunCleanup?: number
   /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
   botTurn: boolean
   /** The ceiling for each attempt, independent of the mode the owner picks for later. */
@@ -955,7 +1023,9 @@ export interface Live {
   sentOn: Set<string>
   /** Urgent inter-session `send_message(..., now: true)` stopped the turn and goes first next. */
   sendNextInterSession: boolean
-  /** True while endTurn hands a Send now cancellation directly to the follow-up turn. */
+  /** Queued item id currently preempting a running workflow step to stop it immediately. */
+  stepStopItemId?: string | null
+  /** True while `endTurn` is handing off a `sendNext` cancel directly into the queued follow-up turn. */
   handoffSendNext?: boolean
   /** yuyu: Distinguish an explicit Stop from a cancelled response after a steer. */
   userStoppedTurnId?: string
@@ -1022,6 +1092,8 @@ export interface Live {
   activeMappedDrive?: MappedDriveRoot | null
   /** True once this live session has checked or emitted the plain-UNC CLAUDE.md info notice. */
   uncClaudeMdNoticed?: boolean
+  /** Cached file-based harness auto-compact policy loaded when this session attached. */
+  autoCompactPolicy?: AutoCompactPolicy | null
 }
 
 export interface YuyuQueuedMeta {
@@ -1188,4 +1260,95 @@ export function botPreparedKey(params: {
 export function localCardTime(live: Live, id: string, at?: number): number | undefined {
   const position = live.positions.get(id)
   return !live.replaying && position !== undefined && position >= live.historyTo ? at : undefined
+}
+
+// Configuration changes replace the pending object without changing the history it names.
+export function pendingCarry(live: Live, carry: PendingCarry) {
+  const { record, handoffGeneration: generation, historyGeneration: history } = live
+  const sessionId = record.acpSessionId
+  return (): PendingCarry | undefined => {
+    const pending = record.carry
+    const write = live.injecting
+    if (
+      live.record !== record ||
+      record.acpSessionId !== sessionId ||
+      (live.handoffGeneration !== generation &&
+        !(
+          live.closing &&
+          write?.generation === generation &&
+          write.closingGeneration === live.handoffGeneration
+        )) ||
+      live.historyGeneration !== history ||
+      pending?.entryId !== carry.entryId ||
+      pending.fromTurn !== carry.fromTurn ||
+      !!pending.summarize !== !!carry.summarize
+    )
+      return
+    return pending
+  }
+}
+
+/** Only a write already in flight for this session may settle across the close boundary. */
+export function closeHistory(live: Live, kept: boolean): Promise<boolean> | undefined {
+  const { injecting, handoffGeneration } = live
+  live.handoffGeneration = (handoffGeneration ?? 0) + 1
+  if (
+    !kept ||
+    !injecting ||
+    injecting.generation !== handoffGeneration ||
+    injecting.record !== live.record ||
+    injecting.sessionId !== live.record.acpSessionId
+  )
+    return
+  injecting.closingGeneration = live.handoffGeneration
+  return injecting.result
+}
+
+/** A second prompt for the same takeover must wait for the first write's actual result. */
+export function injectOnce(
+  live: Live,
+  carry: PendingCarry,
+  messages: readonly HistoryMessage[],
+  send: () => Promise<boolean>,
+  consume: () => void,
+): Promise<boolean> {
+  const { injecting, record, handoffGeneration: generation } = live
+  const sessionId = record.acpSessionId
+  const payload = JSON.stringify([
+    live.historyGeneration,
+    carry.entryId,
+    carry.fromTurn,
+    !!carry.summarize,
+    messages,
+  ])
+  if (
+    injecting?.payload === payload &&
+    injecting.record === record &&
+    injecting.generation === generation &&
+    injecting.sessionId === sessionId
+  ) {
+    return injecting.result
+  }
+  const result = send()
+    .then((accepted) => {
+      if (accepted && live.injecting?.result === result) consume()
+      return accepted
+    })
+    .finally(() => {
+      if (live.injecting?.result === result) delete live.injecting
+    })
+  live.injecting = { record, payload, generation, sessionId, result }
+  return result
+}
+
+/** Whether a record tells of a message, for those saved before `hasMessages` was recorded. */
+export function hasTraceOfMessage(record: SessionRecord): boolean {
+  return (
+    record.lastTurn !== undefined ||
+    record.cache !== undefined ||
+    (record.queue?.length ?? 0) > 0 ||
+    (record.pendingInterSession?.length ?? 0) > 0 ||
+    record.customTitle !== undefined ||
+    record.titleSource === 'agent'
+  )
 }

@@ -13,13 +13,15 @@ export function watchSystemKeys(
   mode: RemoteDesktopMode,
   needsAccess: (missing: boolean) => void,
   scope: HTMLElement | 'fullscreen' | null,
+  within?: (target: EventTarget | null) => boolean,
 ): (() => void) | undefined {
   const keys = window.kettu.remoteDesktop.systemKeys
   if (!keys || !capturing || phase !== 'live' || mode !== 'control' || !scope) return
 
   const stage = scope === 'fullscreen' ? null : scope
+  const inside = within ?? ((target: EventTarget | null) => stage?.contains(target as Node | null))
   const focused = () =>
-    !document.hidden && document.hasFocus() && (!stage || stage.contains(document.activeElement))
+    !document.hidden && document.hasFocus() && (!stage || inside(document.activeElement))
 
   let cancel: (() => void) | undefined
   function stop(): void {
@@ -27,7 +29,7 @@ export function watchSystemKeys(
     cancel = undefined
   }
   const leaveStage = (event: FocusEvent): void => {
-    if (!stage?.contains(event.relatedTarget as Node | null)) stop()
+    if (!inside(event.relatedTarget)) stop()
   }
   const update = (): void => {
     if (!focused()) return stop()
@@ -45,7 +47,10 @@ export function watchSystemKeys(
       if (event.type === 'accessibility') needsAccess(true)
       if (event.type === 'stopped') release()
       if (event.type === 'key' && focused()) {
-        sendRemoteDesktopKeyEvent(hostId, event.action, event, { captureShortcuts: true })
+        sendRemoteDesktopKeyEvent(hostId, event.action, event, {
+          captureShortcuts: true,
+          dom: false,
+        })
         sent = true
       }
     })
@@ -76,6 +81,7 @@ export function useSystemKeys(
   phase: RemoteDesktopSessionPhase,
   mode: RemoteDesktopMode,
   scope: RefObject<HTMLElement | null> | 'fullscreen',
+  within: (target: EventTarget | null) => boolean,
 ): boolean {
   const [missing, setMissing] = useState(false)
   useEffect(
@@ -87,8 +93,9 @@ export function useSystemKeys(
         mode,
         setMissing,
         scope === 'fullscreen' ? scope : scope.current,
+        within,
       ),
-    [hostId, capturing, phase, mode, scope],
+    [hostId, capturing, phase, mode, scope, within],
   )
   return missing && phase === 'live' && mode === 'control'
 }

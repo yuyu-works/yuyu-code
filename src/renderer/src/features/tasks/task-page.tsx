@@ -19,6 +19,7 @@ import {
   EMPTY_TASK_STEP_DRAFT,
   getTaskStepDraft,
   getTaskStepDraftVersion,
+  resolveDefaultTaskStepId,
   resolveFocusNeedDocumentId,
   resolveTaskComposerStepId,
   resolveTaskStepSendMode,
@@ -106,22 +107,11 @@ import { useSaveWorkflow } from './save-workflow'
 import { LostSource, Notice, SourceNotice } from './source-notice'
 import { TaskInspector, type TaskInspectorTab } from './task-inspector'
 import { TaskRing } from './task-ring'
+import { useTaskStop } from './use-task-stop'
 import { useTaskSessions, useTaskView } from './use-task'
 import { useSourceState, type SourceState } from './use-workflow-source'
 import { SourceLine, WorkflowPage } from './workflow-page'
 import { WorkflowTabs } from './workflow-tabs'
-
-/** The step a page without a choice is about: one that waits or works, else the last one done. */
-function defaultStepOf(view: TaskView): string {
-  const active =
-    view.needs[0]?.stepId ??
-    view.steps.find((s) => s.state === 'running' || s.state === 'needs_you' || s.state === 'error')
-      ?.id ??
-    [...view.steps].reverse().find((s) => s.state === 'done')?.id ??
-    view.workflow.steps[0]?.id ??
-    ''
-  return active
-}
 
 /**
  * A workflow's own page: over it the switch between the conversation it started from and itself;
@@ -133,7 +123,14 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const task = useTasksStore((s) => s.summaries[taskId])
   const source = useSourceState(task)
   const away = source.kind === 'away'
-  const { view, error, retry } = useTaskView(taskId, !!task && !away)
+  const { view: loadedView, error, retry } = useTaskView(taskId, !!task && !away)
+  const view = useMemo(
+    () =>
+      task?.status === 'cancelled' && loadedView?.status === 'running'
+        ? { ...loadedView, ...task, needs: [], waiting: [] }
+        : loadedView,
+    [loadedView, task],
+  )
   const sessionIds = (task?.steps ?? []).flatMap((step) =>
     !step.hostId && step.sessionId ? [step.sessionId] : [],
   )
@@ -149,11 +146,16 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
   const [focusNeed, setFocusNeed] = useState<{ key: string; nonce: number } | null>(null)
   // A step that is not at work, whose details asked for the line that runs it again.
-  const [redoing, setRedoing] = useState<string | null>(null)
+  const [redoing, setRedoing] = useState<{
+    stepId: string
+    stoppedTask: TaskSummary | null
+    hostId: string | null
+  } | null>(null)
   // The switch went to a conversation that is gone.
   const [lost, setLost] = useState(false)
 
-  const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
+  const stopped = task?.status === 'cancelled' || view?.status === 'cancelled'
+  const hasNeeds = !stopped && !!view && view.status === 'running' && view.needs.length > 0
   const inspectorOpen = !away && (inspectorPref ?? hasNeeds)
   const inspectorTab: TaskInspectorTab = userTab ?? 'step'
   const workbenchLayout = resolveTaskWorkbenchLayout({
@@ -174,7 +176,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
     if (selectedStepId && view.workflow.steps.some((s) => s.id === selectedStepId)) {
       return selectedStepId
     }
-    return defaultStepOf(view)
+    return resolveDefaultTaskStepId(view) ?? ''
   }, [view, selectedStepId])
 
   // The step whose details are open. Pressed again, it closes them.
@@ -246,7 +248,17 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       round: latestRound(view, effectiveStepId),
     }) === 'queue'
   const pageInput = !openStepId && (live || task.status !== 'running')
-  const writes = !gone && !away && (pageInput || (!live && redoing === effectiveStepId))
+  // A stopped workflow has no default input. Only a fresh, explicit retry can reopen the step.
+  const retrying = redoing?.stepId === effectiveStepId && redoing.hostId === taskHost(task.id)
+  const retryStopped =
+    retrying &&
+    redoing.stoppedTask === task &&
+    task.status === 'cancelled' &&
+    loadedView?.status === 'cancelled'
+  const writes =
+    !gone &&
+    !away &&
+    (stopped ? retryStopped : pageInput || (!live && retrying && !redoing.stoppedTask))
   const notices = (
     <>
       <SourceNotice task={task} view={view} source={source} />
@@ -313,15 +325,18 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
             </div>
           </div>
         )}
-        <div className="k-wfp__foot relative z-10" hidden={!writes}>
-          <StepActionComposer
-            key={task.id}
-            task={task}
-            view={view}
-            selectedStepId={effectiveStepId}
-            disabled={away}
-          />
-        </div>
+        {(!stopped || (retryStopped && writes)) && (
+          <div className="k-wfp__foot relative z-10" hidden={!writes}>
+            <StepActionComposer
+              key={retryStopped ? JSON.stringify([task.id, effectiveStepId]) : task.id}
+              task={task}
+              view={view}
+              selectedStepId={effectiveStepId}
+              disabled={away}
+              retryStopped={retryStopped}
+            />
+          </div>
+        )}
       </div>
     </div>
   )
@@ -339,7 +354,15 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           onTabChange={setUserTab}
           focusNeed={focusNeed}
           onRedo={(on) => {
-            setRedoing(on ? effectiveStepId : null)
+            setRedoing(
+              on
+                ? {
+                    stepId: effectiveStepId,
+                    stoppedTask: stopped ? task : null,
+                    hostId: taskHost(task.id),
+                  }
+                : null,
+            )
             if (on && workbenchLayout.showNarrowInspector) {
               // Uncover the page composer and keep its target even if the active step changes.
               setSelectedStepId(effectiveStepId)
@@ -499,7 +522,7 @@ function TaskBar({
   const [width, setWidth] = useState(0)
   const measure = () => setWidth(titleRef.current?.getBoundingClientRect().width ?? 0)
   const [moreOpen, setMoreOpen] = useState(false)
-  const [cancelling, setCancelling] = useState(false)
+  const stop = useTaskStop(task)
   const [deleting, setDeleting] = useState(false)
   const saveWorkflow = useSaveWorkflow(view)
   const progress = progressText(task)
@@ -523,7 +546,6 @@ function TaskBar({
         {rename.renaming ? (
           <TaskTitleField
             task={task}
-            caretAt={rename.caretAt}
             onDone={rename.finish}
             style={{ minWidth: width }}
             className={cn(TITLE_FIELD, tabbed && 'ml-0.5')}
@@ -535,9 +557,9 @@ function TaskBar({
               variant="ghost"
               title={task.title}
               className={cn(TITLE_NAME, 'min-w-16')}
-              onClick={(event) => {
+              onClick={() => {
                 measure()
-                rename.start(event)
+                rename.start()
               }}
             >
               <span className="truncate">{task.title}</span>
@@ -573,7 +595,7 @@ function TaskBar({
                   measure()
                   rename.menu.onRename()
                 }}
-                onCancel={() => setCancelling(true)}
+                onCancel={stop.request}
                 onDelete={() => setDeleting(true)}
               />
             </DropdownMenuContent>
@@ -612,7 +634,7 @@ function TaskBar({
               variant="outline"
               className="rounded-(--button-radius-sm)"
               title={t('menu.cancelConfirm')}
-              onClick={() => setCancelling(true)}
+              onClick={stop.request}
             >
               <Glyph icon={StopIcon} size={15} />
               <span className="@max-[44rem]/top-bar:sr-only">{t('menu.cancelConfirm')}</span>
@@ -620,7 +642,7 @@ function TaskBar({
           )}
         </BarGroup>
       )}
-      <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
+      <CancelTaskDialog {...stop.dialog} />
       <DeleteTasksDialog
         tasks={[task]}
         open={deleting}
@@ -734,11 +756,13 @@ function StepActionComposer({
   view,
   selectedStepId,
   disabled,
+  retryStopped,
 }: {
   task: TaskSummary
   view: TaskView | undefined
   selectedStepId: string
   disabled: boolean
+  retryStopped: boolean
 }) {
   const { t, i18n } = useTranslation('tasks')
   const { t: tc } = useTranslation('composer')
@@ -765,11 +789,13 @@ function StepActionComposer({
   const step = activeStepId ? view?.workflow.steps.find((s) => s.id === activeStepId) : undefined
   const round = view && step ? latestRound(view, step.id) : undefined
   const stepLabel = view && step ? stepTitle(view.workflow, step.id) : task.title
-  const sendMode = resolveTaskStepSendMode({
-    taskStatus: task.status,
-    viewStatus: view?.status,
-    round,
-  })
+  const sendMode = retryStopped
+    ? 'retrigger'
+    : resolveTaskStepSendMode({
+        taskStatus: task.status,
+        viewStatus: view?.status,
+        round,
+      })
   const isSelectedRunningLocal = sendMode === 'queue'
   const draftKey = activeStepId ? taskStepDraftKey(task.id, activeStepId) : null
   const draft = useTasksStore((s) =>
@@ -857,11 +883,13 @@ function StepActionComposer({
     const liveTask = liveState.summaries[targetTaskId] ?? task
     const liveView = liveState.views[targetTaskId] ?? view
     const liveRound = liveView ? latestRound(liveView, targetStepId) : round
-    const targetSendMode = resolveTaskStepSendMode({
-      taskStatus: liveTask.status,
-      viewStatus: liveView?.status,
-      round: liveRound,
-    })
+    const targetSendMode = retryStopped
+      ? 'retrigger'
+      : resolveTaskStepSendMode({
+          taskStatus: liveTask.status,
+          viewStatus: liveView?.status,
+          round: liveRound,
+        })
     const targetSessionId = liveRound?.sessionId ?? null
     const liveDraft = getTaskStepDraft(liveState.stepDrafts, targetTaskId, targetStepId)
     const sentText = liveDraft.text
@@ -906,10 +934,12 @@ function StepActionComposer({
       } else {
         const sent = await retriggerStepWithDraft(
           targetHostId,
-          targetTaskId,
+          task,
+          view,
           targetStepId,
           liveDraft,
           sentTextVersion,
+          retryStopped ? () => mountedRef.current : undefined,
         )
         if (!sent) return
         toast(t('workbench.retriggerSuccess', { step: targetStepLabel }), undefined, {

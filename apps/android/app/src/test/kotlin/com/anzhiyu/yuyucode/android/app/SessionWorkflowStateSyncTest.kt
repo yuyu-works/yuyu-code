@@ -691,6 +691,26 @@ class SessionWorkflowStateSyncTest {
     }
 
     @Test
+    fun `a failed open offers manual refresh until the board snapshot loads`() = runBlocking {
+        var reads = 0
+        val host = testHost(baseChannel(snapshotProvider = {
+            check(++reads > 1) { "Snapshot unavailable" }
+            sessionSnapshotJson()
+        }))
+        val session = host.sessionModel("sess-1")
+        try {
+            session.open()
+            assertTrue(session.state.value.snapshotReadFailed)
+            session.reloadSnapshot()
+            assertFalse(session.state.value.snapshotReadFailed)
+            assertTrue(session.state.value.isThreadLive)
+        } finally {
+            session.close()
+            host.stop()
+        }
+    }
+
+    @Test
     fun `a failed final resync warns and retries without another patch`() = runBlocking {
         var reads = 0
         val channel = baseChannel().handle("sessions.snapshot") {
@@ -705,6 +725,7 @@ class SessionWorkflowStateSyncTest {
             assertEquals(1, reads)
             assertEquals(1, session.state.value.thread?.seq)
             assertNotNull(session.state.value.error)
+            assertFalse(session.state.value.snapshotReadFailed)
             val fresh = withTimeout(10_000) { session.state.first { it.thread?.seq == 2 } }
             assertNull(fresh.error)
             assertEquals(2, reads)

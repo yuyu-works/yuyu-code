@@ -13,6 +13,7 @@ import {
   formatTerminalNameList,
   isMcpServerAlsoInTerminal,
   isUnsupportedTerminalSettingError,
+  missingMcpInputs,
   mcpCheckFailure,
   mcpCheckSteps,
   mcpToolChangesCount,
@@ -101,6 +102,10 @@ function settingsFields(s: McpLibraryServer): McpSettingsDraft {
 
 function conflicts(original: string, draft: string, latest: string): boolean {
   return draft !== original && latest !== original && latest !== draft;
+}
+
+interface McpSettingsChange {
+  settings?: Object;
 }
 
 interface McpUpdateSource {
@@ -201,6 +206,7 @@ export struct McpServerPage {
   @State private stopping: boolean = false;
   @State private toolChanges: McpToolChangesFull | null = null;
   @State private configuredKeys: string[] = [];
+  @State private keysKnown: boolean = false;
   /** Saved keys the computer asks about before it uses them; not in configuredKeys. */
   @State private heldKeys: string[] = [];
   @State private terminalRows: McpTerminalRow[] = [];
@@ -258,6 +264,8 @@ export struct McpServerPage {
   private runtimeConnection: number = -1;
   private runtimeTimer: number = -1;
   private insightRevision: number = 0;
+  private settingsRevision: number = 0;
+  private keysRevision: number = 0;
   private instanceRevision: number = 0;
   private alive: boolean = false;
 
@@ -267,6 +275,10 @@ export struct McpServerPage {
       if (hId !== this.hostId || !this.runtimeCurrent(this.loadGeneration)) return;
       if (ev.type === 'market.terminalChanged' || ev.type === 'settings.changed') {
         void this.refreshTerminalRows();
+      }
+      if (ev.type === 'settings.changed') {
+        this.settingsChanged((ev.raw as McpSettingsChange).settings ?? null);
+        return;
       }
       const parsed = parseMarketWireEvent(ev.type, ev.raw);
       if (parsed === null) return;
@@ -310,7 +322,56 @@ export struct McpServerPage {
     this.runtimeTimer = -1;
   }
 
+  private settingsChanged(settings: Object | null): void {
+    const list = mcpInstallServers(settings);
+    if (!list) {
+      this.settingsRevision++;
+      this.forgetKeys();
+      this.loadFailed = true;
+      return;
+    }
+    const found = list.find((item: McpLibraryServer): boolean => item.id === this.serverId) ?? null;
+    if (this.server && found && !this.loadFailed && !this.loading &&
+      JSON.stringify(this.server.raw) === JSON.stringify(found.raw) &&
+      this.server.keyTargetVersion === found.keyTargetVersion) return;
+    this.settingsRevision++;
+    // A save can emit its own settings event before its reply. Reconcile it on completion.
+    if (this.saving) {
+      this.forgetKeys();
+      return;
+    }
+    this.displayServer(found);
+    if (!found) {
+      this.forgetKeys();
+      return;
+    }
+    void this.refreshKeys();
+    if (this.tab === 'calls') void this.loadCalls();
+  }
+
+  private async refreshSavedServer(): Promise<void> {
+    const generation = this.loadGeneration;
+    const revision = this.settingsRevision;
+    const servers = await this.readLibrary(this.hostId).catch((): McpLibraryServer[] | null => null);
+    if (!this.runtimeCurrent(generation) || revision !== this.settingsRevision || this.saving) return;
+    if (!servers) {
+      this.loadFailed = true;
+      return;
+    }
+    const found = servers.find((item: McpLibraryServer): boolean => item.id === this.serverId) ?? null;
+    this.displayServer(found);
+    if (found) void this.refreshKeys();
+  }
+
+  private forgetKeys(): void {
+    this.keysRevision++;
+    this.keysKnown = false;
+    this.configuredKeys = [];
+    this.heldKeys = [];
+  }
+
   private visibilityChanged(): void {
+    this.forgetKeys();
     if (!this.alive) return;
     this.cancelRuntimeTimer();
     this.loadGeneration++;
@@ -427,6 +488,7 @@ export struct McpServerPage {
   }
 
   private targetChanged(): void {
+    this.forgetKeys();
     this.cancelRuntimeTimer();
     const generation = ++this.loadGeneration;
     this.runtimeConnection = -1;
@@ -480,10 +542,12 @@ export struct McpServerPage {
     }
     this.loading = true;
     const previous = this.server;
+    const settingsRevision = this.settingsRevision;
     const previousCheck = this.check;
     const previousConnection = this.connection;
     const previousTools = this.toolChanges;
     const insightRevision = ++this.insightRevision;
+    const keysRevision = ++this.keysRevision;
     const connection = this.store.hostConnectionGeneration(this.hostId);
     this.runtimeConnection = connection;
     try {
@@ -494,22 +558,24 @@ export struct McpServerPage {
         this.store.fetchMcpInsights(this.hostId, this.serverId).catch((): McpServerInsight[] => []),
         this.store.fetchMcpInstances(this.hostId, this.serverId).catch((): McpInstanceInfo[] | null => null),
         this.store.fetchMcpToolChanges(this.hostId).catch((): McpToolChangesFull[] => []),
-        this.store.fetchMcpKeys(this.hostId).catch((): Record<string, string[]> => ({})),
+        this.store.fetchMcpKeys(this.hostId).catch((): Record<string, string[]> | null => null),
         this.store.fetchMcpTerminalRows(this.hostId).catch((): McpTerminalRow[] => []),
         this.store.fetchMcpCalls(this.hostId, this.serverId, false, Date.now() - 7 * 24 * 3600 * 1000, '')
           .catch((): McpCallRecord[] => []),
         this.store.fetchMcpHeldKeys(this.hostId).catch((): Record<string, string[]> | null => null),
       ]);
       if (!this.runtimeCurrent(generation)) return;
-      if (previous !== this.server || this.saving) return;
-      const servers = results[0];
-      if (!servers) {
-        this.loadFailed = true;
-        return;
-      }
-      const found = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId) ?? null;
-      this.displayServer(found);
-      if (found && this.tab === 'calls') void this.loadCalls();
+      const changed = previous !== this.server || this.saving || settingsRevision !== this.settingsRevision;
+      if (!changed) {
+        const servers = results[0];
+        if (!servers) {
+          this.loadFailed = true;
+          return;
+        }
+        const found = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId) ?? null;
+        this.displayServer(found);
+        if (found && this.tab === 'calls') void this.loadCalls();
+      } else if (!this.server) return;
       // A check or sign-in event can arrive while the initial reads are in flight.
       if (this.check === previousCheck) {
         this.check = results[1][this.serverId];
@@ -524,7 +590,11 @@ export struct McpServerPage {
       if (this.toolChanges === previousTools) {
         this.toolChanges = results[5].find((c: McpToolChangesFull): boolean => c.serverId === this.serverId) ?? null;
       }
-      this.configuredKeys = results[6][this.serverId] ?? [];
+      if (keysRevision === this.keysRevision) {
+        this.keysKnown = results[6] !== null;
+        this.configuredKeys = results[6]?.[this.serverId] ?? [];
+        this.heldKeys = results[9]?.[this.serverId] ?? [];
+      }
       this.terminalRows = results[7];
       const recentCalls = results[8];
       let latest = 0;
@@ -532,10 +602,10 @@ export struct McpServerPage {
         if (recentCalls[i].at > latest) latest = recentCalls[i].at;
       }
       this.lastCallAt = latest;
-      const held = results[9];
-      if (held !== null) this.heldKeys = held[this.serverId] ?? [];
     } catch {
-      if (this.alive && generation === this.loadGeneration && previous === this.server) this.loadFailed = true;
+      if (this.runtimeCurrent(generation) && previous === this.server && settingsRevision === this.settingsRevision) {
+        this.loadFailed = true;
+      }
     } finally {
       if (this.alive && generation === this.loadGeneration) {
         this.loading = false;
@@ -558,14 +628,16 @@ export struct McpServerPage {
   }
 
   private async refreshKeys(): Promise<void> {
-    try {
-      const map = await this.store.fetchMcpKeys(this.hostId);
-      if (this.alive) this.configuredKeys = map[this.serverId] ?? [];
-      const held = await this.store.fetchMcpHeldKeys(this.hostId);
-      if (this.alive) this.heldKeys = held[this.serverId] ?? [];
-    } catch {
-      // Ignore transient refresh failure.
-    }
+    const generation = this.loadGeneration;
+    this.forgetKeys();
+    const revision = this.keysRevision;
+    const current = (): boolean => this.runtimeCurrent(generation) && revision === this.keysRevision;
+    const map = await this.store.fetchMcpKeys(this.hostId).catch((): Record<string, string[]> | null => null);
+    if (!current()) return;
+    this.keysKnown = map !== null;
+    this.configuredKeys = map?.[this.serverId] ?? [];
+    const held = await this.store.fetchMcpHeldKeys(this.hostId).catch((): Record<string, string[]> | null => null);
+    if (current()) this.heldKeys = held?.[this.serverId] ?? [];
   }
 
   private async refreshTerminalRows(): Promise<void> {
@@ -645,6 +717,7 @@ export struct McpServerPage {
     options: McpEditOptions = {},
   ): Promise<boolean> {
     if (!this.server || this.saving) return false;
+    const settingsRevision = this.settingsRevision;
     const host = this.hostId;
     const id = this.serverId;
     const generation = this.targetGeneration;
@@ -694,15 +767,21 @@ export struct McpServerPage {
       });
       if (!current()) return false;
       // A local address or command edit cannot reuse the previous target version.
-      if (submitted && latest.keyTargetVersion !== undefined &&
-        (settingsFields(latest).command !== submitted.command || settingsFields(latest).url !== submitted.url)) {
+      const local = id.startsWith('local-mcpb:');
+      if (submitted && (local || (latest.keyTargetVersion !== undefined &&
+        (settingsFields(latest).command !== submitted.command || settingsFields(latest).url !== submitted.url)))) {
         const saved = await this.readLibrary(host);
         if (!current()) return false;
         if (!saved) {
           this.loadFailed = true;
           return false;
         }
-        this.displayServer(saved.find((server: McpLibraryServer): boolean => server.id === id) ?? null, submitted);
+        const actual = saved.find((server: McpLibraryServer): boolean => server.id === id) ?? null;
+        if (local && (!actual || JSON.stringify(settingsFields(actual)) !== JSON.stringify(settingsFields(next)))) {
+          this.errorText = marketControls(this.strings.language).restoreChanged;
+          return false;
+        }
+        this.displayServer(actual, submitted);
       } else {
         this.displayServer(next, submitted);
       }
@@ -721,7 +800,10 @@ export struct McpServerPage {
       }
       return false;
     } finally {
-      if (current()) this.saving = false;
+      if (current()) {
+        this.saving = false;
+        if (settingsRevision !== this.settingsRevision) void this.refreshSavedServer();
+      }
     }
   }
 
@@ -1315,11 +1397,18 @@ export struct McpServerPage {
     }
   }
 
+  private missingInputs(srv: McpLibraryServer): boolean | undefined {
+    return missingMcpInputs(srv.raw, this.keysKnown ? this.configuredKeys : undefined);
+  }
+
   private summaryStatusLabel(srv: McpLibraryServer): string {
     const mks = this.mks();
     if (!srv.on) return mks.installedStatusOff;
     if (this.checking) return this.ms().checking;
     if (this.waitsForKeys()) return yuyuUiCopy(this.strings.language).mcpKeysHeld;
+    const missing = this.missingInputs(srv);
+    if (missing === undefined) return marketControls(this.strings.language).notCheckedYet;
+    if (missing) return mks.installedStatusNeedsSetup;
     if (mcpToolChangesHeld(this.toolChanges)) return mks.installedStatusNeedsReview;
     const c = this.effectiveCheck();
     if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') {
@@ -1334,7 +1423,7 @@ export struct McpServerPage {
 
   private summaryStatusFg(srv: McpLibraryServer): string {
     if (!srv.on) return this.palette.ink3;
-    if (this.waitsForKeys()) return this.palette.warning;
+    if (this.waitsForKeys() || this.missingInputs(srv) !== false) return this.palette.warning;
     if (mcpToolChangesHeld(this.toolChanges)) return this.palette.att;
     const c = this.effectiveCheck();
     if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.warning;
@@ -1344,7 +1433,7 @@ export struct McpServerPage {
 
   private summaryStatusBg(srv: McpLibraryServer): string {
     if (!srv.on) return this.palette.subtle;
-    if (this.waitsForKeys()) return this.palette.warningTint;
+    if (this.waitsForKeys() || this.missingInputs(srv) !== false) return this.palette.warningTint;
     if (mcpToolChangesHeld(this.toolChanges)) return this.palette.attTint;
     const c = this.effectiveCheck();
     if (c?.state === 'needs-sign-in' || this.connection?.state === 'needs-reconnect') return this.palette.warningTint;

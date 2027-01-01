@@ -1,3 +1,4 @@
+import * as subDraft from '../main/ets/state/SubSessionDraft.ts';
 import { pendingPlanKey } from '../main/ets/state/RequestStore.ts';
 import { downloadOnlyUnsupportedText, supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 import assert from 'node:assert/strict';
@@ -7,7 +8,8 @@ import { setImmediate as settle } from 'node:timers/promises';
 import * as recoveryText from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
 import { localizeTurnFailedTitle } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, mountedComponent, mountedComponents, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, mountedComponents, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { AttachmentDraft, attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { hasUpdatableAgents, tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
@@ -138,6 +140,34 @@ test('a cold classic demo keeps shortcuts pending without a real computer read',
   shortcut('overview');
   assert.equal(page.topRoute(), undefined);
   assert.equal(JSON.parse(page.pendingDeepLink).link.kind, 'overview');
+});
+
+test('routine pauses open the sending computer’s list in the current shell', () => {
+  const { page, store, link } = phone(true);
+  link(kit.parseExternalDeepLink(kit.buildNotificationDeepLinkUri({ kind: 'routine', hostId: 'b' })));
+  assert.deepEqual(page.topRoute().parity, { kind: 'routines', hostId: 'b' });
+  assert.equal(store.selectedHostId, 'a');
+});
+
+test('an ended workflow notifies unless its page is in front', t => {
+  const told = [];
+  const { page, store } = coldPhone(t, {
+    resolveLanguage: () => 'en', notificationController: { publishTurnEvent: input => told.push(input.taskId) },
+  });
+  page.aboutToAppear();
+  const ended = (foreground, hostId = 'a') => {
+    told.length = 0;
+    store.onTurnCompleted({ hostId, hostName: 'Mac', sessionId: '', taskId: 't1', sessionTitle: 'Done', summaryText: '', isError: false },
+      foreground, null);
+    return told.join();
+  };
+  assert.equal(ended(true), 't1');
+  page.navStack = [{ id: 1, kind: 'task_detail', hostId: 'a', taskId: 't1' }];
+  assert.equal(ended(true), '');
+  assert.equal(ended(false), 't1');
+  assert.equal(ended(true, 'b'), 't1', 'the same id on another computer');
+  page.navStack = [...page.navStack, { id: 2, kind: 'session', hostId: 'a' }];
+  assert.equal(ended(true), 't1');
 });
 
 test('a rejected computer read shows Home with the pairing recovery action', async t => {
@@ -668,20 +698,21 @@ test('usage never selects Computers, changes the global computer or replaces its
   page.openSettings();
   const source = page.topRoute();
   assert.deepEqual(source.parity, { kind: 'you' });
-  const check = (hostId, open) => {
+  const check = (hostId, open, quota = true) => {
     open();
-    assert.deepEqual(page.topRoute().parity, { kind: 'usage', hostId });
+    assert.deepEqual(page.topRoute().parity, quota ? { kind: 'usage', hostId, openQuota: true } :
+      { kind: 'usage', hostId });
     assert.equal(page.currentTab, 2);
     assert.equal(store.selectedHostId, 'a');
     assert.equal(page.onBackPress(), true);
     assert.equal(page.topRoute(), source);
   };
-  check('a', () => page.switchToTab(3));
+  check('a', () => page.switchToTab(3), false);
   check('', () => page.switchToUsageForHost(''));
   check('b', () => link({ kind: 'usage', hostId: 'b', agentId: 'g' }));
   check('b', () => link({ kind: 'usage', notificationId: 9, hostId: 'b', action: 'open' }));
   check('b', () => link({ kind: 'usage', cardOwner: 'me' }));
-  check('a', () => { shortcut('usage'); shortcut('usage'); });
+  check('a', () => { shortcut('usage'); shortcut('usage'); }, false);
   link({ kind: 'usage', cardOwner: 'other' });
   assert.equal(page.topRoute(), source);
   assert.deepEqual(calls, []);
@@ -1604,7 +1635,9 @@ test('the same overview, shortcut and usage card occupy one route per destinatio
   const card = () => link({ kind: 'usage', cardOwner: 'me' });
   card();
   const usage = page.topRoute();
+  assert.equal(usage.parity.openQuota, true);
   card();
+  assert.ok(usage.parity.visit);
   page.pushShell({ kind: 'usage', hostId: 'a' });
   assert.deepEqual(page.navStack, [need, usage]);
   page.pushShell({ kind: 'usage', hostId: 'b' });
@@ -3393,6 +3426,173 @@ test('a completed child form only opens its session while it is the current page
   }
 });
 
+test('covering a child form keeps its draft until its own route is removed', () => {
+  const { page, show } = heldPages(['NewSubSessionPage'], true);
+  page.openSubSessionPage('a/parent', 'newSubSession');
+  let discarded = 0;
+  const saved = { discard() { discarded++; } };
+  show('NewSubSessionPage').formForRoute(saved);
+  page.openSessionInStack('b/other');
+  page.onNavStackChanged();
+  page.popRoute();
+  page.onNavStackChanged();
+  assert.equal(show('NewSubSessionPage').formForRoute({}), saved);
+  assert.equal(discarded, 0);
+  page.popRoute();
+  page.onNavStackChanged();
+  assert.equal(discarded, 1);
+});
+
+const { NewSubSessionPage } = load('pages/NewSubSessionPage.ets', { ...kit, ...subDraft, attachmentsReady });
+
+function sendingChild(split) {
+  const { page, store, show, accountSession } = heldPages(['NewSubSessionPage'], split);
+  const answer = Promise.withResolvers();
+  const opened = [];
+  Object.assign(store, {
+    findSession: id => ({ id, agentId: 'agent' }), hostAgentsByHost: { a: [{ id: 'agent' }] },
+    agentOptionsByHost: { a: [] }, hostSignal: () => 'connected', isOfficialDisabled: () => false,
+    refreshHostAgents() {}, refreshHostModelProviders() {}, refreshAgentOptions: async () => true,
+    defaultProviderView: () => null,
+    workflowOwner: () => 'owner',
+    draftsMap: new Map(),
+    boxesMap: new Map(),
+    openDraftBox(id, host) {
+      let box = store.boxesMap.get(id);
+      if (!box) {
+        box = new AttachmentDraft(host, [], {}, () => {
+          const prev = store.draftsMap.get(id) ?? { text: '' };
+          store.draftsMap.set(id, { ...prev, attachments: box.records() });
+        });
+        store.boxesMap.set(id, box);
+      }
+      return box;
+    },
+    closeDraftBox() {},
+    draftText(id) { return store.draftsMap.get(id)?.text ?? ''; },
+    draftOptions(id) { return store.draftsMap.get(id)?.options; },
+    setDraft(id, text) {
+      const prev = store.draftsMap.get(id) ?? { text: '' };
+      store.draftsMap.set(id, { ...prev, text });
+    },
+    setDraftOptions(id, options) {
+      const prev = store.draftsMap.get(id) ?? { text: '' };
+      store.draftsMap.set(id, { ...prev, options });
+    },
+    clearSentDraft(id) {
+      store.setDraft(id, '');
+      store.setDraftOptions(id, undefined);
+    },
+    prepareDraftSend: () => true,
+    draftGuard(id) {
+      const snap = store.draftsMap.get(id);
+      return () => store.draftsMap.get(id) === snap;
+    },
+    sendOnce: () => answer.promise,
+    openSession(id) { opened.push(id); store.activeSessionId = id; },
+  });
+  page.openSubSessionPage('a/parent', 'newSubSession');
+  const route = page.topRoute();
+  const mount = () => open(NewSubSessionPage, show('NewSubSessionPage'));
+  const first = mount();
+  first.prompt = 'Build';
+  const sent = first.send();
+  assert.equal(first.starting, true);
+  first.aboutToDisappear();
+  page.openSessionInStack('b/other');
+  page.onNavStackChanged();
+  const back = () => { page.popRoute(); page.onNavStackChanged(); };
+  const finish = async () => { answer.resolve('a/child'); await sent; };
+  return { page, store, route, mount, back, finish, opened, accountSession };
+}
+
+test('a child sent before a notification opens after remounting the same pending form', async () => {
+  for (const split of [false, true]) {
+    const f = sendingChild(split);
+    f.back();
+    assert.equal(f.mount().starting, true);
+    await f.finish();
+    assert.equal(f.page.topRoute().sessionId, 'a/child');
+    assert.equal(f.store.activeSessionId, 'a/child');
+    assert.deepEqual(f.opened, ['b/other', 'a/child']);
+  }
+});
+
+test('a covered child receipt waits for its own route, including across unlock', async () => {
+  for (const locked of [false, true]) {
+    const f = sendingChild(false);
+    f.page.security.locked = locked;
+    await f.finish();
+    f.page.security.locked = false;
+    f.page.onSecurityChange();
+    assert.equal(f.store.activeSessionId, 'b/other');
+    assert.ok(f.page.navStack.includes(f.route));
+    f.back();
+    await settle();
+    f.page.onNavStackChanged();
+    assert.equal(f.page.topRoute().sessionId, 'a/child');
+    assert.equal(f.store.activeSessionId, 'a/child');
+    assert.deepEqual(f.opened, ['b/other', 'a/child']);
+  }
+});
+
+test('a remounted child submission still waits for unlock and respects a replacement draft', async () => {
+  for (const change of ['none', 'account', 'gone', 'draft', 'queue']) {
+    const f = sendingChild(true);
+    f.back();
+    const current = f.mount();
+    f.page.security.locked = true;
+    await f.finish();
+    assert.deepEqual(f.opened, ['b/other']);
+    if (change === 'account') f.accountSession.sessionGeneration++;
+    if (change === 'gone') f.back();
+    if (change === 'queue') current.form.draft = new AttachmentDraft('a', [], {}, () => {});
+    if (change === 'draft') {
+      f.page.childForms.delete(f.route.id);
+      f.mount().prompt = 'Another task';
+    }
+    f.page.security.locked = false;
+    f.page.onSecurityChange();
+    assert.equal(f.store.activeSessionId === 'a/child', change === 'none', change);
+    assert.equal(current.starting, false);
+  }
+});
+
+test('a child sent from a discarded or replaced shared form cannot open', async () => {
+  for (const change of ['gone', 'draft', 'account']) {
+    const f = sendingChild(false);
+    f.back();
+    if (change === 'gone') f.back();
+    if (change === 'account') f.accountSession.sessionGeneration++;
+    if (change === 'draft') f.page.childForms.delete(f.route.id);
+    const next = change === 'draft' ? f.mount() : undefined;
+    if (next) next.prompt = 'Keep me';
+    await f.finish();
+    assert.deepEqual(f.opened, ['b/other']);
+    if (next) assert.equal(next.prompt, 'Keep me');
+  }
+});
+
+test('a late child creation leaves a new draft mounted on the same route', () => {
+  for (const split of [false, true]) {
+    const { page, store, show } = heldPages(['NewSubSessionPage'], split);
+    page.openSubSessionPage('a/parent', 'newSubSession');
+    const route = page.topRoute();
+    const first = show('NewSubSessionPage');
+    const sent = first.onVisit?.();
+    page.openSessionInStack('b/other');
+    assert.equal(page.popRoute(), true);
+    const next = show('NewSubSessionPage');
+    const editing = next.onVisit?.();
+    first.onCreated('a/first', sent);
+    assert.equal(page.topRoute(), route);
+    assert.notEqual(store.activeSessionId, 'a/first');
+    next.onCreated('a/second', editing);
+    assert.equal(page.topRoute().sessionId, 'a/second');
+    assert.equal(store.activeSessionId, 'a/second');
+  }
+});
+
 test('removing a Bot reveals the previous chat even when both hosts use the same Bot ID', () => {
   for (const id of ['same', 'other']) {
     const { page, store, show } = heldPages(['BotSettingsPage', 'BotChatPage']);
@@ -3406,5 +3606,23 @@ test('removing a Bot reveals the previous chat even when both hosts use the same
     assert.deepEqual([page.activeBotHostId, page.activeBotId], ['a', 'same']);
     assert.equal(show('BotChatPage').chatId, 'side');
     assert.equal(store.activeSessionId, null);
+  }
+});
+
+test('unlock consumes a child receipt only for the same submission and account', () => {
+  for (const change of ['none', 'account', 'visit', 'gone']) {
+    const { page, store, show, accountSession } = heldPages(['NewSubSessionPage']);
+    page.openSubSessionPage('a/parent', 'newSubSession');
+    const form = show('NewSubSessionPage');
+    const sent = form.onVisit();
+    page.security.locked = true;
+    form.onCreated('a/child', sent);
+    assert.notEqual(store.activeSessionId, 'a/child');
+    if (change === 'visit') form.onVisit();
+    if (change === 'account') accountSession.sessionGeneration++;
+    if (change === 'gone') page.popRoute();
+    page.security.locked = false;
+    page.onSecurityChange();
+    assert.equal(store.activeSessionId === 'a/child', change === 'none', change);
   }
 });

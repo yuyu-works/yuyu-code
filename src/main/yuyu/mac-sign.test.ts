@@ -373,6 +373,7 @@ onMac('with the tools of macOS', () => {
     'Contents/Resources/helpers/kettu-ios-device',
     'Contents/Resources/helpers/kettu-ios-usb-capture',
     'Contents/Resources/cua-driver/cua-driver',
+    'Contents/Resources/remote-desktop/yuyu-remote-desktop',
     'Contents/Resources/computer-window/computer-window',
     `${MODULES}/node-pty/build/Release/pty.node`,
     `${MODULES}/node-pty/build/Release/spawn-helper`,
@@ -445,6 +446,11 @@ onMac('with the tools of macOS', () => {
   async function makeDmg(folder: string, arch: string, build?: Build): Promise<string> {
     const source = path.join(folder, `source-${arch}`)
     const app = await makeApp(source, arch, build)
+    // Give compression enough data to outweigh the filesystem metadata in this tiny app.
+    write(
+      path.join(app, 'Contents/Resources/sample.txt'),
+      'Sample application data\n'.repeat(80000),
+    )
     // As a browser's download has it, and everything copied from its dmg.
     const bridge = path.join(app, 'Contents/Resources/helpers/kettu-mcp-bridge')
     execFileSync('xattr', ['-w', 'com.apple.quarantine', '0081;0;Test;', bridge])
@@ -668,6 +674,11 @@ echo "source=Notarized Developer ID" >&2`,
 
     const mount = path.join(folder, 'mount')
     const dmg = path.join(out, `Yuyu-Code-${VERSION}-arm64.dmg`)
+    const info = execFileSync('hdiutil', ['imageinfo', dmg], { encoding: 'utf8' })
+    expect(info).toMatch(/^Format: ULMO$/m)
+    expect(readFileSync(path.join(out, 'SHA256SUMS'), 'utf8')).toContain(
+      `${digest(dmg, 'sha256', 'hex')}  ${path.basename(dmg)}\n`,
+    )
     const flags = ['-readonly', '-nobrowse', '-mountpoint', mount]
     execFileSync('hdiutil', ['attach', dmg, ...flags], { stdio: 'pipe' })
     try {
@@ -703,6 +714,7 @@ echo "source=Notarized Developer ID" >&2`,
     const { checkout, temp, out, release } = await prepare({ updateMode: 'off' })
     const { code, output } = await start(checkout, ['--private', '1', out], release, temp).finished
     expect(code, output).toBe(0)
+    expect(output).toContain('ULMO conversion took')
     expect(readdirSync(out).sort()).toEqual([
       'SHA256SUMS',
       `Yuyu-Code-${VERSION}-arm64-mac.zip`,
@@ -710,11 +722,38 @@ echo "source=Notarized Developer ID" >&2`,
     ])
   }, 120_000)
 
+  it('retries once and warns before releasing the original dmg', async () => {
+    const { checkout, bin, folder, temp, out, release } = await prepare({ updateMode: 'off' })
+    const attempts = path.join(folder, 'attempts')
+    write(
+      path.join(bin, 'hdiutil'),
+      `#!/bin/sh
+if [ "$1" = convert ]; then
+  shasum -a 256 "$2" >> "${attempts}"
+  exit 1
+fi
+exec /usr/bin/hdiutil "$@"
+`,
+      0o755,
+    )
+    const { code, output } = await start(checkout, ['--private', '1', out], release, temp).finished
+    expect(code, output).toBe(0)
+    expect(output).toMatch(/::warning::ULMO conversion failed.*keeping the original dmg/)
+    const dmg = path.join(out, `Yuyu-Code-${VERSION}-arm64.dmg`)
+    const hashes = readFileSync(attempts, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => line.split(' ')[0])
+    const original = digest(dmg, 'sha256', 'hex')
+    expect(hashes).toEqual([original, original])
+  }, 120_000)
+
   it('keeps no file of a rehearsal, and only says what a release would refuse', async () => {
     const { checkout, dmgs, folder, temp, rehearsal } = await prepare({ updateMode: 'link' })
     const before = readdirSync(folder)
     const { code, output } = await start(checkout, [dmgs.arm64!], rehearsal, temp).finished
     expect(code, output).toBe(0)
+    expect(output).toContain('ULMO conversion took')
     expect(output).toContain('its updateMode is "link", not "install"')
     expect(readdirSync(folder).filter((name) => name !== 'tmp')).toEqual(before)
     expect(leftIn(temp)).toEqual([])

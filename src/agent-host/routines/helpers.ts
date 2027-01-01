@@ -14,6 +14,7 @@ import {
   type Routine,
   type RoutineRun,
   type RoutineView,
+  type RunStatus,
 } from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 import type { LimitPause, SchedulerRoutine } from './scheduler'
@@ -48,6 +49,11 @@ export function pauseView({ agentId, limit }: LimitPause): NonNullable<RoutineVi
 // `tool_call` hook (`SessionOptions.enforcePermissions`).
 export function isWorking(run: RoutineRun): boolean {
   return run.status === 'starting' || run.status === 'running' || run.status === 'waiting'
+}
+
+/** The run as it ends `now`, never before it started: the computer's clock may have gone back. */
+export function endedRun(run: RoutineRun, status: RunStatus, now: number): RoutineRun {
+  return { ...run, status, endedAt: run.startedAt === null ? now : Math.max(run.startedAt, now) }
 }
 
 export function isDone(routine: Routine, last: RoutineRun | null, timeZone: string): boolean {

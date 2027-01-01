@@ -12,6 +12,20 @@
   /// None of it is in a Release build.
   enum FlowTaskGallery {
     static var state: String? { UserDefaults.standard.string(forKey: "KettuFlowTask") }
+    private static var withQueue: Bool { UserDefaults.standard.bool(forKey: "KettuFlowQueue") }
+    private static var withBusy: Bool { UserDefaults.standard.bool(forKey: "KettuFlowBusy") }
+
+    static var defaultOpenTarget: String? {
+      switch state {
+      case "held-stopped", "held-talking", "workflow-stopped", "stuck-step": "step"
+      case "held-origin", "workflow-stopped-origin", "workflow-stopped-delivery": "origin"
+      default: nil
+      }
+    }
+
+    static var stepSessionIdForState: String {
+      state == "stuck-step" ? "g-step-build-4" : stepSessionId
+    }
 
     static let taskId = "t-gallery-task"
     private static let tracker = "/Users/me/Dev/habit-tracker"
@@ -61,6 +75,17 @@
       ]
       document(&answers, now: now)
       if state == "step" || state == "refused" { stepSession(&answers, now: now, refused: state == "refused") }
+      if [
+        "held-stopped", "held-talking", "workflow-stopped", "workflow-stopped-origin", "held-origin", "stuck-step",
+      ].contains(state) {
+        stopFlowStepSession(&answers, now: now, state: state)
+        let cancelled = Self.view("workflow-stopped", now: now)
+        answers["tasks.cancel#\(taskId)"] = cancelled
+        answers["tasks.cancel"] = cancelled
+        let resumed = Self.view("step", now: now)
+        answers["tasks.retry#\(taskId)"] = resumed
+        answers["tasks.retry"] = resumed
+      }
       if state == "blocked", let agents = answers["agents.list"] { answers["agents.list"] = usedUp(agents, now: now) }
       if state == "pin" {
         if let agents = answers["agents.list"] { answers["agents.list"] = nearlyFull(agents, now: now) }
@@ -185,6 +210,137 @@
           "queue": [], "queuePaused": false, "commands": [],
         ],
         "entries": .array(entries), "seq": 1, "older": nil, "plan": nil,
+      ]
+    }
+
+    /// Build's session configured for the stop-flow gallery states (held stopped, held talking,
+    /// workflow stopped, or stuck), with optional queued message and plan strip (`-KettuFlowQueue YES`).
+    private static func stopFlowStepSession(_ answers: inout [String: JSONValue], now: Double, state: String) {
+      let sessionId = state == "stuck-step" ? "g-step-build-4" : stepSessionId
+      let roundId = state == "stuck-step" ? "r-build-4" : "r-build-2"
+      let summaryPlan: JSONValue =
+        withQueue
+        ? [
+          "done": 1, "total": 3,
+          "current": ["index": 1, "text": "Verify text field focus pass-through"],
+        ]
+        : nil
+      let snapshotPlan: JSONValue =
+        withQueue
+        ? [
+          "kind": "plan", "id": "sf-plan-1",
+          "items": [
+            ["content": "Inspect shortcut registry", "status": "completed", "priority": "high"],
+            ["content": "Verify text field focus pass-through", "status": "in_progress", "priority": "medium"],
+            ["content": "Run shortcut test suite", "status": "pending", "priority": "medium"],
+          ],
+        ]
+        : nil
+      let queue: JSONValue =
+        withQueue
+        ? [
+          [
+            "id": "q-1",
+            "content": [["type": "text", "text": "Also check whether Escape dismisses the shortcut clash hint."]],
+            "at": .double(now - 15_000),
+          ]
+        ]
+        : []
+      let sessionStatus = withBusy ? "running" : "closed"
+      let turnStartedAt: JSONValue = withBusy ? .double(now - 12_000) : nil
+      let summary: JSONValue = [
+        "id": .string(sessionId), "agentId": "claude-code", "projectPath": .string(tracker), "scratch": false,
+        "title": "Build", "status": .string(sessionStatus), "attention": "none", "permissionCount": 0,
+        "createdAt": .double(now - 6 * 60_000), "updatedAt": .double(now - 30_000), "parentId": nil, "origin": "task",
+        "routine": nil, "task": ["taskId": .string(taskId), "stepId": "build", "roundId": .string(roundId)],
+        "description": nil, "missing": false, "branch": .string(branch), "pr": nil, "prs": [], "cache": nil,
+        "model": "fable", "pinnedAt": nil, "archivedAt": nil, "acpSessionId": nil, "plan": summaryPlan,
+        "turnStartedAt": turnStartedAt,
+        "activity": nil, "phase": nil, "lastTurn": nil,
+      ]
+      answers["tasks.sessions#\(taskId)"] = [summary]
+      answers["tasks.sessions"] = [summary]
+      if case .array(var existing) = answers["sessions.list"] {
+        existing.append(summary)
+        answers["sessions.list"] = .array(existing)
+      }
+      var entries: [JSONValue] = [
+        [
+          "kind": "tool", "id": "sf-diff", "title": "Run git diff", "toolKind": "execute", "status": "completed",
+          "content": [], "locations": [], "permission": nil, "permissionResult": nil, "rawInput": nil,
+        ],
+        [
+          "kind": "agent", "id": "sf-m-1",
+          "markdown":
+            "I read the changes in `ShortcutRegistry.swift` and `ExportCommand.swift`. Next I will check focus forwarding in text fields and rerun the shortcut tests.",
+          "attachments": [], "streaming": false, "at": .double(now - 3 * 60_000),
+        ],
+      ]
+      if state == "held-talking" {
+        entries += [
+          [
+            "kind": "user", "id": "sf-u-talk",
+            "content": [["type": "text", "text": "Skip the search box path for now, another branch is touching it."]],
+            "at": .double(now - 60_000),
+          ],
+          [
+            "kind": "agent", "id": "sf-m-talk",
+            "markdown": "Got it, I will leave the search box path alone.",
+            "attachments": [], "streaming": false, "at": .double(now - 45_000),
+          ],
+        ]
+      } else if state != "stuck-step" {
+        entries += [
+          [
+            "kind": "user", "id": "sf-u-stop",
+            "content": [["type": "text", "text": "This is too much, stop"]],
+            "at": .double(now - 60_000),
+          ],
+          [
+            "kind": "agent", "id": "sf-m-stop",
+            "markdown": "OK, I stopped.",
+            "attachments": [], "streaming": false, "at": .double(now - 45_000),
+          ],
+        ]
+      }
+      if withBusy {
+        entries.append([
+          "kind": "user", "id": "sf-u-busy",
+          "content": [["type": "text", "text": "Also check how the shortcut behaves inside modal sheets."]],
+          "at": .double(now - 12_000),
+        ])
+      } else {
+        entries.append([
+          "kind": "turn_end", "id": "sf-end", "stopReason": "end_turn", "durationMs": 38_000, "after": nil,
+        ])
+      }
+      let config: JSONValue = [
+        [
+          "id": "mode", "name": "Mode", "category": "mode", "type": "select", "value": "default",
+          "choices": [["value": "default", "name": "Ask", "description": "Asks before edits"]],
+        ],
+        [
+          "id": "model", "name": "Model", "category": "model", "type": "select", "value": "fable",
+          "choices": [["value": "fable", "name": "Fable 5.2"], ["value": "opus", "name": "Opus 5.5"]],
+        ],
+        [
+          "id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "value": "high",
+          "choices": [["value": "medium", "name": "Medium"], ["value": "high", "name": "High"]],
+        ],
+      ]
+      answers["sessions.open#\(sessionId)"] = [
+        "session": [
+          "id": .string(sessionId), "agentId": "claude-code", "projectPath": .string(tracker), "acpSessionId": nil,
+          "status": .string(sessionStatus), "title": "Build", "config": config,
+          "usage": [
+            "used": 74_000, "size": 200_000, "cost": nil, "tokens": nil,
+            "cache": ["lastRequestAt": .double(now - 45_000), "ttl": 300_000],
+          ],
+          "error": nil, "turnStartedAt": turnStartedAt, "turnStartUsed": nil, "createdAt": .double(now - 6 * 60_000),
+          "updatedAt": .double(now - 30_000), "parentId": nil, "origin": "task", "routine": nil, "subagent": nil,
+          "queue": queue, "queuePaused": false, "commands": [],
+        ],
+        "entries": .array(entries), "seq": 1, "older": nil, "plan": snapshotPlan,
       ]
     }
 
@@ -401,7 +557,8 @@
     private static func round(
       _ step: String, _ n: Int = 1, state: String = "done", by: JSONValue?, pickedBy: JSONValue, start: Double,
       minutes: Double?, outcome: String? = "Done", note: String? = nil, reason: String? = nil,
-      document: (String, Int)? = nil, sentBack: JSONValue? = nil, stuck: JSONValue? = nil
+      document: (String, Int)? = nil, sentBack: JSONValue? = nil, stuck: JSONValue? = nil,
+      heldByUser: String? = nil
     ) -> JSONValue {
       [
         "id": .string("r-\(step)-\(n)"), "stepId": .string(step), "n": .int(n), "state": .string(state),
@@ -416,6 +573,7 @@
           ]
         } ?? nil,
         "sentBack": sentBack ?? nil, "stuck": stuck ?? nil, "asking": false, "merge": nil,
+        "heldByUser": heldByUser.map(JSONValue.string) ?? nil,
       ]
     }
 
@@ -428,7 +586,7 @@
             "id": .string(step.id), "name": .string(step.name), "state": .string(states[step.id] ?? "not_reached"),
             "rounds": .int(mine.count), "agentId": last?["by"]?["agentId"] ?? nil,
             "sessionId": last?["sessionId"] ?? nil, "startedAt": last?["startedAt"] ?? nil,
-            "endedAt": last?["endedAt"] ?? nil,
+            "endedAt": last?["endedAt"] ?? nil, "heldByUser": last?["heldByUser"] ?? nil,
           ]
         })
     }
@@ -518,8 +676,51 @@
         for id in ["scope", "hunt", "verify", "report"] { states[id] = "done" }
         states["decide"] = "needs_you"
         needs = [["kind": "person", "stepId": "decide", "roundId": "r-decide-1"]]
-      case "stuck":
+      case "held-stopped", "held-talking", "held-origin":
         at = 4
+        let holdKind = state == "held-talking" ? "talking" : "stopped"
+        rounds = [
+          research, design1,
+          round(
+            "design", 2, by: by("claude-code", "fable"), pickedBy: ["kind": "previous", "roundId": "r-design-1"],
+            start: start + 19 * 60_000, minutes: 9, document: ("Design", 2), sentBack: backByYou),
+          round(
+            "plan", by: by("claude-code", "fable"), pickedBy: picked("design"), start: start + 29 * 60_000, minutes: 5),
+          round(
+            "build", by: by("claude-code", "fable"), pickedBy: picked("plan"), start: start + 34 * 60_000, minutes: 5),
+          round(
+            "build", 2, state: "working", by: by("claude-code", "fable"),
+            pickedBy: ["kind": "previous", "roundId": "r-build-1"], start: start + 42 * 60_000, minutes: nil,
+            outcome: nil, heldByUser: holdKind),
+        ]
+        states = ["research": "done", "design": "done", "plan": "done", "build": "running"]
+        needs = [
+          [
+            "kind": "stuck", "stepId": "build", "roundId": "r-build-2", "reason": "no_report",
+            "detail": nil,
+          ]
+        ]
+      case "workflow-stopped", "workflow-stopped-origin", "workflow-stopped-delivery":
+        status = "cancelled"
+        at = 4
+        rounds = [
+          research, design1,
+          round(
+            "design", 2, by: by("claude-code", "fable"), pickedBy: ["kind": "previous", "roundId": "r-design-1"],
+            start: start + 19 * 60_000, minutes: 9, document: ("Design", 2), sentBack: backByYou),
+          round(
+            "plan", by: by("claude-code", "fable"), pickedBy: picked("design"), start: start + 29 * 60_000, minutes: 5),
+          round(
+            "build", by: by("claude-code", "fable"), pickedBy: picked("plan"), start: start + 34 * 60_000, minutes: 5),
+          round(
+            "build", 2, state: "stopped", by: by("claude-code", "fable"),
+            pickedBy: ["kind": "previous", "roundId": "r-build-1"], start: start + 42 * 60_000, minutes: 3,
+            outcome: nil),
+        ]
+        states = ["research": "done", "design": "done", "plan": "done", "build": "not_reached"]
+      case "stuck", "stuck-step":
+        at = 4
+        let reason = state == "stuck-step" ? "no_report" : "send_back_limit"
         let design2 = round(
           "design", 2, by: by("claude-code", "fable"), pickedBy: ["kind": "previous", "roundId": "r-design-1"],
           start: start + 19 * 60_000, minutes: 9, document: ("Design", 2), sentBack: backByYou)
@@ -545,7 +746,7 @@
               pickedBy: n == 1 ? picked("plan") : ["kind": "previous", "roundId": .string("r-build-\(n - 1)")],
               start: t,
               minutes: n == 4 ? nil : 3, outcome: n == 4 ? nil : "Done", sentBack: back,
-              stuck: n == 4 ? ["reason": "send_back_limit", "detail": nil] : nil))
+              stuck: n == 4 ? ["reason": .string(reason), "detail": nil] : nil))
           t += 4 * 60_000
           if n < 4 {
             rounds.append(
@@ -559,7 +760,7 @@
         states["build"] = "error"
         needs = [
           [
-            "kind": "stuck", "stepId": "build", "roundId": "r-build-4", "reason": "send_back_limit", "detail": nil,
+            "kind": "stuck", "stepId": "build", "roundId": "r-build-4", "reason": .string(reason), "detail": nil,
           ]
         ]
       case "blocked":
@@ -699,7 +900,8 @@
         "workflowId": "feature-development", "workflowName": .string(workflowName), "status": .string(status),
         "end": status == "done" ? "done" : nil, "steps": summarySteps(steps, states: states, rounds: rounds),
         "at": .int(at),
-        "needsYou": .bool(!needs.isEmpty), "error": .bool(state == "stuck"), "running": .bool(!ended && needs.isEmpty),
+        "needsYou": .bool(!needs.isEmpty && !["held-stopped", "held-talking", "held-origin"].contains(state)),
+        "error": .bool(state == "stuck" || state == "stuck-step"), "running": .bool(!ended && needs.isEmpty),
         "branch": .string(branch), "worktreePath": nil, "agents": ["claude-code", "codex"], "pinnedAt": nil,
         "archivedAt": nil, "unread": false, "createdAt": .double(start), "updatedAt": .double(now - 60_000),
         "endedAt": ended ? .double(now - 60_000) : nil, "from": ["sessionId": "g-origin"],

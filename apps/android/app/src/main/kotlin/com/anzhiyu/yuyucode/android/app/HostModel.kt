@@ -12,6 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -144,6 +146,7 @@ import com.anzhiyu.yuyucode.kit.client.setBotChatLevel
 import com.anzhiyu.yuyucode.kit.client.setBotDefaultChat
 import com.anzhiyu.yuyucode.kit.client.listAllAgentProviders
 import com.anzhiyu.yuyucode.kit.client.listProviders
+import com.anzhiyu.yuyucode.kit.client.refreshProviderBalance
 import com.anzhiyu.yuyucode.kit.client.listSshLeases
 import com.anzhiyu.yuyucode.kit.client.setAgentDefaultProvider
 import com.anzhiyu.yuyucode.kit.client.revokeSshLease
@@ -211,6 +214,7 @@ import com.anzhiyu.yuyucode.kit.model.CachedLists
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
+import com.anzhiyu.yuyucode.kit.model.HostProviderBalance
 import com.anzhiyu.yuyucode.kit.model.PinScope
 import com.anzhiyu.yuyucode.kit.model.PinSnapshot
 import com.anzhiyu.yuyucode.kit.model.ProviderModel
@@ -234,6 +238,7 @@ import com.anzhiyu.yuyucode.kit.model.BotDispatchParams
 import com.anzhiyu.yuyucode.kit.model.BotDraft
 import com.anzhiyu.yuyucode.kit.model.BotExportResult
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotTargetGrantPreview
 import com.anzhiyu.yuyucode.kit.model.BotHandoffResult
 import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
@@ -279,6 +284,9 @@ import com.anzhiyu.yuyucode.kit.model.HostAppIssue
 import com.anzhiyu.yuyucode.kit.model.HostLoad
 import com.anzhiyu.yuyucode.kit.model.HostLoadProtocol
 import com.anzhiyu.yuyucode.kit.model.HostSettings
+import com.anzhiyu.yuyucode.kit.model.AgentLimitPolicy
+import com.anzhiyu.yuyucode.kit.model.limitPolicy
+import com.anzhiyu.yuyucode.kit.model.limitPatch
 import com.anzhiyu.yuyucode.kit.model.HostUpdateStatus
 import com.anzhiyu.yuyucode.kit.model.HostUpdateTracker
 import com.anzhiyu.yuyucode.kit.model.YuyuCommand
@@ -419,6 +427,7 @@ data class HostUiState(
     val failureReason: ConnectionFailure? = null,
     /** 主机主动关闭连接时的终止原因（如已移除、需升级版本等）。 */
     val closingReason: ClosingReason? = null,
+    val desktopStopping: Boolean = false,
     val lastOnlineMs: Long? = null,
     /** Timestamp (epoch ms) when this host last lost its connection, used for live reconnect elapsed minutes. */
     val disconnectedAtMs: Long? = null,
@@ -440,6 +449,8 @@ data class HostUiState(
     val defaultAgentId: String? = null,
     /** Host `general.defaultAgentUnset` setting (`"last"` or `"ask"`, null on older hosts or before settings load). */
     val defaultAgentUnset: String? = null,
+    /** Host `general.lastUsedAgent` setting (trimmed, null when unknown, on older hosts, or before settings load). */
+    val lastUsedAgentId: String? = null,
     /** Host `git.newSessionWorkspace` setting (`"local"`, `"worktree"`, or `"remember"`; null before load). */
     val newSessionWorkspace: String? = null,
     /** Host `disabledAgents` IDs from `settings.get` / `settings.changed`. */
@@ -453,6 +464,7 @@ data class HostUiState(
     val reportsDisabledAgents: Boolean = false,
     val changingAccount: Boolean = false,
     val settingsRevision: Long = 0L,
+    val limitPolicy: AgentLimitPolicy? = null,
     /** Latest host diagnostics & debug status from `diagnostics.status` / `diagnostics.changed`. */
     val diagnosticsStatus: HostDiagnosticsStatus? = null,
     /** 远程更新全生命周期客户端状态机（含瞬时操作态、跨断连重启会话与升级完成提示）。 */
@@ -529,6 +541,8 @@ data class HostUiState(
     // Automatic attempts also report Reconnecting. Waiting settles the first round until foreground or Online.
     val boardRoundPending: Boolean? = null,
     val sessionListPending: Boolean = true,
+    val sessionListReadFailed: Boolean = false,
+    val agentsReadFailed: Boolean = false,
 ) {
     /** What to say while it is connected, but slow to answer what the user waits for; else null. */
     val slowNotice: String?
@@ -959,6 +973,15 @@ data class HostUiState(
     fun isActivelyRestartingForUpdate(nowMs: Long = System.currentTimeMillis()): Boolean =
         updateTracker.isRestarting && !updateTracker.isRestartTimedOut(nowMs)
 
+    internal fun desktopWait(zh: Boolean, nowMs: Long): String? = when {
+        linkVisual == HostLinkVisual.Online -> null
+        desktopStopping -> if (zh) "${name} 上的鱼鱼 Code 正在退出或重启，回来后会自动接上"
+            else "Yuyu Code is quitting or restarting on $name. Remote Desktop will reconnect automatically when it’s back."
+        isActivelyRestartingForUpdate(nowMs) -> if (zh) "${name} 正在更新鱼鱼 Code，装好后会自动接上"
+            else "$name is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes."
+        else -> if (zh) "${name} 离线了，上线后会自动接上" else "$name is offline. Remote Desktop will reconnect automatically when it’s back online."
+    }
+
     /** 主机是否支持新版远程更新生命周期与时机确认协议（旧版主机回退本地兼容逻辑）。 */
     val supportsRemoteUpdateFlow: Boolean
         get() = hostDetails?.remoteUpdateFlow == true || updateStatus?.phase != null
@@ -1126,6 +1149,19 @@ data class HostUiState(
     val isPairedBotHomeHost: Boolean
         get() = com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(closingReason)
 
+    internal fun closingNotice(): String? = when (closingReason) {
+        ClosingReason.REMOVED -> YuyuStrings.t("Removed on this computer")
+        ClosingReason.REJECTED -> YuyuStrings.t("Pairing was declined on this computer")
+        ClosingReason.UPDATE_CLIENT -> YuyuStrings.t("Update Kettu on this device to connect")
+        ClosingReason.UPDATE_HOST -> YuyuStrings.t("Update Kettu on this computer to connect")
+        ClosingReason.REMOTE_OFF -> YuyuStrings.t("Remote access is off on this computer")
+        ClosingReason.OTHER_ACCOUNT -> YuyuStrings.t("Signed in to another Kettu account")
+        ClosingReason.STOPPING -> YuyuStrings.t("Kettu is restarting on this computer")
+        ClosingReason.UNAVAILABLE -> YuyuStrings.t("Kettu on this computer is temporarily unavailable")
+        ClosingReason.INVALID -> YuyuStrings.t("Connection rejected by this computer")
+        null -> null
+    }
+
     /**
      * Produces a clear, specific explanation when the computer is offline or reconnection fails.
      */
@@ -1133,18 +1169,7 @@ data class HostUiState(
         if (linkVisual != HostLinkVisual.Online && isActivelyRestartingForUpdate()) {
             return YuyuStrings.t("Restarting to install update…")
         }
-        when (closingReason) {
-            ClosingReason.REMOVED -> return YuyuStrings.t("Removed on this computer")
-            ClosingReason.REJECTED -> return YuyuStrings.t("Pairing was declined on this computer")
-            ClosingReason.UPDATE_CLIENT -> return YuyuStrings.t("Update Kettu on this device to connect")
-            ClosingReason.UPDATE_HOST -> return YuyuStrings.t("Update Kettu on this computer to connect")
-            ClosingReason.REMOTE_OFF -> return YuyuStrings.t("Remote access is off on this computer")
-            ClosingReason.OTHER_ACCOUNT -> return YuyuStrings.t("Signed in to another Kettu account")
-            ClosingReason.STOPPING -> return YuyuStrings.t("Kettu is restarting on this computer")
-            ClosingReason.UNAVAILABLE -> return YuyuStrings.t("Kettu on this computer is temporarily unavailable")
-            ClosingReason.INVALID -> return YuyuStrings.t("Connection rejected by this computer")
-            null -> Unit
-        }
+        closingNotice()?.let { return it }
         val ownName = ownRelayName
         when (failureReason) {
             ConnectionFailure.COMPANY_RELAY_DENIED -> return YuyuStrings.t("Your company hasn't allowed this relay.")
@@ -1232,6 +1257,7 @@ class HostModel(
     }
 
     val id: String = knownHost.id
+    internal val desktopPairing = Any() // A new HostModel replaces this token on re-pair, even with the same ID.
     /** Test-only override for [AppModel.fileEditorDrafts] when [app] is null. */
     internal var fileEditorDraftsOverride: FileEditorDraftStore? = null
     /** 按 HostUiState 引用精确命中的单槽首页树与项目派生缓存，供首页、顶栏与弹窗共享复用。 */
@@ -1693,7 +1719,7 @@ class HostModel(
             }
             visible
         },
-        refreshLinks = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
+        refreshRequests = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
         openLink = { url ->
             val owner = app
             if (owner != null && owner.hostById(id) === this && !owner.lock.locked.value) {
@@ -1701,7 +1727,7 @@ class HostModel(
             }
         },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
-        gone = { sessionId -> app?.onRequestGone(this, sessionId) },
+        gone = { sessionId, requestId -> app?.onRequestGone(this, sessionId, requestId) },
         currentHost = { _state.value },
         agentInbox = { app?.agentInbox },
         genUiDrafts = { genUiDrafts },
@@ -1971,6 +1997,12 @@ class HostModel(
         trimOldSessionModels()
     }
 
+    fun retryConnection() {
+        val channel = remote ?: return
+        _state.update { if (it.canRetry) it.copy(boardRoundPending = true) else it }
+        channel.retry()
+    }
+
     /** Enables or disables background auto-reconnect on this host's remote channel while keep-alive is active. */
     fun setBackgroundKeepAlive(enabled: Boolean) {
         remote?.setBackgroundKeepAlive(enabled)
@@ -2150,14 +2182,17 @@ class HostModel(
                     else -> cur.boardRoundPending
                 },
                 sessionListPending = shouldRefreshIfOnline || sessionsNeedsBaselineSync,
+                sessionListReadFailed = cur.sessionListReadFailed && !shouldRefreshIfOnline,
                 sidebarPinsEpoch = if (visual == HostLinkVisual.Online && !shouldRefreshIfOnline) cur.sidebarPinsEpoch else null,
                 agentsEpoch = if (shouldRefreshIfOnline) null else cur.agentsEpoch,
+                agentsReadFailed = !shouldRefreshIfOnline && cur.agentsReadFailed,
                 appIssue = if (shouldRefreshIfOnline) null else cur.appIssue,
                 marketRoutes = if (cur.linkVisual != visual) MarketRouteCache() else cur.marketRoutes,
                 lastOnlineMs = offlineSince ?: cur.lastOnlineMs,
                 disconnectedAtMs = nextDisconnectedAt,
                 retryAttempt = if (st is ConnectionState.Online) 0 else cur.retryAttempt,
                 retryUntilMs = if (st is ConnectionState.Online) 0L else cur.retryUntilMs,
+                desktopStopping = st !is ConnectionState.Online && (cur.desktopStopping || nextClosing == ClosingReason.STOPPING),
                 closingReason = nextClosing,
                 missedProblem = nextProblem,
                 failureReason = nextFailure,
@@ -2181,12 +2216,14 @@ class HostModel(
                         connectionEpoch = it.connectionEpoch + 1L,
                         hasSyncedBots = false,
                         hostSettingsLoaded = false,
+                        limitPolicy = null,
                         settingsReadFinished = false,
                         settingsReadFailed = false,
                         reportsDefaultAgent = false,
                         reportsDisabledAgents = false,
                         defaultAgentId = null,
                         defaultAgentUnset = null,
+                        lastUsedAgentId = null,
                         settingsRevision = it.settingsRevision + 1,
                         marketRoutes = MarketRouteCache(),
                     )
@@ -2467,6 +2504,7 @@ class HostModel(
                 val clearPairedLinks = !com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost(msg.reason)
                 _state.update { cur ->
                     val updated = cur.copy(
+                        desktopStopping = cur.desktopStopping || msg.reason == ClosingReason.STOPPING,
                         closingReason = msg.reason,
                         boardRoundPending = false,
                         pairedDeviceHostIds = if (clearPairedLinks) emptyMap() else cur.pairedDeviceHostIds,
@@ -2555,6 +2593,14 @@ class HostModel(
     private fun observeHostEvents() {
         scope.launch {
             channel.events.collect { raw ->
+                if (raw.name == "market.keysChanged" || raw.name == "settings.changed") {
+                    val routes = state.value.marketRoutes
+                    if (routes.marketEvent(raw)) scope.launch { routes.keysChanged(client) }
+                    if (raw.name == "market.keysChanged") return@collect
+                    routes.settings.value?.let { next ->
+                        marketplaceState.updateFor(routes) { it.copy(settings = next) }
+                    }
+                }
                 if (raw.name == "market.publishedChanged") {
                     val changed = (raw.payload as? JsonObject)?.get("accountChanged") == JsonPrimitive(true)
                     _state.update { it.marketPublishedChanged(changed) }
@@ -2574,9 +2620,11 @@ class HostModel(
                     is HostEventMessage.AgentRemoved -> listOf(ListDomain.AGENTS, ListDomain.OPTIONS)
                     is HostEventMessage.AgentOptionsUpdated -> listOf(ListDomain.OPTIONS)
                     is HostEventMessage.ProjectsChanged -> listOf(ListDomain.PROJECTS)
-                    is HostEventMessage.TaskChanged,
-                    is HostEventMessage.TaskRemoved,
-                    -> listOf(ListDomain.TASKS)
+                    is HostEventMessage.TaskChanged -> listOf(ListDomain.TASKS)
+                    is HostEventMessage.TaskRemoved -> {
+                        applyTaskRemoval(parsed.taskId)
+                        return@collect
+                    }
                     is HostEventMessage.BotChanged,
                     is HostEventMessage.BotRemoved,
                     is HostEventMessage.BotPersonalChanged,
@@ -2672,13 +2720,7 @@ class HostModel(
                                 }
                                 else -> Unit
                             }
-                            for (domain in affectedDomains) {
-                                domainEventRevisions[domain.ordinal] += 1L
-                                val buffer = activeEventBuffer
-                                if (buffer != null && domain in buffer.trackedDomains) {
-                                    buffer.eventsByDomain.getOrPut(domain) { mutableListOf() }.add(effectiveEvent)
-                                }
-                            }
+                            for (domain in affectedDomains) recordListEventLocked(domain, effectiveEvent)
                         }
                     }
                     val preparedBefore = hostCache.prepared?.id
@@ -2691,21 +2733,8 @@ class HostModel(
                         ?.let { hostCache.tasks[it.task.id] }
                     val oldSummary = (effectiveEvent as? HostEventMessage.SessionSummaryUpdated)
                         ?.let { hostCache.summaries[it.summary.id] }
-                    val removedTaskSessions = (effectiveEvent as? HostEventMessage.TaskRemoved)?.let { event ->
-                        buildSet {
-                            hostCache.summaries.values
-                                .filter { it.task?.taskId == event.taskId }
-                                .forEach { add(it.id) }
-                            hostCache.tasks[event.taskId]?.steps.orEmpty()
-                                .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
-                                .forEach(::add)
-                            pendingTaskDeleteSessions.filterKeys { it.first == event.taskId }
-                                .values.forEach { addAll(it) }
-                        }
-                    }.orEmpty()
                     hostCache.apply(effectiveEvent)
                     syncCacheGuardSnapshot()
-                    if (removedTaskSessions.isNotEmpty()) forgetDeletedSessionPictures(removedTaskSessions)
                     if (effectiveEvent is HostEventMessage.SessionSummaryUpdated) {
                         oldSummary?.let { readAhead?.changed(it, effectiveEvent.summary) }
                         if (isSessionArchived(hostCache.summaries, effectiveEvent.summary.id)) readAhead?.tidy()
@@ -2753,9 +2782,13 @@ class HostModel(
                     settleBotOrder()
                 }
                 if (parsed is HostEventMessage.BotChanged) {
+                    app?.botRename?.clearUnlessChatExists(this@HostModel, parsed.bot.id) {
+                        hostCache.bots[parsed.bot.id]?.chat(it) != null
+                    }
                     reconcileSingleBotAvatar(previousBotForAvatar, parsed.bot)
                 }
                 if (parsed is HostEventMessage.BotRemoved) {
+                    app?.botRename?.clearBot(this@HostModel, parsed.botId)
                     evictCachedBotAvatar(parsed.botId)
                     app?.onHostBotRemoved(id, parsed.botId)
                 }
@@ -2764,16 +2797,6 @@ class HostModel(
                     app?.taskScreenState?.syncTaskSummary(TaskRef(id, parsed.task.id), parsed.task)
                     app?.stoppedWorkflowBanners?.onTaskChanged(id, parsed.task)
                     app?.notifications?.tasks?.onTaskChanged(id, parsed.task)
-                }
-                if (parsed is HostEventMessage.TaskRemoved) {
-                    readAhead?.update()
-                    app?.requests?.evictTask(id, parsed.taskId)
-                    app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
-                    app?.stoppedWorkflowBanners?.onTaskRemoved(id, parsed.taskId)
-                    app?.notifications?.tasks?.onTaskRemoved(id, parsed.taskId)
-                    taskSessionsLoadedKeys.remove(parsed.taskId)
-                    workflowNotes.remove(parsed.taskId)
-                    saveDraft(WorkflowNote.key(parsed.taskId), SessionDraft())
                 }
                 if (parsed is HostEventMessage.SessionSummaryUpdated) {
                     val updatedSummary = parsed.summary
@@ -2823,9 +2846,7 @@ class HostModel(
                     readAhead?.update()
                     app?.notifications?.cancelForSession(id, parsed.sessionId)
                 }
-                sessionModels.values.toList().forEach { model ->
-                    runCatching { model.handleHostEvent(parsed) }
-                }
+                notifySessionModels(parsed)
                 if (parsed is HostEventMessage.Other) {
                     if (parsed.type == "devices.restarted") {
                         deviceListWatcher.onDevicesRestarted()
@@ -2851,10 +2872,7 @@ class HostModel(
                         -> app?.onHostAdminPairingEvent(this@HostModel, adminEvent)
                         else -> Unit
                     }
-                    val otherEventName = (parsed.json as? JsonObject)
-                        ?.get("event")
-                        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-                    if (otherEventName == "plugins.changed") {
+                    if (parsed.type == "plugins.changed") {
                         marketplaceState.markInstalledDirty()
                         scope.launch { refreshPluginRefs() }
                         scope.launch { refreshYuyuCommands() }
@@ -2871,6 +2889,46 @@ class HostModel(
                 }
             }
         }
+    }
+
+    private fun notifySessionModels(event: HostEventMessage) {
+        sessionModels.values.toList().forEach { model ->
+            runCatching { model.handleHostEvent(event) }
+        }
+    }
+
+    private fun recordListEventLocked(domain: ListDomain, event: HostEventMessage) {
+        domainEventRevisions[domain.ordinal] += 1L
+        val buffer = activeEventBuffer
+        if (buffer != null && domain in buffer.trackedDomains) {
+            buffer.eventsByDomain.getOrPut(domain) { mutableListOf() }.add(event)
+        }
+    }
+
+    /** The removal receipt can reach us before the matching task.removed event. */
+    internal fun applyTaskRemoval(taskId: String) {
+        if (isOnline) lastLiveSignalAtMs = nowMs()
+        val event = HostEventMessage.TaskRemoved(taskId)
+        synchronized(listRevisionLock) { recordListEventLocked(ListDomain.TASKS, event) }
+        val steps = buildSet {
+            addAll(taskStepSessionIds(taskId))
+            pendingTaskDeleteSessions.filterKeys { it.first == taskId }.values.forEach { addAll(it) }
+        }
+        hostCache.apply(event)
+        syncCacheGuardSnapshot()
+        forgetDeletedSessionPictures(steps)
+        publishCache()
+        persistLists()
+        readAhead?.update()
+        app?.requests?.evictTask(id, taskId)
+        app?.taskScreenState?.removeTask(TaskRef(id, taskId))
+        app?.stoppedWorkflowBanners?.onTaskRemoved(id, taskId)
+        app?.notifications?.tasks?.onTaskRemoved(id, taskId)
+        taskSessionsLoadedKeys.remove(taskId)
+        workflowNotes.remove(taskId)
+        saveDraft(WorkflowNote.key(taskId), SessionDraft())
+        notifySessionModels(event)
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
 
     private fun persistLists() {
@@ -3078,6 +3136,7 @@ class HostModel(
             pendingConflictResetGen = resetGen
             conflictRetryAttempt = 0
             refreshCycleHasSuccess = false
+            _state.update { if (it.sessionListReadFailed) it.copy(sessionListReadFailed = false) else it }
             refreshDomainsLocked(
                 domains = EnumSet.allOf(ListDomain::class.java),
                 includeProviders = true,
@@ -3285,8 +3344,18 @@ class HostModel(
                 anyDataApplied = true
             } else if (sessionsResult != null && sessionsResult.isFailure) {
                 anyCoreFailed = true
+                if (sessionsResult.exceptionOrNull() is kotlinx.serialization.SerializationException &&
+                    sessionsSyncEpoch.get() == startSessionsSyncEpoch
+                ) {
+                    sessionsRevision = null
+                    sessionsNeedsBaselineSync = true
+                    hasLiveSessions = false
+                    _state.update { it.copy(sessionListPending = true) }
+                }
                 if (!allowFallbackMerge) {
                     failedRetryDomains.add(ListDomain.SESSIONS)
+                } else if (sessionsNeedsBaselineSync && sessionsSyncEpoch.get() == startSessionsSyncEpoch) {
+                    _state.update { it.copy(sessionListReadFailed = true) }
                 }
             }
         }
@@ -3333,6 +3402,8 @@ class HostModel(
                 }
                 anyCoreApplied = true
                 anyDataApplied = true
+            }?.onFailure {
+                _state.update { if (it.onlineEpoch == startConnectionEpoch) it.copy(agentsReadFailed = true) else it }
             }
         }
         if (ListDomain.OPTIONS in domainsToApply) {
@@ -3418,9 +3489,11 @@ class HostModel(
                         .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
                         .toSet()
                     forgetArchivedTaskThreads(archivedBotChats)
-                    botSnapshotReconcile = previousBots to hostCache.bots.toMap()
+                    val syncedBots = hostCache.bots.toMap()
+                    botSnapshotReconcile = previousBots to syncedBots
                     hasSyncedBotList = true
-                    app?.onHostBotsSynced(id, hostCache.bots.keys.toSet())
+                    app?.botRename?.pruneForHost(this@HostModel) { bid, cid -> syncedBots[bid]?.chat(cid) != null }
+                    app?.onHostBotsSynced(id, syncedBots.keys)
                 }
             }
         }
@@ -3432,7 +3505,7 @@ class HostModel(
             if (loadedProviders != null || loadedAgentProviders != null) {
                 _state.update { cur ->
                     cur.copy(
-                        providers = loadedProviders ?: cur.providers,
+                        providers = loadedProviders?.mergingBalances(cur.providers) ?: cur.providers,
                         agentProviders = loadedAgentProviders ?: cur.agentProviders,
                     )
                 }
@@ -3557,6 +3630,7 @@ class HostModel(
                     changed = delta.changed,
                     removed = delta.removed,
                     clearPreparedOnFull = !keepPrepared,
+                    unread = delta.unread,
                 )
                 if (!delta.full && delta.removed.isNotEmpty()) {
                     var shownChanged = false
@@ -3597,7 +3671,7 @@ class HostModel(
                 }
             }
             is SessionsFetchResult.Legacy -> {
-                hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared)
+                hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared, unread = result.data.unread)
                 replayConcurrentSessionEvents(
                     concurrentEvents = concurrentEvents,
                     deltaRev = null,
@@ -3717,6 +3791,12 @@ class HostModel(
         val mainModel: String,
     )
 
+    internal suspend fun refreshUsageBalance(
+        provider: HostModelProvider, epoch: Long? = _state.value.onlineEpoch,
+    ): HostProviderBalance? = _state.refreshUsageBalance(provider, epoch, active = { scope.isActive }) {
+        client.refreshProviderBalance(provider.id)
+    }
+
     /** Refreshes cached model providers from `providers.list`. */
     suspend fun refreshProviders() {
         if (!isOnline) return
@@ -3731,7 +3811,7 @@ class HostModel(
                 }
             }
             if (shouldApply) {
-                _state.update { it.copy(providers = loaded) }
+                _state.update { it.copy(providers = loaded.mergingBalances(it.providers)) }
             }
         }
     }
@@ -3803,6 +3883,7 @@ class HostModel(
             it.copy(
                 sessions = hostCache.summaries.values.toList(),
                 sessionListPending = sessionsNeedsBaselineSync,
+                sessionListReadFailed = it.sessionListReadFailed && sessionsNeedsBaselineSync,
                 tasks = hostCache.tasks.values.toList(),
                 bots = orderedBots,
                 hasSyncedBots = hasSyncedBotList,
@@ -3819,6 +3900,7 @@ class HostModel(
                 agents = visibleAgents,
                 enabledAgents = enabledAgents,
                 agentsEpoch = agentsEpoch ?: it.agentsEpoch,
+                agentsReadFailed = agentsEpoch == null && it.agentsReadFailed,
                 agentOptions = hostCache.agentOptions,
                 prepared = hostCache.prepared,
                 planLimits = limits,
@@ -4174,7 +4256,7 @@ class HostModel(
             }
             if (request == null) {
                 onAccepted()
-                app?.onRequestGone(this@HostModel, sessionId)
+                app?.onRequestGone(this@HostModel, sessionId, requestId)
                 return@launch
             }
             val hasContext = when (request) {
@@ -4241,6 +4323,8 @@ class HostModel(
     }
 
     private fun botDraftKey(botId: String, chatId: String): String = "bot-chat:$botId:$chatId"
+
+    internal fun subSessionDraftKey(parentSessionId: String): String = "sub-session:$parentSessionId"
 
     private fun forgetBotComposer(botId: String, chatId: String) {
         val key = botDraftKey(botId, chatId)
@@ -4335,6 +4419,7 @@ class HostModel(
             }
             genUiDrafts.removeSession(id, sessionId)
             saveDraft(sessionId, SessionDraft())
+            saveDraft(subSessionDraftKey(sessionId), SessionDraft())
         }
     }
 
@@ -5307,6 +5392,7 @@ class HostModel(
     fun applyHostSettings(settings: HostSettings, askedAt: Long? = null) {
         val normalizedDefault = settings.general.defaultAgent?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedDefaultUnset = settings.general.defaultAgentUnset?.trim()?.takeIf { it == "last" || it == "ask" }
+        val normalizedLastUsed = settings.general.lastUsedAgent?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedDisabled = settings.disabledAgents
             .mapNotNull { it.trim().takeIf { id -> id.isNotEmpty() } }
             .toSet()
@@ -5315,10 +5401,12 @@ class HostModel(
                 cloudEnabled = settings.cloudEnabled,
                 defaultAgentId = normalizedDefault,
                 defaultAgentUnset = normalizedDefaultUnset,
+                lastUsedAgentId = normalizedLastUsed,
                 newSessionWorkspace = settings.git.newSessionWorkspace,
                 disabledAgentIds = normalizedDisabled,
                 agentOrder = settings.agentOrder,
                 hostSettingsLoaded = true,
+                limitPolicy = settings.limitPolicy,
                 settingsReadFinished = true,
                 settingsReadFailed = false,
                 reportsDefaultAgent = settings.reportsDefaultAgent,
@@ -5326,6 +5414,36 @@ class HostModel(
                 settingsRevision = cur.settingsRevision + 1,
             )
         }
+    }
+
+    /** Reject a stale edit without reloading unrelated fields or the agent's drafts. */
+    internal suspend fun saveLimitPolicy(
+        shown: AgentLimitPolicy,
+        agent: String?,
+        wait: Boolean?,
+        current: () -> Boolean,
+    ): Boolean {
+        val before = state.value
+        val epoch = before.onlineEpoch ?: return false
+        val revision = before.settingsRevision
+        val login = app?.account?.sessionGeneration
+        fun live(): Boolean = state.value.let {
+            it.onlineEpoch == epoch && !it.changingAccount && it.accountId == before.accountId &&
+                app?.account?.sessionGeneration == login && current() && it.limitPolicy?.matches(shown, agent) == true
+        }
+        if (!live()) return false
+        val fresh = client.hostSettings()
+        if (!live()) return false
+        val patch = fresh.limitPatch(agent, wait)
+        if (patch == null || !fresh.limitPolicy.matches(shown, agent)) {
+            applyHostSettings(fresh, revision)
+            return false
+        }
+        currentCoroutineContext().ensureActive()
+        if (!live()) return false
+        val receipt = client.updateHostSettings(patch)
+        if (live()) applyHostSettings(receipt, revision)
+        return true
     }
 
     internal suspend fun saveAntigravityThreshold(next: HostSettings.Harness.AutoCompactThreshold?): HostSettings {
@@ -6064,6 +6182,7 @@ class HostModel(
             }
             client.deleteBot(botId, keepSessions = keepSessions)
             _state.value.bots.firstOrNull { it.id == botId }?.allChats?.forEach { forgetBotComposer(botId, it.id) }
+            app?.botRename?.clearBot(this@HostModel, botId)
             evictCachedBotAvatar(botId)
             hostCache.apply(HostEventMessage.BotRemoved(botId))
             if (removedSessions.isNotEmpty()) {
@@ -6317,8 +6436,9 @@ class HostModel(
     // Bots v2 visibility, multi-chat, delivery, space, channels, webhooks, SSH
     // ------------------------------------------------------------------------
 
-    /** Registers a foreground Bot screen claim and optimistically clears unread when online. */
-    fun botAppear(screen: java.util.UUID, botId: String, chatSessionId: String? = null) {
+    /** Only a visible conversation can mark its session read. */
+    fun botAppear(screen: java.util.UUID, botId: String, chatSessionId: String?) {
+        if (chatSessionId.isNullOrBlank()) return
         botScreens.appear(screen, botId = botId, chatSessionId = chatSessionId)
         app?.onBotChatSeen(this, botId, chatSessionId)
         if (isOnline && hostCache.clearBotUnread(botId)) {
@@ -6367,7 +6487,8 @@ class HostModel(
         forgetArchivedTaskThreads(archivedBotChats)
         val currentBots = hostCache.bots.toMap()
         hasSyncedBotList = true
-        app?.onHostBotsSynced(id, currentBots.keys.toSet())
+        app?.botRename?.pruneForHost(this@HostModel) { bid, cid -> currentBots[bid]?.chat(cid) != null }
+        app?.onHostBotsSynced(id, currentBots.keys)
         publishCache()
         reconcileBotListAvatars(previousBots, currentBots)
         persistLists()
@@ -6461,6 +6582,7 @@ class HostModel(
     /** Moves an idle Bot to another paired computer (`bots.moveHome`). */
     suspend fun moveBotHome(botId: String, hostId: String): Result<Unit> = runCatching {
         client.moveBotHome(botId, hostId)
+        app?.botRename?.clearBot(this@HostModel, botId)
         evictCachedBotAvatar(botId)
         hostCache.apply(HostEventMessage.BotRemoved(botId))
         app?.onHostBotRemoved(id, botId)
@@ -6556,7 +6678,10 @@ class HostModel(
         hostCache.applyBotAnswer(updated)
         val merged = hostCache.bots[botId] ?: updated
         // Empty chats disappear. Archived chats and the last open blank still own their drafts.
-        if (merged.allChats.none { it.id == chatId }) forgetBotComposer(botId, chatId)
+        if (merged.allChats.none { it.id == chatId }) {
+            forgetBotComposer(botId, chatId)
+            app?.botRename?.clearChat(this@HostModel, botId, chatId)
+        }
         if (previousSessionId != null) {
             val updatedChat = merged.allChats.firstOrNull { it.sessionId == previousSessionId }
             if (updatedChat == null) {
@@ -6597,6 +6722,7 @@ class HostModel(
             ?.takeIf(String::isNotBlank)
         val updated = client.deleteBotChat(botId, chatId)
         forgetBotComposer(botId, chatId)
+        app?.botRename?.clearChat(this@HostModel, botId, chatId)
         hostCache.applyBotAnswer(updated)
         val merged = hostCache.bots[botId] ?: updated
         if (previousSessionId != null && merged.allChats.none { it.sessionId == previousSessionId }) {
@@ -6899,6 +7025,8 @@ class HostModel(
         projectPaths: List<String>? = null,
         level: BotGrantLevel? = null,
         registerProject: Boolean? = null,
+        grantRevision: Long? = null,
+        preview: BotTargetGrantPreview? = null,
     ): Result<Unit>? {
         val allows = decision != BotTargetAccessDecision.DECLINE
         val grantsFull = allows && level == BotGrantLevel.FULL
@@ -6912,6 +7040,8 @@ class HostModel(
                     projectPaths = projectPaths,
                     level = level,
                     registerProject = registerProject,
+                    grantRevision = grantRevision,
+                    preview = preview,
                 )
             }
         }
