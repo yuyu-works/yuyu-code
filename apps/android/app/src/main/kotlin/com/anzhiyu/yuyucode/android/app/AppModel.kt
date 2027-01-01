@@ -1293,13 +1293,13 @@ class AppModel(val context: Context) {
     }
 
     /** An answer went to a request that no longer waits: says so, and reads what waits now. */
-    internal fun onRequestGone(host: HostModel, sessionId: String) {
+    internal fun onRequestGone(host: HostModel, sessionId: String, requestId: String) {
         requests.rereadSession(host, sessionId)
         val words = YuyuStrings.t("This request is no longer waiting, so your answer wasn't used.")
         if (foregroundState.isInForeground()) {
             showToast(words)
         } else {
-            notifications.showAnswerNotSent(host.id, sessionId, words)
+            notifications.showAnswerNotSent(host.id, sessionId, words, requestId)
         }
     }
 

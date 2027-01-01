@@ -167,7 +167,7 @@ class RequestAnswerer(
     private val changed: (sessionId: String, answers: SessionAnswers) -> Unit = { _, _ -> },
     private val now: () -> Long = System::currentTimeMillis,
     /** When the computer said that a request of the session no longer waits, so the answer did nothing. */
-    private val gone: (sessionId: String) -> Unit = {},
+    private val gone: (sessionId: String, requestId: String) -> Unit = { _, _ -> },
     private val currentRequest: (sessionId: String, requestId: String) -> ThreadRequest? = { _, _ -> null },
     private val agentInbox: () -> AgentInboxStore? = { null },
     private val currentHost: () -> HostUiState? = { null },
@@ -207,7 +207,7 @@ class RequestAnswerer(
         answered = { sessionId, _ -> answered(sessionId) },
         changed = changed,
         now = now,
-        gone = gone,
+        gone = { sessionId, _ -> gone(sessionId) },
     )
     private val _state = MutableStateFlow<Map<String, SessionAnswers>>(emptyMap())
 
@@ -498,7 +498,7 @@ class RequestAnswerer(
         onRestrictedFailure: (() -> Unit)? = null,
         onAccepted: () -> Unit = {},
         onFailed: (String) -> Unit = {},
-        onGone: () -> Unit = { gone(sessionId) },
+        onGone: () -> Unit = { gone(sessionId, requestId) },
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
         awaitCurrent: (suspend () -> Boolean)? = null,

@@ -1727,7 +1727,7 @@ class HostModel(
             }
         },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
-        gone = { sessionId -> app?.onRequestGone(this, sessionId) },
+        gone = { sessionId, requestId -> app?.onRequestGone(this, sessionId, requestId) },
         currentHost = { _state.value },
         agentInbox = { app?.agentInbox },
         genUiDrafts = { genUiDrafts },
@@ -4249,7 +4249,7 @@ class HostModel(
             }
             if (request == null) {
                 onAccepted()
-                app?.onRequestGone(this@HostModel, sessionId)
+                app?.onRequestGone(this@HostModel, sessionId, requestId)
                 return@launch
             }
             val hasContext = when (request) {
