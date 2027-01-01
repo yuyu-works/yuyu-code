@@ -289,7 +289,8 @@ import Testing
 
     // Accepting for current supported target shows the value and enforces 60s throttle.
     tracker.recordAttempt(for: hostA, at: t0)
-    #expect(tracker.accept(spendA, from: hostA, current: hostA, supported: true))
+    let acceptedInitial = tracker.accept(spendA, from: hostA, current: hostA, supported: true)
+    #expect(acceptedInitial)
     #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true) == spendA)
     #expect(tracker.delayBeforeNextRead(for: hostA, now: t0.addingTimeInterval(25)) == 35)
     #expect(tracker.delayBeforeNextRead(for: hostA, now: t0.addingTimeInterval(60)) == 0)
@@ -300,10 +301,12 @@ import Testing
 
     // If the host loses bot-work-spend support, nothing is displayed and late answers are ignored.
     #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: false) == nil)
-    #expect(!tracker.accept(spendB, from: hostA, current: hostA, supported: false))
+    let acceptedUnsupported = tracker.accept(spendB, from: hostA, current: hostA, supported: false)
+    #expect(!acceptedUnsupported)
 
     // Late answer from an older connection generation is rejected.
-    #expect(!tracker.accept(spendB, from: hostA, current: hostAReconnected, supported: true))
+    let acceptedStaleGen = tracker.accept(spendB, from: hostA, current: hostAReconnected, supported: true)
+    #expect(!acceptedStaleGen)
     #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true) == spendA)
 
     // Switching to another Bot or another host never shows hostA/bot-1's spend and rejects late hostA replies.
@@ -311,10 +314,13 @@ import Testing
     #expect(tracker.displayed(hostId: "host-b", botId: "bot-1", supported: true) == nil)
     tracker.align(hostId: "host-b", botId: "bot-1")
     #expect(tracker.displayed(hostId: "host-a", botId: "bot-1", supported: true) == nil)
-    #expect(!tracker.accept(spendA, from: hostA, current: hostB, supported: true))
-    #expect(!tracker.accept(spendA, from: hostABot2, current: hostB, supported: true))
+    let acceptedOtherHost = tracker.accept(spendA, from: hostA, current: hostB, supported: true)
+    #expect(!acceptedOtherHost)
+    let acceptedOtherBot = tracker.accept(spendA, from: hostABot2, current: hostB, supported: true)
+    #expect(!acceptedOtherBot)
     #expect(tracker.delayBeforeNextRead(for: hostB, now: t0.addingTimeInterval(10)) == 0)
-    #expect(tracker.accept(spendB, from: hostB, current: hostB, supported: true))
+    let acceptedHostB = tracker.accept(spendB, from: hostB, current: hostB, supported: true)
+    #expect(acceptedHostB)
     #expect(tracker.displayed(hostId: "host-b", botId: "bot-1", supported: true) == spendB)
   }
 
