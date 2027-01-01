@@ -2342,4 +2342,15 @@ private func sampleInboxItemJSON(
     #expect(body.contains("projectPath: item.projectPath ?? info.summary?.projectPath"))
     #expect(!body.contains("Text(verbatim: context)"))
   }
+
+  @Test func splitOpenInPlaceOnlyUsesSelectionOnHome() throws {
+    let ios = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let model = try String(contentsOf: ios.appending(path: "YuyuCode/App/AppModel.swift"), encoding: .utf8)
+    let start = try #require(model.range(of: "func openInPlace(_ route: AppRoute)"))
+    let end = try #require(model[start.upperBound...].range(of: "func replaceTop(_ route: AppRoute)"))
+    let body = model[start.lowerBound..<end.lowerBound]
+    #expect(body.contains("if usesSplitSelection, section == .home, case .session(let ref) = route"))
+  }
 }

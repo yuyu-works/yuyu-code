@@ -2621,7 +2621,7 @@ final class AppModel {
     }
     pendingExternalBackfill = nil
     resignKeyboardInWindow()
-    if usesSplitSelection, case .session(let ref) = route {
+    if usesSplitSelection, section == .home, case .session(let ref) = route {
       paths[stack] = []
       selection = ref
     } else if case .artifact = route {
