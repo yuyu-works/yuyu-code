@@ -1,7 +1,8 @@
-import type {
-  RemoteDesktopPluginToHostControl,
-  RemoteDesktopVideoPacket,
-  RemoteDesktopViewerToHostControl as Control,
+import {
+  sanitizeRemoteDesktopInputEvent,
+  type RemoteDesktopPluginToHostControl,
+  type RemoteDesktopVideoPacket,
+  type RemoteDesktopViewerToHostControl as Control,
 } from '@shared/remote-desktop'
 import { matchesConfig, VideoPackets } from '../../remote-host/rd-media/picture'
 import type { ViewerRecord } from './host-viewer'
@@ -101,18 +102,31 @@ export class CaptureGate {
       handover.deadline = performance.now() + MAX_WAIT_MS
       handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
     }
-    const move = (item?: Control) =>
-      item?.type === 'input' &&
-      (item.event.kind === 'mouseMove' ||
-        (!this.acknowledged && item.event.kind === 'mouseMoveRel'))
-    if (move(message) && move(queue.at(-1))) queue.pop()
+    const merged = this.mergeMoves(queue.at(-1), message)
+    if (merged) queue.pop()
     if (
       queue.length >= MAX_INPUTS ||
       (handover.deadline !== undefined && performance.now() >= handover.deadline)
     )
       this.cancelHandover(handover)
-    else queue.push(message)
+    else queue.push(merged ?? message)
     return true
+  }
+
+  /** One message for two moves in a row: the newer position, or the whole relative distance. */
+  private mergeMoves(last: Control | undefined, next: Control): Control | undefined {
+    if (last?.type !== 'input' || next.type !== 'input') return
+    const { event: from } = last
+    const { event: to } = next
+    if (from.kind === 'mouseMove' && to.kind === 'mouseMove') return next
+    if (this.acknowledged || from.kind !== 'mouseMoveRel' || to.kind !== 'mouseMoveRel') return
+    // Null when the sum is further than one message may move.
+    const event = sanitizeRemoteDesktopInputEvent({
+      kind: 'mouseMoveRel',
+      dx: from.dx + to.dx,
+      dy: from.dy + to.dy,
+    })
+    return event ? { ...next, event } : undefined
   }
 
   private async flush(handover: Handover): Promise<void> {

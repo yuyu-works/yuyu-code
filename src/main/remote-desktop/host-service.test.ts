@@ -9707,6 +9707,49 @@ describe('media controls on the video port', () => {
     expect(t.inputs()).toHaveLength(256)
   })
 
+  it('delivers the whole pointer path when switching routes', async () => {
+    const at = (x: number) => ({ kind: 'mouseMove', x, y: 0.5 })
+    const by = (dx: number, dy = 0) => ({ kind: 'mouseMoveRel', dx, dy })
+    const key = { ...enter, code: 'KeyA' }
+    for (const [moves, expected] of [
+      [
+        [at(0.1), at(0.2), by(3, 1), by(5, -4), key],
+        [at(0.2), by(8, -3), key],
+      ],
+      [
+        [by(3), at(0.1), by(5)],
+        [by(3), at(0.1), by(5)],
+      ],
+      [
+        [by(9_000, -2), by(1_000, -2), by(1, -2), by(2, -2)],
+        [by(10_000, -4), by(3, -4)],
+      ],
+      [
+        [by(1, -9_999), by(1, -2)],
+        [by(1, -9_999), by(1, -2)],
+      ],
+    ]) {
+      const t = await switchRoute()
+      for (const event of moves!) t.send({ type: 'input', event })
+      t.handle.emitVideo(picture('jpeg', 2))
+      t.confirm(2)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual(expected)
+    }
+  })
+
+  it('keeps every relative move that comes after the switch is confirmed', async () => {
+    const t = await switchRoute()
+    t.send(pastePart)
+    await t.startPaste()
+    for (const dx of [3, 5]) t.send({ type: 'input', event: { kind: 'mouseMoveRel', dx, dy: 0 } })
+    await t.finishPaste()
+    expect(t.inputs().slice(1)).toEqual([
+      { kind: 'mouseMoveRel', dx: 3, dy: 0 },
+      { kind: 'mouseMoveRel', dx: 5, dy: 0 },
+    ])
+  })
+
   it('delivers keys in order when switching routes (8)', async () => {
     const t = await switchRoute()
     const before = t.releases()
