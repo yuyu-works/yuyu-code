@@ -188,6 +188,8 @@ class RemoteDesktopClipEntryTest {
                 test(if (images) incoming.receive() else null)
             }
         } finally {
+            loading?.complete(Unit)
+            storing?.complete(Unit)
             h.tearDown()
             lane.close()
         }

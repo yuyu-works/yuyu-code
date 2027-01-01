@@ -54,11 +54,15 @@ class DamagedPairingsTest {
             store.readout.first { it.complete }
             store.hosts
         }
-        val paired = desk.copy(accountId = "first")
-        assertTrue(file.delete())
-        write(YuyuJson.encodeToString(KnownHost.serializer(), paired))
-        assertTrue(store.open())
-        assertEquals(listOf(paired), ready.await())
+        try {
+            val paired = desk.copy(accountId = "first")
+            assertTrue(file.delete())
+            write(YuyuJson.encodeToString(KnownHost.serializer(), paired))
+            assertTrue(store.open())
+            assertEquals(listOf(paired), withTimeout(5_000) { ready.await() })
+        } finally {
+            ready.cancel()
+        }
     }
 
     @Test

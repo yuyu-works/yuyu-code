@@ -172,6 +172,8 @@ class RemoteDesktopClipTransferTest {
                     block()
                 }
             } finally {
+                storing?.complete(Unit)
+                cleanup?.complete(Unit)
                 share.reset()
                 if (::session.isInitialized) session.close()
                 lanes.forEach { it.close() }

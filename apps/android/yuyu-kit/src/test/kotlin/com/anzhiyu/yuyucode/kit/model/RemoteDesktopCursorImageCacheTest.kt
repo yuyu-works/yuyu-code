@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
@@ -17,6 +18,8 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -199,7 +202,7 @@ class RemoteDesktopCursorImageCacheTest {
 
     @Test
     fun `decodes off caller thread and discards in-flight decode after session ends`() = runBlocking {
-        val callerThread = Thread.currentThread().name
+        val callerThread = Thread.currentThread().name.substringBefore(" @")
         val decodeThread = AtomicReference<String?>(null)
         val gate = CompletableDeferred<Unit>()
         val started = CompletableDeferred<Unit>()
@@ -207,6 +210,7 @@ class RemoteDesktopCursorImageCacheTest {
             Thread(runnable, "cursor-decode-worker").apply { isDaemon = true }
         }
         val dispatcher = executor.asCoroutineDispatcher()
+        var job: Job? = null
         try {
             val id = hexId(99)
             val notifications = AtomicInteger(0)
@@ -214,7 +218,7 @@ class RemoteDesktopCursorImageCacheTest {
                 scope = this,
                 decodeDispatcher = dispatcher,
                 decode = { image ->
-                    decodeThread.set(Thread.currentThread().name)
+                    decodeThread.set(Thread.currentThread().name.substringBefore(" @"))
                     started.complete(Unit)
                     // Simulate non-cancellable native bitmap decoding finishing after reset/viewer switch.
                     withContext(NonCancellable) { gate.await() }
@@ -223,8 +227,9 @@ class RemoteDesktopCursorImageCacheTest {
                 onChanged = { notifications.incrementAndGet() },
             )
             cache.ready("viewer-a", capabilities)
-            val job = requireNotNull(cache.add(sampleImage(id)))
-            started.await()
+            val runningJob = requireNotNull(cache.add(sampleImage(id)))
+            job = runningJob
+            withTimeout(5_000L) { started.await() }
             assertEquals("cursor-decode-worker", decodeThread.get())
             assertNotEquals(callerThread, decodeThread.get())
 
@@ -232,11 +237,14 @@ class RemoteDesktopCursorImageCacheTest {
             cache.ready("viewer-b", capabilities)
             val countAfterSwitch = notifications.get()
             gate.complete(Unit)
-            job.join()
+            withTimeout(5_000L) { runningJob.join() }
 
             assertNull(cache.picture(visible = true, imageId = id))
             assertEquals(countAfterSwitch, notifications.get(), "Obsolete decode must not notify new viewer")
         } finally {
+            gate.complete(Unit)
+            job?.cancel()
+            withContext(NonCancellable) { withTimeoutOrNull(5_000L) { job?.join() } }
             dispatcher.close()
             executor.shutdownNow()
         }
