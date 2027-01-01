@@ -2358,6 +2358,148 @@ const twoDisplays = ['Built-in Display', 'Studio Display'].map((name, index) => 
 
 const sharedControl = ['session.controlFrom']
 
+async function remainingScreen(single = false) {
+  windowBridge()
+  const { DisplayWindows } = await import('@shared/screen-window')
+  let receive: ((update: DisplayUpdate) => void) | undefined
+  const group = new DisplayWindows<string>((win, update) => {
+    if (win === 'main') receive?.(update)
+  })
+  Object.defineProperty(window.kettu, 'displayWindows', {
+    value: {
+      send: (action: DisplayAction) => group.receive('main', action),
+      subscribe(next: typeof receive) {
+        receive = next
+        return () => {
+          receive = undefined
+        }
+      },
+    },
+  })
+  const sibling = { ...myself, viewerId: 'a' }
+  if (!single) group.receive('window', { type: 'state', hostId: 'host', viewerId: 'a', index: 1 })
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  const t = mountPane('you', undefined, page)
+  const session = () => useRemoteDesktopSessionsStore.getState().byKey.host!
+  t.ready('view', single ? null : sibling, undefined, true, sharedControl, twoDisplays)
+  act(() => t.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct', viewerId: 'v' }))
+  expect(session().displayPeers).toEqual(single ? [] : ['a'])
+  return {
+    ...t,
+    session,
+    focus() {
+      focus.mockReturnValue(true)
+      fireEvent(window, new Event('focus'))
+    },
+    closeSibling() {
+      act(() => group.forget('window'))
+      expect(session().displayPeers).toEqual([])
+    },
+    click(element: Element = t.canvas()) {
+      fireEvent.pointerDown(element, { button: 0, pointerId: 1 })
+    },
+  }
+}
+
+it.each(['unfocused', 'focused at close', 'phone intervened'])(
+  'requests control once on the remaining screen picture: %s',
+  async (kind) => {
+    const t = await remainingScreen()
+    await t.live()
+    const handoff = { type: 'session.setMode', mode: 'control', from: 'a' }
+    const before = kind === 'unfocused' ? [] : [handoff]
+    if (kind !== 'unfocused') t.focus()
+    expect(t.modes()).toEqual(before)
+    if (kind === 'phone intervened') {
+      t.change('view', other)
+      t.click()
+      expect(t.modes()).toEqual(before)
+      t.change('view', null)
+    } else t.closeSibling()
+    t.change('view', null)
+    t.focus()
+    expect(t.modes()).toEqual(before)
+    t.click(t.view.container.querySelector('.k-rd-tag-toggle')!)
+    t.click(t.view.container.querySelector('.k-rd-stage')!)
+    t.click(t.view.container.querySelector('.k-rd-host-name')!)
+    expect(t.modes()).toEqual(before)
+    t.click()
+    expect(t.modes()).toStrictEqual([...before, { type: 'session.setMode', mode: 'control' }])
+  },
+)
+
+it('does not request control again while the remaining screen holds it', async () => {
+  const t = await remainingScreen()
+  await t.live()
+  t.closeSibling()
+  t.change('view', myself)
+  t.click()
+  expect(t.modes()).toEqual([])
+  t.change('control', null)
+  t.canvas().setPointerCapture = vi.fn()
+  t.click()
+  expect(t.modes()).toEqual([])
+})
+
+it.each([
+  'single window',
+  'switched display',
+  'reconnected',
+  'before first frame',
+  'owner',
+  'user',
+  'screen_locked',
+  'permission_lost',
+  'no_active_display',
+] as const)('keeps a picture click read-only on the remaining screen: %s', async (kind) => {
+  const t = await remainingScreen(kind === 'single window')
+  if (kind !== 'before first frame') await t.live()
+  t.closeSibling()
+  t.change('view', null)
+  if (kind === 'owner' || kind === 'user') {
+    t.change('control', myself)
+    if (kind === 'user') fireEvent.click(t.view.container.querySelector('.k-rd-bar-readonly')!)
+    t.change('view', null)
+  } else if (kind === 'switched display') {
+    act(() =>
+      t.emit({
+        type: 'control',
+        message: { type: 'displays.changed', activeDisplayIndex: 1, displays: twoDisplays },
+      }),
+    )
+    await t.live(1, 'v', 2)
+  } else if (kind === 'reconnected') {
+    act(() => reconnectRemoteDesktopSession('host', 'Remote', { initialMode: 'view' }))
+    t.ready('view', null, undefined, true, sharedControl, twoDisplays)
+    await t.live(0, 'v', 2)
+  } else if (
+    kind === 'screen_locked' ||
+    kind === 'permission_lost' ||
+    kind === 'no_active_display'
+  ) {
+    act(() =>
+      t.emit({
+        type: 'control',
+        message: { type: 'notice', code: kind, message: '', afterSeq: t.lastSeq() - 1 },
+      }),
+    )
+    if (kind === 'screen_locked') expect(t.session().locked).toBe('pictured')
+    else expect(t.session().notice?.code).toBe(kind)
+    if (kind === 'no_active_display') t.click(t.view.container.querySelector('.k-rd-overlay')!)
+  }
+  expect(t.session()).toMatchObject({
+    phase: 'live',
+    mode: 'view',
+    activeController: null,
+    displayPeers: [],
+    hasFirstFrame: kind !== 'before first frame',
+  })
+  expect(t.session().watchOnly).toBe(kind === 'owner' || kind === 'user' ? kind : undefined)
+  t.focus()
+  t.click()
+  expect(t.modes()).toEqual(kind === 'user' ? [{ type: 'session.setMode', mode: 'view' }] : [])
+})
+
 const displayChanges = [
   'declined without a holder',
   'lock and route',
@@ -2767,7 +2909,7 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges]
         changed('view', null)
         fireEvent(window, new Event('focus'))
         expect(modes()).toEqual([request('v')])
-        click(second)
+        click(second.querySelector('canvas')!)
         expect(modes()).toEqual([request('v'), { type: 'session.setMode', mode: 'control' }])
         changed('control', peer)
         fireEvent.keyDown(second, { key: 'ArrowLeft', code: 'ArrowLeft' })

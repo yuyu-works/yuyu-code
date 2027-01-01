@@ -16,9 +16,12 @@ export function useDisplayWindows(
   const [api] = useState(() => window.kettu.displayWindows)
   const hostId = session?.hostId
   const from = displayController(session)
-  const activate = useCallback(() => {
-    if (hostId) switchDisplayControl(hostId)
-  }, [hostId])
+  const activate = useCallback(
+    (picture = false) => {
+      if (hostId) switchDisplayControl(hostId, picture ? 'picture' : 'peer')
+    },
+    [hostId],
+  )
   const opening = useRef(!!additional)
   const controlledHost = useRef<string | null>(null)
   useLayoutEffect(() => {

@@ -9,6 +9,7 @@ import { inputCanvas } from './remote-desktop-canvas'
 import type { SessionView } from '@shared/thread'
 import { host } from '@renderer/lib/host'
 import {
+  displayUnavailable,
   type RemoteDesktopAttachOptions,
   remoteDesktopSessionKey,
   type ManagedSession,
@@ -94,7 +95,7 @@ export class ViewerAccess {
     index: number | null
     leave: (replacing?: boolean) => void
     requested?: string
-    retryOnClick?: boolean
+    shared: boolean
   }
   granted?: RemoteDesktopMode
   probe?: { modeChanged: boolean; answered: boolean }
@@ -241,12 +242,7 @@ export class ViewerAccess {
     this.waiting?.finish(true)
     const patch: Partial<Snapshot> = { mode, activeController }
     const from = this.display?.requested
-    if (this.display) {
-      this.display.requested = undefined
-      // Both the release and the refusal can report that nobody has control.
-      this.display.retryOnClick =
-        mode === 'view' && !activeController && !!(from || this.display.retryOnClick)
-    }
+    if (this.display) this.display.requested = undefined
     // A refusal can name a viewer we mistook for a sibling. Offer ordinary takeover.
     if (from && activeController?.viewerId === from && mode === 'view')
       patch.displayPeers = snapshot.displayPeers?.filter((id) => id !== from)
@@ -728,7 +724,7 @@ export function createViewerControl(
     acceptRpcMode(entry, id, res, action)
   }
 
-  function switchDisplayControl(hostId: string | null, explicit = false) {
+  function switchDisplayControl(hostId: string | null, source: 'peer' | 'picture' | 'explicit') {
     const entry = hostId && managed.get(hostId)
     if (!entry || !entry.binary || !entry.access.display) return
     const { snapshot, access } = entry
@@ -738,17 +734,24 @@ export function createViewerControl(
       !snapshot.hasFirstFrame ||
       snapshot.locked ||
       snapshot.notice?.code === 'permission_lost' ||
-      (!explicit && (snapshot.watchOnly || entry.sink?.small || entry.documentHidden))
+      (source !== 'explicit' && (entry.sink?.small || entry.documentHidden))
     )
       return
     if (!from) {
-      if (!entry.access.display.retryOnClick || snapshot.mode !== 'view' || !mayControl(snapshot))
-        return
-      entry.access.display.retryOnClick = false
-      return void changeMode(entry, 'control')
+      if (
+        source === 'picture' &&
+        entry.access.display.shared &&
+        snapshot.mode === 'view' &&
+        !snapshot.activeController &&
+        mayControl(snapshot) &&
+        !displayUnavailable(entry)
+      )
+        void changeMode(entry, 'control')
+      return
     }
     if (entry.access.display.requested === from) return
-    if (explicit && snapshot.watchOnly) {
+    if (snapshot.watchOnly) {
+      if (source !== 'explicit') return
       access.intent = 'desktop'
       commitSnapshot(entry, choice())
     }
@@ -760,7 +763,7 @@ export function createViewerControl(
     const entry = managed.get(remoteDesktopSessionKey(hostId))
     if (!entry || entry.snapshot.phase !== 'live') return
     const { mode, activeController, viewerId } = entry.snapshot
-    if (displayController(entry.snapshot)) return switchDisplayControl(hostId, true)
+    if (displayController(entry.snapshot)) return switchDisplayControl(hostId, 'explicit')
     if (mode === 'view' && activeController && activeController.viewerId !== viewerId) return
     entry.access.cancelRequest()
     entry.access.intent = 'desktop'
@@ -805,18 +808,23 @@ export function createViewerControl(
       const api = window.kettu?.displayWindows
       if (!api) return
       snapshot.displayPeers = null
-      const off = api.subscribe((update) => {
-        if (update.hostId === hostId && update.viewerId === viewerId)
-          commitSnapshot(entry, { displayPeers: update.peers })
-      })
-      access.display = {
+      const display = {
         viewerId,
         index,
-        leave(replacing) {
+        shared: false,
+        leave(replacing?: boolean) {
           off()
           if (!replacing) api.send({ type: 'leave', hostId, viewerId })
         },
       }
+      access.display = display
+      const off = api.subscribe((update) => {
+        if (access.display !== display || update.hostId !== hostId || update.viewerId !== viewerId)
+          return
+        // The last window can still request control after its sibling closes.
+        if (update.peers.length) display.shared = true
+        commitSnapshot(entry, { displayPeers: update.peers })
+      })
       api.send({ type: 'state', hostId, viewerId, index, displays })
     },
     switchDisplayControl,

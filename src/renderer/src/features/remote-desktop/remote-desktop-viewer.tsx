@@ -1735,7 +1735,11 @@ export function RemoteDesktopViewer({
         <div
           ref={stageRef}
           className="k-rd-stage"
-          onPointerDownCapture={siblings.activate}
+          onPointerDownCapture={(event) =>
+            siblings.activate(
+              event.target === canvasRef.current && !posterUrl && !heldFrame && !localOverlay,
+            )
+          }
           onDragOver={(event) => {
             const accepts = canDrop() && event.dataTransfer.types.includes('Files')
             setDraggingFiles(accepts)
