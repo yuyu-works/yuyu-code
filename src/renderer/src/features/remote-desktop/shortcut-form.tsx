@@ -97,7 +97,7 @@ export function ShortcutForm({
   ].join(' + ')
 
   useLayoutEffect(() => {
-    if (!recording) return
+    if (!recording || typeof window === 'undefined') return
     recorder.current?.focus()
     const system = window.kettu.remoteDesktop.systemKeys
     system?.recording?.(true)

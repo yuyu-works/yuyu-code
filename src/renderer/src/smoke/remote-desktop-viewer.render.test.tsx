@@ -29,6 +29,7 @@ import { useHostsStore } from '@renderer/stores/hosts'
 import { reduceWebHost, useWebHostStore } from '@renderer/stores/web-host'
 import ComputerPane from '@renderer/features/computer/computer-pane'
 import * as hostApi from '@renderer/lib/host'
+import * as platform from '@renderer/lib/platform'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { RemoteDesktopPage } from '@renderer/features/remote-desktop/remote-desktop-page'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
@@ -77,6 +78,10 @@ const api = window.kettu
 function mockApi(overrides: object) {
   const value = Object.assign(Object.create(api), overrides)
   Object.defineProperty(window, 'kettu', { value, configurable: true })
+  if (value.client === 'web') {
+    vi.spyOn(platform, 'isWeb', 'get').mockReturnValue(true)
+    vi.spyOn(platform, 'isHosted', 'get').mockReturnValue(value.hosted === true)
+  }
 }
 
 function mockShortcutHost(shortcuts?: object) {
