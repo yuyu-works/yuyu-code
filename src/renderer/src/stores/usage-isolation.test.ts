@@ -3058,6 +3058,140 @@ describe('usage changes across computers', () => {
       stopWeb()
     }
   })
+
+  it('continues warming common ranges when the window loses focus', async () => {
+    vi.stubGlobal('requestIdleCallback', (run: () => void) => setTimeout(run, 0))
+    vi.stubGlobal('cancelIdleCallback', clearTimeout)
+    const warmedDays = () =>
+      hostAt.mock.calls
+        .filter(([, method, params]) => method === 'usage.summary' && params?.clock)
+        .map(([host, , params]) => [host, Math.round((params.to - params.from) / (24 * HOUR))])
+
+    hostAt.mockClear()
+    usagePageShown(true)
+    await vi.advanceTimersByTimeAsync(401)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+    ])
+
+    // Losing focus midway keeps warming the remaining common ranges without breaking the chain.
+    setWindowBlurred(true)
+    expect(getViewAttention()).toBe('unfocused')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+      [null, 90],
+      ['remote', 90],
+    ])
+
+    // Starting already unfocused warms all non-selected common ranges too.
+    setUsageFilters({ scope: 'kettu' })
+    await vi.advanceTimersByTimeAsync(0)
+    hostAt.mockClear()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+      [null, 90],
+      ['remote', 90],
+    ])
+  })
+
+  it('pauses range warming while away or hidden, resumes the rest once, and cleans up subscriptions', async () => {
+    vi.stubGlobal('requestIdleCallback', (run: () => void) => setTimeout(run, 0))
+    vi.stubGlobal('cancelIdleCallback', clearTimeout)
+    const warmedDays = () =>
+      hostAt.mock.calls
+        .filter(([, method, params]) => method === 'usage.summary' && params?.clock)
+        .map(([host, , params]) => [host, Math.round((params.to - params.from) / (24 * HOUR))])
+
+    hostAt.mockClear()
+    usagePageShown(true)
+    await vi.advanceTimersByTimeAsync(401)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+    ])
+
+    // Going away stops further warming without advancing past the remaining ranges.
+    setUserPresent(false)
+    expect(getViewAttention()).toBe('away')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+    ])
+
+    // Returning resumes with 30d (after skipping the active 7d range) instead of restarting from 1d.
+    setUserPresent(true)
+    await vi.advanceTimersByTimeAsync(850)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+    ])
+
+    // Hiding pauses before 90d; showing again finishes 90d once and stops.
+    visibility(true)
+    expect(getViewAttention()).toBe('hidden')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+    ])
+    visibility(false)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+      [null, 90],
+      ['remote', 90],
+    ])
+
+    // Closing the page while waiting for return drops the attention subscription.
+    usageChanged(null)
+    setUserPresent(false)
+    await loadUsagePage()
+    hostAt.mockClear()
+    usagePageShown(false)
+    setUserPresent(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(warmedDays()).toEqual([])
+
+    // Changing filters or reloading the page while away replaces any pending resume subscription.
+    usagePageShown(true)
+    setUserPresent(false)
+    await loadUsagePage()
+    setUsageFilters({ scope: 'kettu' })
+    await vi.advanceTimersByTimeAsync(0)
+    await loadUsagePage()
+    hostAt.mockClear()
+    setUserPresent(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    const scopes = hostAt.mock.calls
+      .filter(([, method, params]) => method === 'usage.summary' && params?.clock)
+      .map(([, , params]) => params.scope)
+    expect(scopes).toEqual(['kettu', 'kettu', 'kettu', 'kettu', 'kettu', 'kettu'])
+    expect(warmedDays()).toEqual([
+      [null, 1],
+      ['remote', 1],
+      [null, 30],
+      ['remote', 30],
+      [null, 90],
+      ['remote', 90],
+    ])
+  })
 })
 
 describe("an account's usage (#9585)", () => {

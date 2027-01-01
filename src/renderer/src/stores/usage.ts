@@ -41,7 +41,7 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { limitWays, type HostAgentList, type LimitWay } from '@renderer/lib/plan-readings'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { UsageRefresh, type UsageReadKind } from '@renderer/lib/usage-refresh'
-import { getViewAttention } from '@renderer/lib/view-attention'
+import { getViewAttention, subscribeViewAttention } from '@renderer/lib/view-attention'
 import {
   isUsagePageFresh,
   shouldAutoSyncHost,
@@ -844,15 +844,21 @@ function selectedPage(filters: UsageFilters, generation: number, removed = false
 }
 
 let selecting: Promise<void> | null = null
+let warmRun = 0
 let cancelWarm: (() => void) | null = null
+
+function stopWarm(): void {
+  warmRun++
+  cancelWarm?.()
+  cancelWarm = null
+}
 
 /** Drop superseded clicks before dispatch, and keep at most one follow-up for a busy host. */
 function scheduleSelection(): void {
   const id = ++request
   parts = null
   pageReadAt = 0
-  cancelWarm?.()
-  cancelWarm = null
+  stopWarm()
   partReads.clear()
   const run = () => {
     if (id !== request) return
@@ -951,8 +957,7 @@ export function usagePageShown(shown: boolean): void {
   pageOpen = shown
   if (!shown) {
     clearTimeout(tileWait)
-    cancelWarm?.()
-    cancelWarm = null
+    stopWarm()
     return
   }
   const now = Date.now()
@@ -1037,8 +1042,7 @@ export async function loadUsagePage(
   const key = usageKey(hosts)
   const targets = hosts.filter(reachable)
   partReads.clear()
-  cancelWarm?.()
-  cancelWarm = null
+  stopWarm()
   if (targets.length === 0) {
     parts = null
     pageReadAt = 0
@@ -1242,11 +1246,11 @@ async function fetchRange(
   }
 }
 
-// Prime one common range per idle turn. Do not queue work behind a foreground read or a scan.
+// Prime one common range per idle turn. Pause only while hidden or away, then resume the rest.
 function warmRanges(): void {
-  cancelWarm?.()
-  cancelWarm = null
+  stopWarm()
   if (!pageOpen || typeof requestIdleCallback !== 'function') return
+  const run = warmRun
   const id = request
   const { page, filters, generations } = useUsageStore.getState()
   if (!page || page.missing.length || filters.project !== null || filters.model !== null) return
@@ -1254,22 +1258,56 @@ function warmRanges(): void {
   const { today, firstDay } = page
   const queue = ['1', '7', '30', '90'] as const
   let index = 0
-  const schedule = () => {
-    if (index >= queue.length || !pageOpen || id !== request) return
+  const canWarmNow = (): boolean => {
+    const attention = getViewAttention()
+    return attention === 'active' || attention === 'unfocused'
+  }
+  const waitForAttention = (): void => {
+    if (index >= queue.length || !pageOpen || id !== request || run !== warmRun) return
+    let waiting = true
+    const unsub = subscribeViewAttention((next) => {
+      if (!waiting) return
+      if (next !== 'active' && next !== 'unfocused') return
+      waiting = false
+      unsub()
+      cancelWarm = null
+      schedule()
+    })
+    cancelWarm = () => {
+      waiting = false
+      unsub()
+    }
+  }
+  const schedule = (): void => {
+    if (index >= queue.length || !pageOpen || id !== request || run !== warmRun) return
+    if (!canWarmNow()) {
+      waitForAttention()
+      return
+    }
     const timer = setTimeout(() => {
+      cancelWarm = null
+      if (!pageOpen || id !== request || run !== warmRun) return
+      if (!canWarmNow()) {
+        waitForAttention()
+        return
+      }
       const callback = requestIdleCallback(() => {
         cancelWarm = null
         const state = useUsageStore.getState()
         if (
           !pageOpen ||
           id !== request ||
+          run !== warmRun ||
           state.loading ||
           state.status?.scanning ||
-          getViewAttention() !== 'active' ||
           dayOf(Date.now()) !== today ||
           !hosts.every(reachable)
         )
           return
+        if (!canWarmNow()) {
+          waitForAttention()
+          return
+        }
         const range = { kind: queue[index++]! }
         const choice = { ...filters, range }
         const key = pageKey(hosts, choice, today, firstDay, Date.now())
@@ -1282,6 +1320,7 @@ function warmRanges(): void {
               result &&
               pageOpen &&
               id === request &&
+              run === warmRun &&
               epoch === dirtyEpoch &&
               dayOf(Date.now()) === today &&
               !result.missing.length
@@ -1641,6 +1680,7 @@ export function followUsageHosts(): () => void {
     dirtyEpoch += 1
     pageReadAt = 0
     request++
+    stopWarm()
     selecting = null
     parts = null
     firstRecord = null
@@ -1702,8 +1742,7 @@ export function followUsageHosts(): () => void {
     selecting = null
     parts = null
     firstRecord = null
-    cancelWarm?.()
-    cancelWarm = null
+    stopWarm()
     reading = null
     readAgain = null
     if (stopFollowing === stop) stopFollowing = null
@@ -1753,8 +1792,7 @@ async function replaceUsageRecord(
     firstRecord = null
     keptPages.clear(hostId)
     invalidateTiles(hostId, 'forget')
-    cancelWarm?.()
-    cancelWarm = null
+    stopWarm()
     if (!usageHosts().includes(hostId)) return
     const { page, filters } = useUsageStore.getState()
     const today = dayOf(Date.now())
