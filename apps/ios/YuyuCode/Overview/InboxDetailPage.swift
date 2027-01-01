@@ -19,6 +19,7 @@ struct InboxDetailPage: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledMetric(relativeTo: .body) private var contextBodySize: CGFloat = 17
   @State private var current: InboxDetailRoute
   @State private var loadingRoute: InboxDetailRoute?
   @State private var pendingSource: (owner: PairingAccount, store: KnownHostStore, host: HostModel)?
@@ -246,7 +247,7 @@ struct InboxDetailPage: View {
             MarkdownText(
               markdown: context,
               font: Typography.scaled(17, relativeTo: .body),
-              tallAt: 17,
+              tallAt: contextBodySize,
               projectPath: item.projectPath ?? info.summary?.projectPath
             )
             .fixedSize(horizontal: false, vertical: true)

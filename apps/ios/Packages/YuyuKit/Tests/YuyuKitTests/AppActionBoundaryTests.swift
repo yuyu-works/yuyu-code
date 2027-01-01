@@ -173,4 +173,12 @@ struct AppActionBoundaryTests {
     let store = try source("Overview/OverviewStore", from: "func allItems(in app: AppModel)", to: "// 3. Routines")
     #expect(store.components(separatedBy: "app.resolveBot(for: b, fallbackHost: host)").count == 3)
   }
+
+  @Test func inboxContextSplitsTallParagraphsAtScaledBodySize() throws {
+    let props = try source("Overview/InboxDetailPage", from: "struct InboxDetailPage:", to: "init(initialRoute:")
+    #expect(props.contains("@ScaledMetric(relativeTo: .body) private var contextBodySize: CGFloat = 17"))
+    let body = try source("Overview/InboxDetailPage", from: "if let context = item.context", to: "if !isSummary,")
+    #expect(body.contains("tallAt: contextBodySize"))
+    #expect(!body.contains("tallAt: 17"))
+  }
 }
