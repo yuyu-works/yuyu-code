@@ -157,12 +157,14 @@ export class OpenedSessionsTracker {
 export interface ShownBotView {
   botId: string | null
   chat: string | null
-  starting: boolean
+  /** Whether this Bot's chats had already been loaded. */
+  read: boolean
 }
 
 /**
- * Whether a Bot's chat only just became known after its list loaded while the Bot page was already
- * in view, rather than the user opening a chat from the blank new-chat page or elsewhere.
+ * Whether a Bot's chat only just became known because its chats had not been loaded yet on the
+ * previous view. Once the Bot is loaded, showing a chat after staying on a blank chat means the
+ * user opened it.
  */
 export function botChatJustLoaded(
   previous: ShownBotView,
@@ -173,7 +175,7 @@ export function botChatJustLoaded(
     next.chat !== null &&
     previous.botId === next.botId &&
     previous.chat === null &&
-    !previous.starting
+    !previous.read
   )
 }
 

@@ -1061,7 +1061,7 @@ const frontSessions = new FrontSessionsTracker()
 const frontBot = new FrontBotTracker()
 const openedSessions = new OpenedSessionsTracker()
 let lastShownTask: string | null = null
-let lastShownBot: ShownBotView = { botId: null, chat: null, starting: false }
+let lastShownBot: ShownBotView = { botId: null, chat: null, read: false }
 // Keep main-window hidden state so minimized/hidden windows do not report foreground sessions.
 let windowHidden = false
 
@@ -1111,10 +1111,10 @@ function noteOpened(): string[] {
   }
   const botId = shownBotId(state)
   const chat = shownBotChatSession(botId)
-  const starting = botId !== null && useBotsStore.getState().startingChat?.[botId] === true
+  const read = botId !== null && useBotsStore.getState().byId[botId] !== undefined
   // The chat of a Bot that was in view before its chats were read.
   const chatRead = botChatJustLoaded(lastShownBot, { botId, chat })
-  lastShownBot = { botId, chat, starting }
+  lastShownBot = { botId, chat, read }
   const sessions = !state.settings.open && sessionsShown(state.main)
   const view = focusedPane(state.layout).view
   const opened = openedSessions.note({
