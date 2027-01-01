@@ -41,35 +41,47 @@ final class TaskPageModel {
   func start() async {
     let events = host.events()
     let updates = host.updates()
+    let retries = TaskViewRetryLoop()
+    defer { retries.cancel() }
     await read()
-    async let changes: Void = follow(events)
-    async let connection: Void = follow(updates)
-    async let retries: Void = retryMissingView()
-    _ = await (changes, connection, retries)
+    triggerMissingViewRetry(retries)
+    async let changes: Void = follow(events, retries: retries)
+    async let connection: Void = follow(updates, retries: retries)
+    _ = await (changes, connection)
   }
 
-  /// Retries an initial read that failed while the page stays open and connected, up to three times.
-  private func retryMissingView() async {
-    for delay in [Duration.seconds(2), .seconds(5), .seconds(15)] {
-      guard !Task.isCancelled, !removed, view == nil else { return }
-      do {
-        try await Task.sleep(for: delay)
-      } catch {
-        return
-      }
-      guard !Task.isCancelled, !removed, view == nil else { return }
-      if host.state.isConnected { await read() }
+  private func triggerMissingViewRetry(_ retries: TaskViewRetryLoop) {
+    guard !removed, view == nil else {
+      retries.cancel()
+      return
+    }
+    guard host.state.isConnected else { return }
+    retries.triggerIfNeeded(
+      needsRetry: { [weak self] in
+        guard let self else { return false }
+        return !self.removed && self.view == nil
+      },
+      isConnected: { [weak self] in
+        self?.host.state.isConnected == true
+      },
+      read: { [weak self] in
+        await self?.read()
+      })
+  }
+
+  private func follow(_ events: AsyncStream<JSONValue>, retries: TaskViewRetryLoop) async {
+    for await json in events {
+      receive(json)
+      if removed || view != nil { retries.cancel() }
     }
   }
 
-  private func follow(_ events: AsyncStream<JSONValue>) async {
-    for await json in events { receive(json) }
-  }
-
-  private func follow(_ updates: AsyncStream<HostUpdate>) async {
+  private func follow(_ updates: AsyncStream<HostUpdate>, retries: TaskViewRetryLoop) async {
     for await update in updates {
       switch update {
-      case .connected, .resumed, .foreground: await read()
+      case .connected, .resumed, .foreground:
+        await read()
+        triggerMissingViewRetry(retries)
       case .event: break
       }
     }

@@ -96,3 +96,54 @@ public struct RemoteStepMatch: Hashable, Sendable {
     self.sessionHostId == sessionHostId && self.sessionId == sessionId
   }
 }
+
+/// Runs at most one 2s / 5s / 15s retry round at a time while a task view is still missing,
+/// stopping as soon as the view loads, the task is removed, or the caller cancels.
+@MainActor
+public final class TaskViewRetryLoop {
+  public static let delays: [Duration] = [.seconds(2), .seconds(5), .seconds(15)]
+
+  private var round: Task<Void, Never>?
+  private var token: UUID?
+
+  public init() {}
+
+  public var isRunning: Bool { round != nil }
+
+  public func cancel() {
+    round?.cancel()
+    round = nil
+    token = nil
+  }
+
+  /// Starts a retry round when none is running and `needsRetry()` still holds.
+  public func triggerIfNeeded(
+    delays: [Duration] = TaskViewRetryLoop.delays,
+    wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    needsRetry: @escaping @MainActor () -> Bool,
+    isConnected: @escaping @MainActor () -> Bool,
+    read: @escaping @MainActor () async -> Void
+  ) {
+    guard round == nil, needsRetry() else { return }
+    let id = UUID()
+    token = id
+    round = Task { @MainActor [weak self] in
+      defer {
+        if let self, self.token == id {
+          self.round = nil
+          self.token = nil
+        }
+      }
+      for delay in delays {
+        guard !Task.isCancelled, needsRetry() else { return }
+        do {
+          try await wait(delay)
+        } catch {
+          return
+        }
+        guard !Task.isCancelled, needsRetry() else { return }
+        if isConnected() { await read() }
+      }
+    }
+  }
+}

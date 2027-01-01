@@ -591,6 +591,78 @@ import Testing
     #expect(onChange.contains("next.isFor(sessionHostId: model.host.id, sessionId: model.id)"))
     #expect(onChange.contains("step?.session === model"))
   }
+
+  @Test @MainActor func taskViewRetryLoopStartsFreshRoundAfterReconnectAndStopsOnLoadOrCancel() async {
+    @MainActor final class Probe {
+      var missing = true
+      var connected = false
+      var reads = 0
+    }
+
+    let loop = TaskViewRetryLoop()
+    let probe = Probe()
+    let clock = StepHoldTestClock()
+    func trigger() {
+      loop.triggerIfNeeded(
+        wait: { try await clock.sleep($0) },
+        needsRetry: { probe.missing },
+        isConnected: { probe.connected },
+        read: {
+          probe.reads += 1
+          if probe.reads == 2 { probe.missing = false }
+        })
+    }
+
+    // Round 1 runs while offline and finishes without reading.
+    trigger()
+    #expect(loop.isRunning)
+    for (index, delay) in [Duration.seconds(2), .seconds(5), .seconds(15)].enumerated() {
+      await clock.waitForSleeperCount(index + 1)
+      clock.advance(delay)
+    }
+    while loop.isRunning { await Task.yield() }
+    #expect(probe.reads == 0 && !loop.isRunning)
+    #expect(clock.recordedDurations == [.seconds(2), .seconds(5), .seconds(15)])
+
+    // Round 2 starts after reconnect; duplicate triggers while running are ignored, and load stops early.
+    probe.connected = true
+    trigger()
+    let beforeDuplicate = clock.recordedDurations.count
+    trigger()
+    await clock.waitForSleeperCount(4)
+    #expect(loop.isRunning && clock.recordedDurations.count == max(beforeDuplicate, 4))
+    clock.advance(.seconds(2))
+    await clock.waitForSleeperCount(5)
+    #expect(probe.reads == 1 && loop.isRunning)
+    clock.advance(.seconds(5))
+    while loop.isRunning { await Task.yield() }
+    #expect(probe.reads == 2 && !probe.missing && !loop.isRunning)
+    #expect(clock.recordedDurations == [.seconds(2), .seconds(5), .seconds(15), .seconds(2), .seconds(5)])
+
+    // Cancelling when the page closes stops immediately without reading.
+    let closing = TaskViewRetryLoop()
+    let closedProbe = Probe()
+    closedProbe.connected = true
+    let closedClock = StepHoldTestClock()
+    closing.triggerIfNeeded(
+      wait: { try await closedClock.sleep($0) },
+      needsRetry: { closedProbe.missing },
+      isConnected: { closedProbe.connected },
+      read: { closedProbe.reads += 1 })
+    await closedClock.waitForSleeperCount(1)
+    closing.cancel()
+    await Task.yield()
+    #expect(!closing.isRunning && closedProbe.reads == 0)
+  }
+
+  @Test func taskPageModelRetriesMissingViewOnReconnectAndCancelsOnExit() throws {
+    let section = try appSource("Tasks/TaskModel", from: "func start() async {", to: "func read() async {")
+    #expect(section.contains("let retries = TaskViewRetryLoop()"))
+    #expect(section.contains("defer { retries.cancel() }"))
+    #expect(section.contains("case .connected, .resumed, .foreground:"))
+    #expect(section.contains("triggerMissingViewRetry(retries)"))
+    #expect(section.contains("if removed || view != nil { retries.cancel() }"))
+  }
 }
 
 private func suspendUntilCancelled() async throws {
@@ -693,13 +765,19 @@ private final class StepHoldTestClock: Sendable {
   }
 
   func waitForSleeper() async {
-    await withCheckedContinuation { continuation in
-      let ready = state.withLock { box -> Bool in
-        if !box.recorded.isEmpty { return true }
-        box.sleeperWaiters.append(continuation)
-        return false
+    await waitForSleeperCount(1)
+  }
+
+  func waitForSleeperCount(_ count: Int) async {
+    while state.withLock({ $0.recorded.count }) < count {
+      await withCheckedContinuation { continuation in
+        let ready = state.withLock { box -> Bool in
+          if box.recorded.count >= count { return true }
+          box.sleeperWaiters.append(continuation)
+          return false
+        }
+        if ready { continuation.resume() }
       }
-      if ready { continuation.resume() }
     }
   }
 
