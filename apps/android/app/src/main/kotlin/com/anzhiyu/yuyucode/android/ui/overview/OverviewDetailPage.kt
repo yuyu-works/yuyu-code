@@ -131,12 +131,13 @@ internal fun OverviewDetailPage(
                 }
             }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                item.destination?.let { route ->
+                item.destination(app)?.let { route ->
                     TextButton(onClick = { onNavigate(route) }) {
                         Text(
                             when {
                                 item.task != null -> YuyuStrings.t("Open task")
                                 item.routine != null -> YuyuStrings.t("Open routine")
+                                route is AppRoute.BotChat -> YuyuStrings.t("Open Bot")
                                 else -> YuyuStrings.t("Open session")
                             },
                             color = colors.primaryInk,

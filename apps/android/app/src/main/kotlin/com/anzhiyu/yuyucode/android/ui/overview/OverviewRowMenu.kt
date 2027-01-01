@@ -64,10 +64,11 @@ internal fun OverviewRowMenu(
         if (task != null) PinActionRunner.pinTask(app, host, task.id, place, computers, alwaysShowToast = true)
     }
     DropdownMenu(expanded = expanded, onDismissRequest = dismiss) {
-        item.destination?.let { route ->
+        item.destination(app)?.let { route ->
             val open = when {
                 item.routine != null -> YuyuStrings.t("Open routine")
                 task != null -> YuyuStrings.t("Open task")
+                route is AppRoute.BotChat -> YuyuStrings.t("Open Bot")
                 session != null -> YuyuStrings.t("Open session")
                 else -> YuyuStrings.t("Open")
             }
