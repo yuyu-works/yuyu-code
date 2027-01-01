@@ -1353,7 +1353,7 @@ class AppModel(val context: Context) {
         whenSessionReady {
             if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) finishWelcome()
             if (hostId.isNotEmpty() && hostId !in hostModels) {
-                showToast(YuyuStrings.t("This item is no longer available."))
+                showToast(YuyuStrings.t("Target computer is not paired on this device."))
             } else {
                 _externalNavQueue.value = ExternalNavCommand(
                     section = AppSection.Overview,

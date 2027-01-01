@@ -105,7 +105,8 @@ internal class ThreadRefs(
     fun open(target: ThreadRefTarget) {
         val route = find(target)?.let(::routeTo)
         if (route == null) {
-            app.showToast(YuyuStrings.t("Not in this app’s list. It may be archived or deleted."))
+            val pairedHostIds = computers.value.mapTo(HashSet()) { it.records.hostId }
+            app.showToast(threadRefMissingMessage(target, pairedHostIds))
             return
         }
         beforeOpen()
@@ -230,4 +231,13 @@ internal fun resolveThreadRefBotHomeHostId(
         hostStatesById = hostStatesById,
     )
     return resolved.takeIf { hostStatesById[it]?.isPairedBotHomeHost == true }
+}
+
+internal fun threadRefMissingMessage(target: ThreadRefTarget, pairedHostIds: Set<String>): String {
+    val namedHost = target.hostId?.takeIf { it.isNotBlank() }
+    return if (namedHost != null && namedHost !in pairedHostIds) {
+        YuyuStrings.t("Target computer is not paired on this device.")
+    } else {
+        YuyuStrings.t("Not in this app’s list. It may be archived or deleted.")
+    }
 }
