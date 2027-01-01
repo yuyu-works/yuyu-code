@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A request's head: who asks, where, and how long it has waited; folded, what it asks on one line
 /// in place of where. A Bot's work goes by the Bot.
@@ -405,12 +405,19 @@ struct TaskNeedBody: View {
       // So that the task leaving the list is not said to have been answered elsewhere.
       app.requests.asks.answeredTask(task.id)
       // A second tap while the first is on its way, or through Face ID, is dropped there.
-      switch await host.send(task.id, key, call) {
+      switch await host.send(
+        task.id, key,
+        onRefresh: { next in
+          if let next { host.applyTaskSummary(next.summary) } else { host.applyTaskRemoval(task.id) }
+        }, call)
+      {
       case .sent:
         answered += 1
         writing = false
       // Said on the card: a toast would lie under the drawer that shows it.
-      case .handled: failure = HostModel.stepHandled
+      case .handled(let now):
+        host.applyTaskSummary(now.summary)
+        failure = HostModel.stepHandled
       case .failed(let words): failure = words
       case .ignored: break
       }

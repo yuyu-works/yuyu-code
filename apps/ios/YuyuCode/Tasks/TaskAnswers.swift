@@ -82,6 +82,7 @@ extension HostModel {
         onRefresh(nil)
         if stale { return .failed(words(for: read)) }
       } catch {
+        guard !Task.isCancelled, generation == welcomeGeneration, !wasRemoved else { return .ignored }
         if stale { return .failed(words(for: error)) }
       }
       return .failed(words(for: error))

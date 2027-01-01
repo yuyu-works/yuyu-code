@@ -23,17 +23,23 @@ private func reviewTask(_ id: String, updatedAt: Int = 3_000) throws -> JSONValu
 actor Computer: HostChannel {
   private var reads: [Result<JSONValue, HostRequestError>]
   private let failure: HostRequestError
+  private let onRead: (@Sendable (Int) async -> Void)?
   private(set) var reviews: [String] = []
   private(set) var gets = 0
 
-  init(_ reads: [Result<JSONValue, HostRequestError>], failure: HostRequestError) {
+  init(
+    _ reads: [Result<JSONValue, HostRequestError>], failure: HostRequestError,
+    onRead: (@Sendable (Int) async -> Void)? = nil
+  ) {
     self.reads = reads
     self.failure = failure
+    self.onRead = onRead
   }
 
   init(_ reads: [Result<JSONValue, HostRequestError>], rejection: String) {
     self.reads = reads
     self.failure = HostRequestError(code: rejection, message: "Computer refused")
+    self.onRead = nil
   }
 
   nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
@@ -41,6 +47,7 @@ actor Computer: HostChannel {
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     if method == "tasks.get" {
       gets += 1
+      if let onRead { await onRead(gets) }
       guard !reads.isEmpty else { throw CancellationError() }
       return try reads.removeFirst().get()
     }
@@ -60,9 +67,10 @@ final class HostModel {
   let version = "0.2.18"
   var app: HostModel? { self }
   var lock: HostModel { self }
-  let locked = false, unlocking = false, wasRemoved = false
+  let locked = false, unlocking = false
+  var wasRemoved = false
   var isConnected = true
-  let welcomeGeneration = 1
+  var welcomeGeneration = 1
   var tasks: [String: TaskSummary] = [:]
   var workflowSnapshots: [String: TaskView] = [:]
   var taskDrafts: [String: String] = [:]
@@ -169,6 +177,38 @@ final class HostModel {
     if case .ignored = result {
     } else {
       Issue.record("Expected stale answer while disconnected to be ignored")
+    }
+  }
+
+  @Test(arguments: ["not_found", "timeout"])
+  func refreshFailureAfterReconnectOrRemovalIsIgnored(_ code: String) async throws {
+    let old = try reviewTask("r2")
+    let shown = try old.decode(as: TaskView.self)
+    let need = try #require(TaskDock.needs(shown).first)
+    let readError = HostRequestError(code: code, message: "Read failed")
+    final class Holder { var host: HostModel? }
+    let holder = Holder()
+    let computer = Computer(
+      [.success(old), .failure(readError)],
+      failure: HostRequestError(code: "conflict", message: "Computer refused"),
+      onRead: { count in
+        if count == 2 {
+          await MainActor.run { holder.host?.welcomeGeneration += 1 }
+        }
+      })
+    let host = HostModel(computer)
+    holder.host = host
+    var refreshed = false
+    let result = await host.send(
+      shown.id, host.stepKey(shown.id, need), expected: shown,
+      onRefresh: { _ in refreshed = true }
+    ) { client in
+      try await client.reviewRound(taskId: shown.id, roundId: "r2", approve: true, note: nil)
+    }
+    #expect(!refreshed && host.taskSends.isEmpty)
+    if case .ignored = result {
+    } else {
+      Issue.record("Expected refresh failure after reconnect to be ignored")
     }
   }
 }

@@ -162,7 +162,9 @@ struct HomeNodeRow: View {
     let metrics = SessionTreeMetrics.sessionList
     func isSelected(_ child: HomeChild) -> Bool {
       guard regular, let id = child.sessionId else { return false }
-      let ref = SessionRef(hostId: host.id, sessionId: id)
+      let other = child.step?.hostId ?? node.task?.otherHost(of: id)
+      guard let target = app.stepHost(otherHostId: other, from: host) else { return false }
+      let ref = SessionRef(hostId: target.id, sessionId: id)
       return app.selection == ref || app.paths[.home]?.first == .session(ref)
     }
     return VStack(spacing: 0) {

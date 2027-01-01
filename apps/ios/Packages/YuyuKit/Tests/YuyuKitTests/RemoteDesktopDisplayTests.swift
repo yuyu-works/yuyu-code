@@ -181,6 +181,17 @@ import Testing
     #expect(screen.shown?.index == 3 && !screen.needsPicture && screen.fitGeneration == 0)
   }
 
+  @Test func automaticTargetReRequestsWhenHostMovesAfterConfirmation() throws {
+    var screen = try shownSide()
+    screen.reset()
+    let list = [main, side]
+    let opened = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 2), foreground: true)
+    #expect(opened.select == nil && screen.activeIndex == 2 && screen.needsPicture)
+    // No automatic select is in flight (pendingReply == nil), so a host switch back to 1 must not be swallowed.
+    let moved = screen.receive(.displaysChanged(displays: list, activeDisplayIndex: 1), foreground: true)
+    #expect(moved.select == 2 && screen.activeIndex == 1 && screen.needsPicture)
+  }
+
   @Test(arguments: [2, 3], [false, true])
   func restoringByIdentityKeepsTheCaptureCutoffUntilRender(index: Int, legacy: Bool) throws {
     var screen = RemoteDesktopDisplaySwitch()

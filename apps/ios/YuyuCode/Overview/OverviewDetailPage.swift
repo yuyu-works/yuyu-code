@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Pushed Overview detail page for a workflow task, session / Bot work item, or routine.
 /// Fetches full detail (`tasks.get` / `sessions.outputs`) strictly on demand when opened.
@@ -95,13 +95,15 @@ private struct OverviewDetailContent: View {
     switch route {
     case .workflow(let hostId, let taskId):
       guard !app.lock.locked, !app.lock.unlocking,
-        let host = app.host(hostId), host.state.isConnected else { return }
+        let host = app.host(hostId), host.state.isConnected
+      else { return }
       let generation = host.welcomeGeneration
       do {
         let view = try await host.client.task(taskId)
         guard !Task.isCancelled, app.host(hostId) === host, view.id == taskId,
           generation == host.welcomeGeneration, host.state.isConnected, !app.lock.locked, !app.lock.unlocking,
-          view.summary.updatedAt >= (host.tasks[taskId]?.updatedAt ?? 0) else { return }
+          view.summary.updatedAt >= (host.tasks[taskId]?.updatedAt ?? 0)
+        else { return }
         loadedTaskView = view
         if selectedStepId == nil {
           selectedStepId = defaultStepId(in: view)
@@ -319,7 +321,8 @@ private struct OverviewDetailContent: View {
         workflowNeedCard(host: host, view: view, facts: facts, need: need)
           .holdsAnswers(
             host.stepKey(view.id, need), answeredHere: { _ in false },
-            says: { TaskDockWords.title(need, view: view, host: host) })
+            says: { TaskDockWords.title(need, view: view, host: host) }
+          )
           .id(facts.round)
       } else {
         workflowStepInfoCard(host: host, view: view, facts: facts, stepId: stepId)
@@ -680,7 +683,13 @@ private struct OverviewDetailContent: View {
 
           if let sessionId = facts.round?.sessionId {
             Button {
-              app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: splitCanDockColumns)
+              if let target = app.stepHost(
+                otherHostId: facts.round?.hostId ?? view.otherHost(of: sessionId), from: host)
+              {
+                app.open(SessionRef(hostId: target.id, sessionId: sessionId), regular: splitCanDockColumns)
+              } else {
+                app.showComputerNotPaired()
+              }
             } label: {
               HStack(spacing: 5) {
                 Image(icon: .chat).font(Typography.icon(14)).foregroundStyle(Palette.ink2)
@@ -916,7 +925,8 @@ private struct OverviewDetailContent: View {
   ) {
     let key = host.stepKey(view.id, need)
     guard !busy, !host.taskSends.contains(key), host.state.isConnected, app.host(host.id) === host,
-      selectedStepId == need.stepId, loadedTaskView == view else { return }
+      selectedStepId == need.stepId, loadedTaskView == view
+    else { return }
     let draft = host.stepDraft(key).wrappedValue
     if case .review(false) = answer, case .review(_, let roundId) = need,
       draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -949,7 +959,8 @@ private struct OverviewDetailContent: View {
 
   private func applyTask(_ updated: TaskView, host: HostModel) {
     guard app.host(host.id) === host, route == .workflow(hostId: host.id, taskId: updated.id),
-      updated.summary.updatedAt >= (host.tasks[updated.id]?.updatedAt ?? 0) else { return }
+      updated.summary.updatedAt >= (host.tasks[updated.id]?.updatedAt ?? 0)
+    else { return }
     loadedTaskView = updated
     host.applyTaskSummary(updated.summary)
   }
@@ -975,7 +986,8 @@ private struct OverviewDetailContent: View {
       }
       @MainActor func send(_ words: String, _ requestId: String) async throws {
         guard !Task.isCancelled, owner.isCurrent, generation == host.welcomeGeneration,
-          app.host(host.id) === host, !app.lock.locked, !app.lock.unlocking else { throw CancellationError() }
+          app.host(host.id) === host, !app.lock.locked, !app.lock.unlocking
+        else { throw CancellationError() }
         let updated = try await host.client.addTaskNote(view.id, text: words, requestId: requestId)
         guard owner.isCurrent, updated.id == view.id else { throw CancellationError() }
         applyTask(updated, host: host)
@@ -1028,9 +1040,12 @@ private struct OverviewDetailContent: View {
     let project = summary.flatMap { $0.scratch || $0.projectPath.isEmpty ? nil : host.projectName($0.projectPath) }
     let subtitle = [project, host.displayName].compactMap { $0 }.joined(separator: ", ")
     let archived = host.isArchived(sessionId) || host.archivedProject(for: summary) != nil
-    let waitingNeed = archived ? nil : app.requests.items(in: app, on: [host]).first {
-      $0.host === host && $0.sessionId == sessionId
-    }
+    let waitingNeed =
+      archived
+      ? nil
+      : app.requests.items(in: app, on: [host]).first {
+        $0.host === host && $0.sessionId == sessionId
+      }
     let outputs = app.overview.outputs(hostId: host.id, sessionId: sessionId)
     let isDisconnected = summary?.interrupted != nil
 
@@ -1374,7 +1389,9 @@ private struct OverviewDetailContent: View {
       defer { busy = false }
       do {
         guard note.text == text else { return }
-        try await note.send(through: host.client) { summary.id } run: { words, requestId in
+        try await note.send(through: host.client) {
+          summary.id
+        } run: { words, requestId in
           guard !Task.isCancelled, owner.isCurrent, generation == host.welcomeGeneration,
             app.host(host.id) === host, !app.lock.locked, !app.lock.unlocking,
             let current = host.summary(summary.id), current.createdAt == summary.createdAt,
@@ -1383,7 +1400,8 @@ private struct OverviewDetailContent: View {
           else {
             throw HostRequestError(
               code: "conflict",
-              message: String(localized: "This session changed. Check its latest status before trying again.", table: "Yuyu"))
+              message: String(
+                localized: "This session changed. Check its latest status before trying again.", table: "Yuyu"))
           }
           _ = try await host.client.queue(summary.id, content: [.text(words)], requestId: requestId)
         }

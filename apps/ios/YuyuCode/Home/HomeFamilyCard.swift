@@ -22,10 +22,12 @@ struct HomeFamilyCard: View {
     let agents = node.subagents.filter { showFinished || $0.working }
     let tag = disclosure(members: members.count, agents: agents.count)
     let status = HomeCardStatus(node: node, run: run, decides: node.onlyDecides(in: app))
-    let detail = status.line(replacing: childStatus, context: [
-      pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
-      computer.map { Text(verbatim: $0) },
-    ])
+    let detail = status.line(
+      replacing: childStatus,
+      context: [
+        pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
+        computer.map { Text(verbatim: $0) },
+      ])
     let muted =
       node.session.map { NotificationsModel.shared.states[host.id]?.choices.muted.contains($0.id) == true } ?? false
     let name = Text(verbatim: node.title)
@@ -88,11 +90,16 @@ struct HomeFamilyCard: View {
   }
 
   private func open(_ id: String) {
-    app.open(SessionRef(hostId: host.id, sessionId: id), regular: regular)
+    if let target = app.stepHost(for: id, in: nil, summary: node.task, from: host) {
+      app.open(SessionRef(hostId: target.id, sessionId: id), regular: regular)
+    } else {
+      app.showComputerNotPaired()
+    }
   }
 
   private func isSelected(_ id: String?) -> Bool {
-    id.map { app.selection == SessionRef(hostId: host.id, sessionId: $0) } ?? false
+    guard let id, let target = app.stepHost(for: id, in: nil, summary: node.task, from: host) else { return false }
+    return app.selection == SessionRef(hostId: target.id, sessionId: id)
   }
 
   private var childStatus: Text? {

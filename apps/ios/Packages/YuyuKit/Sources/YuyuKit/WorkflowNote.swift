@@ -40,31 +40,48 @@ public final class WorkflowNote {
 
   private var words: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-  /// Sends it to what `find` says it goes to now, a step's session or the workflow itself. Returns
-  /// where it went, and throws why it did not; it stays then.
+  /// Where a note goes: a session or task ID, plus `hostId` when it runs on another computer.
+  public struct Target: Equatable, Sendable {
+    public var scope: String
+    public var hostId: String?
+
+    public init(scope: String, hostId: String? = nil) {
+      self.scope = scope
+      self.hostId = hostId
+    }
+  }
+
+  /// Sends it to what `find` says it goes to now, a step's session (possibly on another computer)
+  /// or the workflow itself. `client` resolves the connection for `hostId` (nil means the task's
+  /// own computer). Returns where it went, and throws why it did not; it stays then.
   @discardableResult
   public func send(
-    through client: HostClient, to find: @MainActor () async throws -> String,
-    run: @MainActor (_ words: String, _ requestId: String) async throws -> Void
-  ) async throws -> String? {
+    client: @MainActor (_ hostId: String?) throws -> HostClient,
+    to find: @MainActor () async throws -> Target,
+    run: @MainActor (_ words: String, _ requestId: String, _ client: HostClient) async throws -> Void
+  ) async throws -> Target? {
     guard ready else { return nil }
     sending = true
     defer { sending = false }
     let words = words
     let message = PendingSend.message(text: words)
     // The step it went to can be over by now, and the next one must not get it as well.
-    if let unsure, unsure.message == message, try await arrived(unsure, client) {
+    if let unsure, unsure.message == message, let prior = try? client(unsure.hostId),
+      try await arrived(unsure, prior)
+    {
       finish(unsure)
-      return unsure.scope
+      return Target(scope: unsure.scope, hostId: unsure.hostId)
     }
-    let scope = try await find()
-    let send = PendingSend.next(after: unsure, scope: scope, message: message, options: "")
+    let found = try await find()
+    let remoteHostId = found.hostId.flatMap { !$0.isEmpty && $0 != host ? $0 : nil }
+    let destination = try client(remoteHostId)
+    let send = PendingSend.next(after: unsure, scope: found.scope, message: message, options: "", hostId: remoteHostId)
     // On the disk before it goes, for an app that is closed before the answer comes.
     unsure = send.awaitingReply
     keep(now: true)
     await drafts()?.flushAndWait()
     do {
-      try await run(words, send.requestId)
+      try await run(words, send.requestId, destination)
     } catch {
       if unsure?.requestId == send.requestId {
         unsure = send.failed(with: error)
@@ -73,7 +90,21 @@ public final class WorkflowNote {
       throw error
     }
     finish(send)
-    return scope
+    return Target(scope: found.scope, hostId: remoteHostId)
+  }
+
+  /// Sends it to what `find` says it goes to now on a single computer. Returns where it went, and
+  /// throws why it did not; it stays then.
+  @discardableResult
+  public func send(
+    through client: HostClient, to find: @MainActor () async throws -> String,
+    run: @MainActor (_ words: String, _ requestId: String) async throws -> Void
+  ) async throws -> String? {
+    try await send(
+      client: { _ in client },
+      to: { Target(scope: try await find()) },
+      run: { words, requestId, _ in try await run(words, requestId) }
+    )?.scope
   }
 
   /// Asks the host about a send without an answer until it says that it arrived.
