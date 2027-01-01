@@ -116,6 +116,22 @@ function saysSomething(update: LiveSessionUpdate): boolean {
   return Object.values(update).some((value: unknown): boolean => value !== undefined);
 }
 
+/** Keeps pending list/summary fields when a later thread-only patch arrives in the same frame. */
+function mergePendingThreadUpdate(previous: LiveSessionUpdate, next: LiveSessionUpdate): LiveSessionUpdate {
+  const merged: LiveSessionUpdate = { ...previous };
+  if (next.thread !== undefined) merged.thread = next.thread;
+  if (next.summary !== undefined) merged.summary = next.summary;
+  if (next.sessions !== undefined) merged.sessions = next.sessions;
+  if (next.subSessions !== undefined) merged.subSessions = next.subSessions;
+  if (next.archivedSessions !== undefined) merged.archivedSessions = next.archivedSessions;
+  if (next.botSessions !== undefined) merged.botSessions = next.botSessions;
+  if (next.taskSessions !== undefined) merged.taskSessions = next.taskSessions;
+  if (next.routineSessions !== undefined) merged.routineSessions = next.routineSessions;
+  if (next.hostNow !== undefined) merged.hostNow = next.hostNow;
+  if (next.hydratedEntry !== undefined) merged.hydratedEntry = next.hydratedEntry;
+  return merged;
+}
+
 /**
  * One computer's calls and events. Every update `LiveSessions` reads is published: there is no list
  * of the kinds to pass on here, so a new event cannot be read and then lost.
@@ -422,8 +438,9 @@ export class HostSessions {
     }
     if (update.thread !== undefined && update.ack === undefined && update.error === undefined) {
       const id = update.thread.sessionId;
+      const previous = this.updates.get(id);
       this.updates.delete(id);
-      this.updates.set(id, update);
+      this.updates.set(id, previous === undefined ? update : mergePendingThreadUpdate(previous, update));
       if (this.frame === undefined) this.frame = setTimeout((): void => this.flush(), 16);
     } else if (saysSomething(update)) {
       this.flush();

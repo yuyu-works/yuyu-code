@@ -2565,6 +2565,17 @@ function appendOutput(entry: WireObject, delta: string): WireObject {
   return { ...entry, content };
 }
 
+function sameWireObject(a: WireObject, b: WireObject): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let i = 0; i < aKeys.length; i++) {
+    const key = aKeys[i];
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
 function applyBatch(current: WireThread, batch: WireObject): WireThread {
   const seq = sequence(batch.seq);
   if (seq <= current.seq) return current;
@@ -6901,8 +6912,11 @@ export class LiveSessions {
     const merged: WireObject = { ...known, ...raw.session, ...later };
     // Only a summary carries the user's name, including a rename received during an open.
     if (later?.title === undefined && known?.title !== undefined) merged.title = known.title;
-    const summary = this.mapSummary(merged);
     this.threads.set(sessionId, raw);
+    if (later === undefined && known !== undefined && sameWireObject(known, merged)) {
+      return { thread };
+    }
+    const summary = this.mapSummary(merged);
     this.summaries.set(sessionId, merged);
     const lists = this.partitionedLists();
     return {
