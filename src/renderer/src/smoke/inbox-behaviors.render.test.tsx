@@ -50,6 +50,7 @@ import { botChats } from '@shared/bots'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openOverview, shownBotId, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
@@ -72,6 +73,22 @@ function makeItem(overrides: Partial<AgentInboxItem> = {}): AgentInboxItem {
     status: overrides.status ?? 'open',
     ...overrides,
   }
+}
+
+function seedTwoBotChats() {
+  const bot = useBotsStore.getState().byId['release-bot']!
+  const main = botChats(bot)[0]!
+  const second = { ...main, id: 'second', sessionId: 'second', kind: 'user' as const }
+  useBotsStore.setState({
+    byId: { [bot.id]: { ...bot, chats: [main, second] } },
+    chatShown: { [bot.id]: main.id },
+  })
+  const first = {
+    ...useSessionsStore.getState().byId['bot-main']!,
+    attention: 'unread' as const,
+  }
+  useSessionsStore.setState({ byId: { 'bot-main': first, second: { ...first, id: 'second' } } })
+  return { bot, main, second }
 }
 
 beforeEach(() => {
@@ -115,6 +132,7 @@ afterEach(() => {
   inboxUndoQueue.clearForTest()
   vi.restoreAllMocks()
   cleanup()
+  useThreadsStore.setState({ replicas: {} })
 })
 
 describe('Inbox review fixes (items 2–13)', () => {
@@ -308,18 +326,7 @@ describe('Inbox review fixes (items 2–13)', () => {
   it.each(['Inbox', 'Overview'])(
     'selects the sending chat once before %s reports it visible',
     async (page) => {
-      const bot = useBotsStore.getState().byId['release-bot']!
-      const main = botChats(bot)[0]!
-      const second = { ...main, id: 'second', sessionId: 'second', kind: 'user' as const }
-      useBotsStore.setState({
-        byId: { [bot.id]: { ...bot, chats: [main, second] } },
-        chatShown: { [bot.id]: main.id },
-      })
-      const first = {
-        ...useSessionsStore.getState().byId['bot-main']!,
-        attention: 'unread' as const,
-      }
-      useSessionsStore.setState({ byId: { 'bot-main': first, second: { ...first, id: 'second' } } })
+      const { bot, main } = seedTwoBotChats()
       const item = makeItem({ sessionId: 'second', botId: bot.id })
       useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
       openInboxSender('local:bot:release-bot')
@@ -347,6 +354,70 @@ describe('Inbox review fixes (items 2–13)', () => {
       expect(shown()).toBe('bot-main')
     },
   )
+
+  it.each(['Inbox', 'Overview'])('keeps the current chat while typing in %s', async (page) => {
+    const { bot, main, second } = seedTwoBotChats()
+    const summary = useSessionsStore.getState().byId['bot-main']!
+    useThreadsStore.setState({
+      replicas: {
+        'bot-main': {
+          status: 'ready',
+          seq: 1,
+          error: null,
+          older: null,
+          loadingOlder: false,
+          olderFailure: null,
+          gap: null,
+          plan: null,
+          writingStalled: false,
+          state: {
+            order: [],
+            byId: {},
+            session: {
+              ...summary,
+              swarm: null,
+              config: [],
+              commands: [],
+              queue: [],
+              queuePaused: false,
+              usage: null,
+              error: null,
+              turnStartedAt: null,
+              turnStartUsed: null,
+              subagent: null,
+            },
+          },
+        },
+      },
+    })
+    const item = makeItem({ sessionId: 'bot-main', botId: bot.id, unread: false })
+    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+    openInboxSender('local:bot:release-bot')
+    const { container } = render(
+      <TooltipProvider>{page === 'Inbox' ? <InboxPage /> : <OverviewPage />}</TooltipProvider>,
+    )
+    await settle()
+    const composer = container.querySelector<HTMLElement>('.cm-content')!
+    act(() => composer.focus())
+    expect(document.activeElement).toBe(composer)
+    const next = makeItem({
+      id: 'new-message',
+      sessionId: second.sessionId,
+      botId: bot.id,
+      createdAt: item.createdAt + 1,
+      updatedAt: item.updatedAt + 1,
+    })
+    act(() =>
+      useAgentInboxStore.setState({
+        byId: { [item.id]: item, [next.id]: next },
+        hosts: { [item.id]: null, [next.id]: null },
+      }),
+    )
+    await settle()
+    expect(shownBotChatSession(shownBotId(useViewStore.getState()))).toBe(main.sessionId)
+    expect(container.querySelector('.cm-content')).toBe(composer)
+    expect(document.activeElement).toBe(composer)
+  })
 
   it('notifies for dispatched work and remote namesakes while viewing a Bot', () => {
     const botId = 'release-bot'

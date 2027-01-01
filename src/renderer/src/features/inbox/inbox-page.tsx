@@ -24,6 +24,7 @@ import { openBot, openNewSession, openSession, useViewStore } from '@renderer/st
 import { InboxMessageView, InboxSenderTopBar } from './inbox-message-view'
 import { InboxSenderList, InboxUndoBannerBar } from './inbox-sidebar-list'
 import { useInboxUiStore } from './inbox-store'
+import { isTypingTarget } from './typing-target'
 import { RequestBar } from './request-bar'
 import { useInboxSenders } from './senders-model'
 import { useInboxBotChat } from './use-inbox-bot-chat'
@@ -52,16 +53,6 @@ function useWindowForeground(): boolean {
     }
   }, [])
   return foreground
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return (
-    target.tagName === 'INPUT' ||
-    target.tagName === 'TEXTAREA' ||
-    target.isContentEditable ||
-    Boolean(target.closest('.cm-editor'))
-  )
 }
 
 function returnToSessionsView(): void {

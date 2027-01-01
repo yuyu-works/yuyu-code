@@ -95,6 +95,7 @@ import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { InboxIdentityMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
+import { isTypingTarget } from './typing-target'
 import { undoRequest, useRequestPause, type RequestUndoRecord } from './request-actions'
 import {
   dismissStaleRequest,
@@ -124,14 +125,6 @@ const UNDO_DURATION_MS = 4_000
 export type { RequestUndoRecord }
 
 type UndoRecord = RequestUndoRecord
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable ||
-      Boolean(target.closest('input, textarea, select, [contenteditable="true"], .cm-editor')))
-  )
-}
 
 function platformModifier(event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>) {
   return isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey

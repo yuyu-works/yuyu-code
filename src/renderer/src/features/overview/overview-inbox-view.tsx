@@ -42,6 +42,7 @@ import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { useInboxBotChat } from '@renderer/features/inbox/use-inbox-bot-chat'
+import { isTypingTarget } from '@renderer/features/inbox/typing-target'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import {
   InboxMessageView,
@@ -101,16 +102,6 @@ const INBOX_LIST_GLIDE = rowGlide(
 )
 const THIS_WORK_GLIDE = rowGlide('.k-ib-att')
 const REQUEST_UNDO_MS = 4_000
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return (
-    target.tagName === 'INPUT' ||
-    target.tagName === 'TEXTAREA' ||
-    target.isContentEditable ||
-    Boolean(target.closest('.cm-editor'))
-  )
-}
 
 function InboxItemMark({
   item,
