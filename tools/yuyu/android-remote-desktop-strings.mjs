@@ -16,6 +16,7 @@ export const DESKTOP_PICTURE_TEXT = [
     `那台电脑没有给录屏或辅助功能权限。请在它的系统设置里，为鱼鱼 Code 打开${MAC_SCREEN.zh}和${MAC_CONTROL.zh}，再重试。`,
   ],
   ['Screen recording or control permission was revoked', '录屏或控制权限已被收回'],
+  ['Couldn’t copy to this phone', '没能写进手机的剪贴板'],
   [
     'That computer can’t capture its screen right now. Retrying automatically.',
     '那台电脑暂时抓不到画面，正在自动重试。',
@@ -28,3 +29,15 @@ export const OLD_PICTURE_KEYS = [
   'Host display is asleep and could not be woken.',
   'No active display is available on the host computer.',
 ]
+
+export const DESKTOP_MUTE_TEXT = [
+  ['Mute remote', '那边静音'],
+  [
+    "Someone there changed the sound, so it's no longer muted.",
+    '那边有人调了声音，已恢复现场的设置',
+  ],
+  ["That computer can't be muted on its own.", '那台电脑不支持单独静音'],
+  ['Take control to mute that computer.', '要先接管，才能让那边静音'],
+]
+
+export const REMOTE_DESKTOP_TEXT = [...DESKTOP_PICTURE_TEXT, ...DESKTOP_MUTE_TEXT]

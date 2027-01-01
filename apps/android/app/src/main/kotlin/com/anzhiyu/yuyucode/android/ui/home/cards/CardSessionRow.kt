@@ -145,11 +145,11 @@ internal fun CardSessionRow(
                 dispatchedBy = if (showBotBadge) bot else null,
                 onSession = { onNavigate(AppRoute.Session(SessionRef(host.id, it))) },
                 onStep = { child, id ->
-                    val target = child.hostId?.takeIf { it.isNotBlank() } ?: host.id
-                    if (target == host.id || app.hostById(target) != null) {
-                        onNavigate(openChildSessionRoute(target, id))
+                    val route = resolveStepSessionRoute(host.id, child.hostId, id) { app.hostById(it) != null }
+                    if (route != null) {
+                        onNavigate(route)
                     } else {
-                        onNavigate(AppRoute.Task(TaskRef(host.id, node.parentId)))
+                        app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
                     }
                 },
                 modifier = if (chosen != null) selectionBorder(chosen) else Modifier,

@@ -168,7 +168,7 @@ internal fun NewSessionComputerBlock(
             items(displayed, key = { it.id }) { host ->
                 val st = hostStates[host.id]
                 val online = st?.effectiveLinkVisual() == HostLinkVisual.Online
-                val isSelected = online && host.id == selectedHostId
+                val isSelected = host.id == selectedHostId
                 Row(
                     modifier = Modifier
                         .heightIn(min = 36.dp)
@@ -198,9 +198,9 @@ internal fun NewSessionComputerBlock(
                         system = st?.platform,
                         size = 14.dp,
                         tint = when {
+                            !online -> colors.faint
                             isSelected -> colors.control
-                            online -> colors.iconInk
-                            else -> colors.faint
+                            else -> colors.iconInk
                         },
                     )
                     Text(
@@ -210,9 +210,9 @@ internal fun NewSessionComputerBlock(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         ),
                         color = when {
+                            !online -> colors.ink3
                             isSelected -> colors.control
-                            online -> colors.ink
-                            else -> colors.ink3
+                            else -> colors.ink
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

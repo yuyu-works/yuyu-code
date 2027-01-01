@@ -328,6 +328,11 @@ const api: YuyuApi = {
     activity: (id) => invoke('remote:activity', id),
     reset: () => invoke('remote:reset'),
     retryDirect: () => invoke('remote:retry-direct'),
+    firewall: {
+      check: () => invoke('remote:check-firewall'),
+      allow: () => invoke('remote:allow-firewall'),
+      open: () => invoke('remote:open-firewall'),
+    },
     listenChoices: () => invoke('remote:listen-choices'),
     retryRelay: () => invoke('remote:retry-relay'),
     measureRelays: () => invoke('remote:measure-relays'),
@@ -1063,7 +1068,8 @@ const api: YuyuApi = {
   } as YuyuApi['devices'],
   remoteDesktop: {
     qualityPreference: (hostId, value) => invoke('screen-window:quality', hostId, value),
-    soundPreference: (hostId, value) => invoke('screen-window:sound', hostId, value),
+    soundPreference: (hostId, value, mute) =>
+      invoke('screen-window:sound', hostId, value, mute === true),
     request: (method, params) => remoteDesktop.request(method, params),
     onEvent: (listener) => remoteDesktop.onEvent(listener),
     onConnection: (listener) => remoteDesktop.onConnection(listener),

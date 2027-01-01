@@ -3,6 +3,7 @@
 // src/renderer/src/features/tasks/step-lines.ts.
 
 import type { SessionSummary } from './DomainModels';
+import { stepSessionKey } from './WorkflowModels';
 import type {
   RoundView,
   StepPick,
@@ -51,6 +52,45 @@ export function newestWorkflow(
     }
   }
   return latest;
+}
+
+export interface RemoteStepOwner {
+  task: TaskSummary;
+  step: TaskStepSummary;
+}
+
+/**
+ * Finds the workflow on another computer whose latest round of a step runs in `sessionId`.
+ * Prefers a running workflow over a cancelled one, then the most recently updated.
+ */
+export function remoteStepTask(
+  tasks: ReadonlyArray<TaskSummary>,
+  sessionHostId: string,
+  sessionId: string,
+): RemoteStepOwner | undefined {
+  if (sessionHostId.length === 0 || !sessionId.startsWith(sessionHostId + "/")) return undefined;
+  let best: RemoteStepOwner | undefined;
+  for (let i = 0; i < tasks.length; i++) {
+    const task = tasks[i];
+    if (task.hostId === sessionHostId || task.archivedAt !== undefined) continue;
+    if (task.status !== "running" && task.status !== "cancelled") continue;
+    let matched: TaskStepSummary | undefined;
+    for (let j = 0; j < task.steps.length; j++) {
+      const step = task.steps[j];
+      if (step.sessionId !== sessionId) continue;
+      if (step.sessionRound !== undefined && step.sessionRound !== step.rounds) continue;
+      matched = step;
+      if (step.heldByUser !== undefined) break;
+    }
+    if (matched === undefined) continue;
+    if (best === undefined ||
+      (task.status === best.task.status
+        ? task.updatedAt > best.task.updatedAt
+        : task.status === "running")) {
+      best = { task, step: matched };
+    }
+  }
+  return best;
 }
 
 /** The conversation that was archived: this one, or the one that took it along. */
@@ -204,7 +244,8 @@ export function workflowStepAt(task: TaskSummary): number {
 export function workflowNoteSession(task: TaskSummary): string | undefined {
   const step = currentWorkflowStep(task);
   if (!task.from || step === undefined || (step.state !== 'running' && step.state !== 'needs_you')) return undefined;
-  return step.sessionId && step.sessionId !== task.from.sessionId ? step.sessionId : undefined;
+  return step.sessionId && stepSessionKey(task.hostId, step.sessionId) !== workflowSourceId(task)
+    ? step.sessionId : undefined;
 }
 
 /**

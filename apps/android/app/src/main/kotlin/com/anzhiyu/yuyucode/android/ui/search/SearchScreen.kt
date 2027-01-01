@@ -93,6 +93,7 @@ import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
 import com.anzhiyu.yuyucode.android.ui.artifacts.artifactKindShortName
 import com.anzhiyu.yuyucode.android.ui.home.projectDisplayName
 import com.anzhiyu.yuyucode.android.ui.home.toSegmentStates
+import com.anzhiyu.yuyucode.android.ui.workflow.conversationRoute
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.client.routines
 import com.anzhiyu.yuyucode.kit.client.searchConversations
@@ -716,7 +717,7 @@ fun SearchScreen(
                             item = item,
                             query = "",
                             showHost = multipleHosts,
-                            onClick = { openRoute(AppRoute.Session(SessionRef(item.host.id, item.session.id))) },
+                            onClick = { openRoute(app.conversationRoute(item.host, item.session)) },
                         )
                     }
                 }
@@ -780,7 +781,7 @@ fun SearchScreen(
                             onClick = {
                                 when (item) {
                                     is ScopedWork.SessionItem ->
-                                        openRoute(AppRoute.Session(SessionRef(item.host.id, item.session.id)))
+                                        openRoute(app.conversationRoute(item.host, item.session))
                                     is ScopedWork.TaskItem ->
                                         openRoute(AppRoute.Task(TaskRef(item.host.id, item.task.id)))
                                 }
@@ -822,7 +823,16 @@ fun SearchScreen(
                             query = trimmedQuery,
                             showHost = multipleHosts,
                             onClick = {
-                                openRoute(AppRoute.Session(SessionRef(item.host.id, item.hit.sessionId)))
+                                val summary = hostStates[item.host.id]?.session(item.hit.sessionId)
+                                    ?: item.host.state.value.session(item.hit.sessionId)
+                                openRoute(
+                                    resolveSearchSessionRoute(
+                                        host = item.host,
+                                        sessionId = item.hit.sessionId,
+                                        session = summary,
+                                        conversationRoute = { h, s -> app.conversationRoute(h, s) },
+                                    ),
+                                )
                             },
                         )
                     }
@@ -1587,4 +1597,15 @@ private fun buildSettingsIndex(
             ),
         )
     }
+}
+
+internal fun resolveSearchSessionRoute(
+    host: HostModel,
+    sessionId: String,
+    session: SessionSummary?,
+    conversationRoute: (HostModel, SessionSummary) -> AppRoute,
+): AppRoute = if (session != null) {
+    conversationRoute(host, session)
+} else {
+    AppRoute.Session(SessionRef(host.id, sessionId))
 }

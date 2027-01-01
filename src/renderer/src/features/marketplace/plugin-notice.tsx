@@ -12,7 +12,7 @@ import {
   type InstalledYuyuPlugin,
   type PluginSetting,
 } from '@shared/plugins'
-import { clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
+import { marketWhen } from './market-facts'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useBusy } from './hooks'
 import { ItemAlert, ItemNotice } from './item-frame'
@@ -45,13 +45,6 @@ export function oneMissing(plugin: InstalledYuyuPlugin): PluginSetting | null {
   return only && ['secret', 'string', 'url'].includes(only.type) ? only : null
 }
 
-/** "Today 09:13", or the day and the time. */
-function useWhen(): (at: number) => string {
-  const { t } = useTranslation('marketplace')
-  return (at) =>
-    daysBefore(at) === 0 ? t('market.item.today', { time: clockTime(at) }) : monthDayTime(at)
-}
-
 /** Shows a setting's row, for more than the page can ask for in a line. */
 export function showSetting(setting: PluginSetting): void {
   document
@@ -76,7 +69,6 @@ export function usePluginNotice({
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const busy = useBusy(pluginBusy(plugin.id))
-  const when = useWhen()
   const [reviewing, setReviewing] = useState(false)
   const state = pluginState(plugin)
   if (plugin.recall) {
@@ -90,7 +82,7 @@ export function usePluginNotice({
         title={t('market.is.stopped')}
         line={
           last
-            ? t('market.item.stoppedLine', { when: when(last.at) })
+            ? t('market.item.stoppedLine', { when: marketWhen(t, last.at) })
             : t('market.item.stoppedOften')
         }
       >

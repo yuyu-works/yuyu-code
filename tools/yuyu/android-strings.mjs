@@ -35,7 +35,7 @@ import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-s
 import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
 import { SETTINGS_EXTRA_TEXT } from './android-settings-strings.mjs'
 import { PLAN_ENGLISH, PLAN_TEXT } from './android-plan-strings.mjs'
-import { DESKTOP_PICTURE_TEXT, OLD_PICTURE_KEYS } from './android-remote-desktop-strings.mjs'
+import { OLD_PICTURE_KEYS, REMOTE_DESKTOP_TEXT } from './android-remote-desktop-strings.mjs'
 import { TEAM_EXTRA_TEXT, TEAM_OVERRIDES } from './android-team-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
@@ -298,6 +298,7 @@ function brandTable(source) {
       'The permission mode you chose is unavailable. Choose again.',
       '你选的权限现在用不了，请重新选择',
     ],
+    ['Choose permission', '重选权限'],
     ['No permission modes are available right now.', '暂时没有可选的权限档位'],
     ['Viewing %@', '正在查看 %@'],
     ['New session default', '新会话默认'],
@@ -797,7 +798,7 @@ function brandTable(source) {
     ['Could not prepare session', '无法准备会话'],
     ["Can't run", '无法运行'],
     ['The turn failed', '本轮对话失败'],
-    ...DESKTOP_PICTURE_TEXT,
+    ...REMOTE_DESKTOP_TEXT,
     [
       'Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.',
       '请在 %@ 的“设置 › 远程访问”中开启远程桌面。远程设备无法代为开启。',

@@ -73,6 +73,8 @@ internal data class RemoteDesktopSessionUiState(
     val videoHeight: Int = 1080,
     val reconnecting: Boolean = false,
     val hasRenderedVideo: Boolean = false,
+    /** The surface the video was drawn on is gone, and nothing has been drawn since. */
+    val surfaceLost: Boolean = false,
     val fallbackBitmap: Bitmap? = null,
     val activeController: RemoteDesktopControllerInfo? = null,
     val agentOperator: RemoteDesktopAgentOperator? = null,
@@ -83,6 +85,8 @@ internal data class RemoteDesktopSessionUiState(
     val noticeCode: String? = null,
     val noticeMessage: String? = null,
     val cursorShape: String = "arrow",
+    val cursorImageId: String? = null,
+    val cursorPicture: RemoteDesktopCursorPicture? = null,
     val cursorVisible: Boolean = true,
     val cursorIncluded: Boolean = false,
     val localCursorPreferred: Boolean = true,
@@ -105,6 +109,7 @@ internal data class RemoteDesktopSessionUiState(
     /** What the computer said it takes for this connection, beyond what every version does. */
     val capabilities: List<String> = emptyList(),
     val privacy: RemoteDesktopPrivacy = RemoteDesktopPrivacy(),
+    val muteRemote: Boolean? = null,
     val sharesClipboard: Boolean = false,
     val imageProgress: Int? = null,
 ) {
@@ -153,6 +158,9 @@ internal data class RemoteDesktopSessionUiState(
         permissionLost = false,
         noticeCode = null,
         noticeMessage = null,
+        cursorImageId = null,
+        cursorPicture = null,
+        muteRemote = null,
     )
 
     /** With a picture on screen, which ends a notice whose own end may never come. */
@@ -163,10 +171,11 @@ internal data class RemoteDesktopSessionUiState(
     ): RemoteDesktopSessionUiState {
         val ends = remoteDesktopNoticeEndsWithPicture(noticeCode) || noticeCode == "no_active_display"
         if (hasRenderedVideo && fallbackBitmap === jpeg && cursorIncluded == included &&
-            !ends && hostWait.display == null && !(permissionLost && fresh)
+            !ends && !surfaceLost && hostWait.display == null && !(permissionLost && fresh)
         ) return this
         return copy(
             hasRenderedVideo = true,
+            surfaceLost = false,
             cursorIncluded = included,
             hostWait = if (hostWait.display == null) hostWait else hostWait.copy(display = null),
             wake = DisplayWake.IDLE,
@@ -176,6 +185,10 @@ internal data class RemoteDesktopSessionUiState(
             noticeMessage = noticeMessage.takeUnless { ends },
         )
     }
+
+    /** Video goes with its surface. A still does not need one. */
+    fun withoutSurface(): RemoteDesktopSessionUiState =
+        if (hasRenderedVideo && fallbackBitmap == null) copy(surfaceLost = true) else this
 
     fun noticeEffect(code: String, message: String): RemoteDesktopNoticeEffect =
         if (code == "display_waiting" && hostWait.active) RemoteDesktopNoticeEffect.KEEP
@@ -239,11 +252,11 @@ internal data class RemoteDesktopSessionUiState(
     val isActiveSession: Boolean
         get() = viewerId != null && (phase is Phase.Live || phase is Phase.Paused)
 
-    val coverPicture: Boolean get() = !hasRenderedVideo
+    val coverPicture: Boolean get() = !hasRenderedVideo || surfaceLost
 
     /** Whether a picture from this connection (and selected display) is on screen. */
     val hasCurrentPicture: Boolean
-        get() = hasRenderedVideo && !reconnecting
+        get() = hasRenderedVideo && !surfaceLost && !reconnecting
 
     /** Manual recovery stays available while the host has suspended automatic recovery. */
     val waitingForPicture: Boolean

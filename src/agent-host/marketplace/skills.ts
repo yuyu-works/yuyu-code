@@ -1999,18 +1999,22 @@ export class MarketSkillsService {
   }
 
   /** Restores the previous version of a recently updated skill, on disk and through `save`. */
-  rollBackSkill(id: string, save?: SaveSkill): Promise<MarketSkill> {
-    return this.changeSkill(id, () => this.rollBackNow(id, save))
+  rollBackSkill(id: string, save?: SaveSkill, updatedAt?: number): Promise<MarketSkill> {
+    return this.changeSkill(id, () => this.rollBackNow(id, save, updatedAt))
   }
 
-  private async rollBackNow(id: string, save?: SaveSkill): Promise<MarketSkill> {
+  private async rollBackNow(
+    id: string,
+    save?: SaveSkill,
+    updatedAt?: number,
+  ): Promise<MarketSkill> {
     const current = this.deps.settings().find((skill) => skill.id === id)
     if (!current) {
       throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
     }
     const data = await this.loadRollbacks()
     const entry = data.entries[id]
-    if (!entry) {
+    if (!entry || (updatedAt !== undefined && updatedAt !== entry.updatedAt)) {
       throw new HostError('not_found', t('marketSkills.noSuchSkill', { name: id }))
     }
     this.checkName(id, entry.previous.name)

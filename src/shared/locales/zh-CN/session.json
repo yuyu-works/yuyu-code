@@ -2001,6 +2001,7 @@
     "sessionNotFound": "找不到此会话",
     "sessionNotFoundOnHost": "在 {{host}} 上找不到此会话。它可能已被删除，或该电脑仍在同步中。",
     "sessionNotFoundBody": "找不到此会话。它可能已被删除，或所属电脑仍在同步中。",
+    "hostUnpairedBody": "先配对会话所在的电脑，再打开会话。",
     "hostUnknownTitle": "无法确定此会话属于哪台电脑",
     "hostUnknownBody": "为避免打开错误的会话，Kettu 不会悄悄回退到本机。请确认配对电脑已连接后重试。",
     "stopped": "{{agent}} 已停止",

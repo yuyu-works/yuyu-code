@@ -1,11 +1,18 @@
 // Shared models, runtime validators, and binary/JSON stream codecs for Remote Desktop.
 // Uses only cross-platform standard primitives declared in `runtime.d.ts`.
 
+import {
+  AUDIO_MUTE,
+  parseMuteRequest,
+  type MuteRequest,
+  type MuteStatus,
+} from './remote-desktop-mute'
 import type {
   RemoteDesktopPrivacyChanged,
   RemoteDesktopPrivacyNoticeCode,
   RemoteDesktopSetPrivacy,
 } from './remote-desktop-privacy'
+import type { RemoteDesktopShortcuts } from './remote-desktop-shortcuts'
 import type { RemoteDesktopNotice, RemoteDesktopNoticeCode } from './remote-desktop-notices'
 import type { CursorImage, CursorState } from './remote-desktop-cursor'
 import { compareNativePluginVersions } from './native-plugins'
@@ -20,16 +27,10 @@ import {
 } from './remote-desktop-clipboard'
 import { wholeJson } from './whole-text'
 
-/**
- * What its channels between computers, and its program's handshake, go by. It was a plugin once, and
- * older apps and phones still ask for it by that plugin's id.
- */
+/** Stable channel identity retained for older viewers. */
 export const REMOTE_DESKTOP_ID = 'sh.kettu.remote-desktop' as const
 
-/**
- * The version of the protocol with its program, in the initial `kettu.handshake` stdio frame.
- * Distinct from `PLUGIN_STREAM_BUS_PROTOCOL_VERSION` (1) and `REMOTE_DESKTOP_VIDEO_PROTOCOL_VERSION` (1).
- */
+/** Handshake version, independent of the Stream Bus and video versions. */
 export const REMOTE_DESKTOP_IPC_PROTOCOL_VERSION = 4
 
 /** Stream Bus / Data Lane logical channel for bidirectional length-prefixed UTF-8 JSON control. */
@@ -112,17 +113,19 @@ export const REMOTE_DESKTOP_MAX_CLICKS = 9
 /** Takes `clicks` on a `mouseButton` event. */
 export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks'
 /**
- * What this host passes on to a plugin that names it in `rd.ready`. A viewer sends nothing named
- * here before the host has answered with it. Never rename or drop an entry.
+ * What the host or its plugin supports. Only the Mac host can confirm literal Ctrl handling.
+ * A viewer waits for the host to name each capability. Never rename or drop an entry.
  */
 export const REMOTE_DESKTOP_CAPABILITIES = [
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
   'input.sideButtons',
+  'input.literal',
   'input.zoom',
   'cursor.image',
   'video.rate',
   'audio.capture',
   'audio.listen',
+  AUDIO_MUTE,
 ] as const
 /**
  * A host names this in `welcome.features` when it reads `replaces` on an open request, over RPC and
@@ -192,6 +195,8 @@ export interface RemoteDesktopSettings {
   smartModifierMap: boolean
   /** Whether text copied on either side can be pasted on the other. */
   shareClipboard: boolean
+  /** Older hosts omit this. A supporting host starts with an empty object. */
+  shortcuts?: RemoteDesktopShortcuts
 }
 
 export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
@@ -202,6 +207,7 @@ export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
   autoLockOnDisconnect: false,
   smartModifierMap: true,
   shareClipboard: true,
+  shortcuts: {},
 }
 
 /** An unset switch cannot be turned on until the local settings have been read and migrated. */
@@ -382,6 +388,8 @@ export type RemoteDesktopInputEvent =
       code: string
       action: RemoteDesktopKeyAction
       modifiers?: RemoteDesktopModifier[]
+      /** A shortcut already expressed in the host's keys needs no keyboard remapping. */
+      literal?: true
     }
   | { kind: 'text'; text: string }
 
@@ -451,6 +459,7 @@ export type RemoteDesktopHostToPluginControl =
 
 /** Control messages sent from viewer to host over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopViewerToHostControl =
+  | MuteRequest
   | RemoteDesktopSetPrivacy
   | { type: 'input'; event: RemoteDesktopInputEvent }
   | { type: 'input.releaseAll' }
@@ -476,6 +485,7 @@ export type RemoteDesktopViewerToHostControl =
 
 /** Control messages sent from host to viewer over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopHostToViewerControl =
+  | MuteStatus
   | RemoteDesktopPrivacyChanged
   | {
       type: 'session.ready'
@@ -805,7 +815,7 @@ export type { ViewerAudioPacket } from './remote-desktop-audio'
 export type RemoteDesktopViewerInbound =
   | import('./remote-desktop-audio').ViewerAudioEvent
   | import('./remote-desktop-clip-lane').ClipEvent
-  | { type: 'clip.written'; serial: number; ok: boolean }
+  | { type: 'clip.written'; serial: number; ok: boolean; withdrawn?: boolean }
   | { type: 'rd-consent'; nodeName: string }
   | {
       type: 'phase'
@@ -861,6 +871,7 @@ export type SystemKeyEvent =
     })
 
 export interface SystemKeys {
+  recording?(enabled: boolean): void
   capture(listener: (event: SystemKeyEvent) => void): () => void
   openAccessibility(): Promise<void>
 }
@@ -868,7 +879,7 @@ export interface SystemKeys {
 /** Renderer bridge exposed as `window.kettu.remoteDesktop`. */
 export interface RemoteDesktopApi {
   // Null reads either local preference. Only the window that owns the screen can write it.
-  soundPreference?(hostId: string, value: boolean | null): Promise<boolean | null>
+  soundPreference?(hostId: string, value: boolean | null, mute?: true): Promise<boolean | null>
   qualityPreference?(
     hostId: string,
     value: RemoteDesktopQuality | null,
@@ -887,6 +898,8 @@ export interface RemoteDesktopApi {
     hostId: string | null,
     params?: RemoteDesktopBinaryViewerOpenParams,
   ): RemoteDesktopBinaryViewerHandle
+  /** The web page's primary host, without the browser's temporary settings defaults. */
+  getShortcuts?(): Promise<RemoteDesktopShortcuts | undefined>
   /** This device's clipboard, which a page in a browser may not read by itself. */
   clipboard?: PageClipboard
   systemKeys?: SystemKeys
@@ -1103,6 +1116,7 @@ export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopIn
         kind: 'key',
         code: value.code,
         action: value.action as RemoteDesktopKeyAction,
+        ...(value.literal === true ? { literal: true } : {}),
         ...(modifiers !== undefined ? { modifiers } : {}),
       }
     }
@@ -1127,10 +1141,7 @@ export function isRemoteDesktopInputEvent(value: unknown): value is RemoteDeskto
   return true
 }
 
-/**
- * Validates and normalizes an untrusted viewer-to-host control message received over `rd/control`.
- * Returns `null` when the message type is unknown or required fields are malformed.
- */
+/** Invalid or unknown viewer commands are ignored. */
 export function parseRemoteDesktopViewerControl(
   value: unknown,
 ): RemoteDesktopViewerToHostControl | null {
@@ -1182,6 +1193,8 @@ export function parseRemoteDesktopViewerControl(
         value.displayIndex >= 0
         ? { type: 'session.selectDisplay', displayIndex: value.displayIndex }
         : null
+    case AUDIO_MUTE:
+      return parseMuteRequest(value.on)
     case 'session.setPrivacy':
       return typeof value.on === 'boolean' ? { type: 'session.setPrivacy', on: value.on } : null
     case 'session.setMode':
@@ -1924,77 +1937,4 @@ export class RemoteDesktopKeyTracker {
   }
 }
 
-export interface RemoteDesktopSize {
-  width: number
-  height: number
-}
-
-export interface RemoteDesktopRectLike {
-  left: number
-  top: number
-  width: number
-  height: number
-}
-
-/**
- * Computes the largest aspect-ratio-preserving (`contain`) viewport size inside `stage` for a
- * video frame of size `frame`. Scales both down (native/high-DPI frames) and up (low-resolution
- * smooth frames) so the viewport always fills the constraining stage axis.
- */
-export function fitRemoteDesktopViewport(
-  stage: RemoteDesktopSize | null | undefined,
-  frame: RemoteDesktopSize | null | undefined,
-): RemoteDesktopSize | null {
-  if (!stage || !frame) return null
-  const { width: stageWidth, height: stageHeight } = stage
-  const { width: frameWidth, height: frameHeight } = frame
-  if (
-    !Number.isFinite(stageWidth) ||
-    !Number.isFinite(stageHeight) ||
-    !Number.isFinite(frameWidth) ||
-    !Number.isFinite(frameHeight) ||
-    stageWidth <= 0 ||
-    stageHeight <= 0 ||
-    frameWidth <= 0 ||
-    frameHeight <= 0
-  ) {
-    return null
-  }
-  if (stageWidth * frameHeight <= stageHeight * frameWidth) {
-    return {
-      width: stageWidth,
-      height: Math.min(stageHeight, (stageWidth * frameHeight) / frameWidth),
-    }
-  }
-  return {
-    width: Math.min(stageWidth, (stageHeight * frameWidth) / frameHeight),
-    height: stageHeight,
-  }
-}
-
-/**
- * Maps client pointer coordinates onto normalized `[0, 1]` remote desktop coordinates relative to
- * `rect`, clamping out-of-bounds and non-finite inputs.
- */
-export function normalizeRemoteDesktopCoords(
-  rect: RemoteDesktopRectLike,
-  clientX: number,
-  clientY: number,
-): { x: number; y: number } {
-  if (
-    !Number.isFinite(rect.left) ||
-    !Number.isFinite(rect.top) ||
-    !Number.isFinite(rect.width) ||
-    !Number.isFinite(rect.height) ||
-    rect.width <= 0 ||
-    rect.height <= 0
-  ) {
-    return { x: 0, y: 0 }
-  }
-  const clamp01 = (value: number): number =>
-    Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0
-  return {
-    x: clamp01((clientX - rect.left) / rect.width),
-    y: clamp01((clientY - rect.top) / rect.height),
-  }
-}
+export * from './remote-desktop-viewport'

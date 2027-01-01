@@ -112,4 +112,143 @@ struct InboxSingleMessageTests {
       }
     }
   }
+
+  private func botThread(hostId: String, botId: String = "bot-1", sessionId: String) throws -> InboxSenderThread {
+    let sender = AgentInboxSender(kind: .bot, id: botId)
+    let item = AgentInboxItem(
+      id: "msg-\(sessionId)", sessionId: sessionId, botId: botId, sender: sender,
+      kind: .report, renderKind: .report, title: "Finished", taskTitle: "Work",
+      createdAt: 100, updatedAt: 100, unread: true)
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: hostId, items: [item], muted: [])
+    return try #require(state.senderThread(hostId: hostId, sender: sender))
+  }
+
+  private func summary(_ id: String, origin: SessionOrigin, bot: BotSessionRef? = nil) throws -> SessionSummary {
+    var obj: JSONObject = [
+      "id": .string(id),
+      "agentId": .string("codex"),
+      "projectPath": .string("/repo"),
+      "scratch": .bool(false),
+      "status": .string("ready"),
+      "attention": .string("none"),
+      "permissionCount": .int(0),
+      "createdAt": .double(100),
+      "updatedAt": .double(100),
+      "origin": .string(origin.rawValue),
+      "missing": .bool(false),
+    ]
+    if let bot { obj["bot"] = try JSONValue(encoding: bot) }
+    return try JSONValue.object(obj).decode()
+  }
+
+  @Test func botWorkOnAnotherComputerOpensItsSessionInsteadOfAMissingBot() throws {
+    let thread = try botThread(hostId: "h2", botId: "bot-1", sessionId: "s-work")
+    #expect(thread.inboxRoute() == nil)
+    let work = try summary(
+      "s-work", origin: .botWork, bot: BotSessionRef(botId: "bot-1", role: .work, homeHostId: "h1"))
+    var askedHome = false
+    let target = thread.botTarget(summary: work, bot: nil) { _ in
+      askedHome = true
+      return "h1"
+    }
+    #expect(target == .session(hostId: "h2", sessionId: "s-work"))
+    #expect(!askedHome)
+  }
+
+  @Test func botWorkOpensItsSessionEvenWhenTheBotExistsOnThatComputer() throws {
+    let sameHostThread = try botThread(hostId: "h1", botId: "bot-1", sessionId: "s-work")
+    let sameHostWork = try summary("s-work", origin: .botWork, bot: BotSessionRef(botId: "bot-1", role: .work))
+    let localBot = BotView(
+      id: "bot-1", name: "Bot", handle: "bot", defaultChatId: "main",
+      chats: [BotChat(id: "main", kind: .main, sessionId: "s-main")])
+    var askedHome = false
+    #expect(
+      sameHostThread.botTarget(summary: sameHostWork, bot: localBot) { _ in
+        askedHome = true
+        return "h1"
+      } == .session(hostId: "h1", sessionId: "s-work"))
+    #expect(!askedHome)
+
+    // Another computer with a same-id Bot must still open the dispatched work session.
+    let remoteThread = try botThread(hostId: "h2", botId: "bot-1", sessionId: "s-work")
+    let remoteWork = try summary(
+      "s-work", origin: .botWork, bot: BotSessionRef(botId: "bot-1", role: .work, homeHostId: "h1"))
+    let sameIdBot = BotView(id: "bot-1", name: "Bot", handle: "bot", mainSessionId: "s-work")
+    #expect(
+      remoteThread.botTarget(summary: remoteWork, bot: sameIdBot) { _ in
+        askedHome = true
+        return "h1"
+      } == .session(hostId: "h2", sessionId: "s-work"))
+    #expect(!askedHome)
+  }
+
+  @Test func botOwnChatOpensLocalBotIncludingLegacyMainSessionId() throws {
+    let thread = try botThread(hostId: "h1", botId: "bot-1", sessionId: "s-chat")
+    let modernBot = BotView(
+      id: "bot-1", name: "Bot", handle: "bot", defaultChatId: "main",
+      chats: [
+        BotChat(id: "main", kind: .main, sessionId: "s-main"),
+        BotChat(id: "side", kind: .user, sessionId: "s-chat"),
+      ])
+    let mainSummary = try summary("s-chat", origin: .botMain, bot: BotSessionRef(botId: "bot-1", role: .main))
+    var askedHome = false
+    #expect(
+      thread.botTarget(summary: mainSummary, bot: modernBot) { _ in
+        askedHome = true
+        return nil
+      } == .bot(hostId: "h1", botId: "bot-1"))
+    #expect(
+      thread.botTarget(summary: nil, bot: modernBot) { _ in
+        askedHome = true
+        return nil
+      } == .bot(hostId: "h1", botId: "bot-1"))
+
+    let unlistedThread = try botThread(hostId: "h1", botId: "bot-1", sessionId: "s-unlisted")
+    let unlistedMain = try summary("s-unlisted", origin: .botMain, bot: BotSessionRef(botId: "bot-1", role: .main))
+    #expect(
+      unlistedThread.botTarget(summary: unlistedMain, bot: modernBot) { _ in
+        askedHome = true
+        return nil
+      } == .bot(hostId: "h1", botId: "bot-1"))
+    #expect(
+      unlistedThread.botTarget(summary: nil, bot: modernBot) { _ in
+        askedHome = true
+        return nil
+      } == .session(hostId: "h1", sessionId: "s-unlisted"))
+
+    let legacyThread = try botThread(hostId: "h1", botId: "bot-1", sessionId: "s-legacy")
+    let legacyBot = BotView(id: "bot-1", name: "Bot", handle: "bot", mainSessionId: "s-legacy")
+    #expect(
+      legacyThread.botTarget(summary: nil, bot: legacyBot) { _ in
+        askedHome = true
+        return nil
+      } == .bot(hostId: "h1", botId: "bot-1"))
+    #expect(!askedHome)
+  }
+
+  @Test func movedBotMainChatFollowsResolvedHomeHostOrFallsBackToSession() throws {
+    let thread = try botThread(hostId: "h2", botId: "bot-1", sessionId: "s-main")
+    let movedRef = BotSessionRef(botId: "bot-1", role: .main, homeHostId: "device-h1")
+    let movedSummary = try summary("s-main", origin: .botMain, bot: movedRef)
+
+    var seenRef: BotSessionRef?
+    let movedTarget = thread.botTarget(summary: movedSummary, bot: nil) { ref in
+      seenRef = ref
+      return "h1"
+    }
+    #expect(seenRef == movedRef)
+    #expect(movedTarget == .bot(hostId: "h1", botId: "bot-1"))
+
+    let unpairedTarget = thread.botTarget(summary: movedSummary, bot: nil) { _ in nil }
+    #expect(unpairedTarget == .session(hostId: "h2", sessionId: "s-main"))
+
+    var askedWhenMissing = false
+    let missingTarget = thread.botTarget(summary: nil, bot: nil) { _ in
+      askedWhenMissing = true
+      return "h1"
+    }
+    #expect(missingTarget == .session(hostId: "h2", sessionId: "s-main"))
+    #expect(!askedWhenMissing)
+  }
 }

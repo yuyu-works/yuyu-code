@@ -1235,6 +1235,8 @@ function terminalSubmitHarness(t) {
     'components/ReviewItemTitle',
     'components/RequestDock',
     'components/RequestSheet',
+    'theme/ThreadRefStrings',
+    'state/ThreadRefDirectory',
     'components/OverviewReviewTypes',
     'yuyu/parity/YuyuInboxDetailPage',
   ]) {

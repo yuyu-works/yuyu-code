@@ -799,6 +799,7 @@ final class HostModel: Identifiable {
     genUiDrafts.removeSessions(sessionIds, hostId: id)
     for sessionId in sessionIds {
       discardWorkflowNote("overview/session/\(sessionId)")
+      discardWorkflowNote("sub-session/\(sessionId)")
       if let draft = drafts?.draft(sessionId, on: id) { client.pictures.removed(draft: draft) }
       drafts?.remove(sessionId, on: id)
     }
@@ -1719,8 +1720,14 @@ final class HostModel: Identifiable {
   /// Returns the archived project that owns `summary`, or nil when the session is scratch or in an
   /// active project. Sessions in an archived project stay read-only until the project is restored.
   func archivedProject(for summary: SessionSummary?) -> Project? {
-    guard let summary, !summary.scratch, !summary.projectPath.isEmpty else { return nil }
-    return projects.first { $0.path == summary.projectPath && $0.archivedAt != nil }
+    guard let summary, !summary.scratch else { return nil }
+    return archivedProject(at: summary.projectPath)
+  }
+
+  /// Returns the archived project at `path` on this host, or nil when active or not in the list.
+  func archivedProject(at path: String?) -> Project? {
+    guard let path, !path.isEmpty else { return nil }
+    return projects.first { $0.path == path && $0.archivedAt != nil }
   }
 
   /// Restores an archived project on its host (`projects.unarchive`).
@@ -3442,7 +3449,8 @@ final class HostModel: Identifiable {
       guard !Task.isCancelled, let self else { return }
       self.boardListRetry = nil
       guard self.sessionsRefreshTask == nil, self.reloadTask == nil, !self.screens.sessionIds.isEmpty,
-        !self.boardListReady || self.gaps[.sessions] != nil else { return }
+        !self.boardListReady || self.gaps[.sessions] != nil
+      else { return }
       self.scheduleSessionsRefresh(forceFull: true)
     }
   }

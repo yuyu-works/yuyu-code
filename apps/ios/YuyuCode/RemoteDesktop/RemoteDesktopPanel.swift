@@ -203,10 +203,11 @@ struct RemoteDesktopPanel: View {
   // MARK: - Tiles
 
   private struct Tile: Identifiable {
-    enum Kind { case disconnect, rotate, viewOnly, privacy, voice, sound, display, node, fit }
+    enum Kind { case disconnect, rotate, viewOnly, privacy, voice, sound, muteThere, display, node, fit }
 
     let id: Kind
-    let icon: ImageResource
+    /// Without one it is the system's muted speaker, which the app's own icons lack.
+    let icon: ImageResource?
     let name: Text
     var isOn = false
     var works = true
@@ -240,6 +241,12 @@ struct RemoteDesktopPanel: View {
         Tile(
           id: .sound, icon: .volumeUp, name: Text("Sound", tableName: "Yuyu"),
           isOn: sound.selected, action: sound.toggle))
+      if sound.muteThere.visible {
+        tiles.append(
+          Tile(
+            id: .muteThere, icon: nil, name: Text("Mute remote", tableName: "Yuyu"),
+            isOn: sound.muteThere.selected, action: sound.toggleMute))
+      }
     }
     if stream.canSwitchDisplay {
       tiles.append(Tile(id: .display, icon: .computer, name: Text("Switch display", tableName: "Yuyu")))
@@ -289,9 +296,10 @@ struct RemoteDesktopPanel: View {
     let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
     let warns = tile.id == .disconnect
     return VStack(spacing: 6) {
-      Image(icon: tile.icon)
+      (tile.icon.map { Image(icon: $0) } ?? Image(systemName: "speaker.slash"))
         .font(.system(size: 26))
         .frame(height: 28)
+        .accessibilityHidden(true)
       tile.name
         .font(.desktop(12, .medium))
         .multilineTextAlignment(.center)

@@ -234,6 +234,7 @@ import { registerFileClipboard } from './remote-desktop/file-clipboard-system'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import { SCREEN_CHANNELS } from './remote-desktop/screen-channels'
 import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
+import { foldedHost } from '@shared/remote/hosts'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
 import { createLocalOwnerGuard, registerDeviceKeyIpc } from './device-key-approval'
 import type { HostPairingListener, RemoteHost } from './remote-host'
@@ -2374,6 +2375,29 @@ export function registerIpcHandlers({
   handle('remote:activity', 1, (_, id) => remoteHost.activity(deviceIdArg(id)))
   handle('remote:reset', 0, () => remoteHost.reset())
   handle('remote:retry-direct', 0, () => remoteHost.retryDirect())
+  let firewall: Promise<import('./windows-firewall').WindowsFirewall> | undefined
+  const localFirewall = () => {
+    if (process.platform !== 'win32' || !app.isPackaged) return
+    return (firewall ??= import('./windows-firewall').then(
+      ({ WindowsFirewall }) =>
+        new WindowsFirewall(
+          () => {
+            const { state, direct } = remoteStatus()
+            return state === 'on' && direct.state === 'listening'
+              ? { port: direct.port, since: remoteHost.listeningSince, on: direct.on }
+              : null
+          },
+          () => log.warn('Could not determine Windows Firewall status'),
+        ),
+    ))
+  }
+  handle(
+    'remote:check-firewall',
+    0,
+    async () => (await localFirewall())?.check() ?? { state: 'unknown' },
+  )
+  handle('remote:allow-firewall', 0, async () => (await localFirewall())?.allow() ?? 'unknown')
+  handle('remote:open-firewall', 0, async () => (await localFirewall())?.open())
   handle('remote:listen-choices', 0, () => listenChoices(networkInterfaces()))
   handle('remote:retry-relay', 0, () => {
     onRetryRelay?.()
@@ -3180,13 +3204,44 @@ export function registerIpcHandlers({
     (window, id, event) =>
       sendEvent(liveContents(window), 'remote-desktop:system-key', { id, event }),
   )
+  const recording = new WeakMap<WebContents, () => void>()
+  handle('remote-desktop:recording', 1, ({ event }, enabled) => {
+    const contents = event.sender
+    if (enabled !== true) return recording.get(contents)?.()
+    if (recording.has(contents) || !contents.isFocused()) return
+    // Loading a subframe must not re-enable Quit while the recorder still has focus.
+    const navigate = (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
+      if (event.isMainFrame && !event.isSameDocument) reset()
+    }
+    const reset = () => {
+      recording.delete(contents)
+      contents.off('blur', reset)
+      contents.off('did-start-navigation', navigate)
+      contents.off('render-process-gone', reset)
+      if (!contents.isDestroyed()) contents.setIgnoreMenuShortcuts(false)
+    }
+    recording.set(contents, reset)
+    contents.once('blur', reset)
+    contents.on('did-start-navigation', navigate)
+    contents.once('render-process-gone', reset)
+    contents.setIgnoreMenuShortcuts(true)
+  })
   handle('remote-desktop:system-keys', 2, ({ window }, id, enabled) =>
     keys.update(window, id, enabled),
   )
   handle('remote-desktop:open-accessibility', 0, () =>
     requestMacPermission({ permission: 'accessibility', both: false }),
   )
-  registerScreenWindowIpc(handle, on, screenWindows)
+  const screenUser = () => {
+    const value = account.status()
+    return hosted?.status(value) ?? value
+  }
+  const sites = TEAM_INSTANCES ? () => instances?.snapshot() ?? null : undefined
+  registerScreenWindowIpc(handle, on, screenWindows, hostSessions, screenUser, sites, (id) => {
+    const host = remoteHost.hosts?.find((h) => h.id === id)
+    const user = screenUser()
+    return !!host && !foldedHost(host, user.state === 'signed-in' ? user.account.id : null)
+  })
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)

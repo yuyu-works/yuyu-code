@@ -45,6 +45,7 @@ import {
   UNSUPPORTED_PROTOCOL_VERSION,
   type Era,
   type Id,
+  type ListMethod,
   type Message,
   type Notification,
   type Request,
@@ -70,6 +71,8 @@ export type ToolHold = 'added' | 'changed'
 
 /** What a link's agent may use of the server, asked again on every request. */
 export interface LinkPolicy {
+  /** Require a stateful handshake so a client cannot pool the connection. */
+  privateStdio?: boolean
   /** The tool is turned off, for every agent. */
   toolOff(name: string): boolean
   /** The server is turned off for this link's session. */
@@ -131,6 +134,13 @@ export interface InstanceOptions {
   log(level: 'info' | 'warn' | 'error', message: string): void
   /** Masks the server's keys in what it printed or answered, before that is a reason. */
   mask?(text: string): string
+  /** A private discovery process can retire only until a client uses its state. */
+  discovery?: {
+    markUsed(): void
+    list(method: ListMethod, cursor?: unknown): (page: Record<string, unknown>) => void
+    reset(): void
+    canStop(): boolean
+  }
   /** The server listed tools: a list's first page, or a later one, for `link`. */
   listed?(tools: readonly unknown[], first: boolean, link: Link): void
   /** It started (null) or failed to start or ended on its own, with the reason. */
@@ -150,6 +160,7 @@ interface Forwarded {
   params: Record<string, unknown> | undefined
   /** The request was for a list's first page, whose answer is kept. */
   keeps: boolean
+  listed?: (page: Record<string, unknown>) => void
   /** The instance-scoped progress token active for the current upstream attempt. */
   progressToken?: string
 }
@@ -475,6 +486,11 @@ export class Instance {
       typeof signal.reason === 'string' ? signal.reason : this.stopReason
     let upstream: Upstream
     try {
+      // A retiring command may still own its port or lock until its tree has exited.
+      if (this.options.discovery && this.pendingCloses.size) {
+        await Promise.all(this.pendingCloses)
+        if (!this.isCurrent(generation)) throw new Error(stoppedReason())
+      }
       upstream = await this.options.open(signal)
     } catch (error) {
       if (this.generation !== generation) throw new Error(stoppedReason(), { cause: error })
@@ -580,7 +596,7 @@ export class Instance {
     const message = this.masked(text(error))
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return `Command not found: ${message}`
     const line = this.lastWords(upstream)
-    return line ? `${message}: ${line}` : message
+    return line && !message.endsWith(line) ? `${message}: ${line}` : message
   }
 
   /**
@@ -763,8 +779,27 @@ export class Instance {
     return { id, promise }
   }
 
+  async toolPage(cursor: string | undefined, timeout: number) {
+    if (!this.running || timeout <= 0) return
+    const params: Record<string, unknown> = cursor ? { cursor } : {}
+    if (this.era === 'modern') {
+      params._meta = { [META_VERSION]: MODERN_VERSION, [META_CLIENT]: this.options.client }
+    }
+    const { id, promise } = this.ask('tools/list', params)
+    const timer = setTimeout(() => this.failed(id, 'Listing tools timed out'), timeout)
+    try {
+      return (await promise).result
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   /** A link's request, sent on with an id of the instance's own. */
   async forward(link: Link, request: Request): Promise<void> {
+    const { discovery } = this.options
+    const { method } = request
+    const list = isListMethod(method)
+    const listed = list ? discovery?.list(method, request.params?.cursor) : undefined
     try {
       await this.ensure(link)
     } catch (error) {
@@ -776,13 +811,15 @@ export class Instance {
       link.reply(errorResponse(request.id, SERVER_UNAVAILABLE, this.stopReason))
       return
     }
-    const keeps = isListMethod(request.method) && request.params?.cursor === undefined
+    if (!list) discovery?.markUsed()
+    const keeps = list && request.params?.cursor === undefined
     if (request.method === 'tools/call') this.lastCallAt = Date.now()
     this.sendForwarded({
       link,
       id: request.id,
       method: request.method,
       params: request.params,
+      listed,
       keeps,
     })
   }
@@ -840,6 +877,7 @@ export class Instance {
       return
     }
     if (this.sharing === 'folder' || this.sharing === 'all') return
+    this.options.discovery?.markUsed()
     this.send(notification)
   }
 
@@ -915,7 +953,14 @@ export class Instance {
     if (result && forwarded.method === 'tools/list' && Array.isArray(result.tools)) {
       this.options.listed?.(result.tools, forwarded.params?.cursor === undefined, link)
     }
-    if (result && forwarded.keeps && isListMethod(forwarded.method)) {
+    const { discovery } = this.options
+    if (result) forwarded.listed?.(result)
+    if (
+      result &&
+      forwarded.keeps &&
+      isListMethod(forwarded.method) &&
+      !(discovery && (forwarded.method === 'tools/list' || result.nextCursor))
+    ) {
       this.options.answers.listed(
         this.options.serverId,
         this.options.spec,
@@ -1048,7 +1093,12 @@ export class Instance {
     this.idleTimer = null
     const idleMs = this.options.idleMs
     if (idleMs === null || !this.running) return
-    const busy = this.forwarded.size > 0 || [...this.links].some((link) => link.asking() > 0)
+    const { discovery } = this.options
+    if (discovery && !discovery.canStop()) return
+    const busy =
+      this.forwarded.size > 0 ||
+      (!!discovery && this.opening.size > 0) ||
+      [...this.links].some((link) => link.asking() > 0 || (!!discovery && link.waiting() > 0))
     const since = Date.now() - this.lastActive
     if (!busy && since >= idleMs) {
       void this.stop('idle')
@@ -1082,6 +1132,7 @@ export class Instance {
       forwarded.link.reply(errorResponse(forwarded.id, SERVER_UNAVAILABLE, reason))
     }
     this.forwarded.clear()
+    this.options.discovery?.reset()
     this.tokens.clear()
   }
 
@@ -1353,6 +1404,10 @@ export class Link {
       return
     }
     if (isRequest(message)) {
+      if (this.policy.privateStdio && message.method === 'server/discover') {
+        this.deliver(errorResponse(message.id, METHOD_NOT_FOUND, 'Use initialize'), message.id)
+        return
+      }
       const requestedVersion = metaOf(message.params)[META_VERSION]
       if (typeof requestedVersion === 'string' && requestedVersion !== MODERN_VERSION) {
         this.deliver(

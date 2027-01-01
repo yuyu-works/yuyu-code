@@ -34,6 +34,15 @@ public enum LocalFileLink {
     return isLocalTarget(raw)
   }
 
+  /// Whether `url` is a local non-image file link in a view without `openFileLink`, so it should
+  /// render as plain monospaced text instead of a dead link. Images, artifacts, web links, mailto
+  /// links, and session references stay unaffected.
+  public static func isUnopenableFileLink(_ url: URL, hasOpener: Bool) -> Bool {
+    guard !hasOpener, isLocalURL(url), ArtifactLink(url) == nil else { return false }
+    let target = displayPath(for: url) ?? url.relativeString
+    return FilePath.mediaKind(splitLineSuffix(target).path) != .image
+  }
+
   /// Whether a raw Markdown link destination is a local path rather than a web URL, mailto link,
   /// fragment, or protocol-relative URL.
   public static func isLocalTarget(_ raw: String) -> Bool {

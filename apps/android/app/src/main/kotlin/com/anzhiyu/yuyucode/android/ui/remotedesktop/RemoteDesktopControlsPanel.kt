@@ -116,6 +116,7 @@ internal data class RemoteDesktopPanelState(
     val mouseKeysShown: Boolean,
     val showsLatency: Boolean,
     val sound: Boolean?,
+    val muteRemote: Boolean? = null,
     val zoomed: Boolean,
 )
 
@@ -128,6 +129,7 @@ internal class RemoteDesktopPanelActions(
     val onTakeOver: () -> Unit,
     val onVoice: () -> Unit,
     val onSound: () -> Unit,
+    val onMuteRemote: () -> Unit = {},
     val onFitScreen: () -> Unit,
     val onSelectDisplay: (Int) -> Unit,
     val onSelectNode: (String?) -> Unit,
@@ -352,6 +354,9 @@ private fun PanelContent(
         )
         state.sound?.let { selected ->
             add(PanelTile(YuyuIcon.Volume, YuyuStrings.t("Sound"), on = selected, onClick = actions.onSound))
+        }
+        state.muteRemote?.let { selected ->
+            add(PanelTile(YuyuIcon.VolumeOff, YuyuStrings.t("Mute remote"), on = selected, onClick = actions.onMuteRemote))
         }
         if (session.hasOtherDisplay) {
             add(

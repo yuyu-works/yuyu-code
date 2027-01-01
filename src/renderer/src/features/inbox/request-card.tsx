@@ -41,6 +41,7 @@ import {
   type ToolEntry,
   type BotWorkRequestEntry,
 } from '@shared/thread'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PausedTitle } from '@renderer/components/paused-title'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
@@ -94,6 +95,7 @@ import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { InboxIdentityMark } from './inbox-mark'
 import { useInboxUiStore } from './inbox-store'
+import { isTypingTarget } from './typing-target'
 import { undoRequest, useRequestPause, type RequestUndoRecord } from './request-actions'
 import {
   dismissStaleRequest,
@@ -123,14 +125,6 @@ const UNDO_DURATION_MS = 4_000
 export type { RequestUndoRecord }
 
 type UndoRecord = RequestUndoRecord
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable ||
-      Boolean(target.closest('input, textarea, select, [contenteditable="true"], .cm-editor')))
-  )
-}
 
 function platformModifier(event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>) {
   return isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
@@ -250,9 +244,9 @@ export function RequestCard({
     }
     closeCard()
     const session = useSessionsStore.getState().byId[target.sessionId]
-    if (!session) return
-    openSession(target.sessionId, session.projectPath)
     revealMessage({ ...target, pos: null })
+    if (session) openSessionHome(session)
+    else openSession(target.sessionId, '')
   }, [currentIndex, requests, target, open, setActiveKey, closeCard])
 
   const current = disconnected ?? (currentIndex >= 0 ? requests[currentIndex]! : null)

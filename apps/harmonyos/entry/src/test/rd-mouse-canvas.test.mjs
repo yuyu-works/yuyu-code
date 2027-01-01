@@ -522,3 +522,31 @@ test('button snapshots recover a second press and a release missed while crossin
   assert.equal(f.buttons().length, 4);
   assert.equal(f.buttons().at(-1).button, 'left');
 });
+
+
+test('narrowing the canvas hides the remote pointer and restores the system cursor until widening brings it back', t => {
+  const f = screen(t);
+  const pos = { x: 350, y: 200 };
+  f.mouse('Move', pos);
+  assert.equal(f.hidden, true);
+  assert.equal(f.local(), true);
+
+  // Split-screen narrows the canvas past (350, 200): remote pointer hides, system cursor restores, wheel is ignored.
+  const beforeNarrow = f.sent.length;
+  f.view.free = { x: 0, y: 0, width: 200, height: 400 };
+  f.root().onAreaChange[0]({}, { width: 200, height: 400 });
+  assert.equal(f.hidden, false);
+  assert.equal(f.local(), false);
+  f.pad('BEGIN', pos, 0, 40);
+  f.pad('END', pos);
+  assert.equal(f.sent.length, beforeNarrow);
+
+  // Widening back to 600x400 brings (350, 200) back onto the centered 400x400 picture without moving the mouse.
+  f.view.free = { x: 0, y: 0, width: 600, height: 400 };
+  f.root().onAreaChange[0]({}, { width: 600, height: 400 });
+  assert.equal(f.hidden, true);
+  assert.equal(f.local(), true);
+  assert.equal(f.view.pointerX, pos.x);
+  assert.equal(f.view.pointerY, pos.y);
+  assert.deepEqual(f.sent.slice(beforeNarrow), [{ kind: 'mouseMove', x: 0.625, y: 0.5 }]);
+});

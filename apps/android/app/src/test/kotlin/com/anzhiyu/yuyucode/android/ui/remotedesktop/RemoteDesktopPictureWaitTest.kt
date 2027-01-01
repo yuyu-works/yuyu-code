@@ -711,6 +711,101 @@ class RemoteDesktopPictureWaitTest {
     }
 
     @Test
+    fun aNewSurfaceStaysCoveredAndTakesNoInputUntilItsFirstPicture() = runTest {
+        live { h, session ->
+            val c = h.controller
+            val state = c.uiState
+            fun inputs() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+            fun checkCovered() {
+                assertTrue(state.value.coverPicture)
+                assertTrue(state.value.showPictureCard)
+                assertFalse(state.value.canControl)
+                c.sendInput(RemoteDesktopInputEvent.Text("blocked"))
+                c.sendInput(RemoteDesktopInputEvent.MouseMove(0.5, 0.5))
+                advanceTimeBy(100)
+                runCurrent()
+                // The key held when the surface went is let go, and nothing else is sent.
+                assertEquals(
+                    listOf(RemoteDesktopKeyAction.DOWN, RemoteDesktopKeyAction.UP),
+                    inputs().map { (it as RemoteDesktopInputEvent.Key).action },
+                )
+            }
+            renderVideo(session)
+            c.sendInput(RemoteDesktopInputEvent.Key("KeyA", RemoteDesktopKeyAction.DOWN))
+            val before = session.requests()
+            c.detachSurfaceBlocking()
+            checkCovered()
+            c.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+            runCurrent()
+            assertEquals(before + 1, session.requests())
+            checkCovered()
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 3u)
+            assertFalse(state.value.coverPicture)
+            assertTrue(state.value.canControl)
+            c.sendInput(RemoteDesktopInputEvent.Text("sent"))
+            assertEquals(RemoteDesktopInputEvent.Text("sent"), inputs().last())
+            advanceTimeBy(20_000)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Live, state.value.phase)
+            assertEquals(before + 1, session.requests())
+            assertEquals(1, requireNotNull(h.transport).openedSessions.size)
+        }
+    }
+
+    @Test
+    fun aPictureReportedAfterItsSurfaceWentDoesNotUncoverTheNextOne() = runTest {
+        val posted = mutableListOf<() -> Unit>()
+        val h = createHarness(mainExecutor = { posted.add(it) })
+        try {
+            val c = h.controller
+            c.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            fun deliver() {
+                val work = posted.toList()
+                posted.clear()
+                work.forEach { it() }
+            }
+            renderVideo(session)
+            c.detachSurfaceBlocking()
+            c.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+            deliver()
+            assertFalse(c.uiState.value.hasCurrentPicture)
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 3u)
+            deliver()
+            assertTrue(c.uiState.value.hasCurrentPicture)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun aConnectionLostWhileTheSurfaceIsAwayComesBackWithItsFirstPicture() = runTest {
+        live { h, first ->
+            val c = h.controller
+            val state = c.uiState
+            renderVideo(first)
+            c.detachSurfaceBlocking()
+            first.emit(RemoteDesktopBinaryInbound.Closed(null, transportDropped = true, RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            assertEquals(2, sessions.size)
+            val second = sessions.last()
+            bringToLive(second, RemoteDesktopRouteKind.DIRECT)
+            assertTrue(state.value.reconnecting)
+            c.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+            runCurrent()
+            assertTrue(state.value.coverPicture)
+            assertFalse(state.value.canControl)
+            renderVideo(second)
+            assertFalse(state.value.coverPicture)
+            assertTrue(state.value.canControl)
+            assertEquals(2, sessions.size)
+        }
+    }
+
+    @Test
     fun aPermissionReportOnALockPictureStillAsksForANewerCapture() = runTest {
         live { h, session ->
             notify(h, "screen_locked", afterSeq = 0L)

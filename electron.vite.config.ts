@@ -8,6 +8,7 @@ import { asciiSources } from './tools/build/ascii-source'
 import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { buildInfo, desktopUpdateOverride } from './tools/build/desktop-updates'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
+import { nodeMinify } from './tools/build/node-minify'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
 import { pluginFrame } from './tools/build/sandbox-shim'
@@ -18,6 +19,7 @@ import { themeIcons } from './tools/build/theme-icons'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
 
 const sharedAlias = { '@shared': resolve('src/shared') }
+const minify = process.env.NODE_ENV_ELECTRON_VITE === 'development' ? undefined : nodeMinify
 const notices = thirdPartyNotices(resolve('.'))
 const runtime = (): ReturnType<typeof pageRuntime> =>
   pageRuntime(resolve('src/shared/artifact-runtime/runtime.ts'))
@@ -135,6 +137,7 @@ export default defineConfig({
           'agents-cli': resolve('src/daemon/agents-cli-main.ts'),
         },
         output: {
+          minify,
           // Explicit .cjs keeps unpacked CommonJS chunks (notably the session router) immune to an
           // ancestor package.json with "type": "module" outside app.asar.
           chunkFileNames: 'chunks/[name]-[hash].cjs',
@@ -149,6 +152,7 @@ export default defineConfig({
     build: {
       isolatedEntries: true,
       rolldownOptions: {
+        output: { minify },
         input: {
           index: resolve('src/preload/index.ts'),
           tray: resolve('src/preload/tray.ts'),

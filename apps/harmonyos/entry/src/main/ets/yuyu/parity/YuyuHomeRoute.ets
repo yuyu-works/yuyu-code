@@ -3,10 +3,11 @@ import { backSteps } from '../../state/BackSteps';
 import { projectStrings } from '../../theme/ProjectStrings';
 import { pinStrings } from '../../theme/PinStrings';
 import { yuyuBotOrderStrings } from '../YuyuBotOrderText';
+import { targetComputerNotPairedText } from '../YuyuWorkflowText';
 import { botListWords } from './YuyuHomeListText';
 import { ChatSelection, YuyuChatRename } from './YuyuChatActions';
 import type { ChatRename } from './YuyuChatActions';
-import { allBotChats, buildHomeGroups, homeBotOrderId, isBotIdleEligible } from '@yuyu/kit';
+import { allBotChats, buildHomeGroups, homeBotOrderId, isBotIdleEligible, stepSessionHost, stepSessionKey } from '@yuyu/kit';
 import type { BotView, HomeProjectReorderAction } from '@yuyu/kit';
 import { confirmNodeDelete, workNode } from './YuyuListActions';
 import type { AppStore } from '../../state/AppStore';
@@ -98,6 +99,19 @@ export struct YuyuHomeRoute {
   private visible(id: string): boolean {
     return !securityLock.snapshot().locked && this.input.hosts.some(h => h.id === id) &&
       !!this.store.hostById(id) && (!this.store.selectedHostId || this.store.selectedHostId === id);
+  }
+
+  private openSession(id: string, session: string): void {
+    if (this.closed || !this.visible(id) || !session) return;
+    const full = stepSessionKey(id, session);
+    const slash = full.indexOf('/');
+    if (slash <= 0 || slash + 1 >= full.length) return;
+    const targetHost = stepSessionHost(id, full);
+    if (targetHost !== id && !this.store.hostById(targetHost)) {
+      this.store.showToast(targetComputerNotPairedText(this.language), '', undefined, 'alert');
+      return;
+    }
+    if (listSessionExists(this.store, id, full)) this.onOpenSession(full);
   }
 
   private openChat(id: string, bot: string, chat: string): void {
@@ -256,9 +270,7 @@ export struct YuyuHomeRoute {
         onArchive: (target: HomeTarget, action: HomeAction) => this.act(target, action),
         onConfirmDelete: (target: HomeTarget, confirm: () => void) => this.askDelete(target, confirm),
         onDelete: (target: HomeTarget) => this.act(target, 'delete'),
-        onOpenSession: (id: string, session: string) => {
-          if (this.visible(id) && listSessionExists(this.store, id, session)) this.onOpenSession(session);
-        },
+        onOpenSession: (id: string, session: string) => this.openSession(id, session),
         onOpenSwarm: this.onOpenSwarm,
         onOpenTask: (id: string, task: string) => {
           if (this.visible(id) && this.store.tasks.some(t => t.id === task && t.hostId === id)) this.onOpenTask(id, task);

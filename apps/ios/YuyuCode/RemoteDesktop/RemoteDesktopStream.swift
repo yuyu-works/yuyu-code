@@ -124,7 +124,9 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var isNodeDeclined = false
   @ObservationIgnored private var requiresManualRetry = false
   private(set) var viewerId: String?
-  private(set) var mode: RemoteDesktopMode = .view
+  private(set) var mode: RemoteDesktopMode = .view {
+    didSet { sound?.setControls(takesControl) }
+  }
   private var qualityChoice: RemoteDesktopQualityChoice?
   var quality: RemoteDesktopQuality? { qualityChoice?.value }
   private(set) var codec: RemoteDesktopCodec = .h264
@@ -134,6 +136,7 @@ final class RemoteDesktopStream {
   private(set) var activeController: RemoteDesktopControllerInfo?
   private(set) var agentOperator: RemoteDesktopAgentOperator?
   private(set) var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
+  let cursorImages = RemoteDesktopCursorImages()
   private(set) var cursorIncluded = true
   private(set) var localCursorEnabled = RemoteDesktopPointerPreference.current()
   private(set) var hardwareEncoded = false
@@ -171,8 +174,12 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var hardwareKeys = RemoteDesktopHardwareKeys()
   /// View only, chosen on this phone (separate from another device holding control).
   private(set) var touchLocked = false {
-    didSet { clipboard.setActive(sceneActive && !touchLocked) }
+    didSet {
+      clipboard.setActive(sceneActive && !touchLocked)
+      sound?.setControls(takesControl)
+    }
   }
+  private var takesControl: Bool { mode == .control && !touchLocked }
 
   @ObservationIgnored private let client: RemoteDesktopClient
   @ObservationIgnored private var binarySession: RemoteDesktopBinarySession?
@@ -833,9 +840,14 @@ final class RemoteDesktopStream {
       let listener = RemoteDesktopAudioListener(
         hostID: host.id, access: access, decoder: RemoteDesktopOpusDecoder(), player: RemoteDesktopAudioOutput())
       listener.setWindowActive(foreground)
+      listener.setControls(takesControl)
       listener.onFailure = { [weak self] error in
         self?.showBriefly(
           Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true))
+      }
+      listener.onMuteNotice = { [weak self] notice in
+        self?.showBriefly(
+          Notice(code: .unknown, rawCode: notice.rawValue, message: RemoteDesktopText.string(notice.message), isOwn: true))
       }
       MediaAudioSessionCoordinator.shared.registerDesktop(listener, owner: soundOwner)
       sound = listener
@@ -1039,12 +1051,22 @@ final class RemoteDesktopStream {
     let events = pointer.handle(sample, modifiers: panning ? nil : keys, sticky: &stickyModifiers)
     guard !events.isEmpty else { return }
     if pointer.location != nil, let target = sample.target {
-      cursorReconcileTask?.cancel()
-      cursorReconcileTask = nil
-      cursorSync.applyDirectPosition(x: target.x, y: target.y, at: Self.monotonicSeconds())
-      cursor = cursorSync.cursor
+      positionPointer(at: target)
     }
     for event in events { enqueueInput(event) }
+  }
+
+  func layoutPointer(in context: RemoteDesktopHardwarePointer.Context) {
+    if let target = pointer.relayout(in: context), cursor.x != target.x || cursor.y != target.y {
+      positionPointer(at: target)
+    }
+  }
+
+  private func positionPointer(at target: RemoteDesktopViewport.Point) {
+    cursorReconcileTask?.cancel()
+    cursorReconcileTask = nil
+    cursorSync.applyDirectPosition(x: target.x, y: target.y, at: Self.monotonicSeconds())
+    cursor = cursorSync.cursor
   }
 
   /// Moves the host pointer to normalized `[0, 1]` coordinates (used by Direct Touch mode).
@@ -1638,6 +1660,7 @@ final class RemoteDesktopStream {
       hardwareEncoded = readyHardware
       activeController = controller
       agentOperator = operatorInfo
+      cursorImages.ready(readyViewerId, capabilities: capabilities)
       countsClicks = capabilities.countsClicks
       privacyTask?.cancel()
       privacy.ready(capabilities)
@@ -1665,6 +1688,12 @@ final class RemoteDesktopStream {
         control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros(),
         legacyVideo: binarySession?.legacyVideo == true)
       applyDisplaysUpdate(update)
+
+    case .audioMute(let status):
+      sound?.receive(status)
+
+    case .cursorImage(let image):
+      cursorImages.add(image)
 
     case .cursorState(let nextCursor):
       handleHostCursorState(nextCursor)
@@ -2370,6 +2399,7 @@ final class RemoteDesktopStream {
   }
 
   private func closeBinarySession() {
+    cursorImages.reset()
     clipboard.bind(nil)
     sound?.update(session: nil)
     claim.left(binarySession?.viewerToReplace)
@@ -2590,14 +2620,8 @@ final class RemoteDesktopStream {
 
   private func handleHostCursorState(_ nextCursor: RemoteDesktopCursorState) {
     let outcome = cursorSync.receiveHostCursor(
-      nextCursor,
-      at: Self.monotonicSeconds(),
-      rttMs: displayRttMs,
-      canControl: canControl
-    )
-    if cursor != cursorSync.cursor {
-      cursor = cursorSync.cursor
-    }
+      nextCursor, at: Self.monotonicSeconds(), rttMs: displayRttMs, canControl: canControl)
+    if cursor != cursorSync.cursor { cursor = cursorSync.cursor }
     switch outcome {
     case .applied, .suppressed:
       cursorReconcileTask?.cancel()
@@ -2629,9 +2653,7 @@ final class RemoteDesktopStream {
     cursorReconcileTask = nil
     cursorSync.resetForDisplayChange()
     pointer.fingers.endRow()
-    if cursor != cursorSync.cursor {
-      cursor = cursorSync.cursor
-    }
+    if cursor != cursorSync.cursor { cursor = cursorSync.cursor }
   }
 
   private func releaseLocalCursorControl() {

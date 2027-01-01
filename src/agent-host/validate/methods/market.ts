@@ -399,7 +399,13 @@ export function marketValidators(
       return { ids: [...new Set(ids)] }
     },
     'market.skillUsage': none,
-    'market.rollBackSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
+    'market.rollBackSkill': (params) => {
+      const o = fields(params)
+      return {
+        id: string(o, 'id', ID_CHARS),
+        ...(o.updatedAt === undefined ? {} : { updatedAt: time(o, 'updatedAt') }),
+      }
+    },
     'market.restoreSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
     'market.builtinSkills': none,
     'market.skillTerminal': none,

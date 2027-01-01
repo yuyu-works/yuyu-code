@@ -139,7 +139,6 @@ import { createWebUpdateController } from './update-restart'
 import { rasterBlobToPng } from './raster-png'
 
 const never = (): (() => void) => () => {}
-
 type AttentionMessage = Extract<HostToMain, { type: 'host:attention' }>
 
 /** A save the page reads itself shows its progress in a toast, whose Cancel gives it up. */
@@ -938,7 +937,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     // connection itself.
     hosts: context.pool?.api ?? REFUSED_HOSTS,
     settings: {
-      get: () => settings.get(),
+      get: (mode) => settings.get(mode),
       testProxy: () => unsupported('test a desktop proxy'),
       update: (patch) => settings.update(patch),
       onChanged: (listener) => settings.onChanged(listener),
@@ -1636,6 +1635,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
     },
     remoteDesktop: {
+      getShortcuts: async () => (await admin('settings.get')).remoteDesktop?.shortcuts,
       request: (async (method: string, params: unknown) => {
         if (isRemoteDesktopLocalMethod(method)) {
           throw new Error(
@@ -1969,7 +1969,7 @@ function openWebRemoteDesktopBinaryViewer(
     },
     async writeClip(id, data) {
       if (!clip) throw new Error('Clipboard lane closed')
-      await clip.write(id, data)
+      return clip.write(id, data)
     },
     send(message) {
       writeControl(message)

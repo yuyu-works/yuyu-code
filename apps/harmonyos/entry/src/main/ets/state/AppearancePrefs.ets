@@ -49,16 +49,22 @@ export function desktopSoundKey(scope: string, hostId: string): string {
   return 'rd.a.' + scope + '.' + hostId;
 }
 
+export function desktopMuteKey(scope: string, hostId: string): string {
+  return 'rd.m.' + scope + '.' + hostId;
+}
+
 export function forgetDesktopSound(scope: string, hostId?: string): void {
   if (hostId !== undefined) {
     deleteAppearancePref(desktopSoundKey(scope, hostId));
+    deleteAppearancePref(desktopMuteKey(scope, hostId));
     return;
   }
   if (!storage) return;
-  const prefix = desktopSoundKey(scope, '');
+  const soundPrefix = desktopSoundKey(scope, '');
+  const mutePrefix = desktopMuteKey(scope, '');
   try {
     for (const key of Object.keys(storage.getAllSync())) {
-      if (key.startsWith(prefix)) storage.deleteSync(key);
+      if (key.startsWith(soundPrefix) || key.startsWith(mutePrefix)) storage.deleteSync(key);
     }
     void storage.flush().catch((): void => {});
   } catch { /* Failure to remove a preference cannot prevent unpairing. */ }

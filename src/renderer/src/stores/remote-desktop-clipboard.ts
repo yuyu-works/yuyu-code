@@ -1,6 +1,7 @@
 import { randomId } from '@shared/random-id'
 import {
   planRemoteDesktopKeyEvent,
+  repeatedRemoteDesktopModifier,
   type RemoteDesktopKeyboardInputLike,
   type RemoteDesktopKeyTracker,
   type RemoteDesktopModifierFlagsLike,
@@ -64,6 +65,10 @@ export function deviceClipboard(): RemoteDesktopOwnClipboard {
 // Only a DOM paste event tells us whether a captured shortcut carried an image.
 export class DesktopClipboard extends ViewerClipboard {
   private captured?: RemoteDesktopKeyboardInputLike
+  /** Keys pressed during a ⌘ shortcut. A browser on a Mac does not say when they are let go of. */
+  private readonly shortcutKeys = new Set<string>()
+  /** The ones released when ⌘ went up. A repeat tells that one is still down after all. */
+  private readonly assumedUp = new Set<string>()
 
   key(
     tracker: RemoteDesktopKeyTracker,
@@ -83,30 +88,67 @@ export class DesktopClipboard extends ViewerClipboard {
       action === 'down' &&
       key.repeat &&
       !tracker.has(key.code) &&
+      !this.assumedUp.has(key.code) &&
       planRemoteDesktopKeyEvent(action, key, options).event
     )
       return { events: [], intercept: true }
     const pending =
-      this.captured &&
-      (action === 'down' || key.code === 'KeyV'
+      this.captured && (action === 'down' || key.code === 'KeyV')
         ? this.fromEvent(tracker, false, '')
-        : this.finishV(tracker, key))
+        : this.finishV(tracker, key)
     const plan = tracker.plan(action, key, options)
-    if (pending) plan.events.unshift(...pending)
+    plan.events.unshift(...pending)
+    this.assumedUp.delete(key.code)
+    if (action === 'down' && dom) this.pressed(tracker, key)
     if (action === 'down' && pasteModifier && captureShortcuts && !plan.intercept)
       this.captured = key
     return plan
   }
+  private pressed(tracker: RemoteDesktopKeyTracker, key: RemoteDesktopKeyboardInputLike) {
+    const { code, metaKey, repeat } = key
+    // One that was already down before ⌘ may be held for longer.
+    if (metaKey && repeat) return
+    if (
+      metaKey &&
+      tracker.has(code) &&
+      !repeatedRemoteDesktopModifier({ code, repeat: true }) &&
+      typeof window !== 'undefined' &&
+      window.kettu?.platform === 'darwin'
+    )
+      this.shortcutKeys.add(code)
+    else this.shortcutKeys.delete(code)
+  }
+  private finishShortcut(
+    tracker: RemoteDesktopKeyTracker,
+    { metaKey, ctrlKey, altKey, shiftKey }: RemoteDesktopModifierFlagsLike,
+  ) {
+    if (metaKey) return []
+    const codes = [...this.shortcutKeys].filter((code) => tracker.has(code)).reverse()
+    this.shortcutKeys.clear()
+    return codes.flatMap((code) => {
+      const key = { code, metaKey: true, ctrlKey, altKey, shiftKey }
+      const { event } = planRemoteDesktopKeyEvent('up', key, {
+        mode: 'control',
+        captureShortcuts: true,
+      })
+      if (!event) return []
+      tracker.recordEvent(event)
+      this.assumedUp.add(code)
+      return [event]
+    })
+  }
   // A browser can omit V-up while the shortcut modifier is held.
   finishV(tracker: RemoteDesktopKeyTracker, flags?: RemoteDesktopModifierFlagsLike) {
+    const over = flags ? this.finishShortcut(tracker, flags) : []
     const v = this.captured
-    if (!v || (v.metaKey ? flags?.metaKey : flags?.ctrlKey)) return []
+    if (!v || (v.metaKey ? flags?.metaKey : flags?.ctrlKey)) return over
     const down = this.fromEvent(tracker, false, '')
     const up = tracker.plan('up', v, { mode: 'control', captureShortcuts: true })
-    return [...down, ...up.events]
+    return [...over, ...down, ...up.events]
   }
   override cancelInput(all = false): void {
     this.captured = undefined
+    this.assumedUp.clear()
     super.cancelInput(all)
   }
   fromEvent(
@@ -124,8 +166,11 @@ export class DesktopClipboard extends ViewerClipboard {
     }
     const image = files.find(isClipboardImage)
     const file = shares && this.filesConnected && files.length > 0 && !image
-    if (key && !file && (text || !image))
-      return tracker.plan('down', key, { mode: 'control', captureShortcuts: true }).events
+    if (key && !file && (text || !image)) {
+      const plan = tracker.plan('down', key, { mode: 'control', captureShortcuts: true })
+      this.pressed(tracker, key)
+      return plan.events
+    }
     void pasteOnDevice(this, shares, text, files)
     return []
   }

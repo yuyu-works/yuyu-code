@@ -1,8 +1,9 @@
 // The type viewers' built files, which every typed artifact's origin serves under its reserved
 // prefix. Read once; a request names a file only by its place in that list.
 
-import { readdir, readFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { builtAssets } from '@shared/built-assets'
 import { createLogger } from '../log'
 
 const log = createLogger('artifacts')
@@ -70,21 +71,11 @@ export class ViewerFiles {
   }
 
   private read(): Promise<Map<string, string>> {
-    this.files ??= list(this.root).catch((error: NodeJS.ErrnoException) => {
+    this.files ??= builtAssets(this.root).catch((error: NodeJS.ErrnoException) => {
       log.error(`Cannot read the artifact viewers: ${error.message}`)
       this.files = null
       return new Map()
     })
     return this.files
   }
-}
-
-async function list(root: string): Promise<Map<string, string>> {
-  const files = new Map<string, string>()
-  for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue
-    const file = path.join(entry.parentPath, entry.name)
-    files.set(path.relative(root, file).split(path.sep).join('/'), file)
-  }
-  return files
 }

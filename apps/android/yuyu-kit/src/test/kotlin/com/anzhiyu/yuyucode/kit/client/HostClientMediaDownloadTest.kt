@@ -72,6 +72,7 @@ class HostClientMediaDownloadTest {
         reportedSize: Int,
         kind: String = "video",
         mimeType: String = "video/mp4",
+        mtimeMs: Double? = null,
     ): JsonObject = buildJsonObject {
         put("kind", "granted")
         put(
@@ -81,6 +82,7 @@ class HostClientMediaDownloadTest {
                 put("kind", kind)
                 put("mimeType", mimeType)
                 put("size", reportedSize)
+                if (mtimeMs != null) put("mtimeMs", mtimeMs)
             },
         )
         put("offset", offset)
@@ -396,6 +398,40 @@ class HostClientMediaDownloadTest {
         }
         assertNotNull(overflowErr)
         assertTrue(mediaDirsIn(cacheRoot).isEmpty())
+    }
+
+    @Test
+    fun `a file replaced by one of the same size ends the download`(@TempDir tempDir: Path) = runTest {
+        val cacheRoot = tempDir.toFile()
+        val before = 1_734_567_890_123.25
+        // The times of the first and the second part, where an older host gives none.
+        for ((first, second) in listOf(before to before + 0.5, before to before, null to null, before to null, null to before)) {
+            val channel = RecordingHostChannel { _, params ->
+                val offset = params.int("offset") ?: 0
+                grantedChunkResponse(
+                    name = "clip.mp4",
+                    chunk = ByteArray(40) { if (offset == 0) 1 else 2 },
+                    offset = offset,
+                    reportedSize = 80,
+                    mtimeMs = if (offset == 0) first else second,
+                )
+            }
+            val download = runCatching {
+                HostClient(channel).downloadMediaToDir(
+                    cacheRoot = cacheRoot,
+                    projectPath = "/work/app",
+                    path = "clip.mp4",
+                    chunkSize = 40,
+                )
+            }
+            if (first != null && second != null && first != second) {
+                assertTrue(download.exceptionOrNull() is IOException)
+                assertTrue(mediaDirsIn(cacheRoot).isEmpty())
+            } else {
+                assertEquals(80L, download.getOrThrow().first.length())
+                cacheRoot.listFiles().orEmpty().forEach { it.deleteRecursively() }
+            }
+        }
     }
 
     @Test

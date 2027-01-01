@@ -3,21 +3,25 @@ import {
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
   RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll, RemoteDesktopDisplayTarget,
+  REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY, parseRemoteDesktopCursorImage, parseRemoteDesktopCursorState, parseRemoteDesktopMuteStatus,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   DesktopMediaOptions, ViewerNetwork, DataLaneRoute, RdNode, RdSwitch, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
   RemoteDesktopMode, RemoteDesktopMouseButton, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
+  RemoteDesktopCursorImage,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { RemoteDesktopPasteQueue } from './RemoteDesktopPasteQueue';
 import { DesktopClipboardImage } from './DesktopClipboardImage';
 import type { DesktopImageRead } from './DesktopClipboardImage';
 import { DesktopListening } from './DesktopListening';
+import { DesktopMuteThere } from './DesktopMuteThere';
+import type { DesktopMuteNotice, DesktopMuteStep } from './DesktopMuteThere';
+export type { DesktopMuteNotice };
 import { DesktopCaptureClock, DisplayInterruption } from './DesktopCaptureClock';
 import { sharedClipboardQueue } from './DesktopClipboardQueue';
 import type { ClipboardWriteJob } from './DesktopClipboardQueue';
 import { desktopNoticeAfter, desktopSetup, desktopWakePress, DesktopPictureDeadline } from './RemoteDesktopNoPicture';
 import type { DesktopAudioOutput } from './DesktopListening';
-import { desktopCursorShape } from './RemoteDesktopPointer';
 import { DesktopChoices } from './DesktopChoices';
 import type { DesktopNodeChange } from './DesktopChoices';
 export { DesktopChoices };
@@ -76,6 +80,8 @@ export class DesktopViewState {
   privacy = new RemoteDesktopPrivacy();
   canListen = false;
   listening = false;
+  canMuteThere = false;
+  mutedThere = false;
   canPasteImage = false;
   imageWritable = false;
   imagePercent?: number;
@@ -106,11 +112,15 @@ export interface DesktopOutput {
   watchClipboard?(changed: () => void): () => void;
   writeImage?(bytes: Uint8Array, current: () => boolean, written: (change: number) => void): Promise<number | undefined>;
   clipboardNotice(notice: DesktopClipboardNotice): void;
+  muteNotice?(notice: DesktopMuteNotice): void;
   network?: ViewerNetwork;
   log?: (line: string) => void;
   language?: string;
   update(state: DesktopViewState): void;
-  cursor(x: number, y: number, visible: boolean, shape: DesktopCursorShape): void;
+  cursor(x: number, y: number, visible: boolean, shape: DesktopCursorShape, image?: string): void;
+  cursorImage?(image: RemoteDesktopCursorImage): void;
+  cursorImagesReady?(viewerId: string, supported: boolean): void;
+  cursorImagesReset?(): void;
   video(packet: RemoteDesktopVideoPacket): void;
   resetDisplay(presented: () => void, waking?: boolean): void;
   depth(): number;
@@ -181,9 +191,12 @@ export class RemoteDesktopViewer {
   private client?: RemoteDesktopClient;
   private binary?: RemoteDesktopBinarySession;
   private audio?: DesktopListening;
+  private readonly mute = new DesktopMuteThere();
+  private muteSendId = 0;
   private speaking = false;
   private readonly clipboard = new RemoteDesktopClipboardShare();
   private supportsImages = false;
+  private supportsCursorImages = false;
   private remoteCopy?: number;
   private readonly images: DesktopClipboardImage;
   private sharesClipboard = false;
@@ -267,6 +280,10 @@ export class RemoteDesktopViewer {
     this.state.confirmingDisplay = this.missingDisplay && this.state.screens.length > 0;
     this.state.canListen = this.audio !== undefined;
     this.state.listening = this.audio?.listening ?? false;
+    const canMute = !this.closed && this.binary?.canMuteThere === true;
+    this.muteStep(this.mute.sync({ listening: canMute && this.streaming() && this.audio?.live === true, control: this.state.control, capable: canMute }));
+    this.state.canMuteThere = this.mute.visible;
+    this.state.mutedThere = this.mute.active;
     this.state.canPasteImage = this.supportsImages && this.canShareClipboard();
     this.state.imageWritable = this.images.enabled;
     this.state.imagePercent = this.images.percent;
@@ -657,6 +674,9 @@ export class RemoteDesktopViewer {
         // Older computers leave the list out, and one whose plugin changed names what the new one takes.
         this.state.countsClicks = Array.isArray(e.capabilities) &&
           e.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY);
+        this.supportsCursorImages = !this.legacy && Array.isArray(e.capabilities) &&
+          e.capabilities.includes(REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY);
+        this.output.cursorImagesReady?.(this.id, this.supportsCursorImages);
         this.syncAudio();
         // Packets that never render would leave a blank screen with no deadline.
         if (!this.ready) this.awaitPicture();
@@ -692,10 +712,24 @@ export class RemoteDesktopViewer {
       }
       return;
     }
-    if (type === 'cursor.state') {
-      if (typeof e.x === 'number' && typeof e.y === 'number' && e.x >= 0 && e.x <= 1 && e.y >= 0 && e.y <= 1) {
-        this.output.cursor(e.x, e.y, e.visible !== false, desktopCursorShape(e.shape));
+    if (type === 'cursor.image') {
+      if (this.supportsCursorImages) {
+        const picture = parseRemoteDesktopCursorImage(e);
+        if (picture !== null) this.output.cursorImage?.(picture);
       }
+      return;
+    }
+    if (type === 'cursor.state') {
+      const state = parseRemoteDesktopCursorState(e, this.supportsCursorImages);
+      if (state !== null) {
+        if (state.image !== undefined) this.output.cursor(state.x, state.y, state.visible, state.shape, state.image);
+        else this.output.cursor(state.x, state.y, state.visible, state.shape);
+      }
+      return;
+    }
+    if (type === 'audio.mute.state') {
+      const status = this.binary?.canMuteThere ? parseRemoteDesktopMuteStatus(e) : null;
+      if (status !== null) { this.muteStep(this.mute.receive(status)); this.publish(); }
       return;
     }
     if ((type === 'session.stats' || type === 'session.pong') &&
@@ -1398,6 +1432,7 @@ export class RemoteDesktopViewer {
     try {
       if (!output.supported()) return;
       this.audio = new DesktopListening(session, output, host, () => this.output.nowMs(), () => this.publish());
+      try { this.mute.load(output.loadMute?.(host) ?? false); } catch { /* Optional storage. */ }
       this.audio.suspend(this.speaking);
       this.audio.restore();
     } catch {
@@ -1413,6 +1448,22 @@ export class RemoteDesktopViewer {
 
   toggleAudio(): void {
     if (!this.closed && this.streaming()) this.audio?.toggle();
+  }
+
+  private muteStep(step: DesktopMuteStep): void {
+    const host = this.binding?.link.hostId;
+    if (step.save !== undefined && host) this.output.audio?.saveMute?.(host, step.save);
+    if (step.send !== undefined && this.binary?.canMuteThere && this.state.control) {
+      const sendId = ++this.muteSendId;
+      void this.binary.muteThere(step.send).catch((): void => {
+        if (this.muteSendId === sendId) this.mute.clearPending();
+      });
+    }
+    if (step.notice !== undefined && !this.closed) this.output.muteNotice?.(step.notice);
+  }
+
+  toggleMuteThere(): void {
+    if (!this.closed && this.streaming()) { this.muteStep(this.mute.toggle()); this.publish(); }
   }
 
   voiceActive(active: boolean): Promise<void> | undefined {
@@ -1786,6 +1837,8 @@ export class RemoteDesktopViewer {
     this.stopAudio();
     this.resetClipboard();
     this.sharesClipboard = false;
+    this.supportsCursorImages = false;
+    this.output.cursorImagesReset?.();
     this.state.askingHost = false;
     this.answer(false);
     this.timeout.stop();

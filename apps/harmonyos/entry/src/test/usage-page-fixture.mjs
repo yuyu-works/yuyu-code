@@ -4,6 +4,7 @@ import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { effectiveUsageRange } from '../main/ets/state/UsageFeed.ts';
 import * as limits from '../main/ets/state/UsageLimitsModel.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
+import * as tileModel from '../main/ets/yuyu/parity/UsageTileModel.ts';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuUsageText.ts';
@@ -26,7 +27,7 @@ export function usagePage(overrides = {}) {
     ...load('yuyu/parity/UsageRows.ets'), ...quota, ProviderBoard, balanceAmount, secondTab, ...names, ...style,
     CanvasRenderingContext2D: class {}, RenderingContextSettings: class {},
     curves: { cubicBezierCurve: () => 0 }, LengthMetrics: { vp: v => v },
-    ...kit, ...model, ...words, ...limits, ...format, ...subscription, ...subscriptionText,
+    ...kit, ...model, ...tileModel, ...words, ...limits, ...format, ...subscription, ...subscriptionText,
     ...types, ...stats, ...numbers, ...filters, effectiveUsageRange, usageExport, partsWords,
     ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
     ...load('theme/Strings.ets'), ...load('theme/ProjectStrings.ets'), ...load('theme/UsageFilterStrings.ets'),
@@ -40,7 +41,7 @@ export function usagePage(overrides = {}) {
   for (const name of ['UsageSubscriptionRow', 'UsageSubscriptionPanel', 'UsageLimitsAccountPage', 'UsageLimitsSection', 'UsageRangeBar', 'UsageFilters', 'UsageDashboard']) {
     Object.assign(parts, load('components/' + name + '.ets', parts));
   }
-  for (const name of ['UsagePicker', 'QuotaCard', 'QuotaMap', 'QuotaDrawer', 'ProviderCards']) {
+  for (const name of ['UsagePicker', 'QuotaCard', 'UsageTileParts', 'QuotaMap', 'QuotaDrawer', 'ProviderCards']) {
     Object.assign(parts, load('yuyu/parity/' + name + '.ets', parts));
   }
   const page = load('yuyu/parity/YuyuUsagePage.ets', { ...parts, ...overrides }).YuyuUsagePage;

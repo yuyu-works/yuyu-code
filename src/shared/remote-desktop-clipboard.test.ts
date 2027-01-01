@@ -81,3 +81,15 @@ it('knows the input that may copy', () => {
   expect(mayCopy({ kind: 'zoom', phase: 'end', amount: 0 })).toBe(false)
   expect(mayCopy({ kind: 'mouseMove', x: 0, y: 0 })).toBe(false)
 })
+
+it.each(['KeyC', 'KeyX'])('tells a shortcut with %s from typing', (code) => {
+  const key = { kind: 'key', code, action: 'down' } as const
+  for (const modifier of ['meta', 'ctrl'] as const)
+    expect(mayCopy({ ...key, modifiers: [modifier] }, new Set())).toBe(true)
+  for (const held of ['MetaLeft', 'MetaRight', 'ControlLeft', 'ControlRight'])
+    for (const event of [key, { ...key, modifiers: [] }])
+      expect(mayCopy(event, new Set([held]))).toBe(true)
+  expect(mayCopy(key, new Set(['ShiftLeft', code]))).toBe(false)
+  expect(mayCopy({ ...key, modifiers: ['shift'] })).toBe(false)
+  expect(mayCopy({ ...key, modifiers: [] })).toBe(false)
+})

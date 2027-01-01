@@ -2,10 +2,11 @@
 // cards or as a chart, and over them what waits for the user or a line to the step at work.
 
 import {
-  actionableTaskNeeds, taskRetryIdentity, archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, stepNoteSent, workflowLocaleName,
+  actionableTaskNeeds, taskRetryIdentity, archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, stepNoteSent, stepSessionHost, stepSessionKey, workflowLocaleName,
   workflowNoteSession, workflowSourceId, workflowStepDisplayName, DockPlace, effectiveSessionPinScope,
 } from '@yuyu/kit';
 import type {
+  HostSummary,
   RoundView,
   SessionSummary,
   StepPick,
@@ -24,7 +25,7 @@ import type { TaskUpdatePatch } from '../state/LiveSessions';
 import { mayHaveArrived } from '../state/PendingSend';
 import { WorkflowStepOver } from '../state/WorkflowNote';
 import type { WorkflowNote } from '../state/WorkflowNote';
-import { taskReadFailed } from '../yuyu/YuyuWorkflowText';
+import { targetComputerNotPairedText, taskReadFailed } from '../yuyu/YuyuWorkflowText';
 import { taskWorktreeQuestion } from '../state/WorktreeQuestions';
 import { BarSize, Motion } from '../theme/Metrics';
 import type { ThemePalette } from '../theme/Palette';
@@ -573,9 +574,18 @@ export struct TaskScreen {
   }
 
   private openSession(id: string): void {
-    const full = id.startsWith(this.hostId + '/') ? id : this.hostId + '/' + id;
-    if (full === this.sourceId()) this.goAcross();
-    else this.onOpenSession(full);
+    if (id.length === 0) return;
+    const full = stepSessionKey(this.hostId, id);
+    if (full === this.sourceId()) {
+      this.goAcross();
+      return;
+    }
+    const targetHost = stepSessionHost(this.hostId, full);
+    if (!this.store.hosts.some((host: HostSummary): boolean => host.id === targetHost)) {
+      this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+      return;
+    }
+    this.onOpenSession(full);
   }
 
   private openDocument(artifactId: string, version: number, title: string, reviewRoundId: string = ''): void {
@@ -620,7 +630,11 @@ export struct TaskScreen {
   /** Asks whether a line whose answer never came arrived, while its computer and this page are there. */
   private askAboutNote(): void {
     const note = this.note();
-    const id = this.online && !note.isSending() ? note.unanswered()?.requestId ?? '' : '';
+    const unanswered = note.unanswered();
+    const scopeHost = unanswered !== undefined && unanswered.scope !== this.taskId
+      ? stepSessionHost(this.hostId, unanswered.scope) : this.hostId;
+    const targetOnline = scopeHost === this.hostId ? this.online : this.store.isHostConnected(scopeHost);
+    const id = targetOnline && !note.isSending() ? unanswered?.requestId ?? '' : '';
     if (id === this.asking) return;
     this.asking = id;
     if (id.length > 0) void note.confirm((): boolean => this.asking === id);
@@ -652,8 +666,11 @@ export struct TaskScreen {
   private whyNotSent(error: Error): string {
     if (error instanceof WorkflowStepOver) return returnCopy(this.lang).stepMovedOn;
     // The link can be lost before it goes too, and then it is not kept as one that went.
-    const went = mayHaveArrived(error) && this.note().unanswered() !== undefined;
-    return went ? this.store.sendFailureWords(this.hostId, error, this.lang) : rpcFailureWords(error, this.lang);
+    const unanswered = this.note().unanswered();
+    const went = mayHaveArrived(error) && unanswered !== undefined;
+    const targetHost = unanswered !== undefined && unanswered.scope !== this.taskId
+      ? stepSessionHost(this.hostId, unanswered.scope) : this.hostId;
+    return went ? this.store.sendFailureWords(targetHost, error, this.lang) : rpcFailureWords(error, this.lang);
   }
 
   // MARK: Actions

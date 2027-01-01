@@ -205,6 +205,7 @@ it.each(['phone', 'desktop'])(
     registerIpcHandlers({ settings } as Parameters<typeof registerIpcHandlers>[0])
     const admin = new HostAdmin({
       settings,
+      remoteStatus: () => ({ devices: [{ id: 'a'.repeat(32), kind: 'ios' }] }),
       marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
     } as ConstructorParameters<typeof HostAdmin>[0])
     const shown = settings.get().disabledAgents
@@ -273,6 +274,7 @@ describe.each(['local', 'paired', 'session'])(
             }
             const admin = new HostAdmin({
               settings,
+              remoteStatus: () => ({ devices: [{ id: 'a'.repeat(32), kind: 'ios' }] }),
               marketKeys: {
                 versions: new MarketKeyVersions(),
                 editedBy: <T>(_from: string, edit: () => T) => edit(),
@@ -318,6 +320,35 @@ describe.each(['local', 'paired', 'session'])(
         }
       },
     )
+  },
+)
+
+it.each(['blur', 'did-start-navigation', 'render-process-gone', 'stop'])(
+  'restores local menu shortcuts on %s',
+  async (end) => {
+    const contents = Object.assign(new FakeContents(), {
+      isFocused: vi.fn(() => true),
+      setIgnoreMenuShortcuts: vi.fn(),
+    })
+    watch(contents)
+    registerIpcHandlers({} as Parameters<typeof registerIpcHandlers>[0])
+    const record = ipcHandlers.get('remote-desktop:recording')!
+    const event = eventFrom(contents)
+    await record(event, true)
+    await record(event, true)
+    contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    contents.emit('did-start-loading')
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+    expect(contents.setIgnoreMenuShortcuts).toHaveBeenCalledExactlyOnceWith(true)
+    if (end !== 'stop') {
+      contents.emit(end, { isMainFrame: true, isSameDocument: false })
+      expect(contents.setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(false)
+    }
+    await record(event, false)
+    contents.isFocused.mockReturnValue(false)
+    await record(event, true)
+    expect(contents.setIgnoreMenuShortcuts.mock.calls).toEqual([[true], [false]])
+    expect(contents.listenerCount('blur')).toBe(0)
   },
 )
 
@@ -1240,8 +1271,11 @@ describe('mayUse', () => {
       'remote-desktop:write-clipboard',
       'remote-desktop:clip-files',
       'remote-desktop:system-keys',
+      'remote-desktop:recording',
       'remote-desktop:open-accessibility',
       'screen-window:target',
+      'screen-window:shortcuts',
+      'screen-window:shortcut-account',
       'screen-window:sound',
       'screen-window:quality',
       'screen-window:needs-consent',
@@ -1256,6 +1290,7 @@ describe('mayUse', () => {
     }
     for (const channel of [
       'settings:update',
+      'account:status',
       'agent-host:connect',
       'host-sessions:connect',
       'hosts:status',
@@ -2273,3 +2308,15 @@ describe('restart IPC boundaries', () => {
     expect(restart).toHaveBeenCalledTimes(1)
   })
 })
+
+it.each(['remote:check-firewall', 'remote:allow-firewall', 'remote:open-firewall'])(
+  'rejects arguments to %s',
+  async (channel) => {
+    const contents = new FakeContents()
+    watch(contents)
+    registerIpcHandlers({} as Parameters<typeof registerIpcHandlers>[0])
+    const handler = ipcHandlers.get(channel)
+    expect(handler).toBeDefined()
+    await expect(handler!(eventFrom(contents), 'other.exe')).rejects.toThrow()
+  },
+)

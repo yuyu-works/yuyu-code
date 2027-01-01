@@ -1,6 +1,8 @@
 // A computer's screen in a window of its own, beside the app's main window. The window connects for
 // itself and takes the control over, so the main window lets go only once the new one shows it.
 
+import type { AccountStatus } from './account'
+import { OFFICIAL_INSTANCE_ID, type InstancesSnapshot } from './instances/types'
 import type { Locale } from './locale'
 import type { Platform } from './platform'
 import {
@@ -12,10 +14,34 @@ import {
   type RemoteDesktopRouteKind,
   type SystemKeyEvent,
 } from './remote-desktop'
+import type { RemoteDesktopShortcut, RemoteDesktopShortcuts } from './remote-desktop-shortcuts'
 import type { PageFileRequest, FileResult } from './remote-desktop-files'
 import type { ClipboardText, PageImageRequest } from './remote-desktop-clipboard'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
+
+// An unknown account must not share the signed-out user's device-local shortcuts.
+export function shortcutAccountId(
+  status: AccountStatus | null | undefined,
+  sites?: InstancesSnapshot | null,
+) {
+  if (sites === null) return
+  if (sites && sites.activeInstanceId !== OFFICIAL_INSTANCE_ID) {
+    const { activeInstanceId: id, accounts, instances } = sites
+    const site = instances.find((instance) => instance.id === id)
+    const session = accounts[id]
+    if (!site) return
+    if (session?.state === 'signed-out') return JSON.stringify([site.storageKey, null])
+    if (session?.state === 'signed-in' && session.account)
+      return JSON.stringify([site.storageKey, session.account.id])
+    return
+  }
+  if (status?.state === 'signed-out') return null
+  if (status?.state === 'signed-in') {
+    const origin = URL.parse(status.manageUrl)?.origin
+    return origin ? JSON.stringify([origin, status.account.id]) : status.account.id
+  }
+}
 
 export interface ScreenChoice {
   watchOnly?: 'user' | 'owner'
@@ -25,6 +51,7 @@ export interface ScreenChoice {
 
 /** What a window needs to go on where another one is. */
 export interface ScreenHandover extends ScreenChoice {
+  shortcutsReadOnly?: boolean
   requestId?: string
   hostId: string
   hostName: string
@@ -97,7 +124,10 @@ export interface ScreenWindowInvokes {
     args: [hostId: string, value: RemoteDesktopQuality | null]
     result: RemoteDesktopQuality | null
   }
-  'screen-window:sound': { args: [hostId: string, value: boolean | null]; result: boolean | null }
+  'screen-window:sound': {
+    args: [hostId: string, value: boolean | null, mute: boolean]
+    result: boolean | null
+  }
   'screen-windows:list': { args: []; result: ScreenWindowState[] }
   'screen-window:hand-back': {
     args: [hostId: string, requestId: string, id: string, cancel: boolean]
@@ -105,6 +135,11 @@ export interface ScreenWindowInvokes {
   }
   /** What the calling window, one that shows a computer's screen, is to show. */
   'screen-window:target': { args: []; result: ScreenHandover | null }
+  'screen-window:shortcut-account': { args: []; result: string | null | undefined }
+  'screen-window:shortcuts': {
+    args: [items: RemoteDesktopShortcut[] | undefined]
+    result: RemoteDesktopShortcuts | undefined
+  }
   /** This computer's clipboard, for a page that shows another one's screen. */
   'remote-desktop:clip-files': {
     args: [request: PageFileRequest, drop: string[] | undefined]
@@ -113,6 +148,7 @@ export interface ScreenWindowInvokes {
   'remote-desktop:read-clipboard': { args: ['image' | undefined]; result: ClipboardText }
   'remote-desktop:clipboard-sequence': { args: []; result: number | null }
   'remote-desktop:write-clipboard': { args: [value: string | PageImageRequest]; result: void }
+  'remote-desktop:recording': { args: [enabled: boolean]; result: void }
   'remote-desktop:system-keys': { args: [id: number, enabled: boolean]; result: void }
   'remote-desktop:open-accessibility': { args: []; result: void }
 }
@@ -170,6 +206,9 @@ export interface ScreenWindowApi {
   >
   screen: {
     target(): Promise<ScreenHandover | null>
+    /** Reads or replaces only the list for the computer bound to this window. */
+    shortcutAccount(): Promise<string | null | undefined>
+    shortcuts(items?: RemoteDesktopShortcut[]): Promise<RemoteDesktopShortcuts | undefined>
     onHostOnline(listener: () => void): () => void
     /** Says that the window is connected and keeps the main window's read-only state current. */
     taken(watchOnly?: ScreenHandover['watchOnly'], choiceAt?: number): void

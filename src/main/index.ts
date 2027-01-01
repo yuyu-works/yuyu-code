@@ -1641,6 +1641,7 @@ async function start(): Promise<void> {
     isScreenLocked: () =>
       resolveScreenLocked({ screenLocked, suspended, lockedAt }, hostSystem.isScreenLocked),
     socketDir: join(nativePluginsDir, '.sockets'),
+    dataDir: userDataPath,
     log: createLogger('remote-desktop'),
   })
   remoteDesktopRef = remoteDesktop
@@ -3578,6 +3579,7 @@ async function start(): Promise<void> {
     runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
     remoteDesktopSupported,
+    canChangeSettings: (id) => !remoteDesktop.isWatchingOnly(id),
     diagnostics: mainDiagnosticsApi.admin,
     storage: storageCleanup,
     themes,
