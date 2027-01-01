@@ -795,7 +795,7 @@ interface WatchedBotFields {
   exists: boolean
   unread: boolean
   mainSessionId: string | null
-  defaultChatId: string | undefined
+  defaultChatId: BotView['defaultChatId']
   chats: BotView['chats']
 }
 
