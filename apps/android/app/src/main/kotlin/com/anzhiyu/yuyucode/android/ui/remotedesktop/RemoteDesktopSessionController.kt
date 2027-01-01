@@ -1199,6 +1199,8 @@ internal class RemoteDesktopSessionController(
                 _uiState.update { it.copy(privacy = it.privacy.changed(message.state, message.removable)) }
             }
 
+            is RemoteDesktopHostToViewerControl.AudioMuteState -> Unit
+
             is RemoteDesktopHostToViewerControl.Notice -> {
                 clipboard?.notice(message.code)
                 takeNotice(message.code, message.message, message.afterSeq)

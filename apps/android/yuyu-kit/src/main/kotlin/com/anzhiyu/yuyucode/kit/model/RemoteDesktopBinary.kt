@@ -56,6 +56,23 @@ import java.nio.charset.CodingErrorAction
 // `rd/video` 24-byte BE header + raw H.264/JPEG payload), immediate receive-ack backpressure
 // scheduling, and `RemoteDesktopBinarySession` managing `rd/control` + `rd/video` over `ClientDataLane`.
 
+const val REMOTE_DESKTOP_AUDIO_LISTEN_CAPABILITY: String = "audio.listen"
+const val REMOTE_DESKTOP_AUDIO_MUTE_CAPABILITY: String = "audio.mute"
+
+/** Host-reported state for muting the remote computer's own speaker output. */
+enum class RemoteDesktopMuteState(val rawValue: String) {
+    OFF("off"),
+    ON("on"),
+    LOCAL("local"),
+    UNSUPPORTED("unsupported"),
+    ;
+
+    companion object {
+        fun fromRaw(raw: String?): RemoteDesktopMuteState? =
+            entries.firstOrNull { it.rawValue == raw }
+    }
+}
+
 /** Wire constants for the binary Remote Desktop Data Lane protocol (`sh.kettu.remote-desktop`). */
 object RemoteDesktopBinaryConstants {
     const val PLUGIN_ID: String = "sh.kettu.remote-desktop"
@@ -629,6 +646,7 @@ sealed class RemoteDesktopViewerToHostControl {
     data class SessionSetMode(val mode: RemoteDesktopMode) : RemoteDesktopViewerToHostControl()
     data class SessionSetLocalCursor(val localCursor: Boolean) : RemoteDesktopViewerToHostControl()
     data class SessionSetPrivacy(val on: Boolean) : RemoteDesktopViewerToHostControl()
+    data class AudioMute(val on: Boolean) : RemoteDesktopViewerToHostControl()
     data object SessionTakeOver : RemoteDesktopViewerToHostControl()
     data class SessionPing(val id: Int, val sentAtMs: Long) : RemoteDesktopViewerToHostControl()
     data class Clipboard(val part: RemoteDesktopClipboardPart) : RemoteDesktopViewerToHostControl()
@@ -675,6 +693,10 @@ sealed class RemoteDesktopViewerToHostControl {
         }
         is SessionSetPrivacy -> buildJsonObject {
             put("type", "session.setPrivacy")
+            put("on", on)
+        }
+        is AudioMute -> buildJsonObject {
+            put("type", REMOTE_DESKTOP_AUDIO_MUTE_CAPABILITY)
             put("on", on)
         }
         SessionTakeOver -> buildJsonObject {
@@ -730,6 +752,12 @@ sealed class RemoteDesktopHostToViewerControl {
     data class PrivacyChanged(
         val state: RemoteDesktopPrivacy.State,
         val removable: Boolean,
+    ) : RemoteDesktopHostToViewerControl()
+
+    data class AudioMuteState(
+        val state: RemoteDesktopMuteState,
+        val requested: Boolean,
+        val denied: Boolean = false,
     ) : RemoteDesktopHostToViewerControl()
 
     data class Notice(
@@ -834,6 +862,20 @@ sealed class RemoteDesktopHostToViewerControl {
                     },
                     removable = obj["removable"] == JsonPrimitive(true),
                 )
+                "audio.mute.state" -> {
+                    val state = RemoteDesktopMuteState.fromRaw(obj.str("state")) ?: return null
+                    val requested = when (obj["requested"]) {
+                        JsonPrimitive(true) -> true
+                        JsonPrimitive(false) -> false
+                        else -> return null
+                    }
+                    val denied = if ("denied" in obj) {
+                        if (obj["denied"] == JsonPrimitive(true)) true else return null
+                    } else {
+                        false
+                    }
+                    AudioMuteState(state = state, requested = requested, denied = denied)
+                }
                 "notice" -> {
                     val code = obj.str("code") ?: return null
                     Notice(code, obj.str("message") ?: "", obj.captureSequence("afterSeq"))
@@ -1170,6 +1212,7 @@ class RemoteDesktopBinarySession internal constructor(
     }
 
     private var audioAllowed = false
+    private var audioMuteAllowed = false
     private var audio: RemoteDesktopAudioPath? = null
 
     // Either session.ready or the video acknowledgement may arrive first.
@@ -1208,6 +1251,7 @@ class RemoteDesktopBinarySession internal constructor(
     fun send(message: RemoteDesktopViewerToHostControl) {
         synchronized(lock) {
             if (_closed) return
+            if (message is RemoteDesktopViewerToHostControl.AudioMute && !audioMuteAllowed) return
             if (message is RemoteDesktopViewerToHostControl.SessionSetMode) pendingMode = message.mode
             if (message == RemoteDesktopViewerToHostControl.SessionTakeOver) pendingMode = RemoteDesktopMode.CONTROL
             if (videoStream == null && message.isSetting) early.add(message)
@@ -1420,6 +1464,7 @@ class RemoteDesktopBinarySession internal constructor(
             lane = path
             imagesAllowed = false
             audioAllowed = false
+            audioMuteAllowed = false
             ownsLane = owns
             _routeKind = route
             val mode = pendingMode ?: params.mode
@@ -1574,11 +1619,13 @@ class RemoteDesktopBinarySession internal constructor(
                             if (media?.retiredVideo == true) refreshVideoLocked()
                             if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.viewerId == viewerId) {
                                 cursorImages = REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY in msg.capabilities
-                                audioAllowed = "audio.listen" in msg.capabilities
+                                audioAllowed = REMOTE_DESKTOP_AUDIO_LISTEN_CAPABILITY in msg.capabilities
+                                audioMuteAllowed = audioAllowed && REMOTE_DESKTOP_AUDIO_MUTE_CAPABILITY in msg.capabilities
                                 imagesAllowed = clipboard && msg.clipboard && json["clipboard"] == JsonPrimitive(true) &&
                                     "clipboard.image" in msg.capabilities
                                 if (imagesAllowed) openClipLocked() else clip?.retire()
                             }
+                            if (msg is RemoteDesktopHostToViewerControl.AudioMuteState && !audioMuteAllowed) return@synchronized
                             if (msg is RemoteDesktopHostToViewerControl.ModeChanged) pendingMode = msg.mode
                             // An older host may still list our previous viewer as the controller.
                             if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.mode == RemoteDesktopMode.VIEW &&
