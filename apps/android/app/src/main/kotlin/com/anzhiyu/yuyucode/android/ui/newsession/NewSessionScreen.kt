@@ -209,6 +209,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionProviderView
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.BranchList
 import com.anzhiyu.yuyucode.kit.model.BranchName
+import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ContentRef
@@ -336,19 +337,34 @@ internal class NewSessionFormState(
 
     /**
      * Picks the draft's permission again once the computer offers it. It is forgotten on another
-     * computer or agent, or when what it offers is [settled] without it; no other one stands in for it.
+     * computer or agent. When what it offers is [settled] without it, or it is full access and that is
+     * [verified] before it is picked, the user has to pick again; no other one stands in for it.
      */
-    fun restoreMode(state: HostUiState?, options: List<ConfigOption>, settled: Boolean): Pair<String, ConfigValue>? {
+    fun restoreMode(
+        state: HostUiState?, options: List<ConfigOption>, settled: Boolean, verified: Boolean = false,
+    ): Pair<String, ConfigValue>? {
         val kept = keptMode ?: return null
         val agentId = startAgent(state)
         if (submitting || state == null || agentId == null || options.isEmpty()) return null
-        val offered = options.any {
-            it.id == kept.optionId && it.category == ConfigOption.Category.MODE && it.takes(kept.value)
+        val modes = options.filter { it.category == ConfigOption.Category.MODE }
+        val offered = modes.firstOrNull { it.id == kept.optionId && it.takes(kept.value) }
+        if (offered == null && !settled) return null
+        if (state.id != kept.hostId || agentId != kept.agentId) {
+            keptMode = null
+            return null
         }
-        if (!offered && !settled) return null
+        // With no permission left to pick, sending says once that it is gone.
+        if (modes.isEmpty()) return null
         keptMode = null
+        val choice = offered?.choices?.firstOrNull { ConfigValue.Text(it.value) == kept.value }
+        if (offered == null ||
+            verified && choice != null && BotPermissionMode.isFullAccess(choice.value, agentId, choice.name)
+        ) {
+            manualMode = kept.optionId to kept.value
+            modeLapsed = true
+            return null
+        }
         val shown = state.agents.firstOrNull { it.id == agentId } ?: return null
-        if (!offered || state.id != kept.hostId || agentId != kept.agentId) return null
         return if (selectMode(state, shown, kept.optionId, kept.value)) manualMode else null
     }
 
@@ -367,6 +383,10 @@ internal class NewSessionFormState(
     var manualMode by mutableStateOf<Pair<String, ConfigValue>?>(null)
         private set
     private var keptMode by mutableStateOf(initialMode)
+
+    /** [manualMode] came back with a draft and has to be picked again by hand. */
+    var modeLapsed by mutableStateOf(false)
+        private set
     var draftProvider by mutableStateOf<SessionProviderArg?>(null)
 
     var hostRoles by mutableStateOf<List<YuyuRole>>(emptyList())
@@ -473,14 +493,15 @@ internal class NewSessionFormState(
         markAgentUserSelected(state.agents)
         if (!agentUserSelected) return false
         manualMode = key to value
+        modeLapsed = false
         keptMode = null
         if (error is NewSessionError.UnavailableMode) error = null
         return true
     }
 
-    /** The permission picked by hand is gone from [mode], so nothing is sent until another is picked. */
+    /** The permission picked by hand lapsed or is gone from [mode], so nothing is sent until one is picked. */
     fun modeNeedsChoice(mode: ConfigOption?): Boolean =
-        mode != null && manualMode?.let { (id, value) -> id != mode.id || !mode.takes(value) } == true
+        mode != null && manualMode?.let { (id, value) -> modeLapsed || id != mode.id || !mode.takes(value) } == true
 
     fun errorSheet(pills: NewSessionComposerPillsState): NewSessionSheetKind? =
         (error as? NewSessionError.UnavailableMode)?.let { pills.permissionSheet(it.pick) }
@@ -848,7 +869,8 @@ fun NewSessionScreen(
         form, selectedHost, effectiveAgentId, activeOptions, isOnline, preparedState.optionsSettled, form.submitting,
     ) {
         val settled = isOnline && preparedController.state.value.optionsSettled
-        form.restoreMode(selectedHostState, activeOptions, settled)?.let { (optionId, value) ->
+        val verified = app.lock.confirmFullAccess.value
+        form.restoreMode(selectedHostState, activeOptions, settled, verified)?.let { (optionId, value) ->
             preparedController.pickOption(selectedHost, effectiveAgentId, optionId, value)
         }
     }
@@ -1514,7 +1536,9 @@ internal fun submitNewSession(
         }
         val (startOpts, candidateId, pickedOpts, usedConfig) = start
         val mode = form.draftMode()?.takeIf { it.agentId == agentId }
-        if (composeKind == ComposeKind.Session && mode != null && startOpts[mode.optionId] != mode.value) {
+        if (composeKind == ComposeKind.Session && mode != null &&
+            (form.modeLapsed || startOpts[mode.optionId] != mode.value)
+        ) {
             form.showUnavailableMode(resolveNewSessionComposerPills(usedConfig, agentId, selectedAgent.name))
             form.submitting = false
             return@launch

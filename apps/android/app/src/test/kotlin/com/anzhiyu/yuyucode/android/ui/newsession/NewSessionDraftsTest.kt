@@ -218,7 +218,7 @@ class NewSessionDraftsTest {
     }
 
     @Test
-    fun `a permission does not come back on another agent or once it is gone`() = runTest {
+    fun `a permission does not come back on another agent`() = runTest {
         val drafts = drafts()
         val form = page(NewSessionDraft("d", app, "Look at this"))
         assertTrue(form.selectMode(mac, codex, "mode", readOnly))
@@ -230,9 +230,40 @@ class NewSessionDraftsTest {
             assertNull(reopened.manualMode)
             assertNull(reopened.draftMode())
         }
-        val without = page(kept)
-        assertNull(without.restoreMode(mac, modes("write"), settled = true))
-        assertNull(without.draftMode())
+    }
+
+    @Test
+    fun `a draft's permission that is gone has to be picked again`() {
+        val draft = NewSessionDraft("d", app, "Look at this", mode = NewSessionMode("mac", "codex", "mode", readOnly))
+        val form = page(draft)
+        val left = modes("write")
+        assertNull(form.restoreMode(mac, left, settled = true))
+        assertTrue(form.modeNeedsChoice(left.single()))
+        // Leaving now keeps the question for the next time.
+        assertEquals(draft.mode, form.draftMode())
+        assertTrue(form.selectMode(mac, codex, "mode", ConfigValue.Text("write")))
+        assertFalse(form.modeNeedsChoice(left.single()))
+
+        val none = page(draft)
+        assertNull(none.restoreMode(mac, listOf(left.single().copy(category = ConfigOption.Category.MODEL)), settled = true))
+        assertNull(none.manualMode)
+        assertEquals(draft.mode, none.draftMode())
+    }
+
+    @Test
+    fun `a draft's full access is picked again by hand while it is verified`() {
+        val full = ConfigValue.Text("danger-full-access")
+        val draft = NewSessionDraft("d", app, "Look at this", mode = NewSessionMode("mac", "codex", "mode", full))
+        val offered = modes("write", "read-only", "danger-full-access")
+        val asked = page(draft)
+        assertNull(asked.restoreMode(mac, offered, settled = true, verified = true))
+        assertTrue(asked.modeNeedsChoice(offered.single()))
+        assertTrue(asked.selectMode(mac, codex, "mode", full))
+        assertFalse(asked.modeNeedsChoice(offered.single()))
+
+        assertEquals("mode" to full, page(draft).restoreMode(mac, offered, settled = true, verified = false))
+        val lower = page(draft.copy(mode = draft.mode?.copy(value = readOnly)))
+        assertEquals("mode" to readOnly, lower.restoreMode(mac, offered, settled = true, verified = true))
     }
 
     @Test
