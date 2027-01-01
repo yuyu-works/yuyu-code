@@ -214,7 +214,7 @@ export function ShortcutEditor({
               }
               apply(
                 form.id
-                  ? { kind: 'edit', id: form.id, item }
+                  ? { kind: 'edit', id: form.id, item, nameChanged: form.nameChanged }
                   : { kind: 'add', item, nameChanged: form.nameChanged },
               )
             }}

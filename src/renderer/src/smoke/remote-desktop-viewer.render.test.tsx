@@ -1667,7 +1667,7 @@ it.each(['mac', 'windows'])(
     for (const [i, sample] of cases.entries()) {
       const menu = await shortcutMenu()
       const row = menu.getAllByRole('menuitem')[i]
-      expect(row.textContent).toContain(sample.symbolEn.replace('⎋', 'Esc'))
+      expect(row.textContent).toContain(sample.symbolEn)
       await click(row)
       expect(send).toHaveBeenCalledTimes(i + 1)
       expect(send).toHaveBeenLastCalledWith('studio', sample.key, os)
@@ -1762,6 +1762,116 @@ it('records application shortcuts locally and carries held modifiers to the manu
       },
     },
   })
+})
+
+it.each(['record', 'manual'])('restores Start menu with Win alone (%s)', async (mode) => {
+  let current: object = { remoteDesktop: { shortcuts: { windows: [] } } }
+  const request = mockShortcutHost({}).mockImplementation(async (_host, _method, args) => {
+    if (args) current = args.patch
+    return current
+  })
+  mount({}, { hostPlatform: 'win32' })
+  await editList()
+  await click(button(/Start menu.*Win/))
+  await click('Delete')
+  expect(current).toEqual({
+    remoteDesktop: { shortcuts: { windows: [{ id: 'startMenu', off: true }] } },
+  })
+  await click('Add')
+  const record = button('Record shortcut')
+  if (mode === 'record') {
+    fireEvent.keyDown(record, { key: 'Meta', code: 'MetaLeft', metaKey: true })
+    expect(button('Save').hasAttribute('disabled')).toBe(true)
+    fireEvent.keyUp(record, { key: 'Meta', code: 'MetaLeft' })
+  } else {
+    await click('Pick manually')
+    await click('Windows')
+    expect(button('Windows').getAttribute('aria-pressed')).toBe('true')
+  }
+  expect(record.textContent).toBe('Win')
+  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Start menu')
+  expect(button('Save').hasAttribute('disabled')).toBe(false)
+  await click('Save')
+  expect(request).toHaveBeenLastCalledWith('studio', 'settings.update', {
+    patch: { remoteDesktop: { shortcuts: { windows: [] } } },
+  })
+  expect(button(/Start menu.*Win/)).toBeTruthy()
+})
+
+it('renames a pinned Start menu without changing its position or pressing Win twice', async () => {
+  const request = mockShortcutHost({ windows: [{ id: 'startMenu', hand: true }] })
+  mount({}, { hostPlatform: 'win32' })
+  await editList()
+  await click(button(/Start menu.*Win/))
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Launch' } })
+  expect(button('Save').hasAttribute('disabled')).toBe(false)
+  await click('Save')
+  expect(request.mock.calls.at(-1)![2].patch.remoteDesktop.shortcuts.windows).toEqual([
+    {
+      id: expect.stringMatching(/^u-/),
+      name: 'Launch',
+      hand: true,
+      key: { code: 'MetaLeft', modifiers: [] },
+    },
+    { id: 'startMenu', off: true },
+  ])
+})
+
+it('keeps a standalone Win distinct from a chord and ignores an interrupted press', async () => {
+  mockShortcutHost({})
+  mount({}, { hostPlatform: 'win32' })
+  await click((await shortcutMenu()).getByText('Add…'))
+  const record = button('Record shortcut')
+  const down = () => fireEvent.keyDown(record, { key: 'Meta', code: 'MetaLeft', metaKey: true })
+  const up = () => fireEvent.keyUp(record, { key: 'Meta', code: 'MetaLeft' })
+  down()
+  fireEvent.keyDown(record, { key: 'Shift', code: 'ShiftLeft', shiftKey: true, metaKey: true })
+  fireEvent.keyUp(record, { key: 'Shift', code: 'ShiftLeft', metaKey: true })
+  up()
+  expect(button('Save').hasAttribute('disabled')).toBe(true)
+  down()
+  fireEvent.keyDown(record, { key: 'd', code: 'KeyD', metaKey: true })
+  up()
+  expect(record.textContent).toBe('WinD')
+  await click(record)
+  down()
+  up()
+  await click('Pick manually')
+  expect(button('Windows').getAttribute('aria-pressed')).toBe('true')
+  await click('D')
+  expect(record.textContent).toBe('WinD')
+  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Show desktop')
+})
+
+it('keeps a bare Command incomplete on Mac', async () => {
+  mockShortcutHost({})
+  mount({}, { hostPlatform: 'darwin' })
+  await click((await shortcutMenu()).getByText('Add…'))
+  const record = button('Record shortcut')
+  fireEvent.keyDown(record, { key: 'Meta', code: 'MetaLeft', metaKey: true })
+  fireEvent.keyUp(record, { key: 'Meta', code: 'MetaLeft' })
+  expect(button('Save').hasAttribute('disabled')).toBe(true)
+  await click('Pick manually')
+  expect(button('Command').getAttribute('aria-pressed')).toBe('true')
+  expect(button('Save').hasAttribute('disabled')).toBe(true)
+})
+
+it.each([true, false])('reports a duplicate for an existing preset (pinned=%s)', async (pinned) => {
+  const request = mockShortcutHost({ mac: pinned ? [{ id: 'copy', hand: true }] : [] })
+  mount({}, { hostPlatform: 'darwin' })
+  await click((await shortcutMenu()).getByText('Add…'))
+  fireEvent.keyDown(button('Record shortcut'), { key: 'c', code: 'KeyC', metaKey: true })
+  await click('Save')
+  expect(screen.getByRole('alert').textContent).toBe('You already have this one')
+  expect(writes(request)).toEqual([])
+})
+
+it('returns to the list without writing an untouched preset', async () => {
+  const { request } = await editMac('switchApp')
+  await click(button(/Switch app.*⌘⇥/))
+  await click('Save')
+  expect(writes(request)).toEqual([])
+  expect(button('Remove Switch app')).toBeTruthy()
 })
 
 it('shows a full menu without allowing an extra shortcut', async () => {

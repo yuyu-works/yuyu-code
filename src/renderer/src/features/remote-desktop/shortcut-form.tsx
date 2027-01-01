@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { RemoteDesktopModifier } from '@shared/remote-desktop'
 import {
   isShortcutCode,
+  isShortcutKey,
   MAX_SHORTCUT_NAME,
   recognizedShortcut,
   shortcutSymbol,
@@ -71,17 +72,20 @@ export function ShortcutForm({
   const { t } = useTranslation('remoteDesktop')
   const { t: common } = useTranslation('common')
   const { name, key } = form
-  const { code, modifiers: held } = key
+  // In the picker, a standalone Win is also the first step of a Win chord.
+  const win = key.code === 'MetaLeft'
+  const code = win ? '' : key.code
+  const held: RemoteDesktopModifier[] = win ? ['meta'] : key.modifiers
   const [manual, setManual] = useState(false)
   const [page, setPage] = useState<Page>('letters')
-  const [draft, setDraft] = useState<RemoteDesktopModifier[] | null>(code ? null : [])
+  const [draft, setDraft] = useState<RemoteDesktopModifier[] | null>(key.code ? null : [])
   const partial = useRef<RemoteDesktopModifier[]>([])
+  const pendingWin = useRef<string | null>(null)
   const recorder = useRef<HTMLButtonElement>(null)
   const recording = draft !== null
   const description = useId()
   const input = useId()
-  const symbol = (value: ShortcutKey) =>
-    shortcutSymbol(value, os, t('shortcuts.space')).replace('⎋', 'Esc')
+  const symbol = (value: ShortcutKey) => shortcutSymbol(value, os, t('shortcuts.space'))
   const blocked = !literal && needsLiteralControl(os, key)
   const spoken = {
     ctrl: 'Control',
@@ -109,8 +113,13 @@ export function ShortcutForm({
     }
   }, [recording])
 
-  const choose = (key: ShortcutKey) => {
+  const choose = (next: ShortcutKey) => {
+    const key =
+      os === 'windows' && !next.code && next.modifiers.length === 1 && next.modifiers[0] === 'meta'
+        ? { code: 'MetaLeft', modifiers: [] }
+        : next
     partial.current = []
+    pendingWin.current = null
     const known = recognizedShortcut(key, os)
     change({ ...form, key, name: form.nameChanged ? name : known ? t(`shortcuts.${known}`) : '' })
     setDraft(null)
@@ -124,7 +133,9 @@ export function ShortcutForm({
       return
     }
     event.preventDefault()
-    if (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.repeat) return
+    pendingWin.current = null
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (plain && event.key === 'Escape') {
       partial.current = []
       setDraft(null)
@@ -132,11 +143,26 @@ export function ShortcutForm({
     }
     const next = modifiers.filter((m) => event[`${m}Key`])
     if (!isShortcutCode(event.code)) {
+      if (
+        os === 'windows' &&
+        (event.code === 'MetaLeft' || event.code === 'MetaRight') &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
+        pendingWin.current = event.code
+      }
       partial.current = next
       setDraft(next)
       return
     }
     choose({ code: event.code, modifiers: next })
+  }
+  const release = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!recording || event.code !== pendingWin.current) return
+    event.stopPropagation()
+    event.preventDefault()
+    choose({ code: 'MetaLeft', modifiers: [] })
   }
   const pick = () => {
     if (partial.current.length) choose({ code: '', modifiers: partial.current })
@@ -167,10 +193,12 @@ export function ShortcutForm({
           onClick={() => {
             setManual(false)
             partial.current = []
+            pendingWin.current = null
             setDraft([])
           }}
           onBlur={() => setDraft(null)}
           onKeyDown={record}
+          onKeyUp={release}
         >
           {(draft ?? held).map((m) => (
             <Kbd key={m} className={keycap}>
@@ -185,7 +213,7 @@ export function ShortcutForm({
         <span id={description} className="sr-only" aria-live="polite">
           {recording
             ? t('shortcuts.recording', { keys })
-            : code
+            : key.code
               ? t('shortcuts.recorded', { keys })
               : label}
         </span>
@@ -215,7 +243,7 @@ export function ShortcutForm({
                 aria-pressed={held.includes(mod)}
                 onClick={() =>
                   choose({
-                    code: code === 'MetaLeft' ? '' : code,
+                    code,
                     modifiers: modifiers.filter((m) => held.includes(m) !== (m === mod)),
                   })
                 }
@@ -297,7 +325,11 @@ export function ShortcutForm({
         <Button variant="outline" size="md" onClick={cancel}>
           {common('actions.cancel')}
         </Button>
-        <Button size="md" disabled={disabled || recording || !isShortcutCode(code)} onClick={save}>
+        <Button
+          size="md"
+          disabled={disabled || recording || !isShortcutKey(key, os)}
+          onClick={save}
+        >
           {t('shortcuts.saveButton')}
         </Button>
       </div>
