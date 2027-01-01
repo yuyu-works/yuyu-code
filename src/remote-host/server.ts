@@ -14,7 +14,7 @@ import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { ComputerLiveViewers } from './computer-live'
 import { ExpiryEvents } from './expiry-events'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { open, stat, type FileHandle } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
@@ -139,7 +139,7 @@ import {
   type RdRelayReason,
 } from '@shared/remote/rd-relay'
 import type { MediaConnection } from './rd-media/line'
-import { mediaRoute } from './rd-media-route'
+import { mediaDevice, mediaRoute } from './rd-media-route'
 import {
   REMOTE_DESKTOP_MEDIA_FEATURE,
   REMOTE_DESKTOP_REPLACES_FEATURE,
@@ -202,6 +202,7 @@ import { forbiddenDeviceRequest } from './device-requests'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
 import { bytesSource, chunkStreamSource, Downloads, fileSource } from './downloads'
+import { openDownload } from './download-checks'
 import {
   defaultArchiveFilename,
   resolveHostPath,
@@ -1598,7 +1599,7 @@ class DeviceConnection {
     const canUseMedia =
       this.server.options.openRemoteDesktopLanePort &&
       this.server.options.remoteDesktopMedia &&
-      this.device.kind === 'desktop'
+      mediaDevice(this.device.kind)
     const relayMedia =
       canUseMedia && this.rdMedia?.register && hello.rd?.purpose === undefined
         ? this.rdMedia
@@ -3273,13 +3274,16 @@ class DeviceSession {
         await opened?.handle.close()
         return reply({ type: 'response', id, result: { kind: 'not_found' } })
       }
-      const { handle, size, mtimeMs, ctimeMs } = opened
+      const { handle, info } = opened
+      const { size, mtimeMs, ctimeMs } = info
       if (range.offset > size) {
         await handle.close()
         return fail({ code: 'invalid_params', message: 'offset is past the end of the file' })
       }
       const length = Math.min(range.length ?? size, size - range.offset)
-      const { stream, finished } = this.downloads.open(fileSource(handle, range.offset, length))
+      const { stream, finished } = this.downloads.open(
+        fileSource(handle, range.offset, length, real, info),
+      )
       streaming = true
       void finished.then(() => this.mediaReads--)
       const changedSinceAuthorize =
@@ -3349,44 +3353,16 @@ class DeviceSession {
     let streaming = false
     let handle: FileHandle | null = null
     try {
-      let info
-      try {
-        info = await stat(targetPath)
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | undefined)?.code
-        const kind: FileReadResult['kind'] =
-          code === 'EACCES' || code === 'EPERM' ? 'forbidden' : 'not_found'
-        return reply({ type: 'response', id, result: { kind } satisfies FileReadResult })
-      }
-      if (info.isDirectory()) {
-        return reply({
-          type: 'response',
-          id,
-          result: { kind: 'is_directory' } satisfies FileReadResult,
-        })
-      }
-      if (!info.isFile()) {
-        return reply({
-          type: 'response',
-          id,
-          result: { kind: 'not_found' } satisfies FileReadResult,
-        })
-      }
-      try {
-        handle = await open(targetPath, 'r')
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | undefined)?.code
-        const kind: FileReadResult['kind'] =
-          code === 'EACCES' || code === 'EPERM' ? 'forbidden' : 'not_found'
-        return reply({ type: 'response', id, result: { kind } satisfies FileReadResult })
-      }
+      const opened = await openDownload(targetPath)
+      if (opened.kind !== 'opened') return reply({ type: 'response', id, result: opened })
+      handle = opened.handle
       if (!this.live) {
         await handle.close().catch(() => {})
         handle = null
         return
       }
       const statInfo = await handle.stat()
-      if (!statInfo.isFile()) {
+      if (!this.live || !statInfo.isFile()) {
         await handle.close().catch(() => {})
         handle = null
         return reply({
@@ -3404,7 +3380,7 @@ class DeviceSession {
       const ownedHandle = handle
       handle = null
       const { stream, finished } = this.downloads.open(
-        fileSource(ownedHandle, range.offset, length),
+        fileSource(ownedHandle, range.offset, length, targetPath, statInfo, this.downloads.checks),
       )
       streaming = true
       void finished.then(() => this.fileReads--)
@@ -3413,6 +3389,7 @@ class DeviceSession {
         name: path.basename(resolved),
         size: statInfo.size,
         mtimeMs: statInfo.mtimeMs,
+        fileId: `${statInfo.dev}:${statInfo.ino}`,
         offset: range.offset,
         length,
         bytes: { $stream: stream, size: length },

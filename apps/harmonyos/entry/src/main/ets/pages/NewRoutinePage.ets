@@ -3,36 +3,61 @@
 
 import {
   buildDuplicateRoutineDraft,
+  isBooleanOption,
   previewSchedule,
   resolveNewRoutineSubmitDraft,
   routineZone,
   scheduleTimeZoneOf,
+  showingConfigOptions,
   STANDARD_PERMISSION_SCOPE,
   withScheduleTimeZone,
 } from '@yuyu/kit';
 import type {
+  ConfigChoice,
   HostSummary,
   PermissionScope,
+  Project,
   Routine,
   RoutineDraft,
   RoutineExample,
   RoutineOption,
   RoutineSchedule,
+  SessionConfig,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { AgentStartOptions } from '../state/BotProtocol';
+import type { LiveAgent } from '../state/LiveSessions';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { routineCopy } from '../theme/RoutineStrings';
-import { RoutineScopeRows, RoutineTimeLimitRow, RoutineWhereRows } from '../components/RoutineForm';
+import {
+  optionValue,
+  RoutineScopeRows,
+  RoutineTimeLimitRow,
+  RoutineWhereRows,
+} from '../components/RoutineForm';
 import type { RoutineWhereSelection } from '../components/RoutineForm';
 import { ScheduleEditor } from '../components/ScheduleEditor';
 import { TurnDots } from '../components/TurnDots';
 import { zoneOffset } from '../yuyu/parity/YuyuRoutineTimeSheet';
 
+interface RoutineAgentChoice {
+  id: string;
+  options: RoutineOption[];
+  state: 'ready' | 'waiting' | 'empty';
+}
+
+interface HostRoutineChoice {
+  projectPath: string | null;
+  agentId: string;
+  options: RoutineOption[];
+  agentChanged: boolean;
+}
+
 @Component
 export struct NewRoutinePage {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop template: RoutineExample | undefined = undefined;
   @Prop duplicateFrom: Routine | undefined = undefined;
   @Prop initialHostId: string = '';
@@ -47,7 +72,7 @@ export struct NewRoutinePage {
   @State prompt: string = '';
   @State hostId: string = '';
   @State projectPath: string | null = null;
-  @State agentId: string = 'claude-code';
+  @State agentId: string = '';
   @State options: RoutineOption[] = [];
   @State schedule: RoutineSchedule = { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00' };
   @State scope: PermissionScope = {
@@ -57,10 +82,18 @@ export struct NewRoutinePage {
   @State timeLimitMinutes: number = 60;
   @State saving: boolean = false;
   @State errorText: string = '';
+  @State agentChanged: boolean = false;
+  @State agentsFailedHost: string = '';
+  @State agentsRetryingHost: string = '';
   private copiedDraft?: RoutineDraft;
   private copiedHostId?: string;
-  private agentChanged: boolean = false;
   private scopeChanged: boolean = false;
+  private savedByHost: Map<string, HostRoutineChoice> = new Map();
+  private closed: boolean = false;
+  private loadingAgentsHost: string = '';
+  private agentsLoadSeq: number = 0;
+  private lastHostOnline: boolean = false;
+  private inFlightAgentReads: Map<string, Promise<LiveAgent[]>> = new Map();
 
   aboutToAppear(): void {
     const online = this.store.hosts.filter((h: HostSummary): boolean => h.signal === 'connected');
@@ -71,8 +104,7 @@ export struct NewRoutinePage {
         : (online.length > 0 ? online[0].id : (this.store.hosts.length > 0 ? this.store.hosts[0].id : '')));
     this.hostId = preferredHost;
 
-    const hostAgents = this.store.hostAgentsByHost[this.hostId] ?? [];
-    const defaultAgent = hostAgents.length > 0 ? hostAgents[0].id : 'claude-code';
+    const defaultAgent = this.store.hostAgentsByHost[this.hostId]?.[0]?.id ?? '';
 
     if (this.duplicateFrom !== undefined) {
       const src = this.duplicateFrom;
@@ -96,6 +128,244 @@ export struct NewRoutinePage {
     } else {
       this.agentId = defaultAgent;
     }
+    this.lastHostOnline = this.hostId.length > 0 && this.store.isHostConnected(this.hostId);
+    this.requestAgents(this.hostId, false);
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    this.invalidateAgentLoad();
+    this.inFlightAgentReads.clear();
+  }
+
+  private onStoreChanged(): void {
+    if (this.closed || this.hostId.length === 0) return;
+    const online = this.store.isHostConnected(this.hostId);
+    const wasOnline = this.lastHostOnline;
+    this.lastHostOnline = online;
+    const agents = this.store.hostAgentsByHost ? this.store.hostAgentsByHost[this.hostId] : undefined;
+    if (agents !== undefined) {
+      if (this.agentsFailedHost === this.hostId) this.agentsFailedHost = '';
+      if (this.loadingAgentsHost === this.hostId) this.loadingAgentsHost = '';
+      if (this.agentsRetryingHost === this.hostId) this.agentsRetryingHost = '';
+      return;
+    }
+    if (!online) {
+      this.invalidateAgentLoad(this.hostId);
+      return;
+    }
+    if (!wasOnline) {
+      this.requestAgents(this.hostId, false);
+    }
+  }
+
+  private invalidateAgentLoad(dropInFlightHost?: string): void {
+    this.agentsLoadSeq += 1;
+    this.loadingAgentsHost = '';
+    this.agentsRetryingHost = '';
+    this.agentsFailedHost = '';
+    if (dropInFlightHost !== undefined && dropInFlightHost.length > 0) {
+      this.inFlightAgentReads.delete(dropInFlightHost);
+    }
+  }
+
+  private requestAgents(hostId: string, manual: boolean): void {
+    if (this.closed || hostId.length === 0) return;
+    if (!this.store.isHostConnected(hostId)) return;
+    if (this.store.hostAgentsByHost && this.store.hostAgentsByHost[hostId] !== undefined) return;
+    if (typeof this.store.availableAgents !== 'function') return;
+    if (this.loadingAgentsHost === hostId) return;
+
+    const seq = ++this.agentsLoadSeq;
+    this.loadingAgentsHost = hostId;
+    if (this.agentsFailedHost === hostId) this.agentsFailedHost = '';
+    this.agentsRetryingHost = manual ? hostId : '';
+
+    let pending = this.inFlightAgentReads.get(hostId);
+    if (pending === undefined) {
+      pending = this.store.availableAgents(hostId);
+      this.inFlightAgentReads.set(hostId, pending);
+      const tracked = pending;
+      void tracked.then(
+        (): void => {
+          if (this.inFlightAgentReads.get(hostId) === tracked) {
+            this.inFlightAgentReads.delete(hostId);
+          }
+        },
+        (): void => {
+          if (this.inFlightAgentReads.get(hostId) === tracked) {
+            this.inFlightAgentReads.delete(hostId);
+          }
+        },
+      );
+    }
+
+    void pending.then(
+      (): void => {
+        if (this.closed || seq !== this.agentsLoadSeq || this.hostId !== hostId) return;
+        this.loadingAgentsHost = '';
+        this.agentsRetryingHost = '';
+        if (this.agentsFailedHost === hostId) this.agentsFailedHost = '';
+      },
+      (): void => {
+        if (this.closed || seq !== this.agentsLoadSeq || this.hostId !== hostId) return;
+        this.loadingAgentsHost = '';
+        this.agentsRetryingHost = '';
+        if (!this.store.isHostConnected(hostId)) return;
+        if (this.store.hostAgentsByHost && this.store.hostAgentsByHost[hostId] !== undefined) return;
+        this.agentsFailedHost = hostId;
+      },
+    );
+  }
+
+  private retryAgents(): void {
+    this.requestAgents(this.hostId, true);
+  }
+
+  private agentsLoadStatus(): 'idle' | 'retrying' | 'failed' {
+    if (this.hostId.length === 0 || !this.store.isHostConnected(this.hostId)) return 'idle';
+    if (this.store.hostAgentsByHost && this.store.hostAgentsByHost[this.hostId] !== undefined) return 'idle';
+    if (this.agentsRetryingHost === this.hostId) return 'retrying';
+    if (this.agentsFailedHost === this.hostId) return 'failed';
+    return 'idle';
+  }
+
+  private botGoneFor(hostId: string): boolean {
+    const id = this.copiedDraft?.botId;
+    return !!id && this.copiedHostId === hostId &&
+      this.store.hasCurrentBotList(hostId) && !this.store.botById(hostId, id);
+  }
+
+  private botGone(): boolean {
+    return this.botGoneFor(this.hostId);
+  }
+
+  private followingBotNameFor(hostId: string, agentChanged: boolean): string {
+    const draft = this.copiedDraft;
+    if (!draft?.botId || draft.inheritBotAgent !== true || agentChanged ||
+      hostId !== this.copiedHostId || this.botGoneFor(hostId)) {
+      return '';
+    }
+    return this.store.botById(hostId, draft.botId)?.name.trim() || 'Bot';
+  }
+
+  private followingBotName(): string {
+    return this.followingBotNameFor(this.hostId, this.agentChanged);
+  }
+
+  private compatibleOptionsFor(hostId: string, agentId: string, options: RoutineOption[]): RoutineOption[] {
+    if (options.length === 0) return [];
+    const list = this.store.agentOptionsByHost ? this.store.agentOptionsByHost[hostId] : undefined;
+    if (list === undefined) return options.slice();
+    const entry = list.find((item: AgentStartOptions): boolean => item.agentId === agentId);
+    if (entry === undefined) return options.slice();
+    const model = entry.config.find((cfg: SessionConfig): boolean => cfg.category === 'model');
+    const choices = this.store.selectableModelChoices(hostId, agentId);
+    const supported = options.filter((opt: RoutineOption): boolean =>
+      opt.id !== model?.id || choices.some((ch: ConfigChoice): boolean => ch.value === opt.value));
+    const picks = new Map<string, string | boolean>();
+    for (let i = 0; i < supported.length; i++) {
+      picks.set(supported[i].id, supported[i].value);
+    }
+    const shown = showingConfigOptions(entry.config, picks, entry.levels ?? {}, entry.noLevels ?? []);
+    const modelCfg = shown.find((c: SessionConfig): boolean => c.category === 'model');
+    const pickedModel = modelCfg !== undefined ? optionValue(supported, modelCfg.id) : '';
+    const activeModel =
+      pickedModel.length > 0
+        ? pickedModel
+        : (modelCfg !== undefined && typeof modelCfg.value === 'string' ? modelCfg.value : undefined);
+    const effortOpt = this.store.selectableEffortOption(hostId, agentId, activeModel);
+    const configs: SessionConfig[] = [];
+    for (let i = 0; i < shown.length; i++) {
+      if (shown[i].category !== 'thought_level') configs.push(shown[i]);
+    }
+    if (effortOpt !== undefined && effortOpt.choices.length > 0) {
+      configs.push(effortOpt);
+    }
+    return supported.filter((opt: RoutineOption): boolean => {
+      const cfg = configs.find((item: SessionConfig): boolean => item.id === opt.id);
+      if (cfg === undefined) return false;
+      if (cfg.category === 'model') return true;
+      if (isBooleanOption(cfg)) return typeof opt.value === 'boolean' || opt.value === 'default';
+      return cfg.choices.some((ch: ConfigChoice): boolean => ch.value === opt.value);
+    });
+  }
+
+  private restoreHostChoice(hostId: string, saved: HostRoutineChoice): HostRoutineChoice {
+    const projects = this.store.hostProjectsByHost ? this.store.hostProjectsByHost[hostId] : undefined;
+    const projectPath = saved.projectPath !== null && projects !== undefined &&
+      !projects.some((p: Project): boolean => p.path === saved.projectPath)
+      ? null
+      : saved.projectPath;
+    if (this.followingBotNameFor(hostId, saved.agentChanged).length > 0) {
+      return {
+        projectPath,
+        agentId: saved.agentId,
+        options: saved.options.slice(),
+        agentChanged: false,
+      };
+    }
+    const agents = this.store.isHostConnected(hostId) && this.store.hostAgentsByHost
+      ? this.store.hostAgentsByHost[hostId]
+      : undefined;
+    if (agents === undefined) {
+      return {
+        projectPath,
+        agentId: saved.agentId,
+        options: saved.options.slice(),
+        agentChanged: saved.agentChanged,
+      };
+    }
+    if (agents.some((a: LiveAgent): boolean => a.id === saved.agentId)) {
+      return {
+        projectPath,
+        agentId: saved.agentId,
+        options: this.compatibleOptionsFor(hostId, saved.agentId, saved.options),
+        agentChanged: saved.agentChanged,
+      };
+    }
+    return {
+      projectPath,
+      agentId: agents.length > 0 ? agents[0].id : '',
+      options: [],
+      agentChanged: saved.agentChanged,
+    };
+  }
+
+  private applyWhereSelection(sel: RoutineWhereSelection): void {
+    if (sel.hostId !== this.hostId) {
+      if (this.hostId.length > 0) {
+        const current: HostRoutineChoice = {
+          projectPath: this.projectPath,
+          agentId: this.agentId,
+          options: this.options.slice(),
+          agentChanged: this.agentChanged,
+        };
+        this.savedByHost.set(this.hostId, current);
+      }
+      this.invalidateAgentLoad();
+      this.hostId = sel.hostId;
+      this.lastHostOnline = this.hostId.length > 0 && this.store.isHostConnected(this.hostId);
+      const saved = this.savedByHost.get(sel.hostId);
+      if (saved !== undefined) {
+        const restored = this.restoreHostChoice(sel.hostId, saved);
+        this.projectPath = restored.projectPath;
+        this.agentId = restored.agentId;
+        this.options = restored.options;
+        this.agentChanged = restored.agentChanged;
+      } else {
+        this.projectPath = sel.projectPath;
+        this.agentId = sel.agentId;
+        this.options = sel.options.slice();
+        this.agentChanged = false;
+      }
+      this.requestAgents(this.hostId, false);
+      return;
+    }
+    if (sel.runnerPicked) this.agentChanged = true;
+    this.projectPath = sel.projectPath;
+    this.agentId = sel.agentId;
+    this.options = sel.options;
   }
 
   /** The clock the routine will run by: a copy keeps the zone it was given, others go by the computer. */
@@ -104,10 +374,22 @@ export struct NewRoutinePage {
     return routineZone(withScheduleTimeZone(this.schedule, own), this.store.routineZoneByHost[this.hostId]);
   }
 
+  private selectedAgent(): RoutineAgentChoice {
+    // A disconnected computer's cached menu cannot invalidate the user's choice.
+    const agents = this.store.isHostConnected(this.hostId) ? this.store.hostAgentsByHost[this.hostId] : undefined;
+    if (this.followingBotName() || agents?.some((agent: LiveAgent): boolean => agent.id === this.agentId)) {
+      return { id: this.agentId, options: this.options, state: 'ready' };
+    }
+    if (!agents?.length) {
+      return { id: this.agentId, options: this.options, state: agents === undefined ? 'waiting' : 'empty' };
+    }
+    return { id: agents[0].id, options: [], state: 'ready' };
+  }
+
   private canSubmit(): boolean {
     if (this.saving) return false;
     if (this.hostId.length === 0 || !this.store.isHostConnected(this.hostId)) return false;
-    if (this.prompt.trim().length === 0) return false;
+    if (this.selectedAgent().state !== 'ready' || this.prompt.trim().length === 0) return false;
     if (previewSchedule(this.schedule, Date.now(), zoneOffset(this.zone())).problem !== undefined) return false;
     return true;
   }
@@ -117,20 +399,22 @@ export struct NewRoutinePage {
     this.saving = true;
     this.errorText = '';
     try {
+      const agent = this.selectedAgent();
       const draft: RoutineDraft = resolveNewRoutineSubmitDraft(
         this.copiedDraft,
         this.copiedHostId,
         this.hostId,
         this.name,
         this.prompt,
-        this.agentId,
+        agent.id,
         this.projectPath,
-        this.options,
+        agent.options,
         this.schedule,
         this.scope,
         this.timeLimitMinutes,
         this.agentChanged,
         this.scopeChanged,
+        this.botGone(),
       );
       const created = await this.store.createRoutine(this.hostId, draft);
       this.onCreated(created);
@@ -177,6 +461,7 @@ export struct NewRoutinePage {
         .alignItems(VerticalAlign.Center)
         .accessibilityGroup(true)
         .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .enabled(this.canSubmit())
         .onClick((): void => { void this.submit(); });
       }
       .width('100%')
@@ -272,16 +557,20 @@ export struct NewRoutinePage {
               hostId: this.hostId,
               allowHostChange: true,
               projectPath: this.projectPath,
-              agentId: this.agentId,
-              options: this.options,
+              agentId: this.selectedAgent().id,
+              options: this.selectedAgent().options,
+              noAgents: this.selectedAgent().state === 'empty',
+              agentsLoadStatus: this.agentsLoadStatus(),
+              onRetryAgents: (): void => {
+                this.retryAgents();
+              },
+              botName: this.followingBotName(),
+              botId: this.hostId === this.copiedHostId ? this.copiedDraft?.botId ?? '' : '',
+              botGone: this.botGone(),
               palette: this.palette,
               lang: this.lang,
               onChange: (sel: RoutineWhereSelection): void => {
-                if (sel.agentId !== this.agentId || sel.options !== this.options) this.agentChanged = true;
-                this.hostId = sel.hostId;
-                this.projectPath = sel.projectPath;
-                this.agentId = sel.agentId;
-                this.options = sel.options;
+                this.applyWhereSelection(sel);
               },
             });
           }

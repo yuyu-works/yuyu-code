@@ -16,8 +16,7 @@ struct TaskDock: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   static func needs(_ view: TaskView) -> [TaskNeed] {
-    guard view.status == .running else { return [] }
-    return view.needs.filter { if case .unknown = $0 { false } else { true } }
+    view.actionableNeeds()
   }
 
   static func index(of shown: String?, in needs: [TaskNeed]) -> Int {
@@ -605,7 +604,8 @@ private struct TaskNeedDock: View {
 
   private func retry(_ stepId: String) -> some View {
     Button {
-      Task { await model.retry(stepId, note: note.noteValue) }
+      let draft = note
+      Task { await model.retry(stepId, need: need, shown: view, draft: draft) }
     } label: {
       Label {
         Text("Retry")

@@ -17,6 +17,7 @@ vi.mock('@renderer/lib/host', () => ({
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   useHostShortageStore.setState({ app: {} })
 })
 
@@ -59,4 +60,25 @@ it('keeps the last app event when an older computer says nothing about its app',
   ask.mockRejectedValueOnce(Object.assign(new Error('Unknown method'), { code: 'unknown_method' }))
   await act(async () => hostShortageOpened('studio'))
   expect(result.current.app).toBe('suspended')
+})
+
+it('renews each visible computer once while its watch is pending', async () => {
+  vi.useFakeTimers()
+  const pending = Promise.withResolvers<HostShortageAnswer>()
+  ask.mockClear().mockReturnValue(pending.promise)
+  const main = renderHook(() => useShortage(null))
+  renderHook(() => useShortage(null))
+  renderHook(() => useShortage('studio'))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(180_000)
+    hostShortageOpened(null)
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  expect(ask).toHaveBeenCalledTimes(2)
+  await act(async () => pending.resolve({ shortage: null, app: 'suspended' }))
+  expect(main.result.current.app).toBe('suspended')
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000)
+  })
+  expect(ask).toHaveBeenCalledTimes(4)
 })

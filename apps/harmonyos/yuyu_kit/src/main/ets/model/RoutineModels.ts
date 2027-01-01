@@ -396,7 +396,7 @@ function capPermissionModeForScope(mode: string, level: PermissionScopeLevel): s
  * Builds a safe off copy draft preserving Bot ownership, time zone, folders, and settings,
  * never carrying full access and never widening a held routine.
  */
-export function buildDuplicateRoutineDraft(routine: Routine, copySuffix: string): RoutineDraft {
+export function buildDuplicateRoutineDraft(routine: Routine, copySuffix: string, botGone: boolean = false): RoutineDraft {
   const effectiveHold: RoutineHold | undefined = routine.hold !== undefined
     ? routine.hold
     : (routine.startedOutside === true ? { outside: false, level: 'full' } : undefined);
@@ -429,7 +429,7 @@ export function buildDuplicateRoutineDraft(routine: Routine, copySuffix: string)
   if (!unreadableHold && routine.readRoots !== undefined && routine.readRoots.length > 0) {
     draft.readRoots = routine.readRoots.slice();
   }
-  if (routine.botId !== undefined && routine.botId.length > 0) {
+  if (!botGone && routine.botId !== undefined && routine.botId.length > 0) {
     draft.botId = routine.botId;
     if (routine.inheritBotAgent === true) draft.inheritBotAgent = true;
   }
@@ -441,7 +441,7 @@ export function buildDuplicateRoutineDraft(routine: Routine, copySuffix: string)
   if (!heldBack && routine.allowSubsessions === true) {
     draft.allowSubsessions = true;
   }
-  if (isAllowedReportPolicy(routine.reportPolicy) && routine.reportPolicy !== undefined) {
+  if (!botGone && isAllowedReportPolicy(routine.reportPolicy) && routine.reportPolicy !== undefined) {
     draft.reportPolicy = routine.reportPolicy;
   }
   if (routine.keepAllRunSessions === true) {
@@ -492,6 +492,7 @@ export function resolveNewRoutineSubmitDraft(
   timeLimitMinutes: number,
   agentChanged: boolean,
   scopeChanged: boolean,
+  botGone: boolean,
 ): RoutineDraft {
   const copyTz = baseCopy !== undefined ? scheduleTimeZoneOf(baseCopy.schedule) : undefined;
   const draft: RoutineDraft = {
@@ -507,7 +508,7 @@ export function resolveNewRoutineSubmitDraft(
   if (baseCopy === undefined) return draft;
   const sameHost = copiedHostId !== undefined && copiedHostId === targetHostId;
   if (sameHost) {
-    if (baseCopy.botId !== undefined && baseCopy.botId.length > 0) {
+    if (!botGone && baseCopy.botId !== undefined && baseCopy.botId.length > 0) {
       draft.botId = baseCopy.botId;
       if (baseCopy.inheritBotAgent === true && !agentChanged) draft.inheritBotAgent = true;
       if (isAllowedReportPolicy(baseCopy.reportPolicy) && baseCopy.reportPolicy !== undefined) {

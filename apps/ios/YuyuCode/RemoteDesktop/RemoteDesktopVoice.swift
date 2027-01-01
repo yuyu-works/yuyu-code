@@ -77,6 +77,10 @@ struct RemoteDesktopVoice: View {
     .onChange(of: stream.canControl) { _, canControl in
       if !canControl, scenePhase == .active { abandon() }
     }
+    // Another device can take over while something covers the app, when nothing above says so.
+    .onChange(of: stream.lostControl) { _, lost in
+      if lost { abandon() }
+    }
   }
 
   private func listen(engine: VoiceInputEngine? = nil) {

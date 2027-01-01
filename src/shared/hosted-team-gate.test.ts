@@ -87,3 +87,41 @@ it('ignores a late account reply and allows a colleague after accepting an invit
   gate.joined('B')
   expect(gate.access).toEqual({ accountId: 'B', canCreate: false })
 })
+
+it('backs off transient discovery failures and starts the long cooldown only on a reply', async () => {
+  const { gate, request, advance } = harness()
+  request
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ teams: [], canCreate: false }))
+  await gate.account('A')
+  await gate.focus()
+  expect(request).toHaveBeenCalledOnce()
+  advance(5000)
+  await gate.focus()
+  expect(request).toHaveBeenCalledTimes(2)
+  advance(5000)
+  await gate.focus()
+  expect(request).toHaveBeenCalledTimes(2)
+  advance(5000)
+  await gate.focus()
+  expect(gate.access).toEqual({ accountId: 'A', canCreate: false })
+  advance(1799999)
+  await gate.focus()
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+it('stays paused for an explicit upgrade after a temporary outage', async () => {
+  const { gate, request, advance } = harness()
+  request.mockRejectedValueOnce(new Error('timeout'))
+  request.mockResolvedValueOnce(
+    Response.json({ error: 'client_upgrade_required' }, { status: 426 }),
+  )
+  await gate.account('A')
+  advance(5000)
+  await gate.focus()
+  expect(gate.updateRequired).toBe(true)
+  advance(3600000)
+  await gate.focus()
+  expect(request).toHaveBeenCalledTimes(2)
+})

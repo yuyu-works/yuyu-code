@@ -3,7 +3,12 @@
 import { revisedAt, RUNS_PAGE, type Routine, type RoutineRun } from '@shared/routines'
 import { withoutWait } from '@shared/routine-wait'
 import { mapLimit } from '../map-limit'
+import { raceAbort } from '../race-abort'
+import type { LogFn } from '../storage'
+import type { ThreadStore } from '../threads/store'
+import { messageOf } from './helpers'
 import type { RoutineSessions } from './hooks'
+import type { LiveRun } from './live-run'
 
 /** Bounded concurrency for cleaning up historical run sessions during routine deletion. */
 export const DELETE_SESSION_CONCURRENCY = 4
@@ -47,6 +52,34 @@ export function haltPendingRunsForDelete<T extends DeletableLiveRun>(
   }
 }
 
+/** Best-effort clears unseen ended/failed runs for routines that were just turned off. */
+export async function clearUnseenForDisabledRoutines(
+  threads: ThreadStore | null,
+  routineIds: readonly string[],
+): Promise<void> {
+  if (!threads || routineIds.length === 0) return
+  await Promise.allSettled(
+    routineIds.map(async (routineId) => threads.routine('markSeen', { routineId })),
+  )
+}
+
+/** Stop the first prompt and wait for the published start that this deletion owns. */
+export async function stopForSync(
+  live: LiveRun,
+  sessions: RoutineSessions,
+  log: LogFn,
+): Promise<void> {
+  const { sessionId } = live.run
+  if (!sessionId) return live.abort?.abort()
+  const creating = live.creating
+  const stopping = sessions.stop?.(sessionId)?.catch((error: unknown) => {
+    log('warn', `Could not stop the run's turn: ${messageOf(error)}`)
+  })
+  if (!creating) return stopping
+  // Keep the original startup clock running until both operations settle.
+  await raceAbort(Promise.all([stopping, creating.catch(() => {})]), live.abort?.signal)
+}
+
 /** Aborts and clears all live/queued run entries and session mappings belonging to `routineId`. */
 export function clearRunsForDelete<T extends DeletableLiveRun>(
   runs: Map<string, T>,
@@ -68,28 +101,34 @@ export function clearRunsForDelete<T extends DeletableLiveRun>(
   queued.splice(0, queued.length, ...queued.filter((runId) => runs.has(runId)))
 }
 
+type RunSession = Pick<RoutineRun, 'sessionId'> &
+  Partial<Pick<RoutineRun, 'status' | 'endedAt' | 'seen'>>
+
 interface RunSessionSource {
   readPage: (
     before: number | null,
     limit: number,
-  ) => Promise<{ runs: RoutineRun[]; older: number | null }>
+  ) => Promise<{ runs: RunSession[]; older: number | null }>
   liveSessionIds: () => string[]
 }
 
 /** Collect stored and live sessions in the same order for local and synced deletions. */
-export async function collectRunSessions({
-  readPage,
-  liveSessionIds,
-}: RunSessionSource): Promise<Set<string>> {
-  const collected = new Set<string>()
+export async function collectRunSessions({ readPage, liveSessionIds }: RunSessionSource) {
+  const collected = new Map<string, 'inspect' | 'keep'>()
   let before: number | null = null
   for (;;) {
     const page = await readPage(before, RUNS_PAGE)
-    for (const run of page.runs) if (run.sessionId) collected.add(run.sessionId)
+    for (const { sessionId, status, endedAt, seen } of page.runs) {
+      if (!sessionId) continue
+      // A session ID alone still needs inspection. An explicit null means the run hasn't ended.
+      if (seen || endedAt === null || (status !== undefined && status !== 'succeeded')) {
+        collected.set(sessionId, 'keep')
+      } else if (!collected.has(sessionId)) collected.set(sessionId, 'inspect')
+    }
     if (page.older === null) break
     before = page.older
   }
-  for (const sessionId of liveSessionIds()) collected.add(sessionId)
+  for (const sessionId of liveSessionIds()) collected.set(sessionId, 'keep')
   return collected
 }
 
@@ -112,7 +151,7 @@ export async function deleteRoutineSessions(
     })
   }
 
-  await runBatch([...collected])
+  await runBatch([...collected.keys()])
   const stragglers = liveSessionIds().filter((sessionId) => !collected.has(sessionId))
   if (stragglers.length > 0) await runBatch(stragglers)
 }

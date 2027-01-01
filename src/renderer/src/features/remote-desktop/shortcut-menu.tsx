@@ -46,7 +46,7 @@ export function ShortcutMenuItems({
   literal: boolean
   canCapture: boolean
   capture: boolean
-  toggle(): void
+  toggle(pointer: boolean): void
   send?: (key: ShortcutKey) => void
   edit(): void
 }) {
@@ -58,7 +58,9 @@ export function ShortcutMenuItems({
       <DropdownMenuCheckboxItem
         checked={capture}
         disabled={!canCapture}
-        onCheckedChange={toggle}
+        onCheckedChange={(_, { event }) =>
+          toggle(event instanceof MouseEvent && event.detail !== 0)
+        }
         closeOnClick
       >
         {t('viewer.captureShortcuts')}

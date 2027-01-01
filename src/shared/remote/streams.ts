@@ -114,6 +114,8 @@ export type FileReadResult =
       name: string
       size: number
       mtimeMs: number
+      /** Same file across range requests, including when a log grows. Absent on older hosts. */
+      fileId?: string
       offset: number
       /** The bytes the stream carries, fewer than asked when the file ends first. */
       length: number

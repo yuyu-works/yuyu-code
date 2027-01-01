@@ -47,7 +47,7 @@ private func failure(_ ask: () async throws(TeamServerError) -> some Any) async 
 }
 
 struct TeamServerTests {
-  @Test(arguments: [403, 404, 500, 502, 503])
+  @Test(arguments: [403, 404, 426, 500, 502, 503])
   func anAnswerWithoutTheServersOwnCodeSaysNothing(_ status: Int) async {
     for page in ["", "<html>Sign in</html>", #"{"message":"Not Found"}"#, #"{"error":"Not Found"}"#, "[]"] {
       let server = TestWire(.json(status, page)).server()
@@ -60,6 +60,22 @@ struct TeamServerTests {
       let server = TestWire(.json(200, page)).server()
       #expect(await failure { () async throws(TeamServerError) in try await server.teams() } == .unreached)
     }
+  }
+
+  @Test func theUpdateNoticeNeedsBothTheStatusAndTheCode() async throws {
+    for (status, code) in [(426, "unavailable"), (409, "client_upgrade_required")] {
+      let wire = TestWire(.json(status, #"{"error":"\#(code)"}"#), .json(200, #"{"teams":[]}"#))
+      let server = wire.server()
+      let error = await failure { () async throws(TeamServerError) in try await server.teams() }
+      #expect(error == .refused(TeamRefusal(status: status, code: code)))
+      #expect(try await server.teams().isEmpty)
+    }
+    let wire = TestWire(.json(426, #"{"error":"client_upgrade_required"}"#))
+    let listing = await wire.server().hostedListing()
+    #expect(listing.requiresUpdate && listing.allowed == nil)
+    let server = wire.server().withHostedListing(listing)
+    #expect(await failure { () async throws(TeamServerError) in try await server.teams() } == .updateRequired)
+    #expect(wire.asked.count == 1)
   }
 
   @Test func theServerMayWriteAnEmptyListAsNull() async throws {
@@ -342,6 +358,21 @@ struct HostedTeamGateTests {
     #expect(HostedTeamGate.inviteStep(signedIn: true, needsSignIn: false, official: false) == .unsupported)
   }
 
+  @Test func firstPasteAndScanRecognizeTheSameTeamLinks() {
+    let world = TeamWorld()
+    let sent = world.invite(world.somebody("唐棠"))
+    for link in [sent.app, sent.web] {
+      #expect(HostedTeamGate.input(link, enabled: false, sample: false) == .invite)
+      #expect(HostedTeamGate.input(link, enabled: true, sample: true) == nil)
+    }
+    for text in [sent.code, "K7M9-P4X2", "https://example.com/"] {
+      #expect(HostedTeamGate.input(text, enabled: true, sample: false) == nil)
+    }
+    let approval = "yuyu-team-enroll:invalid"
+    #expect(HostedTeamGate.input(approval, enabled: false, sample: false) == nil)
+    #expect(HostedTeamGate.input(approval, enabled: true, sample: false) == .approval)
+  }
+
   @Test func foregroundUsesOnlyTheRestOfTheMinute() {
     let gate = HostedTeamGate()
     gate.didRead(now: 100)
@@ -349,6 +380,18 @@ struct HostedTeamGateTests {
     #expect(gate.resumeDelay(hasTeams: true, now: 160) == 0)
     #expect(gate.resumeDelay(hasTeams: true, now: 180) == 0)
     #expect(gate.resumeDelay(hasTeams: false, now: 180) == 600)
+  }
+
+  @Test func transientDiscoveryFailureCanRetryOnReconnect() async {
+    let gate = HostedTeamGate()
+    let wire = TestWire(.nothing, .json(404, ""))
+    #expect(gate.begin("a", enabled: true, now: 10))
+    let missing = await wire.server().hostedListing()
+    #expect(!gate.finish("a", answer: missing, cached: false) { _ in Issue.record("No reply") })
+    #expect(gate.begin("a", enabled: true, now: 11))
+    let denied = await wire.server().hostedListing()
+    #expect(!gate.finish("a", answer: denied, cached: false) { _ in })
+    #expect(!gate.begin("a", enabled: true, now: 12))
   }
 
   @Test func noTeamsUntilAllowed() async {
@@ -386,5 +429,18 @@ struct HostedTeamGateTests {
     let listing = await api.hostedListing()
     let teams = try await api.withHostedListing(listing).teams()
     #expect(teams.isEmpty && wire.asked.count == 1)
+  }
+
+  @Test(arguments: [false, true])
+  func theUpdateKeepsTheExistingGrantAndStopsProbes(_ cached: Bool) async {
+    let gate = HostedTeamGate()
+    let wire = TestWire(.json(426, #"{"error":"client_upgrade_required"}"#))
+    #expect(gate.begin("a", enabled: true, now: 0))
+    let answer = await wire.server().hostedListing()
+    var changed = false
+    let allowed = gate.finish("a", answer: answer, cached: cached) { _ in changed = true }
+    #expect(allowed == cached && !changed)
+    #expect(!gate.begin("a", enabled: true, now: 3600))
+    #expect(gate.begin("b", enabled: true, now: 3601))
   }
 }

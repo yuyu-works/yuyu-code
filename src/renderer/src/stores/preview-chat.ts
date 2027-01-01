@@ -91,6 +91,7 @@ interface PreviewChatState {
   diffAskDraftByKey: Record<string, string>
   diffAskRevisionByKey: Record<string, number>
   diffAskErrorByKey: Record<string, PreviewChatSendError>
+  diffAskSubmittedByKey: Record<string, string>
   diffAskSentByKey: Record<string, DiffAskSentReceipt>
   contextsBySession: Record<string, PreviewChatContext[]>
   focusTickBySession: Record<string, number>
@@ -106,6 +107,7 @@ export const usePreviewChatStore = create<PreviewChatState>(() => ({
   diffAskDraftByKey: {},
   diffAskRevisionByKey: {},
   diffAskErrorByKey: {},
+  diffAskSubmittedByKey: {},
   diffAskSentByKey: {},
   contextsBySession: {},
   focusTickBySession: {},
@@ -188,6 +190,7 @@ export function setDiffAskDraft(key: string, draft: string): void {
     diffAskDraftByKey: { ...s.diffAskDraftByKey, [key]: draft },
     diffAskRevisionByKey: edited(s.diffAskRevisionByKey, key),
     diffAskErrorByKey: withoutKey(s.diffAskErrorByKey, key),
+    diffAskSubmittedByKey: withoutKey(s.diffAskSubmittedByKey, key),
   }))
 }
 
@@ -197,6 +200,15 @@ export function setDiffAskError(key: string, error: PreviewChatSendError | null)
       error === null
         ? withoutKey(s.diffAskErrorByKey, key)
         : { ...s.diffAskErrorByKey, [key]: error },
+  }))
+}
+
+export function setDiffAskSubmitted(key: string, requestKey: string | null): void {
+  usePreviewChatStore.setState((s) => ({
+    diffAskSubmittedByKey:
+      requestKey === null
+        ? withoutKey(s.diffAskSubmittedByKey, key)
+        : { ...s.diffAskSubmittedByKey, [key]: requestKey },
   }))
 }
 
@@ -312,6 +324,30 @@ export function clearPreviewChatContexts(sessionId: string): void {
   })
 }
 
+/** Drops what was being said to a session from its previews; for one that is gone for good. */
+export function forgetPreviewChatSession(sessionId: string): void {
+  // A question about a diff is kept under its session and its file.
+  const asks = <T>(record: Record<string, T>): Record<string, T> => {
+    const kept = Object.entries(record).filter(([key]) => !key.startsWith(`${sessionId}\0`))
+    return kept.length === Object.keys(record).length ? record : Object.fromEntries(kept)
+  }
+  usePreviewChatStore.setState((s) => ({
+    modeByPanel: withoutKey(s.modeByPanel, sessionId),
+    lastVisibleModeByPanel: withoutKey(s.lastVisibleModeByPanel, sessionId),
+    heightByPanel: withoutKey(s.heightByPanel, sessionId),
+    draftBySession: withoutKey(s.draftBySession, sessionId),
+    draftRevisionBySession: withoutKey(s.draftRevisionBySession, sessionId),
+    errorBySession: withoutKey(s.errorBySession, sessionId),
+    diffAskDraftByKey: asks(s.diffAskDraftByKey),
+    diffAskRevisionByKey: asks(s.diffAskRevisionByKey),
+    diffAskErrorByKey: asks(s.diffAskErrorByKey),
+    diffAskSubmittedByKey: asks(s.diffAskSubmittedByKey),
+    diffAskSentByKey: asks(s.diffAskSentByKey),
+    contextsBySession: withoutKey(s.contextsBySession, sessionId),
+    focusTickBySession: withoutKey(s.focusTickBySession, sessionId),
+  }))
+}
+
 export function resetPreviewChatStore(): void {
   nextContextId = 1
   nextDiffAskSentSeq = 1
@@ -325,6 +361,7 @@ export function resetPreviewChatStore(): void {
     diffAskDraftByKey: {},
     diffAskRevisionByKey: {},
     diffAskErrorByKey: {},
+    diffAskSubmittedByKey: {},
     diffAskSentByKey: {},
     contextsBySession: {},
     focusTickBySession: {},

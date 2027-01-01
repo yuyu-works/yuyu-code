@@ -23,11 +23,25 @@ val appVersionCode: Int = run {
 android {
     namespace = "com.anzhiyu.yuyucode.android"
     compileSdk = 36
+    ndkVersion = "27.2.12479018"
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     defaultConfig {
         // Keep the application id in sync with YuyuBrand.APPLICATION_ID.
         applicationId = "com.anzhiyu.yuyucode.android"
         minSdk = 26
+        externalNativeBuild {
+            cmake {
+                arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+                targets += "yuyu_rd_media"
+            }
+        }
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersion
@@ -72,6 +86,7 @@ android {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
+                "org/bouncycastle/pqc/**",
             )
         }
     }
@@ -80,6 +95,8 @@ android {
         abortOnError = false
         checkReleaseBuilds = false
     }
+
+    sourceSets.getByName("test").java.srcDir("../yuyu-kit/src/test/kotlin/fixtures")
 
     testOptions {
         unitTests.isReturnDefaultValues = true
@@ -126,6 +143,7 @@ abstract class WriteThirdPartyNotices : DefaultTask() {
 val writeThirdPartyNotices = tasks.register<WriteThirdPartyNotices>("writeThirdPartyNotices") {
     licenseNotice.set(layout.projectDirectory.file("../../../LICENSE-EXCEPTION"))
     notices.from(
+        "src/main/cpp/Peer-LICENSES.txt",
         "src/main/kotlin/com/anzhiyu/yuyucode/android/theme/Hugeicons-LICENSE.txt",
         "src/main/assets/licenses/JetBrainsMono-OFL.txt",
         "src/main/assets/licenses/Outfit-OFL.txt",
@@ -137,6 +155,14 @@ val writeThirdPartyNotices = tasks.register<WriteThirdPartyNotices>("writeThirdP
 }
 
 androidComponents {
+    // The Baseline Profile plugin derives emulator builds from release.
+    finalizeDsl { extension ->
+        extension.buildTypes.forEach { type ->
+            type.ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            if (type.name != "release") type.ndk.abiFilters += listOf("x86", "x86_64")
+        }
+    }
+
     onVariants { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(writeThirdPartyNotices, WriteThirdPartyNotices::outputDir)
     }

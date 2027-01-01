@@ -51,6 +51,7 @@ export function launch(parts = {}, abilityParts = {}) {
     notificationController: {}, updateSessionCard() {},
     closedShareSheet: () => ({}), deviceCache: () => null, botAvatarImageStore: {}, artifactTitles: {},
     themeStore: { attachUIContext() {}, initialize() {} }, instanceStore: { activePolicy: () => ({}) },
+    securityLock: { isLocked: false },
     appUpdateStore: { checkForUpdates() {} }, $rawfile: () => '', ...parts,
   });
   const page = Object.assign(new Index.struct(), {

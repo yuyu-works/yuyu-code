@@ -1669,6 +1669,7 @@
     "proxy": {
       "name": "Network proxy",
       "description": "For agents, npx and updates.",
+      "catalogDescription": "For agents, npx and updates. Use \"off\" for no proxy, \"\" to follow the environment and system settings, or a proxy URL without credentials.",
       "keywords": "http https network browser built-in browser system environment",
       "useEnvironment": "Environment & system",
       "off": "No proxy",
@@ -1729,6 +1730,14 @@
       "start": "Start recording",
       "recording": "Recording…",
       "stop": "Stop and report"
+    },
+    "perfRecord": {
+      "name": "Record performance",
+      "description": "Samples frame rate, event loop, and switching latency locally for up to 30 minutes; no restart, no debug ports, no prompts or code, and never uploaded automatically.",
+      "keywords": "performance perf stutter lag slow freeze profile frame latency",
+      "start": "Start recording",
+      "stop": "Stop and report",
+      "includedInSteps": "Included with step recording"
     },
     "logs": {
       "name": "Logs",
@@ -2077,8 +2086,8 @@
         "trigger": "Token count before {{harness}} compacts (Auto lets it decide). Project settings win; applies next session.",
         "percent": "Context share before {{harness}} compacts (Auto lets it decide). Project settings win; applies next session.",
         "reserve": "Tokens {{harness}} keeps free before compacting (Auto lets it decide). Project settings win; applies next session.",
-        "kettuThreshold": "Automatically send /compact after a turn once context reaches this share (default 85%).",
-        "kettuIdle": "Context usage at which Kettu sends /compact while a session is idle (defaults to 85%). Turn off to stop Kettu from compacting on its own. This is separate from agy’s own compaction."
+        "kettuThreshold": "Optionally send /compact after a turn once context reaches this share (off by default; Antigravity manages compaction on its own).",
+        "kettuIdle": "Optionally send /compact when the session is idle and context reaches this share. Off by default. Antigravity manages its own compaction separately."
       },
       "off": "Off",
       "older": "The version on {{host}} does not support this setting.",
@@ -4289,6 +4298,26 @@
       "name_web": "The host’s name",
       "description": "What your devices show for it."
     },
+    "readiness": {
+      "group": "When you’re away",
+      "connected": "You can connect while this computer is on and someone has signed in.",
+      "checking": "Checking…",
+      "unknown": "Couldn’t check",
+      "login": "Open Yuyu Code automatically at login",
+      "pending": "Waiting for approval in System Settings.",
+      "approve": "Approve in System Settings",
+      "turnOn": "Turn on",
+      "sleep": "Keep this computer awake when idle",
+      "pluggedIn": "Keep awake when plugged in",
+      "go": "Go to setting",
+      "manual": "Things to check yourself",
+      "macPower": "Look in System Settings › Energy for automatic startup after a power failure, if your Mac supports it.",
+      "fileVault": "With FileVault on, someone needs to enter a password on this Mac after a restart before Yuyu Code can open.",
+      "macLid": "Closing the lid puts your Mac to sleep.",
+      "windowsPower": "Check the BIOS for automatic startup after a power failure.",
+      "signIn": "After a restart, someone needs to sign in before Yuyu Code can open.",
+      "windowsLid": "Check Control Panel › Power Options to see what closing the lid does."
+    },
     "remoteDesktop": {
       "group": "Remote Desktop",
       "name": "Allow remote control of this computer",
@@ -4311,7 +4340,7 @@
       },
       "quality": {
         "name": "Picture quality",
-        "description": "What a new connection starts with. It can be changed while connected.",
+        "description": "Used when the viewer hasn’t chosen a picture quality for this computer.",
         "keywords": "remote desktop quality smooth sharp resolution",
         "smooth": "Smooth",
         "auto": "Auto",
@@ -4340,7 +4369,7 @@
       },
       "clipboard": {
         "name": "Share the clipboard",
-        "description": "Text copied here or on the device that controls this computer can be pasted on the other. Text a password manager marks as private stays where it is.",
+        "description": "Paste text in either direction, and images on supported devices. You can also paste and drag files between computers. Text a password manager marks as private stays where it is.",
         "keywords": "remote desktop clipboard copy paste text sync"
       },
       "modifiers": {
@@ -5607,6 +5636,7 @@
     "errors": {
       "secret": "This looks like it holds a secret, such as a key or a password. Memory never keeps those.",
       "full": "This memory is full. Delete some entries first.",
+      "stale": "This entry changed or was deleted elsewhere. Copy your draft before reopening the entry.",
       "changed": "The memory changed after this write, so it stays as it is.",
       "gone": "This write can no longer be undone.",
       "off": "Memory is turned off.",
@@ -6985,11 +7015,12 @@
         "kind": {
           "automatic": "Before an automatic sync",
           "manual": "Before a sync you started",
+          "rollback": "Before restore",
           "approval": "Before approved items were installed"
         },
         "close": "Close",
         "confirmRestoreTitle": "Restore this local snapshot?",
-        "confirmRestoreDesc": "Reverts this computer to its state in “{{kind}}” and overwrites current local changes. With automatic sync on, restored content may sync to other computers.",
+        "confirmRestoreDesc": "Restoring “{{kind}}” will replace or remove the affected items on this computer. You can recover saved content from the “Before restore” snapshot, while items with keys and attachments the snapshot can’t save will stay in place. If automatic sync is on, these changes and deletions may also sync to your other computers.",
         "confirmRestoreAction": "Restore"
       }
     },
@@ -7349,6 +7380,24 @@
       "autoClearFooterWithSize": "Migrator cache is cleared automatically when finished ({{size}})",
       "confirmMigration": "Confirm migration",
       "applyFailedTitle": "Migration failed",
+      "applyingTitle": "Migrating from {{tool}}",
+      "applyingSubtitle": "Importing the selected items. Source folders stay untouched.",
+      "cancellingSubtitle": "Stopping migration after the current item finishes…",
+      "applyingPhaseProjects": "Adding projects…",
+      "applyingPhaseSessions": "Importing sessions…",
+      "applyingPhaseBots": "Creating standalone Bots…",
+      "applyingPhaseScripts": "Saving repo init scripts…",
+      "applyingPhaseCleanup": "Finishing up…",
+      "cancellingPhase": "Stopping remaining queue…",
+      "applyCounter": "{{processed}} / {{total}}",
+      "applyingImportedLabel": "Imported",
+      "applyingSkippedLabel": "Already imported",
+      "applyingFailedLabel": "Could not import",
+      "applyingFooterNote": "Items already imported are kept if you cancel",
+      "cancellingFooterNote": "Stopping after current item…",
+      "cancellingButton": "Stopping…",
+      "cancelledTitle": "Migration from {{tool}} stopped",
+      "cancelledSubtitle": "Stopped before finishing. Items already imported were kept.",
       "doneTitle": "Migration from {{tool}} complete",
       "doneSubtitle": "Selected data has been imported into Kettu.",
       "doneSubtitleCacheCleared": "Selected data imported and local migrator cache cleared.",

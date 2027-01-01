@@ -106,6 +106,8 @@ export interface TransferAttempt {
 
 export interface TransferRunOptions {
   signal?: AbortSignal
+  /** Asked for after a try that failed, so what is wrong on this computer is said as it is. */
+  retry?: boolean
   /** Has a connection through a relay ready; without it a transfer keeps to what it gets. */
   readyRelay?(signal: AbortSignal): Promise<void>
   /** The connection an attempt runs on. */

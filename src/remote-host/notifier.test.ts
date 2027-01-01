@@ -1176,6 +1176,56 @@ describe('Notifier away catch-up window and stale alert guards', () => {
     vi.useRealTimers()
   })
 
+  it.each([5, 10])('keeps the newer inbox alert when reading the first after %i ms', (delay) => {
+    vi.useFakeTimers()
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [makeDevice()],
+      showing: () => false,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+    const post = (inboxItemId: string) =>
+      notifier.attention({
+        kind: 'turn-ended',
+        sessionId: 's1',
+        inboxItemId,
+        title: 'Build',
+        body: 'Finished',
+        inFront: false,
+        devices: [],
+      })
+    post('a')
+    vi.advanceTimersByTime(10)
+    post('b')
+    vi.advanceTimersByTime(delay)
+    notifier.seen('s1', 'a')
+    if (delay === 5) {
+      vi.advanceTimersByTime(4)
+      expect(jobs.filter((job) => job.type === 'alert')).toHaveLength(1)
+      vi.advanceTimersByTime(1)
+    }
+    const alerts = jobs.filter((job) => job.type === 'alert')
+    expect(alerts).toHaveLength(2)
+    expect(notifier.isJobValid(alerts[1]!)).toBe(true)
+    expect(jobs.find((job) => job.type === 'background')).toMatchObject({
+      event: { kind: 'withdraw', sessionId: 's1', inboxItemId: 'a' },
+    })
+    notifier.seen('s1', 'b')
+    expect(notifier.isJobValid(alerts[1]!)).toBe(false)
+    expect(jobs.at(-1)).toMatchObject({ event: { kind: 'withdraw', inboxItemId: 'b' } })
+    post('c')
+    vi.advanceTimersByTime(10)
+    const last = jobs.at(-1)!
+    notifier.seen('s1')
+    expect(notifier.isJobValid(last)).toBe(false)
+    expect(jobs.at(-1)).toMatchObject({
+      type: 'background',
+      event: { kind: 'withdraw', sessionId: 's1' },
+    })
+    expect(jobs.at(-1)).not.toHaveProperty('event.inboxItemId')
+  })
+
   it('replays recent unseen turn-ended notices within the 5-minute handoff window with original occurredAt', () => {
     vi.useFakeTimers()
     const start = 1_762_560_000_000

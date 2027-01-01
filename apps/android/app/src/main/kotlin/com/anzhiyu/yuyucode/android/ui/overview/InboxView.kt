@@ -86,6 +86,7 @@ import com.anzhiyu.yuyucode.android.ui.teams.WaitingDeviceMark
 import com.anzhiyu.yuyucode.android.ui.teams.devicesToApprove
 import com.anzhiyu.yuyucode.android.ui.teams.title
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
+import com.anzhiyu.yuyucode.kit.model.isAgentInboxDeferred
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxSenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
@@ -96,6 +97,7 @@ import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.teams.TeamDeviceKind
 import kotlinx.coroutines.delay
+import kotlin.math.ceil
 
 /** One destination across notification, widget, deep-link and in-app request formats. */
 internal data class InboxTarget(
@@ -180,18 +182,55 @@ internal fun resolveInboxTarget(
     return matches.firstOrNull()?.key
 }
 
-/** A muted or deferred question is still answerable when the user opens its thread. */
+private val AgentInboxItem.isOpenChoice: Boolean
+    get() = status == AgentInboxStatus.OPEN && !options.isNullOrEmpty() &&
+        (kind == AgentInboxKind.DEFAULT_CHOSEN || kind == AgentInboxKind.FAILED || kind == AgentInboxKind.REPORT)
+
+/** Muting or deferring a message does not remove its actions. */
 internal fun InboxSenderThread.opensBotChat(): Boolean =
     sender.kind == AgentInboxSenderKind.BOT && allItems.none {
-        it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN
+        it.isOpenChoice || (it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN)
     }
 
 /** Keep a waiting hand-off reachable when the same sender posts a later status report. */
-internal fun InboxSenderThread.waitingMessage(nowMs: Long): AgentInboxItem? {
+internal fun InboxSenderThread.waitingMessage(nowMs: Long, state: HostUiState? = null): AgentInboxItem? {
     if (isMuted) return null
     return allItems.firstOrNull {
-        it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN && (it.laterAtMs ?: 0) <= nowMs
+        it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN &&
+            !isAgentInboxDeferred(it, nowMs, state?.clockOffsetMs ?: 0L)
     }
+}
+
+/** How many senders wait on the user at [nowMs], and how many of the others have something unread. */
+internal fun List<InboxSenderThread>.inboxCounts(nowMs: Long, states: Map<String, HostUiState>): Pair<Int, Int> {
+    val (waiting, others) = filter { !it.isMuted }.partition { it.waitingMessage(nowMs, states[it.hostId]) != null }
+    return waiting.size to others.count { thread -> thread.allItems.any { it.unread } }
+}
+
+private const val INBOX_CLOCK_MS = 30_000L
+
+/** How long the Inbox may go by [nowMs]: half a minute, or less when a message put off is due before. */
+internal fun AgentInboxStoreState.clockStepMs(nowMs: Long, clockOffsets: Map<String, Long>): Long =
+    byKey.values.minOfOrNull { (hostId, item) ->
+        val offset = clockOffsets[hostId] ?: 0L
+        if (!isAgentInboxDeferred(item, nowMs, offset)) INBOX_CLOCK_MS
+        else ceil((item.laterAt ?: 0.0) + offset - nowMs).toLong().coerceAtMost(INBOX_CLOCK_MS)
+    } ?: INBOX_CLOCK_MS
+
+/** The time the Inbox and its badge both go by, so a message put off comes back in both at once. */
+@Composable
+internal fun rememberInboxNow(inbox: AgentInboxStoreState, states: Map<String, HostUiState>): Long {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val foreground = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val clockOffsets = states.mapValues { it.value.clockOffsetMs }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(foreground, inbox, clockOffsets) {
+        while (foreground) {
+            now = System.currentTimeMillis()
+            delay(inbox.clockStepMs(now, clockOffsets))
+        }
+    }
+    return now
 }
 
 internal fun OverviewReviewItem.target(): InboxTarget = when (this) {
@@ -270,16 +309,10 @@ internal fun InboxView(
     val foreground = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
     val connections = hostPairs.filter { it.second.linkVisual == HostLinkVisual.Online }
         .map { it.first.id to it.second.connectionEpoch }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val now = rememberInboxNow(inbox, states)
     var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(foreground, connections) {
         if (foreground) app.agentInbox.loadAll(hosts)
-    }
-    LaunchedEffect(foreground) {
-        while (foreground) {
-            now = System.currentTimeMillis()
-            delay(30_000L)
-        }
     }
 
     val team = app.devicesToApprove(now)
@@ -306,7 +339,8 @@ internal fun InboxView(
             val (host, state) = byId[thread.hostId] ?: return@flatMap emptyList()
             thread.allItems.map { message ->
                 OverviewReviewItem.InboxMessage(
-                    "inbox:${host.id}/${message.id}", message, host, state, (message.laterAtMs ?: 0) > now,
+                    "inbox:${host.id}/${message.id}", message, host, state,
+                    isAgentInboxDeferred(message, now, state.clockOffsetMs),
                 )
             }
         }
@@ -340,6 +374,17 @@ internal fun InboxView(
         }
     }
     val selected = (requests + allMessages).firstOrNull { it.key == selectedKey }
+    // A link can name a request that is over by now. Its session shows what became of it.
+    val readSessions by app.requests.answerSessions.collectAsState()
+    val ended = remember(initial, requested, selected, states, snapshot, readSessions) {
+        val host = hostId?.let(app::hostById)
+        initial && requested == null && selected == null && host != null && !sessionId.isNullOrBlank() &&
+            parentId?.startsWith("request:") == true &&
+            app.requests.hasEnded(host, sessionId, parentId.substringAfter(':'))
+    }
+    LaunchedEffect(ended) {
+        if (ended && hostId != null && sessionId != null) app.openExternalSession(hostId, sessionId)
+    }
     // Once an answer hides its request, return to the list without opening an unrelated
     // action. A stale external link stays on its missing-item page until dismissed.
     var opened by remember(selectedKey) { mutableStateOf<AnswerableItem?>(null) }
@@ -356,7 +401,8 @@ internal fun InboxView(
     val rows = remember(requests, allMessages, threads, now) {
         val messages = allMessages.associateBy { it.host.id to it.item.id }
         requests + threads.mapNotNull { thread ->
-            val front = thread.waitingMessage(now) ?: thread.latest
+            val front = thread.waitingMessage(now, states[thread.hostId])
+                ?: thread.allItems.firstOrNull { it.isOpenChoice } ?: thread.latest
             messages[thread.hostId to front.id]
         }.sortedBy { it.deferred }
     }
@@ -369,7 +415,7 @@ internal fun InboxView(
         visibleThreads[it.host.id to it.item.effectiveSender]
     }
     val (needsYou, notices) = filtered.partition {
-        it !is OverviewReviewItem.InboxMessage || threadFor(it)?.waitingMessage(now) != null
+        it !is OverviewReviewItem.InboxMessage || threadFor(it)?.waitingMessage(now, it.hostState) != null
     }
     fun isUnread(row: OverviewReviewItem): Boolean = threadFor(row)?.allItems?.any { it.unread } == true
     val (unread, read) = notices.partition(::isUnread)
@@ -380,9 +426,8 @@ internal fun InboxView(
             tracker.reset()
             return@LaunchedEffect
         }
-        // Reading an earlier notification does not expose the latest message's contents.
-        val current = if (selectedThread.latest.id == selected.item.id) selectedThread
-            else selectedThread.copy(latest = selected.item, earlier = emptyList())
+        // The sender menu needs the whole thread, but only the selected message is open.
+        val current = selectedThread.copy(latest = selected.item, earlier = emptyList())
         app.agentInbox.markVisibleSenderRead(selected.host, current, tracker, foreground)
     }
 
@@ -406,13 +451,14 @@ internal fun InboxView(
         if (!parentId.isNullOrBlank()) onBack?.invoke()
     }
     fun open(row: OverviewReviewItem) {
-        val thread = threadFor(row)
-        if (thread != null && thread.opensBotChat() && row.hostState.bot(thread.sender.id) != null) {
-            app.agentInbox.markSenderRead(row.host, thread)
-            onNavigate(AppRoute.BotPage(row.host.id, thread.sender.id))
+        val bot = threadFor(row)?.takeIf { it.opensBotChat() }?.let { row.hostState.bot(it.sender.id) }
+        if (row is OverviewReviewItem.InboxMessage && (bot != null || selectedKey == row.key)) {
+            app.agentInbox.markRead(row.host, row.item.id)
+        }
+        if (bot != null) {
+            onNavigate(AppRoute.BotPage(row.host.id, bot.id))
         } else {
             tracker.reset()
-            if (thread != null && selectedKey == row.key) app.agentInbox.markSenderRead(row.host, thread)
             initial = false
             selectedKey = row.key
         }

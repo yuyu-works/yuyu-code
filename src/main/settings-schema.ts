@@ -21,7 +21,6 @@ import {
   takesStartMode,
 } from '@shared/agents'
 import {
-  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
   AGY_AUTO_COMPACT_SPEC,
   isAgyAutoCompactThreshold,
   takesKettuAutoCompact,
@@ -106,6 +105,7 @@ import {
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
   NEW_SESSION_WORKSPACES,
+  QUESTION_LAYOUTS,
   ONBOARDING_STEPS,
   RUNNING_SENDS,
   SIDEBAR_PAGES,
@@ -203,6 +203,7 @@ import {
   type McpSpec,
   type McpValue,
 } from '@shared/marketplace'
+import { isManualServerId, marketServerSource } from '@shared/market-server-id'
 import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { mcpProjectRevision, type McpSwitchEdit } from '@shared/mcp-server-edit'
 import { withParts } from '@shared/mcp-switch'
@@ -250,7 +251,7 @@ import {
   withConfirmedKeys,
   type KeyTargets,
 } from '@shared/yuyu/mcp-key-targets'
-import { canRestoreServer, checkedRestore, restoreId, type RestoreOptions } from './market-restore'
+import * as marketEdits from './market-restore'
 import { reservedMcpEdit } from './yuyu/mcp-undo'
 import { isAbsolutePath } from '../agent-host/paths'
 import { isAgentInstallLocation } from './agent-install-location'
@@ -1030,6 +1031,7 @@ const SECTION_FIELDS = {
     autoTranslateThoughts: isBoolean,
     promptCacheExpiryNotice: isBoolean,
     promptCacheDropNotice: isBoolean,
+    questionLayout: oneOf(...QUESTION_LAYOUTS),
     guidedQuestions: isBoolean,
     autoHideFloatingBoard: isBoolean,
     restorePromptOnCancel: isBoolean,
@@ -1349,7 +1351,6 @@ const MAX_VALUE_NAME = 128
 const MAX_INPUT_DESCRIPTION = 1000
 // The registry's own pattern for a server's name.
 const REGISTRY_NAME = /^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/
-const MANUAL_ID = /^manual:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // A listing of the Kettu Marketplace, as a kept server's or skill's id.
 const KETTU_ID = /^kettu:[a-z2-7]{10}$/
 // Where a skill from it came from: `@<publisher>/<slug>`.
@@ -1621,7 +1622,8 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
   ]
   const extra = extraKey(raw, allowed, path, strict)
   if (extra) return extra
-  const { id, name, title, source, version, agents, on } = raw
+  const { id, name, title, version, agents, on } = raw
+  const source = marketServerSource(id, raw.source)
   const sourceProblem = oneOf('registry', 'manual', 'kettu', 'plugin')(source, `${path}.source`)
   if (sourceProblem) return sourceProblem
   if (typeof id !== 'string' || id.length > MAX_MARKET_ID) {
@@ -1632,9 +1634,8 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
       return `"${path}.id" must be plugin:, a plugin's id and a server's name`
     }
   } else {
-    const idPattern =
-      source === 'manual' ? MANUAL_ID : source === 'kettu' ? KETTU_ID : REGISTRY_NAME
-    if (!idPattern.test(id)) {
+    const pattern = source === 'kettu' ? KETTU_ID : REGISTRY_NAME
+    if (source === 'manual' ? !isManualServerId(id) : !pattern.test(id)) {
       return source === 'manual'
         ? `"${path}.id" must be manual: and a UUID`
         : source === 'kettu'
@@ -1689,7 +1690,7 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     id,
     name,
     title,
-    source: source as MarketServer['source'],
+    source: (strict ? raw.source : source) as MarketServer['source'],
     ...(importedFrom === undefined ? {} : { importedFrom }),
     ...(importedWith === undefined ? {} : { importedWith }),
     version: version as string | null,
@@ -2015,7 +2016,7 @@ function checkMarketplace(
   path: string,
 ): NonNullable<SettingsPatch['marketplace']> | string {
   if (!isRecord(value)) return `"${path}" must be an object`
-  const edits = ['mcpEdit', 'skillsEdit', 'mcpProjects', 'mcpExpectedRevision']
+  const edits = ['mcpEdit', 'skillsEdit', 'mcpProjects', 'mcpExpectedRevision', 'mcpUndo']
   const allowed = ['mcp', 'skills', 'disabledBuiltinSkills', ...edits]
   const extra = extraKey(value, allowed, path, true)
   if (extra) return extra
@@ -2116,7 +2117,7 @@ function checkMarketplace(
     if (typeof disabled === 'string') return disabled
     checked.disabledBuiltinSkills = disabled
   }
-  return checkedRestore(checked, value.mcpExpectedRevision)
+  return marketEdits.checkedRestore(checked, value.mcpExpectedRevision, value.mcpUndo)
 }
 
 /** The start modes a patch sets: each for an agent that takes one, or null to clear it. */
@@ -2878,7 +2879,7 @@ export function withConfirmedServer(
   return next
 }
 
-export interface MergeOptions extends RestoreOptions {
+export interface MergeOptions extends marketEdits.RestoreOptions {
   /** The plugin service's own patch, which alone may add or drop what a plugin brought. */
   plugins?: boolean
   /** The skill service's own patch, which alone may change which copy a kept skill's files are in. */
@@ -3045,24 +3046,20 @@ export function mergeSettings(
       servers[index] = withParts(server, structuredClone(change))
     }
   }
-  if (patch.marketplace?.mcp) {
-    const marketplace = edit('marketplace')
-    const whole = structuredClone(patch.marketplace.mcp)
-    marketplace.mcp = own ? whole : settledPluginItems(marketplace.mcp, whole)
-  }
   if (patch.marketplace?.skills) {
     const market = edit('marketplace')
     const whole = retainSkillFields(market.skills, patch.marketplace.skills, own || options.synced)
     market.skills = own ? whole : settledPluginItems(market.skills, whole)
   }
-  if (patch.marketplace?.mcpEdit) {
+  for (const update of [patch.marketplace?.mcp, patch.marketplace?.mcpEdit]) {
+    if (!update || !patch.marketplace) continue
     const marketplace = edit('marketplace')
-    if (!canRestoreServer(marketplace.mcp, patch.marketplace, options)) {
+    if (!marketEdits.canRestoreServer(marketplace.mcp, patch.marketplace, options)) {
       throw new SettingsError(t('settings.mcpRestoreChanged'))
     }
     marketplace.mcp = editedList(
       marketplace.mcp,
-      structuredClone(patch.marketplace.mcpEdit),
+      marketEdits.serverEdit(marketplace.mcp, update),
       MAX_MARKET_SERVERS,
       'server',
       own,
@@ -3071,7 +3068,7 @@ export function mergeSettings(
   if ((patch.marketplace?.mcp || patch.marketplace?.mcpEdit) && !options.synced) {
     const marketplace = edit('marketplace')
     marketplace.mcp = marketplace.mcp.map((item) => editedServer(item, current))
-    options.restoreTargets?.(marketplace.mcp, restoreId(patch.marketplace))
+    options.restoreTargets?.(marketplace.mcp, marketEdits.restoreId(patch.marketplace))
   }
   if (patch.marketplace?.skillsEdit) {
     const marketplace = edit('marketplace')
@@ -3138,13 +3135,8 @@ export function mergeSettings(
       if (change?.autoUpdate === true) delete entry.autoUpdate
       if (change?.permissionModes === true) entry.permissionModes = true
       if (change?.permissionModes === false) delete entry.permissionModes
-      if (
-        change?.autoCompactThreshold === null ||
-        change?.autoCompactThreshold === AGY_AUTO_COMPACT_DEFAULT_PERCENT
-      ) {
+      if (change?.autoCompactThreshold === null || change?.autoCompactThreshold === false) {
         delete entry.autoCompactThreshold
-      } else if (change?.autoCompactThreshold === false) {
-        entry.autoCompactThreshold = false
       } else if (typeof change?.autoCompactThreshold === 'number') {
         entry.autoCompactThreshold = change.autoCompactThreshold
       }
@@ -3720,8 +3712,8 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
               ? null
               : `"agents.${harnessId}.autoCompactThreshold" must be false or a whole percent from ${AGY_AUTO_COMPACT_SPEC.min} to ${AGY_AUTO_COMPACT_SPEC.max}`
           if (problem) problems.push(problem)
-          else if (entry.autoCompactThreshold !== AGY_AUTO_COMPACT_DEFAULT_PERCENT) {
-            stored.autoCompactThreshold = entry.autoCompactThreshold as number | false
+          else if (typeof entry.autoCompactThreshold === 'number') {
+            stored.autoCompactThreshold = entry.autoCompactThreshold
           }
         }
         if (Object.keys(stored).length > 0) settings.agents[harnessId] = stored

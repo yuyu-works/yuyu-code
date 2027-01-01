@@ -20,12 +20,13 @@ import {
 import { t } from './i18n'
 import { settingsWithKeyVersions } from './market-key-version'
 import { SettingsStore } from './settings'
-import { applyRemoteSettingsChange } from './settings-call'
+import { applyRemoteSettingsChange, applySettingsChange } from './settings-call'
 import { mergeSettings, validateSettingsPatch } from './settings-schema'
 import { applyIsolatedSettingsPatch } from './sync/settings-apply'
 import { rememberFiles } from './sync/synced-files'
 import type { IdentityCipher } from './remote-identity'
 import { desktopCipher } from './secret-storage'
+import { blockFileWrites, clearBlockedFileWrites } from './testing/block-write'
 
 const TOKEN = 'ghp_0123456789abcdefSECRET'
 const GITHUB = 'https://api.githubcopilot.com\nX-Client: kettu'
@@ -569,6 +570,20 @@ describe('OAuth sign-ins in the key store', () => {
     return { store, keys, waiting }
   }
 
+  it('saves keys for the local bundle id registered by an older client', async () => {
+    const { store, keys } = await duringRecovery()
+    const id = 'local-mcpb:notes-1234abcd'
+    const put: MarketServer[] = [{ ...notes, id, source: 'registry' }]
+    store.update({ marketplace: { mcpEdit: { put } } })
+    expect(store.get().marketplace.mcp).toMatchObject([{ id, source: 'manual' }])
+    await keys.set({ serverId: id, values: { NOTES_TOKEN: TOKEN } })
+    await Promise.all([keys.flush(), store.flush()])
+    const own = keys.contentsForHost()
+    await keys.applySyncSecrets({ mcpValues: { [id]: null }, mcpOauth: { [id]: SIGN_IN } })
+    expect(keys.contentsForHost()).toEqual(own)
+    expect((await load()).values()[id]).toEqual({ NOTES_TOKEN: TOKEN })
+  })
+
   it.each([true, false])(
     'removes only the uninstalled server while settings are missing (Undo in time: %s)',
     async (inTime) => {
@@ -588,6 +603,240 @@ describe('OAuth sign-ins in the key store', () => {
       expect((await load()).contentsForHost()).toEqual(inTime ? both : waiting)
     },
   )
+
+  const removeGithub = { marketplace: { mcpEdit: { remove: [github.id] } } }
+  const put = (server: MarketServer) => ({ marketplace: { mcpEdit: { put: [server] } } })
+  const movedServer: MarketServer = {
+    ...github,
+    spec: { ...github.spec, url: 'https://other.example/mcp' } as MarketServer['spec'],
+  }
+
+  async function unknownServers(
+    now: () => number = Date.now,
+    initial: 'unknown' | 'empty' | 'unapproved' = 'unknown',
+  ) {
+    const path = join(dir, 'settings.json')
+    await writeFile(path, '{}')
+    await rememberFiles(dir)
+    await rm(path)
+    const store = await SettingsStore.load(dir)
+    const values = { [github.id]: { Authorization: TOKEN }, [notes.id]: { NOTES_TOKEN: 'later' } }
+    const keyTargets = { [github.id]: { Authorization: [] } }
+    const data =
+      initial === 'unapproved'
+        ? { version: 2, encrypted: false, contents: { values, keyTargets, oauth: {} } }
+        : { version: 1, encrypted: false, values }
+    await writeFile(marketKeysFile(dir), JSON.stringify(data))
+    const protection = cipher()
+    let unknown = initial === 'unknown'
+    const keys = await MarketKeys.load({
+      file: marketKeysFile(dir),
+      cipher: protection,
+      plainTextAllowed: false,
+      servers: () => (unknown ? null : store.marketServers()),
+      changed: (contents) => pushed.push(contents),
+      log: silent,
+      now,
+    })
+    loaded.push(keys)
+    await keys.flush()
+    unknown = false
+    store.bindMarketKeys(keys)
+    await applySettingsChange(store, put(github))
+    await keys.flush()
+    const reopen = async () => {
+      await store.flush()
+      servers = (await SettingsStore.load(dir)).get().marketplace.mcp
+      const read = await load()
+      await read.flush()
+      return read
+    }
+    return { keys, store, values, protection, reopen }
+  }
+
+  it.each(['unknown', 'empty', 'unapproved'] as const)(
+    'restores legacy inputs after Undo with a partial server list (%s)',
+    async (initial) => {
+      const { store, keys, values, reopen } = await unknownServers(Date.now, initial)
+      await applySettingsChange(store, removeGithub)
+      expect(keys.values()).toEqual({ [notes.id]: values[notes.id] })
+      await applySettingsChange(store, put(github))
+      const again = await reopen()
+      expect(again.values()).toEqual(values)
+      if (initial === 'unapproved') {
+        expect(again.state()[github.id]).toEqual([])
+        return
+      }
+      expect(again.state()[github.id]).toEqual(['Authorization'])
+      expect(again.contentsForHost().keyTargets?.[github.id]?.Authorization).toEqual([
+        'key',
+        GITHUB,
+      ])
+    },
+  )
+
+  it.each(['different spec', 'timeout', 'newer sync'])(
+    'checks the original destination and lifetime on Undo (%s)',
+    async (change) => {
+      let time = 1_000
+      const { keys, store, reopen } = await unknownServers(() => time)
+      await applySettingsChange(store, removeGithub)
+      if (change === 'timeout') time += UNINSTALL_HOLD_MS
+      if (change === 'newer sync') {
+        await keys.applySyncSecrets({
+          mcpValues: { [github.id]: { Authorization: 'new' } },
+          mcpTargets: { [github.id]: { Authorization: [mcpTargetOf(movedServer)] } },
+        })
+      }
+      await applySettingsChange(store, put(change === 'different spec' ? movedServer : github))
+      await keys.flush()
+      const again = await reopen()
+      expect(again.values()[github.id]).toEqual(
+        change === 'newer sync' ? { Authorization: 'new' } : undefined,
+      )
+      expect(again.state()[github.id] ?? []).toEqual([])
+    },
+  )
+
+  it('keeps a legacy input on its earlier target after an edit and Undo', async () => {
+    const { keys, store, reopen } = await unknownServers()
+    await applySettingsChange(store, put(movedServer))
+    const moved = store.get().marketplace.mcp.find((s) => s.id === github.id)!
+    await applySettingsChange(store, removeGithub)
+    await applySettingsChange(store, put(moved))
+    expect(keys.state()[github.id]).toEqual([])
+    const again = await reopen()
+    expect(again.values()[github.id]).toEqual({ Authorization: TOKEN })
+    expect(again.state()[github.id]).toEqual([])
+  })
+
+  it('disables a removal even when the same edit cannot save an Undo', async () => {
+    const { store, keys, protection } = await unknownServers()
+    await applySettingsChange(store, put(notes))
+    await applySettingsChange(store, removeGithub)
+    const edit = { marketplace: { mcpEdit: { put: [github], remove: [notes.id] } } }
+    const encrypt = protection.encrypt
+    protection.encrypt = async () => {
+      throw new Error('private failure')
+    }
+    await expect(applySettingsChange(store, edit)).rejects.toThrow(
+      'MCP input changes could not be saved.',
+    )
+    expect(keys.contentsForHost().values).toEqual({})
+    protection.encrypt = encrypt
+    await applySettingsChange(store, edit)
+    expect(keys.state()).toEqual({ [github.id]: ['Authorization'] })
+    await store.flush()
+  })
+
+  it('warns other devices about a new destination after an explicit removal', async () => {
+    const { keys, store } = await unknownServers()
+    await applySettingsChange(store, removeGithub)
+    await applyRemoteSettingsChange(store, put(movedServer), keys, 'editor', 'darwin')
+    expect(keys.state()[github.id]).toBeUndefined()
+    const patch = { serverId: github.id, values: { Authorization: 'typed' } }
+    await expect(keys.set(patch, 'another')).rejects.toThrow(t('marketKeys.serverChanged'))
+    await expect(keys.set(patch, 'editor')).resolves.toMatchObject({
+      [github.id]: ['Authorization'],
+    })
+    await store.flush()
+  })
+
+  it('tracks a destination change and its editing device during recovery', async () => {
+    const { keys, store } = await unknownServers()
+    const patch = { serverId: github.id, values: { Authorization: 'typed' } }
+    await keys.set(patch)
+    await applyRemoteSettingsChange(store, put(movedServer), keys, 'editor', 'darwin')
+    await expect(keys.set(patch, 'another')).rejects.toThrow(t('marketKeys.serverChanged'))
+    expect(keys.state()[github.id]).toEqual([])
+    await expect(keys.set(patch, 'editor')).resolves.toMatchObject({
+      [github.id]: ['Authorization'],
+    })
+    await store.flush()
+  })
+
+  it.each(['desktop', 'device'])(
+    'waits for Undo to save and retries the identical edit (%s)',
+    async (source) => {
+      const { store, keys, protection, reopen } = await unknownServers()
+      await keys.set({ serverId: github.id, values: { Authorization: 'typed' } })
+      await applySettingsChange(store, removeGithub)
+      await keys.flush()
+      const undo = () =>
+        source === 'desktop'
+          ? applySettingsChange(store, put(github))
+          : applyRemoteSettingsChange(store, put(github), keys, 'phone', 'darwin')
+      pushed = []
+      const encrypt = protection.encrypt
+      protection.encrypt = async () => {
+        throw new Error('private failure')
+      }
+      await expect(undo()).rejects.toThrow('MCP input changes could not be saved.')
+      expect(store.get().marketplace.mcp.map((s) => s.id)).toContain(github.id)
+      expect(keys.values()[github.id]).toBeUndefined()
+      expect(pushed.some((entry) => entry.values[github.id])).toBe(false)
+      protection.encrypt = encrypt
+      await undo()
+      expect(keys.values()[github.id]).toEqual({ Authorization: 'typed' })
+      expect((await reopen()).values()[github.id]).toEqual({ Authorization: 'typed' })
+    },
+  )
+
+  it.each(['desktop', 'device'])(
+    'confirms the server list on Undo and retries the same list on %s',
+    async (source) => {
+      const store = await SettingsStore.load(dir)
+      const keys = await MarketKeys.load({
+        file: marketKeysFile(dir),
+        cipher: cipher(),
+        plainTextAllowed: false,
+        servers: () => store.marketServers(),
+        changed: () => {},
+        log: silent,
+      })
+      loaded.push(keys)
+      store.bindMarketKeys(keys)
+      const saved = vi.spyOn(store, 'flushWritten')
+      await applySettingsChange(store, put(github))
+      expect(saved).not.toHaveBeenCalled()
+      await keys.set({ serverId: github.id, values: { Authorization: 'typed' } })
+      await applySettingsChange(store, removeGithub)
+      await store.flush()
+      const patch = { marketplace: { ...put(github).marketplace, mcpUndo: true } }
+      const undo = async () =>
+        source === 'desktop'
+          ? applySettingsChange(store, patch)
+          : applyRemoteSettingsChange(store, patch, keys, 'phone', 'darwin')
+      blockFileWrites(join(dir, 'settings.json'))
+      try {
+        await expect(undo()).rejects.toThrow('MCP server list could not be saved.')
+        expect(saved).toHaveBeenCalledTimes(1)
+      } finally {
+        clearBlockedFileWrites()
+      }
+      await undo()
+      expect(saved).toHaveBeenCalledTimes(2)
+      servers = (await SettingsStore.load(dir)).get().marketplace.mcp
+      expect(servers.map((s) => s.id)).toContain(github.id)
+      expect((await load()).state()[github.id]).toEqual(['Authorization'])
+    },
+  )
+
+  it('reports a failed uninstall save but stops serving the inputs immediately', async () => {
+    const { store, protection, keys, reopen } = await unknownServers()
+    const encrypt = protection.encrypt
+    protection.encrypt = async () => {
+      throw new Error('private failure')
+    }
+    await expect(applySettingsChange(store, removeGithub)).rejects.toThrow(
+      'MCP input changes could not be saved.',
+    )
+    expect(keys.contentsForHost().values[github.id]).toBeUndefined()
+    expect(pushed.at(-1)?.values[github.id]).toBeUndefined()
+    protection.encrypt = encrypt
+    await applySettingsChange(store, removeGithub)
+    expect((await reopen()).values()[github.id]).toBeUndefined()
+  })
 
   const waitingInputs = (count: number) =>
     Object.fromEntries(
@@ -1400,8 +1649,35 @@ describe('what the values of a server were given for', () => {
     }
     const revision = () =>
       settingsWithKeyVersions(file, 'darwin', keys).mcpServerRevisions![original.id]!
-    return { keys, put, revision }
+    return { keys, put, revision, settings }
   }
+
+  it('accepts a local bundle toggle only at the current server revision', async () => {
+    const id = 'local-mcpb:notes-1234abcd'
+    const first: MarketServer = { ...notes, id, version: '1.0.0' }
+    const { put, revision, settings } = await installed(first)
+    const old = revision()
+    const latest: MarketServer = {
+      ...first,
+      version: '2.0.0',
+      spec: { type: 'stdio', command: 'node', args: ['/v2/index.js'], env: [] },
+      projects: { mode: 'only', paths: [dir] },
+      agents: ['codex'],
+      terminal: false,
+      toolsOff: ['erase'],
+      run: { mode: 'folder', idleMinutes: 8 },
+    }
+    await put(latest)
+    await expect(put({ ...first, on: false }, old)).rejects.toThrow(t('settings.mcpRestoreChanged'))
+    for (const on of [false, true]) {
+      await put({ ...latest, on }, revision())
+      expect(servers).toEqual([{ ...latest, on }])
+    }
+    const last = revision()
+    settings.update({ marketplace: { mcpEdit: { remove: [id] } } })
+    await expect(put(latest, last)).rejects.toThrow(t('settings.mcpRestoreChanged'))
+    expect(servers).toEqual([])
+  })
 
   it('preserves a replacement-only input saved before the phone cancels', async () => {
     const original = at(ONE)

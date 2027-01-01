@@ -1244,14 +1244,46 @@ test('network recovery cancels the old dial and resets backoff', async t => {
   assert.equal(f.link.failures, 0);
 });
 
+for (const reason of ['stopping', 'unavailable', undefined]) {
+  test(`board distinguishes a welcomed host closing (${reason ?? 'transport drop'}) during the next dial`, async t => {
+    const f = await fixture(t);
+    const { store } = openApp();
+    const host = { ...f.host, id: 'h1' };
+    store.connections.set(host.id, f.link);
+    store.syncSelection = () => {};
+    f.link.callbacks.onState = (signal, cause) => store.showHost(host, signal, cause);
+    f.link.callbacks.onRoundMissed = () => store.boardRoundMissed(host.id);
+    let rejectDial;
+    f.dialer.dialDirect = () => new Promise((_, reject) => { rejectDial = reject; });
+    if (reason) await f.rounds[0].send({ type: 'closing', reason });
+    else f.rounds[0].drop();
+    await until(() => rejectDial !== undefined);
+    const status = () => store.boardWork('h1/p').status;
+    assert.equal(f.link.signal, 'reconnecting');
+    assert.equal(status(), reason ? 'lost' : 'connecting');
+    store.hostUpdateTrackersByHost.h1 = { status: { phase: 'restarting' } };
+    assert.equal(status(), 'connecting');
+    delete store.hostUpdateTrackersByHost.h1;
+    rejectDial(new Error('No route'));
+    await until(() => f.link.failures > 0);
+    assert.equal(status(), 'lost');
+    const before = rejectDial;
+    await until(() => rejectDial !== before);
+    assert.equal(status(), 'lost');
+  });
+}
+
 test('the next try is told while the signal still says how the last one ended', async t => {
   const f = await fixture(t);
+  let missed = 0;
+  f.link.callbacks.onRoundMissed = () => { missed++; };
   const dial = f.dialer.dialDirect;
   f.dialer.dialDirect = async () => { throw new Error('No route'); };
   f.rounds[0].drop();
   await until(() => f.link.signal === 'reconnecting');
   f.link.retry();
   await until(() => f.link.signal === 'unreachable');
+  assert.ok(missed > 0);
   assert.ok(f.link.timeToDial > 0 && f.link.timeToDial <= 1000, `tries again in ${f.link.timeToDial} ms`);
 
   f.link.setForeground(false);
@@ -2077,6 +2109,7 @@ test('a new session or a resumed computer that no longer permits a node ends its
     await until(() => f.connections.length === 2);
     assert.ok(f.binding.options.signal.aborted, change);
     assert.equal(f.ends.length, 1);
+    assert.deepEqual(f.ends, [change === 'forgotten' ? 'cut' : 'over'], change);
     if (change === 'forgotten') assert.ok(!f.rounds[1].messages.some(m => m.type === 'rd.cancel'));
     else await until(() => f.rounds[1].messages.some(m => m.type === 'rd.cancel'));
   }
@@ -2098,7 +2131,127 @@ test('resume expiry ends even a direct picture while a new welcome is outstandin
   t.mock.timers.tick(60000);
   assert.ok(f.binding.options.signal.aborted);
   assert.equal(f.ends.length, 1);
+  assert.deepEqual(f.ends, ['cut']);
   f.resume();
+});
+
+function watchDesktop(t, f, selected = true) {
+  const ends = [], welcomes = [];
+  const binding = f.link.desktopConnection(f.host.id, () => {}, why => ends.push(why));
+  if (selected) binding.options.selected('direct');
+  t.after(binding.observe(network => { if (!network) welcomes.push(f.connections.length); }));
+  return { binding, ends, welcomes };
+}
+
+for (const selected of [false, true]) {
+  test('stopping cuts the desktop and starts a fresh control session during ' +
+    (selected ? 'viewing' : 'setup'), async t => {
+    const f = await fixture(t, peerWelcome);
+    const { binding, ends, welcomes } = watchDesktop(t, f, selected);
+    const pending = f.link.send(JSON.stringify({ type: 'request', id: 41, method: 'sessions.prompt', params: {} }));
+    const failed = assert.rejects(pending, /host_restarted/);
+    await until(() => f.rounds[0].requests.length === 1);
+    await f.rounds[0].send({ type: 'closing', reason: 'stopping' });
+    await until(() => f.connections.length === 2);
+    await failed;
+    assert.deepEqual(ends, ['cut']);
+    assert.ok(binding.options.signal.aborted && binding.allowed());
+    assert.equal(f.rounds[1].hello.resume, undefined);
+    assert.equal(f.connections[1].resumed, false);
+    assert.deepEqual(f.rounds[1].requests, []);
+    assert.deepEqual(welcomes, [2]);
+  });
+}
+
+for (const seconds of [59, 61, 120, 301]) {
+  test('desktop recovery keeps the original control resume deadline when online after ' + seconds + ' s', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+    const f = await fixture(t, (_, hello) => hello.resume ?
+      { ...peerWelcome(), resumed: { request: 1 } } : peerWelcome());
+    const { binding, ends, welcomes } = watchDesktop(t, f);
+    const failures = [];
+    const pending = f.link.send(JSON.stringify({ type: 'request', id: 41, method: 'sessions.prompt', params: {} }))
+      .catch(error => { failures.push(error.message); });
+    await until(() => f.rounds[0].requests.length === 1);
+    const dial = f.dialer.dialDirect;
+    f.dialer.dialDirect = async () => { throw new Error('No route'); };
+    f.rounds[0].drop();
+    await until(() => f.link.timeToDial > 0);
+    t.mock.timers.tick(59000);
+    await until(() => f.link.timeToDial > 0);
+    assert.deepEqual(ends, []);
+    assert.deepEqual(failures, []);
+    assert.equal(binding.options.signal.aborted, false);
+    const expired = seconds > 60;
+    if (expired) {
+      // Expire between dials so no in-progress resume can keep a control request alive.
+      t.mock.timers.tick(1000);
+      await relayTurn();
+      assert.deepEqual(failures, ['host_restarted']);
+      assert.deepEqual(ends, ['cut']);
+      assert.ok(binding.options.signal.aborted && binding.allowed());
+      t.mock.timers.tick((seconds - 60) * 1000);
+      await until(() => f.link.timeToDial > 0);
+    }
+    f.dialer.dialDirect = dial;
+    f.link.networkChanged(false);
+    await until(() => f.connections.length === 2);
+    assert.deepEqual(welcomes, [2]);
+    assert.equal(f.connections[1].resumed, !expired);
+    assert.equal(f.rounds[1].hello.resume?.token, expired ? undefined : 'test-token');
+    assert.deepEqual(f.rounds[1].requests, []);
+    assert.deepEqual(ends, expired ? ['cut'] : []);
+    assert.equal(binding.options.signal.aborted, expired);
+    if (!expired) await f.rounds[1].send({ type: 'response', id: 1, result: null });
+    await pending;
+    assert.deepEqual(failures, expired ? ['host_restarted'] : []);
+  });
+}
+
+test('a fresh welcome cuts a surviving direct picture exactly once and allows a new viewer', async t => {
+  const f = await resumableDesktop(t, 'forgotten', 'direct');
+  const notices = [];
+  t.after(f.binding.observe(network => notices.push(network)));
+  assert.equal(f.rounds[1].hello.resume.token, 'test-token');
+  f.resume();
+  await until(() => f.connections.length === 2);
+  assert.equal(f.connections[1].resumed, false);
+  assert.deepEqual(f.ends, ['cut']);
+  assert.deepEqual(notices, [false]);
+  assert.ok(f.binding.options.signal.aborted && f.binding.allowed());
+  const next = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  f.binding.dispose();
+  assert.equal(next.options.signal.aborted, false);
+  next.dispose();
+  assert.deepEqual(f.ends, ['cut']);
+});
+
+test('turning off remote access or expiring a pairing ends the desktop even if control reconnects', async t => {
+  for (const reason of ['remote_off', 'expired']) {
+    const f = await fixture(t, peerWelcome);
+    const { ends, binding } = watchDesktop(t, f);
+    await f.rounds[0].send({ type: 'closing', reason });
+    await until(() => f.connections.length === 2);
+    assert.deepEqual(ends, ['over'], reason);
+    assert.ok(binding.options.signal.aborted);
+    assert.equal(f.rounds[1].hello.resume, undefined);
+  }
+});
+
+test('removing a device ends the desktop and prevents redial even after a network change', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t, peerWelcome);
+  const { ends, binding, welcomes } = watchDesktop(t, f);
+  await f.rounds[0].send({ type: 'closing', reason: 'removed' });
+  await until(() => f.link.signal === 'unreachable');
+  f.link.networkChanged(false);
+  t.mock.timers.tick(301000);
+  await relayTurn();
+  assert.deepEqual(ends, ['over']);
+  assert.ok(binding.options.signal.aborted && !binding.allowed());
+  assert.deepEqual(welcomes, []);
+  assert.equal(f.link.timeToDial, null);
+  assert.equal(f.rounds.length, 1);
 });
 
 test('failed punches belong to one network and a late attempt cannot blame a new one', async t => {
@@ -4035,4 +4188,200 @@ test('a project share import pauses between upload chunks on lock and resumes th
   assert.equal(store.hasSharedDraft('share-pdf'), true);
   assert.deepEqual(routes, [['h1', '/p', 'share-pdf']]);
   assert.equal(store.sharedDraftForDiscard('share-pdf').attachments[0].id, 'up-pdf-1');
+});
+
+async function groupProbe(t, overrides = {}) {
+  const f = await linkedApp(t, overrides);
+  const { store, link, connection, peer } = f;
+  Object.defineProperties(connection, {
+    connectionGeneration: { get: () => link.connectionGeneration },
+    welcomeGeneration: { configurable: true, get: () => link.welcomeGeneration },
+  });
+  delete store.receiveUpdate;
+  for (const name of ['refreshBotTargets', 'refreshBotGroups', 'refreshHostBotMeta', 'loadBotAvatar',
+    'loadBotAvatars', 'flushOfflineBotShares']) store[name] = async () => {};
+  const channel = { channelKey: 'tg', chatId: 'room' };
+  const bot = { id: 'b1', name: 'Helper', handle: 'helper', agentId: 'codex', createdAt: 1, updatedAt: 1,
+    chats: [{ id: 'active', kind: 'channel', sessionId: 's', channel },
+      { id: 'empty', kind: 'channel', channel: { ...channel, chatId: 'new' } },
+      { id: 'main', kind: 'main', sessionId: 'one' }] };
+  store.findSession = id => ({ id, hostId: 'h1', origin: 'bot_main', bot: { botId: 'b1' } });
+  store.getThread = () => ({ status: 'idle' });
+  store.isLive = () => true;
+  const wait = async method => {
+    await until(() => peer.requests.some(req => req.method === method));
+    return peer.requests.find(req => req.method === method);
+  };
+  const reply = (req, result) => peer.send({ type: 'response', id: req.id, result });
+  const probe = async () => {
+    const before = link.connectionGeneration;
+    const welcome = link.welcomeGeneration;
+    const start = peer.messages.length;
+    link.networkChanged(false);
+    await until(() => peer.messages.slice(start).some(m => m.type === 'ping'));
+    await peer.send({ type: 'ping' });
+    await until(() => peer.messages.slice(start).some(m => m.type === 'pong'));
+    assert.ok(link.connectionGeneration > before);
+    assert.equal(link.welcomeGeneration, welcome);
+    assert.equal(f.connections.length, 1);
+  };
+  const read = async during => {
+    const pending = store.refreshBots('h1');
+    const req = await wait('bots.list');
+    if (during) await probe();
+    await reply(req, { bots: [bot], requests: [], channels: [] });
+    await pending;
+  };
+  return { ...f, bot, wait, reply, probe, read };
+}
+
+test('successful network probe without a second welcome keeps group and direct sends available', async t => {
+  const { store, bot, probe, read, wait, reply, peer } = await groupProbe(t);
+  await read(false);
+  assert.equal(store.hasCurrentBotList('h1'), true);
+  assert.equal(store.canSend('h1/s'), true);
+  await probe();
+  assert.equal(store.canSend('h1/one'), true);
+  assert.equal(store.canSend('h1/s'), true);
+  assert.equal(store.hasCurrentBotList('h1'), true);
+  const first = store.sendBotChat('h1', 'b1', 'empty', 'Go');
+  const send = await wait('bots.sendChat');
+  assert.equal(send.params.chatId, 'empty');
+  await reply(send, { bot, sessionId: 'created' });
+  assert.equal((await first).sessionId, 'created');
+  assert.equal(peer.requests.filter(req => req.method === 'bots.list').length, 1);
+  assert.equal(peer.requests.filter(req => req.method === 'bots.sendChat').length, 1);
+});
+
+test('a successful probe during a Bot list read keeps its result and ready state', async t => {
+  const { store, read } = await groupProbe(t);
+  await read(true);
+  assert.equal(store.hasCurrentBotList('h1'), true);
+  assert.equal(store.homeListReads['h1/bots'], 'ready');
+});
+
+test('a successful probe keeps a clock sample and accepts a pending calibration', async t => {
+  const { store, client, wait, probe, reply } = await groupProbe(t);
+  store.takeHostClock('h1', Date.now() + 7200000);
+  const read = client.call(client.wire.readClock('s'));
+  const req = await wait('sessions.snapshot');
+  await probe();
+  const live = store.hostClockNow('h1');
+  await reply(req, { hostNow: Date.now() - 7200000 });
+  await read;
+  assert.ok(live > Date.now() + 7100000);
+  assert.ok(store.hostClockNow('h1') < Date.now() - 7100000);
+});
+
+test('a late group send receipt after a new welcome cannot rewrite the current Bot', async t => {
+  const { store, bot, read, wait, reply, connection, link } = await groupProbe(t);
+  await read(false);
+  const first = store.sendBotChat('h1', 'b1', 'empty', 'Go');
+  const send = await wait('bots.sendChat');
+  Object.defineProperty(connection, 'welcomeGeneration', { value: link.welcomeGeneration + 1 });
+  store.bots = [parseBotView({ ...bot, name: 'new' }, 'h1')];
+  await reply(send, { bot, sessionId: 'created' });
+  assert.equal((await first).sessionId, 'created');
+  assert.equal(store.bots[0].name, 'new');
+  assert.equal(store.hasCurrentBotList('h1'), false);
+});
+
+test('a shared welcome number cannot carry Bot permissions or clock samples across accounts or clients', async t => {
+  const { store, client, read } = await groupProbe(t);
+  await read(false);
+  store.takeHostClock('h1', Date.now() + 7200000);
+  const check = () => {
+    assert.equal(store.hasCurrentBotList('h1'), false);
+    assert.equal(store.canSend('h1/s'), false);
+    assert.equal(store.canSend('h1/one'), true);
+    assert.ok(Math.abs(store.hostClockNow('h1') - Date.now()) < 1000);
+  };
+  store.clients.set('h1', new HostSessions('h1', 'Other', async () => {}, () => {}));
+  check();
+  store.clients.get('h1').close();
+  store.clients.set('h1', client);
+  store.accountConnectionEpoch++;
+  check();
+});
+
+async function retainedGroup(t) {
+  const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 0 };
+  const f = await groupProbe(t, { accountSession, relayRegions: { accountChanged() {} } });
+  const { store, peer, link, connection, bot, reply } = f;
+  connection.accountChanged = () => link.accountChanged();
+  store.botShareQueue = () => ({ accountChanged() {} });
+  store.closePairingSheet = store.refreshDevices = () => {};
+  const calls = method => peer.requests.filter(req => req.method === method);
+  const change = id => {
+    accountSession.sessionGeneration++;
+    accountSession.state = id ? { status: 'signedIn', reading: { account: { id } } } : { status: 'signedOut' };
+    store.accountChanged();
+  };
+  const finish = async (n, name) => {
+    await until(() => calls('bots.list').length >= n);
+    await reply(calls('bots.list')[n - 1], { bots: [{ ...bot, name }], requests: [], channels: [] });
+    await until(() => store.homeListReads['h1/bots'] === 'ready');
+    assert.equal(store.hasCurrentBotList('h1'), true);
+    assert.equal(store.bots[0].name, name);
+  };
+  return { ...f, calls, change, finish };
+}
+
+test('retained direct groups reload once on sign-in, sign-out and a different account', async t => {
+  const { store, read, change, finish, calls, reply, link, probe } = await retainedGroup(t);
+  await read(false);
+  const welcome = link.welcomeGeneration;
+  let n = 1;
+  for (const account of ['A', undefined, 'B']) {
+    change(account);
+    n++;
+    assert.equal(store.homeListReads['h1/bots'], 'reading');
+    assert.equal(store.canSend('h1/s'), false);
+    store.accountChanged();
+    await finish(n, account ?? 'signed out');
+    assert.equal(store.canSend('h1/s'), true);
+    const first = store.sendBotChat('h1', 'b1', 'empty', 'Check');
+    await until(() => calls('bots.sendChat').length === n - 1);
+    await reply(calls('bots.sendChat').at(-1), { sessionId: 'created', bot: store.bots[0] });
+    assert.equal((await first).sessionId, 'created');
+    assert.equal(link.welcomeGeneration, welcome);
+    assert.equal(calls('bots.list').length, n);
+  }
+  await probe();
+  assert.equal(calls('bots.list').length, 4);
+  assert.equal(store.canSend('h1/s'), true);
+});
+
+test('retained direct groups replace an unfinished first list when signing in', async t => {
+  const { store, calls, change, finish, reply, bot } = await retainedGroup(t);
+  const original = store.refreshBots('h1');
+  await until(() => calls('bots.list').length === 1);
+  change('A');
+  await until(() => calls('bots.list').length === 2);
+  await reply(calls('bots.list')[0], { bots: [bot], requests: [], channels: [] });
+  await original;
+  assert.equal(store.hasCurrentBotList('h1'), false);
+  assert.equal(store.homeListReads['h1/bots'], 'reading');
+  assert.equal(calls('bots.list').length, 2);
+  await finish(2, 'current');
+  assert.equal(store.canSend('h1/s'), true);
+});
+
+test('retained direct groups expose a failed reload and skip another account’s computer', async t => {
+  const { store, read, change, calls, peer, finish } = await retainedGroup(t);
+  await read(false);
+  change('A');
+  assert.equal(store.homeListReads['h1/bots'], 'reading');
+  await until(() => calls('bots.list').length === 2);
+  await peer.send({ type: 'error', id: calls('bots.list')[1].id, error: { code: 'busy', message: 'Retry' } });
+  await until(() => store.homeListReads['h1/bots'] === 'failed');
+  assert.equal(store.canSend('h1/s'), false);
+  const retry = store.refreshBots('h1');
+  await finish(3, 'retry');
+  await retry;
+  assert.equal(store.canSend('h1/s'), true);
+  store.savedHosts.get('h1').account = 'A';
+  change('B');
+  await delay(5);
+  assert.equal(calls('bots.list').length, 3);
 });

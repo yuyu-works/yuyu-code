@@ -381,6 +381,9 @@ data class HostProviderBalance(
     val error: String? = null,
     val limit: Double? = null,
     val unlimited: Boolean? = null,
+    val scope: String? = null,
+    val accountId: String? = null,
+    @kotlinx.serialization.Transient val phoneRefreshFailed: Boolean = false,
 )
 
 @Serializable
@@ -486,7 +489,18 @@ data class ProviderPreset(
     val description: String? = null,
     val zhDescription: String? = null,
     val modelKeywords: List<String>? = null,
+    val consoleName: String? = null,
+    val zhConsoleName: String? = null,
 ) {
+    fun displayName(chinese: Boolean): String =
+        if (chinese && !zhName.isNullOrEmpty()) zhName else name
+
+    fun displayDescription(chinese: Boolean): String? =
+        if (chinese && !zhDescription.isNullOrEmpty()) zhDescription else description
+
+    fun displayConsoleName(chinese: Boolean): String =
+        if (chinese) zhConsoleName.orEmpty().ifEmpty { displayName(true) } else consoleName.orEmpty().ifEmpty { name }
+
     /** Matches preset name, localized name, id, description, `modelKeywords`, or listed models. */
     fun matchesSearch(query: String): Boolean {
         val needle = query.trim().lowercase()
@@ -503,6 +517,17 @@ data class ProviderPreset(
         return models.any { model ->
             model.id.lowercase().contains(needle) || model.name?.lowercase()?.contains(needle) == true
         }
+    }
+}
+
+/** Separate Latin letters and digits from the surrounding Chinese sentence. */
+fun consoleInText(name: String, chinese: Boolean): String {
+    if (!chinese || name.isEmpty()) return name
+    fun Char.needsSpace() = this in 'A'..'Z' || this in 'a'..'z' || this in '0'..'9'
+    return buildString {
+        if (name.first().needsSpace()) append(' ')
+        append(name)
+        if (name.last().needsSpace()) append(' ')
     }
 }
 

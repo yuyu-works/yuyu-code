@@ -1,8 +1,13 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
-import { swarmApprovalWords, type SwarmPendingApproval, type SwarmSnapshot } from '@shared/swarm'
+import {
+  swarmApprovalWords,
+  swarmMemberKey,
+  type SwarmPendingApproval,
+  type SwarmSnapshot,
+} from '@shared/swarm'
 import { commandOf, filesOf } from '@shared/asked-text'
 import { parseJsonToolInput } from '@shared/mcp-call'
 import { textWidth } from '@shared/text-width'
@@ -19,6 +24,7 @@ import { toast } from '@renderer/components/ui/toast'
 import {
   entryToInboxItem,
   isEntryWaiting,
+  isHostRequestsBucketFresh,
   isReplicaFresh,
   isTruncatedRawInput,
   permissionRiskOf,
@@ -31,7 +37,10 @@ import {
 import { isRealCommandInput, unshownRawParams } from '@renderer/features/session/entries/raw-params'
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import {
+  dismissStaleRequest,
+  fetchMemberRequests,
   refreshSessionRequests,
+  isDismissed,
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
 import {
@@ -40,12 +49,12 @@ import {
   respondToPermission,
   toolLabel,
 } from '@renderer/features/session/entries/helpers'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { toolTitle } from '@renderer/lib/host-words'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { resolveMemberSessionId } from './swarm-model'
+import { subscribeSwarmCoordinator } from './use-swarm'
 
 interface MemberSessionBinding {
   memberName: string
@@ -56,8 +65,6 @@ interface MemberSessionBinding {
   turnStartedAt: number | null
   activityText: string | null
 }
-
-const inFlightRequests = new Map<string, string>()
 
 const SWARM_POPOVER_MAX_WIDTH = 200
 const MUTATING_TOOL_KINDS = new Set<ToolKind>(['edit', 'delete', 'move'])
@@ -216,40 +223,28 @@ function extractEntryApproval(
   }
 }
 
-function fetchMemberRequests(sessionId: string, signature: string, version: number): void {
-  if (inFlightRequests.get(sessionId) === signature) return
-  inFlightRequests.set(sessionId, signature)
-  void host('sessions.requests', { sessionId })
-    .then((result) => {
-      if (inFlightRequests.get(sessionId) !== signature) return
-      const suggestions = result.suggestions ?? []
-      const receive = useSuggestionsStore.getState().receive
-      for (const suggestion of suggestions) receive(suggestion)
-      useInboxRequestsStore.getState().setBucket(sessionId, {
-        signature,
-        version,
-        entries: result.entries,
-        askedAt: result.askedAt ?? {},
-        suggestions,
-        loaded: true,
-        error: null,
-      })
-    })
-    .catch((caught: unknown) => {
-      if (inFlightRequests.get(sessionId) !== signature) return
-      useInboxRequestsStore.getState().setBucket(sessionId, {
-        signature,
-        version,
-        entries: [],
-        askedAt: {},
-        suggestions: [],
-        loaded: true,
-        error: errorMessage(caught),
-      })
-    })
-    .finally(() => {
-      if (inFlightRequests.get(sessionId) === signature) inFlightRequests.delete(sessionId)
-    })
+function memberBindings(
+  coordinatorId: string,
+  snapshot: SwarmSnapshot | null | undefined,
+  byId: ReturnType<typeof useSessionsStore.getState>['byId'],
+) {
+  const { replicas } = useThreadsStore.getState()
+  const bindings = new Map<string, string | null>()
+  const names = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const member of snapshot?.members ?? []) {
+    // A stopped member's posts can still occupy the same lane.
+    const key = swarmMemberKey(member.name)
+    if (names.has(key)) duplicates.add(key)
+    names.add(key)
+    if (!key || member.state === 'killed') continue
+    const id = resolveMemberSessionId(member, coordinatorId, byId, replicas)
+    if (id) bindings.set(id, bindings.has(id) ? null : member.name)
+  }
+  for (const [id, name] of bindings) {
+    if (!name || duplicates.has(swarmMemberKey(name))) bindings.delete(id)
+  }
+  return bindings
 }
 
 /**
@@ -266,35 +261,16 @@ export function useSwarmApprovals(
   const { t, i18n } = useTranslation('session')
 
   // Store flat `memberName\0sessionId` primitives so `useShallow` stays referentially stable.
-  const bindingPairs = useSessionsStore(
-    useShallow((s): string[] => {
-      if (!coordinatorSessionId) return []
-      const out: string[] = []
-      const seenSessionIds = new Set<string>()
-      const addBinding = (memberName: string, sid: string) => {
-        if (seenSessionIds.has(sid)) return
-        const summary = s.byId[sid]
-        if (!summary || summary.archivedAt !== null) return
-        seenSessionIds.add(sid)
-        out.push(`${memberName}\0${sid}`)
-      }
-
-      if (snapshot) {
-        for (const member of snapshot.members) {
-          const sid = resolveMemberSessionId(member, coordinatorSessionId, s.byId)
-          if (sid) addBinding(member.name, sid)
-        }
-      } else {
-        addBinding('coordinator', coordinatorSessionId)
-        for (const summary of Object.values(s.byId)) {
-          if (!summary || summary.origin !== 'subagent') continue
-          if (summary.parentId !== coordinatorSessionId) continue
-          const rawName = summary.title?.trim().replace(/^@+/, '') || summary.id
-          addBinding(rawName, summary.id)
-        }
-      }
-      return out
-    }),
+  const readPairs = useShallow((s: ReturnType<typeof useSessionsStore.getState>): string[] => {
+    if (!coordinatorSessionId) return []
+    const out: string[] = []
+    for (const [id, name] of memberBindings(coordinatorSessionId, snapshot, s.byId)) {
+      out.push(`${name}\0${id}`)
+    }
+    return out
+  })
+  const bindingPairs = useSyncExternalStore(subscribeSwarmCoordinator, () =>
+    readPairs(useSessionsStore.getState()),
   )
 
   const memberSummaries = useSessionsStore(
@@ -368,14 +344,9 @@ export function useSwarmApprovals(
   // Fetch `sessions.requests` for waiting member sessions that aren't cached yet at the current version.
   useEffect(() => {
     for (let i = 0; i < waitingBindings.length; i++) {
-      const binding = waitingBindings[i]!
-      const bucket = buckets[i]
-      const version = versions[i] ?? 0
-      const signature = `swarm:${binding.permissionCount}:${version}`
-      if (bucket && bucket.signature === signature && bucket.loaded) continue
-      fetchMemberRequests(binding.sessionId, signature, version)
+      fetchMemberRequests(waitingBindings[i]!.summary, versions[i] ?? 0)
     }
-  }, [waitingBindings, buckets, versions])
+  }, [waitingBindings, versions])
 
   const fallbackTitle = t('swarm.approval.fallbackTitle')
 
@@ -394,14 +365,27 @@ export function useSwarmApprovals(
       const askedAt = bucket?.askedAt ?? {}
 
       let added = 0
+      let dismissed = 0
       for (const entry of entries) {
+        if (isDismissed(entry, bucket?.dismissed)) {
+          dismissed++
+          continue
+        }
         const approval = extractEntryApproval(entry, binding, askedAt[entry.id], fallbackTitle)
         if (approval) {
           out.push(approval)
           added++
         }
       }
-      if (added === 0) {
+      const suggestion = bucket?.suggestions.some(
+        (item) => item.purpose === 'start' && item.answer.kind === 'waiting',
+      )
+      if (
+        added === 0 &&
+        (suggestion ||
+          (binding.permissionCount > dismissed &&
+            !isHostRequestsBucketFresh(bucket, versions[i] ?? 0)))
+      ) {
         out.push({
           memberName: binding.memberName,
           sessionId: binding.sessionId,
@@ -429,13 +413,63 @@ export function useSwarmApprovals(
     const map: Record<string, number> = {}
     for (const binding of bindings) {
       if (binding.turnStartedAt !== null) {
-        map[binding.memberName.trim().toLowerCase()] = binding.turnStartedAt
+        map[swarmMemberKey(binding.memberName)] = binding.turnStartedAt
       }
     }
     return map
   }, [bindings])
 
   return { approvals, memberTurnStartedAt }
+}
+
+function currentApproval(
+  approval: SwarmPendingApproval,
+  coordinatorId: string | null,
+  approve: boolean,
+): boolean {
+  if (!coordinatorId) return false
+  const { sessionId, entryId, memberName } = approval
+  const { byId } = useSessionsStore.getState()
+  const { replicas } = useThreadsStore.getState()
+  const snapshot = replicas[coordinatorId]?.state?.session.swarm
+  const summary = byId[sessionId]
+  if (
+    !summary ||
+    summary.permissionCount <= 0 ||
+    !swarmMemberKey(memberName) ||
+    swarmMemberKey(memberBindings(coordinatorId, snapshot, byId).get(sessionId) ?? '') !==
+      swarmMemberKey(memberName)
+  )
+    return false
+  const replica = replicas[sessionId]
+  const inbox = useInboxRequestsStore.getState()
+  const bucket = inbox.bySession[sessionId]
+  const entry = reconcileWaitingEntries(
+    bucket,
+    replica?.state,
+    isReplicaFresh(replica),
+    inbox.versions[sessionId] ?? 0,
+    replica?.unverifiedWaiting,
+  ).find((item) => item.id === entryId)
+  const cached = bucket?.entries.find(
+    (item) => item.id === entryId && !isDismissed(item, bucket.dismissed),
+  )
+  for (const item of cached && cached !== entry ? [entry, cached] : [entry]) {
+    if (
+      !item ||
+      (item.kind !== 'tool' && item.kind !== 'bot_work_request') ||
+      !item.permission ||
+      !isEntryWaiting(item) ||
+      isDismissed(item, bucket?.dismissed) ||
+      item.permission.requestId !== approval.requestId ||
+      item.permission.version !== approval.version ||
+      (approve
+        ? pickAllowOption(item, summary.projectPath)?.id !== approval.approveOptionId
+        : pickRejectOption(item.permission.options)?.id !== approval.rejectOptionId)
+    )
+      return false
+  }
+  return true
 }
 
 /**
@@ -445,10 +479,11 @@ export function useSwarmApprovals(
 export async function answerSwarmApproval(
   approval: SwarmPendingApproval,
   approve: boolean,
+  coordinatorId: string | null,
   openMemberFallback: () => void,
 ): Promise<void> {
   const optionId = approve ? approval.approveOptionId : approval.rejectOptionId
-  if (!approval.requestId || !optionId) {
+  if (!approval.requestId || !optionId || !currentApproval(approval, coordinatorId, approve)) {
     openMemberFallback()
     return
   }
@@ -458,12 +493,12 @@ export async function answerSwarmApproval(
       { requestId: approval.requestId, version: approval.version },
       optionId,
     )
-    refreshSessionRequests(approval.sessionId)
   } catch (caught: unknown) {
-    if (answeredBy(caught) !== undefined) {
-      refreshSessionRequests(approval.sessionId)
+    if (answeredBy(caught) === undefined) {
+      if (errorCode(caught) === 'not_found') refreshSessionRequests(approval.sessionId)
+      else toast(errorMessage(caught), undefined, { tone: 'warning' })
       return
     }
-    toast(errorMessage(caught), undefined, { tone: 'warning' })
   }
+  dismissStaleRequest(approval.sessionId, approval.entryId, approval.requestId, approval.version)
 }

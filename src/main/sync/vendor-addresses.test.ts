@@ -143,8 +143,15 @@ describe.each([
     for (const of of [a, b, c]) expect(inUse(of, id)).toEqual([again, KEY])
     await b.restart()
     const [backup] = await b.sync.listBackups()
-    await b.sync.rollback(backup!.id)
-    expect(inUse(b, id)).toEqual([trimmed(old), KEY])
+    if (domains.includes('secrets')) {
+      await b.sync.rollback(backup!.id)
+      expect(inUse(b, id)).toEqual([trimmed(old), KEY])
+    } else {
+      await expect(b.sync.rollback(backup!.id)).rejects.toMatchObject({
+        failed: [{ operation: 'upsert', itemId: 'model-provider:' + id }],
+      })
+      expect(inUse(b, id)).toEqual([again, KEY])
+    }
   })
 
   it('when its user leaves a relay for an address of the vendor', async () => {

@@ -23,6 +23,7 @@ import { worktreeUnsettled, type WorktreeGit } from './api'
 import { isWorktreeExternallyGone } from './held-work'
 import { createWorktreeGit, parseDotGitPointer, resolveGitPath, verifyWorktreeDotGit } from './git'
 import { WorktreeManager } from './manager'
+import { laneMerged } from './retained-branches'
 
 const PLATFORM = process.platform as Platform
 const ENV = {
@@ -116,6 +117,44 @@ describe('createWorktreeGit', () => {
     await expect(create('x', { template: '{who}' })).rejects.toMatchObject({
       code: 'invalid_params',
     })
+  })
+
+  it('compares each candidate tree only once per lane and rejects unreadable trees', async () => {
+    const repo = path.join(dir, 'lane-trees')
+    git(dir, 'init', '-q', '-b', 'main', repo)
+    await commit(repo, 'a.txt', 'base')
+    const fork = git(repo, 'rev-parse', 'HEAD').trim()
+    await commit(repo, 'a.txt', 'wanted')
+    const head = git(repo, 'rev-parse', 'HEAD').trim()
+    await commit(repo, 'a.txt', 'other')
+    const different = git(repo, 'rev-parse', 'HEAD^{tree}').trim()
+    const matching = git(repo, 'rev-parse', head + '^{tree}').trim()
+    const targets = [different, different, matching].map((tree, index) => {
+      const ref = 'refs/remotes/origin/target-' + index
+      const tip = git(repo, 'commit-tree', tree, '-p', fork, '-m', ref).trim()
+      git(repo, 'update-ref', ref, tip)
+      return ref
+    })
+    let comparisons = 0
+    let unreadable: 'ref' | 'tree' | undefined
+    const count: Exec = async (file, args, options) => {
+      const comparing = args.includes('diff-tree') && args.at(-3) === head
+      if (comparing) comparisons++
+      const result = await exec(file, args, options)
+      if (unreadable === 'tree' && comparing) return { ...result, code: 128 }
+      if (unreadable === 'ref' && args.includes('--contains=' + fork)) {
+        return { ...result, stdout: result.stdout.replace(different, 'invalid') }
+      }
+      return result
+    }
+    expect(await laneMerged(count, repo, fork, head, targets)).toBe('content')
+    expect(comparisons).toBe(2)
+    for (const failure of ['ref', 'tree'] as const) {
+      unreadable = failure
+      await expect(laneMerged(count, repo, fork, head, targets)).rejects.toMatchObject({
+        code: 'git_error',
+      })
+    }
   })
 
   it('inspects and removes a clean worktree with its branch', async () => {
@@ -1304,9 +1343,10 @@ describe('createWorktreeGit', () => {
       const { path: folder } = record.repositories?.[0] ?? record
       const expected = await worktrees.inspect(project, record)
       const leaveSome = async () => {
+        // Drop just this registration while keeping the original folder and pointer.
+        await rename(folder, folder + '-parked')
         git(repo, 'worktree', 'remove', folder)
-        await mkdir(folder)
-        await writeFile(path.join(folder, '.git'), 'gitdir: gone\n')
+        await rename(folder + '-parked', folder)
       }
       if (finishLeftover) await leaveSome()
       const busy = createWorktreeGit({
@@ -2469,6 +2509,8 @@ describe('createWorktreeGit', () => {
       expect(await isThere(record.path)).toBe(false)
 
       // 2. Mid-remove Windows EBUSY partial deletion: git unregisters worktree, removes .git, then fails rmdir.
+      // Only an ignored build directory may be left behind without fresh consent.
+      await commit(monoReal, '.gitignore', 'node_modules/\n')
       const ebusyRecord = await worktrees.create({
         projectPath: subReal,
         text: 'subdir ebusy partial',
@@ -2485,7 +2527,8 @@ describe('createWorktreeGit', () => {
             args.includes('remove')
           ) {
             injectedPartial = true
-            git(monoReal, 'worktree', 'remove', '--force', ebusyRecord.path)
+            await rm(path.join(ebusyRecord.path, '.git'))
+            git(monoReal, 'worktree', 'prune', '--expire', 'now')
             await mkdir(path.join(ebusyRecord.path, 'node_modules'), { recursive: true })
             await writeFile(path.join(ebusyRecord.path, 'node_modules', 'locked.txt'), 'busy')
             return {

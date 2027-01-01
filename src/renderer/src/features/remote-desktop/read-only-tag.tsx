@@ -1,19 +1,21 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { layerOpen } from '@renderer/lib/overlay-layers'
 
 export function ReadOnlyTag({
   canvas,
+  watching,
   visible,
   blocked: covered,
-  occupied,
+  unavailable,
   switching,
   onControl,
 }: {
   canvas: RefObject<HTMLCanvasElement | null>
+  watching: boolean
   visible: boolean
   blocked: boolean
-  occupied: boolean
+  unavailable: boolean
   switching: boolean
   onControl: () => void
 }) {
@@ -21,7 +23,31 @@ export function ReadOnlyTag({
   const blocked = covered || !visible
   // Keep the one-time prompt across a reconnect or a display waiting for its first frame.
   const prompted = useRef(false)
-  const [hint, setHint] = useState(false)
+  const description = useId()
+  const [side, setSide] = useState<'top' | 'bottom' | null>(null)
+  const [focused, setFocused] = useState(false)
+  const [guard, setGuard] = useState<Pick<DOMRect, 'left' | 'top' | 'width' | 'height'> | null>(
+    null,
+  )
+  const available = !blocked && !unavailable
+  const expanded = available && side !== null
+  if (!available && (side !== null || focused)) {
+    setSide(null)
+    setFocused(false)
+  }
+  useLayoutEffect(() => {
+    if (!watching) prompted.current = false
+  }, [watching])
+  useLayoutEffect(() => {
+    if (!expanded || focused) return
+    const dismiss = setTimeout(() => setSide(null), 5000)
+    return () => clearTimeout(dismiss)
+  }, [expanded, focused, side])
+  useLayoutEffect(() => {
+    if (!guard) return
+    const release = setTimeout(() => setGuard(null), 1000)
+    return () => clearTimeout(release)
+  }, [guard])
   useLayoutEffect(() => {
     const el = canvas.current
     if (!el || blocked) return
@@ -64,14 +90,17 @@ export function ReadOnlyTag({
 
   useLayoutEffect(() => {
     const el = canvas.current
-    if (!el || blocked || occupied) return
-    let dismiss: ReturnType<typeof setTimeout> | undefined
+    if (!el || !available) return
     const suggest = (event: Event) => {
       if ((event.type !== 'click' && prompted.current) || layerOpen()) return
       prompted.current = true
-      setHint(true)
-      clearTimeout(dismiss)
-      dismiss = setTimeout(() => setHint(false), 5000)
+      // The next press in a double click must still hit the picture.
+      const bounds = el.getBoundingClientRect()
+      setSide(
+        event instanceof MouseEvent && event.clientY < bounds.top + bounds.height / 2
+          ? 'bottom'
+          : 'top',
+      )
     }
     const key = (event: KeyboardEvent) => {
       const target = event.target
@@ -89,35 +118,70 @@ export function ReadOnlyTag({
     el.addEventListener('wheel', suggest, { passive: true })
     window.addEventListener('keydown', key)
     return () => {
-      clearTimeout(dismiss)
-      setHint(false)
       el.removeEventListener('click', suggest)
       el.removeEventListener('wheel', suggest)
       window.removeEventListener('keydown', key)
     }
-  }, [canvas, blocked, occupied])
+  }, [canvas, available])
 
-  if (!visible) return null
   return (
-    <span className="k-rd-tag">
-      {t('viewer.readOnly')}
-      {hint && !occupied && !blocked && (
-        <>
-          <span role="status">{t('yuyu:remoteDesktop.watchHint')}</span>
-          <button
-            type="button"
-            className="k-rd-btn"
-            data-v="primary"
-            disabled={switching}
-            onClick={() => {
-              setHint(false)
-              onControl()
-            }}
-          >
-            {t('yuyu:remoteDesktop.requestControl')}
-          </button>
-        </>
+    <>
+      {guard && (
+        <span
+          aria-hidden
+          className="k-rd-click-guard"
+          style={guard}
+          onPointerDown={() => setGuard({ ...guard })}
+          onPointerLeave={() => setGuard(null)}
+        />
       )}
-    </span>
+      {visible && (
+        <span className="k-rd-tag" data-side={expanded ? side : undefined}>
+          {available ? (
+            <button
+              type="button"
+              className="k-rd-tag-toggle"
+              aria-expanded={expanded}
+              aria-controls={description}
+              onClick={() => {
+                prompted.current = true
+                setSide(expanded ? null : 'top')
+              }}
+            >
+              {t('viewer.readOnly')}
+            </button>
+          ) : (
+            t('viewer.readOnly')
+          )}
+          <span id={description} role="status" aria-atomic="true">
+            {expanded ? t('yuyu:remoteDesktop.watchHint') : null}
+          </span>
+          {expanded && (
+            <button
+              type="button"
+              className="k-rd-btn"
+              data-v="primary"
+              aria-describedby={description}
+              disabled={switching}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              onClick={(event) => {
+                // Keep subsequent downs off the remote screen even if the grant is immediate.
+                if (event.detail && canvas.current) {
+                  const { left, top, width, height } = event.currentTarget.getBoundingClientRect()
+                  const origin = canvas.current.getBoundingClientRect()
+                  setGuard({ left: left - origin.left, top: top - origin.top, width, height })
+                }
+                setSide(null)
+                setFocused(false)
+                onControl()
+              }}
+            >
+              {t('yuyu:remoteDesktop.requestControl')}
+            </button>
+          )}
+        </span>
+      )}
+    </>
   )
 }

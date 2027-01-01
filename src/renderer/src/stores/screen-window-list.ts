@@ -1,12 +1,12 @@
 // The windows that each show one computer's screen, as the parts that only read them see them.
 
 import { create } from 'zustand'
-import type { ScreenWindowState } from '@shared/screen-window'
+import type { ScreenChoice, ScreenWindowState } from '@shared/screen-window'
 import type { RemoteDesktopAttachOptions } from './remote-desktop-sessions'
 
 export interface ScreenReturn extends RemoteDesktopAttachOptions {
   stop(): void
-  choose(watchOnly: ScreenWindowState['watchOnly']): void
+  choose(choice: ScreenChoice): void
 }
 
 interface ScreenWindowsStore {

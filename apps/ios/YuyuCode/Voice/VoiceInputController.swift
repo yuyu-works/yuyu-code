@@ -747,6 +747,7 @@ final class VoiceInputController {
       cancel()
       return nil
     }
+    MediaAudioSessionCoordinator.shared.voiceInputChanged(true)
     do {
       let session = AVAudioSession.sharedInstance()
       try session.setCategory(
@@ -754,6 +755,7 @@ final class VoiceInputController {
       try session.setActive(true)
       sessionActive = true
     } catch {
+      MediaAudioSessionCoordinator.shared.voiceInputChanged(false)
       fail(.audioSessionFailed("Audio session unavailable"))
       return nil
     }
@@ -771,6 +773,7 @@ final class VoiceInputController {
     guard sessionActive else { return }
     sessionActive = false
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    MediaAudioSessionCoordinator.shared.voiceInputChanged(false)
   }
 
   private func startCapture(

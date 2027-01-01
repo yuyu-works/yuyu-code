@@ -507,8 +507,8 @@ class KnownHostStore(val file: File) {
         }
         entries = list
         pendingBindings.clear()
-        _readout.value = PairingsReadout(opened = true, damaged = list.size - readable.size)
         _hostsFlow.value = readable
+        _readout.value = PairingsReadout(opened = true, damaged = list.size - readable.size)
     }
 
     private fun parseEntries(content: ByteArray): JsonArray? =

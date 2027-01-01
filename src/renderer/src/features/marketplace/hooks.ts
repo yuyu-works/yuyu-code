@@ -1,6 +1,5 @@
 import { unsetInput } from '@shared/left-out-values'
-import { useInstalledText } from './use-item-text'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   mcpFingerprint,
@@ -10,6 +9,7 @@ import {
   type McpSpec,
 } from '@shared/marketplace'
 import type { McpServerInsight, McpToolChanges } from '@shared/mcp-insight'
+import type { HostParams, HostResult } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { agentName, menuAgents } from '@renderer/stores/agents'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
@@ -20,23 +20,18 @@ import {
   deriveMarketplaceUpdateSummary,
   type MarketplaceUpdateSummary,
 } from '@shared/marketplace-updates'
+import { marketplaceCatalogEnabled } from '@shared/settings'
+import { collectAllowedThemeIds, readThemeMix } from '@shared/theme-mix'
 import { isWeb } from '@renderer/lib/platform'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useNativePlugins } from './native-plugin-hooks'
+import { useSkippedUpdates } from './skipped-updates-store'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
-import {
-  catalogEntry,
-  fromCatalog,
-  fromKept,
-  matchesQuery,
-  matchesText,
-  oauthFlow,
-  type Listing,
-} from './model'
+import { catalogEntry, fromCatalog, fromKept, oauthFlow, type Listing } from './model'
 
 /** An agent's name on the host the page shows. */
 export function useAgentName(): (agentId: AgentId) => string {
@@ -101,6 +96,8 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
   const { entries: workflows } = useHostWorkflows(scope.hostId)
   const { plugins: nativePlugins } = useNativePlugins()
   const themesState = useThemesStore((s) => s.state)
+  const appearance = useSettingsStore((s) => s.settings.appearance)
+  const skippedUpdates = useSkippedUpdates(scope.hostId)
   const catalogOff = useMarketplaceCatalogOffHere()
   const locale = currentLocale()
 
@@ -115,6 +112,14 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
           marketplace: item.marketplace ?? null,
         }))
       : []
+    const activeThemeIds = includeLocalThemes
+      ? collectAllowedThemeIds(
+          themesState.chosen,
+          readThemeMix(appearance),
+          themesState.installed.map((item) => item.id),
+          Boolean(themesState.failed),
+        )
+      : null
 
     const core = deriveMarketplaceUpdateSummary({
       locale,
@@ -131,8 +136,10 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
       workflows,
       standings: communityInstalled?.standings ?? null,
       installedThemes,
+      activeThemeIds,
       themeFailed: Boolean(scope.hostId === null && themesState.failed),
       includeLocalThemes,
+      skippedUpdates,
     })
 
     const mcpDiscovered = (discovery?.servers ?? []).filter(
@@ -172,7 +179,10 @@ function useAttentionSummaryForScope(scope: HostScope): AttentionSummary {
     workflows,
     communityInstalled,
     themesState.installed,
+    themesState.chosen,
     themesState.failed,
+    appearance,
+    skippedUpdates,
     includeLocalThemes,
     scope.hostId,
   ])
@@ -199,11 +209,13 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
   const { entries: workflows } = useHostWorkflows(null)
   const { plugins: nativePlugins } = useNativePlugins()
   const themesState = useThemesStore((s) => s.state)
-  const cloudEnabled = useSettingsStore((s) => s.settings.cloud.enabled)
+  const appearance = useSettingsStore((s) => s.settings.appearance)
+  const cloud = useSettingsStore((s) => s.settings.cloud)
+  const skippedUpdates = useSkippedUpdates(null)
   const locale = currentLocale()
 
   const includeLocalNative = !isWeb
-  const includeLocalThemes = cloudEnabled
+  const includeLocalThemes = marketplaceCatalogEnabled(cloud)
 
   return useMemo(() => {
     const installedThemes = includeLocalThemes
@@ -213,6 +225,14 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
           marketplace: item.marketplace ?? null,
         }))
       : []
+    const activeThemeIds = includeLocalThemes
+      ? collectAllowedThemeIds(
+          themesState.chosen,
+          readThemeMix(appearance),
+          themesState.installed.map((item) => item.id),
+          Boolean(themesState.failed),
+        )
+      : null
 
     return deriveMarketplaceUpdateSummary({
       locale,
@@ -229,8 +249,10 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
       workflows,
       standings: communityInstalled?.standings ?? null,
       installedThemes,
+      activeThemeIds,
       themeFailed: Boolean(themesState.failed),
       includeLocalThemes,
+      skippedUpdates,
     })
   }, [
     locale,
@@ -247,7 +269,10 @@ export function useLocalMarketplaceSummary(): MarketplaceUpdateSummary {
     workflows,
     communityInstalled,
     themesState.installed,
+    themesState.chosen,
     themesState.failed,
+    appearance,
+    skippedUpdates,
     includeLocalThemes,
   ])
 }
@@ -302,28 +327,6 @@ export function useYuyuSwitches() {
   return { agents, off, error, set }
 }
 
-export function useKeptServers(query: string): { server: MarketServer; listing: Listing }[] {
-  const scope = useHostScope()
-  const { useSettingsStore, useMarketplaceStore } = scope
-  const kept = useSettingsStore((s) => s.settings.marketplace.mcp)
-  // The catalog gives a kept server its mark, badge and line once it has answered.
-  useMarketplaceStore((s) => s.catalog)
-  const texts = useInstalledText()
-  const named = useMemo(
-    () =>
-      kept.map((server) => {
-        const title = texts.server(server).name
-        return title === server.title ? server : { ...server, title }
-      }),
-    [kept, texts],
-  )
-  return named
-    .map((server) => ({ server, listing: listingOf(scope, server) }))
-    .filter(
-      ({ listing, server }) => matchesQuery(listing, query) || matchesText([server.name], query),
-    )
-}
-
 export function listingOf(scope: HostScope, server: MarketServer): Listing {
   const entry = server.source === 'registry' ? catalogEntry(scope, server.id) : null
   return entry ? { ...fromCatalog(entry), title: server.title } : fromKept(server)
@@ -361,12 +364,40 @@ export function useMcpState(server: MarketServer) {
 
 const INSIGHT_MS = 5_000
 
+type PollMethod = 'market.mcpInsight' | 'market.mcpInstances' | 'market.mcpLogs' | 'market.mcpCalls'
+const pendingReads = new Map<string, Promise<unknown>>()
+
+/** Subscribers to the same server query share the read until it settles. */
+export function useMcpRead() {
+  const { hostId, forBot, request } = useHostScope()
+  const bot = forBot?.id
+  return useCallback(
+    <M extends PollMethod>(method: M, params: HostParams<M>, query?: string) => {
+      const key = JSON.stringify([hostId, bot, method, query ?? params])
+      const pending = pendingReads.get(key)
+      if (pending) return pending as Promise<HostResult<M>>
+      const read = request(method, params).finally(() => pendingReads.delete(key))
+      pendingReads.set(key, read)
+      return read
+    },
+    [hostId, bot, request],
+  )
+}
+
 /** Runs `read` on an interval only while the page is visible, refreshing immediately on return. */
-export function startVisiblePoll(read: () => void, intervalMs: number): () => void {
+export function startVisiblePoll(read: () => Promise<unknown>, intervalMs: number): () => void {
+  let waiting = false
+  const tick = () => {
+    if (waiting) return
+    waiting = true
+    void read().finally(() => {
+      waiting = false
+    })
+  }
   let timer: ReturnType<typeof setInterval> | null = null
   const start = () => {
     if (timer !== null) return
-    timer = setInterval(read, intervalMs)
+    timer = setInterval(tick, intervalMs)
   }
   const stop = () => {
     if (timer === null) return
@@ -374,14 +405,14 @@ export function startVisiblePoll(read: () => void, intervalMs: number): () => vo
     timer = null
   }
   if (!isPageHidden()) {
-    read()
+    tick()
     start()
   }
   const unsubscribe = subscribePageVisibility((hidden) => {
     if (hidden) {
       stop()
     } else {
-      read()
+      tick()
       start()
     }
   })
@@ -393,7 +424,8 @@ export function startVisiblePoll(read: () => void, intervalMs: number): () => vo
 
 /** The server's insight from its host, read again while the page shows it and when it changes. */
 export function useMcpInsight(server: MarketServer): McpServerInsight | null {
-  const { request, useMarketplaceStore } = useHostScope()
+  const { useMarketplaceStore } = useHostScope()
+  const request = useMcpRead()
   const [insight, setInsight] = useState<McpServerInsight | null>(null)
   const lastJsonRef = useRef<string | undefined>(undefined)
   const toolChanges = useMarketplaceStore((s) => s.mcpToolChanges[server.id])
@@ -407,7 +439,7 @@ export function useMcpInsight(server: MarketServer): McpServerInsight | null {
   useEffect(() => {
     let live = true
     const read = () => {
-      void request('market.mcpInsight', { serverId: server.id })
+      return request('market.mcpInsight', { serverId: server.id })
         .then((found) => {
           if (!live) return
           const next = found[0] ?? null

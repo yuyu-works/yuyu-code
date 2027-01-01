@@ -14,6 +14,7 @@ import { SUBSCRIPTION_NOTICES } from './subscription-expiry'
 import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { atLimitEntries } from './settings-catalog-at-limit'
+import { recordingEntries } from './settings-catalog-recording'
 import { compactEntries } from './settings-catalog-compact'
 import { guardrailEntries } from './settings-catalog-guardrail'
 import { IN_APP_TOAST_DURATIONS } from './attention-toast'
@@ -42,6 +43,7 @@ import { pluginSettingEntries } from './settings-catalog-plugins'
 import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
 import { replyCardEntries } from './settings-catalog-reply-cards'
 import {
+  globalProxyFromText,
   hasCredentials,
   normalizeBrowserProxyCatalogValue,
   redactProxyCredentials,
@@ -1363,7 +1365,7 @@ const ENTRIES = {
       'appearance',
       'sidebarArrangement',
       (file) => file.appearance.sidebarArrangement,
-      choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}`),
+      choices(SIDEBAR_ARRANGEMENTS, (mode) => `appearance.sidebarArrangement.${mode}.name`),
     ),
   },
   'appearance.sidebar-overview': sidebarPage('overview'),
@@ -3951,7 +3953,7 @@ const ENTRIES = {
     row: 'proxy',
     group: 'advanced.groups.network',
     name: 'advanced.proxy.name',
-    description: 'advanced.proxy.description',
+    description: 'advanced.proxy.catalogDescription',
     keywords: 'advanced.proxy.keywords',
     part: 'host',
     access: 'change',
@@ -3960,22 +3962,20 @@ const ENTRIES = {
     chars: 2048,
     // A proxy with a password is set on the page, so none goes through an agent or its thread.
     check: (value) =>
-      value === '' || (!hasCredentials(value) && checkCustomProxyUrl(value) === null),
-    get: (file) => (file.proxy.mode === 'custom' ? redactProxyCredentials(file.proxy.url) : ''),
-    patch: (value, file) => {
-      const url = typeof value === 'string' ? value.trim() : ''
-      if (url === '') return { proxy: { mode: 'environment' } }
-      const noProxy = file.proxy.mode === 'custom' ? file.proxy.noProxy : ''
-      const applyToBrowser = file.proxy.mode === 'custom' && file.proxy.applyToBrowser === true
-      return {
-        proxy: {
-          mode: 'custom',
-          url: normalizeCustomProxyUrl(url),
-          noProxy,
-          ...(applyToBrowser ? { applyToBrowser: true } : {}),
-        },
-      }
+      value === '' ||
+      value === 'off' ||
+      (!hasCredentials(value) && checkCustomProxyUrl(value) === null),
+    valueLabel: (value) => {
+      if (value === 'off') return 'advanced.proxy.off'
+      return value === '' ? 'advanced.proxy.useEnvironment' : null
     },
+    get: (file) => {
+      if (file.proxy.mode === 'custom') return redactProxyCredentials(file.proxy.url)
+      return file.proxy.mode === 'off' ? 'off' : ''
+    },
+    patch: (value, file) => ({
+      proxy: globalProxyFromText(typeof value === 'string' ? value : '', file.proxy),
+    }),
   },
   'advanced.report': {
     section: 'advanced',
@@ -3997,16 +3997,7 @@ const ENTRIES = {
     part: 'host',
     kind: 'action',
   },
-  'advanced.record-steps': {
-    section: 'advanced',
-    row: 'record-steps',
-    group: 'advanced.groups.data',
-    name: 'advanced.record.name',
-    description: 'advanced.record.description',
-    keywords: 'advanced.record.keywords',
-    part: 'desktop',
-    kind: 'action',
-  },
+  ...recordingEntries,
   'advanced.detailed-records': {
     section: 'advanced',
     row: 'detailed-records',

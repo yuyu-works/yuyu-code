@@ -587,7 +587,7 @@ test('buildDuplicateRoutineDraft and resolveNewRoutineSubmitDraft clamp emoji na
   const sameHost = resolveNewRoutineSubmitDraft(
     copy, 'h1', 'h1', copy.name, copy.prompt, copy.agentId, copy.projectPath,
     copy.options, { kind: 'weekly', days: [2], time: '10:00' }, copy.scope,
-    copy.timeLimitMinutes, false, false,
+    copy.timeLimitMinutes, false, false, false,
   );
   assert.equal(sameHost.botId, 'bot-1');
   assert.equal(sameHost.inheritBotAgent, true);
@@ -596,10 +596,18 @@ test('buildDuplicateRoutineDraft and resolveNewRoutineSubmitDraft clamp emoji na
   assert.equal(sameHost.schedule.timeZone, 'UTC');
   assert.equal('enabled' in sameHost, false);
 
+  const detached = resolveNewRoutineSubmitDraft(
+    copy, 'h1', 'h1', copy.name, copy.prompt, 'codex', copy.projectPath,
+    [], copy.schedule, copy.scope, copy.timeLimitMinutes, false, false, true,
+  );
+  assert.equal(detached.agentId, 'codex');
+  for (const key of ['botId', 'inheritBotAgent', 'reportPolicy']) assert.equal(key in detached, false, key);
+  assert.deepEqual(detached.readRoots, ['/docs']);
+
   const switchedHost = resolveNewRoutineSubmitDraft(
     copy, 'h1', 'h2', copy.name, copy.prompt, copy.agentId, null,
     [], { kind: 'every', minutes: 30, from: 0 }, { level: 'read', web: false },
-    copy.timeLimitMinutes, false, true,
+    copy.timeLimitMinutes, false, true, false,
   );
   assert.equal(switchedHost.botId, undefined);
   assert.equal(switchedHost.inheritBotAgent, undefined);

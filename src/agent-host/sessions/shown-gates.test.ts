@@ -228,6 +228,67 @@ describe('shown part gates on approval cards', () => {
     })
   })
 
+  it('checks the project result only for a permanent higher grant', async () => {
+    const { sessions, sessionId } = await launch()
+    const ask = () =>
+      sessions.botTargetAccessAsked(
+        sessionId,
+        {
+          botId: 'bot-1',
+          botName: 'Helper',
+          botHandle: 'helper',
+          hostId: null,
+          hostName: 'This Mac',
+          platform: 'darwin',
+          online: true,
+          alreadyAuthorizedHost: true,
+          requestedProjectPath: '/repo',
+          requestedProjectName: 'repo',
+          requestedFolder: true,
+          grantsChecked: true,
+          existingComputerGrantLevel: 'write',
+          level: 'commands',
+          availableProjects: [],
+          existingProjects: [],
+          reason: 'Register',
+        },
+        60_000,
+      )!
+    const project = ask()
+    const approve = (level: 'read' | 'write' | 'commands') =>
+      sessions.answerBotTargetAccess(
+        sessionId,
+        project.entryId,
+        'allow_permanent',
+        'selected_projects',
+        ['/repo'],
+        undefined,
+        level,
+        true,
+        undefined,
+        ['handoff'],
+      )
+    expect(() => approve('read')).toThrowError(expect.objectContaining({ code: 'restricted' }))
+    approve('write')
+    await expect(project.answer).resolves.toMatchObject({
+      decision: 'allow_permanent',
+      level: 'write',
+    })
+    for (const decision of ['allow_once', 'allow_permanent', 'decline'] as const) {
+      const folder = ask()
+      sessions.answerBotTargetAccess(
+        sessionId,
+        folder.entryId,
+        decision,
+        'selected_projects',
+        ['/repo'],
+        undefined,
+        'read',
+      )
+      await expect(folder.answer).resolves.toMatchObject({ decision })
+    }
+  })
+
   it('blocks allowing a bot_target_access handoff unless shown declares handoff, while decline needs no shown', async () => {
     const { sessions, sessionId } = await launch()
     const makeAsk = () => ({

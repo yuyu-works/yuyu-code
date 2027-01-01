@@ -882,6 +882,10 @@ suspend fun HostClient.setMemoryEnabled(enabled: Boolean) {
     send("memory.setEnabled", buildJsonObject { put("enabled", enabled) })
 }
 
+suspend fun HostClient.setBotMemoryEnabled(enabled: Boolean) {
+    send("memory.setBotEnabled", buildJsonObject { put("enabled", enabled) })
+}
+
 /** Updates default and per-layer memory provider routing (`memory.setProviders`). */
 suspend fun HostClient.setMemoryProviders(providers: MemoryProvidersConfig): MemoryProvidersConfig =
     call("memory.setProviders", providers.toJson())
@@ -939,6 +943,14 @@ suspend fun HostClient.usageTotal(from: Double, to: Double): UsageTotal =
     })
 
 suspend fun HostClient.usageStatus(): UsageStatus = call("usage.status")
+
+suspend fun HostClient.dashboardUsageTotal(from: Double, to: Double): UsageTotal? {
+    val total = usageTotal(from, to)
+    if (total.total != 0L) return total
+    // UsageStatus defaults a missing flag to false. Only an explicit false confirms a real zero.
+    val status = call<JsonObject>("usage.status")
+    return total.takeIf { status["unavailable"] == JsonPrimitive(false) }
+}
 
 suspend fun HostClient.syncUsage() {
     send("usage.sync")

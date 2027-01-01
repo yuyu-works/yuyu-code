@@ -42,10 +42,17 @@ struct UsageTiles: View {
       }
       .usageReading($day, count: tile.map { $0.month > 0 ? $0.spark.count : 0 } ?? 0, width: width)
       .environment(\.tileWraps, wraps)
-    card(.quota, icon: icons ? .speed : nil, name: "Plan quota") { plans }
-      .coordinateSpace(.named(RingPlaces.space))
-      .modifier(UsageReader(read: $account) { ringPlaces.nearest($0.x) })
+    if quota.showsProviders {
+      card(.quota, icon: icons ? .speed : nil, name: quota.balanceOnly ? "Balance" : "Plan quota") {
+        UsageBalanceTile(balances: quota.balances)
+      }
       .environment(\.tileWraps, wraps)
+    } else {
+      card(.quota, icon: icons ? .speed : nil, name: "Plan quota") { plans }
+        .coordinateSpace(.named(RingPlaces.space))
+        .modifier(UsageReader(read: $account) { ringPlaces.nearest($0.x) })
+        .environment(\.tileWraps, wraps)
+    }
   }
 
   private func card<Content: View>(
@@ -96,7 +103,9 @@ struct UsageTiles: View {
       .frame(minHeight: 34)
       .padding(.top, 8)
       (bar.value > 0
-        ? Text(verbatim: UsageWords.costSummary(bar.currencyCosts, fallback: bar.cost, symbols: currencySymbols) ?? " ")
+        ? UsageNumber.text(
+          UsageWords.costSummary(bar.currencyCosts, fallback: bar.cost, symbols: currencySymbols) ?? " ",
+          12.5, relativeTo: .caption)
         : Text("No usage")).modifier(TileFoot())
       Spacer(minLength: 8)
       UsageSpark(values: tile.spark.map(\.value), read: day)
@@ -111,9 +120,9 @@ struct UsageTiles: View {
       .padding(.top, 8)
       Group {
         if let cost = UsageWords.costSummary(tile.currencyCosts, fallback: tile.cost, symbols: currencySymbols) {
-          Text("30d \(Text.figure(UsageFormat.tokenFigure(Double(tile.month)))) · \(Text.figure(cost))")
+          Text("30d \(tileFigure(UsageFormat.tokenFigure(Double(tile.month)))) · \(tileFigure(cost))")
         } else {
-          Text("30d \(Text.figure(UsageFormat.tokenFigure(Double(tile.month))))")
+          Text("30d \(tileFigure(UsageFormat.tokenFigure(Double(tile.month))))")
         }
       }
       .modifier(TileFoot())
@@ -135,14 +144,21 @@ struct UsageTiles: View {
     Text(verbatim: words).modifier(TileWords())
   }
 
+  private func tileFigure(_ value: String) -> Text {
+    UsageNumber.text(value, 12.5, relativeTo: .caption).foregroundStyle(Palette.ink)
+  }
+
   /// A number whose unit is small: "105M". A script that puts more than a letter there keeps one
   /// size.
   private func number(_ text: String, color: Color = Palette.ink) -> some View {
-    let unit = text.last.map { $0.isLetter ? String($0) : "" } ?? ""
+    let numeric = text.contains(where: \.isNumber)
+    let unit = numeric && text.last?.isLetter == true ? String(text.suffix(1)) : ""
     let digits = unit.isEmpty ? text : String(text.dropLast())
-    let big = Text(verbatim: digits).font(Typography.scaled(29, .semibold, relativeTo: .title)).tracking(-1)
-    let small = Text(verbatim: unit).font(Typography.scaled(15, .semibold, relativeTo: .subheadline))
-    return Text("\(big)\(small)").foregroundStyle(color).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+    let big = numeric
+      ? UsageNumber.text(digits, 29, relativeTo: .title)
+      : Text(verbatim: text).font(Typography.scaled(29, .semibold, relativeTo: .title)).tracking(-1)
+    let small = UsageNumber.text(unit, 15, relativeTo: .subheadline)
+    return Text("\(big)\(small)").foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.6)
       .layoutPriority(1)
   }
 
@@ -216,20 +232,41 @@ struct UsageTiles: View {
     Group {
       switch quota.summary {
       case .attention(let stopped, let login, let soon):
-        Text("Ended \(stopped) · Sign in \(login) · Soon \(soon)", tableName: "Yuyu")
+        attentionCounts(stopped: stopped, login: login, soon: soon)
       case .none: Text("Sign in with a plan")
       case .reading, .unread: Text(verbatim: " ")
       case .used(_, let early, let next?) where early > 0:
-        Text("\(Text.figure("\(early)")) early · resets in \(Text.figure(UsageFormat.left(next - quota.now)))")
+        Text("\(tileFigure("\(early)")) early · resets in \(Text.figure(UsageFormat.left(next - quota.now)))")
       case .used(_, _, let next?), .early(_, let next?):
         Text("Resets in \(Text.figure(UsageFormat.left(next - quota.now)))")
       case .used, .early: Text(verbatim: " ")
       case .fine(let tightest?):
-        Text("Tightest window \(Text.figure(UsageFormat.wholePercent(Double(tightest))))")
+        Text("Tightest window \(tileFigure(UsageFormat.wholePercent(Double(tightest))))")
       case .fine: Text("No window has started")
       }
     }
     .modifier(TileFoot())
+    .environment(\.tileWraps, true)
+  }
+
+  private func attentionCounts(stopped: Int, login: Int, soon: Int) -> some View {
+    let items: [String] = [
+      stopped > 0 ? String(localized: "Ended \(stopped)", table: "Yuyu") : nil,
+      login > 0 ? String(localized: "Sign in \(login)", table: "Yuyu") : nil,
+      soon > 0 ? String(localized: "Soon \(soon)", table: "Yuyu") : nil,
+    ].compactMap { $0 }
+    // Break only between complete counts, with a separator only inside a line.
+    return ViewThatFits(in: .horizontal) {
+      Text(verbatim: items.joined(separator: " · "))
+      if items.count == 3 {
+        Text(verbatim: items.prefix(2).joined(separator: " · ") + "\n" + items[2])
+      }
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(items, id: \.self) { item in
+          Text(verbatim: item).lineLimit(1).minimumScaleFactor(0.75)
+        }
+      }
+    }
   }
 
   private var rings: some View {
@@ -253,7 +290,10 @@ struct UsageTiles: View {
         VStack(spacing: 2) {
           UsageRings(rings: ring.rings, mark: ring.agentId, showsRemaining: displayMode.showsRemaining)
             .grayscale(ring.risk == .stopped || ring.risk == .login ? 1 : 0)
-          Text(verbatim: percent(ring)).font(Typography.scaled(11, relativeTo: .caption2)).monospacedDigit()
+          let label = percent(ring)
+          (label.hasSuffix("%")
+            ? UsageNumber.text(label, 11, relativeTo: .caption2)
+            : Text(verbatim: label).font(Typography.scaled(11, relativeTo: .caption2)))
             .foregroundStyle(
               ring.risk == .stopped ? Palette.usageBad : ring.risk == .login ? Palette.usageWarn : Palette.ink3
             )
@@ -314,7 +354,7 @@ private struct RingsMore: View {
   @Environment(\.tileWraps) private var wraps
 
   var body: some View {
-    Text(verbatim: "+\(count)").font(Typography.scaled(12, .medium, relativeTo: .caption))
+    UsageNumber.text("+\(count)", 12, relativeTo: .caption)
       .foregroundStyle(Palette.ink3).fixedSize().frame(minWidth: wraps ? 0 : 34, minHeight: 34)
   }
 }

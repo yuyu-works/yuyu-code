@@ -485,7 +485,7 @@ internal class NewSessionAttachmentsController(
                 type = kind,
                 name = name,
                 mimeType = mimeType,
-                size = size,
+                size = size.toLong(),
                 thumb = thumb,
             ),
             source = source,

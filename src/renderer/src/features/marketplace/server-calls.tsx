@@ -26,7 +26,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
-import { startVisiblePoll, useAgentName } from './hooks'
+import { startVisiblePoll, useAgentName, useMcpRead } from './hooks'
 import { MarketButton, MarketChoice, MarketEmpty, MarketPick } from './market-ui'
 import { McpSignIn } from './mcp-sign-in'
 import { homeShort } from './model'
@@ -37,7 +37,8 @@ type Range = keyof typeof RANGES
 
 export function ServerCalls({ server }: { server: MarketServer }) {
   const { t } = useTranslation('marketplace')
-  const { hostId, request } = useHostScope()
+  const { hostId } = useHostScope()
+  const request = useMcpRead()
   const [failed, setFailed] = useState(false)
   const [range, setRange] = useState<Range>('day')
   const [query, setQuery] = useState('')
@@ -56,12 +57,13 @@ export function ServerCalls({ server }: { server: MarketServer }) {
       scopeKey,
       queryKey,
       fetch: async () => {
-        const result = await request('market.mcpCalls', {
+        const params = {
           serverId: server.id,
           failed,
           since: Date.now() - RANGES[range],
           ...(trimmedQuery ? { query: trimmedQuery } : {}),
-        })
+        }
+        const result = await request('market.mcpCalls', params, queryKey)
         return result.calls
       },
       formatError: errorMessage,
@@ -69,9 +71,7 @@ export function ServerCalls({ server }: { server: MarketServer }) {
     })
     const poll = () => runner.poll()
     retryRef.current = poll
-    const stopPoll = startVisiblePoll(() => {
-      void poll()
-    }, READ_AGAIN_MS)
+    const stopPoll = startVisiblePoll(poll, READ_AGAIN_MS)
     return () => {
       retryRef.current = null
       runner.dispose()

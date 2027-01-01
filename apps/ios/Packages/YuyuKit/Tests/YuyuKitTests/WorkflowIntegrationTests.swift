@@ -11,6 +11,93 @@ import Testing
     return try String(contentsOf: root.appending(path: "YuyuCode/" + path), encoding: .utf8)
   }
 
+  @Test func brokenWorkflowOpensForDiagnosisWithoutApprovalOrRun() throws {
+    let raw: JSONValue = [
+      "id": "draft", "name": "Draft", "source": "user", "approval": "approved", "hash": "copy", "problems": [],
+    ]
+    let row = WorkflowListRow(index: 0, raw: raw, duplicates: [])
+    let entry = try #require(row.entry)
+    #expect(entry.workflow == nil)
+    #expect(!entry.usable)
+    #expect(WorkflowListRow(index: 1, raw: raw, duplicates: ["draft"]).entry == nil)
+
+    let library = try appSource("Workflows/WorkflowsPage.swift")
+    let start = try #require(library.range(of: "if let entry = row.entry {"))
+    let link = library[start.upperBound...].components(separatedBy: "} else {")[0]
+    #expect(link.contains("NavigationLink {"))
+    #expect(link.contains("WorkflowPage(host: host, workflowId: entry.id)"))
+    #expect(!link.contains(".disabled(entry.workflow == nil)"))
+
+    let page = try appSource("Marketplace/WorkflowPage.swift")
+    #expect(page.contains("if !entry.problems.isEmpty { problems(entry) }"))
+    #expect(page.contains("if entry.awaitsApproval && entry.workflow != nil { approval(entry) }"))
+    #expect(page.contains("if let entry, entry.awaitsApproval, entry.workflow != nil {"))
+    #expect(page.contains("else if let entry, entry.usable {"))
+    #expect(page.contains("if !entry.awaitsApproval, entry.workflow != nil {"))
+  }
+
+  @Test func unreadableWorkflowExplainsMissingContentWhenThereIsNoDiagnostic() throws {
+    let page = try appSource("Marketplace/WorkflowPage.swift")
+    let retry = try #require(page.range(of: "if entry.workflow == nil, let error = library.error"))
+    let body = page[retry.upperBound...].components(separatedBy: "if let workflow = entry.workflow")[0]
+    let fallback = try #require(body.range(of: "else if entry.workflow == nil && entry.problems.isEmpty {"))
+    #expect(body[fallback.upperBound...].contains("Text(\"This workflow couldn’t be read.\", tableName: \"Yuyu\")"))
+  }
+
+  @Test func workflowApprovalAndMenuShareRemovalConfirmation() throws {
+    let page = try appSource("Marketplace/WorkflowPage.swift")
+    for name in ["approvalBar", "menu"] {
+      let start = try #require(page.range(of: "private func " + name + "("))
+      let action = page[start.upperBound...].components(separatedBy: "private func ").first ?? ""
+      #expect(action.contains("openRemoval(entry)"))
+      #expect(action.contains("removalDisabled"))
+      #expect(action.contains("canOfferRemoval(entry)"))
+    }
+    #expect(page.contains("guard !removalDisabled"))
+    #expect(page.contains("WorkflowRemoval.canRemove(entry"))
+    let hint = try #require(page.range(of: "lead(yuyuVersionText(\"Remove this workflow file on that computer.\"))"))
+    let condition = page[..<hint.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").last
+    #expect(condition?.trimmingCharacters(in: .whitespaces) ==
+      "if WorkflowRemoval.availability(entry, supportsBrokenRemoval: unsupportedRemovalHost != host.id) == .onComputer {")
+    #expect(page.contains("if target.entry.workflow == nil"))
+    #expect(page.contains("Only this damaged workflow file will be removed."))
+    #expect(page.contains("Its file and its pins are removed."))
+    #expect(page.contains("removing = WorkflowRemoval(hostID: host.id, entry: entry)"))
+    #expect(!page.contains("removing = true"))
+    #expect(page.contains("presenting: removing"))
+    #expect(page.contains("target.confirm(on: host.client"))
+  }
+
+  @Test func failedRefreshWithRetainedBrokenRowCanRetry() async throws {
+    // The event read succeeds after the receipt has already started a newer read.
+    let library = try appSource("Workflows/WorkflowLibrary.swift")
+    let load = try #require(library.range(of: "func load() async"))
+    let body = library[load.upperBound...].components(separatedBy: "func keep(")[0]
+    #expect(body.contains("requested == revision"))
+    #expect(body.contains("guard current() else { return }"))
+    #expect(body.contains("self.error = host.words(for: error)"))
+    #expect(!body.contains("rows = []"))
+
+    let row: JSONValue = [
+      "id": "ship", "name": "Ship", "source": "user", "approval": "approved", "hash": "copy", "problems": [],
+      "workflow": ["format": 2, "name": "Ship", "description": "", "locales": [:], "sendBackLimit": 3, "steps": []],
+    ]
+    let working = CallRecorder(["workflows.list": [row]])
+    let lost = CallRecorder(errors: ["workflows.list": HostRequestError(code: "offline", message: "Lost reply")])
+    let first = try await HostClient(channel: working).workflowRows()
+    #expect(first.first?.entry?.id == "ship")
+    await #expect(throws: HostRequestError.self) { try await HostClient(channel: lost).workflowRows() }
+
+    let page = try appSource("Marketplace/WorkflowPage.swift")
+    let retry = try #require(page.range(of: "if entry.workflow == nil, let error = library.error"))
+    let action = page[retry.upperBound...].components(separatedBy: "if let workflow =")[0]
+    #expect(action.contains("await library.load()"))
+    #expect(!action.contains("remove("))
+    let retried = try await HostClient(channel: working).workflowRows()
+    #expect(retried.first?.entry?.workflow?.name == "Ship")
+    #expect(working.requests.map(\.method) == ["workflows.list", "workflows.list"])
+  }
+
   @Test func sidebarRefreshCachesOnlyTheCurrentRoute() throws {
     var connection = HostConnectionRecovery()
     connection.channelStateChanged(.connected, resuming: false)
@@ -27,6 +114,69 @@ import Testing
     let body = host[refresh.upperBound...].prefix(600)
     #expect(body.contains("if connectionRecovery.recordSidebarPins(value.supportsSidebarPins, revision: revision)"))
     #expect(body.contains("cache.load(noProject: value)"))
+  }
+
+  @Test func quietWelcomeWhileScreensReopenStillReadsBotPermissions() async throws {
+    var recovery = HostConnectionRecovery()
+    let reload = recovery.channelStateChanged(.connected, resuming: false)
+    let generation = try #require(reload)
+    var cache = HostCache()
+    let first = HostClient(
+      channel: CallRecorder(
+        ["bots.list": ["bots": [], "order": ["before"]]],
+        errors: ["tasks.list": HostRequestError(code: "internal", message: "Unavailable")]))
+    cache.listAsked(.bots, reset: false)
+    let work = await first.work()
+    cache.load(bots: try work.bots.get())
+    #expect(work.gaps == [.tasks: .whole])
+    recovery.reloadFailed(generation: generation)
+
+    // readLists has finished, but startReload is still waiting for reopenScreens.
+    #expect(recovery.needsReload)
+    cache.botListWelcome()
+    cache.botListWelcome()
+    #expect(cache.botListReadDue)
+    let host = try appSource("App/HostModel.swift")
+    let screens = try #require(host.range(of: "await screensBack"))
+    let end = try #require(host[screens.upperBound...].range(of: "private func readLists("))
+    let finish = host[screens.upperBound..<end.lowerBound]
+    let idle = try #require(finish.range(of: "self.readingLists = false"))
+    #expect(finish[idle.upperBound...].contains("self.refreshBotsAfterWelcome()"))
+    #expect(host.contains("cache.botListWelcome()"))
+    #expect(host.contains("guard !readingLists, cache.botListReadDue"))
+    let newChannel = CallRecorder(["bots.list": ["bots": [], "order": ["after"]]])
+    if cache.botListReadDue {
+      cache.listAsked(.bots, reset: false)
+      cache.load(bots: try await HostClient(channel: newChannel).bots())
+    }
+    #expect(newChannel.requests.map(\.method) == ["bots.list"])
+    #expect(cache.botOrder == ["after"])
+    #expect(!cache.botListReadDue)
+
+    // A read by the reload itself consumes the welcome. Failure leaves Retry in charge.
+    cache.botListWelcome()
+    let epoch = cache.listAsked(.bots, reset: false)
+    #expect(!cache.botListReadDue)
+    let failed = HostClient(
+      channel: CallRecorder(errors: [
+        "bots.list": HostRequestError(code: "internal", message: "Unavailable")
+      ]))
+    await #expect(throws: HostRequestError.self) { try await failed.bots() }
+    cache.listFailed(.bots, epoch: epoch)
+    #expect(!cache.botListReadDue)
+    let refresh = try #require(host.range(of: "func refreshBots() async"))
+    #expect(host[refresh.upperBound...].prefix(1400).contains("botListFailed = true"))
+    let retry = cache.listAsked(.bots, reset: false)
+    #expect(retry != epoch)
+    cache.load(bots: try await HostClient(channel: newChannel).bots())
+    #expect(!cache.isPendingList(.bots, epoch: retry))
+    let header = try appSource("Bots/BotChatHeader.swift")
+    #expect(header.contains("if host.botListFailed && !retrying"))
+    #expect(header.contains("await host.refreshBots()"))
+    let empty = try appSource("Bots/BotChatView.swift")
+    #expect(empty.contains("if host.state.isConnected && !host.botsLoadedLive {"))
+    #expect(empty.contains("BotPermissionSyncNotice(host: host)"))
+    #expect(empty.contains("!preparingFirst && host.botsLoadedLive"))
   }
 
   @Test func quietWelcomeReplacesOnlyTheOutdatedListReplies() async throws {

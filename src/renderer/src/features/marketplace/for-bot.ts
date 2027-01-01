@@ -67,7 +67,11 @@ export async function takeFromBots(
     }),
   )
   await Promise.all(had.map(({ id, items }) => update(id, { toolsEdit: { remove: items } })))
+  // Restore links before the library item. Repeating this after a partial restore would enable it.
+  let done = false
   return async () => {
+    if (done) return
     await Promise.all(had.map(({ id, items }) => update(id, { toolsEdit: { put: items } })))
+    done = true
   }
 }

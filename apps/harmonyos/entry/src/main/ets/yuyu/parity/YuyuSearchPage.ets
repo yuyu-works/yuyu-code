@@ -37,6 +37,7 @@ import { openKey, recentStrings, rememberRecent, savedHit, searchIndex, searchPa
 import type { SearchDisplay, SearchGroup, SearchIndex, SearchNotice, SearchProject,
   SearchDestination, SearchRead, SearchReply, SearchRow, SearchScope, SearchSetting } from './YuyuSearchModel';
 import { computersWords } from './YuyuComputersText';
+import { homeListWords } from './YuyuHomeListText';
 import { settingsGuard } from './YuyuSettingsGuard';
 import { searchWords, SearchWords } from './YuyuSearchText';
 
@@ -138,6 +139,8 @@ export struct YuyuSearchPage {
     local('security', w.appLock, s.youSecurity);
     local('input', s.youInput, w.input);
     local('voice', voiceText(lang).title);
+    const home = homeListWords(lang);
+    local('appearance', home.settings, home.maximum + ' · ' + home.shortened);
     local('appearance', s.settingsAppearance, w.appearance);
     local('themeLibrary', providers.themeLibraryTitle);
     local('appIcon', s.youAppIcon);
@@ -156,9 +159,10 @@ export struct YuyuSearchPage {
     if (TEAM_INSTANCES) local('server', yuyuInstanceCopy(lang).serverSwitcherTitle);
     for (const host of this.store.hosts) {
       const offered = this.access(host.id)?.destinations;
-      const add = (id: SearchDestination, title: string, allowed: boolean = false, agentId?: string): void => {
+      const add = (id: SearchDestination, title: string, allowed: boolean = false,
+        agentId?: string, harnessId?: string): void => {
         if (id !== 'host' && !(offered ? offered.includes(id) : allowed)) return;
-        list.push({ hostId: host.id, id, title, detail: host.name, agentId });
+        list.push({ hostId: host.id, id, title, detail: host.name, agentId, harnessId });
       };
       add('host', s.homeComputerSettings);
       add('agents', admin.hostManageAgents, true);
@@ -182,7 +186,9 @@ export struct YuyuSearchPage {
       add('files', projectStrings(lang).files);
       add('mobileDevices', terminalDevicesCopy(lang).devicesTitle);
       add('diagnostics', admin.hostManageDiagnostics);
-      for (const agent of this.store.hostAgentsByHost[host.id] ?? []) add('agents', agent.name, true, agent.id);
+      for (const agent of this.store.hostAgentsByHost[host.id] ?? []) {
+        add('agents', agent.name, true, agent.id, agent.harnessId);
+      }
     }
     return list;
   }

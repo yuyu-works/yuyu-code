@@ -112,11 +112,16 @@ struct YouNotificationsView: View {
     return on.isEmpty ? known : on
   }
 
-  private func choices(_ host: HostModel) -> NotificationChoices? { NotificationsModel.shared.states[host.id]?.choices }
+  private func state(_ host: HostModel) -> NotificationsState? { NotificationsModel.shared.states[host.id] }
+
+  private func offers(_ kind: NotificationKind, on host: HostModel) -> Bool {
+    guard let state = state(host) else { return false }
+    return NotificationKind.offered(state).contains(kind)
+  }
 
   private func sends(_ host: HostModel) -> Bool {
-    guard let choices = choices(host) else { return false }
-    return NotificationKind.offered(choices).contains { $0.isOn(in: choices) }
+    guard let state = state(host) else { return false }
+    return NotificationKind.offered(state).contains { $0.isOn(in: state.choices) }
   }
 
   @ViewBuilder private var kinds: some View {
@@ -126,23 +131,23 @@ struct YouNotificationsView: View {
         .permission, .turnEnded, .errors, .routines, .tasks, .planLimits, .subscriptionExpiry, .updates,
       ]
       let offered = (order + NotificationKind.allCases.filter { !order.contains($0) }).filter { kind in
-        senders.contains { choices($0).map { NotificationKind.offered($0).contains(kind) } ?? false }
+        senders.contains { offers(kind, on: $0) }
       }
-      let editable = senders.contains { $0.state == .connected }
       Section {
         ForEach(offered) { kind in
           SetSwitch(
             Text(kind.title), note: note(kind, senders), lead: .icon(kind.icon),
             on: Binding {
-              senders.contains { choices($0).map { kind.isOn(in: $0) } ?? false }
+              senders.contains { state($0).map { kind.isOn(in: $0.choices) } ?? false }
             } set: { on in
-              change(senders) { choices in
-                guard NotificationKind.offered(choices).contains(kind) else { return nil }
+              change(senders) { state in
+                guard NotificationKind.offered(state).contains(kind) else { return nil }
+                if kind == .planLimits && kind.isOn(in: state.choices) == on { return nil }
                 return kind.update(on)
               }
             }
           )
-          .disabled(!editable)
+          .disabled(!senders.contains { $0.state == .connected && offers(kind, on: $0) })
         }
       } header: {
         Text("Notify me")
@@ -152,8 +157,8 @@ struct YouNotificationsView: View {
 
   /// Where a kind comes from when the computers do not agree, or what one about approvals can do.
   private func note(_ kind: NotificationKind, _ senders: [HostModel]) -> Text? {
-    let able = senders.filter { choices($0).map { NotificationKind.offered($0).contains(kind) } ?? false }
-    let on = able.filter { choices($0).map { kind.isOn(in: $0) } ?? false }
+    let able = senders.filter { offers(kind, on: $0) }
+    let on = able.filter { state($0).map { kind.isOn(in: $0.choices) } ?? false }
     if !on.isEmpty, on.count < senders.count {
       return Text("Only from \(on.map(\.displayName).formatted(.list(type: .and)))")
     }
@@ -167,7 +172,7 @@ struct YouNotificationsView: View {
       Section {
         ForEach(app.hosts) { host in
           FromRow(
-            host: host, on: sends(host), known: choices(host) != nil,
+            host: host, on: sends(host), known: state(host) != nil,
             open: { app.open(.manage(host.id, .notifications)) }
           ) { on in
             turn(host, on: on)
@@ -182,24 +187,25 @@ struct YouNotificationsView: View {
   /// A computer turned off stops every kind; turned on again it sends what it sent before, or what
   /// the other computers send.
   private func turn(_ host: HostModel, on: Bool) {
-    guard let choices = choices(host) else { return }
-    let offered = NotificationKind.offered(choices)
+    guard let state = state(host) else { return }
+    let offered = NotificationKind.offered(state)
     let key = "notifications.from.\(host.id)"
+    let before = on ? UserDefaults.standard.stringArray(forKey: key) ?? [] : []
     var kinds: Set<String> = []
     if on {
-      let before = UserDefaults.standard.stringArray(forKey: key) ?? []
-      let others = app.hosts.filter { $0.id != host.id && sends($0) }.compactMap { self.choices($0) }
+      let others = app.hosts.filter { $0.id != host.id && sends($0) }.compactMap { self.state($0)?.choices }
       kinds =
         !before.isEmpty
         ? Set(before)
-        : !others.isEmpty
-          ? Set(offered.filter { kind in others.contains { kind.isOn(in: $0) } }.map(\.key))
-          : [NotificationKind.permission.key, NotificationKind.turnEnded.key, NotificationKind.errors.key]
+        : Set(offered.filter { kind in kind != .planLimits && others.contains { kind.isOn(in: $0) } }.map(\.key))
     } else {
-      UserDefaults.standard.set(offered.filter { $0.isOn(in: choices) }.map(\.key), forKey: key)
+      UserDefaults.standard.set(offered.filter { $0.isOn(in: state.choices) }.map(\.key), forKey: key)
     }
-    change([host]) { _ in
-      offered.reduce(into: NotificationsUpdate()) { $1.set(kinds.contains($1.key), in: &$0) }
+    change([host], restoring: on) { current in
+      let update = NotificationKind.offered(current).reduce(into: NotificationsUpdate()) {
+        $1.set(kinds.contains($1.key), in: &$0)
+      }
+      return current.fromSwitchUpdate(update, on: on, before: before)
     }
   }
 
@@ -249,7 +255,7 @@ struct YouNotificationsView: View {
         SetSwitch(
           Text("Hold them while I'm at a computer"), note: note(.onlyAway, watchers),
           on: Binding {
-            watchers.contains { choices($0)?.onlyAway ?? false }
+            watchers.contains { state($0)?.choices.onlyAway ?? false }
           } set: { on in
             change(watchers) { _ in NotificationKind.onlyAway.update(on) }
           }
@@ -278,12 +284,17 @@ struct YouNotificationsView: View {
   }
 
   /// Sends each connected computer its change; one that is away keeps what it has.
-  private func change(_ hosts: [HostModel], _ update: @escaping (NotificationChoices) -> NotificationsUpdate?) {
+  private func change(
+    _ hosts: [HostModel], restoring: Bool = false, _ update: @escaping (NotificationsState) -> NotificationsUpdate?
+  ) {
     Task {
       do {
         for host in hosts where host.state == .connected {
-          guard let choices = choices(host), let update = update(choices) else { continue }
+          guard let state = state(host), let update = update(state) else { continue }
           try await NotificationsModel.shared.setChoices(update, on: host)
+          if restoring, update.planLimits == true, app.host(host.id) === host {
+            self.state(host)?.consumeRestoredPlanLimit(on: host.id)
+          }
         }
       } catch {
         failure = error.localizedDescription

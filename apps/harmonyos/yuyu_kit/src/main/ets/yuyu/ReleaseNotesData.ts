@@ -9,6 +9,54 @@ export interface HarmonyReleaseNote {
 
 export const HARMONY_RELEASE_NOTES: HarmonyReleaseNote[] = [
   {
+    version: "0.2.20",
+    date: "2027-01-02",
+    en: [
+      "Turn on Sound under Controls in Remote Desktop to hear what’s playing on the computer (the computer needs 0.2.20)",
+      "In Remote Desktop, paste images from your phone onto the computer or copy them back to your phone (the computer needs 0.2.20)",
+      "In Overview, choose Allow once or Deny for several low-risk permission requests at once",
+      "Stop a workflow step or send it a message and it’ll wait for you to choose Keep going or Stop workflow (the computer needs 0.2.20)",
+      "You can add a workflow from a folder on the computer you’re connected to",
+      "When the project list is long, search by name to switch projects",
+      "You can find an agent’s settings by searching for its aliases",
+      "Remote Desktop remembers the picture quality you choose for each computer",
+      "Hiding the toolbar in Remote Desktop no longer leaves a black strip on a zoomed-in screen",
+      "The welcome screen no longer freezes when you open the app offline",
+    ],
+    zh: [
+      "在远程桌面的「操作」里打开「声音」，就能听到电脑正在播放的声音（电脑要 0.2.20）",
+      "在远程桌面里，可以把手机上的图片贴到电脑上，也能从电脑复制回来（电脑要 0.2.20）",
+      "「总览」里的低风险授权请求可以多选，一起「允许一次」或「拒绝」",
+      "停下工作流的某一步或给它发消息后，这一步会等你选「接着做」或「停止工作流」（电脑要 0.2.20）",
+      "可以从所连电脑的文件夹里添加工作流",
+      "项目列表很长时，可以搜名字切换项目",
+      "搜智能体的别名也能找到它的设置",
+      "远程桌面会记住你为每台电脑选的画质",
+      "放大远程桌面后收起工具栏，画面边上不再留一道黑边",
+      "离线打开应用时，欢迎页不再卡住",
+    ],
+  },
+  {
+    version: "0.2.19",
+    date: "2027-01-01",
+    en: [
+      "The new Overview shows what’s running and what needs your attention across all your computers",
+      "You’ll find Routines in the Library now",
+      "You can join a team on your phone, see shared skills and prompts, and approve new devices",
+      "Only the number font changes in Usage statistics. Plan quota shows a ring card per account, low quotas first",
+      "Every model provider now shows its own logo when you add one",
+      "You can send comments on an artifact straight back to the session or Bot that made it",
+    ],
+    zh: [
+      "新版总览把各台电脑上正在跑的任务和等你处理的事放在了一起",
+      "定时任务搬到了「资料库」",
+      "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备",
+      "用量统计只换了数字字体。套餐额度每个账号一张圆环卡片，快用完的默认排前面",
+      "添加模型服务商时，每家都显示自己的图标和中文名",
+      "给产物写完评论，可以直接发回原会话或 Bot 对话",
+    ],
+  },
+  {
     version: "0.2.18",
     date: "2026-12-31",
     en: [

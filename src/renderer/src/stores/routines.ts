@@ -6,6 +6,7 @@
 import { create } from 'zustand'
 import type { RoutineList } from '@shared/agent-host'
 import type { OverviewLoadResult } from '@shared/home-inbox'
+import { ROUTINE_CREATE_SCOPE } from '@shared/pending-send'
 import type { RoutineChat } from '@shared/routine-delivery'
 import {
   isActiveRun,
@@ -27,6 +28,7 @@ import { isHeldBack, routineHoldOf } from '@shared/routine-hold'
 import { withScheduleTimeZone } from '@shared/schedule'
 import type { ShownPart } from '@shared/yuyu/shown-parts'
 import { errorMessage, host, hostAt, routineHost } from '@renderer/lib/host'
+import { sendOnce } from '@renderer/lib/send-once'
 import { dropFormDrafts, dropHostFormDrafts, keepFormDraft, readFormDraft } from './form-drafts'
 import { otherHosts, useHostsStore } from './hosts'
 
@@ -90,7 +92,7 @@ interface RoutinesStore {
   /** Cancels an active run on the host that owns the routine. */
   cancelRun(routineId: string, runId: string): Promise<void>
   /** Creates the routine on the host named, null being this computer. */
-  create(draft: RoutineDraft, hostId?: string | null): Promise<RoutineView>
+  create(draft: RoutineDraft, hostId?: string | null, draftId?: number): Promise<RoutineView>
   update(routineId: string, changes: RoutineChanges): Promise<RoutineView>
   /** Sets the chat the results go to, null for none. */
   setDelivery(routineId: string, to: RoutineChat | null): Promise<RoutineView>
@@ -338,7 +340,7 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
     await hostAt(routineHost(routineId), 'routines.cancelRun', { runId })
   },
 
-  async create(draft, hostId = null) {
+  async create(draft, hostId = null, draftId) {
     const normalized: RoutineDraft = {
       ...draft,
       trigger: {
@@ -346,7 +348,15 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
         schedule: withScheduleTimeZone(draft.trigger.schedule),
       },
     }
-    const routine = await hostAt(hostId, 'routines.create', normalized)
+    const routine = await sendOnce({
+      // Reopening a web draft keeps its id. A new form with identical text is independent.
+      place: draftId === undefined ? 'routine-create' : `routine-create:${draftId}`,
+      hostId,
+      scope: ROUTINE_CREATE_SCOPE,
+      sent: normalized,
+      untilAnswered: true,
+      send: (requestId) => hostAt(hostId, 'routines.create', { ...normalized, requestId }),
+    })
     get().receive(routine, hostId)
     return routine
   },

@@ -25,7 +25,7 @@ afterEach(() => {
 })
 
 function PrivacyRow() {
-  const row = useRemoteDesktopRows(true).find((item) => item.id === 'remote-desktop-privacy')
+  const row = useRemoteDesktopRows(true).rows.find((item) => item.id === 'remote-desktop-privacy')
   return row ? <Row row={row} /> : null
 }
 

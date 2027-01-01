@@ -601,16 +601,18 @@ class AgentInboxStore(
         if (prev?.status != AgentInboxStatus.OPEN || (reviewed != null && !prev.matchesInboxReview(reviewed))) {
             return changedReview()
         }
-        val now = nowMs()
-        val targetUntil = (untilMs ?: (now + AgentInboxConstants.DEFAULT_LATER_MS)).toDouble()
+        val clock = host.state.value
+        val now = clock.hostNow(nowMs())
+        val hostUntil = untilMs?.let { clock.hostNow(it).toLong() }
+        val targetUntil = hostUntil?.toDouble() ?: (now + AgentInboxConstants.DEFAULT_LATER_MS)
         val optimistic = prev.copy(
             unread = false,
             laterAt = targetUntil,
-            updatedAt = now.toDouble(),
+            updatedAt = now,
         )
         replaceIfCurrent(host, prev, optimistic, beginWrite = true)
         return try {
-            val updated = host.client.agentInboxLater(itemId, untilMs)
+            val updated = host.client.agentInboxLater(itemId, hostUntil)
             replaceIfCurrent(host, optimistic, updated)
             Result.success(updated)
         } catch (t: Throwable) {

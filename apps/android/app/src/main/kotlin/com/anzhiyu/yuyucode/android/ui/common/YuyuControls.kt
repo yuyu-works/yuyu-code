@@ -1358,7 +1358,11 @@ fun AccountAvatar(
             if (initial != null) {
                 Text(
                     text = initial,
-                    fontSize = (size.value * 0.42f).sp,
+                    fontSize = with(LocalDensity.current) {
+                        minOf((size.value * 0.42f).sp.toDp(), size * 0.56f).toSp()
+                    },
+                    lineHeight = 1.2.em,
+                    maxLines = 1,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
                 )

@@ -1,4 +1,3 @@
-import type { Ref } from 'react'
 import type { Platform } from '@shared/platform'
 import type { RemoteDesktopCursorShape, RemoteDesktopDisplay } from '@shared/remote-desktop'
 import { hotspots, type WatchedCursor } from './desktop-cursor'
@@ -37,14 +36,12 @@ export function ViewerCursor({
   width,
   display,
   frameWidth,
-  ref,
 }: {
   cursor: WatchedCursor
   platform?: Platform
   width?: number
   display?: RemoteDesktopDisplay
   frameWidth?: number
-  ref?: Ref<HTMLSpanElement>
 }) {
   const { picture, transform, shape } = cursor
   const [x, y] = hotspots[shape]
@@ -56,7 +53,7 @@ export function ViewerCursor({
     transform: `scale(${cursorScale(width, display, frameWidth)})`,
   }
   return (
-    <span ref={ref} className="k-rd-cursor" style={{ transform }} aria-hidden>
+    <span className="k-rd-cursor" style={{ transform }} aria-hidden>
       {picture ? (
         <img
           alt=""

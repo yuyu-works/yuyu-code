@@ -1,6 +1,7 @@
-// Pure types and snapshot constructors for the global Remote Desktop viewer session pool.
+// Session types, decoder cleanup and snapshot constructors for the global Remote Desktop viewer session pool.
 
 import type { HostConnection } from '@shared/remote/hosts'
+import { REMOTE_DESKTOP_PICTURELESS_NOTICES } from '@shared/remote-desktop-notices'
 import type {
   RemoteDesktopAgentOperator,
   RemoteDesktopBinaryViewerHandle,
@@ -23,13 +24,15 @@ import type {
 } from '@shared/remote-desktop'
 import type { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
 import type { PointerMoves } from '@shared/remote-desktop-moves'
-import type { ScreenHandover } from '@shared/screen-window'
+import type { ViewerAccess } from './remote-desktop-control'
+import type { ScreenChoice } from '@shared/screen-window'
 import type { RemoteDesktopSessionSnapshot as LiveSnapshot } from './remote-desktop-sessions'
 import type { DesktopCursor } from '@renderer/features/remote-desktop/desktop-cursor'
 import type { DisplaySleep } from '@renderer/features/remote-desktop/display-sleep'
 import type { FrameMetrics } from '@renderer/features/remote-desktop/frame-metrics'
 import type { attachRemoteWheel } from '@renderer/features/remote-desktop/remote-wheel'
-import type { ClipboardNotice, ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
+import type { ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
+import type { DesktopClipboard } from './remote-desktop-clipboard'
 import type {
   requestRemoteDesktop,
   subscribeRemoteDesktop,
@@ -63,7 +66,7 @@ export interface RemoteDesktopSessionSnapshot {
   ownLane: boolean
   viewerId: string | null
   mode: RemoteDesktopMode
-  quality: RemoteDesktopQuality
+  quality?: RemoteDesktopQuality
   codec: RemoteDesktopCodec
   displays: RemoteDesktopDisplay[]
   activeDisplayIndex: number
@@ -78,6 +81,7 @@ export interface RemoteDesktopSessionSnapshot {
   clipboardNotice: ClipboardNotice | null
   /** The computer is locked: with pictures of it still coming, or with none since. */
   locked: 'pictured' | 'dark' | null
+  unlocking?: boolean
   closedReason: RemoteDesktopCloseReason | null
   viewerError: RemoteDesktopViewerError | null
   fps: number
@@ -96,9 +100,16 @@ export interface RemoteDesktopSessionSnapshot {
 }
 
 export interface RemoteDesktopCanvasSink {
+  audio?: Pick<
+    import('../features/remote-desktop/viewer-sound').ViewerSound,
+    'attach' | 'receive'
+  > & {
+    output?(capabilities: string[] | undefined): void
+    moved?(): void
+  }
   canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
-  cursorStyle?: Pick<CSSStyleDeclaration, 'transform'>
   interactive?: boolean
+  cover?(): void
   drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
   captureThumbnail?(): string | null
   resizeCanvas(width: number, height: number): void
@@ -111,17 +122,13 @@ interface DeferredVideoAck {
 }
 
 export interface ManagedSession {
+  qualityKey?: string | null
   key: string
   hostId: string | null
   hostName: string
   connectEpoch: number
   pendingIntent: boolean
-  /** Watch for the pane, request once for its user, check a page open,
-   * follow the desktop, or respect a demotion until an explicit grant. */
-  intent: 'watch' | 'pane-watch' | 'pane-control' | 'open' | 'desktop' | 'demoted'
-  probe?: { modeChanged: boolean }
-  handBack?: { viewerId: string; id: string; cancel: () => void }
-  grantedMode?: RemoteDesktopMode
+  access: ViewerAccess
   target: RemoteDesktopPictureTarget
   activityId: string | null
   sink: RemoteDesktopCanvasSink | null
@@ -133,6 +140,7 @@ export interface ManagedSession {
   decoderNeedsKey: boolean
   /** Whether decoding in hardware failed, as it does without a decoder for it. */
   hardwareDecodingFailed: boolean
+  decodeId: number
   decodeStartByTs: Map<number, { seq: number; display: number; startedAt: number; fresh: boolean }>
   deferredAcks: DeferredVideoAck[]
   metrics: FrameMetrics
@@ -140,8 +148,10 @@ export interface ManagedSession {
   lastKeyframeReqAt: number
   retryPicture?: ReturnType<typeof setTimeout>
   sleep: DisplaySleep
-  /** When the notice that the computer is locked came. */
   lockedAt: number
+  afterSeq?: number
+  drawnSeq?: number
+  configSeq?: number
   pingSeq: number
   privacyTimer?: ReturnType<typeof setTimeout>
   pingTimer: ReturnType<typeof setInterval> | null
@@ -150,14 +160,15 @@ export interface ManagedSession {
   comeback: RemoteDesktopComeback
   /** The picture's line broke, and none has come since. */
   returning: boolean
-  returnTimer: ReturnType<typeof setTimeout> | null
+  cancelReturn: (() => void) | null
+  endOpening?: (error?: RemoteDesktopViewerError) => boolean
   idleTimer: ReturnType<typeof setTimeout> | null
   documentHidden: boolean
   moves: PointerMoves
   pointer: DesktopCursor
   keyTracker: RemoteDesktopKeyTracker
   wheel?: ReturnType<typeof attachRemoteWheel>
-  clipboard: ViewerClipboard
+  clipboard: DesktopClipboard
   snapshot: LiveSnapshot
 }
 
@@ -180,7 +191,7 @@ export interface RemoteDesktopSessionsState {
   lastActiveKey: string | null
 }
 
-export interface RemoteDesktopAttachOptions {
+export interface RemoteDesktopAttachOptions extends ScreenChoice {
   initialMode?: RemoteDesktopMode
   quality?: RemoteDesktopQuality
   /** The screen continues in another window of this app. */
@@ -189,10 +200,30 @@ export interface RemoteDesktopAttachOptions {
   onAttach?: (
     current: () => boolean,
     granted: () => RemoteDesktopMode | undefined,
-    watch: (choice: ScreenHandover['watchOnly']) => void,
+    watch: (choice: ScreenChoice) => void,
   ) => void
   replaces?: string
-  watchOnly?: ScreenHandover['watchOnly']
+}
+
+export function syncNativeCursor(entry: ManagedSession): void {
+  const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
+  entry.pointer.attach(
+    phase === 'live' &&
+      mode === 'control' &&
+      entry.sink?.interactive !== false &&
+      hasFirstFrame &&
+      !cursorIncluded
+      ? entry.sink?.canvas?.style
+      : undefined,
+  )
+}
+
+/** Sizes a canvas that shows nothing yet; one with a picture takes the size of the next one. */
+export function fitCanvas(entry: ManagedSession, width: number, height: number): void {
+  const { hasFirstFrame, heldFrame } = entry.snapshot
+  if (width > 0 && height > 0 && !hasFirstFrame && !heldFrame) {
+    entry.sink?.resizeCanvas(width, height)
+  }
 }
 
 export function remoteDesktopSessionKey(hostId: string | null): string {
@@ -209,12 +240,14 @@ export function isRemoteDesktopSessionAlive(phase: RemoteDesktopSessionPhase): b
   )
 }
 
-export function isLostRemoteDesktopHost(connection: HostConnection): boolean {
-  if (connection.state === 'stopped') return true
-  return (
+export function remoteDesktopLoss(connection: HostConnection) {
+  if (connection.state === 'stopped') return connection.reason
+  if (
     connection.state === 'offline' &&
     (connection.relay === 'wrong_account' || connection.relay === 'signed_out')
   )
+    return connection.relay
+  return null
 }
 
 export type RemoteDesktopRouteCopyKey =
@@ -259,7 +292,6 @@ export function createEmptyRemoteDesktopSnapshot(
     ownLane: false,
     viewerId: null,
     mode: 'control',
-    quality: 'auto',
     codec,
     displays: [],
     activeDisplayIndex: 0,
@@ -290,101 +322,73 @@ export function createEmptyRemoteDesktopSnapshot(
   }
 }
 
-export function modeForOpen(
-  entry: ManagedSession,
-  options?: RemoteDesktopAttachOptions & { automatic?: boolean },
-) {
-  // Only an automatic retry continues the granted mode. A pane or a busy host did not set
-  // the user's preference. A handover continues the other window's actual session.
-  const watchOnly = options?.handover ? options.watchOnly : entry.snapshot.watchOnly
-  const pane = options?.initialMode !== undefined && !options.handover
-  const blocked = pane && (entry.intent === 'demoted' || !mayControl(entry.snapshot))
-  const mode = options?.automatic
-    ? entry.snapshot.mode
-    : watchOnly || blocked
-      ? 'view'
-      : (options?.initialMode ?? 'control')
-  if (options?.automatic) {
-    if (entry.intent === 'open') entry.intent = 'watch'
-  } else if (!pane) entry.intent = 'desktop'
-  else if (entry.intent !== 'demoted')
-    entry.intent = mode === 'view' ? 'pane-watch' : 'pane-control'
-  return { mode, watchOnly }
+// The cover stays up after unlock until a fresh picture actually reaches the canvas.
+export function awaitingUnlockPicture(entry: ManagedSession): boolean {
+  return entry.snapshot.unlocking === true
 }
 
-export function hostMode(
-  entry: ManagedSession,
-  {
-    mode,
-    activeController,
-    viewerId,
-  }: Pick<LiveSnapshot, 'mode' | 'activeController' | 'viewerId'>,
-): Partial<LiveSnapshot> {
-  const { snapshot, handBack } = entry
-  if (entry.probe) entry.probe.modeChanged = true
-  entry.grantedMode = mode
-  let watchOnly = snapshot.watchOnly
-  if (mode === 'control') {
-    if (entry.intent !== 'pane-watch') {
-      entry.intent = 'desktop'
-      if (watchOnly === 'owner') watchOnly = undefined
+export function canReportCaptureFailure(entry: ManagedSession): boolean {
+  const { phase, attached, locked, unlocking } = entry.snapshot
+  return phase === 'live' && attached && !entry.documentHidden && (!locked || !!unlocking)
+}
+
+export function waitingForPicture(entry: ManagedSession): boolean {
+  const { phase, attached, hasFirstFrame } = entry.snapshot
+  return phase === 'live' && attached && !entry.documentHidden && !hasFirstFrame
+}
+
+export function displayUnavailable(entry: ManagedSession): boolean {
+  const code = entry.snapshot.notice?.code
+  return !!code && REMOTE_DESKTOP_PICTURELESS_NOTICES.has(code) && !entry.sleep.waking
+}
+
+export function pictureSuspended(entry: ManagedSession): boolean {
+  return entry.snapshot.notice?.code === 'permission_lost' || displayUnavailable(entry)
+}
+
+/** Video can reach the canvas or its decoder before the corresponding control notice. */
+export function lockedPicture(entry: ManagedSession, afterSeq: number): Partial<LiveSnapshot> {
+  if (entry.jpeg && entry.jpeg.seq <= afterSeq) entry.jpeg = null
+  if (entry.configSeq !== undefined && entry.configSeq <= afterSeq) closeDecoder(entry)
+  const pictured =
+    entry.snapshot.hasFirstFrame && entry.drawnSeq !== undefined && entry.drawnSeq > afterSeq
+  if (!pictured) entry.sink?.cover?.()
+  return {
+    locked: pictured ? 'pictured' : 'dark',
+    hasFirstFrame: pictured,
+    resumingPreview: false,
+    lastFrameDataUrl: null,
+    heldFrame: false,
+  }
+}
+
+export function thumbnail(entry: ManagedSession, provided?: string | null): string | null {
+  if (entry.snapshot.locked === 'dark') return null
+  return provided || entry.sink?.captureThumbnail?.() || entry.snapshot.lastFrameDataUrl
+}
+
+/** Clear a covered canvas before the window switches to its reconnecting view. */
+export function reconnectingPicture(entry: ManagedSession): Partial<LiveSnapshot> {
+  const { locked, hasFirstFrame, heldFrame } = entry.snapshot
+  if (locked === 'dark' || (locked === 'pictured' && entry.afterSeq === undefined)) {
+    entry.sink?.cover?.()
+    return { heldFrame: false, lastFrameDataUrl: null }
+  }
+  return { heldFrame: hasFirstFrame || heldFrame }
+}
+
+export function closeDecoder(entry: ManagedSession): void {
+  const decoder = entry.decoder
+  entry.decoder = null
+  entry.configSeq = undefined
+  entry.decoderNeedsKey = true
+  entry.decodeStartByTs.clear()
+  entry.deferredAcks.length = 0
+  if (decoder && decoder.state !== 'closed') {
+    try {
+      decoder.close()
+    } catch {
+      // Ignore already-closed decoder errors.
     }
-  } else if (snapshot.mode === 'control' && entry.intent !== 'pane-watch') {
-    // A local hand-back first reports no controller, then the agent on newer hosts.
-    if (handBack && handBack.viewerId === viewerId && !activeController) {
-      entry.intent = 'watch'
-    } else {
-      entry.intent = 'demoted'
-      if (!activeController && !watchOnly) watchOnly = 'owner'
-    }
   }
-  if (mode === 'view') handBack?.cancel()
-  return { mode, activeController, watchOnly }
-}
-
-export function occupied(session: LiveSnapshot): boolean {
-  return !!session.activeController && session.activeController.viewerId !== session.viewerId
-}
-
-export function mayControl(session: LiveSnapshot): boolean {
-  return !session.watchOnly && !occupied(session) && !session.agentOperator
-}
-
-export function planHandoff(entry: ManagedSession, options?: RemoteDesktopAttachOptions): void {
-  if (options?.handover) {
-    entry.intent = 'desktop'
-    return
-  }
-  if (entry.intent === 'demoted') return
-  if (
-    options?.initialMode === 'view' ||
-    (!options?.initialMode && entry.snapshot.watchOnly === 'user')
-  ) {
-    entry.intent = 'pane-watch'
-  } else if (
-    !options?.initialMode &&
-    (entry.intent === 'pane-watch' || entry.intent === 'watch' || entry.intent === 'pane-control')
-  ) {
-    entry.intent = 'open'
-  } else if (options?.initialMode === 'control' && entry.intent !== 'pane-control') {
-    entry.intent = entry.snapshot.mode === 'control' ? 'pane-control' : 'pane-watch'
-  }
-}
-
-export function handoverMode(
-  session: LiveSnapshot,
-  entry: ManagedSession | undefined,
-  fromCard: boolean,
-): Pick<ScreenHandover, 'mode' | 'watchOnly' | 'replaces'> {
-  const { watchOnly } = session
-  const mode = watchOnly
-    ? 'view'
-    : fromCard &&
-        (entry?.intent === 'watch' || entry?.intent === 'pane-watch') &&
-        mayControl(session)
-      ? 'control'
-      : session.mode
-  const replaces =
-    session.mode === 'control' && (entry?.comeback.params().replaces ?? session.viewerId)
-  return { mode, ...(watchOnly ? { watchOnly } : {}), ...(replaces ? { replaces } : {}) }
 }

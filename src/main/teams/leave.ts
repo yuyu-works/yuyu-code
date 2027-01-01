@@ -12,9 +12,11 @@ import { instanceDataDir } from '../instances/storage'
 import { currentSync } from './sync-scope'
 import { isServerRefusal, mapHttpError, type TeamFailure } from './failures'
 import { TeamHttpClient } from './http'
+import { restoreProbe } from './update-required'
 import { parseUuidField } from './ipc-validate'
 import type { LocalTeam, TeamAccountContext, TeamManagerOptions } from './manager'
 import {
+  clearProjectDrafts,
   emptyTeamState,
   KeyringUnavailableError,
   readTeamSecrets,
@@ -102,8 +104,8 @@ async function checkProjects(
 }
 
 /** With no team left to report restore mode, an empty create request probes it without creating. */
-export async function isRestoring(http: TeamHttpClient): Promise<boolean | null> {
-  const res = await http.tryToWrite()
+export async function isRestoring(http: TeamHttpClient, teamId: string): Promise<boolean | null> {
+  const res = await restoreProbe.run(teamId, () => http.tryToWrite())
   if (res.ok || !res.fromServer) return null
   if (res.errorCode === 'restore_replay_mode') return true
   return res.status === 400 ? false : null
@@ -124,7 +126,8 @@ async function membership(
   if (!team) {
     if (projectId !== null) return 'unknown'
     const chain = await http.getTeamChain(teamId, 0)
-    if (chain.ok || !isServerRefusal(chain) || (await isRestoring(http)) !== false) return 'unknown'
+    if (chain.ok || !isServerRefusal(chain) || (await isRestoring(http, teamId)) !== false)
+      return 'unknown'
     return 'absent'
   }
   if (projectId === null) return 'present'
@@ -350,6 +353,7 @@ export class DepartureCleanup {
         dropProjectAccess(secrets, projectId)
         await writeTeamSecrets(...path, cipher, secrets)
       }
+      await clearProjectDrafts(...path, projectId)
       delete state.clearingProject
       await writeTeamState(...path, state)
       this.pending.delete(dir)

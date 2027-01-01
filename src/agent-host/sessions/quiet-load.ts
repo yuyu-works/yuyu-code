@@ -2,6 +2,7 @@
 
 import { harnessOf, threadFromSnapshot } from '@shared/thread'
 import { isAgySessionLoadFallbackError } from '../acp/agy-session-load-fallback'
+import type { AgentRuntime } from '../agent-manager/deps'
 import { agentError } from '../agent-manager/errors'
 import {
   AgentRequestError,
@@ -12,10 +13,20 @@ import {
 } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { sessionGone } from '../resume-failure'
+import { sessionGone, type ResumeFailure } from '../resume-failure'
 import { newTurnScope } from '../session-updates'
 import type { Live } from './live'
 import type { MappedSessionLaunch } from './mapped-launch'
+
+export interface FailedResume {
+  live: Live
+  connection: AgentConnection
+  attach: SessionOptions
+  runtime: AgentRuntime
+  resolvedCwd: string | undefined
+  error: unknown
+  moved: ResumeFailure | null
+}
 
 /**
  * Runs `session/load` while discarding history replay updates, because Kettu already has the

@@ -27,9 +27,11 @@ const ERROR_KEYS = [
   'reset_record_failed',
   'reset_leave_failed',
   'write_failed',
+  'sync_skill_save_failed',
   'sync_rollback_failed',
   'sync_rollback_partial',
   'sync_rollback_deferred',
+  'sync_snapshot_save_failed',
   'sync_retry_unavailable',
   'sync_retry_save_failed',
 ] as const

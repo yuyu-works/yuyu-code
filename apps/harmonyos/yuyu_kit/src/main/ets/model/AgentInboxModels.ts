@@ -1330,6 +1330,7 @@ export function selectOpenAgentInboxItems(
   state: AgentInboxStoreState,
   nowMs: number,
   hostId?: string | null,
+  phoneOffset?: (hostId: string) => number,
 ): ScopedAgentInboxItem[] {
   const out: ScopedAgentInboxItem[] = [];
   const keys = Object.keys(state.byKey);
@@ -1340,12 +1341,14 @@ export function selectOpenAgentInboxItems(
     out.push(entry);
   }
   out.sort((a: ScopedAgentInboxItem, b: ScopedAgentInboxItem): number => {
-    const aDef = isAgentInboxDeferred(a.item, nowMs);
-    const bDef = isAgentInboxDeferred(b.item, nowMs);
+    const aOffset = phoneOffset?.(a.hostId) ?? 0;
+    const bOffset = phoneOffset?.(b.hostId) ?? 0;
+    const aDef = isAgentInboxDeferred(a.item, nowMs - aOffset);
+    const bDef = isAgentInboxDeferred(b.item, nowMs - bOffset);
     if (aDef !== bDef) return aDef ? 1 : -1;
     if (aDef && bDef) {
-      const aLater = a.item.laterAt ?? 0;
-      const bLater = b.item.laterAt ?? 0;
+      const aLater = (a.item.laterAt ?? 0) + aOffset;
+      const bLater = (b.item.laterAt ?? 0) + bOffset;
       if (aLater !== bLater) return aLater - bLater;
       if (a.item.updatedAt !== b.item.updatedAt) return a.item.updatedAt - b.item.updatedAt;
       return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;

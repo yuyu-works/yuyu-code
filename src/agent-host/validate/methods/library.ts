@@ -58,10 +58,19 @@ export function libraryValidators(
       if (o.id !== null && o.id !== undefined && typeof o.id !== 'string') {
         throw invalidParams('id must be a memory id or null')
       }
+      const id = o.id === null || o.id === undefined ? null : memoryId(o)
+      const expected = o.expectedFingerprint
+      if (
+        expected !== undefined &&
+        (id === null || typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected))
+      ) {
+        throw invalidParams('expectedFingerprint must identify an existing memory draft')
+      }
       return {
         scope: memoryScope(o.scope, platform),
-        id: o.id === null || o.id === undefined ? null : memoryId(o),
+        id,
         draft: memoryDraft(o.draft),
+        ...(expected !== undefined && { expectedFingerprint: expected }),
       }
     },
     'memory.remove': (params) => {
@@ -128,6 +137,7 @@ export function libraryValidators(
     },
     'migration.apply': (params) => {
       const o = fields(params)
+      const applyId = o.applyId === undefined ? undefined : string(o, 'applyId', ID_CHARS)
       const validated = validateMigrationPlanV1(o.plan)
       if (!validated.ok) throw invalidParams(validated.error)
       const offlineHandle =
@@ -181,10 +191,15 @@ export function libraryValidators(
         ...(botOverrides !== undefined ? { botOverrides } : {}),
       }
       return {
+        ...(applyId !== undefined ? { applyId } : {}),
         plan: validated.plan,
         ...(offlineHandle !== undefined ? { offlineHandle } : {}),
         options,
       }
+    },
+    'migration.cancelApply': (params) => {
+      const o = fields(params)
+      return { applyId: string(o, 'applyId', ID_CHARS) }
     },
   }
 }

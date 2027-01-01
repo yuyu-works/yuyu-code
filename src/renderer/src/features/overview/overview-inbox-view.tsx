@@ -82,6 +82,7 @@ import { agentName } from '@renderer/stores/agents'
 import { resolveShownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { markSessionsRead, markSessionUnread } from '@renderer/stores/sessions'
+import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
@@ -89,7 +90,6 @@ import {
   openBot,
   openRoutine,
   openSession,
-  openTask,
   setInboxShownBot,
 } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
@@ -674,13 +674,13 @@ export function OverviewInboxView({
         <span className="k-oi-row__m">
           <span className="k-oi-row__top">
             {isUnreadNews && <i className="k-oi-dot" aria-label={t('inbox.status.unread')} />}
-            <b className="k-oi-row__title" dir="auto">
+            <b className="k-oi-row__title" dir="auto" title={item.headline}>
               {item.headline}
             </b>
             {timeText && <time className="k-oi-row__time">{timeText}</time>}
           </span>
           <span className="k-oi-row__bot">
-            <small className="k-oi-row__sub" dir="auto">
+            <small className="k-oi-row__sub" dir="auto" title={item.subtitle}>
               {item.subtitle}
             </small>
             {item.isMuted ? (
@@ -994,11 +994,11 @@ function WaitingReaderHeader({
       <span className="k-ib-top__mark">
         <InboxItemMark item={item} size={17} botSize={22} />
       </span>
-      <b className="k-ib-top__name" dir="auto">
+      <b className="k-ib-top__name" dir="auto" title={item.sourceName}>
         {item.sourceName}
       </b>
       {subtitle && (
-        <span className="k-ib-top__sub" dir="auto">
+        <span className="k-ib-top__sub" dir="auto" title={subtitle}>
           {subtitle}
         </span>
       )}
@@ -1301,7 +1301,8 @@ function WaitingTaskReader({
   const now = useNow()
   const hostName = useHostName()
   const otherHosts = useOtherHosts()
-  const task = item.task!
+  const liveTask = useTasksStore((s) => s.summaries[item.task!.id])
+  const task = liveTask ?? item.task!
   const taskView = useTasksStore((s) => s.views[task.id])
   const [settled, setSettled] = useState(false)
 
@@ -1340,7 +1341,8 @@ function WaitingTaskReader({
 
   const timeLabel = formatInboxDetailTime(item.timestamp, i18n.language, now)
   const reviewRoundMeta = useMemo(() => {
-    if (taskView?.needs.length !== 1 || task.steps.some((s) => s.state === 'error')) return null
+    if (task.status !== 'running' || taskView?.status !== 'running') return null
+    if (taskView.needs.length !== 1 || task.steps.some((s) => s.state === 'error')) return null
     const reviewNeed = taskView.needs.find((n) => n.kind === 'review')
     if (!reviewNeed || reviewNeed.kind !== 'review') return null
     if (task.steps.find((s) => s.state === 'needs_you')?.id !== reviewNeed.stepId) return null
@@ -1349,7 +1351,7 @@ function WaitingTaskReader({
     const roundLabel = t('overview.flow.round', { n: round.n })
     const who = round.by ? agentName(round.by.agentId, hostOfPath(taskView.projectPath)) : null
     return [roundLabel, who].filter(Boolean).join(t('inbox.meta.sep'))
-  }, [taskView, task.steps, t])
+  }, [taskView, task.status, task.steps, t])
 
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-waiting-task">
@@ -1381,7 +1383,7 @@ function WaitingTaskReader({
           )}
 
           <div className="k-oi-big">
-            {taskView ? (
+            {task.status !== 'running' ? null : taskView ? (
               <NeedCards
                 view={taskView}
                 pauseOnShow
@@ -1400,7 +1402,11 @@ function WaitingTaskReader({
           <section className="k-oi-more" aria-label={t('inbox.thisWork.heading')}>
             <h2>{t('inbox.thisWork.heading')}</h2>
             <div ref={THIS_WORK_GLIDE} className="k-ib-rows">
-              <button type="button" className="k-ib-att" onClick={() => openTask(task.id)}>
+              <button
+                type="button"
+                className="k-ib-att"
+                onClick={() => openTaskOn(task.id, item.hostId)}
+              >
                 <span className="k-ib-att__icon" aria-hidden="true">
                   <Icon icon={FlowIcon} size={17} stroke={1.6} />
                 </span>
@@ -1517,7 +1523,7 @@ function WaitingRoutineReader({
                   {spec.label}
                 </span>
                 {spec.detail && (
-                  <span className="k-ib-att__detail" dir="auto">
+                  <span className="k-ib-att__detail" dir="auto" title={spec.detail}>
                     {spec.detail}
                   </span>
                 )}
@@ -1690,7 +1696,11 @@ function FloatingUndoPill({
       <span className="k-oi-undo__icon" aria-hidden="true">
         <Icon icon={icon} size={15} stroke={2.2} />
       </span>
-      <span className="k-oi-undo__label" dir="auto">
+      <span
+        className="k-oi-undo__label"
+        dir="auto"
+        title={titleText && detailText ? titleText : fallbackLabel}
+      >
         {titleText && detailText ? (
           <>
             <span className="k-oi-undo__title">{titleText}</span>

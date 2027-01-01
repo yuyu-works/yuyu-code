@@ -31,6 +31,7 @@ import com.anzhiyu.yuyucode.kit.model.UserForwardsStatus
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 
@@ -38,6 +39,9 @@ import kotlin.coroutines.coroutineContext
 // port forwards & file inbox (`forwards.*` / `inbox.status`), and E2EE Cloud Sync (`sync.*`) RPCs.
 
 private const val DEFAULT_RAW_CHUNK_BYTES = 2 * 1024 * 1024
+private const val DOWNLOAD_SAMPLE_BYTES = 64 * 1024
+
+class RemoteFileChangedException : IOException("The file changed during download. Try again.")
 
 /** Reads a chunk of raw bytes from any remote file (`file.read`). */
 suspend fun HostClient.readRawFile(
@@ -80,6 +84,7 @@ suspend fun HostClient.readRawFile(
         length = result.int("length") ?: bytes.size,
         bytes = bytes,
         mtimeMs = result.double("mtimeMs"),
+        fileId = result.str("fileId"),
     )
 }
 
@@ -125,7 +130,17 @@ suspend fun HostClient.downloadFileToDir(
         }
     }
 
-    val first = readRawFile(path = path, projectPath = projectPath, offset = 0L, length = chunkSize)
+    suspend fun chunk(offset: Long, length: Int): RawFileRead = try {
+        readRawFile(path, projectPath, offset, length)
+    } catch (error: HostRpcException) {
+        // A truncated file may now end before this range starts.
+        if (error.code == "conflict" ||
+            (error.code == "invalid_params" && error.hostMessage == "offset is past the end of the file")
+        ) throw RemoteFileChangedException()
+        throw error
+    }
+
+    val first = chunk(0L, chunkSize)
     val safeName = sanitizeDownloadedFileName(first.name)
     val totalSize = first.size
     if (totalSize < 0L) {
@@ -170,25 +185,37 @@ suspend fun HostClient.downloadFileToDir(
         }
     }
     var received = first.bytes.size.toLong()
-    var remoteMutated = false
     try {
         withContext(Dispatchers.IO) {
             FileOutputStream(stagingFile).use { fos ->
                 if (first.bytes.isNotEmpty()) fos.write(first.bytes)
                 onProgress?.invoke(received, totalSize)
+                var previousSize = totalSize
+                var stamp = first.mtimeMs
                 while (received < totalSize) {
                     coroutineContext.ensureActive()
-                    val next = readRawFile(
-                        path = path,
-                        projectPath = projectPath,
-                        offset = received,
-                        length = chunkSize,
-                    )
-                    if (next.size != totalSize ||
-                        (first.mtimeMs != null && next.mtimeMs != null && next.mtimeMs != first.mtimeMs)
-                    ) {
-                        remoteMutated = true
+                    val next = chunk(received, minOf(totalSize - received, chunkSize.toLong()).toInt())
+                    if (next.fileId != first.fileId || next.size < previousSize ||
+                        (next.size == previousSize && next.mtimeMs != stamp)
+                    ) throw RemoteFileChangedException()
+                    if (next.size > previousSize) {
+                        val count = minOf(received, DOWNLOAD_SAMPLE_BYTES.toLong()).toInt()
+                        RandomAccessFile(stagingFile, "r").use { local ->
+                            val expected = ByteArray(count)
+                            suspend fun verify(start: Long) {
+                                local.seek(start)
+                                local.readFully(expected)
+                                val sample = chunk(start, count)
+                                if (sample.fileId != first.fileId || sample.size < next.size ||
+                                    sample.offset != start || !sample.bytes.contentEquals(expected)
+                                ) throw RemoteFileChangedException()
+                            }
+                            verify(0L)
+                            if (received > count) verify(received - count)
+                        }
                     }
+                    previousSize = next.size
+                    stamp = next.mtimeMs
                     if (next.bytes.isEmpty()) break
                     fos.write(next.bytes)
                     received += next.bytes.size.toLong()
@@ -200,7 +227,7 @@ suspend fun HostClient.downloadFileToDir(
         if (received != totalSize) {
             throw IOException("Incomplete download for $safeName: expected $totalSize bytes, received $received")
         }
-        if (useCacheCommit && !remoteMutated) {
+        if (useCacheCommit) {
             val committed = withContext(Dispatchers.IO) {
                 cache!!.commit(
                     version = commitVersion!!,
@@ -212,12 +239,7 @@ suspend fun HostClient.downloadFileToDir(
             return Triple(committed.file, committed.fileName, committed.mimeType)
         }
         val outFile = withContext(Dispatchers.IO) {
-            val outDir = if (useCacheCommit) {
-                File(cacheRoot, "kettu-dl-${UUID.randomUUID()}").apply { mkdirs() }
-            } else {
-                stagingFile.parentFile ?: cacheRoot
-            }
-            val target = File(outDir, safeName)
+            val target = File(stagingFile.parentFile ?: cacheRoot, safeName)
             atomicMoveFile(stagingFile, target)
             target
         }
@@ -302,6 +324,42 @@ suspend fun HostClient.fsListDir(
     },
 )
 
+/** Keep the attempted path even when no directory listing could be obtained. */
+data class HostDirectoryRead(
+    val path: String?,
+    val roots: HostFsRootsResult? = null,
+    val listing: HostFsListDirResult? = null,
+    val error: Exception? = null,
+) {
+    /** Only a superseded request leaves the current spinner alone. */
+    fun finishIfCurrent(requested: Int, current: Int, sameConnection: Boolean): HostDirectoryRead? = when {
+        requested != current -> null
+        !sameConnection -> copy(listing = null)
+        else -> this
+    }
+}
+
+suspend fun HostClient.readHostDirectory(
+    path: String?,
+    includeHidden: Boolean = false,
+    roots: HostFsRootsResult? = null,
+): HostDirectoryRead {
+    var resolvedRoots = roots
+    var target = path
+    return try {
+        val available = roots ?: fsRoots()
+        resolvedRoots = available
+        target = path ?: available.roots.firstOrNull()?.path ?: available.home.takeIf { it.isNotBlank() }
+        coroutineContext.ensureActive()
+        val listing = fsListDir(target ?: return HostDirectoryRead(null), includeHidden)
+        coroutineContext.ensureActive()
+        HostDirectoryRead(listing.path, available, listing)
+    } catch (error: Exception) {
+        coroutineContext.ensureActive()
+        HostDirectoryRead(target, resolvedRoots, error = error)
+    }
+}
+
 suspend fun HostClient.fsRead(path: String): FileContent =
     call("fs.read", buildJsonObject { put("path", path) })
 
@@ -324,8 +382,11 @@ suspend fun HostClient.fsWrite(
     },
 )
 
-suspend fun HostClient.fsMkdir(path: String) {
-    send("fs.mkdir", buildJsonObject { put("path", path) })
+suspend fun HostClient.fsMkdir(path: String, parent: String? = null) {
+    send("fs.mkdir", buildJsonObject {
+        put("path", path)
+        if (parent != null) put("parent", parent)
+    })
 }
 
 suspend fun HostClient.fsRename(from: String, to: String) {

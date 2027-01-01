@@ -26,6 +26,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var defaultAgent: String?
     /// Behavior when `defaultAgent` is nil: `"last"` or `"ask"`; nil on older hosts or unreadable values.
     public var defaultAgentUnset: String?
+    /// The agent most recently used on this computer; nil when unknown or from older hosts.
+    public var lastUsedAgent: String?
     /// The use of a plan limit, in percent, that pauses an agent's routines, changed on the
     /// computer; nil from older hosts, where it is 90.
     public var routinePausePercent: Double?
@@ -50,8 +52,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: CodingKey {
-      case sessionTitles, promptSuggestions, lightModel, defaultAgent, defaultAgentUnset, routinePausePercent,
-        continueAfterLimit, strictPermissions, agentPasswords
+      case sessionTitles, promptSuggestions, lightModel, defaultAgent, defaultAgentUnset, lastUsedAgent,
+        routinePausePercent, continueAfterLimit, strictPermissions, agentPasswords
     }
 
     public init(from decoder: Decoder) throws {
@@ -64,6 +66,9 @@ public struct HostSettings: Codable, Hashable, Sendable {
       let rawUnset = (try? values.decodeIfPresent(String.self, forKey: .defaultAgentUnset)) ?? nil
       let trimmedUnset = rawUnset?.trimmingCharacters(in: .whitespacesAndNewlines)
       defaultAgentUnset = (trimmedUnset == "last" || trimmedUnset == "ask") ? trimmedUnset : nil
+      let rawLastUsed = (try? values.decodeIfPresent(String.self, forKey: .lastUsedAgent)) ?? nil
+      let trimmedLastUsed = rawLastUsed?.trimmingCharacters(in: .whitespacesAndNewlines)
+      lastUsedAgent = (trimmedLastUsed?.isEmpty == false) ? trimmedLastUsed : nil
       routinePausePercent = try values.decodeIfPresent(Double.self, forKey: .routinePausePercent)
       continueAfterLimit = try values.decodeIfPresent(Bool.self, forKey: .continueAfterLimit)
       strictPermissions = try values.decodeIfPresent(Bool.self, forKey: .strictPermissions)
@@ -77,6 +82,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
       try values.encodeIfPresent(lightModel, forKey: .lightModel)
       if supportsDefaultAgent { try values.encode(defaultAgent, forKey: .defaultAgent) }
       try values.encodeIfPresent(defaultAgentUnset, forKey: .defaultAgentUnset)
+      try values.encodeIfPresent(lastUsedAgent, forKey: .lastUsedAgent)
       try values.encodeIfPresent(routinePausePercent, forKey: .routinePausePercent)
       try values.encodeIfPresent(continueAfterLimit, forKey: .continueAfterLimit)
       try values.encodeIfPresent(strictPermissions, forKey: .strictPermissions)
@@ -333,6 +339,18 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var automatic: String
     /// `stable` or `beta`; nil from hosts with one channel.
     public var channel: String?
+
+    public enum ChannelSummary: Equatable, Sendable {
+      case stable, beta, mixed
+    }
+
+    public static func channelSummary(_ channels: [String?]) -> ChannelSummary? {
+      let reported = Set(channels.compactMap { $0 })
+      if reported.isEmpty { return nil }
+      if reported == ["stable"] { return .stable }
+      if reported == ["beta"] { return .beta }
+      return .mixed
+    }
 
     /// Returns the `updates.automatic` value to send for one computer when the fleet
     /// "Update by itself" switch is toggled to `on`, or nil when this computer already matches.
