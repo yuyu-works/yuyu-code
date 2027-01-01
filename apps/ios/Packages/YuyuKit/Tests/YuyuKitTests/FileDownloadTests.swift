@@ -155,6 +155,8 @@ import Testing
       Issue.record("Returned a partial file")
     } catch let error as HostRequestError {
       #expect(error.code == (scenario == .disconnected ? "offline" : expected))
+      // A page offers to retry only a file that changed.
+      #expect(error.isFileConflict == (expected == "conflict"))
     }
     let folder = try #require(await channel.folder)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -272,5 +274,20 @@ import Testing
     #expect(job.path == nil)
     job.cancel()
     #expect(job.retry == nil)
+  }
+
+  @Test func retryTakesTheFileAsTheFolderListsItNow() async throws {
+    let job = HostFileDownload()
+    await job.start(entry, shareOnly: false) {
+      throw HostRequestError(code: "conflict", message: "changed")
+    } ready: { _, _ in Issue.record("Unexpected handoff") } failed: { _ in Issue.record("Unexpected error") }?.value
+    let retry = try #require(job.retry)
+    let other = HostFsEntry(name: "b", path: "/first/b", kind: "file")
+    let changed = HostFsEntry(name: "a", path: entry.path, kind: "file", size: 9, mtimeMs: 200)
+    #expect(changed != entry)
+    #expect(retry.current(in: [other, changed]) == changed)
+    #expect(retry.current(in: [other]) == nil)
+    #expect(retry.current(in: [HostFsEntry(name: "a", path: "/second/a", kind: "file")]) == nil)
+    #expect(retry.current(in: [HostFsEntry(name: "a", path: entry.path, kind: "dir")]) == nil)
   }
 }

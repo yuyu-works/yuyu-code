@@ -8,6 +8,12 @@ public final class HostFileDownload {
     public let entry: HostFsEntry
     public let shareOnly: Bool
     public let message: String
+
+    /// The same file as the folder lists it now: a reload since the download began gave it a new
+    /// size and time. Nil once the list has no such file.
+    public func current(in entries: [HostFsEntry]) -> HostFsEntry? {
+      entries.first { $0.path == entry.path && !$0.isDirectory }
+    }
   }
 
   public typealias File = (url: URL, name: String, size: Int)
