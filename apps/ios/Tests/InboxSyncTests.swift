@@ -444,3 +444,33 @@ func invalidatedListRetriesOncePerConnection(reconnect: Bool) async {
   }
   #expect(store.state.items["mac/b"]?.item == b)
 }
+
+@Test(arguments: ["loaded", "failed", "cancelled"])
+func detailRefreshFollowsFullReloadUntilSettled(_ outcome: String) async {
+  final class TaskBox { var task: Task<AgentInboxStore.ListResult, Never>? }
+  let store = AgentInboxStore()
+  let mac = HostModel("mac")
+  let item = message("a", unread: true)
+  let box = TaskBox()
+  mac.page = { number in
+    if number == 1 {
+      if outcome == "cancelled" { box.task?.cancel() }
+      store.beginFullReload(on: mac)
+      return try list([item])
+    }
+    if outcome == "failed" { throw URLError(.timedOut) }
+    return try list([item])
+  }
+  let waiting = Task { await store.refreshForDetail(on: mac) }
+  box.task = waiting
+  let result = await waiting.value
+  switch outcome {
+  case "loaded":
+    #expect(result == .loaded && mac.pages == 2)
+    #expect(store.state.items["mac/a"]?.item == item)
+  case "failed":
+    #expect(result == .failed && mac.pages == 2)
+  default:
+    #expect(result == .cancelled && mac.pages == 1)
+  }
+}
