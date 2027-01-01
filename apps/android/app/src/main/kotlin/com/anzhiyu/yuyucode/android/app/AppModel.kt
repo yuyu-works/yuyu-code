@@ -129,6 +129,7 @@ import com.anzhiyu.yuyucode.android.ui.newsession.AndroidNewSessionAttachmentSto
 import com.anzhiyu.yuyucode.android.ui.session.ThreadMediaCache
 import com.anzhiyu.yuyucode.android.widget.carryInvalidations
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
+import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineCreation
 import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineTextDrafts
 import com.anzhiyu.yuyucode.android.widget.resolveWidgetRequest
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
@@ -196,6 +197,7 @@ import com.anzhiyu.yuyucode.kit.model.ProviderImportLink
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.PlanLimitDisplayMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopImageFiles
+import com.anzhiyu.yuyucode.kit.model.RoutineDraft
 import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
@@ -541,6 +543,13 @@ class AppModel(val context: Context) {
 
     val drafts: DraftStore get() = activeScope.drafts
     internal val routineDrafts: RoutineTextDrafts get() = activeScope.routineDrafts
+
+    /** Sends a new routine, which goes on when its page is left. [state] is what the page showed. */
+    internal fun createRoutine(host: HostModel, draft: RoutineDraft, state: HostUiState, last: RoutineCreation?) =
+        RoutineCreation.start(
+            scope, routineDrafts, host.client, draft, state,
+            known = requests.state.value.routinesByHost[host.id]?.mapTo(HashSet()) { it.id }, last = last,
+        )
     internal val newSessionDrafts: NewSessionDrafts get() = activeScope.newSessionDrafts
     /** What waits for a Bot on the server in use. It stays with that server when another takes its place. */
     val pendingBotShares: PendingBotShareStore get() = activeScope.pendingBotShares
