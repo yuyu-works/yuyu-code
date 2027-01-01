@@ -6108,6 +6108,43 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         },
       )
 
+      it.each(['no picture came', 'the capture failed', 'an unlock brought nothing'] as const)(
+        'waits the full time again after a manual reconnect once %s',
+        async (why) => {
+          const t = replay()
+          t.live('direct')
+          if (why === 'an unlock brought nothing') {
+            t.notice('screen_locked', 8)
+            t.notice('screen_unlocked')
+          }
+          const failed = why === 'the capture failed'
+          await t.pass(failed ? 9_000 : 15_000)
+          if (failed) t.notice('capture_failed')
+          expect(t.session()).toMatchObject(
+            failed
+              ? { phase: 'live', notice: { code: 'capture_failed' } }
+              : { phase: 'error', viewerError: { code: 'frame_timeout' } },
+          )
+
+          reconnectRemoteDesktopSession(hostId, 'Mac')
+          t.ready('rd_3')
+          await t.pass(5_000)
+          t.live('direct')
+          const requests = () =>
+            t.last().sent.filter((message) => message.type === 'video.requestKeyframe').length
+          await t.pass(1_499)
+          expect(requests()).toBe(0)
+          await t.pass(1)
+          expect(requests()).toBe(1)
+          await t.pass(2_500)
+          expect(requests()).toBe(2)
+          await t.pass(10_999)
+          expect(t.session()).toMatchObject({ phase: 'live', notice: null, viewerError: null })
+          await t.pass(1)
+          expect(t.session().viewerError?.code).toBe('frame_timeout')
+        },
+      )
+
       it('draws the first replacement frame while an old one is still decoding', async () => {
         const t = replay()
         t.live('rd-relay')
