@@ -21883,6 +21883,53 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it('forgets what was being said from the previews of a session deleted for good, not of one archived', async () => {
+      const actionsMod = await import('../app/actions')
+      const sessionsMod = await import('./sessions')
+      const preview = await import('./preview-chat')
+      preview.resetPreviewChatStore()
+      // One name starts with another: what is kept by session and file must not mix them up.
+      const ids = ['s-gone', 's-gone-2', 's-removed', 's-archived']
+      sessionsMod.useSessionsStore.getState().setAll(ids.map((id) => makeSession(id)))
+      await flushMicrotasks()
+      for (const id of ids) {
+        preview.addPreviewChatContext(
+          id,
+          { path: 'src/a.ts', name: 'a.ts', kind: 'file', lines: [1, 2], text: `code of ${id}` },
+          { panel: id, expand: true },
+        )
+        preview.setPreviewChatHeight(id, 400)
+        preview.setPreviewChatDraft(id, `draft of ${id}`)
+        preview.setPreviewChatError(id, { key: 'k', message: `error of ${id}` })
+        const ask = `${id}\0src/a.ts`
+        preview.setDiffAskDraft(ask, `question of ${id}`)
+        preview.setDiffAskError(ask, { key: 'k', message: `ask error of ${id}` })
+        preview.setDiffAskSubmitted(ask, 'k')
+        preview.markDiffAskSent(ask, 'k')
+      }
+      const records = () =>
+        Object.entries<Record<string, unknown>>({ ...preview.usePreviewChatStore.getState() })
+      const kept = (id: string) =>
+        Object.fromEntries(
+          records().map(([name, record]) => [name, record[id] ?? record[`${id}\0src/a.ts`]]),
+        )
+      const before = Object.fromEntries(ids.map((id) => [id, kept(id)]))
+      for (const id of ids) expect(Object.values(before[id]!)).not.toContain(undefined)
+
+      hostMock.mockRejectedValueOnce(new Error('delete failed'))
+      await expect(actionsMod.deleteSession('s-gone')).rejects.toThrow('delete failed')
+      expect(kept('s-gone')).toEqual(before['s-gone'])
+
+      hostMock.mockResolvedValue(undefined)
+      await actionsMod.archiveSession('s-archived')
+      await actionsMod.deleteSession('s-gone')
+      actionsMod.sessionRemoved('s-removed')
+      for (const id of ['s-gone', 's-removed']) {
+        for (const [name, value] of Object.entries(kept(id))) expect(value, name).toBeUndefined()
+      }
+      for (const id of ['s-gone-2', 's-archived']) expect(kept(id)).toEqual(before[id])
+    })
+
     it('clears ephemeral caches on archiveSession and archiveMany while preserving persisted drafts and failed archives', async () => {
       const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
       try {
