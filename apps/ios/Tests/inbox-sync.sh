@@ -42,7 +42,7 @@ fi
     /private var loadingHosts:/,/^  @ObservationIgnored private var lastRemovals:/ { /lastRemovals/!p; }
     /^  func applyEvent(hostId:/,/^  }/p
     /^  func removeHost(/,/^  }/p
-    /^  func beginFullReload(on:/,/^  }/p
+    /^  func beginFullReload(/,/^  }/p
     /^  func syncClocks(/,/^  }/p
     /^  func markRead(host:/,/^  }/p
     /^  func isSending(/,/^  }/p
