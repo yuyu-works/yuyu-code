@@ -5660,6 +5660,18 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot().cursor.shape).toBe('ibeam')
   })
 
+  it('focuses an occupied display without changing this viewer or losing its picture', async () => {
+    const t = await paintedSession()
+    t.ready(['session.controlFrom'])
+    const select = vi.fn().mockResolvedValue(false)
+    vi.stubGlobal('window', { kettu: { displayWindows: { select } } })
+    const before = t.snapshot()
+    await selectRemoteDesktopDisplay('pointer', 1)
+    expect(select).toHaveBeenCalledWith('pointer', 1)
+    expect(t.snapshot()).toBe(before)
+    expect(t.fake.sent).not.toContainEqual({ type: 'session.selectDisplay', displayIndex: 1 })
+  })
+
   it('follows take-over in the Computer pane and restores the cursor on handoff', async () => {
     const t = cursorSession('view')
     t.frame(1)
@@ -5684,7 +5696,28 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(pane.style.cursor).toBe('text')
     mode('view')
     expect(pane.style.cursor).toBe('')
+    // A synchronous listener can see the old grant before the handoff finishes.
+    const stop = useRemoteDesktopSessionsStore.subscribe(() => {
+      if (t.snapshot().mode === 'control')
+        sendRemoteDesktopInput('pointer', { kind: 'mouseButton', button: 'left', action: 'down' })
+    })
+    try {
+      mode('control')
+    } finally {
+      stop()
+    }
+    expect(t.inputs()).toEqual([])
+    expect(t.snapshot()).toMatchObject({ mode: 'view', watchOnly: 'owner' })
+    expect(pane.style.cursor).toBe('')
+    mode('view')
+    // Changing pane mode alone is not a successful takeover.
+    const before = t.fake.sent.length
+    await setRemoteDesktopMode('pointer', 'control')
+    expect(t.snapshot().watchOnly).toBe('owner')
+    expect(t.fake.sent).toHaveLength(before)
+    await toggleRemoteDesktopReadOnly('pointer')
     mode('control')
+    expect(pane.style.cursor).toBe('text')
     const full = { style: { cursor: '' } }
     attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, canvas: full })
     expect(pane.style.cursor).toBe('')
@@ -5866,9 +5899,11 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     remote: Platform = 'darwin',
     zoom = 1,
     hostId = 'pointer',
+    child?: EventTarget,
   ) {
     vi.stubGlobal('window', new EventTarget())
     const canvas = Object.assign(new EventTarget(), {
+      ownerDocument: { defaultView: child },
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 100 }),
     }) as unknown as HTMLCanvasElement
     vi.stubGlobal('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 16))
@@ -5955,6 +5990,20 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
 
   const command = { ...ctrl, ctrlKey: false, metaKey: true }
   const physicalCtrl = () => window.dispatchEvent(Object.assign(new Event('keydown'), ctrl))
+
+  it('tracks physical Ctrl on the small window that owns the canvas', async () => {
+    const t = await paintedSession()
+    const small = new EventTarget()
+    const wheel = wheelCanvas('darwin', 'darwin', 1, 'pointer', small)
+    small.dispatchEvent(Object.assign(new Event('keydown'), ctrl))
+    wheel(12, ctrl)
+    frame()
+    expect(t.inputs()).toContainEqual(expect.objectContaining({ kind: 'wheel', deltaY: 12 }))
+    small.dispatchEvent(new Event('blur'))
+    wheel(12, ctrl)
+    frame()
+    expect(t.inputs().filter((i) => i.kind === 'wheel')).toHaveLength(1)
+  })
 
   it('keeps a plain glide scrolling when Command goes down', async () => {
     const t = await paintedSession()

@@ -30,6 +30,7 @@ import {
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams } from '../errors'
 import { t } from '../i18n'
+import { localCompactNote } from './compact-state'
 
 export interface WriteMoveFilesOptions {
   allowSymlinks?: boolean
@@ -165,7 +166,7 @@ export async function collectMoveFiles(
   root: string,
   budget: { left: number },
   limit = BOT_MOVE_MAX_BYTES,
-  options?: { target?: Platform; skipped(rel: string): void },
+  options?: { target?: Platform; skipped(rel: string): void; workspace?: boolean },
 ): Promise<BotMoveFile[]> {
   const files: BotMoveFile[] = []
   const walk = async (dir: string, prefix: string): Promise<void> => {
@@ -180,6 +181,7 @@ export async function collectMoveFiles(
     const start = files.length
     for (const entry of entries) {
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (options?.workspace && entry.isFile() && localCompactNote(rel)) continue
       const full = path.join(dir, entry.name)
       if (entry.isSymbolicLink()) {
         if (options?.target === 'win32') {

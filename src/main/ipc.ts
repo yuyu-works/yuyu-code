@@ -311,7 +311,7 @@ import {
   reloadMainWindow,
   syncWindowColorMode,
 } from './window'
-import { userAtWindow } from './presence'
+import { recheckPresence, userAtWindow } from './presence'
 
 const log = createLogger('ipc')
 const actionLog = createLogger('action')
@@ -480,8 +480,7 @@ export function whenSettled<T>(
 /** The most of a failed start's error that is searched for blocked paths. */
 const START_ERROR_LIMIT = 16_384
 
-// What the menu bar panel's page may call: the reads it shares with the window, its host port and
-// its own calls. Its preload exposes no other, and main refuses the rest from it all the same.
+// Restrict the menu bar panel to shared reads, its host port and its own calls.
 const PANEL_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
@@ -499,13 +498,13 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:save-widgets',
   'tray:limits-due',
   'tray:host-agents',
+  'app:check-presence',
 ])
 
 /** The panel is told by its window, since a page can change its URL with history.pushState. */
 const fromPanel = (event: IpcMainInvokeEvent | IpcMainEvent): boolean =>
   isPanel(event.sender) || rendererPage(event.senderFrame?.url) === 'tray'
 
-/** Whether the sender may use `channel`: any for the window's page, the panel's few for its own. */
 export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string): boolean {
   // The overlays' pages talk only to their own channels, which each checks itself.
   const page = rendererPage(event.senderFrame?.url)
@@ -3271,6 +3270,8 @@ export function registerIpcHandlers({
     const window = BrowserWindow.fromWebContents(event.sender)
     if (window) onPageVisibility?.(window.id, hidden)
   })
+
+  on('app:check-presence', () => recheckPresence())
 
   on('window:color-mode', (event, mode) => {
     if (mode !== 'light' && mode !== 'dark') {

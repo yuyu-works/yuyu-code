@@ -1196,6 +1196,9 @@
     "manageBot": "Manage Bot",
     "agentAndModel": "Agent and model",
     "chatsGroup": "Chats",
+    "workModel": "Delegated work",
+    "workModelHint": "Uses the main chat’s model by default. Pick a cheaper one to save money.",
+    "followChat": "Same as main chat",
     "chatAgentHint": "New chats, and channel chats whose entry picks none, start on it; each chat can switch in its tray",
     "chatLevel": "Level",
     "chatLevelFollowAgent": "Follow agent default",
@@ -1617,6 +1620,23 @@
     "memoryWaiting_other": "{{count}} waiting for your OK"
   },
   "profile": {
+    "spendToday": "Today {{amount}}",
+    "spendChat": "Chats {{amount}}",
+    "spendWork": "Delegated work {{amount}}",
+    "spendMissing": {
+      "one": {
+        "offline": "{{host}} isn’t connected, so its spend isn’t included",
+        "outdated": "{{host}} needs an update, so its spend isn’t included",
+        "unknown": "Spend on {{host}} isn’t included"
+      },
+      "many": {
+        "offline": "{{count}} computers, including {{host}}, aren’t connected, so their spend isn’t included",
+        "outdated": "{{count}} computers, including {{host}}, need an update, so their spend isn’t included",
+        "mixed": "{{count}} computers, including {{host}}, aren’t connected or need an update, so their spend isn’t included",
+        "unknown": "Spend on {{count}} computers, including {{host}}, isn’t included"
+      }
+    },
+    "spendUnavailable": "Today’s usage is unavailable",
     "workingOn": "Working on {{count}}",
     "working": "Working",
     "replying": "Replying",

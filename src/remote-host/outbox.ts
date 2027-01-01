@@ -53,6 +53,10 @@ export const OUTBOX_LIMITS: OutboxLimits = {
 /** 视为大块消息的字节阈值，高于该值的 JSON 回答排入低优大块通道。 */
 const BULK_MESSAGE_BYTES = 64 * 1024
 
+/** Let small text deltas of recently closed phone sessions share a padded frame. */
+const OFFSCREEN_TEXT_MS = 120
+const OFFSCREEN_TEXT_BYTES = 4096
+
 /**
  * Where a message waits, most urgent first, as a slow link may take minutes for all that waits:
  * - `control`: signaling of other connections.
@@ -874,9 +878,10 @@ export class Outbox {
     const connection = this.connection
     if (!connection || this.closed || !this.options.acks) return
     while (this.queued.length > 0 && this.unacked.length < this.limits.inFlight) {
-      // Patches keep their pace while nothing else waits.
-      const due = this.queuedOther === 0 ? this.lastPatches + this.paceMs - this.now() : 0
-      if (this.paceMs > 0 && due > 0) return this.schedulePace(due)
+      if (this.queuedOther === 0) {
+        const due = this.patchDelay()
+        if (due > 0) return this.schedulePace(due)
+      }
       const entry = this.next()
       if (!entry) break
       entry.seq = ++this.written
@@ -892,6 +897,21 @@ export class Outbox {
     if (this.queuedBytes <= this.limits.queuedBytes) {
       this.overflowBytesAt = Math.min(this.limits.queuedBytes, this.limits.keptBytes)
     }
+  }
+
+  private patchDelay(): number {
+    if (this.paceMs > 0) return this.lastPatches + this.paceMs - this.now()
+    if (!this.shown || this.queuedBytes > OFFSCREEN_TEXT_BYTES) return 0
+    const wait = this.queued[0]!.enqueuedAt + OFFSCREEN_TEXT_MS - this.now()
+    if (wait <= 0 || wait > OFFSCREEN_TEXT_MS) return 0
+    for (const entry of this.queued) {
+      const batch = entry.batch
+      if (!batch || entry.seq || batch.closed || this.isFront(batch.sessionId)) return 0
+      for (const part of batch.parts) {
+        if (part.patches.some((patch) => patch.op !== 'entry.appendText')) return 0
+      }
+    }
+    return wait
   }
 
   /**

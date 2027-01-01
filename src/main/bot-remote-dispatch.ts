@@ -71,7 +71,11 @@ import {
   isHostOnDemandWakeable,
   type HostStatus,
 } from '@shared/remote/hosts'
-import { SESSION_AUTHORIZED_ROOT_FEATURE, SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
+import {
+  BOT_WORK_SPEND_FEATURE,
+  SESSION_AUTHORIZED_ROOT_FEATURE,
+  SESSION_SCOPE_FEATURE,
+} from '@shared/remote/protocol'
 import type { OlderPage, SessionSnapshot, ThreadEntry } from '@shared/thread'
 import { isTurnOrigin, type TurnOrigin } from '@shared/turn-origin'
 import { pathKey } from '../agent-host/paths'
@@ -1543,6 +1547,7 @@ export async function handleBotRemoteCall(params: {
       const retry = call.kind === 'dispatch_session' || call.kind === 'send_session'
       const mayWake =
         call.kind !== 'session_state' &&
+        call.kind !== 'session_spend' &&
         call.kind !== 'find_request_session' &&
         call.kind !== 'read_remote_handoff' &&
         !(call.kind === 'stop_session' && call.guard === 'checked') &&
@@ -1655,6 +1660,20 @@ export async function handleBotRemoteCall(params: {
           deviceId: params.deviceId,
           callHost,
         })
+      }
+      case 'session_spend': {
+        const connection = hosts.find((host) => host.id === call.hostId)?.connection
+        if (
+          connection?.state !== 'online' ||
+          !connection.features?.includes(BOT_WORK_SPEND_FEATURE)
+        ) {
+          return { ok: false, code: 'outdated', message: 'Session spend is unavailable.' }
+        }
+        const { sessionIds, from, to } = call
+        return {
+          ok: true,
+          data: await callHost(call.hostId, 'usage.sessions', { sessionIds, from, to }),
+        }
       }
       case 'read_work_requests':
         return await readRemoteBotWorkRequests({ call, callHost })

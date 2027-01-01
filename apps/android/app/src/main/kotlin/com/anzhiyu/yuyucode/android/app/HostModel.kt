@@ -42,6 +42,7 @@ import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
 import com.anzhiyu.yuyucode.android.system.LiveUpdateReducer
 import com.anzhiyu.yuyucode.android.system.ApprovalGate
 import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
+import com.anzhiyu.yuyucode.android.ui.bots.BotSpendPollRegistry
 import com.anzhiyu.yuyucode.android.ui.bots.isAskedInAnotherBotsChat
 import com.anzhiyu.yuyucode.android.ui.bots.isBotRequestAwaitingApproval
 import com.anzhiyu.yuyucode.android.ui.common.BotAvatarFetchResult
@@ -82,6 +83,7 @@ import com.anzhiyu.yuyucode.kit.client.archiveDoneBotRequests
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.client.bindBotChannel
 import com.anzhiyu.yuyucode.kit.client.bot
+import com.anzhiyu.yuyucode.kit.client.botSpend
 import com.anzhiyu.yuyucode.kit.client.botChannelsList
 import com.anzhiyu.yuyucode.kit.client.botDeliveryAction
 import com.anzhiyu.yuyucode.kit.client.botMemoryProposals
@@ -247,6 +249,7 @@ import com.anzhiyu.yuyucode.kit.model.BotPersonalState
 import com.anzhiyu.yuyucode.kit.model.BotReassignParams
 import com.anzhiyu.yuyucode.kit.model.BotReassignResult
 import com.anzhiyu.yuyucode.kit.model.BotRoutingMode
+import com.anzhiyu.yuyucode.kit.model.BotSpend
 import com.anzhiyu.yuyucode.kit.model.PERSONAL_AGENT_V1_FEATURE
 import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotNewChatResult
@@ -347,6 +350,7 @@ import com.anzhiyu.yuyucode.kit.remote.HostRelayPreference
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.OwnRelayEndpoint
+import com.anzhiyu.yuyucode.kit.remote.BOT_WORK_SPEND_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.BROWSER_CONTROL_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.QUEUE_REORDER_FEATURE
 import com.anzhiyu.yuyucode.kit.remote.Relay
@@ -442,6 +446,8 @@ data class HostUiState(
     val supportsQueueReorder: Boolean = false,
     /** Whether this phone may drive the host's browser (`browser-control`), or only watch it. */
     val supportsBrowserControl: Boolean = false,
+    /** Whether the connected host advertises `bot-work-spend` in welcome features. */
+    val supportsBotWorkSpend: Boolean = false,
     val updateReadyVersion: String? = null,
     /** 主机 `host.info` 详情与能力标记（含 `updates`、`remoteUpdateFlow` 等）。 */
     val hostDetails: HostDetails? = null,
@@ -1339,6 +1345,7 @@ class HostModel(
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
+    internal val desktopShortcuts = DesktopShortcutStore(scope)
 
     /** Parent job inherited by child [SessionModel] scopes so stopping the host cancels them automatically. */
     internal val scopeJob: Job?
@@ -1358,6 +1365,13 @@ class HostModel(
     )
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     val sessionWatches = SessionWatchCoordinator(client, scope)
+    /** Shared per-Bot daily spend poller so multiple visible surfaces share one poll loop. */
+    internal val botSpendPolls = BotSpendPollRegistry(
+        scope = scope,
+        hostId = id,
+        fetch = { botId, from, to -> botSpend(botId, from, to) },
+        nowMs = nowMs,
+    )
     private val hostCache = HostCache()
     private val readAhead: ThreadReadAhead? = deviceCache?.let { cache ->
         val snapshotClient = HostClient(channel)
@@ -1701,6 +1715,7 @@ class HostModel(
             ),
             supportsQueueReorder = channel.hasFeature(QUEUE_REORDER_FEATURE),
             supportsBrowserControl = channel.hasFeature(BROWSER_CONTROL_FEATURE),
+            supportsBotWorkSpend = channel.hasFeature(BOT_WORK_SPEND_FEATURE),
         ),
     )
     val state: StateFlow<HostUiState> = _state.asStateFlow()
@@ -2529,10 +2544,13 @@ class HostModel(
                     persistLists()
                 }
                 val canReorder = QUEUE_REORDER_FEATURE in msg.features
+                val supportsWorkSpend = BOT_WORK_SPEND_FEATURE in msg.features
+                if (!supportsWorkSpend) botSpendPolls.clear()
                 _state.update { cur ->
                     cur.copy(
                         supportsQueueReorder = canReorder,
                         supportsBrowserControl = BROWSER_CONTROL_FEATURE in msg.features,
+                        supportsBotWorkSpend = supportsWorkSpend,
                     )
                 }
             }
@@ -2583,10 +2601,12 @@ class HostModel(
                     lastReportedShownIds = null
                     disposeAllSessionModels()
                     sessionOutputsCache.clear()
+                    botSpendPolls.clear()
                     _state.update {
                         it.copy(
                             supportsQueueReorder = false,
                             supportsBrowserControl = false,
+                            supportsBotWorkSpend = false,
                             browserTabsBySession = emptyMap(),
                             sessionViewers = emptyMap(),
                             appIssue = null,
@@ -2891,6 +2911,7 @@ class HostModel(
                 }
                 notifySessionModels(parsed)
                 if (parsed is HostEventMessage.Other) {
+                    if (parsed.type == "settings.changed") desktopShortcuts.changes.update { it + 1 }
                     if (parsed.type == "devices.restarted") {
                         deviceListWatcher.onDevicesRestarted()
                     }
@@ -6179,8 +6200,11 @@ class HostModel(
         }
 
     /** Updates an existing Bot on this host and updates cached state immediately. */
-    suspend fun updateBot(botId: String, changes: BotChanges): Result<BotView> =
-        runCatching {
+    suspend fun updateBot(botId: String, changes: BotChanges): Result<BotView> {
+        if ((changes.work != null || changes.clearWork) && !_state.value.supportsBotWorkSpend) {
+            return Result.failure(HostRpcException("unsupported", "Host does not support Bot work model"))
+        }
+        return runCatching {
             val previousBot = hostCache.bots[botId]
             val updated = client.updateBot(botId, changes)
             if (changes.avatar != null) {
@@ -6203,6 +6227,13 @@ class HostModel(
             persistLists()
             updated
         }
+    }
+
+    /** Fetches daily spend for a Bot (`bots.spend`); returns null without sending when unsupported. */
+    suspend fun botSpend(botId: String, from: Long, to: Long): Result<BotSpend?> {
+        if (!_state.value.supportsBotWorkSpend) return Result.success(null)
+        return runCatchingActive { client.botSpend(botId, from, to) }
+    }
 
     /** Deletes a Bot on this host, removes it from cache immediately, and refreshes sessions. */
     suspend fun deleteBot(botId: String, keepSessions: Boolean = true): Result<Unit> =
@@ -6227,6 +6258,7 @@ class HostModel(
             _state.value.bots.firstOrNull { it.id == botId }?.allChats?.forEach { forgetBotComposer(botId, it.id) }
             app?.botRename?.clearBot(this@HostModel, botId)
             evictCachedBotAvatar(botId)
+            botSpendPolls.clearBot(botId)
             hostCache.apply(HostEventMessage.BotRemoved(botId))
             if (removedSessions.isNotEmpty()) {
                 for (sid in removedSessions) {
@@ -7360,6 +7392,7 @@ class HostModel(
             gitWatchTails.clear()
         }
         stopSavingCache()
+        botSpendPolls.clear()
         sessionWatches.disconnected()
         disposeAllSessionModels()
         scope.cancel()

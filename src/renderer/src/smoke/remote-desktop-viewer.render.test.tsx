@@ -61,6 +61,7 @@ const standalone = vi.hoisted(() => ({
   failed: vi.fn(),
   giveBack: vi.fn(),
   onAskedBack: () => () => {},
+  onOwner: () => () => {},
   onHandBack: () => () => {},
   saveLastFrame: vi.fn(),
 }))
@@ -166,9 +167,9 @@ async function narrow() {
   return screen.getByRole('menu')
 }
 
-function renderViewerStyles() {
+function renderViewerStyles(path = '../features/remote-desktop/remote-desktop-viewer.css') {
   const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
-  render(<style>{read('../features/remote-desktop/remote-desktop-viewer.css')}</style>)
+  render(<style>{read(path)}</style>)
 }
 
 type FileSurface = 'page' | 'standalone' | 'pane'
@@ -4131,8 +4132,15 @@ it.each([
   Object.defineProperty(document, 'exitFullscreen', { value: exit, configurable: true })
   try {
     fireEvent(document, new Event('fullscreenchange'))
-    fireEvent.click(button(label))
-    if (action === 'once') fireEvent.click(button(label))
+    const options = button('Window options')
+    expect(options.getAttribute('aria-label')).toBe(options.title)
+    fireEvent.keyDown(options, { key: 'ArrowDown' })
+    await act(async () => {
+      vi.advanceTimersByTime(100)
+    })
+    const item = screen.getByRole('menuitem', { name: label })
+    fireEvent.click(item)
+    if (action === 'once') fireEvent.click(item)
     if (action === 'closed') patch({ phase: 'closed', viewerId: null })
     if (action === 'replaced') patch({ viewerId: 'new' })
     if (action === 'unmounted') cleanup()
@@ -4279,7 +4287,7 @@ it('does not move a busy screen again in full screen', () => {
   const { restore } = fullscreenViewer('light', { move })
   try {
     fireEvent(document, new Event('fullscreenchange'))
-    const moving = button('Moving')
+    const moving = button('Window options')
     expect(moving.hasAttribute('disabled')).toBe(true)
     fireEvent.click(moving)
     expect(run).not.toHaveBeenCalled()
@@ -4337,4 +4345,197 @@ it('hides the stationary pointer again after focus returns over the picture', ()
   } finally {
     vi.useRealTimers()
   }
+})
+
+it.each(['toolbar', 'more'])(
+  'opens another display from the %s without switching the current picture',
+  async (where) => {
+    const saved = window.kettu
+    const send = vi.fn()
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: Object.create(saved, {
+        displayWindows: { value: { send, subscribe: () => () => {} } },
+      }),
+    })
+    try {
+      const select = vi.spyOn(sessions, 'selectRemoteDesktopDisplay').mockResolvedValue()
+      mount({
+        ownLane: true,
+        capabilities: ['session.controlFrom'],
+        displays: ['Built-in Display', 'DELL U2723QE', ''].map((name, index) => ({
+          name,
+          index,
+          id: index,
+          width: 1280,
+          height: 800,
+          scaleFactor: 1,
+          primary: !index,
+        })),
+      })
+      const name = document.querySelector('.k-rd-host-name')!
+      expect(name.textContent).toBe('Studio')
+      expect(button('Display 1').textContent).toBe('Display 1')
+      if (where === 'more') {
+        await narrow()
+        expect(name.textContent).toBe('Studio — Built-in Display')
+      } else {
+        fireEvent.keyDown(button('Display 1'), { key: 'ArrowDown' })
+        await settle()
+      }
+      const menu = within(screen.getByRole('menu'))
+      expect(menu.queryByText('New window')).toBeNull()
+      expect(menu.getByText('Display 3')).toBeTruthy()
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+      await settle()
+      fireEvent.keyDown(button('Window options'), { key: 'ArrowDown' })
+      await settle()
+      fireEvent.click(
+        screen.getByRole('menuitem', { name: 'Open two displays in separate windows' }),
+      )
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'open',
+          target: expect.objectContaining({ hostId: 'studio', displayIndex: 1, mode: 'view' }),
+        }),
+      )
+      expect(select).not.toHaveBeenCalled()
+      expect(store.getState().byKey[key]?.activeDisplayIndex).toBe(0)
+    } finally {
+      Object.defineProperty(window, 'kettu', { configurable: true, value: saved })
+    }
+  },
+)
+
+it.each(['one', 'two', 'old', 'watch', 'busy'])(
+  'offers only supported window actions for %s',
+  async (kind) => {
+    const saved = window.kettu
+    const send = vi.fn()
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: Object.create(saved, {
+        displayWindows: { value: { send, subscribe: () => () => {} } },
+        smallScreen: { value: vi.fn() },
+      }),
+    })
+    try {
+      const run = vi.fn()
+      mount(
+        {
+          ownLane: true,
+          mode: kind === 'watch' || kind === 'busy' ? 'view' : 'control',
+          ...(kind === 'watch' ? { watchOnly: 'user' as const } : {}),
+          ...(kind === 'busy'
+            ? {
+                activeController: {
+                  viewerId: 'other',
+                  deviceName: 'Other',
+                  deviceId: 'other',
+                  via: 'direct' as const,
+                },
+              }
+            : {}),
+          capabilities: kind === 'old' ? [] : ['session.controlFrom'],
+          displays: Array.from({ length: kind === 'one' ? 1 : 2 }, (_, index) => ({
+            name: '',
+            id: index,
+            index,
+            width: 1280,
+            height: 800,
+            scaleFactor: 1,
+            primary: !index,
+          })),
+        },
+        {
+          move: { label: 'Move out', icon: PictureInPictureExitIcon, run },
+          smallWindow: { restore: vi.fn(), close: vi.fn() },
+        },
+      )
+      fireEvent.keyDown(button('Window options'), { key: 'ArrowDown' })
+      await settle()
+      const items = screen.getAllByRole('menuitem')
+      expect(items.map((item) => item.textContent)).toEqual([
+        'Move out',
+        'Shrink to a small window',
+        ...(kind === 'old' || kind === 'one' ? [] : ['Open two displays in separate windows']),
+      ])
+      if (items.length === 3) {
+        fireEvent.click(items[2]!)
+        expect(send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'open',
+            target: expect.objectContaining({ mode: 'view', displayIndex: 1 }),
+          }),
+        )
+      }
+    } finally {
+      Object.defineProperty(window, 'kettu', { configurable: true, value: saved })
+    }
+  },
+)
+
+it('leaves full screen before splitting the main viewer', async () => {
+  const saved = window.kettu
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: Object.create(saved, {
+      displayWindows: { value: { send: vi.fn(), subscribe: () => () => {} } },
+    }),
+  })
+  const split = vi.fn()
+  const { restore } = fullscreenViewer('light', {
+    move: { icon: PictureInPictureExitIcon, label: 'Move out', run: vi.fn() },
+    split,
+  })
+  const original = Object.getOwnPropertyDescriptor(document, 'exitFullscreen')
+  const gate = Promise.withResolvers<void>()
+  const exit = vi.fn(() => gate.promise)
+  Object.defineProperty(document, 'exitFullscreen', { value: exit, configurable: true })
+  try {
+    patch({
+      ownLane: true,
+      capabilities: ['session.controlFrom'],
+      displays: [0, 1].map((index) => ({
+        name: '',
+        id: index,
+        index,
+        width: 1280,
+        height: 800,
+        scaleFactor: 1,
+        primary: !index,
+      })),
+    })
+    fireEvent(document, new Event('fullscreenchange'))
+    fireEvent.keyDown(button('Window options'), { key: 'ArrowDown' })
+    await act(async () => {
+      vi.advanceTimersByTime(100)
+    })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open two displays in separate windows' }))
+    expect(split).not.toHaveBeenCalled()
+    expect(exit).toHaveBeenCalledOnce()
+    await act(async () => {
+      gate.resolve()
+    })
+    expect(split).toHaveBeenCalledWith(1)
+  } finally {
+    gate.resolve()
+    if (original) Object.defineProperty(document, 'exitFullscreen', original)
+    else Reflect.deleteProperty(document, 'exitFullscreen')
+    restore()
+    Object.defineProperty(window, 'kettu', { configurable: true, value: saved })
+  }
+})
+
+it('ellipsizes the small window hint at minimum width', () => {
+  renderViewerStyles('../features/remote-desktop/small-screen.css')
+  const { container } = render(
+    <div className="k-rd-small" style={{ width: 240 }}>
+      <footer>Click to enlarge and interact</footer>
+    </div>,
+  )
+  const style = getComputedStyle(container.querySelector('footer')!)
+  expect(style.textOverflow).toBe('ellipsis')
+  expect(style.overflow).toBe('hidden')
+  expect(style.display).toBe('block')
 })

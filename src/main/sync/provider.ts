@@ -287,6 +287,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'idleSessions.compactMinPercent',
   'idleSessions.compactLeadMinutes',
   'idleSessions.compactShortCache',
+  'idleSessions.compactBotMain',
   'startedSessions',
   'bots',
   'usage.sidebar',
@@ -588,6 +589,7 @@ export interface LocalBotPersonaInput {
 }
 
 export interface PortableBotPersonaItem {
+  work?: { agentId: HarnessId; model: string | null; effort: string | null } | null
   kind: 'bot_persona'
   id: string
   name: string
@@ -1751,6 +1753,7 @@ export function sanitizeBotPersona(
     agentId: harnessOf(bot.agentId),
     model: bot.model,
     effort: bot.effort,
+    work: bot.work ? { ...bot.work, agentId: harnessOf(bot.work.agentId) } : null,
     roleMarkdown,
     limits: cloneJson(bot.limits),
     ...(bot.chatLevel !== undefined ? { chatLevel: bot.chatLevel } : {}),

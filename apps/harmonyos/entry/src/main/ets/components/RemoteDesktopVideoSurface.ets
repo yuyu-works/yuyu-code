@@ -18,6 +18,7 @@ export class RemoteDesktopVideoController extends XComponentController {
   onDecodeFailed?: () => void;
   onMediaOverflow?: () => void;
   onDecoderDrained?: () => void;
+  onSurfaceLost?: () => void;
   onDecoded?: (seq: number, decodeMs: number) => void;
   onHardwareDecoderUnavailable?: () => void;
   onResolutionLimit?: () => void;
@@ -74,6 +75,7 @@ export class RemoteDesktopVideoController extends XComponentController {
     this.surfaceId = '';
     this.stopDecoder();
     this.clearJpeg();
+    if (!this.closed && surfaceId) this.onSurfaceLost?.();
     if (!this.closed) this.onDecoderDrained?.();
   }
 
@@ -207,10 +209,11 @@ export class RemoteDesktopVideoController extends XComponentController {
   }
 
   private pollDecoder(): void {
-    if (!this.decoder) return;
+    const decoder = this.decoder;
+    if (!decoder) return;
     let status: DecoderStatus;
     try {
-      status = this.decoder.poll();
+      status = decoder.poll();
     } catch {
       this.disableDecoder();
       return;
@@ -224,6 +227,7 @@ export class RemoteDesktopVideoController extends XComponentController {
     if (validSize(status.width, status.height) && (status.width !== this.width || status.height !== this.height)) {
       this.show(status.width, status.height);
     }
+    if (decoder !== this.decoder) return;
     if (status.rendered > 0 && this.firstFrame && (this.beforeWake === 0 || status.completed > this.beforeWake)) {
       if (this.holding) this.clearJpeg();
       this.didPresent();
@@ -309,7 +313,7 @@ export class RemoteDesktopVideoController extends XComponentController {
         this.oversized = false;
         this.jpegSizeFailures = 0;
         this.show(info.size.width, info.size.height, pixels);
-        this.didPresent();
+        if (generation === this.generation) this.didPresent();
       }
       else releasePixels(pixels);
     } catch {

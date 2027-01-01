@@ -150,6 +150,9 @@ export const SESSION_SCOPE_FEATURE = 'session-scope'
 /** A host advertising this in welcome.features accepts sessions.moveQueued. */
 export const QUEUE_REORDER_FEATURE = 'queue-reorder'
 
+/** The host accepts Bot.work and serves bots.spend and usage.sessions. */
+export const BOT_WORK_SPEND_FEATURE = 'bot-work-spend'
+
 /** The host accepts an explicit botFullAccess choice on Bot routines. */
 export const BOT_ROUTINE_FULL_ACCESS_FEATURE = 'bot-routine-full-access'
 
@@ -161,6 +164,13 @@ export const ROUTINE_KEEP_ALL_RUNS_FEATURE = 'routine-keep-all-runs'
  * its archive. Older hosts omit it and delete them, which clients say before the move.
  */
 export const BOT_MOVE_KEEPS_CHATS_FEATURE = 'bot-move-keeps-chats'
+
+export const BOT_HOST_FEATURES = [
+  BOT_ROUTINE_FULL_ACCESS_FEATURE,
+  ROUTINE_KEEP_ALL_RUNS_FEATURE,
+  BOT_MOVE_KEEPS_CHATS_FEATURE,
+  BOT_WORK_SPEND_FEATURE,
+]
 
 /**
  * The welcome's feature of a host whose `sessions.create` enforces realpath containment of
