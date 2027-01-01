@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import android.app.Application
+import android.view.InputDevice
 import android.view.KeyEvent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,6 +45,9 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "w402dp-h874dp-mdpi", application = Application::class, manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RemoteDesktopShortcutMakerTest {
+    private fun externalKeyDown(keyCode: Int, metaState: Int = 0): KeyEvent =
+        KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, keyCode, 0, metaState, 7, 0, 0, InputDevice.SOURCE_KEYBOARD)
+
     @Test
     fun tappingModifiersAndThreeTabsBuildsCombosAutoNamesAndRespectsManualEdits() {
         val draft = mutableStateOf(ShortcutDraft())
@@ -160,14 +164,14 @@ class RemoteDesktopShortcutMakerTest {
             assertEquals(YuyuStrings.t("File Explorer"), draft.value.name)
 
             // External keyboard key event translates and switches the picker tab cleanly.
-            val f12Event = KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_F12, 0, KeyEvent.META_CTRL_ON)
+            val f12Event = externalKeyDown(KeyEvent.KEYCODE_F12, KeyEvent.META_CTRL_ON)
             val captured = checkNotNull(externalKey(f12Event, mac = false))
             draft.value = draft.value.applyExternalKey(captured, mac = false)
             settle()
             assertEquals(RemoteShortcutKey("F12", listOf(CTRL)), draft.value.currentKey(mac = false))
             assertEquals(ShortcutKeyTab.FUNCTION_KEYS, draft.value.tab)
             // Standalone modifier key is ignored by external key capture.
-            val metaOnly = KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_META_LEFT, 0, KeyEvent.META_META_ON)
+            val metaOnly = externalKeyDown(KeyEvent.KEYCODE_META_LEFT, KeyEvent.META_META_ON)
             assertEquals(null, externalKey(metaOnly, mac = false))
         }
     }

@@ -59,9 +59,6 @@ internal interface DecoderSurface {
     val isValid: Boolean
 }
 
-/** A new attachment has its own identity even if Android reuses the same Surface object. */
-internal class DecoderTarget(val surface: DecoderSurface)
-
 private class AndroidDecoderSurface(val surface: Surface) : DecoderSurface {
     override val isValid: Boolean
         get() = surface.isValid
@@ -119,7 +116,6 @@ internal class DecodedPicture(
     private val current: (() -> Boolean)? = null,
     val seq: Int = 0,
     val capturedUs: Long = 0L,
-    val target: DecoderTarget? = null,
 ) {
     val valid get() = current?.invoke() != false
 }
@@ -269,18 +265,16 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     private val onPicture: (DecodedPicture) -> Unit,
     private val onHardwareDecoderUnavailable: () -> Unit,
     private val onKeyframeNeeded: () -> Unit = {},
-    executor: DecoderExecutor? = null,
+    private val executor: DecoderExecutor = HandlerThreadDecoderExecutor(),
     private val codecFactory: VideoCodecFactory = AndroidMediaCodecFactory,
     private val detachTimeoutMs: Long = DEFAULT_DETACH_TIMEOUT_MS,
     private val needsRenderFallback: Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
-    private val onSurfaceInvalidated: () -> Unit = {},
 ) {
-    private val executor = executor ?: HandlerThreadDecoderExecutor()
     private val released = AtomicBoolean(false)
     private val surfaceAttached = AtomicBoolean(false)
     private val pendingFrames = AtomicInteger(0)
     private val latestJpegSeq = AtomicInteger(Int.MIN_VALUE)
-    @Volatile private var requestedTarget: DecoderTarget? = null
+    private val surfaceGeneration = AtomicLong(0L)
     private val resetGeneration = AtomicLong(0L)
     private val releaseFinishedLatch = CountDownLatch(1)
     private val pendingFrameTasks = ConcurrentHashMap.newKeySet<PendingFrameTask>()
@@ -298,12 +292,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     val hasSurface: Boolean
         get() = surfaceAttached.get()
 
-    /** JPEG has no Surface. H.264 must still belong to the exact attachment that produced it. */
-    fun isCurrent(generation: Long, target: DecoderTarget?): Boolean =
-        !released.get() && resetGeneration.get() == generation &&
-            (target == null || (target === requestedTarget && target.surface.isValid))
-
-    private var attachedTarget: DecoderTarget? = null
+    private var surface: DecoderSurface? = null
 
     /** Video came while there was no surface to draw on, so the next one asks for a keyframe. */
     private var missedFrame = false
@@ -384,19 +373,16 @@ internal class RemoteDesktopVideoDecoder internal constructor(
 
     internal fun attachDecoderSurface(newSurface: DecoderSurface, width: Int, height: Int) {
         if (released.get()) return
-        val target = requestedTarget?.takeIf { it.surface == newSurface } ?: DecoderTarget(newSurface).also {
-            requestedTarget = it
-            onSurfaceInvalidated()
-        }
+        val gen = surfaceGeneration.incrementAndGet()
         executor.post {
-            if (released.get() || requestedTarget !== target) return@post
+            if (released.get() || surfaceGeneration.get() != gen) return@post
             if (width > 0 && height > 0 && widthHint <= 0) {
                 widthHint = width
                 heightHint = height
             }
-            if (attachedTarget === target && codec != null) return@post
+            if (surface == newSurface && codec != null) return@post
             stopCodecLocked()
-            attachedTarget = target
+            surface = newSurface
             surfaceAttached.set(newSurface.isValid)
             frameGate.onSurfaceOrCodecReset(preserveConfig = true)
             val configured = avccConfig != null && configGeneration == resetGeneration.get()
@@ -415,11 +401,10 @@ internal class RemoteDesktopVideoDecoder internal constructor(
      * teardown has already started.
      */
     fun detachSurfaceBlocking() {
-        requestedTarget = null
-        onSurfaceInvalidated()
+        surfaceGeneration.incrementAndGet()
         if (executor.isCurrentThread) {
             stopCodecLocked()
-            attachedTarget = null
+            surface = null
             surfaceAttached.set(false)
             frameGate.onSurfaceOrCodecReset(preserveConfig = true)
             return
@@ -432,7 +417,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         val posted = executor.postAtFrontOfQueue {
             try {
                 stopCodecLocked()
-                attachedTarget = null
+                surface = null
                 surfaceAttached.set(false)
                 frameGate.onSurfaceOrCodecReset(preserveConfig = true)
             } finally {
@@ -520,7 +505,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                 }
 
                 RemoteDesktopFrameKind.KEY, RemoteDesktopFrameKind.DELTA -> {
-                    if (attachedTarget == null) missedFrame = true
+                    if (surface == null) missedFrame = true
                     if (!frameGate.shouldDecode(frame.kind)) {
                         onProcessed(frame.seq, null, false)
                         onKeyframeNeeded()
@@ -535,7 +520,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                         frameHeight = frame.height,
                         picture = DecodedPicture(
                             submitResetGen, frame.cursorIncluded, current = current,
-                            seq = frame.seq, capturedUs = frame.timestampUs, target = attachedTarget,
+                            seq = frame.seq, capturedUs = frame.timestampUs,
                         ),
                     )
                     if (!outcome.inputQueued && !outcome.recoveryTriggered && resetGeneration.get() == submitResetGen) {
@@ -560,7 +545,6 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     fun reset(preserveConfig: Boolean = false) {
         if (released.get()) return
         val generation = resetGeneration.incrementAndGet()
-        onSurfaceInvalidated()
         latestJpegSeq.set(Int.MIN_VALUE)
         cancelPendingFrameTasks()
         executor.post {
@@ -579,7 +563,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     /** Permanently releases the `MediaCodec` instance and stops the background decoder thread. */
     fun release() {
         if (!released.compareAndSet(false, true)) return
-        requestedTarget = null
+        surfaceGeneration.incrementAndGet()
         latestJpegSeq.set(Int.MIN_VALUE)
         cancelPendingFrameTasks()
         if (executor.isCurrentThread) {
@@ -600,7 +584,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             cancelPendingFrameTasks()
             stopCodecLocked()
             avccConfig = null
-            attachedTarget = null
+            surface = null
             surfaceAttached.set(false)
             maxInputSizeHint = 0
             maxInputSizeRejected = false
@@ -634,15 +618,14 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             return
         }
         frameGate.onConfigReceived()
-        if (attachedTarget != null) {
+        if (surface != null) {
             startCodecLocked()
         }
     }
 
     private fun startCodecLocked() {
         stopCodecLocked()
-        val target = attachedTarget ?: return
-        val targetSurface = target.surface
+        val targetSurface = surface ?: return
         val config = avccConfig ?: return
         if (!targetSurface.isValid) return
 
@@ -747,7 +730,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             widthHint = frameWidth
             heightHint = frameHeight
         }
-        if (codec == null && attachedTarget != null) {
+        if (codec == null && surface != null) {
             startCodecLocked()
         }
         val instance = codec ?: return DecodeOutcome(inputQueued = false, rendered = false)
@@ -910,14 +893,14 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         // Releasing a buffer schedules a draw. Keep the metadata for the first confirmation.
         val picture = picturesByPts[output.presentationTimeUs]
         if (picture == null || !picture.valid || picture.generation != submitResetGen ||
-            !isCurrent(picture.generation, picture.target)
+            resetGeneration.get() != picture.generation
         ) {
             picturesByPts.remove(output.presentationTimeUs)
             instance.releaseOutputBuffer(output.index, false)
             return DrainOutcome(drainedAny = true, rendered = false)
         }
         instance.releaseOutputBuffer(output.index, true)
-        if (!picture.valid || !isCurrent(picture.generation, picture.target)) {
+        if (!picture.valid || resetGeneration.get() != picture.generation || released.get()) {
             return DrainOutcome(drainedAny = true, rendered = false)
         }
         // Before Android 14 a static desktop can leave the last buffer without a render callback.
@@ -932,7 +915,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     private fun confirmPicture(started: VideoCodecInstance, pts: Long) {
         if (codec !== started || released.get()) return
         val picture = picturesByPts.remove(pts) ?: return
-        if (picture.valid && isCurrent(picture.generation, picture.target)) onPicture(picture)
+        if (picture.valid && resetGeneration.get() == picture.generation) onPicture(picture)
     }
 
     private fun updateOutputSize(w: Int, h: Int) {

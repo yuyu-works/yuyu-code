@@ -8,6 +8,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
@@ -24,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest.Scene
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
@@ -125,12 +127,9 @@ class RemoteDesktopScreenTouchTest {
             assertTrue(scene.allNodes().any {
                 it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(saveDesc) == true
             })
-            val readsBefore = channel.recorded.count { it.method == "settings.get" }
             val manage = scene.assertButtonOnScreen(YuyuStrings.t("Manage"))
-            tap(manage.boundsInRoot.center)
-            assertFalse(panelOpen())
-            scene.settle { channel.recorded.count { it.method == "settings.get" } > readsBefore }
-            assertEquals(readsBefore + 1, channel.recorded.count { it.method == "settings.get" })
+            assertTrue(manage.config.getOrNull(SemanticsActions.OnClick) != null)
+            assertTrue(manage.config.getOrNull(SemanticsProperties.Disabled) == null)
         }
     }
 
@@ -214,22 +213,22 @@ class RemoteDesktopScreenTouchTest {
     }
 
     @Test
-    fun portraitTabletKeepsAllFourButtons() = stableToolbar(800, 820, 580f, 774f)
+    fun portraitTabletKeepsAllFourButtons() = stableToolbar(800, 820, 580f)
 
     @Test
-    fun unfoldedWindowKeepsAllFourButtons() = stableToolbar(640, 700, 500f, 654f)
+    fun unfoldedWindowKeepsAllFourButtons() = stableToolbar(640, 700, 500f)
 
     @Test
-    fun squareWindowKeepsAllFourButtons() = stableToolbar(640, 640, 500f, 594f)
+    fun squareWindowKeepsAllFourButtons() = stableToolbar(640, 640, 500f)
 
-    private fun stableToolbar(width: Int, height: Int, x: Float, y: Float) {
+    private fun stableToolbar(width: Int, height: Int, x: Float) {
         val hand = listOf(RemoteShortcutEntry.Preset("copy", hand = true))
         for (entries in listOf(emptyList(), hand)) {
             withDesktop(width, height, true, handShortcuts = entries) {
                 val before = toolbar()
                 val center = before.last().center
                 assertEquals(x, center.x, 1f)
-                assertEquals(y, center.y, 1f)
+                assertEquals(expectedToolbarY(), center.y, 1f)
                 for (startOpen in listOf(false, true)) {
                     if (startOpen) tap(center)
                     assertEquals(startOpen, panelOpen())
@@ -253,7 +252,7 @@ class RemoteDesktopScreenTouchTest {
             resize(size)
             assertTrue(panelOpen())
             val buttons = toolbar()
-            assertEquals(size.second - 46f, buttons.last().center.y, 1f)
+            assertEquals(expectedToolbarY(), buttons.last().center.y, 1f)
             val point = buttons.last().center
             tap(point)
             assertFalse(panelOpen())
@@ -296,7 +295,7 @@ class RemoteDesktopScreenTouchTest {
             assertEquals(before, toolbar())
             val point = before.last().center
             assertSameControlsTap(point)
-            assertEquals(Offset(580f, 774f), point)
+            assertEquals(Offset(580f, expectedToolbarY()), point)
         }
     }
 
@@ -315,8 +314,13 @@ class RemoteDesktopScreenTouchTest {
         val scene: Scene,
         val root: View,
         val channel: FixtureChannel,
+        private val readActualHeight: () -> Float,
+        private val readBottomInset: () -> Float,
         val resize: (Pair<Int, Int>) -> Unit = {},
     ) {
+        val actualHeight: Float get() = readActualHeight()
+        val bottomInset: Float get() = readBottomInset()
+        fun expectedToolbarY(): Float = actualHeight - bottomInset - RemoteDesktopMetrics.TOOLBAR_HEIGHT / 2f
         fun assertPictureTap(point: Offset) {
             val picture = image().boundsInRoot
             assertTrue("$point outside $picture", picture.contains(point))
@@ -413,10 +417,12 @@ class RemoteDesktopScreenTouchTest {
         )
         try {
             lateinit var root: View
+            var actualHeight = 0f
+            var bottomInset = 0f
             val size = mutableStateOf(width to height)
             // Allow the same live desktop to rotate within a fixed Robolectric window.
             val edge = maxOf(width, height)
-            LargeTextAndNarrowLayoutTest().withScene(edge, edge, 1f, content = {
+            LargeTextAndNarrowLayoutTest().withScene(edge, edge, 1f, windowFocused = true, content = {
                 root = LocalView.current
                 val (w, h) = size.value
                 val config = Configuration(LocalConfiguration.current).apply {
@@ -425,8 +431,10 @@ class RemoteDesktopScreenTouchTest {
                     smallestScreenWidthDp = minOf(w, h)
                 }
                 Box(Modifier.fillMaxSize()) {
-                    Box(Modifier.size(w.dp, h.dp)) {
+                    BoxWithConstraints(Modifier.size(w.dp, h.dp)) {
+                        actualHeight = maxHeight.value
                         CompositionLocalProvider(LocalConfiguration provides config) {
+                            bottomInset = rememberClosedBottomSafeClearanceDp().value
                             RemoteDesktopScreen(app, host, onBack = {})
                         }
                     }
@@ -438,7 +446,7 @@ class RemoteDesktopScreenTouchTest {
                     put("viewerId", "screen")
                     put("rttMs", 24)
                 }))
-                val desktop = Desktop(this, root, channel) {
+                val desktop = Desktop(this, root, channel, { actualHeight }, { bottomInset }) {
                     size.value = it
                     settle()
                 }

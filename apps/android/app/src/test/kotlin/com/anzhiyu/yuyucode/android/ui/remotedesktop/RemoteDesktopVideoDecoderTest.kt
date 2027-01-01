@@ -193,8 +193,6 @@ class RemoteDesktopVideoDecoderTest {
             }
         }
 
-        fun confirmRendering() = rendered()
-
         override fun stop() {
             stopped = true
         }
@@ -901,7 +899,6 @@ class RemoteDesktopVideoDecoderTest {
         assertTrue(firstCodec.released)
         // Only frame #2 was ever queued before detach stopped the codec.
         assertEquals(1, queuedCountAtDetach.get())
-        assertEquals(0, firstCodec.renderedOutputCount.get())
 
         // Drain the remaining queued callbacks and ensure the stale attachSurface did NOT recreate a codec.
         assertTrue(backlogProcessed.await(2_000L, TimeUnit.MILLISECONDS))

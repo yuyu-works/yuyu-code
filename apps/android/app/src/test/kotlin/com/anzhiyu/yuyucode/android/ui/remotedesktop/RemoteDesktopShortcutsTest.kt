@@ -957,6 +957,7 @@ class RemoteDesktopShortcutsTest {
             fun press(item: RemoteShortcutItem) = controller.sendShortcut(input, item, mac = true, locked = false)
             fun visible() = controller.uiState.value.showShortcutStrip(false, false, false, false)
             fun blocked() {
+                assertFalse(controller.uiState.value.allowsShortcuts)
                 assertFalse(visible())
                 assertFalse(press(copy))
                 assertFalse(press(custom))
@@ -969,6 +970,7 @@ class RemoteDesktopShortcutsTest {
             }
             renderVideo(session)
             deliver()
+            assertTrue(controller.uiState.value.allowsShortcuts)
             assertTrue(visible())
             sendVideoPacket(session, RemoteDesktopFrameKind.CONFIG, 3u)
             sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 4u, included = true)
@@ -999,8 +1001,9 @@ class RemoteDesktopShortcutsTest {
             deliver()
             assertEquals(1, codec.renderedOutputCount.get())
             blocked()
-            codec.confirmRendering()
+            codec.rendered()
             deliver()
+            assertTrue(controller.uiState.value.allowsShortcuts)
             assertTrue(visible())
             controller.decoder.attachDecoderSurface(surface, 1080, 1920)
             assertTrue(visible())
@@ -1013,34 +1016,6 @@ class RemoteDesktopShortcutsTest {
                 session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event },
             )
             assertEquals(1, session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Clipboard>().size)
-        } finally {
-            h.tearDown()
-        }
-    }
-
-    @Test
-    fun replacingASurfaceWithoutPausingRejectsLateRenderConfirmation() = runTest {
-        lateinit var codec: RemoteDesktopVideoDecoderTest.FakeCodecInstance
-        val h = createHarness(codecFactory = VideoCodecFactory { _, config ->
-            RemoteDesktopVideoDecoderTest.FakeCodecInstance(config, inputCapacity = 1024).also { codec = it }
-        })
-        try {
-            val session = connect(h)
-            val controller = h.controller
-            renderVideo(session)
-            assertTrue(controller.canSendShortcut())
-            fun replace() = controller.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
-            replace()
-            assertFalse(controller.canSendShortcut())
-            val previous = codec
-            previous.deferRendering = true
-            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 3u)
-            assertFalse(controller.canSendShortcut())
-            replace()
-            previous.confirmRendering()
-            assertFalse(controller.canSendShortcut())
-            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 4u)
-            assertTrue(controller.canSendShortcut())
         } finally {
             h.tearDown()
         }

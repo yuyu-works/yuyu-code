@@ -74,8 +74,6 @@ internal data class RemoteDesktopSessionUiState(
     val videoHeight: Int = 1080,
     val reconnecting: Boolean = false,
     val hasRenderedVideo: Boolean = false,
-    /** MediaCodec confirmed presentation on the currently attached Surface. */
-    val hasSurfaceFrame: Boolean = false,
     /** The surface the video was drawn on is gone, and nothing has been drawn since. */
     val surfaceLost: Boolean = false,
     val fallbackBitmap: Bitmap? = null,
@@ -172,15 +170,12 @@ internal data class RemoteDesktopSessionUiState(
         included: Boolean = cursorIncluded,
         fresh: Boolean = true,
     ): RemoteDesktopSessionUiState {
-        val surfaceFrame = jpeg == null
         val ends = remoteDesktopNoticeEndsWithPicture(noticeCode) || noticeCode == "no_active_display"
         if (hasRenderedVideo && fallbackBitmap === jpeg && cursorIncluded == included &&
-            hasSurfaceFrame == surfaceFrame && !ends && !surfaceLost && hostWait.display == null &&
-            !(permissionLost && fresh)
+            !ends && !surfaceLost && hostWait.display == null && !(permissionLost && fresh)
         ) return this
         return copy(
             hasRenderedVideo = true,
-            hasSurfaceFrame = surfaceFrame,
             surfaceLost = false,
             cursorIncluded = included,
             hostWait = if (hostWait.display == null) hostWait else hostWait.copy(display = null),
