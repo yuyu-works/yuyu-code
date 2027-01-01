@@ -259,7 +259,7 @@ internal fun OverviewView(
                                                 selected = if (row.id in selected) selected - row.id else selected + row.id
                                             }
                                         } else if (row.task == null && row.session == null && row.routine == null) {
-                                            row.destination?.let(onNavigate) ?: onOpenInbox()
+                                            row.destination(app)?.let(onNavigate) ?: onOpenInbox()
                                         } else {
                                             opened = row.id
                                             step = stepId

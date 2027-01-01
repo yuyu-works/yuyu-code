@@ -235,6 +235,7 @@ fun FilesPanelScreen(
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val isOnline = rememberOnline(host)
 
     var fileList by remember(host.id, projectPath) { mutableStateOf<FileList?>(null) }
     var gitStatusByPath by remember(host.id, projectPath) { mutableStateOf<Map<String, ChangeStatus>>(emptyMap()) }
@@ -643,6 +644,7 @@ fun FilesPanelScreen(
                         YuyuButton(
                             text = YuyuStrings.t("Try again"),
                             compact = true,
+                            enabled = !loading && isOnline,
                             onClick = { scope.launch { loadFiles() } },
                         )
                     }
@@ -671,6 +673,7 @@ fun FilesPanelScreen(
                                 YuyuButton(
                                     text = YuyuStrings.t("Try again"),
                                     compact = true,
+                                    enabled = !searchingContent && isOnline,
                                     onClick = { searchAttempt++ },
                                 )
                             }
@@ -2184,7 +2187,7 @@ fun FileViewerScreen(
                                             YuyuButton(
                                                 text = YuyuStrings.t("Try again"),
                                                 compact = true,
-                                                enabled = !downloadingFile,
+                                                enabled = !downloadingFile && !loading && isOnline,
                                                 onClick = { loadFile() },
                                             )
                                         }

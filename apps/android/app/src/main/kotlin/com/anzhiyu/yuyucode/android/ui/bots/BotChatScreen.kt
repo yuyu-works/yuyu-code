@@ -446,9 +446,6 @@ fun BotChatScreen(
     DisposableEffect(Unit) {
         onDispose { screenActive.set(false) }
     }
-    LaunchedEffect(chatId) {
-        selectedChatId = chatId
-    }
 
     // Resolve target conversation (default, parallel user chat, channel DM/group, or blank chat).
     val currentChat: BotChat? = remember(bot, selectedChatId) {

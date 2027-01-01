@@ -201,7 +201,6 @@ import com.anzhiyu.yuyucode.kit.client.star
 import com.anzhiyu.yuyucode.kit.client.starOpened
 import com.anzhiyu.yuyucode.kit.client.starState
 import com.anzhiyu.yuyucode.kit.client.startTask
-import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.client.worktreeSettings
 import com.anzhiyu.yuyucode.kit.model.AgentDefaultProviderChoice
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
