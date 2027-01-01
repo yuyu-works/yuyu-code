@@ -49,7 +49,7 @@ import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
 import {
   DesktopChoices, DesktopOutput, DesktopReconnect, DesktopViewState, RemoteDesktopViewer,
 } from '../state/RemoteDesktopViewer';
-import type { DesktopClipboardNotice, DesktopPasteReader } from '../state/RemoteDesktopViewer';
+import type { DesktopClipboardNotice, DesktopMuteNotice, DesktopPasteReader } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { supportsVoiceInput } from '../state/SystemVoiceInput';
 import type { VoiceDraft } from '../state/VoiceInputController';
@@ -427,6 +427,12 @@ struct DesktopStage {
         else if (notice === 'stored') showAppToast(copy.imageStored);
         else if (notice === 'imageFailed') showAppToast(copy.imageFailed);
         else showAppToast(notice === 'tooLong' ? copy.clipboardTooLong : copy.clipboardWriteFailed);
+      },
+      muteNotice: (notice: DesktopMuteNotice): void => {
+        if (!this.visible || this.desktopOutput !== output) return;
+        showAppToast(notice === 'local' ? "Someone there changed the sound, so it's no longer muted." :
+          notice === 'unsupported' ? "That computer can't be muted on its own." :
+          'Take control to mute that computer.');
       },
       log: (line: string): void => { hilog.info(0x0000, 'YuyuCode', '%{public}s', line); },
       language: this.language,
@@ -1533,8 +1539,10 @@ struct DesktopStage {
       zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.canSwitchDisplay,
       canSpeak: this.canSpeak(), onVoice: (): void => this.speak(),
       canListen: this.info.canListen, listening: this.info.listening,
+      canMuteThere: this.info.canMuteThere, mutedThere: this.info.mutedThere,
       canPasteImage: this.info.canPasteImage,
       onSound: (): void => this.viewer?.toggleAudio(),
+      onMuteThere: (): void => this.viewer?.toggleMuteThere(),
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
       onPaste: (read: DesktopPasteReader): void => {
         if (!this.canSendInput()) return;

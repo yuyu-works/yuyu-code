@@ -7,7 +7,10 @@ import {
   StreamMux, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '@yuyu/kit';
 import { DesktopMuteThere } from '../main/ets/state/DesktopMuteThere.ts';
-import { DesktopChoices, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
+import * as kit from '@yuyu/kit';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
+import { DesktopChoices, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
 import { soundSystem } from './rd-audio-system.mjs';
 
 const vectors = JSON.parse(readFileSync(
@@ -650,4 +653,180 @@ test('saved mute preference uses per-computer pairing key in DesktopSound and cl
   assert.equal(s.output().loadMute('host-a'), true);
   s.prefs.forgetDesktopSound('official');
   assert.equal(s.output().loadMute('host-a'), false);
+});
+
+// --- Panel UI & DesktopStage page wiring tests ---
+
+test('panel places the mute tile right after Sound with volume-off icon, follows mutedThere, and keeps tile widths intact', () => {
+  const desktopIcons = load('theme/DesktopIconData.ets');
+  assert.ok(desktopIcons.DESKTOP_ICON_PATHS.has('volume-off'));
+  assert.ok(desktopIcons.DESKTOP_ICON_PATHS.get('volume-off').length >= 3);
+
+  const parts = { ...kit, ...layout, ...load('yuyu/RemoteDesktopStrings.ets'), $r: name => name };
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', parts);
+
+  const baseProps = {
+    palette: {}, language: 'en', platform: 'darwin', aside: false, room: 360, bottom: 0, motion: 0,
+    computer: 'Studio Mac', connection: 'Direct', facts: [], live: true, holder: '', control: true,
+    pointer: true, pointerSpeed: 1, buttons: false, showsLatency: false, poor: false, quality: 'auto',
+    zoomed: false, canRotate: true, canSwitch: true, canSpeak: true, canListen: true, listening: true,
+    canMuteThere: false, mutedThere: false, nodes: [], automatic: true, canPasteImage: false,
+  };
+  const tileColumns = panel => all(panel, 'Column').filter(set => set.height?.[0] === 80);
+
+  // Without canMuteThere: tile is absent.
+  const withoutMute = open(RemoteDesktopPanel, baseProps);
+  const tilesBefore = tileColumns(withoutMute);
+  assert.equal(tilesBefore.some(t => t.accessibilityText?.[0] === 'Mute remote'), false);
+  assert.equal(textOn(withoutMute).includes('volume-off'), false);
+  const soundBefore = tilesBefore.find(t => t.accessibilityText?.[0] === 'Sound');
+  assert.ok(soundBefore);
+
+  // With canMuteThere: tile sits immediately after Sound, uses volume-off, matches Sound width, and fires onMuteThere.
+  let tapped = 0;
+  const withMute = open(RemoteDesktopPanel, {
+    ...baseProps,
+    canMuteThere: true,
+    mutedThere: true,
+    onMuteThere: () => { tapped++; },
+  });
+  const tilesAfter = tileColumns(withMute);
+  const soundIdx = tilesAfter.findIndex(t => t.accessibilityText?.[0] === 'Sound');
+  const muteIdx = tilesAfter.findIndex(t => t.accessibilityText?.[0] === 'Mute remote');
+  assert.equal(muteIdx, soundIdx + 1);
+  assert.equal(tilesAfter[muteIdx].accessibilitySelected?.[0], true);
+  assert.equal(tilesAfter[muteIdx].width?.[0], tilesAfter[soundIdx].width?.[0]);
+  assert.equal(tilesAfter[soundIdx].width?.[0], soundBefore.width?.[0]);
+  assert.equal(textOn(withMute).includes('volume-off'), true);
+  tilesAfter[muteIdx].onClick[0]();
+  assert.equal(tapped, 1);
+
+  // Narrow screen, landscape side panel, and max font scale keep tile widths >= 72 and uniform.
+  for (const [room, aside, textScale] of [[320, false, 1], [320, false, 1.3], [360, false, 2], [320, true, 1.3], [430, false, 1]]) {
+    const sized = open(RemoteDesktopPanel, { ...baseProps, room, aside, canMuteThere: true, mutedThere: false });
+    sized.textScale = textScale;
+    const tiles = tileColumns(sized);
+    assert.ok(tiles.length >= 6);
+    for (const tile of tiles) {
+      assert.equal(tile.width?.[0], tiles[0].width?.[0]);
+      assert.ok(tile.width?.[0] >= 72, `tile width ${tile.width?.[0]} too narrow for room=${room}, scale=${textScale}`);
+    }
+  }
+});
+
+test('DesktopStage wires mute tile props, tap handler, and one-shot toasts to RemoteDesktopPanel', async t => {
+  const system = soundSystem();
+  const toasts = [];
+  const parts = { ...kit, ...layout, ...system.prefs, ...load('yuyu/RemoteDesktopStrings.ets'), $r: name => name };
+  const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    ...parts, ...load('components/RemoteDesktopPanel.ets', parts),
+    ...load('state/DesktopCursorPictures.ets', { ...kit }),
+    ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
+    AppStorage: { get: key => ({ foreground: true, inactive: false, security: { locked: false } })[key] },
+    HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
+    DesktopChoices, DesktopViewState, RemoteDesktopViewer, DesktopSound: system.DesktopSound,
+    desktopChange: () => 1,
+    RemoteDesktopVideoController: class {
+      submit(packet) { videoHandler(packet); }
+      resetDisplay(presented) { presentedCb = presented; }
+      decoderQueueDepth() { return 0; }
+      close() {}
+    },
+    emptyRelaySnapshot: () => ({ relayOn: false }), emptySecuritySnapshot: () => ({ locked: false }),
+    resolveProtectedPalette: () => ({}), supportsVoiceInput: () => false, hilog: { info() {} },
+    systemDateTime: { getUptime: () => 5000, TimeType: {} }, showAppToast: text => toasts.push(text),
+  });
+
+  const controlsSent = [];
+  const decoder = new RemoteDesktopControlDecoder();
+  let controlStream;
+  let videoStream;
+  let viewerId = '';
+  let presentedCb;
+  let frames = 0;
+  const videoHandler = () => { frames++; };
+  const phone = new StreamMux({ role: 'initiator', transport: { async send(frame) { computer.receive(frame); } } });
+  const computer = new StreamMux({
+    role: 'responder',
+    transport: { async send(frame) { phone.receive(frame); } },
+    onIncoming({ open: req, accept }) {
+      if (req.target.channel === 'rd/control') {
+        viewerId = req.meta.viewerId;
+        controlStream = accept();
+        controlStream.onData(chunk => {
+          controlsSent.push(...decoder.push(chunk).messages);
+          controlStream.consume(chunk.length);
+        });
+      } else if (req.target.channel === 'rd/video') {
+        videoStream = accept();
+      } else if (req.target.channel === 'rd/audio') {
+        accept();
+      }
+    },
+  });
+  const dial = t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    options.onStage('direct');
+    await request.attach(phone);
+    return phone;
+  });
+  const binding = {
+    link: {
+      hostId: 'one', route: 'direct', features: [DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES],
+      async request() { return { supported: true, installed: true, enabled: true, permissionsReady: true }; },
+    },
+    options: { host: { id: 'one' } }, allowed: () => true, observe: () => () => {}, dispose() {},
+  };
+  const store = {
+    hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding,
+    hostConnectionGeneration: () => 1,
+  };
+  const stage = open(DesktopStage, {
+    store, hostId: 'one', language: 'en', palette: {}, phone: true, choices: new DesktopChoices(), retry: false,
+  });
+  stage.build = () => stage.Panel();
+  t.after(() => { stage.aboutToDisappear(); phone.close(); computer.close(); });
+  await setImmediate();
+  dial.mock.restore();
+
+  await controlStream.write(encodeRemoteDesktopControlMessage({
+    type: 'session.ready', viewerId, mode: 'control', activeDisplayIndex: 0, displays,
+    capabilities: ['audio.listen', 'audio.mute'],
+  }));
+  await videoStream.write(encodeRemoteDesktopVideoFrame({
+    seq: 1, displayIndex: 0, kind: 'jpeg', width: 320, height: 240, timestampUs: 1000,
+    cursorIncluded: false, hardwareEncoded: false, payload: Uint8Array.of(1),
+  }));
+  presentedCb?.();
+  await setImmediate();
+  assert.equal(frames, 1);
+
+  const findTile = label => all(stage, 'Column').find(set => set.height?.[0] === 80 && set.accessibilityText?.[0] === label);
+
+  // Initially sound is off -> Mute tile is absent.
+  assert.equal(findTile('Mute remote'), undefined);
+  controls(stage).find(c => c.label.includes('Sound')).press();
+  await setImmediate();
+
+  // Sound is on -> Mute tile appears unlit; pressing sends audio.mute on: true.
+  let muteTile = findTile('Mute remote');
+  assert.ok(muteTile);
+  assert.equal(muteTile.accessibilitySelected?.[0], false);
+  muteTile.onClick[0]();
+  await setImmediate();
+  assert.deepEqual(controlsSent.filter(m => m.type === 'audio.mute'), [{ type: 'audio.mute', on: true }]);
+
+  await controlStream.write(encodeRemoteDesktopControlMessage({
+    type: 'audio.mute.state', state: 'on', requested: true,
+  }));
+  await setImmediate();
+  muteTile = findTile('Mute remote');
+  assert.equal(muteTile.accessibilitySelected?.[0], true);
+
+  // local toast fires once through showAppToast.
+  await controlStream.write(encodeRemoteDesktopControlMessage({
+    type: 'audio.mute.state', state: 'local', requested: false,
+  }));
+  await setImmediate();
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0], "Someone there changed the sound, so it's no longer muted.");
 });
