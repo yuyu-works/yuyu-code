@@ -20862,6 +20862,31 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           }
         }
 
+        it.each(['failure', 'showChat'])(
+          'marks the return to an old chat as automatic only on failure (%s)',
+          async (reason) => {
+            const app = await openApp()
+            const { useBotsStore } = await import('./bots')
+            const { isAutomaticNavigation } = await import('@renderer/app/navigation-context')
+            app.click()
+            expect(app.waits()).toBe(true)
+            const automatic: boolean[] = []
+            const unsubscribe = useBotsStore.subscribe((state, previous) => {
+              if (BOT_KEY in previous.startingChat && !(BOT_KEY in state.startingChat)) {
+                automatic.push(isAutomaticNavigation())
+              }
+            })
+            try {
+              if (reason === 'showChat') app.pick(SIDE)
+              await app.fail()
+              expect(automatic).toEqual([reason === 'failure'])
+              expect(app.main()).toEqual(reason === 'failure' ? OVERVIEW : BOT_PAGE)
+            } finally {
+              unsubscribe()
+            }
+          },
+        )
+
         it('waits on the page of the Bot, and makes one chat for several clicks', async () => {
           const app = await openApp()
           app.pick(SIDE)
