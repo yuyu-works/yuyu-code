@@ -4246,9 +4246,13 @@ it.each(['toolbar', 'more'])(
           primary: !index,
         })),
       })
-      expect(document.querySelector('.k-rd-host-name')?.textContent).toContain('Built-in Display')
-      if (where === 'more') await narrow()
-      else {
+      const name = document.querySelector('.k-rd-host-name')!
+      expect(name.textContent).toBe('Studio')
+      expect(button('Display 1').textContent).toBe('Display 1')
+      if (where === 'more') {
+        await narrow()
+        expect(name.textContent).toBe('Studio　Built-in Display')
+      } else {
         fireEvent.keyDown(button('Display 1'), { key: 'ArrowDown' })
         await settle()
       }

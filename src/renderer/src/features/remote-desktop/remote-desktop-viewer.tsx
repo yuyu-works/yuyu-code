@@ -1158,7 +1158,7 @@ export function RemoteDesktopViewer({
           {!fullscreen.active && barStart}
           <div className="k-rd-header__left">
             <strong className="k-rd-host-name" title={title}>
-              {title}
+              {folded.includes('display') ? title : displayName}
             </strong>
             <div ref={hudWrapRef} className="k-rd-stats-wrap app-region-no-drag">
               <button

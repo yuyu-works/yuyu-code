@@ -2540,9 +2540,8 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges]
         expect(modes()).toEqual([])
         act(() => updates.get('window')!(delayed!))
       }
-      expect(view.container.querySelector('.k-rd-host-name')?.textContent).toContain(
-        'Studio Display',
-      )
+      expect(view.container.querySelector('.k-rd-host-name')?.textContent).toBe(target.hostName)
+      expect(document.title).toBe(target.hostName + '　Studio Display')
       expect(otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.hasFirstFrame).toBe(
         true,
       )
