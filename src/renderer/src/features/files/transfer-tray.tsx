@@ -31,6 +31,10 @@ import {
   useTransfersStore,
 } from '@renderer/stores/transfers'
 
+/** 28 high to press, without making the row any higher. */
+const ICON_BUTTON =
+  '-my-1 grid size-7 shrink-0 place-items-center rounded-md text-tertiary transition-colors hover:bg-muted hover:text-foreground'
+
 function progressPercent(item: RemoteTransferItem): number | null {
   if (item.state === 'done') return 100
   if (item.bytesTotal === null || item.bytesTotal <= 0) return null
@@ -130,6 +134,12 @@ export function TransferTray() {
               item.direction === 'download' &&
               item.state === 'done' &&
               Boolean(item.savedPath)
+            // Files copied together stop together, and one that can be tried again holds the rest.
+            const cancelBatch =
+              item.id.startsWith(CLIP_JOB_PREFIX) &&
+              (item.state === 'running' || (item.state === 'error' && item.retryable))
+                ? t('yuyu:transfers.cancelBatch', { name: item.name })
+                : null
             return (
               <li key={item.id} className="flex flex-col gap-1.5 px-3 py-2.5">
                 <div className="flex items-center gap-2">
@@ -158,9 +168,9 @@ export function TransferTray() {
                   {canReveal && (
                     <button
                       type="button"
-                      className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
+                      className={ICON_BUTTON}
                       title={t('transfer.reveal')}
-                      aria-label={t('transfer.reveal')}
+                      aria-label={`${t('transfer.reveal')} ${item.name}`}
                       onClick={() => {
                         if (item.savedPath) void window.kettu.shell.showItem(item.savedPath)
                       }}
@@ -176,9 +186,9 @@ export function TransferTray() {
                   {item.state === 'error' && item.retryable !== false && !isWeb && (
                     <button
                       type="button"
-                      className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
+                      className={ICON_BUTTON}
                       title={t('yuyu:transfers.retry')}
-                      aria-label={t('yuyu:transfers.retry')}
+                      aria-label={`${t('yuyu:transfers.retry')} ${item.name}`}
                       onMouseDown={(event) => {
                         if (item.retryable) event.preventDefault()
                       }}
@@ -191,9 +201,9 @@ export function TransferTray() {
                     'running' ? (
                     <button
                       type="button"
-                      className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
-                      title={t('transfer.cancel')}
-                      aria-label={t('transfer.cancel')}
+                      className={ICON_BUTTON}
+                      title={cancelBatch ?? t('transfer.cancel')}
+                      aria-label={cancelBatch ?? `${t('transfer.cancel')} ${item.name}`}
                       onClick={() => void cancelTransfer(item.id)}
                     >
                       <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={1.9} aria-hidden />
@@ -201,9 +211,9 @@ export function TransferTray() {
                   ) : (
                     <button
                       type="button"
-                      className="shrink-0 rounded p-1 text-tertiary transition-colors hover:bg-muted hover:text-foreground"
-                      title={t('transfer.dismiss')}
-                      aria-label={t('transfer.dismiss')}
+                      className={ICON_BUTTON}
+                      title={cancelBatch ?? t('transfer.dismiss')}
+                      aria-label={cancelBatch ?? `${t('transfer.dismiss')} ${item.name}`}
                       onClick={() => dismissTransfer(item.id)}
                     >
                       <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={1.9} aria-hidden />

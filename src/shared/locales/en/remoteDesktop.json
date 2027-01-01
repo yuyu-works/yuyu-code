@@ -22,6 +22,7 @@
     "connecting": "Connecting to {{host}}…",
     "connectingP2p": "Establishing direct P2P connection to {{host}}…",
     "reconnecting": "Reconnecting…",
+    "reconnectingAutomatically": "Reconnecting automatically…",
     "reconnectHint": {
       "stopping": "Yuyu Code is quitting or restarting on {{host}}. Remote Desktop will reconnect automatically when it’s back.",
       "updating": "{{host}} is updating Yuyu Code. Remote Desktop will reconnect automatically when the update finishes.",

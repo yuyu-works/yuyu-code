@@ -5752,6 +5752,90 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         },
       )
 
+      it.each(['no picture', 'a dropped line'] as const)(
+        'keeps one unlock deadline and the last quality chosen until %s',
+        async (end) => {
+          const t = replay()
+          t.live('direct')
+          await t.picture()
+          t.notice('screen_locked', 8)
+          t.notice('screen_unlocked')
+          expect(t.session()).toMatchObject({ locked: 'dark', unlocking: true })
+          const sent = (type: 'video.requestKeyframe' | 'session.setQuality') =>
+            t.opens[0]!.sent.filter((message) => message.type === type)
+          const asked = sent('video.requestKeyframe').length
+          await t.pass(1_000)
+          await changeRemoteDesktopQuality(hostId, 'smooth')
+          await t.pass(499)
+          expect(sent('video.requestKeyframe')).toHaveLength(asked)
+          await t.pass(1)
+          expect(sent('video.requestKeyframe')).toHaveLength(asked + 1)
+          await changeRemoteDesktopQuality(hostId, 'auto')
+          await t.pass(2_499)
+          expect(sent('video.requestKeyframe')).toHaveLength(asked + 1)
+          await t.pass(1)
+          expect(sent('video.requestKeyframe')).toHaveLength(asked + 2)
+          expect(sent('session.setQuality')).toMatchObject([
+            { quality: 'smooth' },
+            { quality: 'auto' },
+          ])
+          expect(t.session()).toMatchObject({ locked: 'dark', unlocking: true, quality: 'auto' })
+          if (end === 'no picture') {
+            await t.pass(10_999)
+            expect(t.session().phase).toBe('live')
+            await t.pass(1)
+            expect(t.session()).toMatchObject({
+              viewerError: { code: 'frame_timeout' },
+              quality: 'auto',
+            })
+            return
+          }
+          t.drop('p2p')
+          await t.pass(0)
+          expect(t.opens).toHaveLength(2)
+          expect(t.last().params).toMatchObject({ quality: 'auto' })
+          expect(t.session()).toMatchObject({ locked: null, hasFirstFrame: false, quality: 'auto' })
+          expect(t.session().unlocking).toBeFalsy()
+          t.live('p2p')
+          await t.pass(14_999)
+          expect(t.session()).toMatchObject({ phase: 'live', locked: null, notice: null })
+          await t.picture()
+          expect(t.session()).toMatchObject({ hasFirstFrame: true, locked: null, quality: 'auto' })
+        },
+      )
+
+      it('draws the first replacement frame while an old one is still decoding', async () => {
+        const t = replay()
+        t.live('rd-relay')
+        await t.picture()
+        const decodes: ((bitmap: ImageBitmap) => void)[] = []
+        vi.stubGlobal(
+          'createImageBitmap',
+          () => new Promise<ImageBitmap>((resolve) => decodes.push(resolve)),
+        )
+        const bitmap = (width: number) => ({ width, height: 480, close() {} }) as ImageBitmap
+        const frame = (seq: number) => t.last().emit({ type: 'video', packet: { ...jpeg(0), seq } })
+        t.sink.drawFrame.mockClear()
+        frame(2)
+        t.move()
+        // The picture already on the canvas stays until the new line brings one.
+        expect(t.session()).toMatchObject({ phase: 'live', hasFirstFrame: true })
+        frame(3)
+        expect(decodes).toHaveLength(2)
+        decodes[0]!(bitmap(640))
+        await flushMicrotasks()
+        expect(t.sink.drawFrame).not.toHaveBeenCalled()
+        decodes[1]!(bitmap(800))
+        await flushMicrotasks()
+        expect(t.sink.drawFrame).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ width: 800 }),
+          800,
+          480,
+        )
+        frame(4)
+        expect(decodes).toHaveLength(3)
+      })
+
       it('draws the first replacement frame with its own sequence after a lock', async () => {
         const t = replay()
         t.live('rd-relay')

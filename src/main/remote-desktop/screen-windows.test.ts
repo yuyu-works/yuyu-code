@@ -93,6 +93,42 @@ it('notifies only the matching screen on return, once and without host data', ()
   expect(fake.event).toHaveBeenCalledTimes(2)
 })
 
+it.each([
+  ['an unread list', 1],
+  ['a removed computer', 0],
+  ['an empty list', 0],
+  ['another account', 0],
+  ['another account after an unread list', 0],
+] as const)('remembers that a computer was away across %s: %d', (between, notices) => {
+  let account = { id: 'owner' }
+  const windows = new ScreenWindows({ systemLocale: 'en', account: { signedIn: () => account } })
+  const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+  fake.create.mockReturnValueOnce(
+    Object.assign(new EventEmitter(), { webContents: contents, isDestroyed: () => false }),
+  )
+  windows.open({ hostId: 'a', hostName: 'A', mode: 'control', quality: 'auto', routeKind: 'p2p' })
+  const report = (state: 'online' | 'offline', removed = false) =>
+    windows.hostsChanged([
+      { id: 'a', removed, connection: state === 'online' ? { state, peer: true } : { state } },
+    ])
+  fake.event.mockClear()
+  report('online')
+  report('offline')
+  if (between === 'an unread list') {
+    windows.hostsChanged(null)
+    windows.hostsChanged(null)
+  }
+  if (between === 'a removed computer') report('offline', true)
+  if (between === 'an empty list') windows.hostsChanged([])
+  if (between.endsWith('after an unread list')) windows.hostsChanged(null)
+  if (between.startsWith('another account')) account = { id: 'other' }
+  expect(fake.event).not.toHaveBeenCalled()
+  report('online')
+  report('online')
+  expect(fake.event).toHaveBeenCalledTimes(notices)
+  if (notices) expect(fake.event).toHaveBeenCalledWith(contents, 'screen-window:host-online', null)
+})
+
 it.each([true, false])('shows a relay question before takeover (ready first: %s)', (ready) => {
   const windows = new ScreenWindows({ systemLocale: 'en' })
   const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
