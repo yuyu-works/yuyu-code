@@ -121,6 +121,7 @@ import com.anzhiyu.yuyucode.android.ui.workflow.StepCard
 import com.anzhiyu.yuyucode.android.ui.workflow.StepFacts
 import com.anzhiyu.yuyucode.android.ui.workflow.StepOpens
 import com.anzhiyu.yuyucode.android.ui.workflow.StepOutput
+import com.anzhiyu.yuyucode.android.ui.workflow.StepSessionTarget
 import com.anzhiyu.yuyucode.android.ui.workflow.StepTap
 import com.anzhiyu.yuyucode.android.ui.workflow.WorkflowChart
 import com.anzhiyu.yuyucode.android.ui.workflow.WorkflowHalf
@@ -243,6 +244,65 @@ internal suspend fun checkTaskAnswer(
 
 /** The step a note was written for is over. */
 private class StepOver : Exception()
+
+/**
+ * Sends a step or workflow note from [TaskScreen]. Turns a delivery error into `unsureWords` only
+ * once [WorkflowNote.send] recorded an `unsure` send, so a timeout while looking up the step before
+ * sending surfaces as an ordinary failure.
+ */
+internal suspend fun sendTaskScreenNote(
+    note: WorkflowNote,
+    taskId: String,
+    host: HostModel,
+    target: StepSessionTarget?,
+    hostById: (String) -> HostModel?,
+    onSentToExpected: () -> Unit,
+    onStepOver: () -> Unit,
+    onUnsureError: (String) -> Unit,
+): TaskView? {
+    var fresh: TaskView? = null
+    val targetHostId = target?.hostId?.takeIf { it != host.id }
+    try {
+        val went = note.send(
+            clientFor = { id ->
+                if (id == null || id == host.id) host.client else hostById(id)?.client
+            },
+            find = {
+                // The step may have ended since the page was drawn; what was written for it goes to no other unasked.
+                if (target != null) {
+                    fresh = host.client.task(taskId)
+                    if (fresh?.let(::tellsSession) != target) throw StepOver()
+                    if (targetHostId != null && hostById(targetHostId) == null) {
+                        throw IllegalStateException(YuyuStrings.t("Target computer is not paired on this device."))
+                    }
+                    WorkflowNote.Target(target.sessionId, targetHostId)
+                } else {
+                    WorkflowNote.Target(taskId)
+                }
+            },
+        ) { client, words, requestId ->
+            if (target == null) {
+                fresh = client.addTaskNote(taskId, words, requestId)
+            } else {
+                client.queue(target.sessionId, listOf(UserContent.Text(words)), requestId = requestId)
+            }
+        }
+        val expected = if (target != null) {
+            WorkflowNote.Target(target.sessionId, targetHostId)
+        } else {
+            WorkflowNote.Target(taskId)
+        }
+        // In the cards, where the step shows what it was told.
+        if (went == expected) onSentToExpected()
+    } catch (_: StepOver) {
+        onStepOver()
+    } catch (error: Exception) {
+        if (error is CancellationException || !PendingSend.mayHaveArrived(error)) throw error
+        val unsure = note.state.value.unsure ?: throw error
+        onUnsureError((unsure.hostId?.let(hostById) ?: host).unsureWords)
+    }
+    return fresh
+}
 
 /**
  * A workflow's page. Its bar holds the two halves that lead to the conversation it came from and
@@ -642,51 +702,19 @@ fun TaskScreen(
     }
 
     fun tell() = perform {
-        var fresh: TaskView? = null
-        val targetHostId = target?.hostId?.takeIf { it != host.id }
-        try {
-            val went = note.send(
-                clientFor = { id ->
-                    if (id == null || id == host.id) host.client else app.hostById(id)?.client
-                },
-                find = {
-                    // The step may have ended since the page was drawn; what was written for it goes to no other unasked.
-                    if (target != null) {
-                        fresh = host.client.task(task.id)
-                        if (fresh?.let(::tellsSession) != target) throw StepOver()
-                        if (targetHostId != null && app.hostById(targetHostId) == null) {
-                            throw IllegalStateException(YuyuStrings.t("Target computer is not paired on this device."))
-                        }
-                        WorkflowNote.Target(target.sessionId, targetHostId)
-                    } else {
-                        WorkflowNote.Target(task.id)
-                    }
-                },
-            ) { client, words, requestId ->
-                if (target == null) {
-                    fresh = client.addTaskNote(task.id, words, requestId)
-                } else {
-                    client.queue(target.sessionId, listOf(UserContent.Text(words)), requestId = requestId)
-                }
-            }
-            val expected = if (target != null) {
-                WorkflowNote.Target(target.sessionId, targetHostId)
-            } else {
-                WorkflowNote.Target(task.id)
-            }
-            // In the cards, where the step shows what it was told.
-            if (went == expected) {
+        sendTaskScreenNote(
+            note = note,
+            taskId = task.id,
+            host = host,
+            target = target,
+            hostById = app::hostById,
+            onSentToExpected = {
                 mode = TaskViewMode.Timeline
                 unfolded = step?.id
-            }
-        } catch (_: StepOver) {
-            app.showToast(YuyuStrings.t("That step is over, so this was not sent."))
-        } catch (error: Exception) {
-            if (error is CancellationException || !PendingSend.mayHaveArrived(error)) throw error
-            val recipient = (note.state.value.unsure?.hostId ?: targetHostId)?.let(app::hostById) ?: host
-            actionError = recipient.unsureWords
-        }
-        fresh
+            },
+            onStepOver = { app.showToast(YuyuStrings.t("That step is over, so this was not sent.")) },
+            onUnsureError = { actionError = it },
+        )
     }
 
     val haze = rememberYuyuHazeState()
