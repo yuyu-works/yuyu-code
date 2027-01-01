@@ -42,6 +42,7 @@ import type {
   SessionSummary,
   SessionViewer,
   StepCheckPickItem,
+  StepHoldBarState,
   SwarmActivityCounts,
   SwarmPendingApproval,
   SwitchAgentBasic,
@@ -49,6 +50,7 @@ import type {
   SwitchAgentChoices,
   SwitchAgentStartOptions,
   TaskSummary,
+  TaskStepSummary,
   ThreadEntry,
   WorktreeGoneBarState,
   ThreadRefTarget,
@@ -76,6 +78,8 @@ import {
   findBotWorkRequest,
   findInLoadedEntries,
   goneWorktreeHidesComposer,
+  latestStepRound,
+  latestWorkflowRound,
   parseGitHubReference,
   hasRetryableFailureForSwitch,
   isBooleanOption,
@@ -93,6 +97,8 @@ import {
   resolveBackupRetryExecution,
   resolveBotWorkFailure,
   resolveSessionStartFailure,
+  resolveStepHeldByUser,
+  resolveStepHoldBarState,
   sessionStartFailureDetail,
   sessionStartFailureShowStartOver,
   resolveNoticeCardActionsMap,
@@ -110,6 +116,8 @@ import {
   DockPlace,
   waitingOpenRequests,
   waitingPermission,
+  workflowSourceId,
+  workflowStepName,
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -223,6 +231,7 @@ import {
 } from '../components/ThreadParityCards';
 import type { StepPickName } from '../components/ThreadParityCards';
 import { WorkLine } from '../components/WorkLine';
+import { StepHoldRow } from '../components/StepHoldRow';
 import { WorkflowStopDialog } from '../components/WorkflowStopDialog';
 import { AudioClipView, LocalFilePreviewSheet, MediaViewerSheet } from '../components/MediaViewerSheet';
 import { ArtifactViewerPage } from './ArtifactViewerPage';
@@ -232,6 +241,7 @@ import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, KEYBOARD_UP_KEY } from '../entryability/EntryAbility';
 import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
 import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { minTouchRegion } from '../theme/TouchRegion';
 
 const THREAD_HORIZONTAL_INSET_VP: number = 16;
@@ -255,6 +265,15 @@ type ActiveSheetKind =
   | 'codexSignIn'
   | 'switchAgent'
   | 'threadRef';
+
+interface HeldStep {
+  key: string;
+  hostId: string;
+  taskId: string;
+  stepId: string;
+  bar: StepHoldBarState;
+  source?: string;
+}
 
 export interface ThreadReading {
   sessionId: string;
@@ -386,6 +405,8 @@ export struct SessionDetailPage {
   @State forkTargetEntryId: string = '';
   /** The workflow the user is asked about before it stops. */
   @State private stopTaskId: string = '';
+  @State private stepBusy: boolean = false;
+  private stepStopGuard?: () => boolean;
   @State compareDecision: DecisionEntry | null = null;
   @State compareInitialOptionId: string = '';
   @State continueCancelledLocally: boolean = false;
@@ -546,6 +567,10 @@ export struct SessionDetailPage {
   onStoreChanged(): void {
     this.syncThreadRefs();
     this.syncDockPlace();
+    if (this.stepStopGuard && !this.stepStopGuard()) {
+      this.stepStopGuard = undefined;
+      this.stopTaskId = '';
+    }
     if (this.currentSearch) {
       const paused = this.searchPausedAt !== undefined;
       if (!this.holdSearch() && paused) this.scheduleSearch();
@@ -682,6 +707,7 @@ export struct SessionDetailPage {
     this.forkChoiceOpen = false;
     this.forkTargetEntryId = '';
     this.stopTaskId = '';
+    this.stepStopGuard = undefined;
     this.written = '';
     this.compareDecision = null;
     this.compareInitialOptionId = '';
@@ -2048,6 +2074,110 @@ export struct SessionDetailPage {
 
   private openWorkflow(hostId: string, taskId: string): void {
     if (this.onOpenTask !== undefined) this.onOpenTask(hostId, taskId, this.readingPlace());
+  }
+
+  /** Bind the buttons to the displayed round, even when a retry reuses its session. */
+  private heldStep(): HeldStep | undefined {
+    const session = this.store.activeSummary;
+    const ref = session?.task;
+    if (!session || !ref || session.id !== this.sessionId || !session.hostId ||
+      this.store.activeThread.sessionId !== this.sessionId || this.pendingDockRequests().length > 0) return undefined;
+    const hostId = session.hostId;
+    const prefix = hostId + '/';
+    if (!this.sessionId.startsWith(prefix)) return undefined;
+    const taskId = ref.taskId.startsWith(prefix) ? ref.taskId.substring(prefix.length) : ref.taskId;
+    if (!taskId || taskId.includes('/')) return undefined;
+    const listed = this.store.tasks.find((t: TaskSummary): boolean => t.hostId === hostId && t.id === taskId);
+    const cached = this.store.taskViewFor(hostId, taskId);
+    // The list can advance before the details of the new round arrive.
+    const view = cached && cached.summary.hostId === hostId && cached.summary.id === taskId &&
+      (!listed || cached.summary.updatedAt >= listed.updatedAt) ? cached : undefined;
+    const task = view?.summary ?? listed;
+    if (!task || task.archivedAt !== undefined) return undefined;
+    const step = task.steps.find((s: TaskStepSummary): boolean => s.id === ref.stepId);
+    if (!step) return undefined;
+    const round = latestWorkflowRound(view, step.id) ?? latestStepRound(step.id, view);
+    const rawSession = this.sessionId.substring(prefix.length);
+    if (task.status === 'running' && (
+      (step.sessionId && step.sessionId !== rawSession && step.sessionId !== this.sessionId) ||
+      (round?.sessionId && round.sessionId !== rawSession && round.sessionId !== this.sessionId) ||
+      (ref.roundId && round && round.id !== ref.roundId))) return undefined;
+    const source = workflowSourceId(task);
+    const status = this.store.activeThread.status ?? session.status;
+    const bar = resolveStepHoldBarState({
+      taskStatus: task.status,
+      heldByUser: resolveStepHeldByUser(task, view, this.sessionId, step.id, ref.roundId),
+      isSessionRunning: status === 'running' || status === 'awaiting_permission' || status === 'starting',
+      stepName: workflowStepName(view, step, this.strings.language),
+      canReturnToOrigin: source !== undefined,
+    });
+    if (!bar) return undefined;
+    const key = JSON.stringify([this.sessionId, taskId, task.createdAt, step.id, ref.roundId || round?.id,
+      step.rounds, step.roundStartedAt, bar.kind, source, this.store.workflowOwner(), accountSession.sessionGeneration]);
+    return { key, hostId, taskId, stepId: step.id, bar, source };
+  }
+
+  private stepCurrent(step: HeldStep): boolean {
+    return !this.closed && !securityLock.isLocked && this.store.activeSessionId === this.sessionId &&
+      this.store.hostOnline(step.hostId) && this.heldStep()?.key === step.key;
+  }
+
+  private async actOnStep(step: HeldStep, stop: boolean): Promise<void> {
+    if (this.stepBusy || this.stopTaskId || !this.stepCurrent(step)) return;
+    if (stop && step.bar.kind === 'talking') {
+      this.stepStopGuard = (): boolean => this.stepCurrent(step);
+      this.stopTaskId = step.taskId;
+      return;
+    }
+    this.stepBusy = true;
+    const current = (): boolean => this.stepBusy && this.stepCurrent(step);
+    try {
+      if (stop) await this.store.cancelTask(step.hostId, step.taskId, current);
+      else await this.store.retryTaskStep(step.hostId, step.taskId, step.stepId, undefined, current);
+    } catch (e) {
+      if (!this.closed && this.heldStep()?.key === step.key) {
+        this.store.showToast(rpcFailureWords(e as Error, this.strings.language), '', undefined, 'alert');
+      }
+    } finally {
+      this.stepBusy = false;
+    }
+  }
+
+  private stepRows(): HeldStep[] {
+    const step = this.heldStep();
+    return step ? [step] : [];
+  }
+
+  @Builder
+  private StepHoldBar() {
+    ForEach(this.stepRows(), (step: HeldStep) => {
+      StepHoldRow({
+        kind: step.bar.kind, stepName: step.bar.stepName, canReturnToOrigin: step.bar.canReturnToOrigin,
+        online: this.store.hostOnline(step.hostId), busy: this.stepBusy || this.stopTaskId.length > 0,
+        palette: this.palette, lang: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+        onKeepGoing: (): void => { void this.actOnStep(step, false); },
+        onStopWorkflow: (): void => { void this.actOnStep(step, true); },
+        onReturnToOrigin: (): void => {
+          if (!this.closed && step.source && this.heldStep()?.key === step.key) this.onOpenSession(step.source);
+        },
+      });
+    }, (step: HeldStep): string => JSON.stringify([step.key, step.bar.stepName]));
+  }
+
+  @Builder
+  private StopDialog() {
+    if (this.stopTaskId.length > 0) {
+      WorkflowStopDialog({
+        store: this.store,
+        hostId: this.resolvedHostId(),
+        taskId: this.stopTaskId,
+        palette: this.palette,
+        lang: this.strings.language,
+        canStop: this.stepStopGuard,
+        onReturn: (source: string): void => { if (source !== this.sessionId) this.onOpenSession(source); },
+        onClose: (): void => { this.stepStopGuard = undefined; this.stopTaskId = ''; },
+      });
+    }
   }
 
   /** Its computer is away, which the bar in the composer's place says. */
@@ -3893,6 +4023,7 @@ export struct SessionDetailPage {
         } else if (this.showsAwayBar()) {
           Column() {
             this.BoardButton();
+            this.StepHoldBar();
             ReadOnlyBar({
               message: returnCopy(this.strings.language).offlineOnly,
               action: this.isReconnecting()
@@ -4058,6 +4189,7 @@ export struct SessionDetailPage {
             .backgroundColor(this.palette.attTint)
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
+          this.StepHoldBar();
           ComposerBar({
             board: this.store.boardWork(this.sessionId),
             openBoard: (): void => this.openPanel('board'),
@@ -4393,16 +4525,7 @@ export struct SessionDetailPage {
         });
       }
 
-      if (this.stopTaskId.length > 0) {
-        WorkflowStopDialog({
-          store: this.store,
-          hostId: this.resolvedHostId(),
-          taskId: this.stopTaskId,
-          palette: this.palette,
-          lang: this.strings.language,
-          onClose: (): void => { this.stopTaskId = ''; },
-        });
-      }
+      this.StopDialog();
 
       // Fullscreen visual decision comparison modal (Swipe / Side-by-side / Flip)
       if (this.compareDecision !== null) {
