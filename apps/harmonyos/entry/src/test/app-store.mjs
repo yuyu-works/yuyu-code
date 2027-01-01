@@ -22,6 +22,7 @@ import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator
 import { ThreadReadAhead } from '../main/ets/state/ThreadReadAhead.ts';
 import { withRoutineRuns } from '../main/ets/state/RoutineProtocol.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
+import * as subDraft from '../main/ets/state/SubSessionDraft.ts';
 import * as notes from '../main/ets/state/WorkflowNote.ts';
 import { fullAccessVerifyPrompt } from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
@@ -60,7 +61,7 @@ export function openApp(disk = new Map(), system = {}) {
       const hash = createHash(algorithm);
       return { updateSync: ({ data }) => hash.update(data), digestSync: () => ({ data: hash.digest() }) };
     } },
-    ...kit, forgetHomeModes() {}, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ...notes, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
+    ...kit, forgetHomeModes() {}, SUBSCRIPTION_DATES, ...agentSettings, ...drafts, ...sends, ...subDraft, ...notes, ATTACHMENT_COUNT, AttachmentDraft, HostCallError,
     HostRequestNotStarted, HostSessions, isUnsentHostRequest, transferQueuedShare,
     joinDraftText, normalizeLoadedDraft, PreferencesDraftStorage,
     personalAgentCopy, restoredTile, SessionSendCoordinator, ThreadReadAhead, withRoutineRuns, withSessionChanges, withThread,

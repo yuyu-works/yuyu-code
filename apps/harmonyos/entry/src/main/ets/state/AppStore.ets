@@ -961,6 +961,7 @@ import { UsageLimitsFeed } from './UsageLimitsFeed';
 import type { SubscriptionInbox } from './SubscriptionNotices';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
 import type { SubscriptionChange } from './UsageSubscriptions';
+import { subSessionDraftId } from './SubSessionDraft';
 import { WorkflowNote, workflowNoteId, WorkflowStepOver } from './WorkflowNote';
 import type { UsageLimitsFeedState, UsageLimitsPhase, UsageLimitsSpendCode } from './UsageLimitsFeed';
 import type { UsageLimitsCards, UsageLimitsHost, UsageLimitsPlace } from './UsageLimitsModel';
@@ -12890,7 +12891,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   draftIsUnsure(id: string): boolean { return this.loadDraft(id).pending?.unsure === true; }
 
   draftOptions(id: string): DraftOptions | undefined {
-    const uploadHost = id === this.newSessionDraftId ? this.draftUploadHost(id) : undefined;
+    const uploadHost = id === this.newSessionDraftId || id.includes('/sub-session/') ? this.draftUploadHost(id) : undefined;
     return this.drafts.restoreOptions(id, uploadHost);
   }
 
@@ -13408,6 +13409,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       // The current server can have pictures under the same host and attachment ids.
       this.discardSessionDraft(id, true, false);
     }, shareIds);
+  }
+
+  private discardSubSessionDraft(hostId: string, rawParentId: string): void {
+    if (hostId.length === 0 || rawParentId.length === 0) return;
+    const id = subSessionDraftId(hostId, rawParentId, this.workflowOwner());
+    const draft = this.drafts.load(id);
+    if (!this.drafts.isUnread(id) && !draftHasContent(draft) && draft.options === undefined &&
+      !this.attachmentDrafts.has(id)) {
+      this.knownDraftIds.delete(id);
+      return;
+    }
+    this.discardSessionDraft(id);
   }
 
   private discardSessionDraft(fullSessionId: string, removingHost: boolean = false, clearPictures: boolean = true): void {
@@ -15017,7 +15030,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (task && this.taskUpdates.get(hostId + '/' + task.id)?.checkRequest === update.ack.requestId) return;
     }
     if (update.sessionListRemovedIds !== undefined) {
-      for (const sessionId of update.sessionListRemovedIds) this.discardSessionDraft(hostId + '/' + sessionId);
+      for (const sessionId of update.sessionListRemovedIds) {
+        this.discardSessionDraft(hostId + '/' + sessionId);
+        this.discardSubSessionDraft(hostId, sessionId);
+      }
       this.deviceCache?.pictures?.of(hostId).forget(update.sessionListRemovedIds);
       this.deleteSavedThreads(hostId, update.sessionListRemovedIds);
     } else if (update.listedSessionIds !== undefined) {
@@ -15496,6 +15512,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       for (const sessionId of update.removedSessionIds) {
         this.clearPreparedState(hostId, sessionId);
         this.discardSessionDraft(hostId + '/' + sessionId);
+        this.discardSubSessionDraft(hostId, sessionId);
       }
       this.deviceCache?.pictures?.of(hostId).forget(update.removedSessionIds);
       this.deleteSavedThreads(hostId, update.removedSessionIds);
@@ -15503,6 +15520,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.removedSessionId) {
       this.clearPreparedState(hostId, update.removedSessionId);
       this.discardSessionDraft(hostId + '/' + update.removedSessionId);
+      this.discardSubSessionDraft(hostId, update.removedSessionId);
       this.deleteSavedThreads(hostId, [update.removedSessionId]);
     }
     if (update.removedSessionId && this.activeSessionId === hostId + '/' + update.removedSessionId) {
@@ -16329,7 +16347,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (deleted && (!current || current())) {
       this.discardSessionDraft(fullSessionId);
       const slash = fullSessionId.indexOf('/');
-      if (slash > 0) this.deleteSavedThreads(fullSessionId.substring(0, slash), [target.id]);
+      if (slash > 0) {
+        const hostId = fullSessionId.substring(0, slash);
+        this.discardSubSessionDraft(hostId, target.id);
+        this.deleteSavedThreads(hostId, [target.id]);
+      }
     }
     return deleted;
   }
