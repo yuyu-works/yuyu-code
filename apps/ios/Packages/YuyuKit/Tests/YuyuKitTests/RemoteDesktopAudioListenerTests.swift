@@ -896,6 +896,49 @@ import Testing
     phone.update(session: nil)
   }
 
+  @Test(arguments: [0, 1])
+  func soundWaitsUntilBothWindowsStopRecording(first: Int) async throws {
+    final class Recorder {}
+    let recorders = [Recorder(), Recorder()]
+    var voice = VoiceAudioHolders()
+    let phone = listener()
+    let system = AudioSessionDevice()
+    let audio = system.coordinator
+    audio.registerDesktop(phone, owner: .remoteDesktop(UUID()))
+    let host = try AudioDesktop()
+    defer { host.close() }
+    try await host.open(phone)
+    phone.toggle()
+    let old = try await host.listening(1)
+    try await until { audio.hasActivePlayback }
+    for recorder in recorders {
+      audio.voiceInputChanged(true)
+      voice.take(recorder)
+      system.recording = voice.isHeld
+    }
+    try await until { old.isClosed }
+    // Cancelling after an error gives back a second time.
+    for _ in 1...2 {
+      let ended = voice.giveBack(recorders[first])
+      #expect(!ended && voice.isHeld)
+    }
+    system.recording = voice.isHeld
+    audio.applicationActiveChanged(true)
+    try await host.exchange()
+    #expect(phone.selected && !audio.hasActivePlayback && host.attempts == 1)
+    let ended = voice.giveBack(recorders[1 - first])
+    #expect(ended && !voice.isHeld)
+    system.recording = voice.isHeld
+    audio.voiceInputChanged(false)
+    _ = try await host.listening(2)
+    try await until { audio.hasActivePlayback }
+    let again = voice.giveBack(recorders[1 - first])
+    #expect(!again)
+    voice.take(recorders[first])
+    #expect(voice.isHeld)
+    phone.update(session: nil)
+  }
+
   @Test func losingHeadphonesWhileInterruptedCancelsAutoResume() async throws {
     let phone = listener()
     let host = try AudioDesktop()

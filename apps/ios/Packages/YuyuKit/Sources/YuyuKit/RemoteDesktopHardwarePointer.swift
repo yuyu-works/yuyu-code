@@ -112,6 +112,8 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     case ready, doubleOnUp([RemoteDesktopModifier]), interrupted
   }
   private var legacyClick = LegacyClick.ready
+  /// UIKit may go on counting after an interruption. The taps it counted before are not in this row.
+  private var tapsBeforeRow = 0
   /// A trailing up from the other device must not pull the pointer back to its old position.
   private var lastMoveWasMouse = false
   private var mask: Set<Button> = []
@@ -277,9 +279,10 @@ public struct RemoteDesktopHardwarePointer: Sendable {
       for button in buttons where next.contains(button) && !previous.contains(button) && !fingers.isDown(button) {
         let count = taps ?? 1
         let order: RemoteDesktopMouseButtons.Order = count > 1 ? .nextAtPointer : .first
+        if button == .left, count == 1 || legacyClick == .interrupted { tapsBeforeRow = count - 1 }
+        let place = count - tapsBeforeRow
         // The down consumes one-shot screen keys. Its matching double click must not consume them again.
-        let pair = button == .left && context.isMac && !countsClicks && count > 1
-          && count.isMultiple(of: 2) && legacyClick != .interrupted
+        let pair = button == .left && context.isMac && !countsClicks && place > 1 && place.isMultiple(of: 2)
         let pending: LegacyClick = pair ? .doubleOnUp(sticky.activeModifiers) : .ready
         if let down = mouse.event(
           button, .down, at: target, order: order, modifiers: &sticky, canControl: true, keys: keys)
