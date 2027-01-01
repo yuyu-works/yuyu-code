@@ -582,7 +582,11 @@ private struct OverviewDetailContent: View {
           .font(Typography.scaled(15, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink2)
         Button("Open step session") {
-          app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: splitCanDockColumns)
+          if let target = app.stepHost(for: sessionId, in: view, summary: view.summary, from: host) {
+            app.open(SessionRef(hostId: target.id, sessionId: sessionId), regular: splitCanDockColumns)
+          } else {
+            app.showComputerNotPaired()
+          }
         }
         .buttonStyle(.primary)
 
