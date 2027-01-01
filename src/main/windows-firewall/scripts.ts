@@ -58,6 +58,7 @@ $script = @'
 & {
   param([string]$program,[int]$profile)
   $ErrorActionPreference = 'Stop'
+  Import-Module ($PSHOME + '\Modules\NetSecurity\NetSecurity.psd1')
   $exe = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($program))
   $networks = @('Private')
   if ($profile -eq 1) { $networks += 'Domain' }
