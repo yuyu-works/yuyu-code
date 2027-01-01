@@ -29,6 +29,42 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
 })
 `
 
+function connect(router: CodexStdio, auth: string) {
+  const replies = new Map<number, unknown>()
+  let changed = 0
+  let question: unknown
+  let next = 1
+  const socket = new Duplex({
+    read() {},
+    write(chunk, _, done) {
+      const line = chunk.toString()
+      if (line.startsWith('{')) {
+        const message = JSON.parse(line)
+        if (message.method === 'notifications/tools/list_changed') changed++
+        else if (message.method === 'elicitation/create') question = message.id
+        else replies.set(message.id, message.result ?? message.error)
+      }
+      done()
+    },
+  })
+  expect(router.upgrade('wrong', socket, Buffer.alloc(0))).toBe(false)
+  expect(router.upgrade(auth, socket, Buffer.alloc(0))).toBe(true)
+  return {
+    changed: () => changed,
+    answer() {
+      socket.push(
+        JSON.stringify({ jsonrpc: '2.0', id: question, result: { action: 'decline' } }) + '\n',
+      )
+    },
+    async ask(method: string, params: Record<string, unknown> = { name: 'echo' }) {
+      const id = next++
+      socket.push(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+      await vi.waitFor(() => expect(replies.has(id)).toBe(true), { timeout: 5000, interval: 10 })
+      return replies.get(id)
+    },
+  }
+}
+
 it('isolates connections, refreshes a stale catalog once and masks startup failures', async () => {
   const cwd = await mkdtemp(path.join(tmpdir(), 'codex-stdio-'))
   let now = 1
@@ -44,43 +80,16 @@ it('isolates connections, refreshes a stale catalog once and masks startup failu
   }
   const auth = 'Bearer ' + access.register('state', program)
   const starts = async () => (await readFile(path.join(cwd, 'starts'), 'utf8')).trim().split('\n')
-  function connect() {
-    const replies = new Map<number, unknown>()
-    let changed = 0
-    let next = 1
-    const socket = new Duplex({
-      read() {},
-      write(chunk, _, done) {
-        const line = chunk.toString()
-        if (line.startsWith('{')) {
-          const message = JSON.parse(line)
-          if (message.method === 'notifications/tools/list_changed') changed++
-          else replies.set(message.id, message.result ?? message.error)
-        }
-        done()
-      },
-    })
-    expect(router.upgrade('wrong', socket, Buffer.alloc(0))).toBe(false)
-    expect(router.upgrade(auth, socket, Buffer.alloc(0))).toBe(true)
-    return {
-      changed: () => changed,
-      async ask(method: string) {
-        const id = next++
-        socket.push(JSON.stringify({ jsonrpc: '2.0', id, method, params: { name: 'echo' } }) + '\n')
-        await vi.waitFor(() => expect(replies.has(id)).toBe(true), { timeout: 5000, interval: 10 })
-        return replies.get(id)
-      },
-    }
-  }
+
   try {
     await writeFile(path.join(cwd, 'description'), 'old')
-    const cold = connect()
+    const cold = connect(router, auth)
     expect(await cold.ask('server/discover')).toMatchObject({ code: -32601 })
     await cold.ask('initialize')
     const catalog = await cold.ask('tools/list')
     expect(catalog).toMatchObject({ tools: [{ description: 'old' }] })
-    const a = connect()
-    const b = connect()
+    const a = connect(router, auth)
+    const b = connect(router, auth)
     for (const link of [a, b]) {
       await link.ask('initialize')
       expect(await link.ask('tools/list')).toEqual(catalog)
@@ -95,8 +104,8 @@ it('isolates connections, refreshes a stale catalog once and masks startup failu
     expect(await starts()).toHaveLength(3)
     await writeFile(path.join(cwd, 'description'), 'updated')
     now += 86400001
-    const refreshed = connect()
-    connect()
+    const refreshed = connect(router, auth)
+    connect(router, auth)
     await vi.waitFor(() => expect(refreshed.changed()).toBe(1), { timeout: 5000 })
     expect(await starts()).toHaveLength(4)
     await writeFile(path.join(cwd, 'fail'), '')
@@ -125,4 +134,154 @@ it('keeps only complete tool pages and ages the list separately from initialize'
   now += 123
   catalog.opened('s', 's', 'legacy', {})
   expect(catalog.age(list)).toBe(123)
+})
+
+const idleServer = `
+const fs = require('node:fs')
+const record = (event) => fs.appendFileSync('events', event + '\\n')
+if (fs.existsSync('lock')) {
+  record('overlap')
+  process.exit(1)
+}
+fs.writeFileSync('lock', '')
+record('start')
+function release() {
+  if (fs.existsSync('hold')) return setTimeout(release, 10)
+  fs.unlinkSync('lock')
+  record('end')
+}
+process.stdin.on('end', () => {
+  record('stopping')
+  release()
+})
+let calls = 0
+const send = message => console.log(JSON.stringify({jsonrpc:'2.0', ...message}))
+require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+  const { id, method, params } = JSON.parse(line)
+  if (!method) return record('answered')
+  if (id == null) return
+  if (method === 'initialize') {
+    return send({id, result:{ capabilities:{tools:{}}, protocolVersion:'2025-11-25',
+      serverInfo:{ name:'private', version:'1' } }})
+  }
+  if (method === 'tools/list') {
+    if (fs.existsSync('reject')) return send({id,error:{code:-32000,message:'listing failed'}})
+    if (fs.existsSync('pages') && !params.cursor) return send({id,result:{tools:[],nextCursor:'next'}})
+    if (fs.existsSync('question')) send({id:'auth',method:'elicitation/create',params:{}})
+    return send({id,result:{tools:[]}})
+  }
+  if (method === 'resources/list') {
+    record('waiting')
+    const finish = () => fs.existsSync('wait') ? setTimeout(finish, 10) : send({id,result:{resources:[]}})
+    return finish()
+  }
+  send({id,result:{content:[{type:'text',text:String(++calls)}]}})
+})
+`
+
+async function withDiscovery(
+  run: (
+    client: ReturnType<typeof connect>,
+    dir: string,
+    events: () => Promise<string>,
+  ) => Promise<void>,
+) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'codex-discovery-'))
+  const router = new CodexStdio({ platform: process.platform as Platform }, Date.now, 120)
+  const token = router.access('session', 'bridge', 1).register('private', {
+    command: process.execPath,
+    args: ['-e', idleServer],
+    env: {},
+    startMs: 5000,
+    cwd: dir,
+    account: 'a',
+  })
+  const client = connect(router, 'Bearer ' + token)
+  try {
+    await client.ask('initialize')
+    await run(client, dir, () => readFile(path.join(dir, 'events'), 'utf8'))
+  } finally {
+    await rm(path.join(dir, 'hold'), { force: true })
+    await rm(path.join(dir, 'wait'), { force: true })
+    await router.close()
+    await rm(dir, { force: true, recursive: true })
+  }
+}
+
+// real-time: observe a separate Node process across the idle deadline while it owns a file lock.
+const quiet = () => new Promise((resolve) => setTimeout(resolve, 300))
+
+it('releases a fresh directory after listing, then keeps the first real call alive', async () => {
+  await withDiscovery(async (client, dir, events) => {
+    await writeFile(path.join(dir, 'pages'), '')
+    await client.ask('tools/list')
+    await quiet()
+    expect(await events()).toBe('start\n')
+    await client.ask('tools/list', { cursor: 'next' })
+    await vi.waitFor(async () => expect(await events()).toBe('start\nstopping\nend\n'), {
+      timeout: 2500,
+    })
+    expect(await client.ask('tools/list')).toEqual({ tools: [] })
+    expect(await events()).toBe('start\nstopping\nend\n')
+    expect(await client.ask('tools/call')).toMatchObject({ content: [{ text: '1' }] })
+    await quiet()
+    expect(await client.ask('tools/call')).toMatchObject({ content: [{ text: '2' }] })
+    expect(await events()).toBe('start\nstopping\nend\nstart\n')
+  })
+})
+
+it('waits for discovery shutdown before starting once for concurrent requests', async () => {
+  await withDiscovery(async (client, dir, events) => {
+    await writeFile(path.join(dir, 'hold'), '')
+    await client.ask('tools/list')
+    await vi.waitFor(async () => expect(await events()).toContain('stopping'), { timeout: 2500 })
+    const calls = Promise.all([client.ask('tools/call'), client.ask('tools/call')])
+    await quiet()
+    const during = await events()
+    await rm(path.join(dir, 'hold'))
+    expect(await calls).toEqual([
+      { content: [{ type: 'text', text: '1' }] },
+      { content: [{ type: 'text', text: '2' }] },
+    ])
+    expect(during).toBe('start\nstopping\n')
+    expect(await events()).toBe('start\nstopping\nend\nstart\n')
+  })
+})
+
+it.each([
+  'resources/read',
+  'prompts/get',
+  'completion/complete',
+  'resources/subscribe',
+  'custom/state',
+])('retains the process after %s', async (method) => {
+  await withDiscovery(async (client, _dir, events) => {
+    await client.ask('tools/list')
+    await client.ask(method)
+    await quiet()
+    expect(await events()).toBe('start\n')
+  })
+})
+
+it('does not retire a failed list, an unanswered server request or an in-flight list', async () => {
+  await withDiscovery(async (client, dir, events) => {
+    await writeFile(path.join(dir, 'reject'), '')
+    expect(await client.ask('tools/list')).toMatchObject({ message: 'listing failed' })
+    await quiet()
+    expect(await events()).toBe('start\n')
+    await rm(path.join(dir, 'reject'))
+    await writeFile(path.join(dir, 'question'), '')
+    await client.ask('tools/list')
+    await quiet()
+    expect(await events()).toBe('start\n')
+    await writeFile(path.join(dir, 'wait'), '')
+    const resources = client.ask('resources/list')
+    await vi.waitFor(async () => expect(await events()).toContain('waiting'))
+    client.answer()
+    await quiet()
+    expect(await events()).toBe('start\nwaiting\nanswered\n')
+    await rm(path.join(dir, 'wait'))
+    expect(await resources).toEqual({ resources: [] })
+    await vi.waitFor(async () => expect(await events()).toContain('end'), { timeout: 2500 })
+  })
 })

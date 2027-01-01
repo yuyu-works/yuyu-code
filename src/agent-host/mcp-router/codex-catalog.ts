@@ -1,5 +1,6 @@
 import { Answers, MAX_ANSWER_BYTES } from './answers'
 import type { Instance } from './engine'
+import { isListMethod, type ListMethod } from './jsonrpc'
 import { MAX_MCP_LIST_PAGES } from './pagination'
 
 type Page = Record<string, unknown>
@@ -16,7 +17,30 @@ export class CodexCatalog extends Answers {
     return this.clock() - (this.checked.get(page) ?? 0)
   }
 
-  collector(key: string) {
+  /** Discovery belongs to one connection, even if another one has the same catalog key. */
+  discovery(key: string, cached: boolean) {
+    let used = false
+    const incomplete = new Set<ListMethod>()
+    const collect = this.collector(key, () => {
+      cached = true
+      incomplete.delete('tools/list')
+    })
+    return {
+      cached: () => cached,
+      canStop: () =>
+        !used && cached && !incomplete.size && !!this.get(key, key)?.lists['tools/list'],
+      request(method: string) {
+        if (isListMethod(method)) incomplete.add(method)
+        else used = true
+      },
+      listed(method: ListMethod, cursor: unknown, page: Page) {
+        if (method === 'tools/list') collect(cursor, page)
+        else if (!page.nextCursor) incomplete.delete(method)
+      },
+    }
+  }
+
+  collector(key: string, complete?: () => void) {
     let first: Page | undefined
     let tools: unknown[] = []
     let bytes = 0
@@ -50,6 +74,7 @@ export class CodexCatalog extends Answers {
       delete result.nextCursor
       this.listed(key, key, 'tools/list', result)
       this.checked.set(result, this.clock())
+      if (this.get(key, key)?.lists['tools/list'] === result) complete?.()
       first = undefined
       tools = []
     }

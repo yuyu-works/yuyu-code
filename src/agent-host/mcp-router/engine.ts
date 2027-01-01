@@ -45,6 +45,7 @@ import {
   UNSUPPORTED_PROTOCOL_VERSION,
   type Era,
   type Id,
+  type ListMethod,
   type Message,
   type Notification,
   type Request,
@@ -133,8 +134,13 @@ export interface InstanceOptions {
   log(level: 'info' | 'warn' | 'error', message: string): void
   /** Masks the server's keys in what it printed or answered, before that is a reason. */
   mask?(text: string): string
+  /** A private discovery process can retire only until a client uses its state. */
+  discovery?: {
+    request(method: string): void
+    listed(method: ListMethod, cursor: unknown, page: Record<string, unknown>): void
+    canStop(): boolean
+  }
   /** The server listed tools: a list's first page, or a later one, for `link`. */
-  collectTools?(cursor: unknown, page: Record<string, unknown>): void
   listed?(tools: readonly unknown[], first: boolean, link: Link): void
   /** It started (null) or failed to start or ended on its own, with the reason. */
   status?(error: string | null, details?: { missingCommand?: string }): void
@@ -478,6 +484,11 @@ export class Instance {
       typeof signal.reason === 'string' ? signal.reason : this.stopReason
     let upstream: Upstream
     try {
+      // A retiring command may still own its port or lock until its tree has exited.
+      if (this.options.discovery && this.pendingCloses.size) {
+        await Promise.all(this.pendingCloses)
+        if (!this.isCurrent(generation)) throw new Error(stoppedReason())
+      }
       upstream = await this.options.open(signal)
     } catch (error) {
       if (this.generation !== generation) throw new Error(stoppedReason(), { cause: error })
@@ -783,6 +794,7 @@ export class Instance {
 
   /** A link's request, sent on with an id of the instance's own. */
   async forward(link: Link, request: Request): Promise<void> {
+    this.options.discovery?.request(request.method)
     try {
       await this.ensure(link)
     } catch (error) {
@@ -858,6 +870,7 @@ export class Instance {
       return
     }
     if (this.sharing === 'folder' || this.sharing === 'all') return
+    this.options.discovery?.request(notification.method)
     this.send(notification)
   }
 
@@ -933,9 +946,16 @@ export class Instance {
     if (result && forwarded.method === 'tools/list' && Array.isArray(result.tools)) {
       this.options.listed?.(result.tools, forwarded.params?.cursor === undefined, link)
     }
-    if (result && forwarded.method === 'tools/list' && this.options.collectTools) {
-      this.options.collectTools(forwarded.params?.cursor, result)
-    } else if (result && forwarded.keeps && isListMethod(forwarded.method)) {
+    const { discovery } = this.options
+    if (result && discovery && isListMethod(forwarded.method)) {
+      discovery.listed(forwarded.method, forwarded.params?.cursor, result)
+    }
+    if (
+      result &&
+      forwarded.keeps &&
+      isListMethod(forwarded.method) &&
+      !(discovery && (forwarded.method === 'tools/list' || result.nextCursor))
+    ) {
       this.options.answers.listed(
         this.options.serverId,
         this.options.spec,
@@ -1068,7 +1088,12 @@ export class Instance {
     this.idleTimer = null
     const idleMs = this.options.idleMs
     if (idleMs === null || !this.running) return
-    const busy = this.forwarded.size > 0 || [...this.links].some((link) => link.asking() > 0)
+    const { discovery } = this.options
+    if (discovery && !discovery.canStop()) return
+    const busy =
+      this.forwarded.size > 0 ||
+      (!!discovery && this.opening.size > 0) ||
+      [...this.links].some((link) => link.asking() > 0 || (!!discovery && link.waiting() > 0))
     const since = Date.now() - this.lastActive
     if (!busy && since >= idleMs) {
       void this.stop('idle')

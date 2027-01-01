@@ -41,6 +41,7 @@ export class CodexStdio {
   constructor(
     private readonly processes: CommandDeps,
     now: () => number = Date.now,
+    private readonly discoveryIdleMs = 15_000,
   ) {
     this.answers = new CodexCatalog(now)
   }
@@ -114,16 +115,19 @@ export class CodexStdio {
       }
       return result
     }
+    const discovery = this.answers.discovery(key, lazy)
     const instance = new Instance({
       serverId: key,
       serverName: name,
       spec: key,
       sharing: 'link',
-      lazy,
-      idleMs: null,
+      get lazy() {
+        return discovery.cached()
+      },
+      idleMs: this.discoveryIdleMs,
       startMs: program.startMs,
       answers: this.answers,
-      collectTools: this.answers.collector(key),
+      discovery,
       client: { name: 'codex', version: '1' },
       mask,
       log: () => {},
@@ -134,7 +138,7 @@ export class CodexStdio {
           name,
           program,
           program.cwd,
-          this.processes,
+          { ...this.processes, waitForTree: true },
           (chunk) => {
             tail += chunk
             if (tail.length > 65536) {
@@ -147,7 +151,7 @@ export class CodexStdio {
         return { transport, stderr: () => (clipped ? tail.replace(/^[^\n]*/, '') : tail) }
       },
       started: () => {
-        if (lazy) void this.refresh(instance)
+        if (discovery.cached()) void this.refresh(instance)
       },
       ended: (ended) => {
         const pending = ended.drain()
