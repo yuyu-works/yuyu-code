@@ -732,3 +732,64 @@ test('overview detail send distinguishes unpaired host, offline host, generic fa
     }
   }
 });
+
+
+test('YuyuOverviewDetailPage opens a step request on its own computer while keeping local requests and handOffs on the item host', () => {
+  // Remote step request on host b rolled up to task on host a -> onOpenRequest receives (b, reqId).
+  {
+    const { store, scope, view } = fixture();
+    store.loadTaskView = async () => null;
+    store.taskViewFor = () => undefined;
+    store.tasks = [{
+      id: 't-remote', hostId: 'a', hostName: 'Mac', title: 'Remote deploy', workflowName: 'Deploy',
+      projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: true,
+      unread: false, agents: ['codex'], createdAt: 100, updatedAt: 500,
+      steps: [{ id: 'ship', name: 'Ship', state: 'needs_you', rounds: 1, startedAt: 105, sessionId: 'b/s-remote' }],
+    }];
+    store.needs = [{
+      id: 'req-b', hostId: 'b', sessionId: 'b/s-remote', title: 'Approve deploy',
+      request: { kind: 'permission' },
+    }];
+    const taskItem = view().active.find(item => item.task?.id === 't-remote');
+    assert.ok(taskItem);
+    assert.equal(taskItem.hostId, 'a');
+    assert.equal(taskItem.request?.hostId, 'b');
+    const openedRequests = [];
+    const detail = open(scope.YuyuOverviewDetailPage, {
+      store, item: taskItem, palette: {}, language: 'en',
+      onOpenRequest: (hostId, id) => openedRequests.push([hostId, id]),
+    });
+    const review = button(detail, 'Review · Approve deploy');
+    assert.ok(review);
+    review.press();
+    assert.deepEqual(openedRequests, [['b', 'req-b']]);
+  }
+
+  // Local request on host a -> onOpenRequest receives (a, reqId).
+  {
+    const { store, scope, view } = fixture();
+    store.loadTaskView = async () => null;
+    store.taskViewFor = () => undefined;
+    store.tasks = [{
+      id: 't-local', hostId: 'a', hostName: 'Mac', title: 'Local build', workflowName: 'Build',
+      projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: true,
+      unread: false, agents: ['codex'], createdAt: 100, updatedAt: 500,
+      steps: [{ id: 'build', name: 'Build', state: 'needs_you', rounds: 1, startedAt: 101, sessionId: 's-local' }],
+    }];
+    store.needs = [{
+      id: 'req-a', hostId: 'a', sessionId: 'a/s-local', title: 'Approve build',
+      request: { kind: 'permission' },
+    }];
+    const taskItem = view().active.find(item => item.task?.id === 't-local');
+    assert.ok(taskItem);
+    const openedRequests = [];
+    const detail = open(scope.YuyuOverviewDetailPage, {
+      store, item: taskItem, palette: {}, language: 'en',
+      onOpenRequest: (hostId, id) => openedRequests.push([hostId, id]),
+    });
+    const review = button(detail, 'Review · Approve build');
+    assert.ok(review);
+    review.press();
+    assert.deepEqual(openedRequests, [['a', 'req-a']]);
+  }
+});

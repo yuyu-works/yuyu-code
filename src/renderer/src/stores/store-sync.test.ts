@@ -17419,6 +17419,64 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
 
+    it.each(['changed', 'gone', 'same', 'unavailable', 'no timestamp', 'concurrent', 'no list'])(
+      'checks the confirmed skill backup before asking an older host to roll back (%s)',
+      async (mode) => {
+        const { LOCAL_SCOPE: scope } = await import('./host-scope')
+        const { rollBackSkill } = await import('@renderer/features/marketplace/actions')
+        const { i18n } = await import('@renderer/lib/i18n')
+        const { id, name, version } = githubNotes
+        const market = scope.useMarketplaceStore
+        const updatedAt = Date.now()
+        const shown = { id, name, fromVersion: '1', toVersion: version, updatedAt }
+        market.setState({ recentSkillUpdates: [shown] })
+        const changed = mode === 'changed' || mode === 'concurrent'
+        const current = changed ? { ...shown, updatedAt: updatedAt + 1 } : shown
+        const pending = deferred<HostResult<'market.skillUsage'>>()
+        let reads = 0
+        hostMock.mockImplementation(async (method) => {
+          if (method === 'market.skillUsage') {
+            reads++
+            if (mode === 'concurrent' && reads === 2) return pending.promise
+            if (mode === 'unavailable') throw Error('offline')
+            if (mode === 'no list') return { trackedSince: 0, usage: {} }
+            return { trackedSince: 0, usage: {}, recentUpdates: mode === 'gone' ? [] : [current] }
+          }
+          if (method === 'market.checkSkillUpdates') return { updates: [] }
+          if (method === 'market.rollBackSkill') return githubNotes
+          throw Error(method)
+        })
+        const stamp = mode === 'no timestamp' ? undefined : updatedAt
+        const rollback = rollBackSkill(scope, id, name, stamp)
+        const refresh = mode === 'concurrent' ? market.getState().loadSkillUsage() : undefined
+        const restored = await rollback
+        pending.resolve({ trackedSince: 0, usage: {}, recentUpdates: [] })
+        await refresh
+        const requests = hostMock.mock.calls.filter(([method]) => method === 'market.rollBackSkill')
+        expect(market.getState().busy).toEqual([])
+        if (mode === 'unavailable') {
+          expect(requests).toHaveLength(0)
+          expect(restored).toBe(false)
+          expect(toastMock.mock.calls[0]![0]).toBe(
+            i18n.t('marketplace:toast.changeFailed', { name, error: 'offline' }),
+          )
+        } else if (changed || mode === 'gone' || mode === 'no list') {
+          expect(requests).toHaveLength(0)
+          expect(restored).toBe(false)
+          expect(reads).toBe(mode === 'concurrent' ? 3 : 2)
+          expect(toastMock.mock.calls[0]![0]).toBe(
+            i18n.t('marketplace:updatesPage.earlierCopyGone'),
+          )
+        } else {
+          expect(restored).toBe(true)
+          expect(requests).toEqual([
+            ['market.rollBackSkill', stamp === undefined ? { id } : { id, updatedAt }],
+          ])
+          expect(reads).toBe(stamp === undefined ? 1 : 2)
+        }
+      },
+    )
+
     it.each(['1.10.0-rc.1', 'a'.repeat(40), 'not_found'])(
       'refreshes the skill rollback after confirmation (%s)',
       async (version) => {
@@ -17438,11 +17496,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         }
         market.setState({ recentSkillUpdates: [update] })
         const missing = version === 'not_found'
+        let current = [update]
         hostMock.mockImplementation(async (method) => {
           if (method === 'market.skillUsage')
-            return { trackedSince: 0, usage: {}, recentUpdates: [] }
+            return { trackedSince: 0, usage: {}, recentUpdates: current }
           if (method === 'market.checkSkillUpdates') return { updates: [] }
           if (method !== 'market.rollBackSkill') throw Error(method)
+          current = []
           if (missing) throw Object.assign(new Error('gone'), { code: 'not_found' })
           return { ...githubNotes, version }
         })
@@ -17563,7 +17623,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
 
     it.each([
-      ['read', false, 1],
+      ['read', false, 2],
       ['write', false, 1],
       ['read', true, 1],
       ['write', true, 1],
@@ -17655,6 +17715,55 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         })
         expect(toastMock.mock.calls.at(-1)![2].tone).toBe('success')
         expect(scope.useMarketplaceStore.getState().busy).toEqual([])
+      },
+    )
+
+    it.each(['removed', 'disabled', 'removed after a failed read'])(
+      'downloads a skill again on reinstall retry after it was rolled back and %s',
+      async (change) => {
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const failedRead = change === 'removed after a failed read'
+        const scope = failedRead ? { ...LOCAL_SCOPE, hostId: 'other' } : LOCAL_SCOPE
+        const { installSkill } = await import('@renderer/features/marketplace/actions')
+        const { id, origin } = githubNotes
+        const cached = { ...githubNotes, on: true }
+        const { settings } = scope.useSettingsStore.getState()
+        const update = vi.fn().mockResolvedValue(undefined)
+        scope.useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...settings.marketplace, skills: [cached] } },
+          update,
+        })
+        const removed = change !== 'disabled'
+        const get = vi.fn().mockResolvedValue({
+          marketplace: { skills: removed ? [] : [{ ...githubNotes, on: false }] },
+        })
+        const failed = failedRead ? get : update
+        failed.mockRejectedValueOnce(new Error('offline'))
+        Object.assign(window.kettu, { settings: { get }, hosts: { request: get } })
+        const fresh = { ...cached, version: '3' }
+        const add = vi
+          .fn()
+          .mockResolvedValueOnce({ ...cached, version: '2' })
+          .mockResolvedValue(fresh)
+        hostMock.mockImplementation(async (method) => {
+          if (method === 'market.addSkill') return add()
+          if (method === 'market.skillUsage')
+            return { trackedSince: 0, usage: {}, recentUpdates: [] }
+          throw Error(method)
+        })
+        expect(await installSkill(scope, { kind: 'github', url: origin }, 'all', id)).toBe(false)
+        expect(update).toHaveBeenCalledTimes(failedRead ? 0 : 1)
+        toastMock.mock.calls[0]![1].onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(add).toHaveBeenCalledTimes(2)
+        expect(scope.useSettingsStore.getState().settings.marketplace.skills[0]?.on).toBe(true)
+        expect(update).toHaveBeenLastCalledWith({
+          marketplace: {
+            skillsEdit: {
+              put: [{ ...fresh, on: removed, agents: removed ? 'all' : cached.agents }],
+            },
+          },
+        })
       },
     )
 
@@ -20813,6 +20922,31 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             },
           }
         }
+
+        it.each(['failure', 'showChat'])(
+          'marks the return to an old chat as automatic only on failure (%s)',
+          async (reason) => {
+            const app = await openApp()
+            const { useBotsStore } = await import('./bots')
+            const { isAutomaticNavigation } = await import('@renderer/app/navigation-context')
+            app.click()
+            expect(app.waits()).toBe(true)
+            const automatic: boolean[] = []
+            const unsubscribe = useBotsStore.subscribe((state, previous) => {
+              if (BOT_KEY in previous.startingChat && !(BOT_KEY in state.startingChat)) {
+                automatic.push(isAutomaticNavigation())
+              }
+            })
+            try {
+              if (reason === 'showChat') app.pick(SIDE)
+              await app.fail()
+              expect(automatic).toEqual([reason === 'failure'])
+              expect(app.main()).toEqual(reason === 'failure' ? OVERVIEW : BOT_PAGE)
+            } finally {
+              unsubscribe()
+            }
+          },
+        )
 
         it('waits on the page of the Bot, and makes one chat for several clicks', async () => {
           const app = await openApp()
