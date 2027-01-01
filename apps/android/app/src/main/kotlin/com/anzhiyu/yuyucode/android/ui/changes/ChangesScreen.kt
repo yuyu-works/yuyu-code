@@ -2226,38 +2226,51 @@ private fun ExpandableCommitRow(
                             Text(YuyuStrings.t("This commit changes no files."), style = YuyuType.facts, color = colors.ink3)
                         }
                         details.files.forEach { ch ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onOpenFile(ch.path) }
-                                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                GitStatusBadge(status = ch.status)
-                                Text(
-                                    text = ch.path,
-                                    style = YuyuType.facts,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                DiffCountsView(insertions = ch.insertions ?: 0, deletions = ch.deletions ?: 0)
-                                YuyuGlassIconButton(
-                                    icon = YuyuIcon.GitCompare,
-                                    contentDescription = YuyuStrings.t("View changes"),
-                                    onClick = { onOpenDiff(details, ch.path) },
-                                    visualSize = 28.dp,
-                                    touchSize = 36.dp,
-                                    iconSize = 16.dp,
-                                )
-                            }
+                            CommitFileRow(
+                                change = ch,
+                                onOpenDiff = { onOpenDiff(details, ch.path) },
+                                onOpenFile = { onOpenFile(ch.path) },
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/** A file of a past commit: the row opens what that commit changed, its button the file as it is now. */
+@Composable
+internal fun CommitFileRow(change: ChangedFile, onOpenDiff: () -> Unit, onOpenFile: () -> Unit) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClickLabel = YuyuStrings.t("View changes"), onClick = onOpenDiff)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        GitStatusBadge(status = change.status)
+        Text(
+            text = change.path,
+            style = YuyuType.facts,
+            color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        DiffCountsView(insertions = change.insertions ?: 0, deletions = change.deletions ?: 0)
+        if (change.status != ChangeStatus.DELETED) {
+            YuyuGlassIconButton(
+                icon = YuyuIcon.File,
+                contentDescription = YuyuStrings.t("Open current file"),
+                onClick = onOpenFile,
+                visualSize = 28.dp,
+                touchSize = 36.dp,
+                iconSize = 16.dp,
+            )
         }
     }
 }
