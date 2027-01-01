@@ -25,17 +25,17 @@ import { hostSettingsPart, splitSettingsPatch, withReportedHostSettings } from '
 
 describe('remote desktop shortcut vectors', () => {
   it('keeps the first valid item per ID and the first 50 custom entries', () => {
-    const { input, expected } = vectors.normalize
+    const { input, expected, expectedWindows } = vectors.normalize
     expect(readRemoteDesktopShortcuts({ mac: input }).mac).toEqual(expected)
-    expect(readRemoteDesktopShortcuts({ windows: input }).windows).toEqual(
-      expected.map((item) => (item.id === 'forceQuit' ? { id: 'startMenu', hand: true } : item)),
-    )
+    expect(readRemoteDesktopShortcuts({ windows: input }).windows).toEqual(expectedWindows)
     const items = Array.from({ length: 51 }, (_, i) => ({
       id: 'u-' + String(i).padStart(8, '0'),
       key: { code: 'Key' + String.fromCharCode(65 + (i % 26)), modifiers: [] },
     }))
     expect(readRemoteDesktopShortcuts({ mac: [null, ...items] }).mac).toEqual(items.slice(0, 50))
     const name = '🎨'.repeat(24)
+    expect(input).toContainEqual(expect.objectContaining({ name }))
+    expect(input).toContainEqual(expect.objectContaining({ name: name + '🎨' }))
     const id = newShortcutId()
     expect(id).toMatch(/^u-[a-z0-9]{8}$/)
     const item = { id, name, key: { code: 'F12', modifiers: [] } }
@@ -45,13 +45,27 @@ describe('remote desktop shortcut vectors', () => {
   })
   it('keeps both languages of each suggested shortcut name intact on save', () => {
     for (const sample of [...vectors.recognized, ...vectors.cases]) {
-      if (sample.key.code === 'MetaLeft') continue
       const os = sample.os as ShortcutOS
       for (const name of [sample.name, sample.nameEn]) {
         const row = { id: 'u-namedkey', key: sample.key, name }
         expect(readRemoteDesktopShortcuts({ [os]: [row] })[os]).toEqual([row])
       }
     }
+  })
+  it('accepts a bare Win only on Windows and rejects all other modifier-only shortcuts', () => {
+    const item = { id: 'u-single00', key: { code: 'MetaLeft', modifiers: [] } }
+    const rows = [
+      item,
+      ...['ControlLeft', 'AltLeft', 'ShiftLeft', 'MetaRight'].map((code, i) => ({
+        id: 'u-single1' + i,
+        key: { code, modifiers: [] },
+      })),
+      { id: 'u-single22', key: { code: 'MetaLeft', modifiers: ['ctrl'] } },
+    ]
+    expect(readRemoteDesktopShortcuts({ mac: rows, windows: rows })).toEqual({
+      mac: [],
+      windows: [item],
+    })
   })
   it('distinguishes an older host, defaults and a deliberately empty list', () => {
     const part = hostSettingsPart(DEFAULT_SETTINGS, 'darwin')
@@ -100,6 +114,7 @@ describe('remote desktop shortcut vectors', () => {
     const items = readRemoteDesktopShortcuts({ [os]: sample.input })[os]!
     const result = applyShortcutEdit(items, os, sample.edit as ShortcutEdit)
     expect(result).toEqual(sample.error ? { error: sample.error } : { items: sample.expected })
+    if (sample.noWrite) expect('items' in result && result.items).toBe(items)
     expect(items).toEqual(sample.input)
   })
   it('recognizes extra combinations independent of modifier order in both languages', () => {
@@ -132,6 +147,7 @@ describe('remote desktop shortcut vectors', () => {
         expect(item).toEqual(c.item)
         const key = shortcutKey(item, os)
         expect(key).toEqual(c.key)
+        expect(c.literal).toBe(os === 'mac' && key.modifiers.includes('ctrl'))
         if (!item.key) expect(recognizedShortcut(key, os)).toBe(item.id)
         const symbol = shortcutSymbol(key, os, zh.shortcuts.space)
         const english = shortcutSymbol(key, os, en.shortcuts.space)
