@@ -897,6 +897,14 @@ struct MarkdownText: View {
       if chips, let url = run.link, url.scheme == "http" || url.scheme == "https" {
         parts.append(SentChips.link(url, context: context))
       } else if let url = run.link {
+        if LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil) {
+          piece.link = nil
+          piece.font = inlineCodeFont
+          piece.backgroundColor = Palette.codeInlineBg
+          piece.foregroundColor = Palette.codeInline
+          parts.append(Text(piece))
+          continue
+        }
         let web = url.scheme == "http" || url.scheme == "https"
         if !web, let wrapped = LocalFileLink.wrap(url) { piece.link = wrapped }
         piece.foregroundColor = Palette.ink

@@ -198,4 +198,14 @@ struct AppActionBoundaryTests {
     #expect(helper.contains("TallText.parts(text, size: tallAt)"))
     #expect(helper.contains(".strikethrough(strike)"))
   }
+
+  @Test func unopenableLocalFileLinksRenderAsPlainMonospaceWithoutFileOpener() throws {
+    let inline = try source("Session/MarkdownText", from: "} else if let url = run.link {", to: "if let reference =")
+    #expect(inline.contains("LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil)"))
+    #expect(inline.contains("piece.link = nil"))
+    #expect(inline.contains("piece.font = inlineCodeFont"))
+    let table = try source("Artifacts/DocumentViewer", from: "private func lightweightCellText(", to: "private static func cellFormulas(")
+    #expect(table.contains("LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil)"))
+    #expect(table.contains("piece.link = nil"))
+  }
 }
