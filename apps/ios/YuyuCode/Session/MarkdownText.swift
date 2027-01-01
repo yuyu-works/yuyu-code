@@ -234,9 +234,9 @@ struct MarkdownText: View {
                   baseSize: 16),
                 onReply: onReply)
             } else {
-              inline(block.text, context, replyFont: replyFont).font(font).lineSpacing(spacing)
-                .foregroundStyle(task ? Palette.ink3 : Palette.prose)
-                .strikethrough(task)
+              splitBlock(
+                block.text, context, replyFont: replyFont, font: font, spacing: spacing,
+                color: task ? Palette.ink3 : Palette.prose, strike: task)
             }
           } else {
             // A later paragraph keeps the marker's room, so it lines up under the first.
@@ -245,7 +245,7 @@ struct MarkdownText: View {
             if selectable {
               SelectableReplyText(text: uiText(block.text, replyFont, context, baseSize: 16), onReply: onReply)
             } else {
-              inline(block.text, context, replyFont: replyFont).font(font).lineSpacing(spacing)
+              splitBlock(block.text, context, replyFont: replyFont, font: font, spacing: spacing)
             }
           }
         }
@@ -303,8 +303,9 @@ struct MarkdownText: View {
                 SelectableReplyText(
                   text: uiText(block.text, replyFont, context, color: Palette.prose, baseSize: 16), onReply: onReply)
               } else {
-                inline(block.text, context, replyFont: replyFont)
-                  .font(font).foregroundStyle(Palette.prose)
+                splitBlock(
+                  block.text, context, replyFont: replyFont, font: font, spacing: spacing, color: Palette.prose,
+                  spaced: false)
               }
             }
           }
@@ -317,8 +318,9 @@ struct MarkdownText: View {
               SelectableReplyText(
                 text: uiText(block.text, replyFont, context, color: Palette.ink2, baseSize: 16), onReply: onReply)
             } else {
-              inline(block.text, context, replyFont: replyFont)
-                .font(font).foregroundStyle(Palette.ink2)
+              splitBlock(
+                block.text, context, replyFont: replyFont, font: font, spacing: spacing, color: Palette.ink2,
+                spaced: false)
             }
           }
           .padding(.leading, 12)
@@ -346,6 +348,36 @@ struct MarkdownText: View {
         em: self.font == nil ? replyFont.pointSize : nil, leading: spacing))
     if let paths = media[block.id], let mediaUnder {
       mediaUnder(paths)
+    }
+  }
+
+  /// Splits a long non-selectable block at `tallAt` so very tall list items and quotes render completely.
+  @ViewBuilder private func splitBlock(
+    _ text: AttributedString, _ context: ReferenceContext, replyFont: UIFont, font: Font,
+    spacing: CGFloat, color: Color? = nil, strike: Bool = false, spaced: Bool = true
+  ) -> some View {
+    if let tallAt {
+      let parts = TallText.parts(text, size: tallAt)
+      VStack(alignment: .leading, spacing: spacing) {
+        ForEach(parts.indices, id: \.self) { part in
+          inline(parts[part], context, replyFont: replyFont)
+            .font(font)
+            .lineSpacing(spacing)
+            .foregroundStyle(color ?? Palette.prose)
+            .strikethrough(strike)
+        }
+      }
+    } else if spaced {
+      inline(text, context, replyFont: replyFont)
+        .font(font)
+        .lineSpacing(spacing)
+        .foregroundStyle(color ?? Palette.prose)
+        .strikethrough(strike)
+    } else {
+      inline(text, context, replyFont: replyFont)
+        .font(font)
+        .foregroundStyle(color ?? Palette.prose)
+        .strikethrough(strike)
     }
   }
 

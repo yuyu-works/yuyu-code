@@ -187,4 +187,15 @@ struct AppActionBoundaryTests {
     #expect(heading.contains("TallText.headingSize(level: level, bodySize: $0)"))
     #expect(heading.contains(".accessibilityAddTraits(.isHeader)"))
   }
+
+  @Test func markdownSplitsLongListItemsAndQuotesAtTallAt() throws {
+    let listItem = try source("Session/MarkdownText", from: "case .listItem(", to: "case .code(")
+    #expect(listItem.components(separatedBy: "splitBlock(").count == 3)
+    #expect(listItem.contains("strike: task"))
+    let quote = try source("Session/MarkdownText", from: "case .quote(let alert):", to: "case .rule:")
+    #expect(quote.components(separatedBy: "splitBlock(").count == 3)
+    let helper = try source("Session/MarkdownText", from: "private func splitBlock(", to: "private struct Drawn")
+    #expect(helper.contains("TallText.parts(text, size: tallAt)"))
+    #expect(helper.contains(".strikethrough(strike)"))
+  }
 }
