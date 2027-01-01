@@ -160,6 +160,8 @@ mac:
     - out/**/*
     - '!out/{web,viewers,desktop-assets,web-hosted,web-relay}{,/**/*}'
     - package.json
+    - '!node_modules/agent-device/**/*.d.ts'
+    - '!node_modules/@expo/serve-sim/{Sources,src}{,/**/*}'
     # node-pty ships its sources and every platform's binaries; only the loader and the
     # binaries for the target platform are needed at runtime.
     - '!node_modules/node-pty/{binding.gyp,deps,scripts,src,third_party,typings}{,/**/*}'
@@ -202,6 +204,8 @@ win:
     - out/**/*
     - '!out/{web,viewers,desktop-assets,web-hosted,web-relay}{,/**/*}'
     - package.json
+    - '!node_modules/agent-device/**/*.d.ts'
+    - '!node_modules/@expo/serve-sim{,/**/*}'
     - '!node_modules/node-pty/{binding.gyp,deps,scripts,src,third_party,typings}{,/**/*}'
     - '!node_modules/node-pty/build/{Makefile,*.mk,config.gypi,gyp-mac-tool,node_gyp_bins}{,/**/*}'
     - '!node_modules/node-pty/build/Release/{obj.target,.deps,node-addon-api@*}{,/**/*}'
@@ -244,6 +248,9 @@ linux:
     - out/**/*
     - '!out/{web,viewers,desktop-assets,web-hosted,web-relay}{,/**/*}'
     - package.json
+    - '!node_modules/agent-device/**/*.d.ts'
+    - '!node_modules/@expo/serve-sim{,/**/*}'
+    - '!node_modules/@node-datachannel/linux-*-musl{,/**/*}'
     - '!node_modules/node-pty/{binding.gyp,deps,scripts,src,third_party,typings}{,/**/*}'
     - '!node_modules/node-pty/build/{Makefile,*.mk,config.gypi,gyp-mac-tool,node_gyp_bins}{,/**/*}'
     - '!node_modules/node-pty/build/Release/{obj.target,.deps,node-addon-api@*}{,/**/*}'
