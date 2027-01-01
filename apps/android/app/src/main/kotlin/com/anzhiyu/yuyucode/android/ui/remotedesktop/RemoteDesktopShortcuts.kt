@@ -238,7 +238,9 @@ internal fun RemoteDesktopSessionController.sendShortcut(
 ): Boolean {
     if (locked || !canSendShortcut()) return false
     val key = item.key
-    if (!pasteShortcut(key, mac)) key.events().forEach(input::send)
+    val literal = key.needsLiteralControl(mac)
+    if (literal && !uiState.value.supportsLiteralInput) return false
+    if (!pasteShortcut(key, mac)) key.events(literal = literal).forEach(input::send)
     return true
 }
 
@@ -335,7 +337,7 @@ internal fun shortcutTabForCode(code: String?): ShortcutKeyTab = when {
 internal fun autoNameForCombo(key: RemoteShortcutKey?, mac: Boolean): String {
     if (key == null) return ""
     val recognized = RemoteShortcut.recognize(key, mac) ?: return ""
-    return RemoteShortcut.truncateName(YuyuStrings.t(recognized.nameKey))
+    return YuyuStrings.t(recognized.nameKey)
 }
 
 internal data class ShortcutDraft(
@@ -400,7 +402,7 @@ internal data class ShortcutDraft(
             editingPreset = item.preset,
             modifiers = item.key.modifiers,
             code = item.key.code,
-            name = if (item.preset) RemoteShortcut.truncateName(item.label(mac)) else item.name.orEmpty(),
+            name = if (item.preset) item.label(mac) else item.name.orEmpty(),
             nameEdited = false,
             hand = item.hand,
             tab = shortcutTabForCode(item.key.code),

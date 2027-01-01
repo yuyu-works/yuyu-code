@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
@@ -26,6 +27,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest
 import com.anzhiyu.yuyucode.android.ui.requests.LargeTextAndNarrowLayoutTest.Scene
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_LITERAL_CAPABILITY
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcutEntry
@@ -33,6 +35,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import java.io.ByteArrayOutputStream
 import java.util.Base64
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonObject
@@ -128,6 +131,85 @@ class RemoteDesktopScreenTouchTest {
             assertFalse(panelOpen())
             scene.settle { channel.recorded.count { it.method == "settings.get" } > readsBefore }
             assertEquals(readsBefore + 1, channel.recorded.count { it.method == "settings.get" })
+        }
+    }
+
+    @Test
+    fun macCtrlShortcutsDisableWithoutLiteralAndSendLiteralWhenSupported() {
+        val entries = listOf(
+            RemoteShortcutEntry.Preset("copy", hand = true),
+            RemoteShortcutEntry.Preset("allWindows", hand = true),
+        )
+        val missionDesc = YuyuStrings.tf("Shortcut, %@", YuyuStrings.t("Mission Control"))
+        val copyDesc = YuyuStrings.tf("Shortcut, %@", YuyuStrings.t("Copy"))
+
+        // Without input.literal: Mission Control (Ctrl+Up) is disabled in both strip and Controls panel;
+        // Copy (Cmd+C) and the bottom toolbar's All windows button send without literal.
+        withDesktop(
+            393, 852, mouse = false, mac = true,
+            capabilities = listOf("input.clicks"),
+            handShortcuts = entries,
+        ) {
+            val disabledStrip = scene.allNodes().single {
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(missionDesc) == true
+            }
+            assertTrue(disabledStrip.config.getOrNull(SemanticsProperties.Disabled) != null)
+            assertEquals(YuyuStrings.t("Unavailable"), disabledStrip.config.getOrNull(SemanticsProperties.StateDescription))
+            tap(disabledStrip.boundsInRoot.center)
+            assertTrue(inputs().isEmpty())
+
+            // Controls panel also disables Mission Control.
+            tap(toolbar().last().center)
+            assertTrue(panelOpen())
+            scene.allNodes().firstOrNull {
+                it.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange) != null &&
+                    it.config.getOrNull(SemanticsActions.ScrollBy) != null &&
+                    it.children.any { child ->
+                        child.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(missionDesc) == true
+                    }
+            }?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(500f, 0f)
+            scene.settle()
+            val disabledPanel = scene.allNodes().single {
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(missionDesc) == true
+            }
+            assertTrue(disabledPanel.config.getOrNull(SemanticsProperties.Disabled) != null)
+            assertEquals(YuyuStrings.t("Unavailable"), disabledPanel.config.getOrNull(SemanticsProperties.StateDescription))
+            tap(disabledPanel.boundsInRoot.center)
+            assertTrue(inputs().isEmpty())
+            tap(toolbar().last().center)
+            assertFalse(panelOpen())
+
+            // Bottom toolbar All windows stays tappable and sends without literal.
+            tap(toolbar().first().center)
+            val toolbarEvent = inputs().single()
+            assertEquals("ArrowUp", toolbarEvent.getValue("code").jsonPrimitive.content)
+            assertFalse("literal" in toolbarEvent)
+
+            // Non-Ctrl Mac shortcut (Copy) stays enabled and sends without literal.
+            val copyButton = scene.allNodes().single {
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(copyDesc) == true
+            }
+            tap(copyButton.boundsInRoot.center)
+            val copyEvents = inputs().drop(1)
+            assertEquals(4, copyEvents.size)
+            assertTrue(copyEvents.all { "literal" !in it })
+        }
+
+        // With input.literal: Mission Control is enabled and tags every DOWN/UP edge with literal=true.
+        withDesktop(
+            393, 852, mouse = false, mac = true,
+            capabilities = listOf("input.clicks", REMOTE_DESKTOP_LITERAL_CAPABILITY),
+            handShortcuts = entries,
+        ) {
+            val enabledStrip = scene.allNodes().single {
+                it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(missionDesc) == true
+            }
+            assertTrue(enabledStrip.config.getOrNull(SemanticsProperties.Disabled) == null)
+            tap(enabledStrip.boundsInRoot.center)
+            val expected = checkNotNull(RemoteShortcut.presetKey("allWindows", mac = true))
+                .events(literal = true).map { it.toJson() }
+            assertEquals(expected, inputs())
+            assertTrue(inputs().all { it["literal"] == JsonPrimitive(true) })
         }
     }
 
@@ -298,6 +380,8 @@ class RemoteDesktopScreenTouchTest {
         mouse: Boolean,
         videoWidth: Int = 1024,
         videoHeight: Int = 768,
+        mac: Boolean = false,
+        capabilities: List<String> = listOf("input.clicks"),
         handShortcuts: List<RemoteShortcutEntry> = emptyList(),
         beforeFrame: (Desktop.() -> Unit)? = null,
         check: Desktop.() -> Unit,
@@ -311,12 +395,22 @@ class RemoteDesktopScreenTouchTest {
             showsLatency = true
         }
         val encoded = RemoteShortcut.encode(handShortcuts).toString()
+        val capsJson = capabilities.joinToString(",") { "\"$it\"" }
         val channel = FixtureChannel()
             .respondJson("settings.get", """{"remoteDesktop":{"enabled":true,"shortcuts":{"mac":$encoded,"windows":$encoded}}}""")
             .respondJson("remoteDesktop.open", """{"viewerId":"screen","mode":"control","codec":"jpeg",
-                "width":$videoWidth,"height":$videoHeight,"capabilities":["input.clicks"]}""")
+                "width":$videoWidth,"height":$videoHeight,"capabilities":[$capsJson]}""")
             .respondOk("remoteDesktop.input").respondOk("remoteDesktop.ack").respondOk("remoteDesktop.close")
-        val host = HostModel(KnownHost(name = "Studio", publicKey = ByteArray(32) { 1 }), channel, deviceCache = null, app = app)
+        val host = HostModel(
+            KnownHost(
+                name = "Studio",
+                publicKey = ByteArray(32) { 1 },
+                platform = if (mac) "darwin" else "win32",
+            ),
+            channel,
+            deviceCache = null,
+            app = app,
+        )
         try {
             lateinit var root: View
             val size = mutableStateOf(width to height)

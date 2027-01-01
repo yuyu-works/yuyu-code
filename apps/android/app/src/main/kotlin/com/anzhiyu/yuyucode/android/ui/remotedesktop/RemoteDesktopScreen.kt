@@ -881,6 +881,7 @@ fun RemoteDesktopScreen(
                     sideways = layout.sideways,
                     items = handShortcuts,
                     mac = isMacHost,
+                    supportsLiteral = session.supportsLiteralInput,
                     onSend = ::sendShortcut,
                 )
             }

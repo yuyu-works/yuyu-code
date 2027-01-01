@@ -78,18 +78,25 @@ data class RemoteShortcutKey(
         return (modifiers.map { it.shortcutSymbol(mac) } + face).joinToString(if (mac) "" else "+")
     }
 
+    /** Mac hosts remap Ctrl to Command unless each key edge carries `literal: true`. */
+    fun needsLiteralControl(mac: Boolean): Boolean = mac && CTRL in modifiers
+
+    /** Whether this shortcut can be sent given the host's [REMOTE_DESKTOP_LITERAL_CAPABILITY]. */
+    fun canSend(mac: Boolean, supportsLiteral: Boolean): Boolean =
+        !needsLiteralControl(mac) || supportsLiteral
+
     /** Report the held set after each transition, releasing the last modifier first. */
-    fun events(): List<RemoteDesktopInputEvent.Key> {
+    fun events(literal: Boolean = false): List<RemoteDesktopInputEvent.Key> {
         if (code == "MetaLeft" && modifiers.isEmpty()) {
             return listOf(
-                RemoteDesktopInputEvent.Key("MetaLeft", RemoteDesktopKeyAction.DOWN, listOf(META)),
-                RemoteDesktopInputEvent.Key("MetaLeft", RemoteDesktopKeyAction.UP, emptyList()),
+                RemoteDesktopInputEvent.Key("MetaLeft", RemoteDesktopKeyAction.DOWN, listOf(META), literal = literal),
+                RemoteDesktopInputEvent.Key("MetaLeft", RemoteDesktopKeyAction.UP, emptyList(), literal = literal),
             )
         }
         return buildList {
             val held = mutableListOf<RemoteDesktopModifier>()
             fun emit(key: String, action: RemoteDesktopKeyAction) {
-                add(RemoteDesktopInputEvent.Key(key, action, held.toList()))
+                add(RemoteDesktopInputEvent.Key(key, action, held.toList(), literal = literal))
             }
             for (modifier in modifiers) {
                 held.add(modifier)
@@ -246,7 +253,7 @@ private fun JsonElement?.isJsonTrue(): Boolean =
 /** Pure shortcut list model shared across storage, layout, panel, and manager UI. */
 object RemoteShortcut {
     const val LIMIT = 50
-    const val NAME_LIMIT = 16
+    const val NAME_LIMIT = 24
     val presets: List<RemoteShortcutPreset> = presetTable
     val fixedPanelIds: List<String> = listOf("copy", "paste", "undo", "switchApp")
 
@@ -269,12 +276,6 @@ object RemoteShortcut {
 
     fun validName(name: String): Boolean =
         name.none { it.isISOControl() } && name.codePointCount(0, name.length) <= NAME_LIMIT
-
-    fun truncateName(name: String): String {
-        if (name.codePointCount(0, name.length) <= NAME_LIMIT) return name
-        val end = name.offsetByCodePoints(0, NAME_LIMIT)
-        return name.substring(0, end)
-    }
 
     private fun parseStrictName(raw: String?): Pair<Boolean, String?> {
         if (raw == null) return true to null

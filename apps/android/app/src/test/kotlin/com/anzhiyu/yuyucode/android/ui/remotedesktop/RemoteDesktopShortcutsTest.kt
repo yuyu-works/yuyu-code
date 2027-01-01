@@ -9,6 +9,7 @@ import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
 import com.anzhiyu.yuyucode.kit.account.AccountProfile
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.SignedInAccount
+import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_LITERAL_CAPABILITY
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
@@ -35,6 +36,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -79,11 +81,18 @@ class RemoteDesktopShortcutsTest {
     private fun presetItem(id: String, mac: Boolean = true): RemoteShortcutItem =
         RemoteShortcut.groups(emptyList(), mac).others.single { it.id == id }
 
-    private fun TestScope.connect(h: ControllerHarness): FakeBinarySession {
+    private fun TestScope.connect(
+        h: ControllerHarness,
+        capabilities: List<String> = emptyList(),
+    ): FakeBinarySession {
         h.controller.start()
         runCurrent()
         val session = h.transport!!.openedSessions.single()
-        bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+        bringToLive(
+            session,
+            RemoteDesktopRouteKind.DIRECT,
+            ready = sampleSessionReady(session.viewerId, capabilities = capabilities),
+        )
         return session
     }
 
@@ -603,41 +612,110 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
-    fun everySharedCaseEmitsExactKeyEdgesIncludingWindowsStartMenu() = runTest {
+    fun everySharedCaseEmitsExactKeyEdgesAndEnforcesLiteralControlOnMac() = runTest {
         val vectors = Json.parseToJsonElement(
             File("../../../src/shared/remote/rd-shortcut-vectors.json").readText(),
         ).jsonObject
-        val h = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
+        val cases = vectors.getValue("cases").jsonArray
+
+        // 1. Host with input.literal: Mac Ctrl shortcuts tag every DOWN/UP edge with literal=true;
+        //    all other shortcuts, typing, and bottom toolbar keys stay without literal.
+        val withLiteral = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
         try {
-            val session = connect(h)
+            val session = connect(withLiteral, capabilities = listOf(REMOTE_DESKTOP_LITERAL_CAPABILITY))
             renderVideo(session)
-            val input = RemoteDesktopInput(h.controllerScope, { false }, h.controller::sendInput)
+            assertTrue(withLiteral.controller.uiState.value.supportsLiteralInput)
+            val input = RemoteDesktopInput(withLiteral.controllerScope, { false }, withLiteral.controller::sendInput)
             val sticky = StickyModifierState().onTap(RemoteDesktopModifier.CTRL, true)
                 .onTap(RemoteDesktopModifier.ALT, true)
 
-            for (case in vectors.getValue("cases").jsonArray) {
+            var macCtrlCount = 0
+            for (case in cases) {
+                val row = case.jsonObject
+                val mac = row.getValue("os").jsonPrimitive.content == "mac"
+                val entry = RemoteShortcut.read(JsonArray(listOf(row.getValue("item"))), mac).single()
+                val item = RemoteShortcut.groups(listOf(entry), mac).let { it.hand + it.others }
+                    .single { it.id == entry.id }
+                val literal = item.key.needsLiteralControl(mac)
+                if (literal) macCtrlCount++
+                val before = session.sentMessages.size
+                assertTrue(withLiteral.controller.sendShortcut(input, item, mac = mac, locked = false))
+                val sent = session.sentMessages.drop(before)
+                    .filterIsInstance<RemoteDesktopViewerToHostControl.Input>()
+                    .map { it.event }
+                assertEquals(item.key.events(literal = literal), sent) { "Mismatch for ${row["os"]} ${item.id}" }
+                if (literal) {
+                    assertTrue(sent.all { (it as RemoteDesktopInputEvent.Key).literal && it.toJson()["literal"] == JsonPrimitive(true) })
+                } else {
+                    assertTrue(sent.all { !(it as RemoteDesktopInputEvent.Key).literal && "literal" !in it.toJson() })
+                }
+            }
+            assertTrue(macCtrlCount >= 3) { "Expected Mac Ctrl vector cases (allWindows, lockScreen, custom)" }
+
+            // Typing and bottom toolbar buttons never set literal even when input.literal is available.
+            typedInput("a", sticky.activeModifiers()).forEach(input::send)
+            val typed = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().last().event
+                as RemoteDesktopInputEvent.Key
+            assertEquals(
+                RemoteDesktopInputEvent.Key("KeyA", modifiers = listOf(RemoteDesktopModifier.CTRL, RemoteDesktopModifier.ALT)),
+                typed,
+            )
+            assertFalse(typed.literal)
+            assertFalse("literal" in typed.toJson())
+
+            val toolbarAllWindows = shortcutKey(RemoteDesktopShortcut.ALL_WINDOWS, mac = true).press()
+            input.send(toolbarAllWindows)
+            val toolbarSent = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().last().event
+                as RemoteDesktopInputEvent.Key
+            assertFalse(toolbarSent.literal)
+            assertFalse("literal" in toolbarSent.toJson())
+        } finally {
+            withLiteral.tearDown()
+        }
+
+        // 2. Legacy host without input.literal: Mac Ctrl shortcuts do not send, while other shortcuts
+        //    still send and Mac Ctrl shortcuts can still be saved in the manager list.
+        val withoutLiteral = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
+        try {
+            val session = connect(withoutLiteral, capabilities = emptyList())
+            renderVideo(session)
+            assertFalse(withoutLiteral.controller.uiState.value.supportsLiteralInput)
+            val input = RemoteDesktopInput(withoutLiteral.controllerScope, { false }, withoutLiteral.controller::sendInput)
+
+            for (case in cases) {
                 val row = case.jsonObject
                 val mac = row.getValue("os").jsonPrimitive.content == "mac"
                 val entry = RemoteShortcut.read(JsonArray(listOf(row.getValue("item"))), mac).single()
                 val item = RemoteShortcut.groups(listOf(entry), mac).let { it.hand + it.others }
                     .single { it.id == entry.id }
                 val before = session.sentMessages.size
-                assertTrue(h.controller.sendShortcut(input, item, mac = mac, locked = false))
-                val sent = session.sentMessages.drop(before)
-                    .filterIsInstance<RemoteDesktopViewerToHostControl.Input>()
-                    .map { it.event }
-                assertEquals(item.key.events(), sent) { "Mismatch for ${row["os"]} ${item.id}" }
+                if (item.key.needsLiteralControl(mac)) {
+                    assertFalse(withoutLiteral.controller.sendShortcut(input, item, mac = mac, locked = false))
+                    assertEquals(before, session.sentMessages.size)
+                } else {
+                    assertTrue(withoutLiteral.controller.sendShortcut(input, item, mac = mac, locked = false))
+                    val sent = session.sentMessages.drop(before)
+                        .filterIsInstance<RemoteDesktopViewerToHostControl.Input>()
+                        .map { it.event }
+                    assertEquals(item.key.events(literal = false), sent)
+                }
             }
 
-            // Sending a shortcut never consumes or borrows armed sticky modifiers from the keyboard.
-            typedInput("a", sticky.activeModifiers()).forEach(input::send)
-            val typed = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().last().event
-            assertEquals(
-                RemoteDesktopInputEvent.Key("KeyA", modifiers = listOf(RemoteDesktopModifier.CTRL, RemoteDesktopModifier.ALT)),
-                typed,
+            // Saving a Mac Ctrl shortcut still succeeds even when the host lacks input.literal.
+            val list = withoutLiteral.list(mac = true)
+            list.open()
+            runCurrent()
+            val added = list.addShortcut(
+                RemoteShortcutKey("KeyC", listOf(RemoteDesktopModifier.CTRL)),
+                "Interrupt",
+                hand = true,
+                nameEdited = true,
             )
+            assertTrue(added is RemoteShortcut.MutationResult.Ok)
+            runCurrent()
+            assertTrue(list.hand.any { it.key == RemoteShortcutKey("KeyC", listOf(RemoteDesktopModifier.CTRL)) })
         } finally {
-            h.tearDown()
+            withoutLiteral.tearDown()
         }
     }
 

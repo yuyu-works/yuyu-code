@@ -469,6 +469,7 @@ private fun PanelContent(
         items = state.shortcuts,
         mac = state.mac,
         canControl = state.canControl,
+        supportsLiteral = session.supportsLiteralInput,
         canManage = state.canManageShortcuts,
         onSend = actions.onShortcut,
         onManage = actions.onManageShortcuts,
@@ -497,6 +498,7 @@ private fun PanelShortcutsSection(
     items: List<RemoteShortcutItem>,
     mac: Boolean,
     canControl: Boolean,
+    supportsLiteral: Boolean,
     canManage: Boolean,
     onSend: (RemoteShortcutItem) -> Unit,
     onManage: () -> Unit,
@@ -561,9 +563,10 @@ private fun PanelShortcutsSection(
                 val label = labels[index]
                 val source = remember(item.id) { MutableInteractionSource() }
                 val pressed by source.collectIsPressedAsState()
+                val itemEnabled = canControl && item.key.canSend(mac, supportsLiteral)
                 val description = YuyuStrings.tf("Shortcut, %@", label)
-                val fill = if (pressed && canControl) DarkYuyuColors.control else PanelFill
-                val ink = if (pressed && canControl) DarkYuyuColors.onFill else HudInk
+                val fill = if (pressed && itemEnabled) DarkYuyuColors.control else PanelFill
+                val ink = if (pressed && itemEnabled) DarkYuyuColors.onFill else HudInk
                 Box(
                     modifier = Modifier
                         .width(widths[index].dp)
@@ -573,10 +576,14 @@ private fun PanelShortcutsSection(
                         .clickable(
                             interactionSource = source,
                             indication = null,
-                            enabled = canControl,
+                            enabled = itemEnabled,
                             role = Role.Button,
                         ) { onSend(item) }
-                        .semantics { contentDescription = description }
+                        .semantics {
+                            contentDescription = description
+                            if (!itemEnabled) stateDescription = YuyuStrings.t("Unavailable")
+                        }
+                        .alpha(if (canControl && !itemEnabled) 0.38f else 1f)
                         .padding(horizontal = 13.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {

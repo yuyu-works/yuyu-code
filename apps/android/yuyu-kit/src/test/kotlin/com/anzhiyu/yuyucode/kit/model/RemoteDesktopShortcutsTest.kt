@@ -4,11 +4,13 @@ import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DynamicTest
@@ -67,12 +69,18 @@ class RemoteDesktopShortcutsTest {
         val many = List(52) { index ->
             RemoteShortcutEntry.Custom(
                 id = "u-${index.toString().padStart(8, '0')}",
-                name = "🎨".repeat(16),
+                name = "🎨".repeat(24),
                 key = RemoteShortcutKey("F24"),
             )
         }
         assertTrue(List(20) { RemoteShortcut.newId() }.all { it.matches(Regex("u-[a-z0-9]{8}")) })
         assertEquals(many.take(50), RemoteShortcut.read(RemoteShortcut.encode(many), mac = true))
+        val overLimit = RemoteShortcutEntry.Custom(
+            id = "u-over0001",
+            name = "🎨".repeat(24) + "a",
+            key = RemoteShortcutKey("F12"),
+        )
+        assertEquals(emptyList<RemoteShortcutEntry>(), RemoteShortcut.read(RemoteShortcut.encode(listOf(overLimit)), mac = true))
     }
 
     @Test
@@ -210,5 +218,56 @@ class RemoteDesktopShortcutsTest {
             listOf("copy", "paste", "undo", "switchApp", "save", "u-00000002", "u-00000001"),
             panel.map { it.id },
         )
+    }
+
+    @Test
+    fun keepsBothLanguagesOfEachSuggestedShortcutNameIntactOnSave() {
+        val allSamples = vectors.getValue("recognized").jsonArray + vectors.getValue("cases").jsonArray
+        for (entry in allSamples) {
+            val row = entry.jsonObject
+            val keyObj = row.getValue("key").jsonObject
+            val code = keyObj.getValue("code").jsonPrimitive.content
+            if (code == "MetaLeft") continue
+            val mac = row.getValue("os").jsonPrimitive.content == "mac"
+            val mods = keyObj.getValue("modifiers").jsonArray.map {
+                requireNotNull(RemoteDesktopModifier.fromRaw(it.jsonPrimitive.content))
+            }
+            val key = RemoteShortcutKey(code, mods)
+            for (field in listOf("name", "nameEn")) {
+                val item = RemoteShortcutEntry.Custom(
+                    id = "u-namedkey",
+                    name = row.getValue(field).jsonPrimitive.content,
+                    key = key,
+                )
+                assertEquals(listOf(item), RemoteShortcut.read(RemoteShortcut.encode(listOf(item)), mac))
+            }
+        }
+    }
+
+    @Test
+    fun macCtrlShortcutsNeedLiteralAndTagEveryKeyEdgeWhenEnabled() {
+        val ctrlUp = checkNotNull(RemoteShortcut.presetKey("allWindows", mac = true))
+        val lock = checkNotNull(RemoteShortcut.presetKey("lockScreen", mac = true))
+        val macCopy = checkNotNull(RemoteShortcut.presetKey("copy", mac = true))
+        val winCopy = checkNotNull(RemoteShortcut.presetKey("copy", mac = false))
+        val winTask = checkNotNull(RemoteShortcut.presetKey("taskManager", mac = false))
+
+        assertTrue(ctrlUp.needsLiteralControl(mac = true))
+        assertTrue(lock.needsLiteralControl(mac = true))
+        assertFalse(macCopy.needsLiteralControl(mac = true))
+        assertFalse(winCopy.needsLiteralControl(mac = false))
+        assertFalse(winTask.needsLiteralControl(mac = false))
+
+        assertFalse(ctrlUp.canSend(mac = true, supportsLiteral = false))
+        assertTrue(ctrlUp.canSend(mac = true, supportsLiteral = true))
+        assertTrue(macCopy.canSend(mac = true, supportsLiteral = false))
+        assertTrue(winCopy.canSend(mac = false, supportsLiteral = false))
+
+        for (key in listOf(ctrlUp, lock)) {
+            val literalEvents = key.events(literal = true)
+            assertTrue(literalEvents.all { it.literal && it.toJson()["literal"] == JsonPrimitive(true) })
+            val plainEvents = key.events(literal = false)
+            assertTrue(plainEvents.all { !it.literal && "literal" !in it.toJson() })
+        }
     }
 }

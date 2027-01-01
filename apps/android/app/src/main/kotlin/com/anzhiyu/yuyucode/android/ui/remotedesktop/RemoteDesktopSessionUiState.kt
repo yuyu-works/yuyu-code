@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.remote.RdNodeRef
 import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_CLICKS_CAPABILITY
+import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_LITERAL_CAPABILITY
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAgentOperator
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
@@ -342,6 +343,9 @@ internal data class RemoteDesktopSessionUiState(
 
     val takesClicks: Boolean
         get() = REMOTE_DESKTOP_CLICKS_CAPABILITY in capabilities
+
+    val supportsLiteralInput: Boolean
+        get() = REMOTE_DESKTOP_LITERAL_CAPABILITY in capabilities
 
     // Configuration can precede the ready message. Once selected, keep rejecting other screens
     // even after the first frame, since control and video travel independently.

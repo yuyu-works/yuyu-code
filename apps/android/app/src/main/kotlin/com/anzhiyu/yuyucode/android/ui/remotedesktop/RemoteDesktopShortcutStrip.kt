@@ -24,6 +24,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -32,6 +33,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -52,6 +54,7 @@ internal fun RemoteDesktopShortcutStrip(
     sideways: Boolean,
     items: List<RemoteShortcutItem>,
     mac: Boolean,
+    supportsLiteral: Boolean = true,
     onSend: (RemoteShortcutItem) -> Unit,
 ) {
     if (items.isEmpty()) return
@@ -89,10 +92,11 @@ internal fun RemoteDesktopShortcutStrip(
             key(item.id) {
                 val source = remember { MutableInteractionSource() }
                 val pressed by source.collectIsPressedAsState()
+                val enabled = item.key.canSend(mac, supportsLiteral)
                 val label = labels[index]
                 val description = YuyuStrings.tf("Shortcut, %@", label)
-                val fill = if (pressed) DarkYuyuColors.control else StripCapFill
-                val ink = if (pressed) DarkYuyuColors.onFill else HudInk
+                val fill = if (pressed && enabled) DarkYuyuColors.control else StripCapFill
+                val ink = if (pressed && enabled) DarkYuyuColors.onFill else HudInk
                 Box(
                     Modifier
                         .width(widths[index].dp)
@@ -102,9 +106,18 @@ internal fun RemoteDesktopShortcutStrip(
                         )
                         .clip(StripCapShape)
                         .background(fill)
-                        .then(if (pressed) Modifier else Modifier.border(0.75.dp, StripCapBorder, StripCapShape))
-                        .clickable(interactionSource = source, indication = null, role = Role.Button) { onSend(item) }
-                        .semantics { contentDescription = description }
+                        .then(if (pressed && enabled) Modifier else Modifier.border(0.75.dp, StripCapBorder, StripCapShape))
+                        .clickable(
+                            interactionSource = source,
+                            indication = null,
+                            enabled = enabled,
+                            role = Role.Button,
+                        ) { onSend(item) }
+                        .semantics {
+                            contentDescription = description
+                            if (!enabled) stateDescription = YuyuStrings.t("Unavailable")
+                        }
+                        .alpha(if (enabled) 1f else 0.38f)
                         .padding(
                             horizontal = if (sideways) 3.dp else 13.dp,
                             vertical = if (sideways) 6.dp else 0.dp,

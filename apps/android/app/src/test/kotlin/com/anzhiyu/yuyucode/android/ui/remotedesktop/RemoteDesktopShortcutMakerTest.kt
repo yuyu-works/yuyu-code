@@ -82,9 +82,17 @@ class RemoteDesktopShortcutMakerTest {
             assertEquals(RemoteShortcutKey("KeyX", listOf(META)), draft.value.currentKey(mac = true))
             assertEquals("Deploy", draft.value.name)
 
-            // Names longer than 16 code points are rejected by editName.
-            setName("12345678901234567")
-            assertEquals("Deploy", draft.value.name)
+            // Recognized 19-char English names stay intact and names up to 24 code points are accepted.
+            setName("Switch to previous input")
+            assertEquals("Switch to previous input", draft.value.name)
+            // Names longer than 24 code points are rejected by editName.
+            setName("1234567890123456789012345")
+            assertEquals("Switch to previous input", draft.value.name)
+
+            // Auto-filling a 19-char recognized English name keeps the full name without truncation.
+            val fresh = ShortcutDraft().toggleModifier(CTRL, mac = true).selectCode("Space", mac = true)
+            assertEquals(YuyuStrings.t("Switch input source"), fresh.name)
+            assertTrue(fresh.canSave(mac = true))
         }
     }
 
