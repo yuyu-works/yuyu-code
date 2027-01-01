@@ -209,22 +209,23 @@ enum CursorSample {
     #expect(images.add(image) == nil && images.picture(for: named) == nil)
   }
 
-  @Test func anotherDisplayAndLostControlForgetOnlyTheCurrentPicture() async throws {
+  @Test func viewOnlyKeepsThePictureUntilDisplayChangeOrReconnect() async throws {
     let images = opened()
     let named = try CursorSample.state()
     await images.add(try CursorSample.image())?.value
     var sync = RemoteDesktopTrackpadCursorSync()
-    for forget: (inout RemoteDesktopTrackpadCursorSync) -> Void in [
-      { $0.resetForDisplayChange() }, { $0.forgetPicture() },
-    ] {
-      _ = sync.applyDirectPosition(x: 0.4, y: 0.4, at: 1)
-      _ = sync.receiveHostCursor(named, at: 1.01, rttMs: 50, canControl: true)
-      #expect(sync.cursor.x == 0.4 && images.picture(for: sync.cursor) != nil)
-      forget(&sync)
-      #expect(images.picture(for: sync.cursor) == nil)
-      _ = sync.receiveHostCursor(named, at: 3, rttMs: 50, canControl: false)
-      #expect(images.picture(for: sync.cursor) != nil)
-    }
+    _ = sync.applyDirectPosition(x: 0.4, y: 0.4, at: 1)
+    _ = sync.receiveHostCursor(named, at: 1.01, rttMs: 50, canControl: true)
+    #expect(sync.cursor.x == 0.4 && images.picture(for: sync.cursor) != nil)
+    sync.releaseLocalControl()
+    #expect(!sync.hasLocalControl && images.picture(for: sync.cursor) != nil)
+    sync.resetForDisplayChange()
+    #expect(images.picture(for: sync.cursor) == nil)
+    _ = sync.receiveHostCursor(named, at: 3, rttMs: 50, canControl: false)
+    #expect(images.picture(for: sync.cursor) != nil)
+    images.reset()
+    images.ready("next", capabilities: offered)
+    #expect(images.picture(for: sync.cursor) == nil)
   }
 
   /// Windows with no mouse plugged in reports its pointer hidden for good.
