@@ -62,8 +62,11 @@ class RemoteDesktopImageFiles(private val cache: File) {
             val target = if (info.orientation in 5..8) ClipJpeg(h, w, 90) else ClipJpeg(w, h, 90)
             val jpeg = File.createTempFile("$FRAME$run-", ".tmp", cache)
             try {
-                currentCoroutineContext().ensureActive()
-                if (!codec.encodeFirstFrame(source, jpeg, info, target)) return@withContext null
+                val isEncoded = encoding.withLock {
+                    currentCoroutineContext().ensureActive()
+                    codec.encodeFirstFrame(source, jpeg, info, target)
+                }
+                if (!isEncoded) return@withContext null
                 currentCoroutineContext().ensureActive()
                 if (jpeg.length() > CLIP_MAX_BYTES) throw ClipImageTooLarge()
                 jpeg.readBytes()
@@ -141,5 +144,8 @@ class RemoteDesktopImageFiles(private val cache: File) {
         /** Part of the name of every scratch file of this run, so none of them is swept. */
         val run = UUID.randomUUID().toString()
         val publishing = Mutex()
+
+        /** One for the whole app: a page that is gone may still be encoding when the next one pastes. */
+        val encoding = Mutex()
     }
 }

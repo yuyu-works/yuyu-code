@@ -1,6 +1,11 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -10,6 +15,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.util.Base64
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class RemoteDesktopImageFilesTest {
     @TempDir lateinit var cache: File
@@ -113,5 +121,53 @@ class RemoteDesktopImageFilesTest {
         val file = File(cache, "file").apply { writeBytes(png) }
         RemoteDesktopImageFiles(file).sweep()
         assertTrue(file.exists())
+    }
+
+    @Test
+    fun pagesEncodeOnePhotoAtATimeAndAGonePageLeavesTheQueue() = runBlocking {
+        val queued = Channel<Unit>(Channel.UNLIMITED)
+        val started = Channel<Int>(Channel.UNLIMITED)
+        val finish = Semaphore(0)
+        val running = AtomicInteger()
+        val most = AtomicInteger()
+        val slow = object : ClipPhotoCodec {
+            override fun inspect(file: File) = ClipSource(1, 1, 6).also { queued.trySend(Unit) }
+            override fun encodeFirstFrame(source: File, output: File, info: ClipSource, target: ClipJpeg): Boolean {
+                most.accumulateAndGet(running.incrementAndGet()) { a, b -> maxOf(a, b) }
+                started.trySend(source.readBytes().single().toInt())
+                try {
+                    check(finish.tryAcquire(10, TimeUnit.SECONDS))
+                    output.writeBytes(jpeg)
+                } finally {
+                    running.decrementAndGet()
+                }
+                return true
+            }
+        }
+        // Every page has files of its own.
+        fun paste(id: Int) = async {
+            RemoteDesktopImageFiles(cache).read(slow) { byteArrayOf(id.toByte()).inputStream() }
+        }
+        withTimeout(8_000) {
+            val first = paste(1)
+            assertEquals(1, started.receive())
+            queued.receive()
+            val second = paste(2)
+            queued.receive()
+            val third = paste(3)
+            queued.receive()
+            second.cancelAndJoin()
+            // The encoder does not stop with its page, so the next photo still waits for it.
+            first.cancel()
+            assertNull(withTimeoutOrNull(200) { started.receive() })
+            finish.release()
+            assertEquals(3, started.receive())
+            finish.release()
+            assertArrayEquals(jpeg, third.await())
+            first.join()
+        }
+        assertEquals(1, most.get())
+        assertTrue(started.tryReceive().isFailure)
+        assertTrue(cache.listFiles().orEmpty().isEmpty())
     }
 }
