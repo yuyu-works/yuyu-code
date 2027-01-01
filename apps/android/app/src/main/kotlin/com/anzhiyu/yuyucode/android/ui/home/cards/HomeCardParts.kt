@@ -59,6 +59,10 @@ private val cardShape = RoundedCornerShape(18.dp)
 private fun Modifier.cardSurface(shape: RoundedCornerShape = cardShape): Modifier =
     clip(shape).background(Palette.colors.card).border(0.5.dp, Palette.colors.lineSubtle, shape)
 
+@Composable
+private fun Modifier.cardSurfaceUnclipped(shape: RoundedCornerShape = cardShape): Modifier =
+    background(Palette.colors.card, shape).border(0.5.dp, Palette.colors.lineSubtle, shape)
+
 @OptIn(ExperimentalFoundationApi::class)
 private fun Modifier.openRow(onClick: () -> Unit, onLongClick: (() -> Unit)?): Modifier =
     combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
@@ -101,7 +105,7 @@ internal fun HomeSessionCard(
                 Box(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                         .padding(horizontal = (layer * 11).dp).padding(bottom = ((2 - layer) * 6).dp)
-                        .height(34.dp).cardSurface(),
+                        .height(34.dp).cardSurfaceUnclipped(),
                 )
             }
         }
@@ -570,8 +574,13 @@ internal fun HomeBotHeader(
     gesture: Modifier? = null,
 ) {
     val colors = Palette.colors
+    val surface = when {
+        expanded -> Modifier
+        gesture != null -> Modifier.cardSurfaceUnclipped()
+        else -> Modifier.cardSurface()
+    }
     Row(
-        modifier.fillMaxWidth().then(if (expanded) Modifier else Modifier.cardSurface())
+        modifier.fillMaxWidth().then(surface)
             .heightIn(min = if (expanded) 62.dp else 66.dp).padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -621,7 +630,7 @@ internal fun HomeFolderHeader(
     val shape = RoundedCornerShape(top, top, bottom, bottom)
     val surface = when {
         expanded -> Modifier
-        !joinTop && !joinBottom -> Modifier.cardSurface(shape)
+        !joinTop && !joinBottom -> if (gesture != null) Modifier.cardSurfaceUnclipped(shape) else Modifier.cardSurface(shape)
         else -> Modifier.clip(shape).background(colors.card).drawBehind {
             // Move shared edges beyond the clip so only the outer outline and the inset divider remain.
             val stroke = kotlin.math.ceil(0.5.dp.toPx())
