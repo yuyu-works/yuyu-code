@@ -669,9 +669,8 @@ export function RemoteDesktopViewer({
 
   // Full screen, there is nothing of this app's to use a shortcut on but the bar.
   const capturing = captureShortcuts || (fullscreen.active && mode === 'control')
-  const anyMenuOpen = hudOpen || displayMenuOpen || qualityMenuOpen || moreOpen
   const confirmingPrivacy = !!confirmCover && confirmCover === privacy && !privacyControl?.disabled
-  const localOverlay = anyMenuOpen || confirmingPrivacy || !!consent
+  const localOverlay = hudOpen || confirmingPrivacy || !!consent
   useLayoutEffect(() => {
     if (localOverlay) blur()
   }, [localOverlay, blur])
@@ -976,8 +975,8 @@ export function RemoteDesktopViewer({
     folded.includes('readOnly') ||
     folded.includes('sound') ||
     folded.includes('privacy')
-  if (moreOpen && !hasMoreItems) setMoreOpen(false)
-  const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
+  const menuOpen = displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
+  const barHidden = fullscreen.active && !fullscreen.barShown && !hudOpen && !menuOpen
   const moving = useRef(false)
   const latestMove = useRef({ sessionKey, move })
   useLayoutEffect(() => {
@@ -1739,7 +1738,7 @@ export function RemoteDesktopViewer({
               canvas={canvasRef}
               watching={mode === 'view'}
               visible={showReadOnlyTag}
-              blocked={localOverlay}
+              blocked={menuOpen || localOverlay}
               unavailable={!!otherController || notice?.code === 'permission_lost'}
               switching={switching}
               onControl={handleToggleReadOnly}
