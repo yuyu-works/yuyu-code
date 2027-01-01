@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.WorkflowContinueOutcome
+import com.anzhiyu.yuyucode.kit.client.WorkflowStepActions
 import com.anzhiyu.yuyucode.kit.client.cancelTask
 import com.anzhiyu.yuyucode.kit.client.continueInterruptedWorkflow
 import com.anzhiyu.yuyucode.kit.client.dismissInterrupted
@@ -445,6 +446,93 @@ class WorkflowTaskRecoveryTest {
         assertTrue(activeWorkflowNeeds(view).isEmpty())
         assertNull(resolveWorkflowTaskInterruption(summary, view, hostVersion = "0.1.104"))
         assertNull(resolveWorkflowTaskInterruption(summary, null, hostVersion = "0.1.104"))
+    }
+
+    @Test
+    fun stepBarOwnsTheComposerOnlyForItsComputerAndHeldRound() {
+        val ref = SessionTaskRef("task-1", "backend", "r2")
+        val step = sampleSummary().steps.last().copy(state = StepState.WAITING, heldByUser = HeldByUser.TALKING)
+        val task = sampleSummary(steps = listOf(step))
+        val round = RoundView(
+            "r2", "backend", 2, RoundState.WORKING, sessionId = "sess-backend-r2", heldByUser = HeldByUser.TALKING,
+        )
+        fun prompt(
+            summary: TaskSummary = task,
+            view: TaskView? = null,
+            host: String = "home",
+            online: Boolean = true,
+            running: Boolean = false,
+            dismissed: Boolean = false,
+        ) = resolveWorkflowStepPrompt(
+            summary, view, host, "home", "sess-backend-r2", ref, online, running, dismissed,
+        )
+        assertEquals(WorkflowStepTrayKind.HELD_TALKING, (prompt() as WorkflowStepBar).tray.kind)
+        assertNull(prompt(running = true))
+        assertNull(prompt(online = false))
+        assertNull(prompt(host = "other"))
+        assertNull(prompt(task.copy(steps = listOf(step.copy(hostId = "other")))))
+        assertNull(prompt(task.copy(steps = listOf(step.copy(heldByUser = null)))))
+        assertNull(prompt(task.copy(archivedAt = 4_000.0)))
+
+        val parallel = sampleView(
+            task, listOf(round, RoundView("r3", "design", 1, RoundState.STUCK)),
+            listOf(TaskNeed.Stuck("design", "r3", StuckReason.NO_REPORT)),
+        )
+        assertNotNull(resolveWorkflowTaskInterruption(task, parallel))
+        assertTrue(prompt(view = parallel) is WorkflowStepBar)
+        val cancelled = task.copy(status = TaskStatus.CANCELLED)
+        val stopped = sampleView(cancelled, listOf(round.copy(state = RoundState.STOPPED)))
+        val bar = prompt(cancelled, stopped, running = true) as WorkflowStepBar
+        assertEquals(WorkflowStepTrayKind.WORKFLOW_STOPPED, bar.tray.kind)
+        assertEquals("sess-origin", bar.tray.originSessionId)
+        assertNull(prompt(cancelled, stopped, dismissed = true))
+        val noSource = cancelled.copy(from = null)
+        assertTrue(prompt(noSource, sampleView(noSource, stopped.rounds)) is WorkflowTaskInterruption)
+    }
+
+    @Test
+    fun heldStepReadsAgainAndOnlySendsOnceWithoutANote() = runTest {
+        val json = taskViewJson("running", "working")
+        val held = json.replace("\"sessionId\":", "\"heldByUser\":\"stopped\",\"sessionId\":")
+        val ref = SessionTaskRef("task-1", "backend", "r2")
+        val view = HostClient(FixtureChannel().respondJson("tasks.get", held)).task("task-1")
+        val shown = resolveWorkflowStepBar(view.summary, "home", "sess-backend-r2", ref, view)!!
+        assertEquals(WorkflowStepTrayKind.HELD_STOPPED, shown.tray.kind)
+        val actions = WorkflowStepActions()
+        val channel = FixtureChannel().respondJson("tasks.get", held).respondJson("tasks.retry", json)
+        val client = HostClient(channel)
+        val result = actions.send(client, shown, false, { true }, verify = {
+            assertTrue(actions.busy.value)
+            assertNull(actions.send(client, shown, false, { true }, { true }, client::cancelTask))
+            true
+        }, stopWorkflow = client::cancelTask)
+        assertNotNull(result)
+        assertFalse(actions.busy.value)
+        assertEquals(listOf("tasks.get", "tasks.retry"), channel.recorded.map { it.method })
+        assertEquals(setOf("taskId", "stepId"), channel.recorded.last().params.keys)
+        assertEquals("backend", channel.recorded.last().params.str("stepId"))
+
+        for (changed in listOf(
+            json, held.replace("\"r2\"", "\"r3\""), held.replace("stopped", "talking"),
+            held.replace("\"n\":", "\"hostId\":\"other\",\"n\":"),
+        )) {
+            val other = FixtureChannel().respondJson("tasks.get", changed)
+            val next = HostClient(other)
+            for (stop in listOf(false, true)) actions.send(next, shown, stop, { true }, { true }, next::cancelTask)
+            assertEquals(listOf("tasks.get", "tasks.get"), other.recorded.map { it.method })
+        }
+        val lost = FixtureChannel().respondJson("tasks.get", held)
+        actions.send(HostClient(lost), shown, false, { lost.recorded.isEmpty() }, { true }, client::cancelTask)
+        assertEquals(listOf("tasks.get"), lost.recorded.map { it.method })
+        val failure = FixtureChannel().fail("tasks.get", "offline", "Disconnected")
+        val failureCause = runCatching {
+            actions.send(HostClient(failure), shown, false, { true }, { true }, client::cancelTask)
+        }.exceptionOrNull()
+        assertTrue(failureCause is HostRpcException)
+        assertFalse(actions.busy.value)
+        channel.respondJson("tasks.cancel", taskViewJson("cancelled", "stopped"))
+        actions.send(client, shown, true, { true }, { error("stop does not resume") }, client::cancelTask)
+        assertEquals("tasks.cancel", channel.lastRequest?.method)
     }
 
     @Test

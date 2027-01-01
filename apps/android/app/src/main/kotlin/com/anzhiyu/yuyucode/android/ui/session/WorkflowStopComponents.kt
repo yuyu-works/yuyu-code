@@ -224,7 +224,7 @@ internal fun WorkflowStepHeldBar(
         }
     }
 
-    val buttonsEnabled = !busy && (tray.kind == WorkflowStepTrayKind.WORKFLOW_STOPPED || isOnline)
+    val buttonsEnabled = !busy && isOnline
     val density = LocalDensity.current
     val singleStartPadPx = with(density) { 12.dp.roundToPx() }
     val singleEndPadPx = with(density) { 6.dp.roundToPx() }
