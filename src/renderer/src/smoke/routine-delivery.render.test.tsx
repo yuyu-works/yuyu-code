@@ -469,6 +469,26 @@ describe('Web routine creation', () => {
     fireEvent.click(screen.getByRole('menuitemradio', { name: /Private chat with Alice/ }))
   }
 
+  it('keeps the delivery chosen elsewhere when retrying a lost routine create', async () => {
+    const reply = Promise.withResolvers<void>()
+    holdCreates(reply.promise)
+    await selectDelivery()
+    fireEvent.click(createButton())
+    await act(async () => reply.reject({ code: 'timeout', message: 'Lost reply' }))
+    expect(screen.getByText(lost)).toBeTruthy()
+    const other = { ...TARGET, chatId: 'other' }
+    hostAtMock.mockImplementation(async (_host, method, draft) => {
+      if (method === 'routines.create') return { ...made(draft), deliverTo: other }
+    })
+    await act(async () => fireEvent.click(createButton()))
+    const [first, retry] = createIds()
+    expect(first).toMatch(/\S/)
+    expect(retry).toBe(first)
+    expect(hostMock).not.toHaveBeenCalledWith('routines.setDelivery', expect.anything())
+    expect(useRoutinesStore.getState().byId[createdId]?.deliverTo).toEqual(other)
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'routine', routineId: createdId })
+  })
+
   it('retries a reopened web routine draft with the lost id and delivers to that routine', async () => {
     const reply = Promise.withResolvers<void>()
     const calls = holdCreates(reply.promise)
