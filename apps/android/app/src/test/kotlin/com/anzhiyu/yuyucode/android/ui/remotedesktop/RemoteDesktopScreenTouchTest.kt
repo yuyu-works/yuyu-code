@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -130,6 +132,132 @@ class RemoteDesktopScreenTouchTest {
             val manage = scene.assertButtonOnScreen(YuyuStrings.t("Manage"))
             assertTrue(manage.config.getOrNull(SemanticsActions.OnClick) != null)
             assertTrue(manage.config.getOrNull(SemanticsProperties.Disabled) == null)
+        }
+    }
+
+    @Test
+    fun losingAndRegainingControlDoesNotReopenShortcutsSheet() {
+        val sheetMarker = "Shortcut manager sheet open"
+        withDesktop(
+            393, 852, mouse = true,
+            handShortcuts = listOf(RemoteShortcutEntry.Preset("save", hand = true)),
+            shortcutSheet = { _, _, _ -> Text(sheetMarker) },
+        ) {
+            tap(toolbar().last().center)
+            assertTrue(panelOpen())
+            val readsBeforeManage = channel.recorded.count { it.method == "settings.get" }
+            val manage = scene.assertButtonOnScreen(YuyuStrings.t("Manage"))
+            tap(manage.boundsInRoot.center)
+            scene.settle {
+                scene.hasText(sheetMarker) &&
+                    channel.recorded.count { it.method == "settings.get" } == readsBeforeManage + 1
+            }
+            assertTrue(scene.hasText(sheetMarker))
+
+            // Another device takes over -> control lost -> sheet closes cleanly.
+            assertTrue(channel.tryEmitEvent("remoteDesktop.modeChanged", buildJsonObject {
+                put("viewerId", "screen")
+                put("mode", "view")
+                put("activeController", buildJsonObject {
+                    put("viewerId", "other")
+                    put("deviceId", "ipad")
+                    put("deviceName", "iPad")
+                })
+            }))
+            scene.settle { !scene.hasText(sheetMarker) }
+            assertFalse(scene.hasText(sheetMarker))
+
+            // Regaining control must not pop the shortcuts sheet back open on its own.
+            assertTrue(channel.tryEmitEvent("remoteDesktop.modeChanged", buildJsonObject {
+                put("viewerId", "screen")
+                put("mode", "control")
+            }))
+            scene.settle()
+            assertFalse(scene.hasText(sheetMarker))
+
+            // Opening Controls -> Manage again re-opens the sheet and triggers a fresh settings read.
+            tap(toolbar().last().center)
+            assertTrue(panelOpen())
+            val readsBeforeReopen = channel.recorded.count { it.method == "settings.get" }
+            val manageAgain = scene.assertButtonOnScreen(YuyuStrings.t("Manage"))
+            tap(manageAgain.boundsInRoot.center)
+            scene.settle {
+                scene.hasText(sheetMarker) &&
+                    channel.recorded.count { it.method == "settings.get" } == readsBeforeReopen + 1
+            }
+            assertTrue(scene.hasText(sheetMarker))
+        }
+    }
+
+    @Test
+    fun controlsPanelShortcutsDisableWhileWaitingForPictureOrLocked() {
+        val copyDesc = YuyuStrings.tf("Shortcut, %@", YuyuStrings.t("Copy"))
+        fun Desktop.copyPanelButton() = scene.allNodes().single {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(copyDesc) == true
+        }
+        val jpegBase64 = ByteArrayOutputStream().let { bytes ->
+            assertTrue(Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 90, bytes))
+            Base64.getEncoder().encodeToString(bytes.toByteArray())
+        }
+
+        withDesktop(
+            393, 852, mouse = true,
+            handShortcuts = listOf(RemoteShortcutEntry.Preset("save", hand = true)),
+            beforeFrame = {
+                // Waiting for the first picture disables panel shortcuts.
+                tap(toolbar().last().center)
+                assertTrue(panelOpen())
+                val waiting = copyPanelButton()
+                assertTrue(waiting.config.getOrNull(SemanticsProperties.Disabled) != null)
+                assertEquals(YuyuStrings.t("Unavailable"), waiting.config.getOrNull(SemanticsProperties.StateDescription))
+                tap(waiting.boundsInRoot.center)
+                assertTrue(inputs().isEmpty())
+            },
+        ) {
+            // Once the first frame arrives, panel shortcuts become enabled.
+            assertTrue(copyPanelButton().config.getOrNull(SemanticsProperties.Disabled) == null)
+
+            // Host locks screen and sends a fresh lock-screen frame: state.canControl stays true
+            // (Voice input remains enabled), while session.allowsShortcuts becomes false so panel
+            // shortcuts must dim and disable together with the hand strip.
+            val acksBeforeLock = channel.recorded.count { it.method == "remoteDesktop.ack" }
+            assertTrue(channel.tryEmitEvent("remoteDesktop.notice", buildJsonObject {
+                put("viewerId", "screen")
+                put("code", "screen_locked")
+                put("afterSeq", 1)
+            }))
+            assertTrue(channel.tryEmitEvent("remoteDesktop.frame", buildJsonObject {
+                put("viewerId", "screen")
+                put("kind", "jpeg")
+                put("seq", 2)
+                put("width", 1024)
+                put("height", 768)
+                put("data", jpegBase64)
+            }))
+            scene.settle { channel.recorded.count { it.method == "remoteDesktop.ack" } > acksBeforeLock }
+            scene.settle()
+            val voiceLabel = YuyuStrings.t("Voice input")
+            val voiceText = scene.textNodes().entries.first { (_, layout) ->
+                val rendered = layout.layoutInput.text.text
+                rendered.replace('\n', ' ') == voiceLabel || rendered.replace("\n", "") == voiceLabel
+            }.key
+            val voiceTile = scene.clickableAncestor(voiceText)
+            assertTrue(voiceTile.config.getOrNull(SemanticsProperties.Disabled) == null)
+            val locked = copyPanelButton()
+            assertTrue(locked.config.getOrNull(SemanticsProperties.Disabled) != null)
+            assertEquals(YuyuStrings.t("Unavailable"), locked.config.getOrNull(SemanticsProperties.StateDescription))
+            tap(locked.boundsInRoot.center)
+            assertTrue(inputs().isEmpty())
+
+            // Unlocking re-enables panel shortcuts and sends the combination.
+            assertTrue(channel.tryEmitEvent("remoteDesktop.notice", buildJsonObject {
+                put("viewerId", "screen")
+                put("code", "screen_unlocked")
+            }))
+            scene.settle { copyPanelButton().config.getOrNull(SemanticsProperties.Disabled) == null }
+            tap(copyPanelButton().boundsInRoot.center)
+            val copyKey = checkNotNull(RemoteShortcut.presetKey("copy", mac = false))
+            assertEquals(copyKey.events().map { it.toJson() }, inputs())
         }
     }
 
@@ -388,6 +516,7 @@ class RemoteDesktopScreenTouchTest {
         capabilities: List<String> = listOf("input.clicks"),
         handShortcuts: List<RemoteShortcutEntry> = emptyList(),
         beforeFrame: (Desktop.() -> Unit)? = null,
+        shortcutSheet: (@Composable (Boolean, DesktopShortcutList, () -> Unit) -> Unit)? = null,
         check: Desktop.() -> Unit,
     ) {
         val handler = Thread.getDefaultUncaughtExceptionHandler()
@@ -435,7 +564,11 @@ class RemoteDesktopScreenTouchTest {
                         actualHeight = maxHeight.value
                         CompositionLocalProvider(LocalConfiguration provides config) {
                             bottomInset = rememberClosedBottomSafeClearanceDp().value
-                            RemoteDesktopScreen(app, host, onBack = {})
+                            if (shortcutSheet != null) {
+                                RemoteDesktopScreen(app, host, onBack = {}, shortcutSheet = shortcutSheet)
+                            } else {
+                                RemoteDesktopScreen(app, host, onBack = {})
+                            }
                         }
                     }
                 }

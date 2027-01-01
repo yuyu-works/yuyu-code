@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -67,6 +68,9 @@ private val SheetDivider = Color.White.copy(alpha = 0.1f)
 private val SheetCardBackground = Color(0xFF1C1C1C)
 
 @OptIn(ExperimentalMaterial3Api::class)
+internal val ShortcutSheetProperties = ModalBottomSheetProperties(shouldDismissOnBackPress = false)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RemoteDesktopShortcutSheet(
     mac: Boolean,
@@ -82,6 +86,7 @@ internal fun RemoteDesktopShortcutSheet(
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
         containerColor = SheetCardBackground,
         contentColor = HudInk,
+        properties = ShortcutSheetProperties,
     ) {
         RemoteDesktopShortcutSheetContent(
             mac = mac,
@@ -119,9 +124,13 @@ internal fun ColumnScope.RemoteDesktopShortcutSheetContent(
         if (dragging != null && (!ready || dragging !in handIds)) reorder.endDrag(cancelled = true)
     }
     val current = draft
-    BackHandler(enabled = making) {
-        onDraftChange(null)
-        onDraftErrorChange(null)
+    BackHandler {
+        if (current != null) {
+            onDraftChange(null)
+            onDraftErrorChange(null)
+        } else {
+            onClose()
+        }
     }
     val canSave = current != null && ready && current.canSave(mac) && (current.isEditing || !atLimit)
     val canAdd = ready && !atLimit
@@ -409,6 +418,8 @@ private fun ShortcutListRow(
     onReorder: (Int, Int, List<String>, List<String>) -> Unit,
 ) {
     val label = item.label(mac)
+    val latestIds by rememberUpdatedState(ids)
+    val latestOnReorder by rememberUpdatedState(onReorder)
     Row(
         Modifier
             .fillMaxWidth()
@@ -452,10 +463,11 @@ private fun ShortcutListRow(
         )
         if (showDrag) {
             fun move(to: Int): Boolean {
-                if (ids.getOrNull(index) != item.id || to !in ids.indices) return false
-                val final = ids.toMutableList()
+                val currentIds = latestIds
+                if (currentIds.getOrNull(index) != item.id || to !in currentIds.indices) return false
+                val final = currentIds.toMutableList()
                 final.add(to, final.removeAt(index))
-                onReorder(index, to, ids, final)
+                latestOnReorder(index, to, currentIds, final)
                 return true
             }
             val actions = buildList {
@@ -473,7 +485,7 @@ private fun ShortcutListRow(
                         val threshold = 68.dp.toPx()
                         detectDragGestures(
                             onDragStart = {
-                                reorder.startDrag("shortcuts", item.id, ids, onReorder)
+                                reorder.startDrag("shortcuts", item.id, latestIds, latestOnReorder)
                             },
                             onDragEnd = { reorder.endDrag() },
                             onDragCancel = { reorder.endDrag(cancelled = true) },

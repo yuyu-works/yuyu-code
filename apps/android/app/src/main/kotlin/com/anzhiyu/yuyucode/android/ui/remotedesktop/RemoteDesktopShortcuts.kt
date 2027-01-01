@@ -6,14 +6,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -28,6 +35,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteShortcutEntry
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcutGroups
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcutItem
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
+import com.anzhiyu.yuyucode.kit.model.shortcutSymbol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -284,6 +292,67 @@ internal fun shortcutMainKeyText(code: String, mac: Boolean): String = when (cod
     else -> RemoteShortcutKey(code).symbol(mac, YuyuStrings.t("Space"))
 }
 
+internal fun TextStyle.scaledText(scale: Float): TextStyle = copy(
+    fontSize = if (fontSize.isSpecified) fontSize * scale else fontSize,
+    lineHeight = if (lineHeight.isSpecified) lineHeight * scale else lineHeight,
+)
+
+internal data class FittedKeyText(val text: String, val scale: Float, val softWrap: Boolean)
+
+internal fun fitCompactWindowsKey(
+    key: RemoteShortcutKey,
+    style: TextStyle,
+    roomPx: Float,
+    measurer: TextMeasurer,
+    minScale: Float = 0.75f,
+): FittedKeyText {
+    val tokens = key.modifiers.map { it.shortcutSymbol(false) } + shortcutMainKeyText(key.code, mac = false)
+    val singleLine = tokens.joinToString("+")
+    if (roomPx <= 0f) return FittedKeyText(singleLine, 1f, false)
+
+    fun lineWidth(line: String, scale: Float): Float = measurer.measure(
+        line,
+        style = style.scaledText(scale),
+        softWrap = false,
+        maxLines = 1,
+    ).size.width.toFloat()
+
+    fun fits(lines: List<String>, scale: Float): Boolean =
+        lines.all { lineWidth(it, scale) <= roomPx }
+
+    fun bestScale(lines: List<String>): Float {
+        if (fits(lines, 1f)) return 1f
+        if (!fits(lines, minScale)) return minScale
+        var lo = minScale
+        var hi = 1f
+        repeat(6) {
+            val mid = (lo + hi) / 2f
+            if (fits(lines, mid)) lo = mid else hi = mid
+        }
+        return lo
+    }
+
+    if (fits(listOf(singleLine), 1f)) return FittedKeyText(singleLine, 1f, false)
+
+    if (tokens.size > 1) {
+        var bestLines = listOf(singleLine)
+        var bestWidth = Float.POSITIVE_INFINITY
+        for (splitAt in 1 until tokens.size) {
+            val line1 = tokens.subList(0, splitAt).joinToString("+") + "+"
+            val line2 = tokens.subList(splitAt, tokens.size).joinToString("+")
+            val widest = maxOf(lineWidth(line1, 1f), lineWidth(line2, 1f))
+            if (widest < bestWidth) {
+                bestWidth = widest
+                bestLines = listOf(line1, line2)
+            }
+        }
+        return FittedKeyText(bestLines.joinToString("\n"), bestScale(bestLines), false)
+    }
+
+    val scale = bestScale(listOf(singleLine))
+    return FittedKeyText(singleLine, scale, !fits(listOf(singleLine), scale))
+}
+
 /** Draws Mac modifier icons plus key label, or Windows text combo, matching the approved mocks. */
 @Composable
 internal fun ShortcutKeyFace(
@@ -294,17 +363,102 @@ internal fun ShortcutKeyFace(
     iconSize: Dp,
     gap: Dp = 3.dp,
     modifier: Modifier = Modifier,
+    maxWidth: Dp? = null,
 ) {
+    val baseStyle = style.copy(fontWeight = FontWeight.Medium)
     if (!mac) {
+        if (maxWidth == null) {
+            Text(
+                text = key.symbol(false, YuyuStrings.t("Space")),
+                style = baseStyle,
+                color = color,
+                softWrap = false,
+                maxLines = 1,
+                modifier = modifier,
+            )
+            return
+        }
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val space = YuyuStrings.t("Space")
+        val centeredStyle = baseStyle.copy(textAlign = TextAlign.Center)
+        val fitted = remember(key, centeredStyle, maxWidth, space, density, measurer) {
+            fitCompactWindowsKey(key, centeredStyle, with(density) { maxWidth.toPx() }, measurer)
+        }
         Text(
-            text = key.symbol(false, YuyuStrings.t("Space")),
-            style = style.copy(fontWeight = FontWeight.Medium),
+            text = fitted.text,
+            style = centeredStyle.scaledText(fitted.scale),
             color = color,
-            softWrap = false,
-            maxLines = 1,
+            textAlign = TextAlign.Center,
+            softWrap = fitted.softWrap,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = modifier,
         )
         return
+    }
+    val mainText = shortcutMainKeyText(key.code, mac = true)
+    if (maxWidth == null) {
+        Row(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (mod in key.modifiers) {
+                YuyuIconView(icon = mod.keyIcon(), size = iconSize, tint = color)
+            }
+            Text(
+                text = mainText,
+                style = baseStyle,
+                color = color,
+                softWrap = false,
+                maxLines = 1,
+            )
+        }
+        return
+    }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val (iconScale, textScale) = remember(key, mainText, baseStyle, iconSize, gap, maxWidth, density, measurer) {
+        val roomPx = with(density) { maxWidth.roundToPx().toFloat() }
+        val gapPx = with(density) { gap.roundToPx().toFloat() }
+        val modCount = key.modifiers.size
+        fun iconPx(scale: Float): Float = with(density) { (iconSize * scale).roundToPx().toFloat() }
+        fun mainWidth(scale: Float): Float = measurer.measure(
+            mainText,
+            style = baseStyle.scaledText(scale),
+            softWrap = false,
+            maxLines = 1,
+        ).size.width.toFloat()
+
+        val textRoom = (roomPx - modCount * (iconPx(1f) + gapPx)).coerceAtLeast(0f)
+        when {
+            roomPx <= 0f || mainWidth(1f) <= textRoom -> 1f to 1f
+            mainWidth(0.75f) <= textRoom -> {
+                var lo = 0.75f
+                var hi = 1f
+                repeat(6) {
+                    val mid = (lo + hi) / 2f
+                    if (mainWidth(mid) <= textRoom) lo = mid else hi = mid
+                }
+                1f to lo
+            }
+            else -> {
+                fun totalAt(scale: Float): Float =
+                    modCount * (iconPx(scale) + gapPx) + mainWidth(scale)
+                if (totalAt(0.75f) > roomPx) {
+                    0.75f to 0.75f
+                } else {
+                    var lo = 0.75f
+                    var hi = 1f
+                    repeat(6) {
+                        val mid = (lo + hi) / 2f
+                        if (totalAt(mid) <= roomPx) lo = mid else hi = mid
+                    }
+                    lo to lo
+                }
+            }
+        }
     }
     Row(
         modifier = modifier,
@@ -312,14 +466,15 @@ internal fun ShortcutKeyFace(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         for (mod in key.modifiers) {
-            YuyuIconView(icon = mod.keyIcon(), size = iconSize, tint = color)
+            YuyuIconView(icon = mod.keyIcon(), size = iconSize * iconScale, tint = color)
         }
         Text(
-            text = shortcutMainKeyText(key.code, mac = true),
-            style = style.copy(fontWeight = FontWeight.Medium),
+            text = mainText,
+            style = baseStyle.scaledText(textScale),
             color = color,
             softWrap = false,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -413,7 +568,7 @@ internal data class ShortcutDraft(
                 modifiers = if (bareWin) listOf(RemoteDesktopModifier.META) else item.key.modifiers,
                 code = if (bareWin) null else item.key.code,
                 name = if (item.preset) item.label(mac) else item.name.orEmpty(),
-                nameEdited = false,
+                nameEdited = !item.preset && !item.name.isNullOrEmpty(),
                 hand = item.hand,
                 tab = shortcutTabForCode(if (bareWin) null else item.key.code),
             )

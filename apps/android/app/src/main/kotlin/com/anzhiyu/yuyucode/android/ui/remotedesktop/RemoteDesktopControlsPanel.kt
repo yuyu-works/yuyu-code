@@ -468,7 +468,7 @@ private fun PanelContent(
         panelWidth = width,
         items = state.shortcuts,
         mac = state.mac,
-        canControl = state.canControl,
+        canControl = state.canControl && session.allowsShortcuts,
         supportsLiteral = session.supportsLiteralInput,
         canManage = state.canManageShortcuts,
         onSend = actions.onShortcut,

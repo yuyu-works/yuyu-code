@@ -183,6 +183,21 @@ fun RemoteDesktopScreen(
     app: AppModel,
     host: HostModel,
     onBack: () -> Unit,
+) = RemoteDesktopScreen(
+    app = app,
+    host = host,
+    onBack = onBack,
+    shortcutSheet = { mac, shortcuts, onClose ->
+        RemoteDesktopShortcutSheet(mac = mac, shortcuts = shortcuts, onClose = onClose)
+    },
+)
+
+@Composable
+internal fun RemoteDesktopScreen(
+    app: AppModel,
+    host: HostModel,
+    onBack: () -> Unit,
+    shortcutSheet: @Composable (Boolean, DesktopShortcutList, () -> Unit) -> Unit,
 ) {
     val _lang = LocalLanguageVersion.current
     val hostUi by host.state.collectAsState()
@@ -307,6 +322,9 @@ fun RemoteDesktopScreen(
                 (host.remote == null || (paired && app.hostById(host.id) === host && connection != null &&
                     host.remote.computerLiveConnection.value == connection))
         }
+    }
+    LaunchedEffect(shortcuts, canManageShortcuts) {
+        if (!canManageShortcuts) shortcuts.close()
     }
     val editingShortcuts = shortcuts.editing
     val otherController = session.activeController?.deviceName?.takeIf { it.isNotBlank() }
@@ -885,11 +903,7 @@ fun RemoteDesktopScreen(
                 )
             }
             if (editingShortcuts) {
-                RemoteDesktopShortcutSheet(
-                    mac = isMacHost,
-                    shortcuts = shortcuts,
-                    onClose = shortcuts::close,
-                )
+                shortcutSheet(isMacHost, shortcuts, shortcuts::close)
             }
             if (keyboardOpen) {
                 RemoteDesktopKeyboard(

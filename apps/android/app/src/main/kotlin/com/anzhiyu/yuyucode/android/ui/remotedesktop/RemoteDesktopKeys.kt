@@ -101,6 +101,19 @@ internal fun externalKeyModifiers(
     if (shift) add(RemoteDesktopModifier.SHIFT)
 }
 
+/** Physical modifiers as pressed, without trading Ctrl and Meta (used when recording shortcuts). */
+internal fun physicalKeyModifiers(
+    ctrl: Boolean,
+    alt: Boolean,
+    shift: Boolean,
+    meta: Boolean,
+): List<RemoteDesktopModifier> = buildList {
+    if (ctrl) add(RemoteDesktopModifier.CTRL)
+    if (alt) add(RemoteDesktopModifier.ALT)
+    if (shift) add(RemoteDesktopModifier.SHIFT)
+    if (meta) add(RemoteDesktopModifier.META)
+}
+
 /** The computer's key for an Android key code, or null for the keys that stay with this device. */
 internal fun externalKeyCode(keyCode: Int): String? = when (keyCode) {
     in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> "Key${'A' + (keyCode - KeyEvent.KEYCODE_A)}"

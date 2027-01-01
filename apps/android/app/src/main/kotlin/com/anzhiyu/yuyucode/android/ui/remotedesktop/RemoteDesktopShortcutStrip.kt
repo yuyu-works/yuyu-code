@@ -34,9 +34,14 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -124,6 +129,7 @@ internal fun RemoteDesktopShortcutStrip(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val contentMaxWidth = (widths[index] - 6f).dp
                     if (!item.hasDisplayName) {
                         ShortcutKeyFace(
                             key = item.key,
@@ -131,17 +137,27 @@ internal fun RemoteDesktopShortcutStrip(
                             style = style,
                             color = ink,
                             iconSize = if (sideways) 15.dp else 17.dp,
+                            gap = if (sideways) 1.5.dp else 3.dp,
+                            modifier = Modifier.clearAndSetSemantics {},
+                            maxWidth = if (sideways) contentMaxWidth else null,
+                        )
+                    } else if (sideways) {
+                        SidewaysShortcutLabel(
+                            label = label,
+                            style = style,
+                            color = ink,
+                            maxWidth = contentMaxWidth,
+                            measurer = measurer,
                             modifier = Modifier.clearAndSetSemantics {},
                         )
                     } else {
-                        val twoLines = sideways && label.length == 4 && label.all { it in '\u4e00'..'\u9fff' }
                         Text(
-                            text = if (twoLines) label.chunked(2).joinToString("\n") else label,
+                            text = label,
                             modifier = Modifier.clearAndSetSemantics {},
                             color = ink,
                             style = style,
-                            softWrap = sideways,
-                            maxLines = if (sideways) 3 else 1,
+                            softWrap = false,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -164,4 +180,71 @@ internal fun RemoteDesktopShortcutStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) { buttons() }
     }
+}
+
+internal fun fitSidewaysLabelScale(
+    text: String,
+    style: TextStyle,
+    roomPx: Int,
+    measurer: TextMeasurer,
+    minScale: Float = 0.85f,
+    maxLines: Int = 3,
+): Float {
+    if (roomPx <= 0) return 1f
+    val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    fun fitsAt(scale: Float, checkWords: Boolean): Boolean {
+        val scaled = style.scaledText(scale)
+        if (checkWords && words.size > 1) {
+            val widestWord = words.maxOf { word ->
+                measurer.measure(word, style = scaled, softWrap = false, maxLines = 1).size.width
+            }
+            if (widestWord > roomPx) return false
+        }
+        val measured = measurer.measure(
+            text = text,
+            style = scaled,
+            softWrap = true,
+            maxLines = maxLines,
+            constraints = Constraints(maxWidth = roomPx),
+        )
+        return !measured.hasVisualOverflow
+    }
+    if (fitsAt(1f, checkWords = true)) return 1f
+    val checkWords = fitsAt(minScale, checkWords = true)
+    if (!checkWords && !fitsAt(minScale, checkWords = false)) return minScale
+    var lo = minScale
+    var hi = 1f
+    repeat(6) {
+        val mid = (lo + hi) / 2f
+        if (fitsAt(mid, checkWords = checkWords)) lo = mid else hi = mid
+    }
+    return lo
+}
+
+@Composable
+internal fun SidewaysShortcutLabel(
+    label: String,
+    style: TextStyle,
+    color: Color,
+    maxWidth: Dp,
+    measurer: TextMeasurer = rememberTextMeasurer(),
+    modifier: Modifier = Modifier,
+) {
+    val twoLines = label.length == 4 && label.all { it in '\u4e00'..'\u9fff' }
+    val displayText = if (twoLines) label.chunked(2).joinToString("\n") else label
+    val density = LocalDensity.current
+    val scale = remember(displayText, style, maxWidth, density, measurer) {
+        val roomPx = with(density) { maxWidth.toPx().toInt().coerceAtLeast(0) }
+        fitSidewaysLabelScale(displayText, style, roomPx, measurer)
+    }
+    Text(
+        text = displayText,
+        modifier = modifier,
+        color = color,
+        style = style.scaledText(scale),
+        textAlign = TextAlign.Center,
+        softWrap = true,
+        maxLines = 3,
+        overflow = TextOverflow.Ellipsis,
+    )
 }

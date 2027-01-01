@@ -56,6 +56,7 @@ import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.shortcutSymbol
 
 private val LetterRows = listOf("1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM")
@@ -108,10 +109,12 @@ internal fun ShortcutMaker(
     val accent = DarkYuyuColors.control
     val onAccent = DarkYuyuColors.onFill
     val captureFocus = remember { FocusRequester() }
+    val capturedKeys = remember { mutableSetOf<Pair<Int, Int>>() }
     var nameFocused by remember { mutableStateOf(false) }
+    val focusCapture: () -> Unit = { runCatching { captureFocus.requestFocus() } }
 
     LaunchedEffect(Unit) {
-        runCatching { captureFocus.requestFocus() }
+        focusCapture()
     }
 
     Column(
@@ -119,15 +122,22 @@ internal fun ShortcutMaker(
             .fillMaxWidth()
             .imePadding()
             .sheetProtectedBody()
-            .focusRequester(captureFocus)
-            .focusable()
             .onPreviewKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                val token = native.deviceId to native.keyCode
+                if (event.type == KeyEventType.KeyUp) {
+                    return@onPreviewKeyEvent capturedKeys.remove(token)
+                }
                 if (nameFocused || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                val key = externalKey(event.nativeKeyEvent, mac) ?: return@onPreviewKeyEvent false
-                if (!key.valid(mac)) return@onPreviewKeyEvent false
-                onChange(draft.applyExternalKey(key, mac))
+                val key = shortcutCaptureKey(native, mac) ?: return@onPreviewKeyEvent false
+                capturedKeys.add(token)
+                if (native.repeatCount == 0) {
+                    onChange(draft.applyExternalKey(key, mac))
+                }
                 true
             }
+            .focusRequester(captureFocus)
+            .focusable()
             .verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -145,19 +155,28 @@ internal fun ShortcutMaker(
 
         // Hold modifiers
         PickerSectionLabel(YuyuStrings.t("Hold (shortcut)"))
-        ModifierPickerRow(draft, mac, accent, onAccent, onChange)
+        ModifierPickerRow(draft, mac, accent, onAccent) { next ->
+            focusCapture()
+            onChange(next)
+        }
 
         // Then press: 3 tabs (Letters and numbers / Function keys / Other)
         PickerSectionLabel(YuyuStrings.t("Then press"))
-        KeyTabSelector(draft.tab) { onChange(draft.copy(tab = it)) }
+        KeyTabSelector(draft.tab) { tab ->
+            focusCapture()
+            onChange(draft.copy(tab = tab))
+        }
         when (draft.tab) {
             ShortcutKeyTab.LETTERS_NUMBERS -> LettersAndNumbersGrid(draft.code, accent, onAccent) { code ->
+                focusCapture()
                 onChange(draft.selectCode(code, mac))
             }
             ShortcutKeyTab.FUNCTION_KEYS -> FunctionKeysGrid(draft.code, accent, onAccent) { code ->
+                focusCapture()
                 onChange(draft.selectCode(code, mac))
             }
             ShortcutKeyTab.OTHER -> OtherKeysGrid(draft.code, accent, onAccent) { code ->
+                focusCapture()
                 onChange(draft.selectCode(code, mac))
             }
         }
@@ -184,7 +203,7 @@ internal fun ShortcutMaker(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 44.dp)
-                    .onFocusChanged { nameFocused = it.isFocused }
+                    .onFocusChanged { nameFocused = it.hasFocus }
                     .semantics { contentDescription = fieldLabel },
                 decorationBox = { input ->
                     Box(contentAlignment = Alignment.CenterStart) {
@@ -317,6 +336,17 @@ private fun ShortcutPreviewBox(draft: ShortcutDraft, mac: Boolean) {
     }
 }
 
+internal fun shortcutPickerModifiers(mac: Boolean): List<Pair<RemoteDesktopModifier, KeyFace>> = if (mac) {
+    modifierKeys(mac = true)
+} else {
+    listOf(
+        RemoteDesktopModifier.META to KeyFace("Win"),
+        RemoteDesktopModifier.ALT to KeyFace("Alt"),
+        RemoteDesktopModifier.CTRL to KeyFace("Ctrl"),
+        RemoteDesktopModifier.SHIFT to KeyFace("Shift"),
+    )
+}
+
 @Composable
 private fun ModifierPickerRow(
     draft: ShortcutDraft,
@@ -326,7 +356,7 @@ private fun ModifierPickerRow(
     onChange: (ShortcutDraft) -> Unit,
 ) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for ((mod, face) in modifierKeys(mac)) {
+        for ((mod, face) in shortcutPickerModifiers(mac)) {
             val selected = mod in draft.modifiers
             val ink = if (selected) onAccent else Color.White.copy(alpha = 0.78f)
             Column(
