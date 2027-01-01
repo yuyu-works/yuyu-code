@@ -1,4 +1,5 @@
 import { utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
+import { REMOTE_DESKTOP_MAX_CURSOR_IMAGE_BYTES } from './RemoteDesktopCursorImage';
 
 export const REMOTE_DESKTOP_VIDEO_HEADER_BYTES = 24;
 export const REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES = 4 * 1024 * 1024;
@@ -225,7 +226,10 @@ export class RemoteDesktopControlDecoder {
       try {
         const message: unknown = JSON.parse(utf8Decode(body));
         if (jsonObject(message)) {
-          messages.push(message);
+          if (body.length <= REMOTE_DESKTOP_MAX_CURSOR_IMAGE_BYTES ||
+              (message as Record<string, unknown>).type !== 'cursor.image') {
+            messages.push(message);
+          }
           return null;
         }
       } catch {

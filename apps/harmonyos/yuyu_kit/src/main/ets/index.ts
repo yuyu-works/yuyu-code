@@ -212,6 +212,7 @@ export * from './remote-desktop/ViewerTrace';
 export * from './remote-desktop/ClientDataLane';
 export * from './remote-desktop/ComputerLive';
 export * from './remote-desktop/RemoteDesktopBinary';
+export * from './remote-desktop/RemoteDesktopCursorImage';
 export * from './remote-desktop/RemoteDesktopAudio';
 export { imageInfo, MAX_IMAGE_BYTES, MAX_PIXELS } from './remote-desktop/RemoteDesktopClip';
 export type { ClipTransfer, IncomingClip } from './remote-desktop/RemoteDesktopClipTransfer';
