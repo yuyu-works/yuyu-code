@@ -39,7 +39,7 @@ const offer = (id: number, change = {}) =>
 describe('rd/clip', () => {
   it('offers a storage-only image without a control marker', () => {
     const aim = vi.fn()
-    const write = vi.fn(async (_bytes: Uint8Array) => {})
+    const write = vi.fn<(bytes: Uint8Array) => Promise<void>>(async () => {})
     const link = new ClipTransfer({ aim, write, image: async () => {} })
     try {
       link.offer(png, false)

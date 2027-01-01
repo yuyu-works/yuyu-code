@@ -100,11 +100,7 @@ export class ImagePaste {
     }
     if (event && event.kind !== 'key' && event.kind !== 'text') return false
     if (this.declined) {
-      if (
-        event?.kind !== 'key' ||
-        event.action === 'up' ||
-        (event.code !== 'Enter' && event.code !== 'NumpadEnter')
-      )
+      if (event?.kind !== 'key' || (event.code !== 'Enter' && event.code !== 'NumpadEnter'))
         return false
       this.finish(false)
     }
