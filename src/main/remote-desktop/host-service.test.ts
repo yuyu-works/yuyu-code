@@ -11198,6 +11198,69 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(pasteKeys(s)).toHaveLength(2)
     expect(s.inputs()).toEqual([...pasteKeys(s), key])
   })
+  it.each([true, false])('pastes the last of three pictures (sync: %s)', async (sync) => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    startCopyClock()
+    s.paste.resolve()
+    const pasted: (Uint8Array | null)[] = []
+    const send = s.capture.sendControl.bind(s.capture)
+    s.capture.sendControl = (message) => {
+      if (message.type === 'input' && message.event.kind === 'key' && message.event.code === 'KeyV')
+        pasted.push(s.held.image)
+      return send(message)
+    }
+    const picture = async (value: number) => {
+      const bytes = sample()
+      bytes[40] = value
+      await s.client.pasteImage(new Blob([bytes]))
+      return bytes
+    }
+    await picture(1)
+    await vi.advanceTimersByTimeAsync(400)
+    await hold.stopped
+    if (sync) {
+      s.local.text = 'old'
+      await s.client.offer()
+      s.local.text = ''
+    }
+    await picture(2)
+    const last = await picture(3)
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    hold.resume()
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(pasted.at(-1)).toEqual(last)
+    expect(s.held.image).toEqual(last)
+  })
+
+  it.each(['paste before', 'sync after'])(
+    'keeps text around the second marker (%s)',
+    async (mode) => {
+      const s = await setup()
+      const hold = await holdChunk(s)
+      const sent = recordShortcuts(s)
+      const second = sample()
+      second[40]++
+      await s.client.pasteImage(new Blob([sample()]))
+      await vi.advanceTimersByTimeAsync(400)
+      await hold.stopped
+      if (mode === 'paste before') await s.client.paste('caption', true)
+      await s.client.pasteImage(new Blob([second]))
+      if (mode === 'sync after') {
+        s.local.text = 'sync'
+        await s.client.offer()
+      }
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      hold.resume()
+      await vi.advanceTimersByTimeAsync(1200)
+      expect(s.images).toEqual([sample(), second])
+      expect(sent.map(([, value]) => value)).toEqual(
+        mode === 'paste before' ? ['image', 'caption', 'image'] : ['image', 'image'],
+      )
+      expect(s.held.last).toBe(mode === 'paste before' ? 'image' : 'sync')
+    },
+  )
+
   it('coalesces a repeated paste until its receipt and accepts a later explicit paste', async () => {
     const s = await setup()
     const hold = await holdChunk(s)

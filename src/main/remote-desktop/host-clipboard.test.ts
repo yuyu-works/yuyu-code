@@ -715,13 +715,22 @@ describe('input following an image paste', () => {
     },
   )
 
-  it.each([false, true])(
-    'distinguishes sync between pictures from a local copy (copied: %s)',
+  it.each(['none', 'offer', 'settled'])(
+    'drops a sync replaced by a second picture (local copy at %s)',
     async (copied) => {
       const h = await ready()
-      const writing = Promise.withResolvers<void>()
-      h.clipboard.write = async () => {
-        await writing.promise
+      const writes: (string | Uint8Array)[] = []
+      const writeImage = h.clipboard.writeImage!
+      h.clipboard.writeImage = async (...args) => {
+        writes.push(args[0])
+        await writeImage(...args)
+      }
+      h.clipboard.write = async (text) => {
+        writes.push(text)
+        h.changed()
+      }
+      const copy = () => {
+        writes.push('local')
         h.changed()
       }
       h.send({ type: 'input', event: meta })
@@ -733,19 +742,21 @@ describe('input following an image paste', () => {
       const second = h.png.slice()
       second[40]++
       const id = h.offer(imageInfo(second), second.length)
+      await advance()
+      if (copied === 'offer') copy()
       await advance(100)
-      // The second picture needs the sync's clipboard stamp. Key-up only needs the first paste.
+      if (copied === 'settled') copy()
       h.send({ type: 'input', event: release })
       expect(h.inputs()).toEqual([meta, paste, release])
       h.send({ type: 'input', event: ENTER })
-      writing.resolve()
       await advance()
       expect(h.clip.written.at(-1)).toEqual(clipFrame(2, id))
-      if (copied) h.changed()
       h.clip.push(clipFrame(3, id, 0, second))
       await advance(450)
-      expect(h.images).toEqual(copied ? [h.png] : [h.png, second])
-      expect(h.inputs()).toEqual([meta, paste, release, ...(copied ? [] : [paste, ENTER])])
+      const local = copied !== 'none'
+      expect(h.images).toEqual(local ? [h.png] : [h.png, second])
+      expect(h.inputs()).toEqual([meta, paste, release, ...(local ? [] : [paste, ENTER])])
+      expect(writes).toEqual([h.png, local ? 'local' : second])
     },
   )
 
