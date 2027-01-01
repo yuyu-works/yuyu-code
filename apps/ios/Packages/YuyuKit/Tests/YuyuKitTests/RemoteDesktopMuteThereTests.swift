@@ -168,6 +168,63 @@ extension AudioDesktop {
       ])
   }
 
+  @Test func nothingIsTakenInWhileTheSoundHereIsOff() async throws {
+    let phone = phone()
+    let host = try await listening(phone)
+    defer { host.close() }
+    try await until { phone.muteThere.visible }
+    phone.toggleMute()
+    try await host.answerMute("on", requested: true)
+    phone.toggle()
+    try await host.answerMute("local", requested: false)
+    try await host.answerMute("off", requested: true, denied: true)
+    try await host.answerMute("unsupported", requested: false)
+    #expect(!phone.muteThere.visible && notices.isEmpty)
+    phone.toggle()
+    try await until { host.asked == [true, true] }
+    #expect(phone.muteThere.visible && !phone.muteThere.selected)
+  }
+
+  @Test(arguments: [
+    ("never asked", false), ("asking", true), ("turning off", true), ("remembered", true), ("watching", false),
+  ])
+  func onlyAPhoneThatWantedItHearsItCannotBeMuted(_ phase: String, told: Bool) async throws {
+    let phone = phone()
+    let host = try await listening(phone)
+    defer { host.close() }
+    try await until { phone.muteThere.visible }
+    if phase != "never asked" { phone.toggleMute() }
+    if told && phase != "asking" || phase == "watching" { try await host.answerMute("on", requested: true) }
+    switch phase {
+    case "turning off": phone.toggleMute()
+    case "remembered": try await host.answerMute("off", requested: false)
+    case "watching": phone.setControls(false)
+    default: break
+    }
+    try await host.answerMute("unsupported", requested: false)
+    #expect(notices == (told ? [.unsupported] : []))
+    phone.setControls(true)
+    #expect(!phone.muteThere.visible && phone.selected)
+  }
+
+  @Test(arguments: [true, false])
+  func aTouchOfTheSoundThereLeavesAWatchingPhoneItsChoice(_ controls: Bool) async throws {
+    let phone = phone()
+    let host = try await listening(phone)
+    defer { host.close() }
+    try await until { phone.muteThere.visible }
+    phone.toggleMute()
+    try await host.answerMute("on", requested: true)
+    try await host.answerMute("off", requested: false)
+    phone.setControls(controls)
+    try await host.answerMute("local", requested: false)
+    #expect(controls || notices.isEmpty)
+    phone.setControls(false)
+    phone.setControls(true)
+    try await host.exchange()
+    #expect(host.asked == (controls ? [true] : [true, true]))
+  }
+
   @Test func eachComputerKeepsItsOwnChoice() async throws {
     let first = phone()
     let host = try await listening(first)

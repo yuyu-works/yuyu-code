@@ -96,13 +96,14 @@ public struct RemoteDesktopMuteThere: Equatable, Sendable {
   }
 
   mutating func receive(_ status: Status) -> Step {
-    guard offered else { return Step() }
+    guard offered, listening else { return Step() }
     let wasOn = requested
+    // Every listener hears of the shared output, also one that never wanted it off.
+    let affected = requested || pending == true || (visible && saved)
     requested = status.requested
     if status.state == .unsupported {
-      let told = visible
       _ = connect(offered: false)
-      return Step(notice: told ? .unsupported : nil)
+      return Step(notice: affected ? .unsupported : nil)
     }
     if status.denied {
       pending = nil
@@ -115,7 +116,7 @@ public struct RemoteDesktopMuteThere: Equatable, Sendable {
     } else if status.state == .local, pending == nil {
       // With a request on its way, its own answer tells whether the sound there is off again.
       if wasOn { step.notice = .local }
-      if saved { step.save = false }
+      if affected, saved { step.save = false }
     }
     saved = step.save ?? saved
     if pending == requested { pending = nil }
