@@ -219,6 +219,16 @@ async function advanceUntilOnline(connection: () => HostConnection): Promise<voi
   }
 }
 
+async function waitForDial(dials: readonly PendingDial[], index: number): Promise<PendingDial> {
+  const deadline = performance.now() + 10_000
+  while (!dials[index] && performance.now() < deadline) {
+    await vi.advanceTimersByTimeAsync(5_000)
+    await flush()
+  }
+  expect(dials[index], `expected dial #${index + 1} to start`).toBeDefined()
+  return dials[index]!
+}
+
 describe('offline Reconnect', () => {
   it.each(['unavailable', 'online'])(
     'keeps a stop before the retry welcome until %s',
@@ -231,13 +241,13 @@ describe('offline Reconnect', () => {
       expect(t.connection().state).toBe('online')
       first.close()
       await flush()
-      await vi.advanceTimersByTimeAsync(5_000)
+      const second = await waitForDial(t.dials, 1)
 
       // Let the channel open, but hold the hello so the server stops before its welcome.
       const retry = t.connectToServer()
       const hello = Promise.withResolvers<void>()
       let sent = 0
-      t.dials[1]!.resolve({
+      second.resolve({
         ...retry,
         send(message) {
           if (++sent === 1) retry.send(message)
@@ -248,16 +258,16 @@ describe('offline Reconnect', () => {
       await t.server.stop('stopping')
       await flush()
       expect(t.connection()).toEqual({ state: 'offline', closing: 'stopping' })
-      await vi.advanceTimersByTimeAsync(5_000)
-      t.dials[2]!.reject(new Error('offline'))
+      const third = await waitForDial(t.dials, 2)
+      third.reject(new Error('offline'))
       await flush()
       expect(t.connection()).toEqual({ state: 'offline', closing: 'stopping' })
 
       const returned = new RemoteServer(t.server.options)
       cleanups.push(() => returned.stop('stopping'))
       if (next === 'unavailable') vi.spyOn(returned, 'holds').mockReturnValueOnce(true)
-      await vi.advanceTimersByTimeAsync(5_000)
-      t.dials[3]!.resolve(t.connectToServer(returned))
+      const fourth = await waitForDial(t.dials, 3)
+      fourth.resolve(t.connectToServer(returned))
       if (next === 'online') {
         await advanceUntilOnline(t.connection)
         expect(t.connection().state).toBe('online')
