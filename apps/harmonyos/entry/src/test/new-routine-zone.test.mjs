@@ -7,7 +7,7 @@ import * as model from '../main/ets/yuyu/parity/YuyuRoutineCardsModel.ts';
 import * as cards from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
 import * as routineText from '../main/ets/yuyu/YuyuRoutineText.ts';
 import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
-import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const HOUR = 3600000;
 const OFFSETS = { 'Asia/Tokyo': 9 * HOUR, 'Asia/Kolkata': 5.5 * HOUR, 'America/New_York': -5 * HOUR };
@@ -996,5 +996,66 @@ test('closing NewRoutinePage mid-submit skips onCreated on success and toasts wi
     assert.equal(page.errorText, friendlyErrorWords(err, 'zh-CN'));
     assert.equal(page.saving, false);
     assert.deepEqual(toasts, []);
+  }
+});
+
+
+
+test('RoutineWhereRows agents load failure row has 48vp Retry target, scaled fonts, and retrying screen-reader label', () => {
+  const typography = load('theme/Typography.ets');
+  const { RoutineWhereRows: RealRoutineWhereRows } = load('components/RoutineForm.ets', {
+    ...scope,
+    scaledFont: typography.scaledFont,
+  });
+
+  const make = (lang, agentsLoadStatus, textSizeIndex) => {
+    const store = {
+      hosts: [{ id: 'tokyo', name: 'Tokyo', signal: 'connected' }],
+      hostAgentsByHost: {},
+      hostProjectsByHost: {},
+      agentOptionsByHost: {},
+      textSizeIndex,
+      isHostConnected: () => true,
+      agentDisplayName: (_h, id) => id,
+    };
+    return open(RealRoutineWhereRows, {
+      store,
+      hostId: 'tokyo',
+      allowHostChange: false,
+      projectPath: null,
+      agentId: '',
+      noAgents: false,
+      agentsLoadStatus,
+      onRetryAgents: () => {},
+      options: [],
+      palette: {},
+      lang,
+    });
+  };
+
+  // 1. Failed state: Retry hit target height >= 48 and fonts scale with store.textSizeIndex.
+  const normal = make('en', 'failed', 2);
+  const large = make('en', 'failed', 6);
+  const retryNormal = textNodes(normal).find(t => t.text === 'Retry');
+  const retryLarge = textNodes(large).find(t => t.text === 'Retry');
+  const msgNormal = textNodes(normal).find(t => t.text === routineText.yuyuRoutineText('en').agentsLoadFailed);
+  const msgLarge = textNodes(large).find(t => t.text === routineText.yuyuRoutineText('en').agentsLoadFailed);
+  assert.ok(retryNormal && retryLarge && msgNormal && msgLarge);
+  assert.ok((retryNormal.set.constraintSize?.[0]?.minHeight ?? 0) >= 48, 'Retry minHeight should be >= 48');
+  assert.ok((retryNormal.set.constraintSize?.[0]?.minWidth ?? 0) >= 48, 'Retry minWidth should be >= 48');
+  assert.equal(msgNormal.set.fontSize?.[0], typography.scaledFont(13, 2));
+  assert.equal(msgLarge.set.fontSize?.[0], typography.scaledFont(13, 6));
+  assert.ok(msgLarge.set.fontSize[0] > msgNormal.set.fontSize[0]);
+  assert.equal(retryNormal.set.fontSize?.[0], typography.scaledFont(13.5, 2));
+  assert.equal(retryLarge.set.fontSize?.[0], typography.scaledFont(13.5, 6));
+  assert.ok(retryLarge.set.fontSize[0] > retryNormal.set.fontSize[0]);
+
+  // 2. Retrying state: screen reader announces retrying in EN and ZH.
+  for (const [lang, expected] of [['en', /retrying/i], ['zh-CN', /正在重试|重试中/]]) {
+    const retrying = make(lang, 'retrying', 2);
+    const spokenRow = all(retrying, 'Row').find(r => typeof r.accessibilityText?.[0] === 'string' && r.accessibilityText[0].length > 0);
+    assert.ok(spokenRow, `retrying row should have accessibilityText in ${lang}`);
+    assert.equal(spokenRow.accessibilityGroup?.[0], true);
+    assert.match(spokenRow.accessibilityText[0], expected);
   }
 });
