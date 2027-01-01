@@ -133,13 +133,13 @@ const common: Record<string, string> = {
 }
 const special: Record<string, Record<ShortcutOS, string>> = {
   Tab: { mac: '⇥', windows: 'Tab' },
-  Escape: { mac: '⎋', windows: 'Esc' },
+  Escape: { mac: 'Esc', windows: 'Esc' },
   Enter: { mac: '↩', windows: 'Enter' },
   Backspace: { mac: '⌫', windows: 'Backspace' },
   Delete: { mac: '⌦', windows: 'Del' },
 }
 
-/** A modifier may never be a shortcut's main key. */
+/** Non-modifier keys that complete a chord on keydown. */
 export function isShortcutCode(code: unknown): code is string {
   return (
     typeof code === 'string' &&
@@ -155,6 +155,19 @@ export function isShortcutCode(code: unknown): code is string {
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
+
+export function isShortcutKey(value: unknown, os: ShortcutOS): value is ShortcutKey {
+  if (!record(value) || !Array.isArray(value.modifiers)) return false
+  const { code, modifiers: held } = value
+  if (code === 'MetaLeft') return os === 'windows' && held.length === 0
+  return (
+    isShortcutCode(code) &&
+    held.length <= 4 &&
+    new Set(held).size === held.length &&
+    held.every((m) => typeof m === 'string' && Object.hasOwn(modifiers, m))
+  )
+}
+
 function readItem(raw: unknown, os: ShortcutOS): RemoteDesktopShortcut | null {
   if (!record(raw) || typeof raw.id !== 'string') return null
   const { id, key, name } = raw
@@ -165,15 +178,7 @@ function readItem(raw: unknown, os: ShortcutOS): RemoteDesktopShortcut | null {
     if (raw.off === true) return { id: preset, off: true }
     return hand ? { id: preset, hand } : null
   }
-  if (!/^u-[a-z0-9]{8}$/.test(id) || !record(key) || !isShortcutCode(key.code)) return null
-  const held = key.modifiers
-  if (
-    !Array.isArray(held) ||
-    held.length > 4 ||
-    new Set(held).size !== held.length ||
-    held.some((m) => typeof m !== 'string' || !Object.hasOwn(modifiers, m))
-  )
-    return null
+  if (!/^u-[a-z0-9]{8}$/.test(id) || !isShortcutKey(key, os)) return null
   if (name !== undefined && (typeof name !== 'string' || /\p{Cc}/u.test(name))) return null
   const label = name?.trim()
   if (label && (label.length > MAX_SHORTCUT_NAME * 2 || [...label].length > MAX_SHORTCUT_NAME))
@@ -182,7 +187,7 @@ function readItem(raw: unknown, os: ShortcutOS): RemoteDesktopShortcut | null {
     id,
     ...(hand ? { hand: true as const } : {}),
     ...(label ? { name: label } : {}),
-    key: { code: key.code, modifiers: [...held] },
+    key: { code: key.code, modifiers: [...key.modifiers] },
   }
 }
 
@@ -238,7 +243,7 @@ export type ShortcutEdit =
   | { kind: 'pin' | 'unpin' | 'delete'; id: string }
   | { kind: 'move'; id: string; target: string; after: boolean }
   | { kind: 'add'; item: CustomShortcut; nameChanged: boolean }
-  | { kind: 'edit'; id: string; item: CustomShortcut }
+  | { kind: 'edit'; id: string; item: CustomShortcut; nameChanged?: boolean }
 type EditResult = { items: RemoteDesktopShortcut[] } | { error: 'full' | 'duplicate' | 'invalid' }
 
 // Re-resolve IDs against the last read. A stale dialog must not bring a deleted row back.
@@ -264,21 +269,22 @@ export function applyShortcutEdit(
     if (!item?.key) return { error: 'invalid' }
     const match = rows.find((row) => sameKeys(shortcutKey(row, os), item.key))
     if (edit.kind === 'add') {
+      if (match && (match.key || edit.nameChanged || match.hand || !item.hand))
+        return { error: 'duplicate' }
       if (rows.length >= MAX_SHORTCUTS) return { error: 'full' }
       const preset = shortcutPresets(os).find((id) => sameKeys(shortcutKey({ id }, os), item.key))
-      if (preset && !edit.nameChanged && !match?.key) {
-        if (!match?.hand) {
-          remove(preset)
-          if (item.hand) items.push({ id: preset, hand: true })
-        }
+      if (preset && !edit.nameChanged) {
+        remove(preset)
+        if (item.hand) items.push({ id: preset, hand: true })
         return { items }
       }
-      if (match) return { error: 'duplicate' }
       if (items.some((row) => row.id === item.id)) return { error: 'invalid' }
       items.push(item)
     } else {
       const old = rows.find((row) => row.id === edit.id)
       if (!old) return { error: 'invalid' }
+      if (!old.key && edit.nameChanged === false && sameKeys(shortcutKey(old, os), item.key))
+        return { items: base }
       if (match && match.id !== edit.id) return { error: 'duplicate' }
       const updated: CustomShortcut = { ...item }
       if (old.hand) updated.hand = true

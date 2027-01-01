@@ -31,7 +31,6 @@ const emptyShortcut: ShortcutFormValue = {
   name: '',
   nameChanged: false,
   key: { code: '', modifiers: [] },
-  hand: false,
 }
 
 function Row({
@@ -146,7 +145,7 @@ export function ShortcutEditor({
       toggle={() => update({ kind: item.hand ? 'unpin' : 'pin', id: item.id })}
       edit={() => {
         const { name, key } = shortcutText(item, os, t)
-        setForm({ id: item.id, name: name ?? '', nameChanged: !!item.key, key, hand: !!item.hand })
+        setForm({ id: item.id, name: name ?? '', nameChanged: !!item.key, key })
       }}
       move={(to) => move(index, to)}
     />
@@ -212,7 +211,6 @@ export function ShortcutEditor({
                 id: newShortcutId(),
                 key: form.key,
                 ...(name ? { name } : {}),
-                ...(form.hand ? { hand: true as const } : {}),
               }
               apply(
                 form.id

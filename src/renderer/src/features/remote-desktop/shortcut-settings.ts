@@ -12,6 +12,7 @@ import {
   type ShortcutOS,
 } from '@shared/remote-desktop-shortcuts'
 import { shortcutAccountId, type ScreenWindowApi } from '@shared/screen-window'
+import { isHosted, isWeb, platform as localPlatform } from '@renderer/lib/platform'
 import { useAccountStore } from '@renderer/stores/account'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -29,17 +30,18 @@ function sourceFor(
   hostId: string | null,
   os: ShortcutOS,
   screen?: ScreenShortcuts,
-): ShortcutSource {
+): ShortcutSource | undefined {
   if (screen) return { get: () => screen.shortcuts(), set: screen.shortcuts }
+  const api = globalThis.window?.kettu
+  if (!api) return
   const patch = (items: RemoteDesktopShortcut[]) => ({
     remoteDesktop: { shortcuts: { [os]: items } },
   })
-  const { settings, hosts } = window.kettu
+  const { settings, hosts, remoteDesktop } = api
   if (hostId === null) {
     return {
       get:
-        window.kettu.remoteDesktop.getShortcuts ??
-        (async () => (await settings.get()).remoteDesktop.shortcuts),
+        remoteDesktop.getShortcuts ?? (async () => (await settings.get()).remoteDesktop.shortcuts),
       set: async (items) => (await settings.update(patch(items))).remoteDesktop.shortcuts,
       subscribe: (reload) => settings.onChanged(reload),
     }
@@ -66,14 +68,14 @@ export function useShortcutSettings(
   editing: boolean,
   viewer: string | null | undefined,
 ) {
-  const web = hostId === null && window.kettu.client === 'web'
+  const web = hostId === null && isWeb
   const primary = useWebHostStore((s) => (web ? s.host : null))
   const computer = web ? primary?.id : hostId
   const known = useHostPlatformsStore((s) => hostPlatformById(s, hostId))
-  const target = platform ?? known ?? (hostId === null && !web ? window.kettu.platform : undefined)
+  const target = platform ?? known ?? (hostId === null && !web ? localPlatform : undefined)
   const os = target && shortcutOS(target)
   const sites = useInstancesStore((s) => (TEAM_INSTANCES ? s.snapshot : undefined))
-  const direct = window.kettu.client === 'web' && !window.kettu.hosted
+  const direct = isWeb && !isHosted
   const owner = useAccountStore((s) =>
     screen ? null : shortcutAccountId(direct ? SIGNED_OUT : s.status, sites),
   )
@@ -105,7 +107,8 @@ export function useShortcutSettings(
           }
         }
       : key(owner)
-    return createShortcutList(os, sourceFor(hostId, os, screen), scope)
+    const source = sourceFor(hostId, os, screen)
+    return source && createShortcutList(os, source, scope)
   }, [os, viewer, computer, screen, owner, hostId, target, link])
   const state = useStore(list?.store ?? empty)
   useLayoutEffect(() => (open ? list?.watch() : undefined), [open, list, editing])
