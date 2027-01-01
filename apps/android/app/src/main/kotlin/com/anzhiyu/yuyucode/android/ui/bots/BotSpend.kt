@@ -7,10 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -28,6 +26,7 @@ import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.usage.formatCompactNumber
 import com.anzhiyu.yuyucode.android.ui.usage.formatUsageCost
 import com.anzhiyu.yuyucode.kit.model.BotHostTarget
@@ -39,6 +38,7 @@ import com.anzhiyu.yuyucode.kit.model.currencyRank
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -187,86 +187,223 @@ internal data class BotSpendDisplayState(
 )
 
 /**
- * Polls `bots.spend` on page open and at most once per minute while visible, stopping on leave,
- * keeping the last reading on failure, and preventing stale responses from crossing hosts or Bots.
+ * Per-host shared poller for `bots.spend`, keyed by Bot ID.
+ *
+ * Multiple visible surfaces for the same `(host, botId)` (such as [BotPageScreen] and
+ * [BotColumnSheet]) share one polling loop so at most one request fires per minute, and polling
+ * stops as soon as no surface is visible.
  */
-internal class BotSpendPollController(
+internal class BotSpendPollRegistry(
+    private val scope: CoroutineScope,
+    private val hostId: String,
+    private val fetch: suspend (botId: String, from: Long, to: Long) -> Result<BotSpend?>,
     private val pollIntervalMs: Long = BOT_SPEND_POLL_INTERVAL_MS,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val zoneId: () -> ZoneId = ZoneId::systemDefault,
 ) {
-    private val _state = MutableStateFlow(BotSpendDisplayState())
-    val state: StateFlow<BotSpendDisplayState> = _state.asStateFlow()
+    private class Entry(val botId: String) {
+        val viewers: MutableSet<Any> = LinkedHashSet()
+        var supported: Boolean = false
+        var online: Boolean = false
+        var nextPollAtMs: Long = Long.MIN_VALUE
+        var generation: Long = 0L
+        var job: Job? = null
+    }
 
-    private var job: Job? = null
-    private var generation: Long = 0L
-    private var activeHostId: String = ""
-    private var activeBotId: String = ""
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, Entry>()
+    private val _states = MutableStateFlow<Map<String, BotSpendDisplayState>>(emptyMap())
+    val states: StateFlow<Map<String, BotSpendDisplayState>> = _states.asStateFlow()
 
-    fun start(
-        scope: CoroutineScope,
-        hostId: String,
+    internal fun todayStartMs(): Long = botSpendTodayRange(nowMs(), zoneId()).first
+
+    internal fun stateOf(botId: String): BotSpendDisplayState? = _states.value[botId]
+
+    fun attach(
+        viewer: Any,
         botId: String,
         supported: Boolean,
         online: Boolean,
-        fetch: suspend (from: Long, to: Long) -> Result<BotSpend?>,
     ) {
-        job?.cancel()
-        job = null
-        val gen = ++generation
-        val targetChanged = hostId != activeHostId || botId != activeBotId
-        activeHostId = hostId
-        activeBotId = botId
+        var toCancel: Job? = null
+        var toStart: Job? = null
+        synchronized(lock) {
+            val entry = entries.getOrPut(botId) { Entry(botId) }
+            entry.viewers.add(viewer)
+            entry.supported = supported
+            entry.online = online
 
-        val (todayStart, _) = botSpendTodayRange(nowMs(), zoneId())
-        if (!supported) {
-            _state.value = BotSpendDisplayState(hostId = hostId, botId = botId)
-            return
-        }
-        val current = _state.value
-        if (targetChanged || current.hostId != hostId || current.botId != botId ||
-            (current.dayStartMs != null && current.dayStartMs != todayStart)
-        ) {
-            _state.value = BotSpendDisplayState(hostId = hostId, botId = botId)
-        }
-        if (!online) return
-
-        job = scope.launch {
-            while (isActive) {
-                val (from, to) = botSpendTodayRange(nowMs(), zoneId())
-                val priorDay = _state.value.dayStartMs
-                if (priorDay != null && priorDay != from) {
-                    _state.value = BotSpendDisplayState(hostId = hostId, botId = botId)
+            if (!supported) {
+                entry.generation++
+                toCancel = entry.job
+                entry.job = null
+                entry.nextPollAtMs = Long.MIN_VALUE
+                removeStateLocked(botId)
+            } else {
+                val (todayStart, _) = botSpendTodayRange(nowMs(), zoneId())
+                val current = _states.value[botId]
+                if (current?.dayStartMs != null && current.dayStartMs != todayStart) {
+                    removeStateLocked(botId)
+                    entry.nextPollAtMs = Long.MIN_VALUE
                 }
-                val result = try {
-                    fetch(from, to)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    Result.failure(t)
-                }
-                if (generation != gen || activeHostId != hostId || activeBotId != botId) return@launch
-                result.onSuccess { fetched ->
-                    if (fetched != null) {
-                        _state.value = BotSpendDisplayState(
-                            hostId = hostId,
-                            botId = botId,
-                            dayStartMs = from,
-                            spend = fetched,
-                        )
+                if (!online) {
+                    entry.generation++
+                    toCancel = entry.job
+                    entry.job = null
+                } else {
+                    val existing = entry.job
+                    if (existing == null || existing.isCompleted || existing.isCancelled) {
+                        val gen = ++entry.generation
+                        val job = createPollJob(entry, gen)
+                        entry.job = job
+                        toStart = job
                     }
                 }
-                val afterNow = nowMs()
-                val waitMs = if (afterNow < to) minOf(pollIntervalMs, to - afterNow) else pollIntervalMs
-                delay(waitMs.coerceAtLeast(1L))
+            }
+        }
+        toCancel?.cancel()
+        toStart?.start()
+    }
+
+    fun detach(viewer: Any, botId: String) {
+        var toCancel: Job? = null
+        synchronized(lock) {
+            val entry = entries[botId] ?: return
+            if (!entry.viewers.remove(viewer)) return
+            if (entry.viewers.isEmpty()) {
+                entry.generation++
+                toCancel = entry.job
+                entry.job = null
+                if (_states.value[botId] == null && entry.nextPollAtMs == Long.MIN_VALUE) {
+                    entries.remove(botId)
+                }
+            }
+        }
+        toCancel?.cancel()
+    }
+
+    fun clearBot(botId: String) {
+        var toCancel: Job? = null
+        synchronized(lock) {
+            val entry = entries[botId]
+            if (entry != null) {
+                entry.generation++
+                toCancel = entry.job
+                entry.job = null
+                entry.nextPollAtMs = Long.MIN_VALUE
+                if (entry.viewers.isEmpty()) {
+                    entries.remove(botId)
+                }
+            }
+            removeStateLocked(botId)
+        }
+        toCancel?.cancel()
+    }
+
+    fun clear() {
+        val toCancel = mutableListOf<Job>()
+        synchronized(lock) {
+            val iter = entries.values.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                entry.generation++
+                entry.job?.let { toCancel += it }
+                entry.job = null
+                entry.nextPollAtMs = Long.MIN_VALUE
+                if (entry.viewers.isEmpty()) {
+                    iter.remove()
+                }
+            }
+            if (_states.value.isNotEmpty()) {
+                _states.value = emptyMap()
+            }
+        }
+        for (job in toCancel) job.cancel()
+    }
+
+    private fun createPollJob(entry: Entry, gen: Long): Job = scope.launch(start = CoroutineStart.LAZY) {
+        while (isActive) {
+            val now = nowMs()
+            val (from, to) = botSpendTodayRange(now, zoneId())
+            val initialWaitMs = synchronized(lock) {
+                if (entry.generation != gen || entry.viewers.isEmpty() || !entry.supported || !entry.online) {
+                    -1L
+                } else {
+                    val priorDay = _states.value[entry.botId]?.dayStartMs
+                    if (priorDay != null && priorDay != from) {
+                        removeStateLocked(entry.botId)
+                        entry.nextPollAtMs = Long.MIN_VALUE
+                    }
+                    val nextAt = entry.nextPollAtMs
+                    if (nextAt != Long.MIN_VALUE && now < nextAt && nextAt - now <= pollIntervalMs) {
+                        minOf(nextAt - now, (to - now).coerceAtLeast(1L))
+                    } else {
+                        0L
+                    }
+                }
+            }
+            if (initialWaitMs < 0L) break
+            if (initialWaitMs > 0L) {
+                delay(initialWaitMs)
+                continue
+            }
+
+            val result = try {
+                fetch(entry.botId, from, to)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+
+            val afterNow = nowMs()
+            val (afterFrom, afterTo) = botSpendTodayRange(afterNow, zoneId())
+            val waitMs = synchronized(lock) {
+                if (entry.generation != gen || entry.viewers.isEmpty() || !entry.supported || !entry.online) {
+                    -1L
+                } else if (afterFrom != from) {
+                    removeStateLocked(entry.botId)
+                    entry.nextPollAtMs = Long.MIN_VALUE
+                    0L
+                } else {
+                    result.onSuccess { fetched ->
+                        if (fetched != null) {
+                            putStateLocked(
+                                BotSpendDisplayState(
+                                    hostId = hostId,
+                                    botId = entry.botId,
+                                    dayStartMs = from,
+                                    spend = fetched,
+                                ),
+                            )
+                        }
+                    }
+                    val nextDelay = if (afterNow < afterTo) {
+                        minOf(pollIntervalMs, afterTo - afterNow)
+                    } else {
+                        pollIntervalMs
+                    }.coerceAtLeast(1L)
+                    entry.nextPollAtMs = afterNow + nextDelay
+                    nextDelay
+                }
+            }
+            if (waitMs < 0L) break
+            if (waitMs > 0L) {
+                delay(waitMs)
             }
         }
     }
 
-    fun stop() {
-        generation++
-        job?.cancel()
-        job = null
+    private fun putStateLocked(state: BotSpendDisplayState) {
+        val current = _states.value
+        if (current[state.botId] == state) return
+        _states.value = current + (state.botId to state)
+    }
+
+    private fun removeStateLocked(botId: String) {
+        val current = _states.value
+        if (botId !in current) return
+        _states.value = current - botId
     }
 }
 
@@ -279,35 +416,33 @@ internal fun rememberBotTodaySpendDisplay(
     isOnline: Boolean,
 ): BotSpendDisplay {
     val langVersion = LocalLanguageVersion.current
-    val scope = rememberCoroutineScope()
-    val controller = remember { BotSpendPollController() }
-    val displayState by controller.state.collectAsState()
-    val appState by app.state.collectAsState()
+    val viewer = remember { Any() }
+    val displayState by host.botSpendPolls.states.collectSliceAsState(host, botId) { it[botId] }
+    val knownHosts by app.state.collectSliceAsState { it.hosts }
 
     val supported = hostState.supportsBotWorkSpend
-    LifecycleResumeEffect(host.id, botId, isOnline, supported) {
-        controller.start(
-            scope = scope,
-            hostId = host.id,
+    LifecycleResumeEffect(host, botId, isOnline, supported) {
+        host.botSpendPolls.attach(
+            viewer = viewer,
             botId = botId,
             supported = supported,
             online = isOnline,
-            fetch = { from, to -> host.botSpend(botId, from, to) },
         )
         onPauseOrDispose {
-            controller.stop()
+            host.botSpendPolls.detach(viewer = viewer, botId = botId)
         }
     }
 
     if (!supported) return BotSpendDisplay.EMPTY
+    val todayStart = host.botSpendPolls.todayStartMs()
     val spend = displayState
-        .takeIf { it.hostId == host.id && it.botId == botId }
+        ?.takeIf { it.hostId == host.id && it.botId == botId && it.dayStartMs == todayStart }
         ?.spend
         ?: return BotSpendDisplay.EMPTY
 
-    val knownHostNames = remember(appState.hosts, hostState.id, hostState.name) {
+    val knownHostNames = remember(knownHosts, hostState.id, hostState.name) {
         buildMap {
-            for (h in appState.hosts) {
+            for (h in knownHosts) {
                 val name = h.state.value.name
                 if (name.isNotBlank()) put(h.id, name)
             }

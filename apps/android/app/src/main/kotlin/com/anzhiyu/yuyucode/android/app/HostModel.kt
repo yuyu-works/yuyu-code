@@ -42,6 +42,7 @@ import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
 import com.anzhiyu.yuyucode.android.system.LiveUpdateReducer
 import com.anzhiyu.yuyucode.android.system.ApprovalGate
 import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
+import com.anzhiyu.yuyucode.android.ui.bots.BotSpendPollRegistry
 import com.anzhiyu.yuyucode.android.ui.bots.isAskedInAnotherBotsChat
 import com.anzhiyu.yuyucode.android.ui.bots.isBotRequestAwaitingApproval
 import com.anzhiyu.yuyucode.android.ui.common.BotAvatarFetchResult
@@ -1364,6 +1365,13 @@ class HostModel(
     )
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     val sessionWatches = SessionWatchCoordinator(client, scope)
+    /** Shared per-Bot daily spend poller so multiple visible surfaces share one poll loop. */
+    internal val botSpendPolls = BotSpendPollRegistry(
+        scope = scope,
+        hostId = id,
+        fetch = { botId, from, to -> botSpend(botId, from, to) },
+        nowMs = nowMs,
+    )
     private val hostCache = HostCache()
     private val readAhead: ThreadReadAhead? = deviceCache?.let { cache ->
         val snapshotClient = HostClient(channel)
@@ -2536,11 +2544,13 @@ class HostModel(
                     persistLists()
                 }
                 val canReorder = QUEUE_REORDER_FEATURE in msg.features
+                val supportsWorkSpend = BOT_WORK_SPEND_FEATURE in msg.features
+                if (!supportsWorkSpend) botSpendPolls.clear()
                 _state.update { cur ->
                     cur.copy(
                         supportsQueueReorder = canReorder,
                         supportsBrowserControl = BROWSER_CONTROL_FEATURE in msg.features,
-                        supportsBotWorkSpend = BOT_WORK_SPEND_FEATURE in msg.features,
+                        supportsBotWorkSpend = supportsWorkSpend,
                     )
                 }
             }
@@ -2591,6 +2601,7 @@ class HostModel(
                     lastReportedShownIds = null
                     disposeAllSessionModels()
                     sessionOutputsCache.clear()
+                    botSpendPolls.clear()
                     _state.update {
                         it.copy(
                             supportsQueueReorder = false,
@@ -6247,6 +6258,7 @@ class HostModel(
             _state.value.bots.firstOrNull { it.id == botId }?.allChats?.forEach { forgetBotComposer(botId, it.id) }
             app?.botRename?.clearBot(this@HostModel, botId)
             evictCachedBotAvatar(botId)
+            botSpendPolls.clearBot(botId)
             hostCache.apply(HostEventMessage.BotRemoved(botId))
             if (removedSessions.isNotEmpty()) {
                 for (sid in removedSessions) {
@@ -7380,6 +7392,7 @@ class HostModel(
             gitWatchTails.clear()
         }
         stopSavingCache()
+        botSpendPolls.clear()
         sessionWatches.disconnected()
         disposeAllSessionModels()
         scope.cancel()

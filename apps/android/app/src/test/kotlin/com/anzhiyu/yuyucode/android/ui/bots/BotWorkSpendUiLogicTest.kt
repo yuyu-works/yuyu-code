@@ -303,141 +303,276 @@ class BotWorkSpendUiLogicTest {
     }
 
     @Test
-    fun `poll controller fetches on open, polls at most once per minute, stops on leave, keeps last value on error, and isolates hosts and Bots`() = runTest {
+    fun `shared poll registry deduplicates concurrent viewers, polls at most once per minute, stops when hidden, keeps last value on error, and isolates hosts and Bots`() = runTest {
         val utc = ZoneId.of("UTC")
         var clockMs = ZonedDateTime.of(2027, 1, 1, 10, 0, 0, 0, utc).toInstant().toEpochMilli()
-        val controller = BotSpendPollController(
+        val firstSpend = BotSpend(chat = SessionSpend(costs = mapOf("USD" to 5.0), tokens = 50_000L))
+        val secondSpend = BotSpend(chat = SessionSpend(costs = mapOf("USD" to 7.5), tokens = 75_000L))
+        val thirdSpend = BotSpend(chat = SessionSpend(costs = mapOf("USD" to 9.25), tokens = 92_000L))
+        val botBSpend = BotSpend(work = SessionSpend(costs = mapOf("USD" to 2.0), tokens = 20_000L))
+        val slowBotA = CompletableDeferred<Result<BotSpend?>>()
+        var b1Attempts = 0
+        var otherBotCalls = 0
+        val registry = BotSpendPollRegistry(
+            scope = this,
+            hostId = "h1",
+            fetch = { botId, _, _ ->
+                when (botId) {
+                    "b1" -> {
+                        b1Attempts++
+                        when (b1Attempts) {
+                            1 -> Result.success(firstSpend)
+                            2 -> Result.failure(RuntimeException("temporary offline"))
+                            3 -> Result.success(secondSpend)
+                            else -> Result.success(thirdSpend)
+                        }
+                    }
+                    "bA" -> slowBotA.await()
+                    "bB" -> Result.success(botBSpend)
+                    else -> {
+                        otherBotCalls++
+                        Result.success(BotSpend.EMPTY)
+                    }
+                }
+            },
             pollIntervalMs = 60_000L,
             nowMs = { clockMs },
             zoneId = { utc },
         )
 
+        val pageViewer = Any()
+        val sheetViewer = Any()
+
         // Unsupported host never issues a fetch.
-        var calls = 0
-        controller.start(this, hostId = "h1", botId = "b1", supported = false, online = true) { _, _ ->
-            calls++
-            Result.success(BotSpend.EMPTY)
-        }
+        registry.attach(pageViewer, botId = "unsupported", supported = false, online = true)
         runCurrent()
-        assertEquals(0, calls)
-        assertNull(controller.state.value.spend)
+        assertEquals(0, otherBotCalls)
+        assertNull(registry.stateOf("unsupported"))
+        registry.detach(pageViewer, botId = "unsupported")
 
-        // Supported online host fetches immediately and at most once per minute; errors keep last reading.
-        val firstSpend = BotSpend(chat = SessionSpend(costs = mapOf("USD" to 5.0), tokens = 50_000L))
-        val secondSpend = BotSpend(chat = SessionSpend(costs = mapOf("USD" to 7.5), tokens = 75_000L))
-        var attempt = 0
-        controller.start(this, hostId = "h1", botId = "b1", supported = true, online = true) { _, _ ->
-            attempt++
-            when (attempt) {
-                1 -> Result.success(firstSpend)
-                2 -> Result.failure(RuntimeException("temporary offline"))
-                else -> Result.success(secondSpend)
-            }
-        }
+        // Two concurrent viewers (BotPageScreen + BotColumnSheet) share one poll loop: only 1 fetch fires.
+        registry.attach(pageViewer, botId = "b1", supported = true, online = true)
+        registry.attach(sheetViewer, botId = "b1", supported = true, online = true)
         runCurrent()
-        assertEquals(1, attempt)
-        assertEquals(firstSpend, controller.state.value.spend)
+        assertEquals(1, b1Attempts)
+        assertEquals(firstSpend, registry.stateOf("b1")?.spend)
 
-        // Before 60s elapses, no second request fires.
+        // Before 60s elapses, no second request fires even with both surfaces visible.
         clockMs += 59_000L
         advanceTimeBy(59_000L)
         runCurrent()
-        assertEquals(1, attempt)
+        assertEquals(1, b1Attempts)
 
-        // At 60s, second request fails silently and preserves firstSpend.
+        // At 60s, a single shared request runs (fails silently and preserves firstSpend for both).
         clockMs += 1_000L
         advanceTimeBy(1_000L)
         runCurrent()
-        assertEquals(2, attempt)
-        assertEquals(firstSpend, controller.state.value.spend)
+        assertEquals(2, b1Attempts)
+        assertEquals(firstSpend, registry.stateOf("b1")?.spend)
 
-        // At 120s, third request succeeds and updates the value.
-        clockMs += 60_000L
-        advanceTimeBy(60_000L)
+        // Closing one surface while the other remains visible keeps the shared loop alive without extra fetches.
+        registry.detach(sheetViewer, botId = "b1")
+        clockMs += 30_000L
+        advanceTimeBy(30_000L)
         runCurrent()
-        assertEquals(3, attempt)
-        assertEquals(secondSpend, controller.state.value.spend)
+        assertEquals(2, b1Attempts)
 
-        // Going offline stops polling while keeping the same Bot's reading for today.
-        controller.start(this, hostId = "h1", botId = "b1", supported = true, online = false) { _, _ ->
-            attempt++
-            Result.success(BotSpend.EMPTY)
-        }
-        clockMs += 120_000L
-        advanceTimeBy(120_000L)
+        // At 120s, the remaining viewer still gets the 1/min update.
+        clockMs += 30_000L
+        advanceTimeBy(30_000L)
         runCurrent()
-        assertEquals(3, attempt)
-        assertEquals(secondSpend, controller.state.value.spend)
+        assertEquals(3, b1Attempts)
+        assertEquals(secondSpend, registry.stateOf("b1")?.spend)
 
-        // Switching Bot immediately clears prior Bot's data and rejects late replies from the previous Bot.
-        val slowBotA = CompletableDeferred<Result<BotSpend?>>()
-        val botBSpend = BotSpend(work = SessionSpend(costs = mapOf("USD" to 2.0), tokens = 20_000L))
-        controller.start(this, hostId = "h1", botId = "bA", supported = true, online = true) { _, _ ->
-            slowBotA.await()
-        }
+        // Leaving the last visible surface stops polling immediately.
+        registry.detach(pageViewer, botId = "b1")
+        clockMs += 20_000L
+        advanceTimeBy(20_000L)
         runCurrent()
-        assertNull(controller.state.value.spend)
+        assertEquals(3, b1Attempts)
 
-        controller.start(this, hostId = "h1", botId = "bB", supported = true, online = true) { _, _ ->
-            Result.success(botBSpend)
-        }
+        // Re-opening within the same minute reuses today's cached value and waits the remaining window.
+        registry.attach(sheetViewer, botId = "b1", supported = true, online = true)
         runCurrent()
-        assertEquals("bB", controller.state.value.botId)
-        assertEquals(botBSpend, controller.state.value.spend)
+        assertEquals(3, b1Attempts)
+        assertEquals(secondSpend, registry.stateOf("b1")?.spend)
 
-        // Late completion from bA cannot leak into bB.
-        slowBotA.complete(Result.success(firstSpend))
+        clockMs += 39_000L
+        advanceTimeBy(39_000L)
         runCurrent()
-        assertEquals("bB", controller.state.value.botId)
-        assertEquals(botBSpend, controller.state.value.spend)
+        assertEquals(3, b1Attempts)
 
-        // Switching computer clears state immediately.
-        val slowHost2 = CompletableDeferred<Result<BotSpend?>>()
-        controller.start(this, hostId = "h2", botId = "bB", supported = true, online = true) { _, _ ->
-            slowHost2.await()
-        }
-        assertEquals("h2", controller.state.value.hostId)
-        assertNull(controller.state.value.spend)
+        clockMs += 1_000L
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(4, b1Attempts)
+        assertEquals(thirdSpend, registry.stateOf("b1")?.spend)
 
-        // Leaving the page stops polling cleanly even with an in-flight request.
-        controller.stop()
-        slowHost2.complete(Result.success(firstSpend))
+        // Going offline stops polling while keeping today's reading.
+        registry.attach(sheetViewer, botId = "b1", supported = true, online = false)
+        clockMs += 180_000L
         advanceTimeBy(180_000L)
         runCurrent()
-        assertNull(controller.state.value.spend)
-    }
+        assertEquals(4, b1Attempts)
+        assertEquals(thirdSpend, registry.stateOf("b1")?.spend)
+        registry.detach(sheetViewer, botId = "b1")
 
-    @Test
-    fun `poll controller clears yesterday spend after local midnight`() = runTest {
-        val utc = ZoneId.of("UTC")
-        var clockMs = ZonedDateTime.of(2027, 1, 1, 23, 59, 45, 0, utc).toInstant().toEpochMilli()
-        val controller = BotSpendPollController(
+        // Separate Bots on the same host stay isolated; cancelling bA never leaks into bB or bA.
+        registry.attach(pageViewer, botId = "bA", supported = true, online = true)
+        registry.attach(sheetViewer, botId = "bB", supported = true, online = true)
+        runCurrent()
+        assertNull(registry.stateOf("bA"))
+        assertEquals(botBSpend, registry.stateOf("bB")?.spend)
+
+        registry.detach(pageViewer, botId = "bA")
+        slowBotA.complete(Result.success(firstSpend))
+        runCurrent()
+        assertNull(registry.stateOf("bA"))
+        assertEquals(botBSpend, registry.stateOf("bB")?.spend)
+        registry.detach(sheetViewer, botId = "bB")
+
+        // Separate host registries never leak state across computers.
+        val host2Registry = BotSpendPollRegistry(
+            scope = this,
+            hostId = "h2",
+            fetch = { _, _, _ -> Result.success(BotSpend.EMPTY) },
             pollIntervalMs = 60_000L,
             nowMs = { clockMs },
             zoneId = { utc },
         )
+        assertNull(host2Registry.stateOf("bB"))
+
+        // While invisible, advancing time triggers no further requests.
+        clockMs += 180_000L
+        advanceTimeBy(180_000L)
+        runCurrent()
+        assertEquals(4, b1Attempts)
+        registry.clear()
+        host2Registry.clear()
+    }
+
+    @Test
+    fun `shared poll registry clears yesterday spend after local midnight while active and while idle`() = runTest {
+        val utc = ZoneId.of("UTC")
+        var clockMs = ZonedDateTime.of(2027, 1, 1, 23, 59, 45, 0, utc).toInstant().toEpochMilli()
         val yesterdaySpend = BotSpend(chat = SessionSpend(costs = mapOf("USD" to 9.0), tokens = 90_000L))
+        val day2Spend = BotSpend(chat = SessionSpend(costs = mapOf("USD" to 3.0), tokens = 30_000L))
         val seenRanges = mutableListOf<Pair<Long, Long>>()
-        controller.start(this, hostId = "h1", botId = "b1", supported = true, online = true) { from, to ->
-            seenRanges += from to to
-            if (seenRanges.size == 1) {
-                Result.success(yesterdaySpend)
-            } else {
-                Result.failure(RuntimeException("midnight transient error"))
-            }
-        }
+        val registry = BotSpendPollRegistry(
+            scope = this,
+            hostId = "h1",
+            fetch = { _, from, to ->
+                seenRanges += from to to
+                when (seenRanges.size) {
+                    1 -> Result.success(yesterdaySpend)
+                    2 -> Result.failure(RuntimeException("midnight transient error"))
+                    3 -> Result.success(day2Spend)
+                    else -> Result.success(BotSpend.EMPTY)
+                }
+            },
+            pollIntervalMs = 60_000L,
+            nowMs = { clockMs },
+            zoneId = { utc },
+        )
+        val viewer = Any()
+        registry.attach(viewer, botId = "b1", supported = true, online = true)
         runCurrent()
         assertEquals(1, seenRanges.size)
-        assertEquals(yesterdaySpend, controller.state.value.spend)
+        assertEquals(yesterdaySpend, registry.stateOf("b1")?.spend)
 
-        // Advance 15 seconds across midnight; controller wakes up, clears yesterday's spend, and queries the new day.
+        // Advance 15 seconds across midnight while active; clears yesterday's spend and queries the new day.
         clockMs += 15_000L
         advanceTimeBy(15_000L)
         runCurrent()
         assertEquals(2, seenRanges.size)
         assertEquals(seenRanges[0].second, seenRanges[1].first)
-        assertNull(controller.state.value.spend)
-        controller.stop()
+        assertNull(registry.stateOf("b1"))
+
+        // Next minute succeeds on day 2, then viewer leaves before the following midnight.
+        clockMs += 60_000L
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(3, seenRanges.size)
+        assertEquals(day2Spend, registry.stateOf("b1")?.spend)
+        registry.detach(viewer, botId = "b1")
+
+        // Crossing midnight while no viewer is visible clears stale spend immediately on reopen even offline.
+        clockMs = ZonedDateTime.of(2027, 1, 3, 0, 5, 0, 0, utc).toInstant().toEpochMilli()
+        registry.attach(viewer, botId = "b1", supported = true, online = false)
+        assertNull(registry.stateOf("b1"))
+        assertEquals(3, seenRanges.size)
+
+        // Coming back online queries day 3 immediately.
+        registry.attach(viewer, botId = "b1", supported = true, online = true)
+        runCurrent()
+        assertEquals(4, seenRanges.size)
+        assertEquals(seenRanges[2].second, seenRanges[3].first)
+        registry.detach(viewer, botId = "b1")
+        registry.clear()
+    }
+
+    @Test
+    fun `HostModel shares BotSpendPollRegistry across concurrent viewers and clears on removal`() = runTest {
+        var clockMs = ZonedDateTime.of(2027, 1, 1, 12, 0, 0, 0, ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val channel = FixtureChannel(
+            features = setOf(BOT_WORK_SPEND_FEATURE),
+            fallback = { _, _ -> JsonNull },
+        )
+        channel.respondJson("host.info", """{"name":"Studio","version":"0.2.21","system":"macOS"}""")
+        channel.respondJson("agents.list", "[]")
+        channel.respondJson("agents.options", "[]")
+        channel.respondJson("projects.list", "[]")
+        channel.respondJson("sessions.list", "[]")
+        channel.respondJson("tasks.list", "[]")
+        channel.respondJson("bots.list", """{"bots":[],"requests":[],"channels":[]}""")
+        channel.respondJson(
+            "bots.spend",
+            """{"chat":{"costs":{"USD":4.5},"tokens":45000,"unpricedTokens":0},"work":{"costs":{},"tokens":0,"unpricedTokens":0},"missingHosts":[]}""",
+        )
+
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 7 }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+            nowMs = { clockMs },
+        )
+        try {
+            runCurrent()
+            assertTrue(host.state.value.supportsBotWorkSpend)
+            channel.clearRecorded()
+
+            val pageViewer = Any()
+            val sheetViewer = Any()
+            host.botSpendPolls.attach(pageViewer, botId = "b1", supported = true, online = true)
+            host.botSpendPolls.attach(sheetViewer, botId = "b1", supported = true, online = true)
+            runCurrent()
+            assertEquals(1, channel.recorded.count { it.method == "bots.spend" })
+            assertEquals(4.5, host.botSpendPolls.stateOf("b1")?.spend?.chat?.costs?.get("USD"))
+
+            clockMs += 60_000L
+            advanceTimeBy(60_000L)
+            runCurrent()
+            assertEquals(2, channel.recorded.count { it.method == "bots.spend" })
+
+            host.botSpendPolls.detach(sheetViewer, botId = "b1")
+            clockMs += 60_000L
+            advanceTimeBy(60_000L)
+            runCurrent()
+            assertEquals(3, channel.recorded.count { it.method == "bots.spend" })
+
+            host.botSpendPolls.detach(pageViewer, botId = "b1")
+            clockMs += 180_000L
+            advanceTimeBy(180_000L)
+            runCurrent()
+            assertEquals(3, channel.recorded.count { it.method == "bots.spend" })
+
+            host.handleChannelMessage(ChannelMessage.Closing(ClosingReason.REMOVED))
+            assertFalse(host.state.value.supportsBotWorkSpend)
+            assertNull(host.botSpendPolls.stateOf("b1"))
+        } finally {
+            host.stop()
+        }
     }
 
     @Test
