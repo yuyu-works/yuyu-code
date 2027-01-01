@@ -37,6 +37,18 @@ const offer = (id: number, change = {}) =>
     ),
   )
 describe('rd/clip', () => {
+  it('offers a storage-only image without a control marker', () => {
+    const aim = vi.fn()
+    const write = vi.fn(async (_bytes: Uint8Array) => {})
+    const link = new ClipTransfer({ aim, write, image: async () => {} })
+    try {
+      link.offer(png, false)
+      expect(write).toHaveBeenCalledWith(offer(2))
+      expect(aim).not.toHaveBeenCalled()
+    } finally {
+      link.close()
+    }
+  })
   it('wraps host offers from the last even number to two', () => {
     const host = new ClipTransfer({ write: async () => {}, image: async () => {} })
     try {

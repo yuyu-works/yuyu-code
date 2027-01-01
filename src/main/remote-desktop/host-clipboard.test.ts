@@ -55,6 +55,7 @@ function lane() {
     port,
     connected: connected.promise,
     written,
+    disconnect: () => listener({ type: 'lane.close' }),
     push: (data: Uint8Array) => listener({ type: 'lane.data', data }),
   }
 }
@@ -385,6 +386,41 @@ describe('input following an image paste', () => {
   const click = { kind: 'mouseButton', button: 'left', action: 'down' } as const
   const paste = { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['meta'] }
   const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+  const meta = { kind: 'key', code: 'MetaLeft', action: 'down' } as const
+  const release = { ...meta, action: 'up' } as const
+  const select = { kind: 'key', code: 'KeyA', action: 'press' } as const
+
+  it('releases the paste modifier before a wheel without releasing the caption', async () => {
+    const h = await ready()
+    h.send({ type: 'input', event: meta })
+    const finish = await h.image()
+    const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
+    for (const event of [release, wheel, text, ENTER]) h.send({ type: 'input', event })
+    expect(h.inputs()).toEqual([meta, release, wheel])
+    finish()
+    await advance(200)
+    expect(h.inputs()).toEqual([meta, release, wheel, paste, text, ENTER])
+  })
+
+  it.each(['paste', 'clip close'])(
+    'orders a modifier release behind a queued shortcut on %s',
+    async (why) => {
+      const h = await ready()
+      h.send({ type: 'input', event: meta })
+      const finish = await h.image()
+      h.send({ type: 'input', event: select })
+      h.send({ type: 'input', event: release })
+      expect(h.inputs()).toEqual([meta])
+      if (why === 'clip close') h.clip.disconnect()
+      else finish()
+      await advance(200)
+      const expected = why === 'clip close' ? [meta, release] : [meta, paste, select, release]
+      expect(h.inputs()).toEqual(expected)
+      expect([...h.service['viewers'].get('one')!.pressedKeys]).toEqual([])
+      h.send({ type: 'input', event: ENTER })
+      expect(h.inputs()).toEqual([...expected, ENTER])
+    },
+  )
 
   it('remembers an offer declined before the new route is acknowledged', async () => {
     const h = await ready()

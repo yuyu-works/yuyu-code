@@ -3781,29 +3781,80 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     return { ...t, selection, files, sent, lock, paste, offer, accept, transfers }
   }
 
-  async function readingPicture(desktop: boolean) {
+  async function readingPicture(desktop: boolean, modifier?: 'MetaLeft' | 'ControlLeft') {
+    const frames: Uint8Array[] = []
     const device = desktop ? await fileSession() : undefined
     const t = device ?? (await paintedSession())
     if (device) device.files.mockResolvedValueOnce(null)
     else {
       t.control(imageSharing)
-      t.fake.handle.writeClip = async () => {}
+      t.fake.handle.writeClip = async (_, data) => {
+        frames.push(data)
+      }
       t.fake.emit({ type: 'clip', viewerId: 'v', open: true })
     }
     const read = Promise.withResolvers<ArrayBuffer>()
     const bytes = Uint8Array.from(Buffer.from('ffd8ffc0000b080001000201011100ffd9', 'hex'))
     const file = new File([bytes], 'shot.jpg', { type: 'image/jpeg' })
     vi.spyOn(file, 'arrayBuffer').mockReturnValue(read.promise)
+    if (modifier) sendRemoteDesktopInput('pointer', { kind: 'key', code: modifier, action: 'down' })
     pasteIntoRemoteDesktop('pointer', '', [file])
     const sent = () =>
       t.fake.sent.filter((m) => m.type === 'clipboard.target' || m.type === 'input')
     return {
       ...t,
       sent,
+      frames,
       finish: () => read.resolve(bytes.buffer),
       fail: () => read.reject(Error('read')),
     }
   }
+
+  it.each(['ControlLeft', 'MetaLeft'] as const)(
+    'releases %s before scrolling during an image read',
+    async (code) => {
+      const down = { kind: 'key', code, action: 'down' } as const
+      const up = { ...down, action: 'up' } as const
+      const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
+      const t = await readingPicture(code === 'MetaLeft', code)
+      for (const event of [up, wheel, enter]) sendRemoteDesktopInput('pointer', event)
+      expect(t.inputs()).toEqual([down, up, wheel])
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent().slice(-2)).toEqual([
+        { type: 'clipboard.target', id: 1 },
+        { type: 'input', event: enter },
+      ])
+    },
+  )
+
+  it.each(['read', 'clip close'])(
+    'keeps the modifier down for a queued A until %s',
+    async (why) => {
+      const down = { kind: 'key', code: 'MetaLeft', action: 'down' } as const
+      const up = { ...down, action: 'up' } as const
+      const a = { ...down, code: 'KeyA', action: 'press' } as const
+      const t = await readingPicture(false, down.code)
+      sendRemoteDesktopInput('pointer', a)
+      sendRemoteDesktopInput('pointer', up)
+      expect(t.inputs()).toEqual([down])
+      if (why === 'clip close') t.fake.emit({ type: 'clip', viewerId: 'v', open: false })
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual(why === 'clip close' ? [down, up] : [down, a, up])
+    },
+  )
+
+  it('sends a fresh draft immediately after clicking away during an image read', async () => {
+    const t = await readingPicture(false)
+    const text = { kind: 'text', text: 'new draft' } as const
+    for (const event of [click, text, enter]) sendRemoteDesktopInput('pointer', event)
+    expect(t.inputs()).toEqual([click, text, enter])
+    t.finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.sent().some((m) => m.type === 'clipboard.target')).toBe(false)
+    expect(t.frames[0]?.[3]).toBe(0)
+  })
 
   it.each(['desktop', 'web'])(
     'sends the image marker before keys during a slow %s read',

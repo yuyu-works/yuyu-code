@@ -88,6 +88,8 @@ export class ImagePaste {
   }
 
   wait(event?: RemoteDesktopInputEvent): boolean {
+    // The paste modifier may already be down. Release it before a wheel can use it.
+    if (event?.kind === 'key' && event.action === 'up') return this.waiting || !!this.before
     if (event?.kind === 'mouseButton') {
       if (event.action !== 'up') {
         this.previous?.wait(event)
@@ -111,11 +113,12 @@ export class ImagePaste {
   }
 
   allows(event?: RemoteDesktopInputEvent): boolean {
+    // Losing just the clipboard lane does not release keys on the control lane.
+    if (event?.kind === 'key' && event.action === 'up') return true
     if (this.discarded) return false
     if (event?.kind === 'mouseButton' && event.action !== 'up') this.failed = false
     if (!this.failed || !event || (event.kind !== 'key' && event.kind !== 'text')) return true
     if (event.kind === 'key') {
-      if (event.action === 'up') return true
       if (event.code === 'Enter' || event.code === 'NumpadEnter') this.cut = true
     }
     return !this.cut

@@ -52,17 +52,20 @@ class ImageRead {
   }, 1_000)
   expired = false
   marked = false
-  waiting = false
+  discarded = false
+  constructor(public waiting: boolean) {}
   private cut = false
 
   allows(event: RemoteDesktopInputEvent): boolean {
+    if (event.kind === 'key' && event.action === 'up') return true
+    if (this.discarded) return false
     if (this.marked) return true
     if (event.kind === 'mouseButton') {
-      this.cut = false
+      // Events after the click belong to a new draft.
+      if (event.action !== 'up') this.marked = true
       return true
     }
     if (event.kind === 'key') {
-      if (event.action === 'up') return true
       if (event.code === 'Enter' || event.code === 'NumpadEnter') this.cut = true
     }
     return !this.cut
@@ -120,7 +123,13 @@ export class ViewerClipboard {
   noteInput(event: RemoteDesktopInputEvent): void {
     if (this.localImage) {
       if (event.kind === 'key' || event.kind === 'text') return
-      if (event.kind === 'mouseButton' && event.action !== 'up') this.localImage.stop.resolve()
+      if (event.kind === 'mouseButton' && event.action !== 'up') {
+        this.localImage.stop.resolve()
+        if (!this.localImage.waiting) {
+          this.localImage = undefined
+          this.pasting = null
+        }
+      }
     }
     if (
       event.kind === 'text' ||
@@ -136,7 +145,9 @@ export class ViewerClipboard {
     if (!pending) return send()
     const image = this.localImage
     if (!image) return pending.then(send)
-    if (event.kind === 'key' || event.kind === 'text') image.waiting = true
+    if (event.kind === 'key' && event.action === 'up') {
+      if (!image.waiting) return send()
+    } else if (event.kind === 'key' || event.kind === 'text') image.waiting = true
     else if (event.kind !== 'mouseButton' || !image.waiting) return send()
     return pending.then(() => {
       if (image.allows(event)) return send()
@@ -244,7 +255,13 @@ export class ViewerClipboard {
     this.files = undefined
     this.link = undefined
     this.laneId = undefined
-    if (this.localImage) this.cancelInput()
+    if (this.localImage) {
+      // A replacement clipboard lane alone leaves the control generation intact.
+      this.localImage.discarded = true
+      this.localImage.stop.resolve()
+      this.localImage = undefined
+      this.pasting = null
+    }
     this.reading++
     this.writes++
     this.pace = new ClipPace()
@@ -371,7 +388,7 @@ export class ViewerClipboard {
     }
     const before = this.pasting
     const link = this.link
-    const local = !text && image && shares && link ? new ImageRead() : undefined
+    const local = !text && image && shares && link ? new ImageRead(!!before) : undefined
     this.localImage = local
     const files = eventFiles && this.files
     // Only a paste with no event items can use the system file list on its own.

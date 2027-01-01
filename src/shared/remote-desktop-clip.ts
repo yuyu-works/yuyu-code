@@ -247,7 +247,7 @@ export class ClipTransfer {
       this.options.aim?.(id)
       return id
     }
-    this.startImage(item, true)
+    this.startImage(item, paste)
     return this.outgoing === item ? id : undefined
   }
   private startImage(item: Transfer, aim: boolean): void {

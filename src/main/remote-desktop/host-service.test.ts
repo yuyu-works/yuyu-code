@@ -10885,6 +10885,27 @@ describe('input and cursor copies across the desktop bridge', () => {
     await vi.waitFor(() => expect(s.notices).toContainEqual({ kind: 'stored' }))
     expect(pasteKeys(s)).toHaveLength(0)
   })
+  it('stores the picture after clicking away during the read and sends the new draft', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    const read = Promise.withResolvers<ArrayBuffer>()
+    const picture = s.client.pasteImage({ size: sample().length, arrayBuffer: () => read.promise })
+    const text = { type: 'input', event: { kind: 'text', text: 'new draft' } } as const
+    for (const message of [down, up, text, key]) {
+      s.client.noteInput(message.event)
+      void s.client.afterPaste(message.event, () => {
+        s.viewer.write(message)
+      })
+    }
+    await s.viewer.readUp(1_000)
+    expect(s.inputs()).toEqual([down, up, text, key])
+    read.resolve(sample().buffer)
+    await picture
+    await vi.waitFor(() => expect(s.notices).toContainEqual({ kind: 'stored' }))
+    expect(s.images).toEqual([sample()])
+    expect(s.outbound.some((data) => Buffer.from(data).includes('clipboard.target'))).toBe(false)
+    expect(s.inputs()).toEqual([down, up, text, key])
+  })
   it('invalidates a late image when focus leaves before the ordered cancel', async () => {
     const s = await setup()
     const hold = await holdChunk(s)
