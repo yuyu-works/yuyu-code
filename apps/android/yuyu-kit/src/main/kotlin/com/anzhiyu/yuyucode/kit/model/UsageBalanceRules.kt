@@ -111,7 +111,7 @@ internal fun balancePage(
         val amounts = linkedMapOf<String, Double>()
         for (m in readings) {
             val currency = m.currency ?: continue
-            val amount = if (keys) m.left.takeIf { m.kind == "quota" } else m.amount
+            val amount = if (keys) m.left else m.amount
             if (amount != null && amount >= 0) amounts[currency] = (amounts[currency] ?: 0.0) + amount
         }
         return amounts.map { CurrencySum(it.key, floor(it.value * 100 + .5) / 100) }

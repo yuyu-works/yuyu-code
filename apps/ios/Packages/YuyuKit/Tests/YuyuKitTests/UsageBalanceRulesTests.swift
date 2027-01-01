@@ -40,7 +40,7 @@ import Testing
     let key = try JSONDecoder().decode(HostProviderBalance.self, from: Data(json.utf8))
     let provider = UsagePageRules.Provider(id: "key", local: false, reader: "new-api", balance: key)
     #expect(key.scope == "key")
-    #expect(UsagePageRules.balancePage([provider]).title.sums == nil)
+    #expect(UsagePageRules.balancePage([provider]).title.sums == [.init(currency: "CNY", amount: 12)])
     let reading = UsagePageRules.money(provider)
     #expect(reading.left == 12 && reading.limit == nil && reading.amount == nil)
     let wallet = UsagePageRules.Provider(
