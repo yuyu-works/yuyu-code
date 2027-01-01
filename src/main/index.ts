@@ -1641,6 +1641,7 @@ async function start(): Promise<void> {
     isScreenLocked: () =>
       resolveScreenLocked({ screenLocked, suspended, lockedAt }, hostSystem.isScreenLocked),
     socketDir: join(nativePluginsDir, '.sockets'),
+    dataDir: userDataPath,
     log: createLogger('remote-desktop'),
   })
   remoteDesktopRef = remoteDesktop

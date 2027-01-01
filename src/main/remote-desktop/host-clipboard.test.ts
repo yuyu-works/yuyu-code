@@ -9,6 +9,7 @@ import {
   RemoteDesktopControlDecoder,
   type RemoteDesktopHostToPluginControl,
   type RemoteDesktopHostToViewerControl,
+  type RemoteDesktopInputEvent,
   type RemoteDesktopPluginToHostControl,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
@@ -54,6 +55,7 @@ function lane() {
     port,
     connected: connected.promise,
     written,
+    disconnect: () => listener({ type: 'lane.close' }),
     push: (data: Uint8Array) => listener({ type: 'lane.data', data }),
   }
 }
@@ -193,6 +195,12 @@ async function connect({
 }
 
 const ENTER = { kind: 'key', code: 'Enter', action: 'press' } as const
+const COPY: Extract<RemoteDesktopInputEvent, { kind: 'key' }> = {
+  kind: 'key',
+  code: 'KeyC',
+  action: 'down',
+  modifiers: ['meta'],
+}
 const pasteOf = (text: string) => clipboardParts(0, text, true)[0]!
 
 async function privacyClipboard(onPaste?: () => void) {
@@ -263,9 +271,11 @@ async function privacyClipboard(onPaste?: () => void) {
     const reports = messages().filter((m) => m.type === 'privacy.changed')
     expect(reports.at(-1)).toMatchObject({ state })
   }
-  function picture(seq = 1, locked = false) {
-    s.fromEngine({ type: 'capture.paused', reason: locked ? 'locked' : 'unlocked' })
-    s.fromEngine({ type: 'capture.resumed', seq, locked })
+  function picture(seq = 1, locked = false, restart = true) {
+    if (restart) {
+      s.fromEngine({ type: 'capture.paused', reason: locked ? 'locked' : 'unlocked' })
+      s.fromEngine({ type: 'capture.resumed', seq, locked })
+    }
     const frame = encodeRemoteDesktopVideoFrame({
       kind: 'jpeg',
       seq,
@@ -281,8 +291,7 @@ async function privacyClipboard(onPaste?: () => void) {
     expect(video.written.at(-1)).toEqual(frame)
   }
   const ack = (seq = 1) => s.send({ type: 'video.ack', seq })
-  const pressCopy = () =>
-    s.send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'press' } })
+  const pressCopy = () => s.send({ type: 'input', event: { ...COPY, action: 'press' } })
   const expected: string[] = []
   async function copy(text: string, shared = true) {
     await advance()
@@ -355,10 +364,437 @@ async function privacyClipboard(onPaste?: () => void) {
     inputs: s.inputs,
     send: s.send,
     image,
+    images,
+    clip,
+    offer,
+    png,
+    clipboard: s.clipboard,
+    changed: () => stamp++,
     blocked,
     shared,
   }
 }
+
+describe('input following an image paste', () => {
+  async function ready() {
+    const h = await privacyClipboard()
+    h.picture()
+    h.ack()
+    return h
+  }
+  const text = { kind: 'text', text: 'caption' } as const
+  const click = { kind: 'mouseButton', button: 'left', action: 'down' } as const
+  const paste = { kind: 'key', code: 'KeyV', action: 'press', modifiers: ['meta'] }
+  const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+  const meta = { kind: 'key', code: 'MetaLeft', action: 'down' } as const
+  const release = { ...meta, action: 'up' } as const
+  const select = { kind: 'key', code: 'KeyA', action: 'press' } as const
+
+  it('releases the paste modifier before a wheel without releasing the caption', async () => {
+    const h = await ready()
+    h.send({ type: 'input', event: meta })
+    const finish = await h.image()
+    const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
+    for (const event of [release, wheel, text, ENTER]) h.send({ type: 'input', event })
+    expect(h.inputs()).toEqual([meta, release, wheel])
+    finish()
+    await advance(200)
+    expect(h.inputs()).toEqual([meta, release, wheel, paste, text, ENTER])
+  })
+
+  it.each(['paste', 'clip close'])(
+    'orders a modifier release behind a queued shortcut on %s',
+    async (why) => {
+      const h = await ready()
+      h.send({ type: 'input', event: meta })
+      const finish = await h.image()
+      h.send({ type: 'input', event: select })
+      h.send({ type: 'input', event: release })
+      expect(h.inputs()).toEqual([meta])
+      if (why === 'clip close') h.clip.disconnect()
+      else finish()
+      await advance(200)
+      const expected = why === 'clip close' ? [meta, release] : [meta, paste, select, release]
+      expect(h.inputs()).toEqual(expected)
+      expect([...h.service['viewers'].get('one')!.pressedKeys]).toEqual([])
+      h.send({ type: 'input', event: ENTER })
+      expect(h.inputs()).toEqual([...expected, ENTER])
+    },
+  )
+
+  it.each(['success', 'cancel', 'early release', 'queued A'])(
+    'orders releases between consecutive images on %s',
+    async (why) => {
+      const h = await ready()
+      const first = await h.image()
+      const send = (event: RemoteDesktopInputEvent) => h.send({ type: 'input', event })
+      const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
+      send(meta)
+      h.send({ type: 'clipboard.target', id: 3 })
+      if (why === 'early release') send(release)
+      expect(h.inputs()).toEqual([])
+      first()
+      await advance()
+      const header = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))
+      h.clip.push(clipFrame(1, 3, h.png.length, header, true))
+      await advance(200)
+      expect(h.clip.written.at(-1)).toEqual(clipFrame(2, 3))
+      if (why === 'queued A') send(select)
+      if (why !== 'early release') {
+        expect(h.inputs()).toEqual([paste, meta])
+        send(release)
+      }
+      const pressed = h.service['viewers'].get('one')!.pressedKeys
+      const queued = why === 'queued A'
+      expect([...pressed]).toEqual(queued ? [meta.code] : [])
+      send(wheel)
+      const before = [paste, meta, ...(queued ? [] : [release]), wheel]
+      expect(h.inputs()).toEqual(before)
+      if (why === 'cancel') h.clip.push(clipFrame(4, 3))
+      else h.clip.push(clipFrame(3, 3, 0, h.png))
+      await advance(200)
+      expect(h.inputs()).toEqual([
+        ...before,
+        ...(why === 'cancel' ? [] : [paste]),
+        ...(queued ? [select, release] : []),
+      ])
+      expect([...pressed]).toEqual([])
+    },
+  )
+
+  it('releases a mouse button on clipboard disconnect during transfer', async () => {
+    const h = await ready()
+    const up = { ...click, action: 'up' } as const
+    h.send({ type: 'input', event: click })
+    await h.image()
+    for (const event of [text, up]) h.send({ type: 'input', event })
+    expect(h.inputs()).toEqual([click])
+    h.clip.disconnect()
+    await advance()
+    expect(h.inputs()).toEqual([click, up])
+  })
+
+  it('remembers an offer declined before the new route is acknowledged', async () => {
+    const h = await ready()
+    h.send({ type: 'session.setMode', mode: 'view' })
+    h.send({ type: 'session.takeOver' })
+    await advance()
+    await h.image(false)
+    h.picture(2, false, false)
+    h.ack(2)
+    await advance(50)
+    const shift = { kind: 'key', code: 'ShiftLeft', action: 'down' } as const
+    h.send({ type: 'input', event: shift })
+    await advance()
+    h.send({ type: 'input', event: ENTER })
+    h.send({ type: 'input', event: { ...shift, action: 'up' } })
+    await advance()
+    expect(h.inputs()).toEqual([shift, { ...shift, action: 'up' }])
+    h.send({ type: 'input', event: ENTER })
+    expect(h.inputs().at(-1)).toEqual(ENTER)
+  })
+
+  it('delivers a caption and Enter in order after the shortcut settles', async () => {
+    const h = await ready()
+    const finish = await h.image()
+    h.send({ type: 'input', event: text })
+    h.send({ type: 'input', event: ENTER })
+    await advance(300)
+    expect(h.inputs()).toEqual([])
+    finish()
+    await advance(199)
+    expect(h.inputs()).toEqual([paste])
+    await advance(1)
+    expect(h.inputs()).toEqual([paste, text, ENTER])
+  })
+
+  it('retains the declined image after replaying earlier text at handover', async () => {
+    const h = await ready()
+    h.send({ type: 'session.setMode', mode: 'view' })
+    h.send({ type: 'session.takeOver' })
+    await advance()
+    h.send(pasteOf('earlier'))
+    await h.image(false)
+    h.picture(2, false, false)
+    h.ack(2)
+    await h.service['clipboardWork']
+    await advance(250)
+    h.send({ type: 'input', event: ENTER })
+    await advance()
+    expect(h.inputs()).toEqual([paste])
+  })
+
+  it.each([100, 1_100])(
+    'merges only adjacent moves on each side of a queued image marker (%i ms)',
+    async (delay) => {
+      const h = await ready()
+      h.send({ type: 'session.setMode', mode: 'view' })
+      h.send({ type: 'session.takeOver' })
+      await advance()
+      const write = Promise.withResolvers<void>()
+      h.clipboard.write = async () => {
+        await write.promise
+        h.changed()
+      }
+      h.send(pasteOf('earlier'))
+      h.picture(2, false, false)
+      h.ack(2)
+      await advance()
+      const move = (x: number) => ({ kind: 'mouseMove', x, y: 0.5 }) as const
+      for (const x of [0.1, 0.2]) h.send({ type: 'input', event: move(x) })
+      const id = h.offer(imageInfo(h.png), h.png.length)
+      for (const x of [0.3, 0.4]) h.send({ type: 'input', event: move(x) })
+      h.send({ type: 'input', event: ENTER })
+      write.resolve()
+      await h.service['clipboardWork']
+      // The text shortcut used a real timer. Advance the simulated clipboard clock too.
+      await advance(200)
+      expect(h.inputs()).toEqual([paste, move(0.2), move(0.4)])
+      expect(h.clip.written).toContainEqual(clipFrame(2, id))
+      await advance(delay)
+      h.clip.push(clipFrame(3, id, 0, h.png))
+      await advance(200)
+      expect(h.inputs()).toEqual([paste, move(0.2), move(0.4), paste, ENTER])
+    },
+  )
+
+  it('waits for two markers and both paste shortcuts before Enter', async () => {
+    const h = await ready()
+    const first = await h.image()
+    h.send({ type: 'clipboard.target', id: 3 })
+    h.send({ type: 'input', event: ENTER })
+    first()
+    await advance()
+    expect(h.inputs()).toEqual([paste])
+    const header = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))
+    h.clip.push(clipFrame(1, 3, h.png.length, header, true))
+    await advance(200)
+    expect(h.clip.written.at(-1)).toEqual(clipFrame(2, 3))
+    expect(h.inputs()).toEqual([paste])
+    h.clip.push(clipFrame(3, 3, 0, h.png))
+    await advance(199)
+    expect(h.inputs()).toEqual([paste, paste])
+    await advance(1)
+    expect(h.inputs()).toEqual([paste, paste, ENTER])
+  })
+
+  it('keeps presses together when the click ends the wait', async () => {
+    const h = await ready()
+    await h.image()
+    const down = { kind: 'key', code: 'KeyA', action: 'down' } as const
+    const up = { ...down, action: 'up' } as const
+    const release = { ...click, action: 'up' } as const
+    for (const event of [down, ENTER, click, release, up, text]) h.send({ type: 'input', event })
+    await advance()
+    expect(h.inputs()).toEqual([down, click, release, up, text])
+  })
+
+  it.each(['cancel', 'large', 'changed', 'invalid', 'timeout', 'stored', 'error'])(
+    'keeps the caption up to the first Enter on %s',
+    async (why) => {
+      const h = await ready()
+      const id = 1
+      const finish = why === 'large' ? undefined : await h.image()
+      if (!finish) h.send({ type: 'clipboard.target', id })
+      const shift = { kind: 'key', code: 'ShiftLeft', action: 'down' } as const
+      h.send({ type: 'input', event: shift })
+      h.send({ type: 'input', event: text })
+      h.send({
+        type: 'input',
+        event: { ...ENTER, code: why === 'cancel' ? 'Enter' : 'NumpadEnter', modifiers: ['shift'] },
+      })
+      h.send({ type: 'input', event: text })
+      h.send({ type: 'input', event: { ...shift, action: 'up' } })
+      await advance(300)
+      expect(h.inputs()).toEqual([])
+      if (why === 'large') {
+        const header = new TextEncoder().encode(JSON.stringify(imageInfo(h.png)))
+        h.clip.push(clipFrame(1, id, 21 * 1024 * 1024, header, true))
+      } else if (why === 'cancel') h.clip.push(clipFrame(4, id))
+      else if (why === 'invalid') h.clip.push(clipFrame(3, id, 0, new Uint8Array(h.png.length)))
+      else if (why === 'timeout') {
+        await advance(7_699)
+        expect(h.inputs()).toEqual([])
+        await advance(1)
+      } else {
+        if (why === 'changed') h.changed()
+        if (why === 'stored') h.send({ type: 'input.releaseAll' })
+        if (why === 'error')
+          h.clipboard.writeImage = async () => {
+            throw Error('busy')
+          }
+        finish!()
+      }
+      await advance()
+      expect(h.inputs()).toEqual([shift, text, { ...shift, action: 'up' }])
+      h.send({ type: 'input', event: ENTER })
+      expect(h.inputs().at(-1)).toEqual(ENTER)
+      if (why === 'timeout') {
+        finish!()
+        await advance(300)
+        expect(h.images).toEqual([h.png])
+        expect(h.messages()).toContainEqual({ type: 'clipboard.image', id, status: 'stored' })
+        expect(h.inputs()).toHaveLength(4)
+      }
+    },
+  )
+
+  it('passes pointer events immediately and ends the wait on a click', async () => {
+    const h = await ready()
+    const finish = await h.image()
+    const move = { kind: 'mouseMove', x: 0.2, y: 0.5 } as const
+    const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
+    h.send({ type: 'input', event: text })
+    h.send({ type: 'input', event: ENTER })
+    h.send({ type: 'input', event: move })
+    h.send({ type: 'input', event: wheel })
+    expect(h.inputs()).toEqual([move, wheel])
+    h.send({ type: 'input', event: click })
+    await advance()
+    expect(h.inputs()).toEqual([move, wheel, text, click])
+    finish()
+    await advance(300)
+    expect(h.images).toEqual([h.png])
+    expect(h.messages()).toContainEqual({ type: 'clipboard.image', status: 'stored', id: 1 })
+  })
+
+  it('stores the image if the shortcut cannot settle before the deadline', async () => {
+    const h = await ready()
+    const finish = await h.image()
+    h.send({ type: 'input', event: text })
+    h.send({ type: 'input', event: ENTER })
+    await advance(7_900)
+    finish()
+    await advance(100)
+    expect(h.images).toEqual([h.png])
+    expect(h.inputs()).toEqual([text])
+    expect(h.messages()).toContainEqual({ type: 'clipboard.image', status: 'stored', id: 1 })
+  })
+
+  it.each(['display', 'lock', 'takeover', 'pause', 'close'])(
+    'retires the entire wait on %s',
+    async (change) => {
+      const h = await ready()
+      const finish = await h.image()
+      h.send({ type: 'input', event: text })
+      h.send({ type: 'input', event: ENTER })
+      if (change === 'display') h.send({ type: 'session.selectDisplay', displayIndex: 1 })
+      if (change === 'lock') h.service.onScreenLockChanged(true)
+      if (change === 'takeover') await h.service.demoteActiveControllerToReadOnly()
+      if (change === 'pause') h.send({ type: 'video.pause', paused: true })
+      if (change === 'close') await h.service.disconnectAll()
+      finish()
+      await advance(8_001)
+      expect(h.inputs()).toEqual([])
+    },
+  )
+
+  it.each(['cancel', 'clip close', 'click'])(
+    'keeps pasted and typed text on the same side of Enter on %s',
+    async (why) => {
+      const h = await ready()
+      const writes: string[] = []
+      h.clipboard.write = async (value) => {
+        writes.push(value)
+      }
+      await h.image()
+      h.send({ type: 'input', event: text })
+      h.send(pasteOf('one'))
+      h.send({ type: 'input', event: { ...ENTER, code: 'NumpadEnter' } })
+      h.send(pasteOf('two'))
+      h.send({ type: 'input', event: select })
+      if (why === 'cancel') h.clip.push(clipFrame(4, 1))
+      if (why === 'clip close') h.clip.disconnect()
+      if (why === 'click') h.send({ type: 'input', event: click })
+      await h.service['clipboardWork']
+      await advance()
+      expect(writes).toEqual(why === 'clip close' ? [] : ['one'])
+      expect(h.inputs()).toEqual(
+        why === 'clip close' ? [] : [text, paste, ...(why === 'click' ? [click] : [])],
+      )
+    },
+  )
+
+  it.each([false, true])(
+    'distinguishes sync between pictures from a local copy (copied: %s)',
+    async (copied) => {
+      const h = await ready()
+      const writing = Promise.withResolvers<void>()
+      h.clipboard.write = async () => {
+        await writing.promise
+        h.changed()
+      }
+      h.send({ type: 'input', event: meta })
+      const first = await h.image()
+      h.send(clipboardParts(1, 'sync')[0]!)
+      first()
+      await advance(100)
+      expect(h.inputs()).toEqual([meta, paste])
+      const second = h.png.slice()
+      second[40]++
+      const id = h.offer(imageInfo(second), second.length)
+      await advance(100)
+      // The second picture needs the sync's clipboard stamp. Key-up only needs the first paste.
+      h.send({ type: 'input', event: release })
+      expect(h.inputs()).toEqual([meta, paste, release])
+      h.send({ type: 'input', event: ENTER })
+      writing.resolve()
+      await advance()
+      expect(h.clip.written.at(-1)).toEqual(clipFrame(2, id))
+      if (copied) h.changed()
+      h.clip.push(clipFrame(3, id, 0, second))
+      await advance(450)
+      expect(h.images).toEqual(copied ? [h.png] : [h.png, second])
+      expect(h.inputs()).toEqual([meta, paste, release, ...(copied ? [] : [paste, ENTER])])
+    },
+  )
+
+  it('keeps an image 15 ms after text behind the preceding paste', async () => {
+    const h = await ready()
+    const writing = Promise.withResolvers<void>()
+    h.clipboard.write = async () => {
+      await writing.promise
+      h.changed()
+    }
+    h.send(pasteOf('first'))
+    await advance(15)
+    const id = h.offer(imageInfo(h.png), h.png.length)
+    h.send({ type: 'input', event: ENTER })
+    writing.resolve()
+    await h.service['clipboardWork']
+    await advance(200)
+    expect(h.clip.written).toContainEqual(clipFrame(2, id))
+    h.clip.push(clipFrame(3, id, 0, h.png))
+    await advance(250)
+    expect(h.inputs()).toEqual([paste, paste, ENTER])
+  })
+
+  it('sends ordinary keys and clicks in the calling turn', async () => {
+    const h = await ready()
+    for (const event of [text, ENTER, click]) h.send({ type: 'input', event })
+    expect(h.inputs()).toEqual([text, ENTER, click])
+  })
+
+  it('respects a local copy during the previous text shortcut', async () => {
+    const h = await ready()
+    h.clipboard.write = async () => {
+      h.changed()
+    }
+    h.send(pasteOf('first'))
+    await advance(15)
+    expect(h.inputs()).toEqual([paste])
+    const id = h.offer(imageInfo(h.png), h.png.length)
+    h.send({ type: 'input', event: ENTER })
+    await advance(10)
+    h.changed()
+    await h.service['clipboardWork']
+    await advance(200)
+    h.clip.push(clipFrame(3, id, 0, h.png))
+    await advance(300)
+    expect(h.images).toEqual([])
+    expect(h.inputs()).toEqual([paste])
+  })
+})
 
 describe('clipboard sharing with a privacy screen', () => {
   it.each([
@@ -539,9 +975,45 @@ describe('the clipboard of a computer under control', () => {
     expect(inputs().map((event) => event.kind)).toEqual(['key', 'key'])
   })
 
+  it('looks again at the clipboard after what may copy, not after a typed letter', async () => {
+    const { service, clipboard, send, inputs } = await connect()
+    vi.useFakeTimers()
+    onTestFinished(async () => {
+      vi.useRealTimers()
+      await service.dispose()
+    })
+    const read = vi.spyOn(clipboard, 'read')
+    const readsAfter = async (...events: RemoteDesktopInputEvent[]) => {
+      await vi.advanceTimersByTimeAsync(2_000)
+      read.mockClear()
+      for (const event of events) send({ type: 'input', event })
+      await vi.advanceTimersByTimeAsync(2_000)
+      return read.mock.calls.length
+    }
+    const letter = { kind: 'key', code: 'KeyC', action: 'down' } as const
+    const typed = { ...letter, action: 'press' } as const
+    expect(await readsAfter(...Array<typeof typed>(10).fill(typed))).toBe(0)
+    expect(inputs()).toHaveLength(10)
+
+    // The modifier came first, as a key of its own.
+    expect(await readsAfter({ ...letter, code: 'MetaLeft' }, letter)).toBe(4)
+    expect(
+      await readsAfter(
+        { ...letter, action: 'up' },
+        { ...letter, code: 'MetaLeft', action: 'up' },
+        typed,
+      ),
+    ).toBe(0)
+    expect(await readsAfter({ ...typed, modifiers: ['ctrl'] })).toBe(4)
+
+    // A copy picked from a menu.
+    const click = { kind: 'mouseButton', button: 'left', x: 0.5, y: 0.5 } as const
+    expect(await readsAfter({ ...click, action: 'down' }, { ...click, action: 'up' })).toBe(4)
+  })
+
   it('gives what is copied there to the device that controls it', async () => {
     const { clipboard, send, came } = await connect()
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     await delay(20)
     clipboard.held = { kind: 'text', text: 'copied' }
     await delay(150)
@@ -563,7 +1035,7 @@ describe('the clipboard of a computer under control', () => {
   ])('has nothing to do with a device that %s', async (_, meta) => {
     const { clipboard, send, inputs, came } = await connect({ meta })
     send(pasteOf('hello'))
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     clipboard.held = { kind: 'text', text: 'copied' }
     await delay(200)
     expect(clipboard.held).toEqual({ kind: 'text', text: 'copied' })
@@ -583,7 +1055,7 @@ describe('the clipboard of a computer under control', () => {
     clipboard.held = { kind: 'text', text: 'secret-while-locked' }
 
     // Host clipboard changes while locked must not be sent to the remote device.
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     // Incoming remote clipboard sync and paste while locked must be ignored (no write, no Cmd+V, no typing).
     send(clipboardParts(1, 'remote-sync-while-locked')[0]!)
     send(pasteOf('remote-paste-while-locked'))
@@ -611,14 +1083,14 @@ describe('the clipboard of a computer under control', () => {
     locked = false
     service.onScreenLockChanged(false)
     await delay(40)
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     await delay(200)
     expect(came()).not.toContainEqual(
       expect.objectContaining({ type: 'clipboard', text: 'secret-while-locked' }),
     )
 
     // New copies after unlock are shared, and remote clipboard writes work again.
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     await delay(20)
     clipboard.held = { kind: 'text', text: 'copied-after-unlock' }
     await delay(150)
@@ -641,7 +1113,7 @@ describe('the clipboard of a computer under control', () => {
     clipboard.held = { kind: 'text', text: 'already-locked' }
 
     send(pasteOf('should-not-write'))
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     send({ type: 'input', event: ENTER })
     await delay(200)
 
@@ -686,7 +1158,7 @@ describe('the clipboard of a computer under control', () => {
     clipboard.held = { kind: 'text', text: 'secret-still-locked' }
     send(clipboardParts(1, 'remote-sync-after-unknown')[0]!)
     send(pasteOf('remote-paste-after-unknown'))
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     send({ type: 'input', event: ENTER })
     await delay(200)
 
@@ -713,7 +1185,7 @@ describe('the clipboard of a computer under control', () => {
       expect(clipboard.held).toEqual({ kind: 'text', text: 'remote-when-unknown' }),
     )
 
-    send({ type: 'input', event: { kind: 'key', code: 'KeyC', action: 'down' } })
+    send({ type: 'input', event: COPY })
     await delay(20)
     clipboard.held = { kind: 'text', text: 'host-when-unknown' }
     await vi.waitFor(() =>

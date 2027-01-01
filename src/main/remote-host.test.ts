@@ -1,6 +1,6 @@
 import { FileShelf, PageFiles } from './remote-desktop/clipboard-files'
 import type { RemoteTransferItem } from '@shared/remote/transfers'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import { HostStore } from '../remote-host/hosts'
 import { DeviceStore } from '../remote-host/devices'
 import { ActivityLog } from '../remote-host/activity'
 import { startRemoteHost } from '../remote-host/start'
+import { TransferJobs } from '../remote-host/transfer-jobs'
 import { inWriteTurn } from './atomic-write'
 import { blockFileWrites, clearBlockedFileWrites } from './testing/block-write'
 import { loadStoredDevices } from './remote-devices'
@@ -236,6 +237,56 @@ function createRemoteHost(options?: {
 async function flushChanges(host: InstanceType<typeof RemoteHost>): Promise<void> {
   await (host as unknown as { changes: Promise<void> }).changes
 }
+
+it.each(['missing', 'unreadable', 'offline'] as const)(
+  'says what is wrong when an upload that never began is tried again (%s)',
+  async (cause) => {
+    const unreadable = cause === 'unreadable'
+    if (unreadable && (process.platform === 'win32' || process.getuid?.() === 0)) return
+    const dir = await mkdtemp(join(tmpdir(), 'upload-again-'))
+    const localPath = join(dir, 'note.txt')
+    const items: RemoteTransferItem[] = []
+    const { host } = createRemoteHost({ fileTransferEvent: (item) => items.push(item) })
+    const open = vi.fn(async () => {
+      throw Object.assign(new Error('Offline'), { code: 'unavailable' })
+    })
+    try {
+      await host.setEnabled(true)
+      const child = fakeHosts.instances[0]!
+      const jobs = new TransferJobs({
+        open,
+        readyRelay: async () => {},
+        routeOf: () => null,
+        changed: (item) => child.emit({ type: 'remote-host:file-transfer-event', item }),
+        log: () => {},
+      })
+      /** Runs in the remote host what the app just asked of it, and gives how it ended. */
+      const ended = async () => {
+        const message = child.posted.at(-1)!
+        if (message.type !== 'remote-host:file-transfer-start') throw new Error('Nothing started')
+        await jobs.start(message)
+        return items.at(-1)
+      }
+      const op = { kind: 'push-file', localPath, name: 'note.txt' } as const
+      expect(host.startFileTransfer({ transferId: 'up', hostId: 'pc', op })).toBe(true)
+      // Gone before the first read, so nothing is known of the file yet.
+      expect(await ended()).toMatchObject({ state: 'error', failure: 'unreachable' })
+      expect(open).not.toHaveBeenCalled()
+
+      if (cause !== 'missing') await writeFile(localPath, 'hello')
+      if (unreadable) await chmod(localPath, 0)
+      const failures = { missing: 'not_found', unreadable: 'no_access', offline: 'unreachable' }
+      for (let again = 1; again <= 2; again++) {
+        expect(host.retryFileTransfer('up')).toBe(true)
+        expect(await ended()).toMatchObject({ state: 'error', failure: failures[cause] })
+        expect(open).toHaveBeenCalledTimes(cause === 'offline' ? again : 0)
+      }
+    } finally {
+      await host.setEnabled(false)
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+)
 
 it.each([true, false])(
   'reports clipboard uploads only after remote delivery (success %s)',

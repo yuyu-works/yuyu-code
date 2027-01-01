@@ -97,7 +97,10 @@ export interface ScreenWindowInvokes {
     args: [hostId: string, value: RemoteDesktopQuality | null]
     result: RemoteDesktopQuality | null
   }
-  'screen-window:sound': { args: [hostId: string, value: boolean | null]; result: boolean | null }
+  'screen-window:sound': {
+    args: [hostId: string, value: boolean | null, mute: boolean]
+    result: boolean | null
+  }
   'screen-windows:list': { args: []; result: ScreenWindowState[] }
   'screen-window:hand-back': {
     args: [hostId: string, requestId: string, id: string, cancel: boolean]
