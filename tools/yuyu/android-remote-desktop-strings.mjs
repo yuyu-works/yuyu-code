@@ -16,6 +16,7 @@ export const DESKTOP_PICTURE_TEXT = [
     `那台电脑没有给录屏或辅助功能权限。请在它的系统设置里，为鱼鱼 Code 打开${MAC_SCREEN.zh}和${MAC_CONTROL.zh}，再重试。`,
   ],
   ['Screen recording or control permission was revoked', '录屏或控制权限已被收回'],
+  ['Couldn’t copy to this phone', '没能写进手机的剪贴板'],
   [
     'That computer can’t capture its screen right now. Retrying automatically.',
     '那台电脑暂时抓不到画面，正在自动重试。',

@@ -178,6 +178,8 @@ internal class RemoteDesktopSessionController(
                             YuyuStrings.t("This image is too large to transfer.")
                         RemoteDesktopClipboardShare.Notice.NOT_TAKEN ->
                             YuyuStrings.t("The text you copied there is too long for this phone’s clipboard.")
+                        RemoteDesktopClipboardShare.Notice.DROPPED ->
+                            YuyuStrings.t("Couldn’t copy to this phone")
                     },
                 )
             },

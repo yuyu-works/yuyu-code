@@ -329,7 +329,7 @@ class RemoteDesktopClipTransferTest {
         text = "here"
         dropsWrites = true
         share.receive(RemoteDesktopClipboardPart(1, 0, 1, "there"))
-        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.NOT_TAKEN), notices)
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.DROPPED), notices)
         assertTrue(share.paste(physical = true))
         expectText("here")
     }

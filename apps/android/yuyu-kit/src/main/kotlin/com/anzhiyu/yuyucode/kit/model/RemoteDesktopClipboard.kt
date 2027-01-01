@@ -122,7 +122,8 @@ class RemoteDesktopClipboardShare(
     private val active: () -> Boolean = { true },
     progress: (Int?) -> Unit = {},
 ) {
-    enum class Notice { TOO_LONG, NOT_TAKEN, IMAGE_LARGE, IMAGE_STORED, IMAGE_FAILED }
+    /** [NOT_TAKEN] is a text the phone refused, [DROPPED] one it took and did not keep. */
+    enum class Notice { TOO_LONG, NOT_TAKEN, DROPPED, IMAGE_LARGE, IMAGE_STORED, IMAGE_FAILED }
 
     private val owner = scope?.coroutineContext?.minusKey(Job)
     private var interval = 0L
@@ -340,7 +341,7 @@ class RemoteDesktopClipboardShare(
             forgetPendingText()
             sameText?.let { outdated = it }
         } else {
-            say(Notice.NOT_TAKEN)
+            say(if (taken) Notice.DROPPED else Notice.NOT_TAKEN)
         }
     }
 }
