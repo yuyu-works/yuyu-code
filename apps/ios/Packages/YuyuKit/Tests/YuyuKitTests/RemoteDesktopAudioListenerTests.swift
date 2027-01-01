@@ -1070,7 +1070,8 @@ import Testing
   func onlyThePastePresetOffersTheLocalClipboard(mac: Bool) async throws {
     let desktop = try AudioDesktop()
     defer { desktop.close() }
-    let phone = RemoteDesktopAudioListener(hostID: "viewer", access: .init(), decoder: nil, player: SilentOutput())
+    let phone = RemoteDesktopAudioListener(
+      hostID: "viewer", access: .init(), decoder: nil, player: RemoteDesktopAudioTests.Sound())
     try await desktop.open(phone, offersAudio: false)
     let input = RemoteDesktopShortcutInput(
       canControl: true, connection: .connected, foreground: true, session: desktop.session)
@@ -1103,7 +1104,8 @@ import Testing
   func macCtrlShortcutsRequireInputLiteralCapabilityOverBinarySession(offersLiteral: Bool) async throws {
     let desktop = try AudioDesktop()
     defer { desktop.close() }
-    let phone = RemoteDesktopAudioListener(hostID: "viewer", access: .init(), decoder: nil, player: SilentOutput())
+    let phone = RemoteDesktopAudioListener(
+      hostID: "viewer", access: .init(), decoder: nil, player: RemoteDesktopAudioTests.Sound())
     try await desktop.open(phone, offersAudio: false, offersLiteral: offersLiteral)
     #expect(desktop.session.supportsLiteralInput == offersLiteral)
     let input = RemoteDesktopShortcutInput(
@@ -1149,7 +1151,8 @@ import Testing
   func onlyTheInteractiveViewerSendsShortcutEdges(_ state: String) async throws {
     let desktop = try AudioDesktop(mode: state == "view" ? .view : .control)
     defer { desktop.close() }
-    let phone = RemoteDesktopAudioListener(hostID: "viewer", access: .init(), decoder: nil, player: SilentOutput())
+    let phone = RemoteDesktopAudioListener(
+      hostID: "viewer", access: .init(), decoder: nil, player: RemoteDesktopAudioTests.Sound())
     try await desktop.open(phone, offersAudio: false)
     if state == "closed" { desktop.session.close() }
     let input = RemoteDesktopShortcutInput(
