@@ -1,13 +1,6 @@
 import { useTranslation } from 'react-i18next'
-import type { TFunction } from 'i18next'
-import {
-  shortcutKey,
-  shortcutLabelKey,
-  shortcutSymbol,
-  type RemoteDesktopShortcut,
-  type ShortcutKey,
-  type ShortcutOS,
-} from '@shared/remote-desktop-shortcuts'
+import type { ShortcutKey } from '@shared/remote-desktop-shortcuts'
+import { shortcutText } from './shortcut-text'
 import {
   DropdownMenuCheckboxItem,
   DropdownMenuGroup,
@@ -19,17 +12,6 @@ import {
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { needsLiteralControl } from '@renderer/stores/remote-desktop-shortcut-input'
 import type { useShortcutSettings } from './shortcut-settings'
-
-export function shortcutText(
-  item: RemoteDesktopShortcut,
-  os: ShortcutOS,
-  t: TFunction<'remoteDesktop'>,
-) {
-  const key = shortcutKey(item, os)
-  const symbol = shortcutSymbol(key, os, t('shortcuts.space'))
-  const name = item.key ? item.name : t(`shortcuts.${shortcutLabelKey(item.id, os)}`)
-  return { name, key, symbol }
-}
 
 export function ShortcutMenuItems({
   settings,

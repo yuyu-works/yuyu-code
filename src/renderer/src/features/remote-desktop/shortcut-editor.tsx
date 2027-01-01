@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useId, useState, type KeyboardEvent, type RefObject } from 'react'
 import { DragDropProvider } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import {
@@ -28,7 +28,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/comp
 import { Input } from '@renderer/components/ui/input'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { needsLiteralControl } from '@renderer/stores/remote-desktop-shortcut-input'
-import { shortcutText } from './shortcut-menu'
+import { shortcutText } from './shortcut-text'
 import type { useShortcutSettings } from './shortcut-settings'
 
 const modifiers = ['ctrl', 'alt', 'shift', 'meta'] as const
@@ -264,10 +264,8 @@ export function ShortcutEditor({
   const { t: common } = useTranslation('common')
   const [creating, setCreating] = useState(false)
   const [form, setForm] = useState(emptyShortcut)
-  useEffect(() => {
-    if (form.submittedId && settings.items?.some((item) => item.id === form.submittedId))
-      setForm(emptyShortcut)
-  }, [form.submittedId, settings.items])
+  if (form.submittedId && settings.items?.some((item) => item.id === form.submittedId))
+    setForm(emptyShortcut)
   const { os, items = [], update, local, saving } = settings
   if (!os) return null
   const available = SHORTCUT_IDS.filter((id) => !items.some((item) => item.id === id))

@@ -435,7 +435,8 @@ export function RemoteDesktopViewer({
     (phase === 'closed' ||
       phase === 'error' ||
       (!hasFirstFrame && (phase === 'connecting' || phase === 'p2p')))
-  if (resetPicture && paintedSessionKey !== null) setPaintedSessionKey(null)
+  if (paintedSessionKey !== null && (resetPicture || paintedSessionKey !== sessionKey))
+    setPaintedSessionKey(null)
   useLayoutEffect(() => {
     if (resetPicture) hasDrawnLiveFrameRef.current = false
   }, [resetPicture])
@@ -512,7 +513,6 @@ export function RemoteDesktopViewer({
   // Attach to (or start) the global keep-alive session on mount; suspend on unmount.
   useEffect(() => {
     hasDrawnLiveFrameRef.current = false
-    setPaintedSessionKey(null)
     const canvas = canvasRef.current
     const captureThumbnail = (): string | null =>
       hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
@@ -956,17 +956,21 @@ export function RemoteDesktopViewer({
     folded.includes('readOnly') ||
     folded.includes('sound') ||
     folded.includes('privacy')
-  useEffect(() => setShortcutOpen(false), [sessionKey, phase])
-  useLayoutEffect(() => setEditing(undefined), [sessionKey, phase, viewerId, shortcuts.link])
-  useLayoutEffect(() => {
-    if (moreOpen && !hasMoreItems) setMoreOpen(false)
-    if (shortcutOpen && shortcutsFolded) setShortcutOpen(false)
-    if (displayMenuOpen && (displays.length < 2 || folded.includes('display')))
-      setDisplayMenuOpen(false)
-    if (qualityMenuOpen && folded.includes('quality')) setQualityMenuOpen(false)
-    const changed = shortcuts.scope !== undefined && shortcuts.scope !== editing
-    if (editing && (!shortcuts.reload || changed)) setEditing(undefined)
-  })
+  const shortcutTarget = JSON.stringify([sessionKey, phase, viewerId, shortcuts.link])
+  const [previousTarget, setPreviousTarget] = useState(shortcutTarget)
+  if (previousTarget !== shortcutTarget) {
+    setPreviousTarget(shortcutTarget)
+    setShortcutOpen(false)
+    setMoreOpen(false)
+    setEditing(undefined)
+  }
+  if (moreOpen && !hasMoreItems) setMoreOpen(false)
+  if (shortcutOpen && shortcutsFolded) setShortcutOpen(false)
+  if (displayMenuOpen && (displays.length < 2 || folded.includes('display')))
+    setDisplayMenuOpen(false)
+  if (qualityMenuOpen && folded.includes('quality')) setQualityMenuOpen(false)
+  const changed = shortcuts.scope !== undefined && shortcuts.scope !== editing
+  if (editing && (!shortcuts.reload || changed)) setEditing(undefined)
   const anyMenuOpen = localKeys || hudOpen
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
   const moving = useRef(false)
