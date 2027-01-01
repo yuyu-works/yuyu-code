@@ -5,6 +5,7 @@ const TEXT = [
   ['Couldn’t read the terminal list', '没读到终端列表'],
   ['Open current file', '打开当前文件'],
   ['The connection dropped, so the download didn’t finish.', '连接断了，下载没有完成。'],
+  ['This attachment can’t be opened right now', '这个附件现在打不开'],
 ]
 
 /** Each key with its English and its Chinese. */
