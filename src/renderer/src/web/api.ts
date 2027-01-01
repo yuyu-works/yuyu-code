@@ -139,7 +139,6 @@ import { createWebUpdateController } from './update-restart'
 import { rasterBlobToPng } from './raster-png'
 
 const never = (): (() => void) => () => {}
-
 type AttentionMessage = Extract<HostToMain, { type: 'host:attention' }>
 
 /** A save the page reads itself shows its progress in a toast, whose Cancel gives it up. */
