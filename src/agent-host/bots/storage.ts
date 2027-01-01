@@ -109,6 +109,7 @@ import { storedBotTools } from '@shared/bot-tools'
 import { isRequestCause } from '@shared/bot-webhook-answers'
 import { botChatCursor, botPageOf } from '@shared/bot-paging'
 import { mediaKindOfName, type MediaFile, type MediaGrant } from '@shared/media'
+import { hasCompactNotes, removeTransferredFiles } from './left-chat-files'
 import {
   grantLevelOfScope,
   grantsFromAuthorizedHosts,
@@ -1548,20 +1549,6 @@ async function onlyChatMedia(dir: string, root = true): Promise<boolean> {
   return true
 }
 
-/** Removes every file under `dir` but media, and each folder that leaves empty. */
-async function removeAllButMedia(dir: string): Promise<{ left: boolean }> {
-  let left = false
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name)
-    const keep = entry.isDirectory()
-      ? (await removeAllButMedia(full)).left
-      : entry.isFile() && mediaKindOfName(entry.name) !== null
-    if (keep) left = true
-    else await rm(full, { recursive: true, force: true })
-  }
-  return { left }
-}
-
 function isTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
@@ -2752,24 +2739,23 @@ export class BotStorage {
       return keep()
     }
     if (memory) await rm(memory, { recursive: true, force: true })
-    if (leftChats) {
-      await this.keepOnlyMedia(source)
+    if (leftChats || (await hasCompactNotes(source))) {
+      await this.keepLocalFiles(source, leftChats)
       if (!(await this.restoreMove(dir))) {
         return (await movePathTaken(dir)) ? [source, dir] : [source]
       }
     } else {
       await rm(source, { recursive: true, force: true })
-      await this.records.removeBot(botId)
     }
+    if (!leftChats) await this.records.removeBot(botId)
     return []
   }
 
   /**
-   * Removes a moved Bot's directory but for the pictures, clips and sounds in its workspace, which
-   * the chats it left on this computer show by their path. A workspace that is a link stays as it
-   * is, whether or not its folder is there: what lies behind a link is the user's, not the Bot's.
+   * Keeps local compaction notes and any media needed by the chats left on this computer.
+   * Leave a linked workspace alone even if its target is gone.
    */
-  private async keepOnlyMedia(dir: string): Promise<void> {
+  private async keepLocalFiles(dir: string, leftChats: boolean): Promise<void> {
     const workspace = path.join(dir, 'workspace')
     if (await isLink(dir)) return this.keepLinkedWorkspace(dir, workspace)
     const linked = await isLink(workspace)
@@ -2778,7 +2764,7 @@ export class BotStorage {
       const target = path.join(dir, name)
       if (target !== workspace) await rm(target, { recursive: true, force: true })
     }
-    if (!linked) await removeAllButMedia(workspace)
+    if (!linked) await removeTransferredFiles(workspace, leftChats)
   }
 
   /**
@@ -2803,13 +2789,13 @@ export class BotStorage {
     return names.filter((name) => BOT_ID_RE.test(name))
   }
 
-  /** Lets go of the link `keepOnlyMedia` left, so that nothing is written behind it. */
+  /** Lets go of the link `keepLocalFiles` left, so that nothing is written behind it. */
   async dropWorkspaceLink(botId: string): Promise<void> {
     const workspace = this.workspaceDir(botId)
     if (await isLink(workspace)) await rm(workspace, { force: true })
   }
 
-  /** Removes what `keepOnlyMedia` left, unless a Bot's own files are in the directory again. */
+  /** Removes the media left behind unless the directory holds other files. */
   async deleteLeftDir(botId: string): Promise<void> {
     const dir = this.botDir(botId)
     if ((await movePathTaken(dir + MOVING_OUT)) || (await isLink(dir))) return

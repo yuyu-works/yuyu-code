@@ -129,6 +129,14 @@ export interface SessionCronSummary {
   prompt: string
 }
 
+export type PostCompactHook = (input: {
+  hook_event_name: 'PostCompact'
+  session_id: string
+  agent_id?: string
+  trigger: 'manual' | 'auto'
+  compact_summary: string
+}) => Promise<Record<string, never>>
+
 /** The session's main thread stopped at the end of a turn. */
 export interface StopHookInput {
   hook_event_name: 'Stop'
@@ -264,6 +272,7 @@ export interface QueryOptions {
     PreToolUse?: { matcher?: string; hooks: PreToolUseHook[] }[]
     PostToolUse?: { hooks: PostToolUseHook[] }[]
     PostModelSwitch?: { hooks: PostModelSwitchHook[] }[]
+    PostCompact?: { hooks: PostCompactHook[]; timeout: number }[]
     Stop?: { hooks: StopHook[] }[]
   }
   mcpServers?: Record<string, McpServerConfig>

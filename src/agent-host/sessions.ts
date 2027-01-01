@@ -948,6 +948,7 @@ import {
   type IdleCompactPolicy,
 } from './sessions/idle-compact'
 import { isUncontinuedOneOff, isWrittenMessage } from './sessions/one-off'
+import { compactOptions, compactTarget, withCompactState } from './bots/compact-state'
 import {
   countFree,
   hasPendingState,
@@ -13230,6 +13231,7 @@ export class SessionManager {
       ...(role ? { role } : {}),
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
       ...(botContext ? { botContext } : {}),
+      ...(options?.aside ? {} : compactOptions(record, this.deps, this.botChatIdOf(sessionId))),
       ...(this.deps.botTools?.leavesOwnOut(record) ? { leaveOwnOut: true as const } : {}),
       ...(harness !== 'openclaw' && dirs.length > 0 ? { additionalDirectories: dirs } : {}),
       ...(append ? { systemPromptAppend: append } : {}),
@@ -14334,7 +14336,8 @@ export class SessionManager {
       const chatId = this.live.get(sessionId)?.botChatId
       try {
         const text = await read(botId, sessionId, chatId ? { chatId } : undefined)
-        return text && text.trim() ? text : null
+        if (!text?.trim()) return null
+        return withCompactState(text, compactTarget(record, this.deps, chatId))
       } catch (error) {
         this.deps.diagnostics.log(
           'warn',

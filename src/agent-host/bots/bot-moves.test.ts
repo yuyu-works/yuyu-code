@@ -1835,6 +1835,33 @@ describe('moving workspace entries, verification and pack avatars', () => {
     }
   })
 
+  it('keeps automatic compaction notes and their temporary files out of exports and moves', async () => {
+    const notes = path.join(studio.dir, 'bots', BOT, 'workspace', 'notes')
+    await mkdir(notes, { recursive: true })
+    const files = [
+      'state-auto.md',
+      'state-auto.chat.chat-a123.md',
+      'state-auto.md.37ccf536-0f56-4dd3-a74a-ea1f23ee9367.tmp',
+    ]
+    for (const file of files) await writeFile(path.join(notes, file), 'private summary')
+    await writeFile(path.join(notes, 'plan.md'), 'public')
+    const zip = await JSZip.loadAsync((await studio.bots.export(BOT)).bytes)
+    for (const file of files) expect(zip.file('space/notes/' + file)).toBeNull()
+    expect(await zip.file('space/notes/plan.md')?.async('string')).toBe('public')
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await readdir(path.join(laptop.dir, 'bots', BOT, 'workspace', 'notes'))).toEqual([
+      'plan.md',
+    ])
+    expect(await readFile(path.join(notes, 'state-auto.md'), 'utf8')).toBe('private summary')
+    await laptop.bots.moveHome(BOT, 'studio')
+    const bots = path.join(studio.dir, 'bots')
+    const kept = (await readdir(bots)).find((name) => name.startsWith(BOT + '.before-move.'))
+    const local = path.join(bots, kept!, 'workspace', 'notes', 'state-auto.md')
+    expect(await readFile(local, 'utf8')).toBe('private summary')
+    expect(await readdir(notes)).toEqual(['plan.md'])
+    expect(await readFile(path.join(notes, 'plan.md'), 'utf8')).toBe('public')
+  })
+
   it('preserves executable bits, empty directories and symlinks (without following outside targets)', async () => {
     const srcSpace = path.join(studio.dir, 'bots', BOT, 'workspace')
     const outsideFile = path.join(root, 'outside-secret.txt')

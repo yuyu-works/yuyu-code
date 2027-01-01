@@ -218,6 +218,7 @@ async function setup(
   const connection = driver.connect(context)
   const init = await connection.initialize('1.0.0')
   return {
+    hooks: context.hooks,
     sdk,
     connection,
     spawned,
@@ -294,6 +295,77 @@ function stream(query: FakeQuery, event: unknown, extra = {}): SdkMessage {
 const OWN_FLAGS = { showThinkingSummaries: true, env: { CLAUDE_CODE_EFFORT_LEVEL: '' } }
 
 describe('the Claude Agent SDK driver', () => {
+  it.each(['2.1.50', null])('leaves compaction alone on CLI %s', async (cliVersion) => {
+    const { connection, sdk } = await setup({}, {}, { cliVersion })
+    await connection.newSession('/repo', { onCompactSummary: async () => {} })
+    expect(sdk.last.flagSettings?.hooks).toBeUndefined()
+    expect(sdk.last.options.hooks?.PostCompact).toBeUndefined()
+  })
+
+  it.each(['unstructured summary', '', 'write failure'])(
+    'finishes /compact independently of the Bot summary sink (%s)',
+    async (summary) => {
+      const { connection, sdk, hooks } = await setup({}, {}, { cliVersion: '2.1.76' })
+      const traffic = vi.spyOn(hooks, 'traffic')
+      const saved: string[] = []
+      const { sessionId } = await connection.newSession('/repo', {
+        onCompactSummary: async (text) => {
+          saved.push(text)
+          if (text === 'write failure') throw new Error(text)
+        },
+      })
+      const target = new Target()
+      connection.register(sessionId, target)
+      const query = sdk.last
+      const flags = query.flagSettings?.hooks as {
+        PreCompact: { hooks: { command: string }[] }[]
+      }
+      const command = flags.PreCompact[0]!.hooks[0]!.command
+      expect(command).toMatch(/^echo [a-zA-Z .,]+$/)
+      expect(command.length).toBeLessThan(1500)
+      expect(command).toMatch(/Goals.*Progress.*Decisions.*quotes.*files and links.*Next steps/)
+      const post = query.options.hooks!.PostCompact![0]!.hooks[0]!
+      const input = {
+        hook_event_name: 'PostCompact' as const,
+        trigger: 'manual' as const,
+        session_id: sessionId,
+        compact_summary: summary,
+      }
+      await post({ ...input, agent_id: 'child' })
+      await post({ ...input, session_id: 'other' })
+      sdk.script = (q) => {
+        q.running()
+        void post(input).then(() => {
+          q.emit({
+            type: 'system',
+            subtype: 'compact_boundary',
+            session_id: sessionId,
+            uuid: 'boundary',
+          } as SdkMessage)
+          q.emit({
+            type: 'user',
+            isSynthetic: true,
+            session_id: sessionId,
+            parent_tool_use_id: null,
+            message: { role: 'user', content: 'Synthetic private summary' },
+          } as SdkMessage)
+          q.finish()
+        })
+      }
+      const result = await connection.prompt(sessionId, [{ type: 'text', text: '/compact' }])
+      expect(result.stopReason).toBe('end_turn')
+      expect(query.inputs).toHaveLength(1)
+      expect(JSON.stringify(traffic.mock.calls)).not.toContain('Synthetic private summary')
+      expect(JSON.stringify(target.entries())).not.toContain('Synthetic private summary')
+      expect(saved).toEqual(summary ? [summary] : [])
+      expect(target.entries()).toContainEqual(
+        expect.objectContaining({ kind: 'compaction', status: 'completed', summary: '' }),
+      )
+      expect(await post({ ...input, trigger: 'auto' })).toEqual({})
+      expect(saved).toEqual(summary ? [summary, summary] : [])
+    },
+  )
+
   it('answers initialize from the SDK it loads, without starting Claude Code', async () => {
     const { init, spawned, loaded, entry, sdk } = await setup()
     expect(loaded).toEqual([entry])
