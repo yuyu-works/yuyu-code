@@ -3,28 +3,24 @@ export const readPolicy = String.raw`
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $policy = New-Object -ComObject HNetCfg.FwPolicy2
-$active = $policy.CurrentProfileTypes
-$route = 0
-try {
-  $routes = @(Get-NetRoute -PolicyStore ActiveStore |
-    Where-Object { $_.DestinationPrefix -in '0.0.0.0/0','::/0' } |
-    Sort-Object { $_.RouteMetric + $_.InterfaceMetric })
-  if ($routes.Count) {
-    $best = $routes[0]
-    $network = @(Get-NetConnectionProfile -InterfaceIndex $best.InterfaceIndex)
-    if ($network.Count -eq 1 -and $null -ne $network[0].NetworkCategory) {
-      $route = @(4,2,1)[[int]$network[0].NetworkCategory]
-    }
-  }
-} catch { $route = 0 }
-$profiles = @(foreach ($id in 1,2,4) {
-  if ($active -band $id) {
-    @{
-      id = $id
-      enabled = $policy.FirewallEnabled($id)
-      all = $policy.BlockAllInboundTraffic($id)
-      defaultAction = $policy.DefaultInboundAction($id)
-    }
+$ips = $env:YUYU_FIREWALL_IPS.Split(',')
+$adapters = @(Get-NetIPAddress | Where-Object { $_.IPAddress -in $ips } |
+  Select-Object -ExpandProperty InterfaceIndex -Unique)
+$physical = @(Get-NetAdapter -Physical | Where-Object { $_.InterfaceIndex -in $adapters } |
+  Select-Object -ExpandProperty InterfaceIndex)
+if ($physical.Count) { $adapters = $physical }
+$networks = @(Get-NetConnectionProfile)
+$profiles = @(foreach ($index in $adapters) {
+  $network = @($networks | Where-Object { $_.InterfaceIndex -eq $index })
+  if ($network.Count -ne 1 -or $null -eq $network[0].NetworkCategory) { throw 'Unknown network' }
+  $id = @(4,2,1)[[int]$network[0].NetworkCategory]
+  if (!$id) { throw 'Unknown category' }
+  @{
+    physical = $index -in $physical
+    id = $id
+    enabled = $policy.FirewallEnabled($id)
+    all = $policy.BlockAllInboundTraffic($id)
+    defaultAction = $policy.DefaultInboundAction($id)
   }
 })
 $rules = @(foreach ($rule in $policy.Rules) {
@@ -41,7 +37,7 @@ $rules = @(foreach ($rule in $policy.Rules) {
   })) { continue }
   @{app=$app; profiles=$rule.Profiles; ports=$ports; action=$rule.Action}
 })
-@{active=$active; route=$route; profiles=$profiles; rules=$rules} | ConvertTo-Json -Depth 4 -Compress
+@{profiles=$profiles; rules=$rules} | ConvertTo-Json -Depth 4 -Compress
 `
 
 // Start-Process joins ArgumentList with spaces. Pass the path as data in a single

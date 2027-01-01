@@ -5,8 +5,8 @@ const exe = "C:/Users/小鱼 & O'Brien/Yuyu Code.exe"
 const env = { USERPROFILE: "c:\\users\\小鱼 & O'Brien" }
 const block = { app: '%UserProfile%/YUYU CODE.exe', profiles: 2, ports: '*', action: 0 }
 const allow = { ...block, action: 1 }
-const profile = { id: 2, enabled: true, all: false, defaultAction: 0 }
-const sample = { active: 2, route: 2, profiles: [profile], rules: [block] }
+const profile = { physical: true, id: 2, enabled: true, all: false, defaultAction: 0 }
+const sample = { profiles: [profile], rules: [block] }
 function check(data: Partial<typeof sample>, age = 60_000) {
   return firewallPolicy(JSON.stringify({ ...sample, ...data }), exe, 443, age, env)
 }
@@ -28,12 +28,30 @@ describe('direct listener firewall policy', () => {
     expect(check({ profiles: [{ ...profile, enabled: false }] }).state).toBe('clear')
     expect(check({ profiles: [{ ...profile, all: true }], rules: [allow] }).state).toBe('settings')
   })
-  it('prefers the default route, falling back to unanimity across active networks', () => {
-    const mixed = { active: 6, profiles: [profile, { ...profile, id: 4 }], rules: [allow] }
-    expect(check(mixed).state).toBe('clear')
-    expect(check({ ...mixed, route: 4 })).toEqual({ state: 'blocked', profile: 4 })
-    expect(check({ ...mixed, route: 0 }).state).toBe('unknown')
-    expect(check({ ...mixed, route: 0, rules: [] }).state).toBe('settings')
+  it('uses private Wi-Fi even with a public TUN adapter', () => {
+    const tun = { ...profile, id: 4, physical: false }
+    const profiles = [tun, profile]
+    expect(check({ profiles, rules: [allow] }).state).toBe('clear')
+    expect(check({ profiles, rules: [block] })).toEqual({ state: 'blocked', profile: 2 })
+    expect(check({ profiles, rules: [{ ...allow, profiles: 4 }] })).toEqual({
+      state: 'blocked',
+      profile: 2,
+    })
+  })
+  it('uses virtual adapters when those are the only listener interfaces', () => {
+    const vm = { ...profile, id: 4, physical: false }
+    expect(check({ profiles: [vm, vm], rules: [allow] })).toEqual({ state: 'blocked', profile: 4 })
+    expect(check({ profiles: [vm], rules: [{ ...allow, profiles: 4 }] }).state).toBe('clear')
+  })
+  it('requires every physical network to be blocked and never widens multiple categories', () => {
+    const profiles = [profile, { ...profile, id: 4 }]
+    expect(check({ profiles, rules: [allow] }).state).toBe('clear')
+    expect(check({ profiles, rules: [] }).state).toBe('settings')
+    expect(check({ profiles: [profile, profile] })).toEqual({ state: 'blocked', profile: 2 })
+  })
+  it('stays silent without LAN addresses or with an unresolved category', () => {
+    expect(check({ profiles: [] }).state).toBe('unknown')
+    expect(check({ profiles: [profile, { ...profile, id: 0 }] }).state).toBe('unknown')
   })
   it.each([
     '',

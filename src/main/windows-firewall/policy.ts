@@ -5,6 +5,7 @@ export type Policy =
   Exclude<FirewallStatus, { state: 'blocked' }> | { state: 'blocked'; profile: number }
 
 interface Profile {
+  physical: boolean
   id: number
   enabled: boolean
   all: boolean
@@ -38,21 +39,19 @@ export function firewallPolicy(
   env: NodeJS.ProcessEnv,
 ): Policy {
   try {
-    const { active, route, profiles, rules } = JSON.parse(raw) as {
-      active: number
-      route: number
+    const { profiles, rules } = JSON.parse(raw) as {
       profiles: Profile[]
       rules: Rule[]
     }
     if (
-      !Number.isInteger(active) ||
-      active < 1 ||
-      active > 7 ||
-      (route !== 0 && (!types.includes(route) || !(active & route))) ||
       !Array.isArray(profiles) ||
-      !Array.isArray(rules)
+      !profiles.length ||
+      !Array.isArray(rules) ||
+      profiles.some((p) => typeof p.physical !== 'boolean')
     )
       return unknown
+    const physical = profiles.filter((p) => p.physical)
+    const networks = physical.length ? physical : profiles
     const program = win32.normalize(exe).toLowerCase()
     const applicable = []
     for (const rule of rules) {
@@ -73,31 +72,30 @@ export function firewallPolicy(
       } else if (rule.action === 0) continue
       if (covers(rule.ports, port)) applicable.push(rule)
     }
-    const ids = types.filter((id) => id & (route || active))
+    const ids = new Set<number>()
     let pending = false
     let all = false
-    let clear = 0
-    for (const id of ids) {
-      const profile = profiles.find((p) => p.id === id)
+    for (const profile of networks) {
+      const { id } = profile
       if (
-        !profile ||
+        !types.includes(id) ||
         typeof profile.enabled !== 'boolean' ||
         typeof profile.all !== 'boolean' ||
         ![0, 1].includes(profile.defaultAction)
       )
         return unknown
+      ids.add(id)
       const matches = applicable.filter((rule) => rule.profiles & id)
-      if (!profile.enabled) clear++
+      if (!profile.enabled) return { state: 'clear' }
       else if (profile.all) all = true
       else if (matches.some((rule) => rule.action === 0)) continue
-      else if (matches.length || profile.defaultAction === 1) clear++
+      else if (matches.length || profile.defaultAction === 1) return { state: 'clear' }
       else if (age < 60_000) pending = true
     }
-    if (clear) return clear === ids.length ? { state: 'clear' } : unknown
     if (pending) return { state: 'pending', retryAfterMs: 60_000 - age }
     // Without a unique profile, never widen the exception to extra networks.
-    if (all || ids.length !== 1) return { state: 'settings' }
-    return { state: 'blocked', profile: ids[0] }
+    if (all || ids.size !== 1) return { state: 'settings' }
+    return { state: 'blocked', profile: networks[0].id }
   } catch {
     return unknown
   }

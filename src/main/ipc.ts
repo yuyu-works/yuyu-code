@@ -2383,7 +2383,7 @@ export function registerIpcHandlers({
           () => {
             const { state, direct } = remoteStatus()
             return state === 'on' && direct.state === 'listening'
-              ? { port: direct.port, since: remoteHost.listeningSince }
+              ? { port: direct.port, since: remoteHost.listeningSince, on: direct.on }
               : null
           },
           () => log.warn('Could not determine Windows Firewall status'),
