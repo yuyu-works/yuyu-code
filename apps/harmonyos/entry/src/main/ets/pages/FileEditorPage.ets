@@ -1621,6 +1621,7 @@ export struct FilePreviewPage {
                 Text(this.errorText || this.readOnlyReason()).fontSize(13).fontColor(this.palette.ink2);
                 Button(this.zh() ? '重试' : 'Retry').height(36)
                   .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+                  .enabled(this.store.hostOnline(this.hostId))
                   .onClick((): void => { void this.reload(); });
               }
               FileDraftReview({
@@ -1635,6 +1636,7 @@ export struct FilePreviewPage {
               Text(this.errorText).fontSize(13.5).fontColor(this.palette.danger).textAlign(TextAlign.Center);
               Button(this.zh() ? '重试' : 'Retry')
                 .height(36).fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(10)
+                .enabled(this.store.hostOnline(this.hostId))
                 .onClick((): void => { void this.reload(); });
             }.layoutWeight(1).width('100%').padding(24).justifyContent(FlexAlign.Center);
           } else if (this.content === null || this.content.kind !== 'text') {
