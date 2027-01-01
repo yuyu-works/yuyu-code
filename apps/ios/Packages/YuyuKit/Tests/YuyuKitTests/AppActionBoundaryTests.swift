@@ -316,4 +316,12 @@ struct AppActionBoundaryTests {
     #expect(
       needOpen.contains("if let bot = bot(in: app), bot.bot != nil, app.pairedBotHomeHost(bot.ref.hostId) != nil"))
   }
+
+  @Test func waitingWorkRowsCheckPairingBeforeOpeningRemoteSession() throws {
+    let waitingWork = try source(
+      "Bots/BotTasksView", from: "ForEach(board.waitingWork)", to: "if working > 0 {")
+    #expect(waitingWork.contains("app.openBotWorkSession("))
+    #expect(waitingWork.contains("targetHostId: request.targetHostId"))
+    #expect(!waitingWork.contains("app.open(SessionRef(hostId: request.targetHostId ?? host.id"))
+  }
 }

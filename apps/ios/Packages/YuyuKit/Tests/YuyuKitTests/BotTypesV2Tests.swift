@@ -2166,10 +2166,9 @@ struct BotTypesV2Tests {
   @Test func waitingWorkWebhookOnUnpairedHostResolvesToComputerNotPaired() {
     let bot = BotView(id: "b1", name: "Ops", handle: "ops")
     let request = BotRequest(
-      id: "req-hook", botId: "b1", status: .waitingUser, source: .init(kind: .webhook),
-      targetHostId: "host-unpaired", sessionId: "s-hook",
-      projectPath: "/srv/app", projectName: "app", agentId: "codex", prompt: "deploy",
-      createdAt: 1_000, updatedAt: 2_000)
+      id: "req-hook", botId: bot.id, title: "Hook", source: .init(kind: .webhook),
+      targetHostId: "host-unpaired", sessionId: "s-hook", status: .waitingUser,
+      escalatedEntryId: "permission")
     let board = BotTaskBoard(
       bot: bot, requests: [request], handed: BotHandoffSections(), bots: [bot],
       summary: { _, _ in nil })
