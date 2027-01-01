@@ -1372,6 +1372,56 @@ describe('usage changes across computers', () => {
     },
   )
 
+  it('keeps offline details when a scan changes both the full read and its follow-up', async () => {
+    record(null, 10)
+    record('remote', 11)
+    useRecordedTotals()
+    await loadToday()
+    const normal = hostAt.getMockImplementation()!
+    const full = Promise.withResolvers<void>()
+    const followUp = Promise.withResolvers<void>()
+    let detailReads = 0
+    hostAt.mockImplementation((...args) => {
+      if (args[0] === 'remote' && args[1] === 'usage.summary' && args[2].dayStarts.length > 31) {
+        if (++detailReads === 1) {
+          const old = normal(...args)
+          return full.promise.then(() => old)
+        }
+        if (detailReads === 2) return followUp.promise.then(() => normal(...args))
+      }
+      return normal(...args)
+    })
+    setUsageFilters({ range: { kind: '1' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(detailReads).toBe(1)
+    // The first batch arrives after the full read took its snapshot.
+    record('remote', 17)
+    usageChanged('remote')
+    full.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(detailReads).toBe(2)
+    // The scan finishes before the follow-up takes its snapshot. The next read is identical.
+    record('remote', 2300)
+    usageChanged('remote')
+    followUp.resolve()
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(detailReads).toBe(3)
+    const check = () => {
+      const { tile, page } = useUsageStore.getState()
+      checkSidebar(2310)
+      expect(tile?.todayTokens).toBe(2310)
+      expect(page?.summary.models[0]?.input).toBe(2310)
+      expect(page?.summary.projects[0]?.input).toBe(2310)
+      expect(page?.hours?.summary.days[0]?.input).toBe(2310)
+    }
+    check()
+    usagePageShown(false)
+    setOffline(true)
+    usagePageShown(true)
+    await vi.advanceTimersByTimeAsync(0)
+    check()
+  })
+
   it.each(['remove', 'online', 'midnight'])(
     'counts offline tokens and costs in the sidebar until excluded (%s)',
     async (change) => {

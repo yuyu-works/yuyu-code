@@ -1391,7 +1391,7 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   if (summary) keptPages.noteAnswers(same ? base.page : next, [hostId])
   if (!same) {
     base.page = next
-    if (startedDirty === dirtyEpoch) keptPages.put(base.cacheKey, next)
+    keptPages.put(base.cacheKey, next, startedDirty === dirtyEpoch ? 'active' : 'stale')
   }
   if (
     pageOpen &&
