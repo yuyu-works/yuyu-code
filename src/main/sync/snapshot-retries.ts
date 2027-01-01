@@ -18,21 +18,18 @@ function summary({ snapshotId, token, items }: PendingRetry) {
   const reasons = ['local_change', 'unknown'] as const
   const kept = reasons.flatMap((reason) => {
     const names = items.flatMap((item) => {
+      const { domain, itemId } = item
+      if (reason === 'unknown' && /^[\w.:-]+$/.test(itemId)) {
+        if (domain === 'workflows') return [itemId]
+        if (/^(custom|ref|server|model-provider|ssh-bookmark|ssh-credential):/.test(itemId))
+          return [itemId]
+      }
       if (item.domain !== 'commands-roles' || item.operation !== 'delete') return []
       if ((keptReason(item.reason) ?? 'unknown') !== reason) return []
       return /^command:([a-zA-Z0-9_-][a-zA-Z0-9._-]{0,119})$/.exec(item.itemId)?.slice(1) ?? []
     })
     return names.length ? [{ reason, names: names.slice(0, 3), total: names.length }] : []
   })
-  const skipped = items.flatMap(({ domain, itemId }) => {
-    if (domain === 'workflows' && /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(itemId)) return [itemId]
-    if (!['skills', 'optional', 'hosts-network'].includes(domain)) return []
-    return /^(?:custom|model-provider|ssh-bookmark|ssh-credential):[a-zA-Z0-9._:-]+$/.test(itemId)
-      ? [itemId]
-      : []
-  })
-  if (skipped.length)
-    kept.push({ reason: 'unknown', names: skipped.slice(0, 3), total: skipped.length })
   return { snapshotId, token, count: items.length, ...(kept.length && { kept }) }
 }
 

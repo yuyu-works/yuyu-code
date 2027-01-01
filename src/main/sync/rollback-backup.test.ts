@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { DEFAULT_SYNC_OPTIONAL_DOMAINS, SYNC_MAX_ALL_BACKUPS } from '@shared/config-sync'
@@ -250,4 +250,138 @@ it('preserves a provider with an independent local key on restore', async () => 
   expect(a.keys.contentsForHost().providerKeys?.[id]).toBe(key)
   const [copy] = await backups.listBackups()
   expect(await readFile(join(dir, copy!.id + '.json'), 'utf8')).not.toContain(key)
+})
+
+it.each(['hasDeletions', 'hasReplacements'] as const)(
+  'does not charge an already protected target twice (%s)',
+  async (flag) => {
+    const { local, gateway, backups } = await workspace()
+    const state = exportPortableWorkspace(await local.adapter.readLocalInput())
+    const take = (protectedTarget = false) =>
+      backups.createBackup({
+        reason: 'pre-sync-apply',
+        domains: ['commands-roles'],
+        automatic: true,
+        itemCount: 3,
+        [flag]: protectedTarget,
+        state,
+      })
+    const target = await take(true)
+    for (let n = 0; n < 10; n++) await take()
+    const before = await backups.listBackups()
+    expect(before).toHaveLength(11)
+    await manager(local, gateway, 'a').rollback(target.id)
+    const [copy, ...rest] = await backups.listBackups()
+    expect(rest).toEqual(before)
+    expect(copy).not.toHaveProperty('hasDeletions')
+    expect(copy).not.toHaveProperty('hasReplacements')
+  },
+)
+
+it.each(['delete', 'replace', 'both'])('protects a restore for 30 days (%s)', async (operation) => {
+  const { local, gateway, backups, save, reviewer } = await workspace()
+  const target = await save('pre-approval-apply')
+  if (operation === 'replace') {
+    await local.remove('mine')
+    await rm(reviewer)
+  }
+  if (operation === 'delete') await local.write('ship', 'original')
+  await manager(local, gateway, 'a').rollback(target.id)
+  const [copy] = await backups.listBackups()
+  expect(Boolean(copy!.hasDeletions)).toBe(operation !== 'replace')
+  expect(Boolean(copy!.hasReplacements)).toBe(operation !== 'delete')
+  const later = (days: number) =>
+    backups.createBackup({
+      reason: 'pre-sync-apply',
+      domains: ['commands-roles'],
+      state: exportPortableWorkspace({ settings: {} }),
+      itemCount: 0,
+      hasReplacements: true,
+      now: copy!.createdAt + days * 86_400_000,
+    })
+  for (let i = 0; i < 11; i++) await later(29)
+  expect(await backups.readBackup(copy!.id)).not.toBeNull()
+  await later(30)
+  expect(await backups.readBackup(copy!.id)).toBeNull()
+})
+
+it('does not mark protected commands as planned deletions', async () => {
+  const { local, gateway, backups, save, reviewer } = await workspace()
+  await rm(reviewer)
+  await local.write('ship', 'original')
+  const target = await save('pre-sync-apply')
+  await expect(manager(local, gateway, 'a').rollback(target.id)).rejects.toMatchObject({
+    failed: [{ itemId: 'command:mine' }],
+  })
+  const [copy] = await backups.listBackups()
+  expect(copy).not.toHaveProperty('hasDeletions')
+  expect(copy).not.toHaveProperty('hasReplacements')
+})
+
+it.each(['commands-roles', 'optional', 'selected'] as const)(
+  'keeps unrelated originals out of the whole restore file (%s)',
+  async (domain) => {
+    const a = await testHost(new FakeSyncGateway(), 'a')
+    const dir = join(a.device.dir, 'sync/acc/backups')
+    const backups = new SyncBackupStore<ExportedSyncItems>(dir)
+    const target = await backups.createBackup({
+      reason: 'pre-approval-apply',
+      domains: domain === 'selected' ? ['optional', 'mcp'] : [domain],
+      optionalDomains: { ...optionalDomains, modelProviders: domain !== 'optional' },
+      state: exportPortableWorkspace(await a.adapter.readLocalInput()),
+      itemCount: 0,
+    })
+    await a.providers().create({
+      name: 'Local',
+      endpoints: { chat: 'https://unique-endpoint.example/v1' },
+      headers: { 'X-Api-Key': 'private-provider-marker' },
+      models: [],
+    })
+    await a.device.settings.update({
+      marketplace: {
+        mcp: [
+          {
+            id: 'manual:00000000-0000-4000-8000-000000000001',
+            name: 'test',
+            title: 'test',
+            source: 'manual',
+            version: null,
+            agents: 'all',
+            on: true,
+            spec: {
+              type: 'http',
+              transport: 'streamable-http',
+              url: 'https://unique-mcp.example',
+              headers: [{ name: 'Authorization', value: 'private-mcp-marker' }],
+            },
+          },
+        ],
+      },
+    })
+    if (domain === 'selected') {
+      await expect(a.sync.rollback(target.id)).rejects.toMatchObject({
+        failed: expect.arrayContaining([
+          expect.objectContaining({ domain: 'mcp' }),
+          expect.objectContaining({ domain: 'optional' }),
+        ]),
+      })
+    } else await a.sync.rollback(target.id)
+    const [copy] = await backups.listBackups()
+    const json = await readFile(join(dir, copy!.id + '.json'), 'utf8')
+    expect(json).not.toMatch(
+      /unique-endpoint|unique-mcp|private-provider-marker|private-mcp-marker/,
+    )
+  },
+)
+
+it('explains local exceptions and synced deletions in both restore prompts', async () => {
+  for (const [language, expected] of [
+    ['zh-CN', ['还原前', '密钥', '图片', '过大', '删除', '其他电脑']],
+    ['en', ['Before restore', 'keys', 'image', 'too large', 'deletions', 'other computers']],
+  ] as const) {
+    const file = new URL('../../shared/locales/' + language + '/settings.json', import.meta.url)
+    const prompt = JSON.parse(await readFile(file, 'utf8')).sync.dialogs.conflict.confirmRestoreDesc
+    for (const phrase of expected) expect(prompt).toContain(phrase)
+    expect(prompt).toContain('{{kind}}')
+  }
 })

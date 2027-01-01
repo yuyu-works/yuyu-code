@@ -190,13 +190,9 @@ export class SyncGaps {
 
   blocksRestore(domain: CollectionDomain, itemId: string): boolean {
     if (domain === 'commands-roles' || domain === 'workflows') return this.has(domain, itemId)
-    if (domain === 'skills' && itemId.startsWith('custom:')) return this.has(domain, itemId)
-    if (domain === 'optional' || domain === 'hosts-network') {
-      return (
-        /^(model-provider|ssh-credential|ssh-bookmark):/.test(itemId) && this.has(domain, itemId)
-      )
-    }
-    return false
+    if (domain === 'skills' || domain === 'mcp') return this.has(domain, itemId)
+    if (domain !== 'optional' && domain !== 'hosts-network') return false
+    return /^(model-provider|ssh-credential|ssh-bookmark):/.test(itemId) && this.has(domain, itemId)
   }
 
   has(domain: CollectionDomain, itemId: string): boolean {

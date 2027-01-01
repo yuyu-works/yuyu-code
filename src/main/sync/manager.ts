@@ -579,6 +579,7 @@ export interface SyncRestoreContext {
  * 本地工作区数据读写适配器：将主进程/host 的配置存储与配置同步引擎解耦。
  */
 export interface LocalSyncAdapter {
+  planRestore?(target: ExportedSyncItems, context: SyncRestoreContext): { batch: SyncApplyBatch }
   capturePluginVersions?(): PluginVersionCheck | null
   pluginClearState?: MarketKeys['pluginClearState']
   pluginConflictPreview?(id: string): ReturnType<MarketKeys['pluginConflictPreview']> | undefined
@@ -2647,7 +2648,7 @@ export class ConfigSyncManager {
             ...(options?.retryItems !== undefined ? { retryItems: options.retryItems } : {}),
           }
           const { state, now } = this
-          const data = { snapshot, snapshotState, context, options, state, now }
+          const data = { snapshot, snapshotState, context, options, state, now, replacesItem }
           context.current = await saveForRollback(this.backupStore, adapter, data)
           this.checkLive()
           const result = await adapter.restoreBackupState(snapshotState, context)

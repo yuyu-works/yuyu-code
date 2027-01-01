@@ -1,20 +1,23 @@
 import { isDeepStrictEqual } from 'node:util'
 import {
+  CONFIG_SYNC_DOMAINS,
   syncErrorText,
   type ConfigSyncCollectionDomain,
   type ConfigSyncDomain,
   type SyncBackupSnapshot,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
+import * as kept from '@shared/left-out-values'
 import { SyncGaps } from './availability'
 import type {
   LocalSyncAdapter,
   PersistedSyncState,
+  SyncApplyBatch,
   SyncApplyItemOutcome,
   SyncRestoreContext,
   SyncRollbackOptions,
 } from './manager'
-import { computeSyncChecksum, type SyncBackupStore } from './merge'
+import { computeSyncChecksum as checksum, type SyncBackupStore } from './merge'
 import {
   exportPortableWorkspace,
   localOriginals,
@@ -33,6 +36,7 @@ export function backupStateOf(
 interface Restore {
   snapshot: SyncBackupSnapshot
   snapshotState: ExportedSyncItems
+  replacesItem: (state: ExportedSyncItems, item: SyncApplyBatch['upserts'][number]) => boolean
   state: PersistedSyncState
   context: SyncRestoreContext
   options?: SyncRollbackOptions
@@ -57,9 +61,8 @@ export async function readForRollback(
   for (const workflow of input.workflows ?? []) {
     if (workflow.hasSiblings) omit('workflows', workflow.id)
   }
-  for (const skill of input.skills?.customRefs ?? []) {
-    const id = 'custom:' + skill.id
-    if (!current.skills[id]) omit('skills', id)
+  for (const { id } of input.skills?.customRefs ?? []) {
+    if (!current.skills['custom:' + id]) omit('skills', 'custom:' + id)
   }
   for (const skill of input.skills?.custom ?? []) {
     if (skill.omittedFiles) omit('skills', 'custom:' + skill.id)
@@ -67,28 +70,69 @@ export async function readForRollback(
   const localKey = (id: string) => {
     const key = current.secrets[id]
     const record = source?.state.items[itemKey('secrets', id)]?.record
-    return gaps.has('secrets', id) || (key && record?.baseChecksum !== computeSyncChecksum(key))
+    return gaps.has('secrets', id) || (key && record?.baseChecksum !== checksum(key))
+  }
+  for (const { source, origin, id } of input.skills?.refs ?? []) {
+    if (source === 'github' && kept.sanitizeUrlSecrets(origin).stripped) omit('skills', 'ref:' + id)
+  }
+  for (const { id, spec } of input.mcp?.servers ?? []) {
+    const item = current.mcp['server:' + id]
+    if (item?.kind !== 'server') continue
+    const target = source?.snapshotState.mcp?.['server:' + id]
+    if (spec.type === 'http' && target?.kind === 'server') {
+      const old = source?.snapshotState.originals?.servers?.find((s) => s.id === id)
+      const next = kept.keepSpecSecrets(target.spec, old?.spec ?? spec, !!target.keyLeftOut).spec
+      const addressOnly = checksum({ ...next, url: spec.url }) === checksum(spec)
+      if (addressOnly && !kept.sanitizeUrlSecrets(spec.url).stripped) continue
+    }
+    if (
+      (item.needsCredentials && checksum(item.spec) !== checksum(spec)) ||
+      localKey('mcp-values:' + id) ||
+      localKey('mcp-oauth:' + id)
+    )
+      omit('mcp', 'server:' + id)
   }
   if (optionalDomains.modelProviders) {
     for (const provider of input.optional?.modelProviders ?? []) {
       const key = 'provider-key:' + provider.id
-      if (localKey(key) || (provider.key?.set && !current.secrets[key])) {
+      if (
+        localKey(key) ||
+        (provider.key?.set && !current.secrets[key]) ||
+        Object.values(provider.endpoints).some((url) => kept.sanitizeUrlSecrets(url).stripped) ||
+        Object.entries(provider.headers ?? {}).some(([k, v]) =>
+          kept.isSensitiveProviderHeader(k, v),
+        )
+      ) {
         omit('optional', 'model-provider:' + provider.id)
       }
     }
   }
   for (const domain of ['hosts-network', 'optional'] as const) {
     for (const [id, value] of Object.entries(current[domain])) {
-      const login =
-        value.kind === 'ssh_bookmark'
-          ? value.credentialId
-          : value.kind === 'ssh_credential'
-            ? value.id
-            : null
+      if (value.kind !== 'ssh_bookmark' && value.kind !== 'ssh_credential') continue
+      const login = value.kind === 'ssh_bookmark' ? value.credentialId : value.id
       if (login && localKey('ssh-secret:' + login)) omit(domain, id)
     }
   }
-  return source ? backupStateOf(current, localOriginals(input)) : current
+  if (!source) return current
+  const { restoreDomains: domains } = rollbackDomains(source.context)
+  const { servers, skills, modelProviders } = localOriginals(input)
+  for (const domain of CONFIG_SYNC_DOMAINS) {
+    if (domain === 'settings' && domains.has('client-prefs')) continue
+    if (!domains.has(domain)) current[domain] = {}
+  }
+  current.warnings = []
+  current.unavailableItems = current.unavailableItems?.filter((i) => domains.has(i.domain))
+  return backupStateOf(current, {
+    servers: servers.filter(({ id, spec }) => {
+      const item = current.mcp['server:' + id]
+      return item?.kind === 'server' && checksum(item.spec) === checksum(spec)
+    }),
+    skills: skills.filter(
+      (s) => current.skills[`${s.source === 'local' ? 'custom' : 'ref'}:${s.id}`],
+    ),
+    modelProviders: modelProviders.filter(({ id }) => current.optional['model-provider:' + id]),
+  })
 }
 
 export function skippedDeletes(
@@ -110,41 +154,44 @@ export async function saveForRollback(
   adapter: LocalSyncAdapter,
   source: Restore,
 ): Promise<ExportedSyncItems | undefined> {
-  const { context, options, snapshot, now } = source
+  const { context, options, snapshot, snapshotState, now } = source
   if (context.retryItems) {
     await options?.beforeRestore?.()
-    return undefined
+    return
   }
   const { restoreDomains, effectiveOptional } = rollbackDomains(context)
   const domains = [...restoreDomains]
-  const failed = (cause?: unknown) =>
-    new Error(
+  const failed = (cause?: unknown): never => {
+    throw new Error(
       syncErrorText('sync_snapshot_save_failed', 'Could not save a snapshot before restoring'),
       { cause },
     )
-  const read = () =>
-    readForRollback(adapter, effectiveOptional, source).catch((cause) => {
-      throw failed(cause)
-    })
+  }
+  const read = () => readForRollback(adapter, effectiveOptional, source).catch(failed)
   let state = await read()
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
+      const batch = adapter.planRestore?.(snapshotState, { ...context, current: state })?.batch
       await store.createBackup({
+        hasDeletions: !!batch?.deletes.length,
+        hasReplacements:
+          batch?.upserts.some((item) => source.replacesItem(state, item)) ||
+          Object.keys(batch?.settings ?? {}).some((key) => Object.hasOwn(state.settings, key)),
         reason: 'pre-rollback',
         restoringId: snapshot.id,
         domains,
         optionalDomains: effectiveOptional,
         itemCount: domains.reduce((count, domain) => count + Object.keys(state[domain]).length, 0),
-        state,
+        state: restoreDomains.has('settings') ? state : { ...state, settings: {} },
         now: now(),
       })
     } catch (cause) {
-      throw failed(cause)
+      failed(cause)
     }
     if (!attempt) await options?.beforeRestore?.()
     const latest = await read()
     if (isDeepStrictEqual(state, latest)) return latest
     state = latest
   }
-  throw failed()
+  return failed()
 }

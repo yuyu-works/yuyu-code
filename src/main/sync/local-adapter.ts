@@ -2796,18 +2796,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
   }
 
-  /**
-   * 完整回滚到指定快照状态（覆盖 7 核心域 + 4 可选扩展域）：
-   * - 按快照记录的域范围与可选扩展开关计算差集删除同步后新增的条目，同时还原快照内已有条目；
-   * - 严禁删除未启用同步的可选扩展域数据、本地开发插件与插件自带资产；
-   * - 复用 `applyRemoteChanges` 遵守全部安全红线（不覆盖本机密钥/敏感头/渠道绑定、Routine 不误开启）。
-   */
-  async restoreBackupState(
-    snapshotState: ExportedSyncItems,
-    context?: SyncRestoreContext,
-  ): Promise<void> {
+  /** Plan once for retention and again against the last verified read before applying. */
+  planRestore(snapshotState: ExportedSyncItems, context: SyncRestoreContext) {
     const { restoreDomains, effectiveOptional } = rollbackDomains(context)
-    const currentExported = context?.current ?? (await readForRollback(this, effectiveOptional))
+    const currentExported = context.current
+    if (!currentExported) throw new Error('Missing local state for restore')
     // What the snapshot could not read then was on this computer all the same.
     const gapsNow = new SyncGaps(currentExported)
     const gaps = [gapsNow, SyncGaps.fromSnapshot(snapshotState)]
@@ -2912,10 +2905,20 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
+    return { batch, unread, blocked, isAsNow }
+  }
+
+  async restoreBackupState(snapshotState: ExportedSyncItems, context: SyncRestoreContext = {}) {
+    const current =
+      context.current ?? (await readForRollback(this, rollbackDomains(context).effectiveOptional))
+    const { batch, unread, blocked, isAsNow } = this.planRestore(snapshotState, {
+      ...context,
+      current,
+    })
     const result = await this.applyRemoteChanges(batch, snapshotState)
     const lost = (result.upserts ?? []).filter(({ domain, itemId }) => {
       const then = (snapshotState[domain] ?? {}) as Record<string, unknown>
-      const now = (currentExported[domain] ?? {}) as Record<string, unknown>
+      const now = (current[domain] ?? {}) as Record<string, unknown>
       return !isAsNow(now, itemId, then[itemId])
     })
     lost.push(...blocked)
