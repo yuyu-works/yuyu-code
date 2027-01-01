@@ -439,7 +439,7 @@ export class HostSessions {
     if (update.thread !== undefined && update.ack === undefined && update.error === undefined) {
       const id = update.thread.sessionId;
       const previous = this.updates.get(id);
-      this.updates.delete(id);
+      if (update.sessions !== undefined) this.updates.delete(id);
       this.updates.set(id, previous === undefined ? update : mergePendingThreadUpdate(previous, update));
       if (this.frame === undefined) this.frame = setTimeout((): void => this.flush(), 16);
     } else if (saysSomething(update)) {
