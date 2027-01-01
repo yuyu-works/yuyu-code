@@ -2167,3 +2167,80 @@ test('a panel image read can finish during a screen switch while its viewer stil
   panel.live = false;
   assert.equal((await pastes[0].held)?.change, 12);
 });
+
+test('holding Backspace on the key row keeps a double tap intact, while pressing a new key still settles a prior click first', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 10000 });
+  const kb = await import('../main/ets/state/RemoteDesktopKeyboard.ts');
+  const toolbar = await import('../main/ets/state/RemoteDesktopToolbarInput.ts');
+  const typing = await import('../main/ets/state/RemoteDesktopTyping.ts');
+  const { RemoteDesktopGestures } = await import('../main/ets/state/RemoteDesktopGestures.ts');
+  const { RemoteDesktopKeyRow } = load('components/RemoteDesktopKeyRow.ets', {
+    ...kit, ...kb, ...layout, ...toolbar, ...typing, ...load('yuyu/RemoteDesktopStrings.ets'),
+  });
+
+  for (const trackpad of [true, false]) {
+    let keyProps;
+    const { stage, see, sent } = desktop({}, true, {
+      $stickyRevision: 0,
+      RemoteDesktopKeyRow: props => { keyProps = props; },
+    });
+    const g = new RemoteDesktopGestures({
+      input: e => see().canvas.onInput(e),
+      release: () => {},
+      toggleChrome: () => {},
+      changed: () => {},
+    });
+    g.layout(400, 400, 1920, 1080);
+    g.mode(trackpad, true, false, false, false);
+    see().canvas.onGestures(g);
+    see().controls.onKeyboard();
+    see();
+    const row = open(RemoteDesktopKeyRow, {
+      ...keyProps,
+      language: 'en', platform: keyProps.platform || 'darwin', palette: {}, wide: 390, side: 0, bottom: 0,
+      getUIContext: () => ({ getFocusController: () => ({ requestFocus() {} }) }),
+    });
+    t.after(() => row.aboutToDisappear());
+
+    const key = label => controls(row).find(c => c.label === label);
+    const tap = () => { g.touch([{ x: 200, y: 200 }], true); g.touch([], false); };
+
+    // 1. Hold Backspace while double-tapping -> repeats must NOT split the double tap into two single clicks.
+    sent.length = 0;
+    key('⌫').hold();
+    tap();
+    t.mock.timers.tick(140); // Two Backspace repeats fire at 70 ms and 140 ms inside the double-tap window.
+    tap();
+    t.mock.timers.tick(400);
+    key('⌫').letGo();
+
+    const clicksDuringHold = sent.filter(e => e.kind === 'mouseButton').map(e => e.action);
+    const keysDuringHold = sent.filter(e => e.kind === 'key').map(e => e.code);
+    assert.deepEqual(clicksDuringHold, ['doubleClick'], `trackpad=${trackpad}`);
+    assert.ok(keysDuringHold.filter(code => code === 'Backspace').length >= 3, `trackpad=${trackpad}`);
+
+    // 2. Single tap followed immediately by pressing a new key -> the click still settles BEFORE the new key.
+    sent.length = 0;
+    tap();
+    t.mock.timers.tick(30);
+    row.longPressed = false;
+    key('↵').press();
+    t.mock.timers.tick(400);
+
+    const actions = sent.filter(e => e.kind === 'mouseButton' || e.kind === 'key')
+      .map(e => e.kind === 'mouseButton' ? e.action : e.code);
+    assert.deepEqual(actions, ['click', 'Enter'], `new key settles prior click, trackpad=${trackpad}`);
+
+    // 3. Single tap followed immediately by starting a new Backspace hold -> click settles BEFORE Backspace.
+    sent.length = 0;
+    tap();
+    t.mock.timers.tick(30);
+    key('⌫').hold();
+    key('⌫').letGo();
+    t.mock.timers.tick(400);
+
+    const holdActions = sent.filter(e => e.kind === 'mouseButton' || e.kind === 'key')
+      .map(e => e.kind === 'mouseButton' ? e.action : e.code);
+    assert.deepEqual(holdActions, ['click', 'Backspace'], `new hold settles prior click, trackpad=${trackpad}`);
+  }
+});
