@@ -101,7 +101,7 @@ final class ThreadRefDirectory {
   /// to such a page and do nothing else.
   func open(_ url: URL) -> Bool {
     if let id = Artifacts.id(link: url.absoluteString), let app = host.app {
-      Self.dismissSheets()
+      app.dismissSheetsInWindow()
       app.open(.artifact(hostId: host.id, id: id, sheet: nil))
       return true
     }
@@ -109,7 +109,7 @@ final class ThreadRefDirectory {
       return false
     }
     if let session = record.session, let computer = computer(record.hostId) {
-      Self.dismissSheets()
+      app.dismissSheetsInWindow()
       if let route = app.botChatRoute(for: session, on: computer) {
         app.open(.botChat(route))
       } else {
@@ -118,19 +118,11 @@ final class ThreadRefDirectory {
       return true
     }
     if let request = record.request, let home = record.homeId {
-      Self.dismissSheets()
+      app.dismissSheetsInWindow()
       app.open(.botTask(hostId: home, botId: request.botId, requestId: request.id))
       return true
     }
     return false
-  }
-
-  /// A page opens under a sheet, such as the whole message, so the sheet makes way.
-  private static func dismissSheets() {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    let scene = scenes.first { $0.activationState == .foregroundActive }
-    guard let root = scene?.keyWindow?.rootViewController, root.presentedViewController != nil else { return }
-    root.dismiss(animated: true)
   }
 
   // MARK: Putting references into a text
