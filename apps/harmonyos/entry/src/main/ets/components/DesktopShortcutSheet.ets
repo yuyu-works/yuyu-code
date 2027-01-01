@@ -24,6 +24,7 @@ export struct DesktopShortcutSheet {
   @Prop palette: ThemePalette;
   @Prop status: string = 'ready';
   onRetry: () => void = () => {};
+  onRegisterBack: (back?: () => boolean) => void = () => {};
   onEdit: (items: RemoteDesktopShortcut[]) => void = () => {};
   onClose: () => void = () => {};
 
@@ -34,6 +35,20 @@ export struct DesktopShortcutSheet {
   @State private draftName: string = '';
   @State private draftHand: boolean = true;
   @State private draftNameEdited: boolean = false;
+
+  aboutToAppear(): void {
+    this.onRegisterBack((): boolean => this.handleBack());
+  }
+
+  aboutToDisappear(): void {
+    this.onRegisterBack(undefined);
+  }
+
+  private handleBack(): boolean {
+    if (!this.editing) return false;
+    this.editing = false;
+    return true;
+  }
 
   private words(): DesktopShortcutStrings {
     return desktopShortcutStrings(this.language);
@@ -261,7 +276,18 @@ export struct DesktopShortcutSheet {
   build() {
     Column() {
       Column().width(36).height(5).borderRadius(3).backgroundColor(this.palette.lineStrong).margin({ top: 7 });
-      if (this.status === 'reading' || this.status === 'failed') {
+      if (this.editing) {
+        DesktopShortcutEditor({
+          language: this.language, os: this.os, stored: this.items,
+          targetId: this.targetId, initialCode: this.draftCode, initialModifiers: this.draftModifiers,
+          initialName: this.draftName, initialHand: this.draftHand, initialNameEdited: this.draftNameEdited,
+          bottom: this.bottom, palette: this.palette, status: this.status,
+          onRetry: (): void => this.onRetry(),
+          onCancel: (): void => { this.editing = false; },
+          onSave: (draft: ShortcutDraft): void => this.saveDraft(draft),
+          onDelete: (): void => this.deleteEditing(),
+        }).layoutWeight(1);
+      } else if (this.status === 'reading' || this.status === 'failed') {
         this.Header();
         Stack() {
           if (this.status === 'reading') {
@@ -272,16 +298,6 @@ export struct DesktopShortcutSheet {
               .onClick((): void => this.onRetry());
           }
         }.width('100%').layoutWeight(1);
-      } else if (this.editing) {
-        DesktopShortcutEditor({
-          language: this.language, os: this.os, stored: this.items,
-          targetId: this.targetId, initialCode: this.draftCode, initialModifiers: this.draftModifiers,
-          initialName: this.draftName, initialHand: this.draftHand, initialNameEdited: this.draftNameEdited,
-          bottom: this.bottom, palette: this.palette, busy: this.status !== 'ready',
-          onCancel: (): void => { this.editing = false; },
-          onSave: (draft: ShortcutDraft): void => this.saveDraft(draft),
-          onDelete: (): void => this.deleteEditing(),
-        }).layoutWeight(1);
       } else {
         this.Header();
         this.ManageList();

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { openApp } from './app-store.mjs';
 
 const rdStrings = load('yuyu/RemoteDesktopStrings.ets');
 const words = load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...rdStrings });
@@ -194,11 +197,20 @@ test('edit sub-page updates custom in place, converts edited preset to custom + 
   assert.equal(edits[3].some(i => i.id === 'copy' && i.off === true), false);
 });
 
-test('external keyboard records shortcuts directly unless Name input is focused', () => {
-  const { sheet, editor, edits, press, KeyType } = fixture({ language: 'en', os: 'mac', items: [] });
+test('external keyboard requests focus on appear and name blur, and records unless Name is focused', () => {
+  const focused = [];
+  const { sheet, editor, edits, press, KeyType } = fixture({
+    language: 'en', os: 'mac', items: [],
+    getUIContext: () => ({ getFocusController: () => ({ requestFocus: id => focused.push(id) }) }),
+  });
   press('Add');
   const editorRoot = all(sheet, 'Column').find(node => node.onKeyEvent);
   assert.ok(editorRoot);
+  const focusId = editorRoot.id?.[0];
+  assert.ok(typeof focusId === 'string' && focusId.length > 0);
+  assert.ok(editorRoot.onAppear?.[0]);
+  editorRoot.onAppear[0]();
+  assert.deepEqual(focused, [focusId]);
   const [nameInput] = all(sheet, 'TextInput');
 
   // While Name input is focused, hardware keys do not hijack typing
@@ -208,6 +220,7 @@ test('external keyboard records shortcuts directly unless Name input is focused'
   });
   assert.equal(ignored, false);
   nameInput.onBlur[0]();
+  assert.deepEqual(focused, [focusId, focusId]);
 
   // Outside Name input, Cmd+F (keyCode 2022 = KeyF) records and auto-fills 'Find'
   const handled = editorRoot.onKeyEvent[0]({
@@ -295,4 +308,179 @@ test('add sub-page accepts 24-char names including long English names and still 
     key: { code: 'Space', modifiers: ['ctrl'] },
     hand: true,
   }]);
+});
+
+test('Add and Edit drafts survive real DesktopShortcutSettings reading -> failed -> retry -> ready cycles', async t => {
+  const hostShortcuts = { mac: [{ id: 'copy', hand: true }] };
+  let readGate;
+  let denyRead = false;
+  const disk = new Map();
+  const prefs = load('state/AppearancePrefs.ets', {
+    preferences: { getPreferencesSync: () => ({
+      getAllSync: () => Object.fromEntries(disk),
+      getSync: (key, fallback) => disk.get(key) ?? fallback,
+      hasSync: key => disk.has(key),
+      putSync: (key, value) => disk.set(key, value),
+      deleteSync: key => disk.delete(key),
+      flush: async () => {},
+    }) },
+  });
+  prefs.initializeAppearancePrefs({});
+  const currentHostStorageScope = () => 'official';
+  const LiveHost = { pairingKey: hostId => JSON.stringify(['official', hostId, 1]) };
+  const { store } = openApp(new Map(), { currentHostStorageScope, LiveHost });
+  store.hosts[0].id = 'h1';
+  store.connections.set('h1', { carriesBytes: true, connectionGeneration: 1 });
+  const client = new HostSessions('h1', 'Desktop', async raw => {
+    const request = JSON.parse(raw);
+    const reply = result => client.receive({ type: 'response', id: request.id, result });
+    const reject = () => client.receive({
+      type: 'error', id: request.id, error: { code: 'forbidden', message: 'Unavailable' },
+    });
+    if (request.method === 'settings.get') {
+      if (readGate) await readGate.promise;
+      if (denyRead) return reject();
+      return reply({ remoteDesktop: { shortcuts: structuredClone(hostShortcuts) } });
+    }
+    if (request.method === 'settings.update') {
+      Object.assign(hostShortcuts, request.params.patch.remoteDesktop.shortcuts);
+      return reply({ remoteDesktop: { shortcuts: structuredClone(hostShortcuts) } });
+    }
+    throw new Error(request.method);
+  }, update => store.receiveUpdate('h1', update));
+  store.clients.set('h1', client);
+  const { DesktopShortcutSettings } = load('state/DesktopShortcutSettings.ets', {
+    ...kit, ...prefs, currentHostStorageScope, accountSession: { state: { status: 'signedOut', error: '' } },
+  });
+
+  let settings;
+  const f = fixture({
+    language: 'zh-CN', os: 'mac', items: [], status: 'reading',
+    onRetry: () => settings.start(),
+    onEdit: items => settings.update(items),
+  });
+  settings = new DesktopShortcutSettings(store, 'h1', 'darwin', items => {
+    f.sheet.items = items;
+    f.sheet.status = 'ready';
+  }, kind => {
+    if (kind === 'read') f.sheet.status = 'failed';
+  });
+  settings.onBusy = saving => { f.sheet.status = saving ? 'saving' : 'reading'; };
+  t.after(() => { readGate?.resolve(); settings.close(); });
+  settings.start();
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+
+  // 1. Add draft survives reading -> ready and reading -> failed -> retry -> ready
+  f.press('加一个');
+  f.tagged('Column', 'Command').onClick[0]();
+  f.tagged('Column', 'Shift').onClick[0]();
+  f.tagged('Text', 'K').onClick[0]();
+  all(f.sheet, 'TextInput')[0].onChange[0]('提交代码');
+  f.tagged('Row', '放在手边').onClick[0](); // toggle atHand OFF
+  const editorBefore = f.editor();
+  assert.equal(editorBefore.code, 'KeyK');
+  assert.deepEqual(editorBefore.modifiers, ['shift', 'meta']);
+  assert.equal(editorBefore.label, '提交代码');
+  assert.equal(editorBefore.atHand, false);
+  assert.equal(editorBefore.nameEdited, true);
+
+  // Trigger real settings.changed re-read (status: reading)
+  readGate = Promise.withResolvers();
+  client.receive({ type: 'settings.changed', settings: {} });
+  assert.equal(f.sheet.status, 'reading');
+  assert.equal(f.editor(), editorBefore, 'editor must remain mounted during re-read');
+  assert.equal(all(f.sheet, 'TurnDots').length, 1);
+  assert.ok(f.disabled('存好'));
+
+  // Let re-read fail -> inline retry banner appears above editor while draft stays intact
+  denyRead = true;
+  readGate.resolve();
+  await setImmediate();
+  assert.equal(f.sheet.status, 'failed');
+  assert.equal(f.editor(), editorBefore);
+  assert.ok(textOn(f.sheet).includes('读不到，再试一次'));
+  assert.ok(f.disabled('存好'));
+
+  // Tap inline retry while another device updated the host list -> recovers with draft intact
+  denyRead = false;
+  hostShortcuts.mac = [{ id: 'copy', hand: true }, { id: 'save', hand: true }];
+  readGate = Promise.withResolvers();
+  f.press('读不到，再试一次');
+  assert.equal(f.sheet.status, 'reading');
+  assert.equal(f.editor(), editorBefore);
+  readGate.resolve();
+  readGate = undefined;
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+  const editorAfter = f.editor();
+  assert.equal(editorAfter, editorBefore);
+  assert.equal(editorAfter.code, 'KeyK');
+  assert.deepEqual(editorAfter.modifiers, ['shift', 'meta']);
+  assert.equal(editorAfter.label, '提交代码');
+  assert.equal(editorAfter.atHand, false);
+  assert.equal(editorAfter.nameEdited, true);
+  // Changing key must still respect preserved nameEdited === true
+  f.tagged('Text', 'F').onClick[0]();
+  assert.equal(editorAfter.label, '提交代码');
+  f.tagged('Text', 'K').onClick[0]();
+  assert.ok(!f.disabled('存好'));
+  f.press('存好');
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+  assert.equal(hostShortcuts.mac.some(i => i.id === 'save' && i.hand === true), true);
+  const created = hostShortcuts.mac.find(i => i.name === '提交代码');
+  assert.ok(created && created.key.code === 'KeyK' && created.hand === undefined);
+
+  // 2. Edit draft also survives suspend -> resume re-read
+  f.tagged('Row', '快捷键，提交代码').onClick[0]();
+  all(f.sheet, 'TextInput')[0].onChange[0]('提交改动');
+  f.tagged('Row', '放在手边').onClick[0](); // toggle atHand ON
+  const editBefore = f.editor();
+  readGate = Promise.withResolvers();
+  settings.suspend();
+  settings.resume();
+  assert.equal(f.sheet.status, 'reading');
+  assert.equal(f.editor(), editBefore);
+  readGate.resolve();
+  readGate = undefined;
+  await setImmediate();
+  assert.equal(f.sheet.status, 'ready');
+  assert.equal(f.editor(), editBefore);
+  assert.equal(editBefore.code, 'KeyK');
+  assert.equal(editBefore.label, '提交改动');
+  assert.equal(editBefore.atHand, true);
+  assert.equal(editBefore.nameEdited, true);
+});
+
+test('back callback leaves Add/Edit back to Manage list before closing sheet', () => {
+  let back;
+  const f = fixture({
+    language: 'zh-CN', os: 'mac', items: [{ id: 'save', hand: true }],
+    onRegisterBack: fn => { back = fn; },
+  });
+  assert.equal(typeof back, 'function');
+  assert.equal(back(), false, 'on Manage list, back delegates to closing the sheet');
+
+  f.press('加一个');
+  assert.equal(all(f.sheet, 'TextInput').length, 1);
+  assert.equal(back(), true, 'in Add, back returns to Manage list');
+  assert.equal(all(f.sheet, 'TextInput').length, 0);
+  assert.equal(all(f.sheet, 'List').length, 1);
+  assert.equal(back(), false, 'second back closes the sheet');
+
+  f.tagged('Row', '快捷键，保存').onClick[0]();
+  assert.equal(all(f.sheet, 'TextInput').length, 1);
+  assert.equal(back(), true, 'in Edit, back returns to Manage list');
+  assert.equal(all(f.sheet, 'List').length, 1);
+});
+
+test('English Letters and numbers key tab uses adaptive minFontSize/maxFontSize so it fits at 390 vp', () => {
+  const f = fixture({ language: 'en', os: 'mac', items: [] });
+  f.press('Add');
+  const tabText = textNodes(f.sheet).find(node => node.text === 'Letters and numbers');
+  assert.ok(tabText);
+  assert.ok(tabText.set.minFontSize?.[0] <= 10, 'minFontSize must allow shrinking to fit');
+  assert.equal(tabText.set.maxFontSize?.[0], 13.5);
+  assert.equal(tabText.set.maxLines?.[0], 1);
 });

@@ -146,7 +146,7 @@ export struct RemoteDesktopCanvas {
     this.dropMouse();
     this.canvasReady = false;
     this.cursorPicture = undefined;
-    this.cancelTouch();
+    this.gestures.cancel();
   }
 
   private layoutVideo(): void {
@@ -317,11 +317,6 @@ export struct RemoteDesktopCanvas {
       ctx.stroke();
     }
     ctx.restore();
-  }
-
-  private cancelTouch(): void {
-    this.fingers.clear();
-    this.gestures.cancel();
   }
 
   private touch(event: TouchEvent): void {
@@ -537,7 +532,6 @@ export struct RemoteDesktopCanvas {
     .onAxisEvent((event: AxisEvent): void => this.axis(event))
     .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKey(event))
     .onBlur((): void => {
-      this.fingers.clear();
       // The page can already own the keyboard before ArkUI updates imeOpen.
       if (this.imeOpen || this.gestures.keyboardOpen) return;
       this.gestures.releaseHardwareKeys();

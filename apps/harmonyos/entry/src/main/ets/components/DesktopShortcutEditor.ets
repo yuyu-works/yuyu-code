@@ -10,7 +10,10 @@ import {
   desktopShortcutRecognizedName, desktopShortcutStrings,
 } from '../yuyu/DesktopShortcutStrings';
 import type { DesktopShortcutStrings } from '../yuyu/DesktopShortcutStrings';
+import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
+
+const EDITOR_FOCUS_ID: string = 'desktop-shortcut-editor';
 
 interface ModifierOption {
   value: RemoteDesktopModifier;
@@ -92,7 +95,8 @@ export struct DesktopShortcutEditor {
   @Prop initialNameEdited: boolean = false;
   @Prop bottom: number;
   @Prop palette: ThemePalette;
-  @Prop busy: boolean = false;
+  @Prop status: string = 'ready';
+  onRetry: () => void = () => {};
   onCancel: () => void = () => {};
   onSave: (draft: ShortcutDraft) => void = () => {};
   onDelete: () => void = () => {};
@@ -106,8 +110,10 @@ export struct DesktopShortcutEditor {
   private draftId: string = '';
   private nameFocused: boolean = false;
   private settingLabel: boolean = false;
+  private active: boolean = false;
 
   aboutToAppear(): void {
+    this.active = true;
     this.draftId = this.targetId && !isPresetFor(this.targetId, this.os) ? this.targetId : newShortcutId();
     this.code = this.initialCode;
     this.modifiers = canonicalModifiers(this.initialModifiers, this.os);
@@ -115,6 +121,23 @@ export struct DesktopShortcutEditor {
     this.atHand = this.initialHand;
     this.nameEdited = this.initialNameEdited;
     this.tab = keyTabOf(this.code);
+  }
+
+  aboutToDisappear(): void {
+    this.active = false;
+  }
+
+  private isBusy(): boolean {
+    return this.status !== 'ready';
+  }
+
+  private focusEditor(): void {
+    if (!this.active) return;
+    try {
+      this.getUIContext().getFocusController().requestFocus(EDITOR_FOCUS_ID);
+    } catch {
+      // Ignore focus errors when the sheet is closing or detached.
+    }
   }
 
   private words(): DesktopShortcutStrings {
@@ -211,7 +234,7 @@ export struct DesktopShortcutEditor {
   }
 
   private canSave(): boolean {
-    if (this.busy || !this.code) return false;
+    if (this.isBusy() || !this.code) return false;
     if (!cleanShortcutName(this.label).ok) return false;
     if (this.isDuplicate()) return false;
     if (this.unchangedPresetKey() && !this.nameEdited) return true;
@@ -230,7 +253,7 @@ export struct DesktopShortcutEditor {
   }
 
   private handleHardwareKey(event: KeyEvent): boolean {
-    if (this.nameFocused || this.busy || event.type !== KeyType.Down) return false;
+    if (this.nameFocused || this.isBusy() || event.type !== KeyType.Down) return false;
     const mapped = harmonyKeyCodeToW3C(event.keyCode);
     if (!mapped || !isShortcutCode(mapped)) return false;
     const held: RemoteDesktopModifier[] = [];
@@ -252,9 +275,15 @@ export struct DesktopShortcutEditor {
         .width('24%').constraintSize({ minHeight: 44, minWidth: 48 }).padding({ left: 12 })
         .fontSize(16).fontColor(this.palette.control).textAlign(TextAlign.Start)
         .onClick((): void => this.onCancel());
-      Text(this.isEditing() ? this.words().title : this.words().addTitle)
-        .layoutWeight(1).fontSize(17).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
-        .fontColor(this.palette.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+      Row({ space: 8 }) {
+        Text(this.isEditing() ? this.words().title : this.words().addTitle)
+          .fontSize(17).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center)
+          .fontColor(this.palette.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1);
+        if (this.status === 'reading' || this.status === 'saving') {
+          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 16 });
+        }
+      }.layoutWeight(1).justifyContent(FlexAlign.Center);
       Text(this.words().save)
         .width('24%').constraintSize({ minHeight: 44, minWidth: 48 }).padding({ right: 12 })
         .fontSize(16).fontWeight(FontWeight.Bold).textAlign(TextAlign.End)
@@ -341,10 +370,12 @@ export struct DesktopShortcutEditor {
   @Builder
   private KeyTab(index: number, label: string) {
     Column() {
-      Text(label).fontSize(13.5).maxFontScale(1.25).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(label)
+        .fontSize(13.5).minFontSize(9).maxFontSize(13.5).maxFontScale(1.25)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .fontWeight(this.tab === index ? FontWeight.Bold : FontWeight.Normal)
         .fontColor(this.tab === index ? this.palette.ink : this.palette.ink2)
-        .width('100%').height('100%').textAlign(TextAlign.Center)
+        .width('100%').height('100%').padding({ left: 4, right: 4 }).textAlign(TextAlign.Center)
         .borderRadius(11)
         .backgroundColor(this.tab === index ? this.palette.raised : Color.Transparent);
     }
@@ -410,6 +441,12 @@ export struct DesktopShortcutEditor {
   build() {
     Column() {
       this.Header();
+      if (this.status === 'failed') {
+        Text(this.words().failed)
+          .width('100%').constraintSize({ minHeight: 44 }).padding({ left: 16, right: 16 })
+          .fontSize(15).fontColor(this.palette.control).textAlign(TextAlign.Center)
+          .onClick((): void => this.onRetry());
+      }
       Scroll() {
         Column() {
           this.Preview();
@@ -437,7 +474,10 @@ export struct DesktopShortcutEditor {
               .fontSize(16).fontColor(this.palette.ink).backgroundColor(Color.Transparent)
               .accessibilityText(this.words().name)
               .onFocus((): void => { this.nameFocused = true; })
-              .onBlur((): void => { this.nameFocused = false; })
+              .onBlur((): void => {
+                this.nameFocused = false;
+                this.focusEditor();
+              })
               .onChange((text: string): void => {
                 if (this.settingLabel) return;
                 if (text !== this.label) {
@@ -462,16 +502,18 @@ export struct DesktopShortcutEditor {
               .width('100%').constraintSize({ minHeight: 52 }).margin({ top: 14 })
               .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.danger)
               .textAlign(TextAlign.Center).borderRadius(14).backgroundColor(this.palette.dangerTint)
-              .enabled(!this.busy).opacity(this.busy ? 0.45 : 1)
+              .enabled(!this.isBusy()).opacity(this.isBusy() ? 0.45 : 1)
               .onClick((): void => this.onDelete());
           }
         }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: this.bottom + 16 });
       }
       .width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-      .enabled(!this.busy).opacity(this.busy ? 0.55 : 1);
+      .enabled(!this.isBusy()).opacity(this.isBusy() ? 0.55 : 1);
     }
     .width('100%').height('100%')
+    .id(EDITOR_FOCUS_ID)
     .focusable(true)
+    .onAppear((): void => this.focusEditor())
     .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKey(event));
   }
 }

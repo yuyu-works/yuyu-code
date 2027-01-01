@@ -89,6 +89,10 @@ export class DesktopShortcutSettings {
     return this.owner !== undefined && this.store.hostOnline(this.hostId) && this.sameConnection();
   }
 
+  hasOwner(): boolean {
+    return this.owner !== undefined;
+  }
+
   sameConnection(): boolean {
     return phoneOwner() === this.owner && this.sameHost() &&
       this.store.hostConnectionGeneration(this.hostId) === this.connection &&

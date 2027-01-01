@@ -6,7 +6,7 @@ import { DEFAULT_RESTART_TIMEOUT_MS, harmonyKeyCodeToW3C, needsLiteralControl, s
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { localizedRegionName, sameRdNode, hostMessage, hostMessageText, REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
-  DesktopMediaEvent, DesktopMediaPeer, DesktopAudioError, DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
+  AccountViewState, DesktopMediaEvent, DesktopMediaPeer, DesktopAudioError, DesktopEnd, DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
   RemoteDesktopShortcut, RdNode, RelayPreference, RemoteDesktopCursorImage, RemoteDesktopModifier, ShortcutOS, RemoteDesktopVideoPacket, ViewerNetwork,
 } from '@yuyu/kit';
 import { DesktopShortcutSheet } from '../components/DesktopShortcutSheet';
@@ -31,6 +31,7 @@ import {
   APPEARANCE_KEY_DESKTOP_LATENCY, APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, APPEARANCE_KEY_DESKTOP_POINTER,
   APPEARANCE_KEY_DESKTOP_POINTER_SPEED, APPEARANCE_KEY_DESKTOP_TOUCH_BUTTONS, loadStoredBooleanPref, loadStoredNumberPref, writeAppearancePref,
 } from '../state/AppearancePrefs';
+import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import type { AppStore } from '../state/AppStore';
 import { backSteps } from '../state/BackSteps';
 import { createMediaPeer } from '../state/LibDataChannelPeerSystem';
@@ -277,6 +278,7 @@ struct DesktopStage {
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('checkVisibility') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @StorageProp(RELAY_REGION_STATE_KEY) regions: RelayRegionSnapshot = emptyRelaySnapshot();
   @StorageProp(VOLCENGINE_SELECTED) @Watch('closeVoice') cloudVoice: boolean = false;
+  @StorageProp(ACCOUNT_STATE_KEY) @Watch('syncShortcuts') accountState: AccountViewState | undefined = undefined;
   @State private info: DesktopViewState = new DesktopViewState();
   @State private lockCover: boolean = false;
   @State private switchPrompt: string = '';
@@ -323,6 +325,7 @@ struct DesktopStage {
   @State private shortcutOS: ShortcutOS = 'windows';
   @State private shortcutStep: number = 0;
   @State private shortcutStatus: string = 'reading';
+  private shortcutBack?: () => boolean;
   private shortcutSettings?: DesktopShortcutSettings;
   private unwatchShortcuts?: () => void;
   private shortcutsLoaded: boolean = false;
@@ -743,7 +746,13 @@ struct DesktopStage {
       return;
     }
     if (this.shortcutSettings && (!this.shortcutSettings.sameConnection() || !this.store.hostOnline(this.hostId))) {
-      this.stopShortcuts();
+      if (this.store.hostOnline(this.hostId) && !this.shortcutSettings.hasOwner()) {
+        this.shortcutSettings.close();
+        this.shortcutSettings = undefined;
+        this.shortcutsLoaded = false;
+      } else {
+        this.stopShortcuts();
+      }
     }
     if (this.info.phase === 'stopped' && this.info.issue !== 'paused') { this.stopShortcuts(); return; }
     if (!this.foreground || this.inactive) return;
@@ -798,6 +807,7 @@ struct DesktopStage {
     if (!this.shortcutStep) return;
     backSteps.close(this.shortcutStep);
     this.shortcutStep = 0;
+    this.shortcutBack = undefined;
     this.refreshShading();
   }
 
@@ -822,12 +832,17 @@ struct DesktopStage {
     if (!this.canManageShortcuts() || backSteps.covered) return;
     this.panel = false;
     this.gestures?.stopGlide();
-    const had = this.shortcutSettings !== undefined;
+    const before = this.shortcutSettings;
     this.syncShortcuts();
     if (!this.shortcutSettings) return;
-    this.shortcutStep = backSteps.open((): void => this.closeShortcuts(), false, true);
-    this.shortcutStatus = 'reading';
-    if (had) this.shortcutSettings.start();
+    this.shortcutStep = backSteps.open((): void => {
+      if (this.shortcutStep && this.editorActive(this.shortcutStep) && this.shortcutBack?.()) return;
+      this.closeShortcuts();
+    }, false, true);
+    if (this.shortcutSettings === before) {
+      this.shortcutStatus = 'reading';
+      this.shortcutSettings.start();
+    }
   }
 
   private pressShortcut(item: RemoteDesktopShortcut, fromPanel: boolean): void {
@@ -1782,7 +1797,14 @@ struct DesktopStage {
         os: this.shortcutOS, language: this.language, items: this.shortcutItems, palette: this.dark,
         bottom: this.bottom, sheetHeight: this.areaHeight - this.top, status: this.shortcutStatus,
         onRetry: (): void => {
-          if (this.editorActive(step) && this.shortcutStatus === 'failed') this.shortcutSettings?.start();
+          if (this.editorActive(step) && this.shortcutStatus === 'failed') {
+            const before = this.shortcutSettings;
+            this.syncShortcuts();
+            if (this.shortcutSettings && this.shortcutSettings === before) this.shortcutSettings.start();
+          }
+        },
+        onRegisterBack: (back?: () => boolean): void => {
+          if (this.shortcutStep === step) this.shortcutBack = back;
         },
         onEdit: (items: RemoteDesktopShortcut[]): void => {
           if (this.editorActive(step) && this.shortcutStatus === 'ready') {

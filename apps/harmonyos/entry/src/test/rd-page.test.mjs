@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { computerLiveDiagnosticsLines, computerLiveUiStrings } from '../main/ets/yuyu/YuyuComputerLiveText.ts';
 import * as gestures from '../main/ets/state/RemoteDesktopGestures.ts';
 import * as pointer from '../main/ets/state/RemoteDesktopPointer.ts';
@@ -2610,6 +2610,98 @@ test('the same editor keeps a named chord through focus and surface changes and 
   f.see().controls.onPanel();
   f.see().panel.onManageShortcuts();
   assert.equal(all(stage, 'TextInput').length, 0);
+});
+
+test('DesktopStage keeps Add draft across real re-read on resume and Back returns to Manage list first', async t => {
+  const paletteMod = load('theme/Palette.ets', { ...kit });
+  const shared = {
+    ...parts, LengthMetrics: { vp: value => value }, newShortcutId: () => 'u-98765432',
+  };
+  const { DesktopShortcutEditor } = load('components/DesktopShortcutEditor.ets', shared);
+  const { DesktopShortcutSheet } = load('components/DesktopShortcutSheet.ets', {
+    ...shared, DesktopShortcutEditor,
+  });
+  const { DesktopShortcutSettings } = load('state/DesktopShortcutSettings.ets', {
+    ...kit, currentHostStorageScope: () => 'official', desktopShortcutKey: () => 'keys',
+    accountSession: { state: { status: 'signedOut', error: '' } },
+  });
+  const steps = new BackSteps();
+  let readGate;
+  const hostItems = [{ id: 'copy', hand: true }];
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const f = desktop({}, false, {
+    backSteps: steps, DesktopShortcutSettings, DesktopShortcutSheet,
+    resolveProtectedPalette: paletteMod.resolveProtectedPalette,
+  });
+  const { stage } = f;
+  stage.language = 'zh-CN';
+  Object.assign(stage.store, {
+    hostPairingKey: () => 'pair', hostConnectionGeneration: () => 1,
+    onHostEvent: () => () => {},
+    async requestHost(_id, method, params) {
+      if (method === 'settings.get') {
+        if (readGate) await readGate.promise;
+        return { remoteDesktop: { shortcuts: { mac: structuredClone(hostItems) } } };
+      }
+      if (method === 'settings.update') {
+        hostItems.splice(0, hostItems.length, ...params.patch.remoteDesktop.shortcuts.mac);
+        return { remoteDesktop: { shortcuts: { mac: structuredClone(hostItems) } } };
+      }
+      throw new Error(method);
+    },
+  });
+  t.after(() => { readGate?.resolve(); stage.aboutToDisappear(); });
+  const press = label => controls(stage).find(c => c.label === label).press();
+  const tagged = (kind, label) => all(stage, kind).find(node => node.accessibilityText?.[0] === label);
+
+  f.live({ hasPicture: true });
+  await settle();
+  f.see().controls.onPanel();
+  f.see().panel.onManageShortcuts();
+  await settle();
+  assert.equal(stage.shortcutStatus, 'ready');
+
+  press('加一个');
+  tagged('Column', 'Command').onClick[0]();
+  tagged('Column', 'Shift').onClick[0]();
+  tagged('Text', 'T').onClick[0]();
+  all(stage, 'TextInput')[0].onChange[0]('恢复页面');
+  tagged('Row', '放在手边').onClick[0]();
+  const editorBefore = mountedComponent(stage, DesktopShortcutEditor);
+  assert.ok(editorBefore);
+
+  // Pull down notification shade -> resume triggers real DesktopShortcutSettings reading -> ready
+  readGate = Promise.withResolvers();
+  stage.inactive = true;
+  stage.checkVisibility();
+  stage.inactive = false;
+  stage.checkVisibility();
+  assert.equal(stage.shortcutStatus, 'reading');
+  assert.equal(mountedComponent(stage, DesktopShortcutEditor), editorBefore);
+  assert.equal(all(stage, 'TextInput').length, 1);
+  assert.equal(all(stage, 'TurnDots').length, 1);
+  assert.ok(!controls(stage).some(c => c.label === '存好'));
+  readGate.resolve();
+  readGate = undefined;
+  await settle();
+  assert.equal(stage.shortcutStatus, 'ready');
+  const editorInst = mountedComponent(stage, DesktopShortcutEditor);
+  assert.equal(editorInst, editorBefore);
+  assert.equal(editorInst.code, 'KeyT');
+  assert.deepEqual(editorInst.modifiers, ['shift', 'meta']);
+  assert.equal(editorInst.label, '恢复页面');
+  assert.equal(editorInst.atHand, false);
+  assert.equal(editorInst.nameEdited, true);
+  assert.equal(tagged('Row', '放在手边').accessibilityChecked[0], false);
+
+  // System Back in Add returns to Manage list without closing the sheet; second Back closes it
+  assert.equal(steps.back(), true);
+  f.see();
+  assert.ok(stage.shortcutStep > 0);
+  assert.equal(all(stage, 'TextInput').length, 0);
+  assert.equal(all(stage, 'List').length, 1);
+  assert.equal(steps.back(), true);
+  assert.equal(stage.shortcutStep, 0);
 });
 
 test('explicit release, losing control or losing image support clears a held paste key', async () => {

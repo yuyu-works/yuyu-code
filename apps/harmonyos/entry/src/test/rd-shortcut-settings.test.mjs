@@ -549,3 +549,78 @@ for (const denied of [false, true]) {
     });
   }
 }
+
+test('signed-out directly paired phone manages shortcuts; only unverified accounts fail and recover cleanly', async t => {
+  // 1. Signed-out direct pairing works on both new hosts and old hosts (isolated owner='' bucket)
+  const newHost = computer({ mac: list('copy') });
+  for (const error of ['', 'expired']) {
+    const hostForCase = computer({ mac: list('copy') });
+    const device = phone(t, hostForCase, { account: '' });
+    device.accountSession.state = { status: 'signedOut', error };
+    const view = await device.open();
+    assert.equal(view.settings.hasOwner(), true);
+    assert.equal(view.settings.ready, true);
+    assert.deepEqual(view.items, list('copy'));
+    view.settings.update(list('copy', 'save'));
+    await setImmediate();
+    assert.deepEqual(hostForCase.settings.remoteDesktop.shortcuts.mac, list('copy', 'save'));
+  }
+
+  // 2. Unverified account states (loading, signingIn, storage error) fail read without writing
+  for (const state of [
+    { status: 'loading', error: '' },
+    { status: 'signingIn', error: '' },
+    { status: 'signedOut', error: 'storage' },
+  ]) {
+    const device = phone(t, newHost, { account: null });
+    device.accountSession.state = state;
+    const view = await device.open();
+    assert.equal(view.settings.hasOwner(), false);
+    assert.equal(view.settings.ready, false);
+    assert.deepEqual(view.errors, ['read']);
+    view.settings.update(list('paste'));
+    await setImmediate();
+    assert.deepEqual(device.requests, []);
+  }
+
+  // 3. DesktopStage recovers an open Manage sheet when unverified loading settles to signedOut,
+  //    and closes the Manage sheet if a verified signedOut user later signs in.
+  const host = computer({ mac: list('switchApp') });
+  const device = phone(t, host, { account: null });
+  const { store, DesktopShortcutSettings } = device;
+  const closed = [];
+  const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    ...kit, DesktopShortcutSettings, backSteps: { open: () => 11, close: id => closed.push(id) },
+  });
+  const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
+    store, hostId: 'h1', visible: true, foreground: true, security: {}, choices: {}, chrome: true,
+    info: { phase: 'live', control: true, hasPicture: true }, platform: () => 'darwin',
+    arrange() {}, refreshShading() {}, shortcutItems: [], shortcutOS: 'mac', shortcutPlan: { shortcuts: {} },
+  });
+  t.after(() => stage.stopShortcuts());
+  stage.syncShortcuts();
+  await setImmediate();
+  stage.editShortcuts();
+  assert.equal(stage.shortcutStep, 11);
+  assert.equal(stage.shortcutStatus, 'failed');
+  assert.equal(stage.shortcutSettings.hasOwner(), false);
+
+  // Account verification completes as signedOut (directly paired): sheet stays open and loads!
+  device.accountSession.state = { status: 'signedOut', error: '' };
+  stage.accountState = device.accountSession.state;
+  stage.syncShortcuts();
+  await setImmediate();
+  assert.equal(stage.shortcutStep, 11, 'open Manage sheet stays open when unverified resolves');
+  assert.deepEqual(closed, []);
+  assert.equal(stage.shortcutStatus, 'ready');
+  assert.equal(stage.shortcutSettings.hasOwner(), true);
+  assert.deepEqual(stage.shortcutItems, list('switchApp'));
+
+  // Now a real account change (signedOut -> signedIn) closes the open Manage sheet immediately
+  device.accountSession.state = { status: 'signedIn', reading: { account: { id: 'alice' } }, error: '' };
+  stage.accountState = device.accountSession.state;
+  stage.syncShortcuts();
+  await setImmediate();
+  assert.equal(stage.shortcutStep, 0);
+  assert.deepEqual(closed, [11]);
+});
