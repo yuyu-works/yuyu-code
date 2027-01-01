@@ -37,7 +37,7 @@ const disk = vi.hoisted(() => ({
   linkError: '',
   cross: false,
   fail: '',
-  renamed: undefined as ((path: string) => void) | undefined,
+  renamed: undefined as ((path: string) => void | Promise<void>) | undefined,
 }))
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>()
@@ -52,7 +52,7 @@ vi.mock('node:fs/promises', async (original) => {
         throw Object.assign(Error('volume'), { code: 'EXDEV' })
       if (to === disk.fail) throw Object.assign(Error('full'), { code: 'ENOSPC' })
       await fs.rename(from, to)
-      disk.renamed?.(to)
+      await disk.renamed?.(to)
     },
   }
 })
@@ -785,6 +785,72 @@ describe('desktop clipboard files', () => {
     ])
     expect(f.written).toHaveLength(complete ? 1 : 0)
   })
+
+  it.each(['viewer', 'transfer list', 'before the rename', 'never'])(
+    'leaves the clipboard alone once the last file is cancelled (%s)',
+    async (cancelled) => {
+      const f = await fixture()
+      const token = '8'.repeat(32)
+      const rows: RemoteTransferItem[] = []
+      const page = new PageFiles(f.shelf, {
+        startFileTransfer({ transferId, op, hostId }) {
+          if (op.kind !== 'pull-file') throw Error('Expected a download')
+          void writeFile(op.destPath, 'x').then(() =>
+            clipboardTransferEvent(
+              {
+                id: transferId,
+                hostId,
+                name: op.name,
+                direction: 'download',
+                kind: 'file',
+                bytesDone: 1,
+                bytesTotal: 1,
+                startedAt: 1,
+                updatedAt: 1,
+                state: 'done',
+              },
+              (row) => rows.push(row),
+            ),
+          )
+          return true
+        },
+        cancelFileTransfer() {},
+      })
+      const cancel = () => page.request(1, { op: 'cancel', token })
+      const reached = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      disk.renamed = () => {
+        reached.resolve()
+        return held.promise
+      }
+      f.system.mark = async () => {
+        if (cancelled === 'before the rename') await cancel()
+      }
+      const result = page.request(1, {
+        op: 'transfer',
+        token,
+        hostId: 'h',
+        offer: { kind: 'files', count: 1, names: ['a'], total: 1 },
+      })
+      const saved = join(f.download, 'a')
+      if (cancelled === 'before the rename') {
+        expect(await result).toBe('cancelled')
+        expect(await readdir(f.download)).toEqual([])
+        expect(rows.at(-1)).toMatchObject({ state: 'cancelled' })
+        expect(f.written).toEqual([])
+        return
+      }
+      await reached.promise
+      if (cancelled === 'viewer') await cancel()
+      if (cancelled === 'transfer list')
+        expect(reportClipboardTransfer({ id: rows[0]!.id, state: 'cancelled' })).toBe(true)
+      held.resolve()
+      expect(await result).toBe(cancelled === 'never' ? 'done' : 'downloaded')
+      expect(await readFile(saved, 'utf8')).toBe('x')
+      expect(rows.at(-1)).toMatchObject({ state: 'done', savedPath: saved })
+      expect(f.written).toEqual(cancelled === 'never' ? [[saved]] : [])
+    },
+  )
 
   it.each(['owned', 'replacement', 'offline owned', 'offline replacement'])(
     'cleans only a recorded cross-volume temporary file on restart (%s)',

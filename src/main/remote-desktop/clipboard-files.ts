@@ -511,6 +511,8 @@ export class PageFiles {
       const expected = await stamp
       batch.delivery = this.shelf.finish(paths, offer, true, batch.current, [], batch.settleNext)
       const delivered = await batch.delivery
+      // Cancelled as the last file took its name: the file stays, the clipboard is not touched.
+      if (!batch.current()) return 'downloaded'
       batch.finish()
       if (expected == null) return 'downloaded'
       const current = () => this.running.get(r.token) === batch
