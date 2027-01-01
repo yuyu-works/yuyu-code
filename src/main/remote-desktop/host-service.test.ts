@@ -9066,6 +9066,7 @@ describe('media controls on the video port', () => {
         if (seq === 6) presses++
         expect(click()).toBe(++presses)
       }
+      expect(seen).toEqual([2, 4, 6, 8])
     } finally {
       viewer.close()
       media.close()
