@@ -1792,7 +1792,7 @@ import Testing
     let stream = try #require(video)
     let packet = RemoteDesktopVideoPacket(
       kind: .key, displayIndex: 0, cursorIncluded: false, hardwareEncoded: true, seq: seq,
-      timestampUs: Int64(seq) * 100_000, width: 1280, height: 800, payload: Data([1, 2, 3]))
+      timestampUs: UInt64(seq) * 100_000, width: 1280, height: 800, payload: Data([1, 2, 3]))
     try await stream.write(RemoteDesktopBinaryCodec.encodeVideoPacket(packet))
     try await wait { self.pictures > before }
   }
