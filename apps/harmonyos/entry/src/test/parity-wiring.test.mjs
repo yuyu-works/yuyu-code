@@ -2047,26 +2047,67 @@ for (const width of [390, 1366]) {
   });
 }
 
-test('a session notice for a known Bot main conversation visits its profile above the original chat', async () => {
-  const { page, store } = phone(true, { noticedRequest });
+test('a session notice, widget, request, or external link for a Bot conversation opens its chat without leaving a hidden session', async () => {
+  const { page, store, link } = phone(true, { noticedRequest });
   page.openBotChat('a', 'assistant', 'side');
   const source = page.topRoute();
-  store.findSession = () => ({ hostId: 'b', origin: 'bot_main', bot: { botId: 'helper' }, projectPath: '' });
+  store.findSession = id => ({
+    hostId: 'b',
+    origin: 'bot_main',
+    bot: { botId: 'helper' },
+    projectPath: '',
+  });
   store.resolveBotHomeHost = () => 'b';
   store.hasPairedHost = () => true;
-  store.botById = () => ({ id: 'helper' });
+
+  // 1. Matching Bot chat without entryId (notification / widget / request / external link) opens that chat, never botAbout.
+  store.botById = () => ({
+    id: 'helper',
+    chats: [{ id: 'side', kind: 'user', sessionId: 'incoming' }],
+  });
   await page.handleNoticePress({ ...incomingNotice, entryId: '' });
-  const home = page.topRoute();
-  assert.deepEqual(home.parity, { kind: 'botAbout', hostId: 'b', botId: 'helper' });
+  const fromNotice = page.topRoute();
+  assert.deepEqual([fromNotice.kind, fromNotice.hostId, fromNotice.botId, fromNotice.chatId, fromNotice.entryId],
+    ['bot_chat', 'b', 'helper', 'side', '']);
   assert.equal(store.activeSessionId, null);
   page.onBackPress();
   assert.equal(page.topRoute(), source);
-  // While the chat list is still loading, keep the exact message in the session.
+  assert.equal(store.activeSessionId, null);
+
+  link({ kind: 'session', hostId: 'b', sessionId: 'incoming' });
+  const fromLink = page.topRoute();
+  assert.deepEqual([fromLink.kind, fromLink.hostId, fromLink.botId, fromLink.chatId, fromLink.entryId],
+    ['bot_chat', 'b', 'helper', 'side', '']);
+  assert.equal(store.activeSessionId, null);
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+
+  // Matching Bot chat with entryId still forwards entryId to that chat.
   await page.handleNoticePress(incomingNotice);
+  const fromEntry = page.topRoute();
+  assert.deepEqual([fromEntry.kind, fromEntry.hostId, fromEntry.botId, fromEntry.chatId, fromEntry.entryId],
+    ['bot_chat', 'b', 'helper', 'side', incomingNotice.entryId]);
+  assert.equal(store.activeSessionId, null);
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+
+  // 2. While the chat list does not match the session, fall back to the session itself (never botAbout) both with and without entryId.
+  store.botById = () => ({ id: 'helper' });
+  await page.handleNoticePress({ ...incomingNotice, entryId: '' });
+  assert.equal(page.topRoute().kind, 'session');
+  assert.equal(page.topRoute().sessionId, incomingNotice.sessionId);
+  assert.equal(page.topRoute().entryId, '');
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+  assert.equal(store.activeSessionId, null);
+
+  await page.handleNoticePress(incomingNotice);
+  assert.equal(page.topRoute().kind, 'session');
   assert.equal(page.topRoute().sessionId, incomingNotice.sessionId);
   assert.equal(page.topRoute().entryId, incomingNotice.entryId);
   page.onBackPress();
   assert.equal(page.topRoute(), source);
+  assert.equal(store.activeSessionId, null);
 });
 
 for (const [width, height] of [[390, 900], [1366, 900], [820, 920]]) {

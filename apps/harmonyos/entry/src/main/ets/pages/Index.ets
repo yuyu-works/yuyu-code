@@ -2526,11 +2526,10 @@ struct Index {
       resolvedBotHomeHostId && this.store.hasPairedHost(resolvedBotHomeHostId)) {
       const bot = this.store.botById(resolvedBotHomeHostId, summary.bot.botId);
       if (bot) {
-        // A Bot profile must not leave a hidden active session behind on Back.
-        const chat = entryId ? botChatForSessionId(bot, rawSessionIdOf(fullSessionId, summary.hostId)) : undefined;
+        // Opening a Bot chat must not leave a hidden active session behind on Back.
+        const chat = botChatForSessionId(bot, rawSessionIdOf(fullSessionId, summary.hostId));
         if (chat) this.openBotChat(resolvedBotHomeHostId, summary.bot.botId, chat.id, '', entryId);
-        else if (entryId) this.openSessionInStack(fullSessionId, entryId);
-        else this.openBot(resolvedBotHomeHostId, summary.bot.botId);
+        else this.openSessionInStack(fullSessionId, entryId);
         return;
       }
     }
