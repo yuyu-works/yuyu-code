@@ -22,6 +22,7 @@ struct RemoteDesktopPanel: View {
   @State private var position = ScrollPosition(edge: .top)
   @State private var atTop = true
   @State private var tilesAtStart = true
+  @State private var shortcutsAtStart = true
   /// Where the pointer's speed is set, by a slide that goes the way of a pull to the side.
   @State private var speedSlider = CGRect.zero
   /// Whether a pull closes the panel, which one that began by scrolling its content does not.
@@ -72,7 +73,9 @@ struct RemoteDesktopPanel: View {
         guard pullCloses == nil else { return }
         let across = abs(drag.translation.width) > abs(drag.translation.height)
         pullCloses =
-          sideways ? across && tilesAtStart && !speedSlider.contains(drag.startLocation) : !across && atTop
+          sideways
+          ? across && tilesAtStart && shortcutsAtStart && !speedSlider.contains(drag.startLocation)
+          : !across && atTop
       }
       .onEnded { drag in
         let far = sideways ? drag.translation.width : drag.translation.height
@@ -103,10 +106,10 @@ struct RemoteDesktopPanel: View {
           .init(value: .direct, name: Text("Touch (remote desktop)", tableName: "Yuyu"), icon: .tap),
           .init(value: .trackpad, name: Text("Pointer (remote desktop)", tableName: "Yuyu"), icon: .cursor),
         ])
+      shortcutsSection
       pointerSpeedRow
       toggleRow(Text("Show mouse buttons", tableName: "Yuyu"), isOn: $showsMouseKeys)
       toggleRow(Text("Show latency", tableName: "Yuyu"), isOn: $showsLatency)
-      shortcuts
       quality
     }
     .padding(.horizontal, 16)
@@ -397,6 +400,67 @@ struct RemoteDesktopPanel: View {
 
   // MARK: - Pointer Speed, Switches, Shortcuts and Quality
 
+  private var shortcutsSection: some View {
+    let items = stream.shortcuts.panelItems
+    let mac = stream.hostIsMacOS
+    return VStack(alignment: .leading, spacing: 7) {
+      HStack(alignment: .center) {
+        Text("Shortcuts")
+          .font(.desktop(12.5))
+          .foregroundStyle(.white.opacity(0.6))
+          .padding(.leading, 2)
+        Spacer(minLength: 8)
+        if stream.canManageShortcuts {
+          Button {
+            stream.stopScrollGlide()
+            stream.releaseHeldButtons()
+            stream.shortcuts.openEditor()
+          } label: {
+            Text("Manage")
+              .font(.desktop(13.5, .medium))
+              .foregroundStyle(Color(red: 0.498, green: 0.690, blue: 1))
+              .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(RemoteDesktopPressStyle())
+          .padding(.vertical, -12)
+        }
+      }
+      ScrollView(.horizontal) {
+        HStack(spacing: 8) {
+          ForEach(items) { item in
+            let usable = stream.canSendShortcut(item)
+            let spoken = item.spokenTitle(mac: mac)
+            Button {
+              guard usable, stream.sendShortcut(item) else { return }
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            } label: {
+              ShortcutItemFace(item: item, isMac: mac, fontSize: 13.5, iconSize: 16)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 13)
+                .frame(minWidth: 81, minHeight: 48)
+                .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(RemoteDesktopPressStyle())
+            .disabled(!usable)
+            .opacity(usable ? 1 : 0.38)
+            .accessibilityLabel(Text("Shortcut, \(spoken)", tableName: "Yuyu"))
+          }
+        }
+        .padding(.horizontal, 16)
+      }
+      .scrollIndicators(.hidden)
+      .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+      .onScrollGeometryChange(for: Bool.self) {
+        $0.contentOffset.x <= 1
+      } action: { _, next in
+        shortcutsAtStart = next
+      }
+      .padding(.horizontal, -16)
+    }
+  }
+
   private var pointerSpeedRow: some View {
     let works = touchMode == .trackpad
     let speed = Text(verbatim: pointerSpeed.formatted(.number.precision(.fractionLength(0...2))) + "×")
@@ -453,36 +517,6 @@ struct RemoteDesktopPanel: View {
     .accessibilityRepresentation {
       Toggle(isOn: isOn) { name }
     }
-  }
-
-  private var shortcuts: some View {
-    HStack(spacing: 8) {
-      shortcut(.copy, Text("Copy"))
-      shortcut(.paste, Text("Paste"))
-      shortcut(.undo, Text("Undo"))
-      shortcut(.switchApp, Text("Switch App", tableName: "Yuyu"))
-    }
-    .disabled(!stream.canControl)
-    .opacity(stream.canControl ? 1 : 0.38)
-  }
-
-  private func shortcut(_ macro: RemoteDesktopMacro, _ name: Text) -> some View {
-    Button {
-      stream.sendMacro(macro)
-    } label: {
-      name
-        .font(.desktop(13.5, .medium))
-        .foregroundStyle(.white)
-        .multilineTextAlignment(.center)
-        .lineLimit(2)
-        .minimumScaleFactor(0.75)
-        .padding(.horizontal, 4)
-        .frame(maxWidth: .infinity)
-        .frame(height: 48)
-        .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(RemoteDesktopPressStyle())
   }
 
   private var quality: some View {

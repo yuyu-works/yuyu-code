@@ -908,6 +908,8 @@ final class HostModel: Identifiable {
   private(set) var relayRoutePreference: RelayRoutePreference = .follow
   /// Direct LAN/VPN addresses last reported by this host.
   private(set) var directAddresses: [DirectAddress] = []
+  /// Whether this host has loaded at least one stored `KnownHost` record.
+  private(set) var hasKnownHostRecord = false
 
   /// All owner-hosted relay endpoints configured by this host in priority order.
   var ownRelayEndpoints: [OwnRelayEndpoint] {
@@ -980,6 +982,7 @@ final class HostModel: Identifiable {
 
   /// Keeps which account the host belongs to, its relay id, and dual-relay endpoints from KnownHost.
   func remember(_ known: KnownHost) {
+    if !hasKnownHostRecord { hasKnownHostRecord = true }
     if account != known.account {
       if account != nil { previousShareAgents = nil }
       account = known.account
@@ -1085,6 +1088,50 @@ final class HostModel: Identifiable {
     try await remote.rename(name)
   }
 
+  /// True only when this computer's stored record has direct addresses with no usable relay and it
+  /// is currently unreachable without a more specific closing or relay reason.
+  var isDirectOnlyUnreachable: Bool {
+    let main = app?.account.services.relay ?? CloudServices.current.relay
+    let officialOrigins = app?.account.regionStatus.snapshot.officialOrigins ?? []
+    return HostRelay.isDirectOnlyUnreachable(
+      hasKnownRecord: hasKnownHostRecord,
+      hasRemoteChannel: remote != nil,
+      state: state,
+      reach: reach,
+      closing: closing,
+      wasRemoved: wasRemoved,
+      isRestartingForUpdate: isRestartingForUpdate,
+      directAddressCount: directAddresses.count,
+      hostRelay: knownRelay,
+      fallbackOwnRelay: info.ownRelay,
+      main: main,
+      officialOrigins: officialOrigins)
+  }
+
+  /// Short direct-only unreachable hint for Home notices and compact status lines; nil in every other state.
+  var directOnlyUnreachableShortHint: String? {
+    guard isDirectOnlyUnreachable else { return nil }
+    if UIDevice.current.userInterfaceIdiom == .pad {
+      return String(localized: "Its relay is off, so this device needs to be on the same Wi-Fi.", table: "Yuyu")
+    }
+    return String(localized: "Its relay is off, so your phone needs to be on the same Wi-Fi.", table: "Yuyu")
+  }
+
+  /// Long direct-only unreachable hint for the computer, connection, and relay pages; nil otherwise.
+  var directOnlyUnreachableLongHint: String? {
+    guard isDirectOnlyUnreachable else { return nil }
+    if UIDevice.current.userInterfaceIdiom == .pad {
+      return String(
+        localized:
+          "Its relay is off, so this device needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.",
+        table: "Yuyu")
+    }
+    return String(
+      localized:
+        "Its relay is off, so your phone needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.",
+      table: "Yuyu")
+  }
+
   /// What the host's status line says instead of the connection state: why the host closed, why
   /// the relay did not reach it, or that a host reached only directly cannot be reached.
   var notice: String? {
@@ -1094,7 +1141,7 @@ final class HostModel: Identifiable {
         let usesOfficial = usesKettuRelay && (app?.account.isSignedIn ?? true) && (app?.account.relayOn ?? true)
         return relay.notice(ownRelay: ownRelayOrigin, usesKettu: usesOfficial)
       }
-      return String(localized: "Can't reach this computer")
+      return directOnlyUnreachableShortHint ?? String(localized: "Can't reach this computer")
     }
     return nil
   }
