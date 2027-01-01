@@ -120,7 +120,14 @@ import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desk
 import { useSessionsStore } from '@renderer/stores/sessions'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
-import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
+import type {
+  BotAvatar,
+  BotCreatedBy,
+  BotExampleId,
+  BotGrant,
+  BotLimits,
+  BotWorkModel,
+} from '@shared/bots'
 import type { ExternalProvider } from '@shared/external-bots'
 import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { isAutomaticNavigation } from '@renderer/app/navigation-context'
@@ -187,6 +194,7 @@ export interface BotPrefillDraft {
   agentId: AgentId
   model: string | null
   effort: string | null
+  work?: BotWorkModel
   grants: BotGrant[]
   limits: BotLimits
   description?: string

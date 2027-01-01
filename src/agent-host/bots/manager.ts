@@ -556,6 +556,7 @@ import {
   sendRemoteResume,
 } from './remote-resume'
 import { projectRequestForClient } from './client-requests'
+import { applyWork, syncWork, withOverrides, workModel } from './work-model'
 import { botChangeError, assertBotAgentUsable, highPlanUsage } from './agent-checks'
 import { remoteToolEntryToSnapshot, sendRemoteWork } from './remote-work'
 import { RemoteWorkRetries, type RemoteWorkRetry } from './remote-work-retry'
@@ -5745,6 +5746,7 @@ export class BotManager {
       agentId: draft.agentId,
       model: draft.model ?? null,
       effort: draft.effort ?? null,
+      ...(draft.work ? { work: draft.work } : {}),
       grants,
       limits,
       ...(channels && Object.keys(channels).length > 0 ? { channels } : {}),
@@ -5895,6 +5897,7 @@ export class BotManager {
         if (changes.model !== undefined) next.model = changes.model
         if (changes.effort !== undefined) next.effort = changes.effort
       }
+      applyWork(next, changes.work)
       if (changes.chatLevel === null) delete next.chatLevel
       else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
       if (nextGrants !== null) {
@@ -6060,7 +6063,12 @@ export class BotManager {
         }),
       ).catch(() => {})
     }
-    if (writeOutcome.roleWritten || writeOutcome.roleExternalChanged || grantsChanged) {
+    if (
+      writeOutcome.roleWritten ||
+      writeOutcome.roleExternalChanged ||
+      grantsChanged ||
+      changes.work !== undefined
+    ) {
       for (const sessionId of this.openChatSessions(next)) {
         this.deps.sessions.markBotContextDirty?.(sessionId)
       }
@@ -6464,11 +6472,11 @@ export class BotManager {
           },
         )
       }
-      const targetModel = this.modelFor(targetBot, targetBot.agentId, undefined)
+      const worker = workModel(targetBot, {}, this.deps.sessions)
       await this.assertUnattendedPlanQuota(
         targetBot,
-        targetBot.agentId,
-        targetModel,
+        worker.agentId,
+        worker.model,
         { kind: 'handoff', sessionId: sourceSessionId ?? '' },
         false,
         undefined,
@@ -7020,6 +7028,7 @@ export class BotManager {
           limits,
           updatedAt: now,
         }
+        syncWork(next, item.work, this.deps.settings().addedAgents)
         const wasRelocated = Boolean(latest.relocatedTo)
         if (isBotSyncMode(item.syncMode)) {
           if (item.syncMode === 'replica') {
@@ -7180,7 +7189,7 @@ export class BotManager {
           botHandle: next.handle,
         })
       }
-      if (syncOutcome.roleChanged) {
+      if (syncOutcome.roleChanged || !isDeepStrictEqual(next.work, prevBot.work)) {
         for (const sessionId of this.openChatSessions(next)) {
           this.deps.sessions.markBotContextDirty?.(sessionId)
         }
@@ -7247,6 +7256,7 @@ export class BotManager {
       createdAt: now,
       updatedAt: now,
     }
+    syncWork(created, item.work, this.deps.settings().addedAgents)
     const syncedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     await this.writeBot(created.id, async () => {
       await this.moves.checkResume(created.id)
@@ -9909,12 +9919,7 @@ export class BotManager {
     if (agentId !== bot.agentId) {
       assertBotAgentUsable(agentId, this.deps.agents(), this.deps.settings())
     }
-    return {
-      ...bot,
-      agentId,
-      model: this.modelFor(bot, agentId, start.model),
-      effort: this.effortFor(bot, agentId, start.effort),
-    }
+    return { ...bot, ...withOverrides(bot, start) }
   }
 
   /**
@@ -12520,9 +12525,7 @@ export class BotManager {
       )
     }
     const projectName = authorized.project.name
-    const agentId = params.agentId ?? bot.agentId
-    const model = this.modelFor(bot, agentId, params.model)
-    const effort = this.effortFor(bot, agentId, params.effort)
+    const { agentId, model, effort } = workModel(freshBot, params, this.deps.sessions)
     const rawGranted = grantLevelForTarget(
       freshBot.grants,
       temporary,
@@ -13253,18 +13256,6 @@ export class BotManager {
     }
   }
 
-  /** The model asked for, or else the Bot's own when the work runs on the Bot's agent. */
-  private modelFor(bot: Bot, agentId: AgentId, asked: string | null | undefined): string | null {
-    if (asked !== undefined) return cleanText(asked)
-    return agentId === bot.agentId ? cleanText(bot.model) : null
-  }
-
-  /** The effort asked for, or else the Bot's own when the work runs on the Bot's agent. */
-  private effortFor(bot: Bot, agentId: AgentId, asked: string | null | undefined): string | null {
-    if (asked !== undefined) return cleanText(asked)
-    return agentId === bot.agentId ? cleanText(bot.effort) : null
-  }
-
   /**
    * 在 Bot 自身工作区启动无需项目授权的工作会话：按目标 Bot 对话/配置级别（或外部入口上限）与发起方上限取较小值，
    * 双方均允许 full 时继承 Full access，并遵循显式降级的 level / mode 约束。
@@ -13293,8 +13284,7 @@ export class BotManager {
         { reason: 'daily_limit' },
       )
     }
-    const agentId = params.agentId ?? bot.agentId
-    const model = this.modelFor(bot, agentId, params.model)
+    const { agentId, model, effort } = workModel(bot, params, this.deps.sessions)
     await this.assertUnattendedPlanQuota(
       bot,
       agentId,
@@ -13367,7 +13357,6 @@ export class BotManager {
         : null
     const requestedRole =
       typeof params.role === 'string' && params.role.trim() !== '' ? params.role.trim() : null
-    const effort = this.effortFor(bot, agentId, params.effort)
     const projectPath = await this.storage.ensureWorkspace(bot.id)
     const turnOrigin = leastTrusted(
       params.turnOrigin,

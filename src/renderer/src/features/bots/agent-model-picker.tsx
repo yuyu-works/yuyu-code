@@ -4,7 +4,10 @@
 import { useMemo } from 'react'
 import type { AgentStatus } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
-import { AgentModelPicker as SharedAgentModelPicker } from '@renderer/features/agents/agent-model-picker'
+import {
+  AgentModelPicker as SharedAgentModelPicker,
+  type AgentModelPickerProps,
+} from '@renderer/features/agents/agent-model-picker'
 import type { BotAgentChoice } from '@renderer/lib/bot-ui-state'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useBotChatSpeed } from '@renderer/stores/bot-chat-speed'
@@ -28,6 +31,7 @@ export function AgentModelPicker({
   value,
   owner,
   onChange,
+  follow,
   allowServiceTier = false,
   side = 'top',
   align = 'end',
@@ -39,6 +43,7 @@ export function AgentModelPicker({
   /** Whose agent this is, as the picker names it: "Pick a model to switch Dev to Codex". */
   owner: string
   onChange: (next: AgentChoice) => void
+  follow?: AgentModelPickerProps['follow']
   /** Expose per-chat speed tier / Fast Mode toggle when the selected agent and model support it. */
   allowServiceTier?: boolean
   side?: 'top' | 'bottom'
@@ -57,6 +62,7 @@ export function AgentModelPicker({
       allowServiceTier={allowServiceTier && supportsSpeed}
       owner={owner}
       onBotChange={onChange}
+      follow={follow}
       side={side}
       align={align}
       className={className}

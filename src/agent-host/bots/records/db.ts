@@ -148,7 +148,9 @@ function prepareAll(db: DatabaseSync) {
       WHERE bot_id = ? AND (created_at, id) < (?, ?)
       ORDER BY created_at DESC, id DESC LIMIT ?`),
     requestSessions: sql(`
-      SELECT id, host_id, session_id, CASE WHEN json_valid(json) THEN json_extract(json, '$.workspace') END AS workspace,
+      SELECT id, host_id, session_id,
+        CASE WHEN host_id IS NOT NULL AND json_valid(json) THEN json_extract(json, '$.targetHostName') END AS host_name,
+        CASE WHEN json_valid(json) THEN json_extract(json, '$.workspace') END AS workspace,
         CASE WHEN json_valid(json) THEN json_extract(json, '$.projectName') END AS project
       FROM requests WHERE bot_id = ?`),
     putCall: sql(`
@@ -375,6 +377,7 @@ export class BotRecordsDb {
         return sql.requestSessions.all(call.params.botId).map((row) => ({
           id: String(row.id),
           hostId: text(row.host_id),
+          ...(row.host_name ? { hostName: String(row.host_name) } : {}),
           sessionId: text(row.session_id),
           workspace: Number(row.workspace) === 1,
           projectName: text(row.project) ?? '',

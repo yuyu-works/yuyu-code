@@ -588,6 +588,108 @@ describe('BotManager & BotTools', () => {
     expect(lists()).toHaveLength(2)
   })
 
+  it('keeps the saved model and effort only for the same dispatching agent', async () => {
+    const saved = { agentId: 'codex' as const, model: 'gpt-b', effort: 'medium' }
+    const bot = await manager.create({ name: 'Ops', handle: 'ops', ...saved })
+    sessions.bridge.workState = (id) => ({
+      agentId: id === 'same' ? 'codex' : 'claude-code',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: null,
+      error: null,
+      workPending: false,
+    })
+    const dispatch = (id: string) =>
+      manager.dispatch({
+        botId: bot.id,
+        workspace: true,
+        targetHostId: null,
+        projectPath: '',
+        source: { kind: 'routine', sessionId: id },
+        title: id,
+        prompt: id,
+      })
+    expect(await dispatch('same')).toMatchObject(saved)
+    const other = await dispatch('other')
+    expect(other.agentId).toBe('claude-code')
+    expect(other.model).toBeNull()
+    expect(other.effort).toBeFalsy()
+  })
+
+  it('refreshes Bot context only for changed synced work settings', async () => {
+    const work = { agentId: 'codex' as const, model: 'fast', effort: 'low' }
+    const bot = await manager.create({
+      name: 'Ops',
+      handle: 'ops',
+      agentId: 'codex',
+      avatar: IMAGE_AVATAR_STAND_IN,
+      work,
+    })
+    const { sessionId } = await manager.sendMain({ botId: bot.id, text: 'Start' })
+    const { roleMarkdown } = await manager.get(bot.id)
+    const item: HostSyncBotPersonaItem = {
+      kind: 'bot_persona',
+      id: bot.id,
+      name: bot.name,
+      handle: bot.handle,
+      description: '',
+      avatar: IMAGE_AVATAR_STAND_IN,
+      agentId: 'codex',
+      model: null,
+      effort: null,
+      roleMarkdown,
+      limits: { ...DEFAULT_BOT_LIMITS },
+      work: { ...work },
+    }
+    sessions.dirtyMainSessions.length = 0
+    await manager.syncUpsertPersona(item)
+    expect(sessions.dirtyMainSessions).not.toContain(sessionId)
+    await manager.syncUpsertPersona({ ...item, work: { ...work, effort: 'high' } })
+    expect(sessions.dirtyMainSessions).toContain(sessionId)
+  })
+
+  it('records the dispatching chat or the chosen worker on each request', async () => {
+    const bot = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'codex' })
+    const active = { agentId: 'claude-code' as const, model: 'sonnet', effort: 'high' }
+    sessions.bridge.workState = (id) =>
+      id === 'chat'
+        ? {
+            ...active,
+            status: 'ready',
+            workPending: false,
+            error: null,
+            lastTurnEndedAt: null,
+            permissionCount: 0,
+          }
+        : null
+    const params = {
+      botId: bot.id,
+      targetHostId: null,
+      workspace: true as const,
+      projectPath: '',
+      source: { kind: 'main' as const, sessionId: 'chat' },
+      title: 'One',
+      prompt: 'Report',
+    }
+    expect(await manager.dispatch(params)).toMatchObject(active)
+    const work = { agentId: 'codex' as const, model: 'fast', effort: 'low' }
+    await manager.update(bot.id, { work })
+    expect(await manager.mainContextPreamble(bot.id)).toContain('fast')
+    expect(await manager.dispatch({ ...params, title: 'Two', prompt: 'Second' })).toMatchObject(
+      work,
+    )
+    const other = await manager.dispatch({
+      ...params,
+      title: 'Three',
+      prompt: 'Third',
+      agentId: 'opencode',
+    })
+    expect(other.agentId).toBe('opencode')
+    expect(other.model).toBeNull()
+    expect(other.effort).toBeFalsy()
+    expect((await manager.update(bot.id, { work: null })).work).toBeUndefined()
+  })
+
   it('keeps the paired host when projects change during the first dispatch check (#2323)', async () => {
     const hostId = 'host-linux'
     const bot = await manager.create({
