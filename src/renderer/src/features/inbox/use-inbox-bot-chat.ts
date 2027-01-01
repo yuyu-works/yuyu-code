@@ -6,19 +6,34 @@ import { setInboxShownBot } from '@renderer/stores/view'
 import { isInboxItemSessionArchived, type InboxSenderRow } from './senders-model'
 import { isTypingTarget } from './typing-target'
 
-export function useInboxBotChat(sender: InboxSenderRow | null | undefined) {
-  const bot = sender?.sender.kind === 'bot' ? sender.bot : null
-  const chat = bot && botChatOfSession(bot, sender?.sessionId)
+export function inboxBotChat(
+  sender: InboxSenderRow | null | undefined,
+  shown = useBotsStore.getState().chatShown,
+) {
+  if (sender?.sender.kind !== 'bot' || !sender.bot) return null
+  const bot = sender.bot
+  const chat = botChatOfSession(bot, sender.sessionId)
   const sessionId =
-    chat && !chat.archived && !isInboxItemSessionArchived(sender?.session, sender?.latest)
+    chat && !chat.archived && !isInboxItemSessionArchived(sender.session, sender.latest)
       ? chat.sessionId
       : null
-  const visible = sender?.latest ? !!sessionId : !!sender?.pendingDeliveries.length
-  const botId = visible ? (bot?.id ?? null) : null
+  if (sender.latest ? !sessionId : !sender.pendingDeliveries.length) return null
+  const shownSessionId = resolveShownBotChatSession(bot, shown) ?? bot.mainSessionId
+  const latestHidden = !!sender.latest && sender.latest.sessionId !== shownSessionId
+  const showLatest = () => {
+    if (latestHidden) selectBotChatSession(bot.id, sessionId)
+  }
+  return { bot, sessionId, shownSessionId, latestHidden, showLatest }
+}
+
+export function useInboxBotChat(sender: InboxSenderRow | null | undefined) {
+  const shown = useBotsStore((s) => s.chatShown)
+  const active = inboxBotChat(sender, shown)
+  const botId = active?.bot.id ?? null
+  const sessionId = active?.sessionId
   const row = sender?.key
   const message = sender?.latest?.id
   const selected = useRef<{ row: string; message?: string } | null>(null)
-  const shown = useBotsStore((s) => s.chatShown)
 
   // Publishing the Bot first would mark its previous chat read. Let later manual picks stand.
   useLayoutEffect(() => {
@@ -38,8 +53,5 @@ export function useInboxBotChat(sender: InboxSenderRow | null | undefined) {
     return () => setInboxShownBot(null)
   }, [botId])
 
-  if (!visible || !bot) return null
-  const shownSessionId = resolveShownBotChatSession(bot, shown) ?? bot.mainSessionId
-  const latestHidden = !!sender?.latest && sender.latest.sessionId !== shownSessionId
-  return { bot, shownSessionId, latestHidden }
+  return active
 }

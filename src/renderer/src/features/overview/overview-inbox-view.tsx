@@ -638,14 +638,15 @@ export function OverviewInboxView({
         data-kind={item.visualKind}
         data-wait={isWaiting ? '' : undefined}
         data-new={isUnreadNews ? '' : undefined}
-        onClick={() =>
+        onClick={() => {
+          if (isSelected) botChat?.showLatest()
           selectInboxItem(item.key, {
             senderKey: item.senderKey,
             narrowOpen: true,
             holdInNews: item.group === 'news',
             showAllClear: false,
           })
-        }
+        }}
       >
         <span className="k-oi-row__who" aria-hidden="true">
           <InboxItemMark item={item} size={19} botSize={26} />

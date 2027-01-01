@@ -11,6 +11,7 @@
 // - Shared projection avoids redundant rebuilds across consumers and handles 300 messages smoothly
 // - `agentInboxSenderKey` (1-arg host signature) vs `inboxSenderHostKey` (host-scoped)
 
+import { EditorView } from '@codemirror/view'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as sharedAgentInbox from '@shared/agent-inbox'
@@ -41,6 +42,7 @@ import {
   useInboxBadge,
   useInboxSenders,
 } from '@renderer/features/inbox/senders-model'
+import { clearDraft, readDraft } from '@renderer/features/session/composer/drafts'
 import { useTimeAsk } from '@renderer/features/reminders/model'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -439,11 +441,25 @@ describe('Inbox review fixes (items 2–13)', () => {
     useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
     openInboxSender('local:bot:release-bot')
     const { container } = render(
-      <TooltipProvider>{page === 'Inbox' ? <InboxPage /> : <OverviewPage />}</TooltipProvider>,
+      <TooltipProvider>
+        {page === 'Inbox' ? (
+          <>
+            <InboxSenderList variant="activity" />
+            <InboxPage />
+          </>
+        ) : (
+          <OverviewPage />
+        )}
+      </TooltipProvider>,
     )
     await settle()
     const composer = container.querySelector<HTMLElement>('.cm-content')!
-    act(() => composer.focus())
+    const draft = 'Keep this in the first chat'
+    const editor = EditorView.findFromDOM(composer)!
+    act(() => {
+      editor.focus()
+      editor.dispatch({ changes: { from: 0, insert: draft }, userEvent: 'input.type' })
+    })
     expect(document.activeElement).toBe(composer)
     const next = makeItem({
       id: 'new-message',
@@ -473,12 +489,29 @@ describe('Inbox review fixes (items 2–13)', () => {
       expect(markItem).not.toHaveBeenCalledWith(next.id, false)
       expect(markSession).not.toHaveBeenCalledWith(second.sessionId, false)
 
-      act(() => useBotsStore.getState().showChat(bot.id, second.id))
+      fireEvent.keyDown(composer, { key: 'ArrowDown' })
+      const current = container.querySelector<HTMLButtonElement>(
+        '[data-inbox-sender="local:bot:release-bot"][aria-current="true"]',
+      )!
+      act(() => current.focus())
+      await advance()
+      expect(shownBotChatSession(bot.id)).toBe(main.sessionId)
+      expect(markItem).not.toHaveBeenCalledWith(next.id, false)
+      expect(markSession).not.toHaveBeenCalledWith(second.sessionId, false)
+
+      fireEvent.click(current)
+      expect(shownBotChatSession(shownBotId(useViewStore.getState()))).toBe(second.sessionId)
+      expect(
+        container.querySelector('[data-card-session]')?.getAttribute('data-card-session'),
+      ).toBe(second.sessionId)
       await advance()
       expect(markItem).toHaveBeenCalledWith(next.id, false)
       expect(markSession).toHaveBeenCalledWith(second.sessionId, false)
+      expect(readDraft('bot-main')).toBe(draft)
+      expect(readDraft(second.sessionId)).toBe('')
     } finally {
       vi.useRealTimers()
+      clearDraft('bot-main')
     }
   })
 
