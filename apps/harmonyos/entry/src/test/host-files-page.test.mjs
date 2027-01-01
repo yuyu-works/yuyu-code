@@ -442,20 +442,20 @@ function transfers() {
     openLocalDeliverable: async (_, file) => { ops.push('preview:' + file.name); },
   };
   const parts = {
-    ...kit, ...state, ...drafts, fileExportError, hostFilesCopy, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
+    ...kit, ...state, ...drafts, fileExportError, hostFilesCopy, projectFilesText, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
     ...load('state/HostFileTransfer.ets', { ...kit, ...state, ...platform, hostFilesCopy }),
     scaledFont: n => n, LazyForEach() {}, MONO_FONT_FAMILY: 'mono', emptySecuritySnapshot: () => ({ locked: false }),
   };
   const { HostFilesPage } = load('pages/HostFilesPage.ets', parts);
   const { FilePreviewPage } = load('pages/FileEditorPage.ets', parts);
-  const { FilesPage } = load('components/FilesPage.ets', { ...parts, ...load('state/AppearancePrefs.ets'), projectFilesText });
+  const { FilesPage } = load('components/FilesPage.ets', { ...parts, ...load('state/AppearancePrefs.ets') });
   const props = { hostId: 'mac', store, palette: {}, strings: { language: 'en' }, language: 'en',
     getUIContext: () => ({ getHostContext: () => ({ tempDir: '/temp' }) }) };
   const host = () => open(HostFilesPage, props);
   const rows = () => open(FilesPage, { ...props, projectPath: '/p' });
   const project = () => {
     const { FilesPage } = load('components/FilesPage.ets', {
-      ...parts, projectFilesText, ...load('state/AppearancePrefs.ets'), backSteps: {},
+      ...parts, ...load('state/AppearancePrefs.ets'), backSteps: {},
     });
     store.listProjectFiles = async () => ({ paths: ['sub/文 #1/notes.txt'] });
     store.gitChangesDetailed = async () => [];
@@ -512,6 +512,95 @@ test('only valid, present project files offer localized single-file exports', as
   assert.deepEqual(exports({ ...file, gitStatus: 'deleted' }), []);
   for (const path of ['../secret', '/etc/file', '~/file', 'C:/file']) assert.deepEqual(exports({ ...file, path }), []);
   page.aboutToDisappear();
+});
+
+const retryButton = page => controls(page).find(b => b.label === 'Retry');
+
+for (const action of ['share', 'save']) {
+  test('a project row that changed on the way offers Retry, which starts the same ' + action + ' at zero', async () => {
+    const f = transfers();
+    const page = f.rows();
+    await settle();
+    const words = hostFilesCopy('en');
+    page.toggleFolder('sub');
+    controls(page).find(b => b.label === (action === 'save' ? words.hostDownload : words.hostShare + '…')).press();
+    await settle();
+    f.reply();
+    await settle();
+    assert.equal(retryButton(page), undefined, 'not while it downloads');
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    assert.ok(textOn(page).includes(fileExportError('en', 'fileChanged')));
+    page.toggleFolder('sub');
+    page.query = 'other';
+    const retry = retryButton(page);
+    retry.press();
+    retry.press();
+    await settle();
+    assert.equal(retryButton(page), undefined);
+    assert.ok(!textOn(page).includes(fileExportError('en', 'fileChanged')));
+    assert.equal(f.pending.length, 3);
+    assert.equal(f.pending[2].params.path, 'sub/file.bin');
+    assert.equal(f.pending[2].params.projectPath, '/p');
+    assert.equal(f.pending[2].params.offset, 0);
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    assert.deepEqual(f.ops.filter(op => /^(share|save):/.test(op)), [action + ':file.bin']);
+    assert.equal(retryButton(page), undefined);
+    page.aboutToDisappear();
+  });
+}
+
+test('other project row failures and a cancelled download offer no Retry', async () => {
+  for (const end of ['hostChanged', 'not_found', 'forbidden', 'offline', 'localWrite', 'cancel']) {
+    const f = transfers();
+    const page = f.rows();
+    await settle();
+    page.toggleFolder('sub');
+    controls(page).find(b => b.label === hostFilesCopy('en').hostDownload).press();
+    await settle();
+    if (end === 'hostChanged') f.store.allowed = false;
+    if (end === 'localWrite') f.fileIo.write = async () => { throw new Error('full'); };
+    if (end === 'cancel') controls(page).find(b => b.label === page.copy().cancel).press();
+    else if (end === 'offline') f.client.receive({ type: 'error', id: f.pending[0].id, error: { code: 'offline', message: '' } });
+    else f.reply(['not_found', 'forbidden'].includes(end) ? { kind: end } : {});
+    await settle();
+    assert.equal(page.exportError, end === 'cancel' ? '' : end);
+    assert.equal(retryButton(page), undefined, end);
+    page.aboutToDisappear();
+  }
+});
+
+test('a project row Retry goes with its project, page, connection and listed file', async () => {
+  for (const end of ['project', 'computer', 'left', 'offline', 'unlisted', 'deleted']) {
+    const f = transfers();
+    const page = f.rows();
+    await settle();
+    page.toggleFolder('sub');
+    controls(page).find(b => b.label === hostFilesCopy('en').hostDownload).press();
+    await settle();
+    f.reply();
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    const retry = retryButton(page);
+    if (end === 'project') page.projectPath = '/other';
+    if (end === 'computer') page.hostId = 'pc';
+    if (end === 'project' || end === 'computer') page.projectChanged();
+    if (end === 'left') page.aboutToDisappear();
+    if (end === 'offline') f.store.hostOnline = () => false;
+    if (end === 'unlisted') f.store.listProjectFiles = async () => ({ paths: ['sub/new.bin'], truncated: false });
+    if (end === 'deleted') f.store.gitChangesDetailed = async () => [{ path: 'sub/file.bin', status: 'deleted' }];
+    if (end === 'unlisted' || end === 'deleted') await page.reload(true);
+    await settle();
+    assert.equal(retryButton(page), undefined, end);
+    retry.press();
+    await settle();
+    assert.equal(f.pending.length, 2, end);
+    page.aboutToDisappear();
+  }
 });
 
 test('project row exports stop on cancel, project switch or permission loss', async () => {
@@ -718,6 +807,89 @@ test('a permission change or a changed file stops a project export before handof
     page.language = 'zh-CN';
     assert.ok(textOn(page).includes(fileExportError('zh-CN', end)));
     assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+    page.aboutToDisappear();
+  }
+});
+
+for (const action of ['share', 'save']) {
+  test('a project preview that changed on the way offers Retry, which starts the same ' + action + ' at zero', async () => {
+    const f = transfers();
+    const page = f.preview();
+    await settle();
+    const words = hostFilesCopy('en');
+    controls(page).find(b => b.label === (action === 'save' ? words.hostDownload : words.hostShare)).press();
+    await settle();
+    f.reply();
+    await settle();
+    assert.equal(retryButton(page), undefined, 'not while it downloads');
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    assert.ok(textOn(page).includes(fileExportError('en', 'fileChanged')));
+    await page.reload(() => true, true);
+    const retry = retryButton(page);
+    retry.press();
+    retry.press();
+    await settle();
+    assert.equal(retryButton(page), undefined);
+    assert.ok(!textOn(page).includes(fileExportError('en', 'fileChanged')));
+    assert.equal(f.pending.length, 3);
+    assert.equal(f.pending[2].params.path, 'sub/file.bin');
+    assert.equal(f.pending[2].params.projectPath, '/p');
+    assert.equal(f.pending[2].params.offset, 0);
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    assert.deepEqual(f.ops.filter(op => /^(share|save):/.test(op)), [action + ':file.bin']);
+    assert.equal(retryButton(page), undefined);
+    page.aboutToDisappear();
+  });
+}
+
+test('other project preview failures and a cancelled download offer no Retry', async () => {
+  for (const end of ['hostChanged', 'not_found', 'forbidden', 'offline', 'localWrite', 'cancel']) {
+    const f = transfers();
+    const page = f.preview();
+    await settle();
+    const download = page.exportFile('save');
+    await settle();
+    if (end === 'hostChanged') f.store.allowed = false;
+    if (end === 'localWrite') f.fileIo.write = async () => { throw new Error('full'); };
+    if (end === 'cancel') controls(page).find(b => b.label === 'Cancel').press();
+    else if (end === 'offline') f.client.receive({ type: 'error', id: f.pending[0].id, error: { code: 'offline', message: '' } });
+    else f.reply(['not_found', 'forbidden'].includes(end) ? { kind: end } : {});
+    await download;
+    assert.equal(page.exportError, end === 'cancel' ? '' : end);
+    assert.equal(retryButton(page), undefined, end);
+    page.aboutToDisappear();
+  }
+});
+
+test('a project preview Retry goes with its project, page, connection and file', async () => {
+  for (const end of ['project', 'computer', 'path', 'left', 'offline', 'missing']) {
+    const f = transfers();
+    const page = f.preview();
+    await settle();
+    const download = page.exportFile('save');
+    await settle();
+    f.reply();
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await download;
+    const retry = retryButton(page);
+    if (end === 'project') page.projectPath = '/other';
+    if (end === 'computer') page.hostId = 'pc';
+    if (end === 'path') page.relativePath = 'sub/other.bin';
+    if (end === 'left') page.aboutToDisappear();
+    if (end === 'offline') f.store.hostOnline = () => false;
+    if (end === 'missing') {
+      f.store.readProjectFile = async (_, __, path) => ({ path, kind: 'missing' });
+      await page.reload();
+    }
+    assert.equal(retryButton(page), undefined, end);
+    retry.press();
+    await settle();
+    assert.equal(f.pending.length, 2, end);
     page.aboutToDisappear();
   }
 });
