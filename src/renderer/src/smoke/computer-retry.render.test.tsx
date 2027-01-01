@@ -201,7 +201,7 @@ function mountPane(
   useHostsStore.setState({
     status: {
       ...status,
-      hosts: [...status.hosts, { ...status.hosts[0]!, id: 'host', name: 'Remote' }],
+      hosts: [...status.hosts!, { ...status.hosts![0]!, id: 'host', name: 'Remote' }],
     },
   })
   const computer = {

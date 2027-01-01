@@ -171,7 +171,6 @@ const SCREEN_SAVER_COPY = {
   screen_saver_protected: 'viewer.screenSaver.protected',
   screen_saver_active: 'viewer.screenSaver.active',
 } as const satisfies Partial<Record<RemoteDesktopNoticeCode, string>>
-
 /**
  * A computer's screen with its bar, for the main window's page and for a window of its own. It asks
  * nothing of the app around it, which a window of its own does not load.
@@ -892,7 +891,6 @@ export function RemoteDesktopViewer({
   const currentQualityLabel =
     qualityOptions.find((o) => o.value === quality)?.label ?? t('viewer.quality.label')
   const currentDisplayLabel = t('viewer.displayIndex', { index: activeDisplayIndex + 1 })
-
   const displayLabel =
     displayOptions.find((o) => o.value === String(activeDisplayIndex))?.label ?? currentDisplayLabel
   const title =
