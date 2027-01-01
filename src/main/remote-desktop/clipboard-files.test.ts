@@ -922,6 +922,63 @@ describe('desktop clipboard files', () => {
     },
   )
 
+  it.each(['cut short', 'empty', 'without a place', 'naming another file'])(
+    'keeps one damaged journal and what it was about, and cleans the other staged files (%s)',
+    async (damage) => {
+      const f = await fixture()
+      const offer = { kind: 'files' as const, count: 2, names: ['a', 'b'], total: 2 }
+      disk.linkError = 'EXDEV'
+      disk.cross = true
+      // The app ends while the second file is copied to another volume, three times.
+      const stopped = async () => {
+        const paths = await f.shelf.stage(offer)
+        for (const path of paths) await writeFile(path, 'x')
+        const temp = await new Promise<string>((resolve, reject) => {
+          let copies = 0
+          f.system.mark = async (path) => {
+            if (dirname(path) !== f.download || ++copies < 2) return
+            resolve(path)
+            await new Promise(() => {})
+          }
+          f.shelf.finish(paths, offer, true, () => true).catch(reject)
+        })
+        const batch = dirname(paths[0]!)
+        return { batch, temp, journal: join(batch, basename(temp)) }
+      }
+      const [first, broken, last] = [await stopped(), await stopped(), await stopped()]
+      const delivered = ['a', 'a (1)', 'a (2)']
+      expect((await readdir(f.download)).sort()).toEqual(
+        [first, broken, last]
+          .map(({ temp }) => basename(temp))
+          .concat(delivered)
+          .sort(),
+      )
+
+      const whole = await readFile(broken.journal, 'utf8')
+      const damaged = {
+        'cut short': whole.slice(0, -3),
+        empty: '',
+        'without a place': '{}',
+        'naming another file': whole.replace(basename(broken.temp), 'a'),
+      }[damage]!
+      await writeFile(broken.journal, damaged)
+      // Nothing here makes folders, so this one is not surely its own.
+      await mkdir(join(broken.batch, 'folder'))
+      for (const { batch } of [first, broken, last]) await utimes(batch, 0, 0)
+
+      for (let start = 0; start < 2; start++) {
+        await new FileShelf(f.system).clean()
+        for (const { batch } of [first, last])
+          await expect(lstat(batch)).rejects.toMatchObject({ code: 'ENOENT' })
+        expect((await readdir(broken.batch)).sort()).toEqual([basename(broken.journal), 'folder'])
+        expect(await readFile(broken.journal, 'utf8')).toBe(damaged)
+        expect((await readdir(f.download)).sort()).toEqual([basename(broken.temp), ...delivered])
+        for (const name of delivered)
+          expect(await readFile(join(f.download, name), 'utf8')).toBe('x')
+      }
+    },
+  )
+
   it('continues startup cleanup past a broken journal', async () => {
     const f = await fixture()
     const [broken, other] = (await Promise.all([f.shelf.batch(), f.shelf.batch()])).sort()

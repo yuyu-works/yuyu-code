@@ -65,6 +65,16 @@ function missing(error: NodeJS.ErrnoException) {
   if (error.code !== 'ENOENT') throw error
   return undefined
 }
+/** What a journal says of the temporary file called `name`, or null when it is damaged. */
+function recorded(journal: string, name: string): Owned | null {
+  try {
+    const { path, id } = JSON.parse(journal) as Partial<Owned>
+    if (typeof path !== 'string' || typeof id !== 'string') return null
+    return isAbsolute(path) && basename(path) === name ? { path, id } : null
+  } catch {
+    return null
+  }
+}
 async function removeOwned({ path, id }: Owned) {
   const now = await fs.lstat(path, { bigint: true }).catch(missing)
   if (!now) return !!(await fs.stat(dirname(path)).catch(missing))
@@ -96,14 +106,15 @@ export class FileShelf {
         if (!stat.isDirectory() || Date.now() - stat.mtimeMs <= day) continue
         if ((await fs.realpath(path)) !== path) continue
         const record = await fs.readFile(journal(path), 'utf8').catch(missing)
-        if (record) {
-          const temp: Owned = JSON.parse(record)
+        if (record !== undefined) {
           const name = temporaryName(path)
-          const valid = isAbsolute(temp.path) && basename(temp.path) === name
-          if (valid && !(await removeOwned(temp))) {
-            // The destination is offline. Keep only the journal eligible for the next startup.
-            for (const file of await fs.readdir(path))
-              if (file !== name) await fs.rm(join(path, file), { recursive: true })
+          const temp = recorded(record, name)
+          if (!temp || !(await removeOwned(temp))) {
+            // The destination is offline, or the journal does not say where it is. Keep only the
+            // journal eligible for the next startup; without it, only files are surely staged ones.
+            for (const file of await fs.readdir(path, { withFileTypes: true }))
+              if (file.name !== name && (temp || file.isFile()))
+                await fs.rm(join(path, file.name), { recursive: true })
             await fs.utimes(path, stat.atime, stat.mtime)
             continue
           }
