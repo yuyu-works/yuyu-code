@@ -451,6 +451,8 @@ extension MarketplaceModel {
           }
           return [updated]
         }, remove: skill.id == kept.id ? [] : [kept.id])
+      skillFilesCache[kept.id] = nil
+      if skill.id != kept.id { skillFilesCache[skill.id] = nil }
       await loadCommunityInstalled(refresh: true, batch: batch)
       if announce, batch?.current != false {
         if result == .updated {

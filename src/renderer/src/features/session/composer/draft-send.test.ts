@@ -1791,6 +1791,60 @@ describe('sendOnce retry receipt checking', () => {
     expect(draft).toBe('')
   })
 
+  it('clears a restored handoff when its receipt arrives before the retry times out', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const retry = Promise.withResolvers<void>()
+    const send = vi.fn((_id: string, again: boolean) =>
+      again ? retry.promise : Promise.reject(TIMEOUT),
+    )
+    const box = { text: 'Explain', warning: false }
+    const submit = async (notify: () => void) => {
+      const taken = box.text
+      box.text = ''
+      try {
+        await sendOnce({
+          place: 'bot-handoff',
+          hostId: 'other',
+          scope: 'bot-1',
+          sent: ['s1', taken, []],
+          send,
+          onArrived: () => {
+            notify()
+            if (box.text === taken) box.text = ''
+            box.warning = false
+          },
+        })
+      } catch (error) {
+        expect(error).toBe(TIMEOUT)
+        box.text = taken
+        box.warning = true
+      }
+    }
+
+    const first = vi.fn()
+    const second = vi.fn()
+    await submit(first)
+    expect(box).toEqual({ text: 'Explain', warning: true })
+    const pending = submit(second)
+    const id = send.mock.calls[0]![0]
+    arrived.add(id)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).not.toHaveBeenCalled()
+    expect(box).toEqual({ text: '', warning: false })
+
+    retry.reject(TIMEOUT)
+    await pending
+    expect(box).toEqual({ text: 'Explain', warning: true })
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(box).toEqual({ text: '', warning: false })
+    expect(second).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls).toEqual([
+      [id, false],
+      [id, true],
+    ])
+  })
+
   it('merges callbacks without concurrent polling when retried mid-check, and preserves edited drafts', async () => {
     const { sendOnce } = await import('@renderer/lib/send-once')
     const ids: string[] = []

@@ -1440,6 +1440,11 @@
     }
   },
   "doubao": {
+    "openElsewhere": "这个豆包 CLI 会话已在别处打开，请先在那里关闭，再重试。",
+    "modeUnavailable": "豆包 CLI 的「{{mode}}」权限档已不可用。",
+    "savedModeUnavailable": "这个会话保存的豆包 CLI 权限档已不可用。",
+    "reopened": "已改用「{{mode}}」继续对话。",
+    "continued": "豆包 CLI 无法恢复这个会话。原消息都还在，已带着前文用「{{mode}}」新开一段。",
     "auth": {
       "login": "使用豆包账号登录",
       "loginDescription": "在终端运行 `doubao login` 扫码登录"

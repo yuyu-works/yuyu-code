@@ -139,6 +139,31 @@ class MarketplaceCancelledLoadTest {
     private fun pluginList(vararg rows: String) = """{"plugins":[${rows.joinToString(",")}]}"""
 
     @Test
+    fun lateSwitchReplyKeepsTheNewerPluginEvent() = runTest {
+        val holder = host.marketplaceState
+        val routes = host.state.value.marketRoutes
+        holder.keepFor(routes)
+        val release = CompletableDeferred<Unit>()
+        val old = plugin.dropLast(1) + ""","enabled":false,"updatedAt":10}"""
+        val latest = plugin.dropLast(1) + ""","enabled":true,"updatedAt":11}"""
+        channel.handle("plugins.setEnabled") {
+            release.await()
+            Json.parseToJsonElement(old)
+        }
+        val request = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.togglePlugin(host, routes, "p", false)
+        }
+        channel.respondJson("plugins.list", pluginList(latest))
+        holder.loadChangedPlugins(host, routes)
+        release.complete(Unit)
+        request.join()
+        assertTrue(holder.state.value.installedPlugins.single().enabled)
+        channel.respondJson("plugins.setEnabled", old.replace(":10}", ":12}"))
+        holder.togglePlugin(host, routes, "p", false)
+        assertFalse(holder.state.value.installedPlugins.single().enabled)
+    }
+
+    @Test
     fun `a plugin change off screen refreshes installed items on return to the same connection`() = runTest {
         val holder = host.marketplaceState
         val routes = host.state.value.marketRoutes
@@ -149,11 +174,18 @@ class MarketplaceCancelledLoadTest {
         assertEquals(MarketplaceEntryLoadAction.NONE, holder.resolveEntryLoadAction(epoch))
 
         // Only the host is listening while the page is closed.
-        channel.respondJson("plugins.list", pluginList(held))
         channel.emitEvent("plugins.changed", Json.parseToJsonElement("""{"type":"plugins.changed"}"""))
         holder.onEnter(MarketTabKind.Installed, initialFilter = null, isReturningFromChild = false)
         holder.keepFor(routes)
         assertEquals(MarketplaceEntryLoadAction.REFRESH_INSTALLED_ONLY, holder.resolveEntryLoadAction(epoch))
+        channel.fail("plugins.list", "offline")
+        for (full in listOf(false, true)) {
+            holder.refresh(routes, full) {}
+            assertNull(holder.state.value.installedPlugins.single().held)
+            holder.onEnter(MarketTabKind.Installed, initialFilter = null, isReturningFromChild = false)
+            assertEquals(MarketplaceEntryLoadAction.REFRESH_INSTALLED_ONLY, holder.resolveEntryLoadAction(epoch))
+        }
+        channel.respondJson("plugins.list", pluginList(held))
         holder.loadInstalled(host, routes) {}
         assertEquals("new", holder.state.value.installedPlugins.single().held?.revision)
         assertEquals(MarketplaceEntryLoadAction.NONE, holder.resolveEntryLoadAction(epoch))
@@ -252,6 +284,7 @@ class MarketplaceCancelledLoadTest {
 
     @Test
     fun `overlapping refreshes publish both imports in order`() = runTest {
+        channel.respondJson("plugins.list", pluginList())
         for ((firstFull, secondFull) in listOf(false to false, true to false, true to true)) {
             val routes = MarketRouteCache()
             val holder = MarketplaceStateHolder()
@@ -566,6 +599,7 @@ class MarketplaceCancelledLoadTest {
 
     @Test
     fun `an uninterrupted refresh publishes the host settings and clears the dirty flag`() = runTest {
+        channel.respondJson("plugins.list", pluginList())
         channel.respondJson("settings.get", """{"marketplace":{"skills":[{"id":"saved","name":"Demo"}]}}""")
         for (full in listOf(false, true)) {
             val holder = MarketplaceStateHolder()

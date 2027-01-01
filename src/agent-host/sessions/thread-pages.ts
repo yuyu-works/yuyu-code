@@ -98,6 +98,7 @@ export interface ThreadPagesHost {
   readonly botTargets: BotTargetCards
   readonly folderQuestions: FolderQuestions
   dropSettledDecisions(sessionId: string): Promise<void>
+  pageLive(sessionId: string): Live | undefined
   recordOf(sessionId: string): SessionRecord
   has(sessionId: string): boolean
   summary(sessionId: string): SessionSummary
@@ -197,7 +198,7 @@ export class ThreadPages {
     images: ImageMode = 'refs',
     digest = false,
   ): Promise<SessionSnapshot> {
-    const live = this.host.live.get(sessionId)
+    const live = this.host.pageLive(sessionId)
     if (live?.silentReplay && live.opening) {
       await live.opening.catch(() => {})
       return this.snapshot(sessionId, from, images, digest)
@@ -244,14 +245,14 @@ export class ThreadPages {
         : store.tail(sessionId, from, images, digest),
     )
     // It went live, or away, while the page was read.
-    if (this.host.live.has(sessionId) || !this.host.has(sessionId)) {
+    if (this.host.pageLive(sessionId) || !this.host.has(sessionId)) {
       return this.snapshot(sessionId, from, images, digest)
     }
     const hydrated = await this.host.hydratePage(sessionId, page)
     await this.host.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
     // A subagent stored before Kettu kept its effort, or unloaded before it was read.
     const read = await this.subagentRecord(record, hydrated?.session)
-    if (this.host.live.has(sessionId) || !this.host.has(sessionId)) {
+    if (this.host.pageLive(sessionId) || !this.host.has(sessionId)) {
       return this.snapshot(sessionId, from, images, digest)
     }
     const snapshot = await this.storedSnapshot(record, hydrated)
@@ -383,7 +384,7 @@ export class ThreadPages {
           }
         : view,
       entries: page ? page.entries.map((entry) => settled(entry, now, asks)) : [],
-      seq: this.host.seqs.get(record.id) ?? 0,
+      seq: this.host.live.get(record.id)?.seq ?? this.host.seqs.get(record.id) ?? 0,
       older: page?.older ?? null,
       plan: page?.plan ?? null,
     }
@@ -585,7 +586,7 @@ export class ThreadPages {
     images: ImageMode = 'refs',
     digest = false,
   ): Promise<OlderPage> {
-    const live = this.host.live.get(sessionId)
+    const live = this.host.pageLive(sessionId)
     if (live) {
       if (this.host.leftOut(live) > 0) {
         const { start, end } = this.pageRange(live, before, from)
@@ -626,13 +627,13 @@ export class ThreadPages {
     const page = await this.host.readPage(record, (store) =>
       store.page(sessionId, before, from ?? null, images, digest),
     )
-    if (this.host.live.has(sessionId) || !this.host.has(sessionId)) {
+    if (this.host.pageLive(sessionId) || !this.host.has(sessionId)) {
       return this.page(sessionId, before, from, images, digest)
     }
     const hydrated = await this.host.hydratePage(sessionId, page)
     if (!hydrated) return { entries: [], older: null }
     await this.host.botTargets.persistStaleBotTargetCards(record, hydrated.entries)
-    if (this.host.live.has(sessionId) || !this.host.has(sessionId)) {
+    if (this.host.pageLive(sessionId) || !this.host.has(sessionId)) {
       return this.page(sessionId, before, from, images, digest)
     }
     const now = this.host.now()
@@ -656,7 +657,7 @@ export class ThreadPages {
     digest = false,
   ): Promise<PageWindow> {
     const alignTurn = options.alignTurn !== false
-    const live = this.host.live.get(sessionId)
+    const live = this.host.pageLive(sessionId)
     if (live) {
       const targetPos =
         options.from !== undefined
@@ -717,13 +718,13 @@ export class ThreadPages {
     const page = await this.host.readPage<ThreadPageWindow>(record, (store) =>
       store.pageWindow(sessionId, before, options, images, digest),
     )
-    if (this.host.live.has(sessionId) || !this.host.has(sessionId)) {
+    if (this.host.pageLive(sessionId) || !this.host.has(sessionId)) {
       return this.pageWindow(sessionId, before, options, images, digest)
     }
     const hydrated = await this.host.hydratePage(sessionId, page)
     if (!hydrated) return { entries: [], older: null, newer: null }
     await this.host.botTargets.persistStaleBotTargetCards(record, hydrated.entries)
-    if (this.host.live.has(sessionId) || !this.host.has(sessionId)) {
+    if (this.host.pageLive(sessionId) || !this.host.has(sessionId)) {
       return this.pageWindow(sessionId, before, options, images, digest)
     }
     const now = this.host.now()
@@ -742,7 +743,7 @@ export class ThreadPages {
     entryId: string,
     images: ImageMode = 'refs',
   ): Promise<ThreadEntry> {
-    const live = this.host.live.get(sessionId)
+    const live = this.host.pageLive(sessionId)
     if (live && !(entryId in live.thread.byId) && live.positions.has(entryId)) {
       const stored = await this.readStoredEntry(live.record, entryId, images)
       if (!stored) throw notFound(t('session.noEntry'))
@@ -761,7 +762,7 @@ export class ThreadPages {
     }
     const record = this.host.recordOf(sessionId)
     const entry = await this.readStoredEntry(record, entryId, images)
-    if (this.host.live.has(sessionId) || !this.host.has(sessionId)) {
+    if (this.host.pageLive(sessionId) || !this.host.has(sessionId)) {
       return this.entry(sessionId, entryId, images)
     }
     if (!entry) throw notFound(t('session.noEntry'))

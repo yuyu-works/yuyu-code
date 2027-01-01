@@ -541,6 +541,7 @@ data class HostUiState(
     // Automatic attempts also report Reconnecting. Waiting settles the first round until foreground or Online.
     val boardRoundPending: Boolean? = null,
     val sessionListPending: Boolean = true,
+    val sessionListReadFailed: Boolean = false,
     val agentsReadFailed: Boolean = false,
 ) {
     /** What to say while it is connected, but slow to answer what the user waits for; else null. */
@@ -2181,6 +2182,7 @@ class HostModel(
                     else -> cur.boardRoundPending
                 },
                 sessionListPending = shouldRefreshIfOnline || sessionsNeedsBaselineSync,
+                sessionListReadFailed = cur.sessionListReadFailed && !shouldRefreshIfOnline,
                 sidebarPinsEpoch = if (visual == HostLinkVisual.Online && !shouldRefreshIfOnline) cur.sidebarPinsEpoch else null,
                 agentsEpoch = if (shouldRefreshIfOnline) null else cur.agentsEpoch,
                 agentsReadFailed = !shouldRefreshIfOnline && cur.agentsReadFailed,
@@ -3119,6 +3121,7 @@ class HostModel(
             pendingConflictResetGen = resetGen
             conflictRetryAttempt = 0
             refreshCycleHasSuccess = false
+            _state.update { if (it.sessionListReadFailed) it.copy(sessionListReadFailed = false) else it }
             refreshDomainsLocked(
                 domains = EnumSet.allOf(ListDomain::class.java),
                 includeProviders = true,
@@ -3326,8 +3329,18 @@ class HostModel(
                 anyDataApplied = true
             } else if (sessionsResult != null && sessionsResult.isFailure) {
                 anyCoreFailed = true
+                if (sessionsResult.exceptionOrNull() is kotlinx.serialization.SerializationException &&
+                    sessionsSyncEpoch.get() == startSessionsSyncEpoch
+                ) {
+                    sessionsRevision = null
+                    sessionsNeedsBaselineSync = true
+                    hasLiveSessions = false
+                    _state.update { it.copy(sessionListPending = true) }
+                }
                 if (!allowFallbackMerge) {
                     failedRetryDomains.add(ListDomain.SESSIONS)
+                } else if (sessionsNeedsBaselineSync && sessionsSyncEpoch.get() == startSessionsSyncEpoch) {
+                    _state.update { it.copy(sessionListReadFailed = true) }
                 }
             }
         }
@@ -3852,6 +3865,7 @@ class HostModel(
             it.copy(
                 sessions = hostCache.summaries.values.toList(),
                 sessionListPending = sessionsNeedsBaselineSync,
+                sessionListReadFailed = it.sessionListReadFailed && sessionsNeedsBaselineSync,
                 tasks = hostCache.tasks.values.toList(),
                 bots = orderedBots,
                 hasSyncedBots = hasSyncedBotList,
@@ -6400,8 +6414,9 @@ class HostModel(
     // Bots v2 visibility, multi-chat, delivery, space, channels, webhooks, SSH
     // ------------------------------------------------------------------------
 
-    /** Registers a foreground Bot screen claim and optimistically clears unread when online. */
-    fun botAppear(screen: java.util.UUID, botId: String, chatSessionId: String? = null) {
+    /** Only a visible conversation can mark its session read. */
+    fun botAppear(screen: java.util.UUID, botId: String, chatSessionId: String?) {
+        if (chatSessionId.isNullOrBlank()) return
         botScreens.appear(screen, botId = botId, chatSessionId = chatSessionId)
         app?.onBotChatSeen(this, botId, chatSessionId)
         if (isOnline && hostCache.clearBotUnread(botId)) {

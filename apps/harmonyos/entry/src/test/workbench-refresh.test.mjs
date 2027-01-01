@@ -154,6 +154,51 @@ test('a failed request read offers a retry and keeps the available totals', asyn
   assert.doesNotMatch(textOn(sheet), /Retry/);
 });
 
+for (const stays of [true, false]) {
+  test(`the board ${stays ? 'rereads the same command' : 'drops a missing command'} after reconnect`, async () => {
+    const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
+      scaledFont: n => n, rawSessionIdOf: () => 's', boardStatusLabel: () => 'Connecting',
+    });
+    const task = { id: 'cmd', command: 'build', title: 'Build', status: 'running' };
+    const reads = [];
+    const late = Promise.withResolvers();
+    const store = {
+      live: true, tasks: [task], artifacts: [],
+      boardWork() {
+        return { live: this.live, tasks: this.tasks, agents: [], runningTasks: [], runningAgents: [] };
+      },
+      async readTaskOutput(session, id) {
+        reads.push([session, id]);
+        if (reads.length === 2) return late.promise;
+        return { output: reads.length === 1 ? 'old output' : 'new output' };
+      },
+    };
+    const sheet = Object.assign(new SessionPanelSheet.struct(), {
+      store, panel: 'board', sessionId: 'h/s', palette: {}, strings: { language: 'en' }, onScreen: true,
+    });
+    sheet.build = sheet.BoardBody;
+    await sheet.openTaskOutput(task);
+    assert.match(textOn(sheet), /old output/);
+    const pending = sheet.openTaskOutput(task);
+    store.live = false;
+    assert.match(textOn(sheet), /Connecting.*old output/);
+    assert.equal(sheet.taskOutputBusy, false);
+    assert.equal(sheet.hasSubView(), true);
+    store.tasks = stays ? [{ ...task, title: 'Build again' }] : [];
+    store.live = true;
+    textOn(sheet);
+    await new Promise(resolve => setImmediate(resolve));
+    late.resolve({ output: 'late output' });
+    await pending;
+    const body = textOn(sheet);
+    assert.doesNotMatch(body, /old output|late output/);
+    assert.match(body, stays ? /new output/ : /No sub-agents/);
+    assert.equal(sheet.taskOutputTitle, stays ? 'Build again' : '');
+    assert.equal(sheet.hasSubView(), stays);
+    assert.deepEqual(reads, Array(stays ? 3 : 2).fill(['h/s', 'cmd']));
+  });
+}
+
 test('offline task output keeps its contents until Back', () => {
   const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
     scaledFont: n => n, MONO_FONT_FAMILY: 'mono', boardStatusLabel: () => 'Disconnected',

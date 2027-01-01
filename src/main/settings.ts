@@ -46,7 +46,7 @@ import {
 } from './json-file'
 import { createLogger } from './log'
 import { t } from './i18n'
-import { UNINSTALL_HOLD_MS } from './market-keys'
+import { UNINSTALL_HOLD_MS, type MarketKeys } from './market-keys'
 import { transferMcpUndo } from './yuyu/mcp-undo'
 import { noteUnread } from './unread-files'
 import {
@@ -558,9 +558,16 @@ function without(settings: SettingsFile, keys: ReadonlySet<string>): Record<stri
 
 type SettingsChange = 'edit' | 'refresh'
 
+/** One settings publication, including the input write requested by that edit. */
+export interface McpEditWrite {
+  uninstalled?: readonly MarketServer[]
+  inputs?: Promise<void>
+}
+
 /** Owns settings.json: read once at startup, validated on every change, written atomically. */
 export class SettingsStore {
   private readonly listeners = new Set<SettingsListener>()
+  private marketKeys?: Pick<MarketKeys, 'prune'>
   private writer: JsonFileWriter | null
   private listenWriter: JsonFileWriter | null
   private retrying: Promise<boolean> | null = null
@@ -1087,6 +1094,10 @@ export class SettingsStore {
     return this.unread ? null : this.current.marketplace.mcp
   }
 
+  bindMarketKeys(keys: Pick<MarketKeys, 'prune'>): void {
+    this.marketKeys = keys
+  }
+
   /**
    * Reads settings.json again after it could not be read. Once it does, its settings replace the
    * stand-ins, with what was changed of them, and changes are saved again.
@@ -1134,7 +1145,7 @@ export class SettingsStore {
    * Applies a patch from the renderer; throws a `SettingsError` and changes nothing if invalid.
    * Only the plugin service's own patch (`plugins`) may remove an item a plugin brought.
    */
-  update(patch: unknown, options: MergeOptions = {}): SettingsFile {
+  update(patch: unknown, options: MergeOptions = {}, write: McpEditWrite = {}): SettingsFile {
     const checked = validateSettingsPatch(patch)
     if (checked.marketplace?.mcpProjects) {
       throw new SettingsError('Project scope edits need write confirmation')
@@ -1178,13 +1189,22 @@ export class SettingsStore {
     }
     // A partial list during recovery proves no uninstall. Only count an explicit removal
     // of a server that was here and did not survive the edit.
-    const remove = !this.readOnly && !options.synced && checked.marketplace?.mcpEdit?.remove
-    const uninstalled = remove
-      ? before.marketplace.mcp.filter(
-          ({ id }) => remove.includes(id) && !merged.marketplace.mcp.some((s) => s.id === id),
-        )
-      : undefined
-    const next = this.replace(withDirectPort(merged, randomDirectPort), 'edit', uninstalled)
+    const edit = !this.readOnly && !options.synced && checked.marketplace?.mcpEdit
+    const remove = edit && edit.remove
+    if (remove) {
+      write.uninstalled = before.marketplace.mcp.filter(
+        ({ id }) => remove.includes(id) && !merged.marketplace.mcp.some((s) => s.id === id),
+      )
+    }
+    const next = this.replace(
+      withDirectPort(merged, randomDirectPort),
+      'edit',
+      edit ? write : undefined,
+    )
+    // A retry can leave the already published server list unchanged.
+    if (edit && !write.inputs && this.marketKeys) {
+      write.inputs = this.marketKeys.prune(write.uninstalled)
+    }
     if (next === before && (edited || chosen.length > 0)) this.save()
     return next
   }
@@ -1537,7 +1557,7 @@ export class SettingsStore {
   private replace(
     next: SettingsFile,
     change: SettingsChange = 'edit',
-    uninstalled?: readonly MarketServer[],
+    write?: McpEditWrite,
   ): SettingsFile {
     const changed = changedSections(this.current, next)
     if (changed.size === 0) return this.current
@@ -1557,15 +1577,16 @@ export class SettingsStore {
     }
     this.setCurrent(next, change)
     this.save()
-    this.tell(next, changed, uninstalled)
+    this.tell(next, changed, write)
     return next
   }
 
-  private tell(
-    settings: SettingsFile,
-    changed: Set<SettingsSection>,
-    uninstalled?: readonly MarketServer[],
-  ): void {
+  private tell(settings: SettingsFile, changed: Set<SettingsSection>, write?: McpEditWrite): void {
+    const uninstalled = write?.uninstalled
+    if (changed.has('marketplace') && this.marketKeys) {
+      const inputs = this.marketKeys.prune(uninstalled)
+      if (write) write.inputs = inputs
+    }
     for (const listener of this.listeners) {
       try {
         listener(settings, changed, uninstalled)

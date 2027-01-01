@@ -154,6 +154,7 @@ export interface SessionTarget {
   context(): MapperContext
   /** Re-evaluate the current segment, since a background report can resume a live turn. */
   isOwnerDirect?(): boolean
+  isClosing?(): boolean
   /** Verified owner delegation for this segment. Each ACP adapter must also check its live mode. */
   isOwnerDelegatedFullAccess?(): boolean
   apply(output: MapperOutput): void
@@ -204,6 +205,7 @@ export interface SessionTarget {
    * 查询宿主是否已经登记或持久化了指定 `acpSessionId` 对应的子代理（即使它当前已从活跃内存卸载）。
    */
   hasSubagent?(acpSessionId: string): boolean
+  readingSubagent?(acpSessionId: string): boolean
   /**
    * 在向父进程重新加载历史子代理前，按需将该子代理从本地持久化存储恢复到活跃内存并注册目标，
    * 确保增量更新接续既有历史位置且不重复回放旧消息。
@@ -357,6 +359,8 @@ export interface AgentInit {
 }
 
 export interface SessionSetup {
+  /** The old mode was refused and the session reopened with a safe choice. */
+  doubaoModeFallback?: string
   config: ConfigOption[]
   /** The version of the harness's program that runs the session, when the agent says. */
   harnessVersion?: string
@@ -1260,6 +1264,8 @@ export interface AgentConnection {
     beforeReplay?: () => void,
   ): Promise<{ setup: SessionSetup; branches: SessionBranchesResult }>
 
+  /** Decline queued requests as soon as the session starts closing. */
+  rejectWaiting?(sessionId: string): void
   /** Routes a session's updates to `target`, first replaying any that arrived early. */
   register(sessionId: string, target: SessionTarget): void
   /**
@@ -1399,7 +1405,7 @@ export interface AgentConnection {
    * The agent's own sessions its process has open, for an agent that keeps each until it exits,
    * whatever Kettu does with it: one opened again goes on with the MCP servers it was opened with.
    */
-  readonly keptOpen?: { has(sessionId: string): boolean }
+  readonly keptOpen?: { has(sessionId: string): boolean; forget?(sessionId: string): void }
   /**
    * yuyu: Whether it is sure to leave MCP tools out of a request to `model` until the model asks for
    * them. Missing where its harness does the same for every model, as `defersMcpTools` says.

@@ -1,8 +1,8 @@
 // The Kettu Marketplace as the host installs from it: its public listings and the account's own
 // Only me ones, read through main or the daemon; a version's files, downloaded for install or preview and
 // each checked against the SHA-256 the service gave before anything is written; and the workflows,
-// written into the workflow library to wait for the user's approval. Plugin listings are left out:
-// Kettu no longer installs the harnesses' plugins.
+// written into the workflow library to wait for the user's approval. Standings include installed
+// Marketplace plugins alongside the other listing kinds.
 
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -49,6 +49,7 @@ import type {
   MarketPeopleCall,
 } from '@shared/market-people'
 import type { CatalogServer } from '@shared/marketplace'
+import type { InstalledYuyuPlugin } from '@shared/plugins'
 import {
   WORKFLOW_FILE_BYTES,
   type Workflow,
@@ -219,6 +220,7 @@ export interface CommunityDeps {
   ): Promise<MarketResults[K]>
   /** The listings of the skills and MCP servers the settings keep from the Kettu Marketplace. */
   kept(): string[]
+  plugins?(): Promise<InstalledYuyuPlugin[]>
   /**
    * Writes a workflow listing's file into the workflow library, unapproved, or refuses it; `updated`
    * when it replaced the version the library had.
@@ -1191,7 +1193,9 @@ export class MarketCommunityService {
     const standings: Record<string, CommunityStanding> = {}
     if (!this.isCatalogEnabled()) return { plugins: [], standings }
     const themeIds = await readThemeMarketplaceIds(this.deps.userDataPath)
-    const ids = [...new Set([...this.deps.kept(), ...themeIds])]
+    const plugins = (await this.deps.plugins?.().catch(() => [])) ?? []
+    const pluginIds = plugins.flatMap(({ source }) => (source.kind === 'kettu' ? [source.id] : []))
+    const ids = [...new Set([...this.deps.kept(), ...themeIds, ...pluginIds])]
     if (ids.length === 0) return { plugins: [], standings }
     const pending: string[] = []
     for (const id of ids) {

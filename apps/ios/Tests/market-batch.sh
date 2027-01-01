@@ -20,6 +20,7 @@ market=YuyuCode/Marketplace
   sed -n '/^private let contents:/,/^private func installed(/{ /^private func installed(/!p; }
     /^private func installed(/,/^}/p' Packages/YuyuKit/Tests/YuyuKitTests/PluginTests.swift
   sed -n '/^struct MarketToast:/,/^}/p' "$market/MarketplaceModel.swift"
+  sed -n '/^struct McpCommandDraft {/,/^}/p' "$market/McpServerTabs.swift"
   sed -n '/^\/\/\/ Every computer.s Marketplace,/,/^  \/\/\/ Follows what is installed/{
     /var needs:/d; /var count:/d; /var read:/d; p;
   }' "$market/MarketFleet.swift"
@@ -29,6 +30,7 @@ market=YuyuCode/Marketplace
     /^  private func runKept(/,/^  }/p
     /^  func loadKept(/,/^  }/p
     /^  func checkSkillUpdates(/,/^  }/p
+    /^  func loadSkillFiles(/,/^  }/p
     /^  func pendingUpdateSelection(/,/^  \/\/\/ Imports an external/p
     /^  private func settingsForEdit(/,/^  }/p
     /^  func editSkillsByID(/,/^  }/p

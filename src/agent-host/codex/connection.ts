@@ -464,8 +464,7 @@ function isToolResultItem(item: ThreadItem): boolean {
 }
 
 type Delivery = { method: string; params: unknown }
-type PendingItem =
-  { kind: 'notification'; delivery: Delivery } | { kind: 'effects'; effects: MapperEffect[] }
+type PendingItem = (target: SessionTarget) => void
 
 type GeneratedImageFile = Extract<ThreadItem, { type: 'imageGeneration' }> & { savedPath: string }
 
@@ -509,6 +508,9 @@ export class CodexConnection implements AgentConnection {
   private readonly compactLimits = new WeakMap<ThreadRecord, number | null>()
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, { at: number; items: PendingItem[] }>()
+  /** Only for finding the replay queue until thread/started runs. */
+  private readonly queuedParents = new Map<string, string>()
+  private readonly waiting = new Map<() => void, string[]>()
   private readonly unregistered = new Map<string, 'none' | 'close' | 'delete'>()
   private readonly collectors = new Map<string, (delivery: Delivery) => void>()
   /** Subagent threads, to the thread each runs under. */
@@ -2063,7 +2065,10 @@ export class CodexConnection implements AgentConnection {
   ): Promise<SessionSetup> {
     const { record, thread } = await this.resume(sessionId, cwd, options)
     await this.gate.run(record.id, () =>
-      this.replayTree(record, Boolean(thread.preview), options.signal),
+      this.replayTree(record, Boolean(thread.preview), options.signal).catch((error) => {
+        this.rejectWaiting(record.id)
+        throw error
+      }),
     )
     options.signal?.throwIfAborted()
     this.scheduleContextSync(record.id)
@@ -3030,10 +3035,7 @@ export class CodexConnection implements AgentConnection {
     const early = this.pending.get(sessionId)
     if (early) {
       this.pending.delete(sessionId)
-      for (const item of early.items) {
-        if (item.kind === 'notification') this.toTarget(sessionId, target, item.delivery)
-        else target.apply({ patches: [], effects: item.effects } satisfies MapperOutput)
-      }
+      for (const send of early.items) send(target)
     }
     void this.publishCommands(sessionId)
   }
@@ -3043,6 +3045,7 @@ export class CodexConnection implements AgentConnection {
     this.targets.delete(sessionId)
     this.subscriptions.flush(sessionId)
     if (options?.unload) return
+    this.rejectWaiting(sessionId)
     const removal = this.hiddenRemoval(sessionId)
     this.dropThread(sessionId)
     this.unregistered.delete(sessionId)
@@ -3713,7 +3716,7 @@ export class CodexConnection implements AgentConnection {
       this.toTarget(threadId, target, delivery)
       return
     }
-    this.enqueuePending(threadId, { kind: 'notification', delivery })
+    this.enqueuePending(threadId, (registered) => this.toTarget(threadId, registered, delivery))
   }
 
   /**
@@ -3734,7 +3737,7 @@ export class CodexConnection implements AgentConnection {
       }
       current = this.parents.get(current)
     }
-    this.enqueuePending(immediate, { kind: 'effects', effects })
+    this.enqueuePending(immediate, (target) => target.apply({ patches: [], effects }))
   }
 
   private recordConfigWarning(warning: ConfigWarningNotification): void {
@@ -3760,9 +3763,21 @@ export class CodexConnection implements AgentConnection {
   }
 
   private onNotification(method: string, params: unknown): void {
-    const root = this.replayRoot(method, (params ?? {}) as Record<string, unknown>)
-    const handle = (): void => this.handleNotification(method, params)
-    if (root && this.gate.keep(root, handle, CONVERSATION.test(method))) return
+    const p = (params ?? {}) as Record<string, unknown>
+    const root = this.replayRoot(method, p)
+    const thread = method === 'thread/started' ? (p.thread as Thread) : undefined
+    const parent = thread && subagentParentId(thread)
+    if (method === 'thread/closed') this.rejectWaiting(p.threadId as string)
+    const prior = thread && (this.queuedParents.get(thread.id) ?? this.parents.get(thread.id))
+    if (thread && prior && prior !== parent) this.rejectWaiting(thread.id)
+    const handle = (): void => {
+      if (thread) this.queuedParents.delete(thread.id)
+      this.handleNotification(method, params)
+    }
+    if (root && this.gate.keep(root, handle, CONVERSATION.test(method))) {
+      if (thread && parent) this.queuedParents.set(thread.id, parent)
+      return
+    }
     handle()
   }
 
@@ -3783,7 +3798,7 @@ export class CodexConnection implements AgentConnection {
     let current = threadId
     while (!seen.has(current)) {
       seen.add(current)
-      current = this.parents.get(current) ?? current
+      current = this.queuedParents.get(current) ?? this.parents.get(current) ?? current
     }
     return current
   }
@@ -4606,29 +4621,74 @@ export class CodexConnection implements AgentConnection {
 
   // Requests from app-server.
 
+  rejectWaiting(id: string): void {
+    for (const [stop, ids] of this.waiting) if (ids.includes(id)) stop()
+  }
+
   private async onRequest(
     method: string,
     params: unknown,
     id: RequestId,
     signal: AbortSignal,
   ): Promise<unknown> {
-    const p = params as { threadId?: string; itemId?: string }
-    const threadId = typeof p?.threadId === 'string' ? p.threadId : null
-    const replayed = threadId ? this.gate.released(this.topOf(threadId)) : null
-    if (replayed) {
-      await replayed
-      signal.throwIfAborted()
-    }
-    const target = threadId ? this.targets.get(threadId) : undefined
+    const p = params as { threadId: string; itemId?: string }
     if (refusal(method) === null) throw methodNotFound(method)
-    if (!target || !threadId) {
-      // Never approve without the user: a request for an unknown session is declined.
-      this.hooks.log('warn', `Codex request ${method} for unknown session ${threadId ?? ''}`)
-      return refusal(method)
-    }
+    if (typeof p?.threadId !== 'string' || !p.threadId) return refusal(method)
+    const key = p.threadId
+    const root = this.topOf(key)
+    const owner = this.targets.get(root)
+    const parentKey = this.queuedParents.get(key) ?? this.parents.get(key) ?? ''
+    const closing = () => owner?.isClosing?.() || this.targets.get(parentKey)?.isClosing?.()
+    if (closing() || (!this.targets.has(key) && this.unregistered.has(root))) return refusal(method)
+    return new Promise((resolve) => {
+      let timer: NodeJS.Timeout | undefined
+      const stop = (): void => finish()
+      const finish = (target?: SessionTarget): void => {
+        if (!this.waiting.delete(stop)) return
+        const queue = timer && this.pending.get(key)
+        if (queue) queue.items = queue.items.filter((item) => item !== run)
+        clearTimeout(timer)
+        signal.removeEventListener('abort', stop)
+        resolve(target ? this.ask(target, method, p, id, signal) : refusal(method))
+      }
+      const run = (): void => {
+        if (!this.waiting.has(stop)) return
+        if (closing()) return stop()
+        const target = this.targets.get(key)
+        const parent = this.targets.get(parentKey)
+        if (parentKey && this.parents.get(key) !== parentKey) return stop()
+        if (this.targets.get(root) !== owner || this.topOf(key) !== root) return stop()
+        if (!target && !timer && parent?.readingSubagent?.(key)) {
+          timer = setTimeout(stop, 2500)
+          return this.enqueuePending(key, run)
+        }
+        if (target && parentKey && (timer || held)) {
+          const { origin, parentId, acpSessionId } = target.context().thread.session
+          if (acpSessionId !== key) return stop()
+          if (origin !== 'subagent' || parentId !== parent?.context().thread.session.id)
+            return stop()
+        }
+        if (!target) this.hooks.log('warn', `Codex request ${method} for unknown session ${key}`)
+        finish(target)
+      }
+      this.waiting.set(stop, [key, root, parentKey])
+      signal.addEventListener('abort', stop, { once: true })
+      const held = this.gate.keep(root, run)
+      if (!held) run()
+    })
+  }
+
+  private async ask(
+    target: SessionTarget,
+    method: string,
+    params: { threadId: string; itemId?: string },
+    id: RequestId,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    const { threadId, itemId } = params
     const record = this.thread(threadId)
     const original = target.context()
-    const ctx = approvalContext(original, p.itemId, this.openApprovals.get(threadId))
+    const ctx = approvalContext(original, itemId, this.openApprovals.get(threadId))
     let approval: Approval | null
     switch (method) {
       case 'item/commandExecution/requestApproval':

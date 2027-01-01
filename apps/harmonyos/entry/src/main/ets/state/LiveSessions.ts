@@ -5100,6 +5100,7 @@ export class LiveSessions {
   receive(message: unknown, forwardAgentStatus: boolean = false): LiveSessionUpdate | null {
     let request: LiveSessionRequest | undefined;
     let sessionId: string | undefined;
+    let listEpoch: number | undefined;
     let resyncSessionId: string | undefined;
     try {
       const raw = object(typeof message === 'string' ? JSON.parse(message) : message);
@@ -5138,6 +5139,7 @@ export class LiveSessions {
         if (pending.readAhead !== true && readsThread(request)) resyncSessionId = sessionId;
         const agentList = request.method === 'agents.list' || request.method === 'agents.check';
         if (agentList && id <= this.agentsThrough) return { ack: { requestId: id, method: request.method } };
+        if (request.method === 'sessions.list') listEpoch = pending.listSyncEpoch;
         const update = this.response(pending, raw.result);
         if (agentList && update.agents !== undefined) this.agentsThrough = id;
         if (request.method === 'settings.removeAgent') {
@@ -5517,6 +5519,11 @@ export class LiveSessions {
       }
       return null;
     } catch (cause) {
+      if (request !== undefined && listEpoch !== undefined && request.id >= this.latestListId) {
+        this.latestListId = request.id;
+        if (listEpoch === this.sessionsSyncEpoch) this.markSessionsNeedSync(true);
+        else this.sessionListRev = undefined;
+      }
       if (request !== undefined) this.releaseBuffer(request);
       if (cause instanceof ReportNotSubmittedError) {
         const error: LiveSessionError = {
