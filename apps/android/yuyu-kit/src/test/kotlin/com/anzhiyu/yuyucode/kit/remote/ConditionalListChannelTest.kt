@@ -121,6 +121,7 @@ class ConditionalListChannelTest {
         val receivedHellos = CopyOnWriteArrayList<JsonObject>()
         val receivedRequests = CopyOnWriteArrayList<RecordedRequest>()
         val downlinkBytesPerConnection = CopyOnWriteArrayList<AtomicLong>()
+        val pongBytesPerConnection = CopyOnWriteArrayList<AtomicLong>()
         val activeServerTransport = AtomicReference<Transport?>(null)
         val activeChannel = AtomicReference<NoiseChannel?>(null)
         val jobs = Collections.synchronizedList(mutableListOf<Job>())
@@ -195,7 +196,9 @@ class ConditionalListChannelTest {
                     val connIndex = connections.incrementAndGet()
                     val (cMem, sMemRaw) = MemoryTransport.pair()
                     val counter = AtomicLong(0L)
+                    val pongCounter = AtomicLong(0L)
                     downlinkBytesPerConnection.add(counter)
+                    pongBytesPerConnection.add(pongCounter)
                     val sMem = CountingTransport(sMemRaw, sentBytes = counter)
                     activeServerTransport.set(sMem)
                     val job = serverScope.launch {
@@ -257,7 +260,11 @@ class ConditionalListChannelTest {
                                 val opened = ch.open(sMem.receive()) as? NoiseChannel.Message.Json ?: continue
                                 val msg = opened.value as? JsonObject ?: continue
                                 when (msg.str("type")) {
-                                    "ping" -> sendJson(pongMessage())
+                                    "ping" -> {
+                                        val before = counter.get()
+                                        sendJson(pongMessage())
+                                        pongCounter.addAndGet(counter.get() - before)
+                                    }
                                     "request" -> {
                                         val wireId = msg.int("id") ?: continue
                                         val method = msg.str("method") ?: continue
@@ -1138,52 +1145,79 @@ class ConditionalListChannelTest {
         assertEquals(275_347, totalListJsonBytes)
         assertEquals(217_930, snapshotJsonBytes)
 
-        suspend fun runScenario(enableListEtag: Boolean, includeSnapshot: Boolean): Pair<Long, Long> {
+        suspend fun runScenario(
+            enableListEtag: Boolean,
+            selectedLists: List<Pair<String, JsonElement>>,
+            includeSnapshot: Boolean,
+        ): Triple<Long, Long, Pair<Long, Long>> {
             val fake = FakeHost()
             fake.supportsListEtag = enableListEtag
             fake.listEpoch = if (enableListEtag) "11111111-2222-3333-4444-555555555555" else null
-            for ((method, value) in workloads) fake.setAnswer(method, value)
+            for ((method, value) in selectedLists) fake.setAnswer(method, value)
             fake.setAnswer("sessions.snapshot", snapshotPayload)
             val channel = fake.createChannel(canonicalJson = canonicalJson, sha256 = ::sha256Hex)
             try {
                 channel.start()
                 awaitConnection(channel, 1)
-                for ((method, expected) in workloads) {
+                for ((method, expected) in selectedLists) {
                     assertEquals(expected, withTimeout(5_000L) { channel.request(method) })
                 }
                 if (includeSnapshot) {
                     assertEquals(snapshotPayload, withTimeout(5_000L) { channel.request("sessions.snapshot") })
                 }
                 val initialDownlink = fake.downlinkBytesPerConnection[0].get()
+                val initialPongs = fake.pongBytesPerConnection[0].get()
 
                 fake.dropCurrent()
                 awaitConnection(channel, 2)
-                for ((method, expected) in workloads) {
+                for ((method, expected) in selectedLists) {
                     assertEquals(expected, withTimeout(5_000L) { channel.request(method) })
                 }
                 if (includeSnapshot) {
                     assertEquals(snapshotPayload, withTimeout(5_000L) { channel.request("sessions.snapshot") })
                 }
                 val reconnectDownlink = fake.downlinkBytesPerConnection[1].get()
-                return initialDownlink to reconnectDownlink
+                val reconnectPongs = fake.pongBytesPerConnection[1].get()
+                return Triple(initialDownlink, reconnectDownlink, initialPongs to reconnectPongs)
             } finally {
                 channel.stop()
                 fake.stop()
             }
         }
 
-        val (legacyListsInit, legacyListsReconnect) = runScenario(enableListEtag = false, includeSnapshot = false)
-        val (etagListsInit, etagListsReconnect) = runScenario(enableListEtag = true, includeSnapshot = false)
-        assertEquals(120_304L, legacyListsInit)
-        assertEquals(120_304L, legacyListsReconnect)
-        assertEquals(120_560L, etagListsInit)
-        assertEquals(2_480L, etagListsReconnect)
+        // Every fresh connection performs one initial RTT check ping/pong (272 B) right after welcome.
+        val (legacyListsInit, legacyListsReconnect, legacyListsPongs) =
+            runScenario(enableListEtag = false, selectedLists = workloads, includeSnapshot = false)
+        val (etagListsInit, etagListsReconnect, etagListsPongs) =
+            runScenario(enableListEtag = true, selectedLists = workloads, includeSnapshot = false)
+        assertEquals(272L to 272L, legacyListsPongs)
+        assertEquals(272L to 272L, etagListsPongs)
+        assertEquals(120_576L, legacyListsInit)
+        assertEquals(120_576L, legacyListsReconnect)
+        assertEquals(120_832L, etagListsInit)
+        assertEquals(2_752L, etagListsReconnect)
 
-        val (legacyAllInit, legacyAllReconnect) = runScenario(enableListEtag = false, includeSnapshot = true)
-        val (etagAllInit, etagAllReconnect) = runScenario(enableListEtag = true, includeSnapshot = true)
-        assertEquals(194_591L, legacyAllInit)
-        assertEquals(194_591L, legacyAllReconnect)
-        assertEquals(194_847L, etagAllInit)
-        assertEquals(76_767L, etagAllReconnect)
+        val (legacyAllInit, legacyAllReconnect, legacyAllPongs) =
+            runScenario(enableListEtag = false, selectedLists = workloads, includeSnapshot = true)
+        val (etagAllInit, etagAllReconnect, etagAllPongs) =
+            runScenario(enableListEtag = true, selectedLists = workloads, includeSnapshot = true)
+        assertEquals(272L to 272L, legacyAllPongs)
+        assertEquals(272L to 272L, etagAllPongs)
+        assertEquals(194_863L, legacyAllInit)
+        assertEquals(194_863L, legacyAllReconnect)
+        assertEquals(195_119L, etagAllInit)
+        assertEquals(77_039L, etagAllReconnect)
+
+        val routinesOnly = listOf(workloads.first { it.first == "routines.list" })
+        val (legacyRoutinesInit, legacyRoutinesReconnect, legacyRoutinesPongs) =
+            runScenario(enableListEtag = false, selectedLists = routinesOnly, includeSnapshot = false)
+        val (etagRoutinesInit, etagRoutinesReconnect, etagRoutinesPongs) =
+            runScenario(enableListEtag = true, selectedLists = routinesOnly, includeSnapshot = false)
+        assertEquals(272L to 272L, legacyRoutinesPongs)
+        assertEquals(272L to 272L, etagRoutinesPongs)
+        assertEquals(33_920L, legacyRoutinesInit)
+        assertEquals(33_920L, legacyRoutinesReconnect)
+        assertEquals(34_176L, etagRoutinesInit)
+        assertEquals(1_120L, etagRoutinesReconnect)
     }
 }
