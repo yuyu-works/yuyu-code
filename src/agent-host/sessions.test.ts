@@ -12881,6 +12881,44 @@ describe('Codex subagent requests on reopen', () => {
     },
   )
 
+  it('answers open and incoming child approvals once when clearing all sessions', async () => {
+    const f = await fixture()
+    const { sessions, root, server, notices, served, replies } = f
+    await startWorker(f)
+    const open = server.request(method, ask('worker'))
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    const interrupt = Promise.withResolvers<void>()
+    server.on('turn/interrupt', async ({ threadId }) => {
+      if (threadId === root) await interrupt.promise
+      return {}
+    })
+    const clearing = sessions.removeAll()
+    let incoming: ReturnType<typeof server.request>
+    try {
+      await vi.waitFor(() =>
+        expect(server.sent('turn/interrupt')).toContainEqual(
+          expect.objectContaining({ threadId: root }),
+        ),
+      )
+      incoming = server.request(method, ask('worker', 'during'))
+      await f.unknown()
+      expect(served.has(incoming.id)).toBe(false)
+      expect(await incoming.answer).toEqual({ decision: 'decline' })
+      expect(served.has(open.id)).toBe(false)
+      expect(await open.answer).toEqual({ decision: 'cancel' })
+    } finally {
+      interrupt.resolve()
+      await clearing
+    }
+    expect(replies.filter((id) => id === open.id || id === incoming.id)).toEqual([
+      open.id,
+      incoming.id,
+    ])
+    expect(served.size).toBe(0)
+    expect(notices).toHaveLength(1)
+    expect(sessions.list()).toEqual([])
+  })
+
   it('rejects queued and incoming requests while close waits for an earlier transition', async () => {
     const { sessions, server, id, announce, read, unknown, served, notices } = await unloaded()
     announce('worker')

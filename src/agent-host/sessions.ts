@@ -49076,13 +49076,13 @@ export class SessionManager {
   async removeAll(): Promise<void> {
     await Promise.allSettled([...this.reviving.values(), ...this.releasing.values()])
     await Promise.all([...this.live.values()].map((l) => this.dropPrepared(l)))
-    const live = [...this.live.values()]
-    const ownSent = this.ownSentRefsOf([...this.records.values(), ...live.map((l) => l.record)])
+    const live = [...this.live.values()].map((l) => l.record)
+    const ownSent = this.ownSentRefsOf([...this.records.values(), ...live])
+    const children = live.filter((record) => record.origin === 'subagent')
     await this.closeAll(
-      live.filter((l) => l.record.origin !== 'subagent').map((l) => l.record),
+      [...children, ...live.filter((record) => record.origin !== 'subagent')],
       false,
     )
-    for (const item of live) if (this.live.has(item.id)) this.dropLive(item)
     const ids = new Set([...this.records.keys(), ...this.lastSummaries.keys()])
     for (const id of ids) this.forget(id, false, true)
     if (ids.size > 0) this.deps.projects.refreshActivity?.()
