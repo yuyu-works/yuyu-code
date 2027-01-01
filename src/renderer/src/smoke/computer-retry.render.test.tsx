@@ -4095,3 +4095,24 @@ it('keeps the main window display reserved while paused so another window cannot
     otherSessions.resetRemoteDesktopSessionsForTest()
   }
 })
+
+it('labels the main page button to enlarge when a standalone window is shrunk', () => {
+  windowBridge()
+  const askBack = vi.fn()
+  Object.assign(window.kettu.screenWindows!, { askBack })
+  const t = mountPane('you', undefined, <></>)
+  act(() => {
+    receiveScreenWindows([
+      { hostId: 'host', hostName: 'Remote', requestId: 'win', taken: true, small: true },
+    ])
+  })
+  t.view.rerender(
+    <TooltipProvider>
+      <RemoteDesktopPage hostId="host" hostName="Remote" />
+    </TooltipProvider>,
+  )
+  expect(t.view.getByText('Watching in a small window')).toBeTruthy()
+  expect(t.view.queryByRole('button', { name: 'Bring back' })).toBeNull()
+  fireEvent.click(t.view.getByRole('button', { name: 'Back to large window' }))
+  expect(askBack).toHaveBeenCalledExactlyOnceWith('host')
+})
