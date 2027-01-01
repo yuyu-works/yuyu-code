@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { build, loadConfigFromFile, type Rolldown } from 'vite'
 import { ARTIFACT_TYPES } from '@shared/artifact-types'
+import { builtAssets } from '@shared/built-assets'
 import { findCircularChunkGroups } from '../../../tools/build/no-circular-chunks.ts'
 import {
   findEntryBackReferences,
@@ -110,6 +111,41 @@ it('shares only byte-identical desktop assets and rejects missing targets', asyn
     expect(readFileSync(path.join(out, 'web/font.woff2'), 'utf8')).toBe('font')
     rmSync(font)
     await expect(verifyAssets(out, extract)).rejects.toThrow(/font.woff2/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it.each([
+  ['backslashes', 'renderer\\assets\\font.woff2'],
+  ['dot segments', 'renderer/./assets/font.woff2'],
+])('rejects desktop asset indexes with %s during packaging', async (_label, invalidTarget) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'desktop-assets-invalid-'))
+  try {
+    const out = path.join(dir, 'out')
+    const archive = path.join(dir, 'app.asar')
+    const packed = path.join(archive, 'out')
+    for (const root of ['web', 'viewers', 'renderer']) {
+      mkdirSync(path.join(out, root, 'assets'), { recursive: true })
+    }
+    writeFileSync(path.join(out, 'renderer/assets/font.woff2'), 'font')
+    writeFileSync(path.join(out, 'web/assets/font.woff2'), 'font')
+    writeFileSync(path.join(out, 'viewers/assets/font.woff2'), 'font')
+    await stageAssets(out)
+    cpSync(path.join(out, 'desktop-assets'), packed, { recursive: true })
+    cpSync(path.join(out, 'renderer'), path.join(packed, 'renderer'), { recursive: true })
+    writeFileSync(
+      path.join(packed, 'viewers/desktop-assets.json'),
+      JSON.stringify({ 'assets/font.woff2': invalidTarget }),
+    )
+    // Normalize separators like Windows and asar lookups so only index validation rejects these.
+    const extract = (file: string) => readFileSync(path.join(archive, file.replaceAll('\\', '/')))
+    await expect(verifyAssets(out, extract)).rejects.toThrow(
+      'Invalid desktop asset: assets/font.woff2',
+    )
+    await expect(builtAssets(path.join(packed, 'viewers'))).rejects.toThrow(
+      'Invalid desktop asset: assets/font.woff2',
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

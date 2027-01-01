@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { appCode } from '../yuyu/app-code.mjs'
 import namePrograms from './win-program-info.mjs'
 
 const ROOTS = ['web', 'viewers']
@@ -58,16 +59,19 @@ export async function stageAssets(out) {
  * @param {(file: string) => Buffer} extract
  */
 export async function verifyAssets(out, extract) {
+  /** @type {{ parseBuiltAssetIndex: (text: string) => Map<string, string> }} */
+  const { parseBuiltAssetIndex } = await appCode('src/shared/built-assets.ts')
   for (const root of ROOTS) {
-    const index = JSON.parse(extract(path.join('out', root, INDEX)).toString('utf8'))
+    const index = parseBuiltAssetIndex(extract(path.join('out', root, INDEX)).toString('utf8'))
     let count = 0
     for await (const { name, bytes } of files(path.join(out, root))) {
-      if (!Object.hasOwn(index, name) || !extract(path.join('out', index[name])).equals(bytes)) {
+      const target = index.get(name)
+      if (!target || !extract(path.join('out', target)).equals(bytes)) {
         throw new Error(`Missing or changed desktop asset: ${root}/${name}`)
       }
       count++
     }
-    if (!count || count !== Object.keys(index).length) {
+    if (!count || count !== index.size) {
       throw new Error(`Invalid ${root} asset index`)
     }
     console.log(`  • verified ${count} ${root} files in app.asar`)
