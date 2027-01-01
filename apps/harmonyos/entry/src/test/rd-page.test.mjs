@@ -35,6 +35,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
   prefs.initializeAppearancePrefs({});
   const draws = name => props => { drawn[name] = props; };
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    ...load('state/DesktopCursorPictures.ets', { ...kit }),
     ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
     emptyRelaySnapshot: () => ({ relayOn: true, rdNodes: [], preference: 'auto' }),
     relayRegions: { async refreshDesktopNodes() {} },

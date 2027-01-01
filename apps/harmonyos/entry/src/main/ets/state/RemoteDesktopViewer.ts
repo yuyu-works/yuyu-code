@@ -3,10 +3,12 @@ import {
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
   RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll, RemoteDesktopDisplayTarget,
+  REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY, parseRemoteDesktopCursorImage, parseRemoteDesktopCursorState,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   DesktopMediaOptions, ViewerNetwork, DataLaneRoute, RdNode, RdSwitch, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
   RemoteDesktopMode, RemoteDesktopMouseButton, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
+  RemoteDesktopCursorImage,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { RemoteDesktopPasteQueue } from './RemoteDesktopPasteQueue';
 import { DesktopClipboardImage } from './DesktopClipboardImage';
@@ -17,7 +19,6 @@ import { sharedClipboardQueue } from './DesktopClipboardQueue';
 import type { ClipboardWriteJob } from './DesktopClipboardQueue';
 import { desktopNoticeAfter, desktopSetup, desktopWakePress, DesktopPictureDeadline } from './RemoteDesktopNoPicture';
 import type { DesktopAudioOutput } from './DesktopListening';
-import { desktopCursorShape } from './RemoteDesktopPointer';
 import { DesktopChoices } from './DesktopChoices';
 import type { DesktopNodeChange } from './DesktopChoices';
 export { DesktopChoices };
@@ -110,7 +111,10 @@ export interface DesktopOutput {
   log?: (line: string) => void;
   language?: string;
   update(state: DesktopViewState): void;
-  cursor(x: number, y: number, visible: boolean, shape: DesktopCursorShape): void;
+  cursor(x: number, y: number, visible: boolean, shape: DesktopCursorShape, image?: string): void;
+  cursorImage?(image: RemoteDesktopCursorImage): void;
+  cursorImagesReady?(viewerId: string, supported: boolean): void;
+  cursorImagesReset?(): void;
   video(packet: RemoteDesktopVideoPacket): void;
   resetDisplay(presented: () => void, waking?: boolean): void;
   depth(): number;
@@ -184,6 +188,7 @@ export class RemoteDesktopViewer {
   private speaking = false;
   private readonly clipboard = new RemoteDesktopClipboardShare();
   private supportsImages = false;
+  private supportsCursorImages = false;
   private remoteCopy?: number;
   private readonly images: DesktopClipboardImage;
   private sharesClipboard = false;
@@ -657,6 +662,9 @@ export class RemoteDesktopViewer {
         // Older computers leave the list out, and one whose plugin changed names what the new one takes.
         this.state.countsClicks = Array.isArray(e.capabilities) &&
           e.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY);
+        this.supportsCursorImages = !this.legacy && Array.isArray(e.capabilities) &&
+          e.capabilities.includes(REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY);
+        this.output.cursorImagesReady?.(this.id, this.supportsCursorImages);
         this.syncAudio();
         // Packets that never render would leave a blank screen with no deadline.
         if (!this.ready) this.awaitPicture();
@@ -692,9 +700,18 @@ export class RemoteDesktopViewer {
       }
       return;
     }
+    if (type === 'cursor.image') {
+      if (this.supportsCursorImages) {
+        const picture = parseRemoteDesktopCursorImage(e);
+        if (picture !== null) this.output.cursorImage?.(picture);
+      }
+      return;
+    }
     if (type === 'cursor.state') {
-      if (typeof e.x === 'number' && typeof e.y === 'number' && e.x >= 0 && e.x <= 1 && e.y >= 0 && e.y <= 1) {
-        this.output.cursor(e.x, e.y, e.visible !== false, desktopCursorShape(e.shape));
+      const state = parseRemoteDesktopCursorState(e, this.supportsCursorImages);
+      if (state !== null) {
+        if (state.image !== undefined) this.output.cursor(state.x, state.y, state.visible, state.shape, state.image);
+        else this.output.cursor(state.x, state.y, state.visible, state.shape);
       }
       return;
     }
@@ -1786,6 +1803,8 @@ export class RemoteDesktopViewer {
     this.stopAudio();
     this.resetClipboard();
     this.sharesClipboard = false;
+    this.supportsCursorImages = false;
+    this.output.cursorImagesReset?.();
     this.state.askingHost = false;
     this.answer(false);
     this.timeout.stop();

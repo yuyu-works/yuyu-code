@@ -7,8 +7,9 @@ import { TrackpadViewport } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopModifier, RemoteDesktopMouseButton, TrackpadPoint } from '@yuyu/kit';
 import { RemoteDesktopGestures, showsDesktopPointer } from '../state/RemoteDesktopGestures';
 import type { DesktopRelease } from '../state/RemoteDesktopGestures';
-import { DESKTOP_POINTER_CANVAS, DESKTOP_POINTER_HOTSPOT, desktopPointerSpec } from '../state/RemoteDesktopPointer';
-import type { DesktopCursorShape, DesktopPointerBar, DesktopPointerPoint } from '../state/RemoteDesktopPointer';
+import type { DesktopCursorPicture } from '../state/DesktopCursorPictures';
+import { DESKTOP_POINTER_CANVAS, DESKTOP_POINTER_HOTSPOT, desktopCursorImagePlacement, desktopPointerSpec } from '../state/RemoteDesktopPointer';
+import type { DesktopCursorImageMetrics, DesktopCursorShape, DesktopPointerBar, DesktopPointerPoint } from '../state/RemoteDesktopPointer';
 import type { DesktopRect, DesktopSize } from '../state/RemoteDesktopLayout';
 import { desktopHaptic } from './RemoteDesktopControls';
 import { RemoteDesktopVideoController, RemoteDesktopVideoSurface } from './RemoteDesktopVideoSurface';
@@ -67,9 +68,12 @@ export struct RemoteDesktopCanvas {
   @Prop rtt: number = 0;
   // canControl also drops while the app is inactive, which must not flash the pointer.
   @Prop controlling: boolean = false;
-  @Prop cursorIncluded: boolean = false;
-  @Prop cursorVisible: boolean = true;
+  @Prop hasPicture: boolean = true;
+  @Prop @Watch('paintPointer') cursorIncluded: boolean = false;
+  @Prop @Watch('paintPointer') cursorVisible: boolean = true;
   @Prop @Watch('paintPointer') cursorShape: DesktopCursorShape = 'arrow';
+  @Prop @Watch('syncCursorPicture') cursorPictureRev: number = 0;
+  cursorPictureOf: () => DesktopCursorPicture | undefined = (): DesktopCursorPicture | undefined => undefined;
   @Prop @Watch('resetView') resetId: number = 0;
   @Prop @Watch('layoutVideo') viewId: number = 0;
   onVideoLayout: (id: number) => void = () => {};
@@ -89,6 +93,11 @@ export struct RemoteDesktopCanvas {
   @State private pointerY: number = 0;
   @State private inView: boolean = false;
   @State private lift: number = 0;
+  @State private cursorPicture: DesktopCursorPicture | undefined = undefined;
+  private pictureWidth: number = 0;
+  private pictureHeight: number = 0;
+  private pictureHotX: number = 0;
+  private pictureHotY: number = 0;
   private areaWidth: number = 0;
   private areaHeight: number = 0;
   @State private mouseOver: boolean = false;
@@ -126,6 +135,7 @@ export struct RemoteDesktopCanvas {
     this.gestures.mode(this.trackpad, this.canControl, this.imeOpen, this.buttons, this.countsClicks);
     this.gestures.keyboardArea(this.visibleHeight);
     this.syncCursor();
+    this.syncCursorPicture();
     this.onGestures(this.gestures);
   }
 
@@ -135,6 +145,7 @@ export struct RemoteDesktopCanvas {
     this.stopCoast = undefined;
     this.dropMouse();
     this.canvasReady = false;
+    this.cursorPicture = undefined;
     this.gestures.cancel();
   }
 
@@ -171,6 +182,28 @@ export struct RemoteDesktopCanvas {
 
   private syncCursor(): void {
     this.gestures.remote(this.cursorX, this.cursorY, this.rtt);
+  }
+
+  private syncCursorPicture(): void {
+    const next = this.cursorPictureOf();
+    if (next === this.cursorPicture) return;
+    if (next !== undefined) {
+      const metrics: DesktopCursorImageMetrics = {
+        width: next.width, height: next.height, hotX: next.hotX, hotY: next.hotY,
+      };
+      const box = desktopCursorImagePlacement(0, 0, metrics);
+      this.pictureWidth = box.width;
+      this.pictureHeight = box.height;
+      this.pictureHotX = -box.x;
+      this.pictureHotY = -box.y;
+    } else {
+      this.pictureWidth = 0;
+      this.pictureHeight = 0;
+      this.pictureHotX = 0;
+      this.pictureHotY = 0;
+    }
+    this.cursorPicture = next;
+    this.paintPointer();
   }
 
   private resetView(): void {
@@ -248,7 +281,6 @@ export struct RemoteDesktopCanvas {
   private paintPointer(): void {
     if (!this.canvasReady) return;
     const ctx = this.context2d;
-    const spec = desktopPointerSpec(this.cursorShape);
     ctx.clearRect(0, 0, DESKTOP_POINTER_CANVAS, DESKTOP_POINTER_CANVAS);
     if (this.dragging) {
       ctx.beginPath();
@@ -259,6 +291,8 @@ export struct RemoteDesktopCanvas {
       ctx.lineWidth = 2;
       ctx.stroke();
     }
+    if (this.showingCursorPicture()) return;
+    const spec = desktopPointerSpec(this.cursorShape);
     ctx.save();
     ctx.translate(DESKTOP_POINTER_HOTSPOT - spec.hotspot.x, DESKTOP_POINTER_HOTSPOT - spec.hotspot.y);
     ctx.lineJoin = 'round';
@@ -325,11 +359,19 @@ export struct RemoteDesktopCanvas {
     }
   }
 
+  private showingCursorPicture(): boolean {
+    return this.cursorPicture !== undefined && this.cursorVisible && !this.cursorIncluded;
+  }
+
   private drawCursor(): boolean {
-    if (!this.inView) return false;
+    if (!this.hasPicture || !this.inView) return false;
     if (this.mouseOver) return this.hidingCursor && !(this.cursorIncluded && this.cursorVisible);
     return this.cursorVisible && !this.cursorIncluded &&
       showsDesktopPointer(this.trackpad, this.controlling, this.cursorIncluded, this.buttons);
+  }
+
+  private drawCursorPicture(): boolean {
+    return this.showingCursorPicture() && this.drawCursor();
   }
 
   private dropMouse(): void {
@@ -452,6 +494,15 @@ export struct RemoteDesktopCanvas {
             this.canvasReady = true;
             this.paintPointer();
           })
+        if (this.cursorPicture !== undefined) {
+          Image(this.cursorPicture.bitmap)
+            .width(this.pictureWidth).height(this.pictureHeight)
+            .objectFit(ImageFit.Fill)
+            .interpolation(ImageInterpolation.Medium)
+            .position({ x: this.pointerX - this.pictureHotX, y: this.pointerY - this.pictureHotY })
+            .visibility(this.drawCursorPicture() ? Visibility.Visible : Visibility.Hidden)
+            .hitTestBehavior(HitTestMode.None)
+        }
       }.width('100%').height('100%').translate({ y: -this.lift }).hitTestBehavior(HitTestMode.None)
       ContentSlot(this.coastSlot)
     }

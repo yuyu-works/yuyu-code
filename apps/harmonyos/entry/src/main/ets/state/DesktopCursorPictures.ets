@@ -1,6 +1,6 @@
 import { image } from '@kit.ImageKit';
 import { RemoteDesktopCursorCache } from '@yuyu/kit';
-import type { DecodedCursorPicture, RemoteDesktopCursorImage } from '@yuyu/kit';
+import type { DecodedCursorPicture, RemoteDesktopCursorCacheOptions, RemoteDesktopCursorImage } from '@yuyu/kit';
 
 export type DesktopCursorPicture = DecodedCursorPicture<image.PixelMap>;
 
@@ -53,13 +53,14 @@ export class DesktopCursorPictures {
   private readonly cache: RemoteDesktopCursorCache<image.PixelMap>;
 
   constructor(onChange?: () => void) {
-    this.cache = new RemoteDesktopCursorCache<image.PixelMap>({
+    const options: RemoteDesktopCursorCacheOptions<image.PixelMap> = {
       decode: (picture: RemoteDesktopCursorImage): Promise<image.PixelMap | undefined> =>
         decodeCursorPixelMap(picture),
       release: (pixels: image.PixelMap, published: boolean): void =>
         releaseCursorPixelMap(pixels, published),
       onChange,
-    });
+    };
+    this.cache = new RemoteDesktopCursorCache<image.PixelMap>(options);
   }
 
   get enabled(): boolean {
