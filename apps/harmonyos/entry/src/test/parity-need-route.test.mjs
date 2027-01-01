@@ -2945,7 +2945,7 @@ test('YuyuInboxDetailPage checks Bot existence after list load for bot_work and 
     sessionId: 's-deliv',
     title: 'Ship patch',
     updatedAt: 200,
-    delivery: { summary: 'Ready to ship', steps: [] },
+    delivery: { summary: 'Ready to ship', checks: [], steps: [] },
   };
   let botListLoaded = false;
   let pairedHosts = new Set(['a', 'b']);
@@ -3113,4 +3113,81 @@ test('YuyuInboxDetailPage still opens sessions for computers in the list with ot
     assert.deepEqual(opened, [], reason);
     assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']], reason);
   }
+});
+
+
+test('YuyuInboxDetailPage hides the source button for a sessionless bot_delivery whose Bot is missing', t => {
+  const opened = [];
+  const toasts = [];
+  const sessionlessReq = {
+    id: 'req-no-sid',
+    hostId: 'a',
+    botId: 'bot-gone',
+    title: 'Ship patch without session',
+    updatedAt: 200,
+    delivery: { summary: 'Ready to ship', checks: [], steps: [] },
+  };
+  const withSessionReq = {
+    id: 'req-with-sid',
+    hostId: 'a',
+    botId: 'bot-gone',
+    sessionId: 's-keep',
+    title: 'Ship patch with session',
+    updatedAt: 190,
+    delivery: { summary: 'Ready to ship', checks: [], steps: [] },
+  };
+  let botListLoaded = false;
+  const hosts = [host('a')];
+  const { page, store } = mount(t, {
+    hosts,
+    bots: [],
+    hostById: id => hosts.find(h => h.id === id),
+    hasPairedHost: id => kit.isPairedBotHomeHost(hosts.find(h => h.id === id)),
+    hasCurrentBotList: id => id === 'a' && botListLoaded,
+    pendingBotDeliveries: () => [sessionlessReq, withSessionReq],
+    showToast: (text, _a, _b, tone) => toasts.push([text, tone]),
+  }, {
+    targetHostId: 'a',
+    targetId: scope.botDeliveryReviewKey('a', 'req-no-sid'),
+    onOpenBot: (h, b) => opened.push(['bot', h, b]),
+    onOpenSession: sid => opened.push(['session', sid]),
+  });
+
+  const detail = mountedComponent(page, YuyuInboxDetailPage);
+  assert.ok(detail);
+  const strings = scope.overviewStrings('en');
+
+  // 1. Before host a's Bot list has loaded, the button is shown and opens the Bot.
+  assert.equal(detail.openSourceLabel(detail.view.item), strings.detailOpenBot);
+  const beforeBtn = controls(detail).find(c => c.label.includes(strings.detailOpenBot));
+  assert.ok(beforeBtn, 'source button should render before Bot list loads');
+  beforeBtn.press();
+  assert.deepEqual(opened.splice(0), [['bot', 'a', 'bot-gone']]);
+  assert.deepEqual(toasts, []);
+
+  // 2. Once host a's Bot list is loaded and bot-gone is absent, hide the button (never show a dead "Open session" button or open "Bot not found").
+  botListLoaded = true;
+  assert.equal(detail.openSourceLabel(detail.view.item), '');
+  const labelsWhenGone = controls(detail).map(c => c.label);
+  assert.equal(labelsWhenGone.some(l => l.includes(strings.detailOpenSession) || l.includes(strings.detailOpenBot) || l.includes('external')), false);
+  detail.openItemSource(detail.view.item);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(toasts, []);
+
+  // 3. If the Bot is present in the loaded list, the button returns and opens the Bot.
+  store.bots = [{ id: 'bot-gone', hostId: 'a', name: 'Helper' }];
+  assert.equal(detail.openSourceLabel(detail.view.item), strings.detailOpenBot);
+  const presentBtn = controls(detail).find(c => c.label.includes(strings.detailOpenBot));
+  assert.ok(presentBtn);
+  presentBtn.press();
+  assert.deepEqual(opened.splice(0), [['bot', 'a', 'bot-gone']]);
+
+  // 4. A bot_delivery that DOES have a sessionId still renders "Open session" even when the Bot is gone.
+  store.bots = [];
+  const withSessionItem = scope.buildUnifiedReviewItems(store, null)
+    .find(i => i.key === scope.botDeliveryReviewKey('a', 'req-with-sid'));
+  assert.ok(withSessionItem);
+  assert.equal(detail.openSourceLabel(withSessionItem), strings.detailOpenSession);
+  detail.openItemSource(withSessionItem);
+  assert.deepEqual(opened.splice(0), [['session', 'a/s-keep']]);
 });

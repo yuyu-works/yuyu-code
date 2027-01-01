@@ -1501,6 +1501,13 @@ export struct YuyuInboxDetailPage {
       const botId = item.needItem.botId ?? '';
       return this.canOpenBotOnHost(homeId, botId) ? s.detailOpenBot : s.detailOpenSession;
     }
+    if (item.kind === 'bot_delivery' && item.botRequest !== undefined &&
+      reviewItemFullSessionId(item) === undefined) {
+      const reqHost = item.botRequest.hostId;
+      if (this.onOpenBot === undefined || reqHost.length === 0) return '';
+      if (this.store.hostById(reqHost) === undefined) return s.detailOpenBot;
+      return this.canOpenBotOnHost(reqHost, item.botRequest.botId) ? s.detailOpenBot : '';
+    }
     if (item.kind === 'message' && item.inboxItem?.routineId) return needWords(this.lang).openRoutine;
     if (item.kind === 'message' && item.inboxItem?.taskId !== undefined) return s.detailOpenTask;
     return s.detailOpenSession;
@@ -1723,7 +1730,7 @@ export struct YuyuInboxDetailPage {
   @Builder
   private SourceActions() {
     Row({ space: 4 }) {
-      if (this.view.item !== undefined) {
+      if (this.view.item !== undefined && this.openSourceLabel(this.view.item).length > 0) {
         Row({ space: 4 }) {
           Text(this.openSourceLabel(this.view.item))
             .flexShrink(1)
