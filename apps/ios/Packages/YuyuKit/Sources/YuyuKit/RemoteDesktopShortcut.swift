@@ -152,7 +152,7 @@ public struct RemoteDesktopShortcut: Identifiable, Hashable, Sendable {
     self.binding = binding
   }
 
-  static let presetSpecs: [PresetSpec] = {
+  fileprivate static let presetSpecs: [PresetSpec] = {
     func key(_ code: String, _ modifiers: RemoteDesktopModifier...) -> Key {
       Key(code: code, modifiers: modifiers)
     }

@@ -114,12 +114,14 @@ import Testing
         target: try #require(raw["target"]?.stringValue),
         after: try #require(raw["after"]?.boolValue))
     case "add":
-      let item = try #require(Shortcut(json: try #require(raw["item"]), isMac: isMac))
+      let json = try #require(raw["item"])
+      let item = try #require(Shortcut(json: json, isMac: isMac))
       let nameChanged = raw["nameChanged"]?.boolValue ?? false
       return .add(item: item, nameChanged: nameChanged)
     case "edit":
       let id = try #require(raw["id"]?.stringValue)
-      let item = try #require(Shortcut(json: try #require(raw["item"]), isMac: isMac))
+      let json = try #require(raw["item"])
+      let item = try #require(Shortcut(json: json, isMac: isMac))
       return .edit(id: id, item: item)
     default:
       Issue.record("Unknown edit kind: \(kind)")
@@ -169,7 +171,8 @@ import Testing
       let edit = try Self.decodeEdit(entry.edit, isMac: mac)
       let result = List.apply(edit, to: base, isMac: mac)
       if let expectedError = entry.error {
-        #expect(result == .failure(try #require(List.EditError(rawValue: expectedError))), "edit[\(index)]")
+        let error = try #require(List.EditError(rawValue: expectedError))
+        #expect(result == .failure(error), "edit[\(index)]")
       } else {
         let expected = try #require(entry.expected)
         switch result {
@@ -291,7 +294,8 @@ import Testing
     #expect(Shortcut.custom(name: "Switch to previous inputs", key: key) == nil)
     #expect(Shortcut.custom(name: "A\nB", key: key) == nil)
     #expect(Shortcut.custom(name: "\u{85}A", key: key) == nil)
-    let unnamed = try #require(Shortcut.custom(name: " \t", key: key))
+    #expect(Shortcut.custom(name: " \t", key: key) == nil)
+    let unnamed = try #require(Shortcut.custom(name: "  ", key: key))
     #expect(unnamed.name == nil && unnamed.json["name"] == nil)
   }
 
@@ -337,12 +341,14 @@ import Testing
     for item in [allWindows, lockScreen, customCtrl, inputSource] {
       #expect(!oldHost.canSend(item, isMac: true))
       var blocked: [RemoteDesktopInputEvent] = []
-      #expect(!oldHost.send(item, isMac: true, paste: { false }, legacy: { blocked.append($0) }))
+      let blockedSent = oldHost.send(item, isMac: true, paste: { false }, legacy: { blocked.append($0) })
+      #expect(!blockedSent)
       #expect(blocked.isEmpty)
 
       #expect(literalHost.canSend(item, isMac: true))
       var sent: [RemoteDesktopInputEvent] = []
-      #expect(literalHost.send(item, isMac: true, paste: { false }, legacy: { sent.append($0) }))
+      let literalSent = literalHost.send(item, isMac: true, paste: { false }, legacy: { sent.append($0) })
+      #expect(literalSent)
       #expect(sent == item.key(isMac: true).events(literal: true))
       #expect(sent.allSatisfy { $0.json["literal"] == .bool(true) })
     }
@@ -352,7 +358,8 @@ import Testing
       #expect(oldHost.canSend(item, isMac: mac))
       #expect(literalHost.canSend(item, isMac: mac))
       var events: [RemoteDesktopInputEvent] = []
-      #expect(literalHost.send(item, isMac: mac, paste: { false }, legacy: { events.append($0) }))
+      let ok = literalHost.send(item, isMac: mac, paste: { false }, legacy: { events.append($0) })
+      #expect(ok)
       #expect(events == item.key(isMac: mac).events)
       #expect(events.allSatisfy { $0.json["literal"] == nil })
     }
@@ -373,17 +380,24 @@ import Testing
     #expect(draft.key(isMac: true) == nil)
 
     // External hardware keyboard capture (e.g. iPad Smart Keyboard): ignores pure modifiers.
-    #expect(!draft.recordHardwareKey(hidUsage: 0xE0, modifiers: [.ctrl]))
-    #expect(!draft.recordHardwareKey(hidUsage: 0xE3, modifiers: [.meta]))
-    #expect(draft.recordHardwareKey(hidUsage: 0x04, modifiers: [.meta, .shift]))
+    let ctrlOnly = draft.recordHardwareKey(hidUsage: 0xE0, modifiers: [.ctrl])
+    #expect(!ctrlOnly)
+    let metaOnly = draft.recordHardwareKey(hidUsage: 0xE3, modifiers: [.meta])
+    #expect(!metaOnly)
+    let hitA = draft.recordHardwareKey(hidUsage: 0x04, modifiers: [.meta, .shift])
+    #expect(hitA)
     #expect(draft.key(isMac: true) == .init(code: "KeyA", modifiers: [.shift, .meta]))
-    #expect(draft.recordHardwareKey(hidUsage: 0x27, modifiers: [.ctrl]))
+    let hitZero = draft.recordHardwareKey(hidUsage: 0x27, modifiers: [.ctrl])
+    #expect(hitZero)
     #expect(draft.key(isMac: false) == .init(code: "Digit0", modifiers: [.ctrl]))
-    #expect(draft.recordHardwareKey(hidUsage: 0x3A, modifiers: []))
+    let hitF1 = draft.recordHardwareKey(hidUsage: 0x3A, modifiers: [])
+    #expect(hitF1)
     #expect(draft.code == "F1")
-    #expect(draft.recordHardwareKey(hidUsage: 0x73, modifiers: [.alt]))
+    let hitF24 = draft.recordHardwareKey(hidUsage: 0x73, modifiers: [.alt])
+    #expect(hitF24)
     #expect(draft.code == "F24")
-    #expect(draft.recordHardwareKey(hidUsage: 0x52, modifiers: [.ctrl]))
+    let hitUp = draft.recordHardwareKey(hidUsage: 0x52, modifiers: [.ctrl])
+    #expect(hitUp)
     #expect(draft.code == "ArrowUp")
 
     #expect(RemoteDesktopShortcutDraft.tab(for: "KeyZ") == .lettersAndNumbers)

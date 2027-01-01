@@ -200,7 +200,7 @@ private extension HostClient {
   }
 
   @discardableResult
-  public func saveDraft(presetTitle: ((String) -> String)? = nil) -> Bool {
+  public func saveDraft(presetTitle: ((String) -> String?)? = nil) -> Bool {
     guard let editor, isReady, window.write == nil, let key = editor.draft.key(isMac: hostIsMacOS) else {
       return false
     }

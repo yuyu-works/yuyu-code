@@ -199,7 +199,7 @@ import Testing
     let saveItem = try #require(phone.groups.hand.first(where: { $0.id == "save" }))
     phone.startEditing(saveItem, title: "Save")
     editor.atHand = false
-    #expect(phone.saveDraft(presetTitle: { $0 == "save" ? "Save" : $0 }))
+    #expect(phone.saveDraft(presetTitle: { $0 == "save" ? "Save" : nil }))
     try await wait { phone.isReady && phone.handItems.map(\.id) == ["search"] }
     #expect(!phone.items.contains(where: { $0.id == "save" && $0.isOff }))
 
@@ -207,7 +207,7 @@ import Testing
     let searchItem = try #require(phone.groups.hand.first(where: { $0.id == "search" }))
     phone.startEditing(searchItem, title: "Spotlight")
     editor.name = "Quick find"
-    #expect(phone.saveDraft(presetTitle: { $0 == "search" ? "Spotlight" : $0 }))
+    #expect(phone.saveDraft(presetTitle: { $0 == "search" ? "Spotlight" : nil }))
     try await wait { phone.isReady && phone.items.contains(where: { $0.id == "search" && $0.isOff }) }
     #expect(phone.handItems.count == 1 && phone.handItems[0].name == "Quick find")
 
@@ -242,7 +242,7 @@ import Testing
     let editor = try #require(phone.editor)
     phone.startEditing(startMenu, title: "Start menu")
     editor.atHand = true
-    #expect(phone.saveDraft(presetTitle: { $0 == "startMenu" ? "Start menu" : $0 }))
+    #expect(phone.saveDraft(presetTitle: { $0 == "startMenu" ? "Start menu" : nil }))
     try await wait { phone.isReady && phone.handItems.map(\.id) == ["startMenu"] }
     #expect(phone.items == [RemoteDesktopShortcut.preset("startMenu", isMac: false, hand: true)!])
   }

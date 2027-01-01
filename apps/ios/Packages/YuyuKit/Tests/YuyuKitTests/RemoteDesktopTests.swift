@@ -1390,12 +1390,14 @@ private final class RemoteDesktopStubChannel: HostChannel {
     let unsupported = RemoteDesktopShortcutInput(
       canControl: true, connection: .connected, foreground: true, session: nil, supportsLiteralInput: false)
     var queue = RemoteDesktopInputQueue()
-    #expect(!unsupported.send(key, isMac: true) { queue.add($0) })
+    let blocked = unsupported.send(key, isMac: true) { queue.add($0) }
+    #expect(!blocked)
     #expect(queue.isEmpty)
 
     let supported = RemoteDesktopShortcutInput(
       canControl: true, connection: .connected, foreground: true, session: nil, supportsLiteralInput: true)
-    #expect(supported.send(key, isMac: true) { queue.add($0) })
+    let sent = supported.send(key, isMac: true) { queue.add($0) }
+    #expect(sent)
     while let event = queue.next() { try await client.input(viewerId: "viewer", event: event) }
     let expected = key.events(literal: true).map(\.json)
     #expect(channel.requests.compactMap { $0.params["event"] } == expected)

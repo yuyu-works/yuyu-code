@@ -40,9 +40,9 @@ struct RemoteDesktopView: View {
     _stream = State(initialValue: RemoteDesktopStream(host: host, shortcutWindow: shortcutWindow))
   }
 
-  var body: some View {
+  private var page: some View {
     @Bindable var shortcuts = stream.shortcuts
-    ZStack {
+    return ZStack {
       Color(red: 0.043, green: 0.047, blue: 0.055).ignoresSafeArea()
 
       GeometryReader { proxy in
@@ -76,47 +76,55 @@ struct RemoteDesktopView: View {
       UIApplication.shared.isIdleTimerDisabled = false
       OrientationLock.disallowLandscape(orientationToken)
     }
-    .onChange(of: scenePhase) { _, next in
-      // Control Center over the app, or a call, takes the hands off the computer, not its picture.
-      if next != .active { stream.stopScrollGlide() }
-      if next == .inactive { stream.releaseInput() }
-      stream.setSceneActive(next != .background, foreground: next == .active)
-    }
-    .onChange(of: host.app?.networkCost) { stream.refreshVideoLimit() }
-    .onChange(of: host.app?.networkChanges) { _, _ in
-      stream.networkChanged()
-    }
-    .onChange(of: host.app?.lock.canProcessShares) {
-      stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
-    }
-    .onChange(of: host.app?.account.account?.profile.id) { _, _ in
-      if stream.nodePrompt != nil { disconnectAndClose() }
-    }
-    .onChange(of: stream.shortcutScope) { _, _ in
-      stream.shortcutScopeChanged()
-    }
-    .onChange(of: stream.canManageShortcuts) { _, allowed in
-      if !allowed { stream.shortcuts.editor = nil }
-    }
-    .onChange(of: stream.activeDisplayIndex) { _, _ in
-      stream.stopScrollGlide()
-    }
-    .onChange(of: stream.canControl) { if !stream.canControl { stream.stopScrollGlide() } }
-    .onChange(of: stream.canKeepKeyboard) { if !stream.canKeepKeyboard { typing = false } }
-    .onChange(of: stream.controllerName) { _, name in
-      if name != nil { explain() }
-    }
-    .onChange(of: saysPermissionLost) { if !saysPermissionLost { explainsPermission = false } }
-    .alert("Permissions", isPresented: $explainsPermission) {
-      Button("OK", role: .cancel) {}
-    } message: {
-      Text(verbatim: RemoteDesktopNoticeCode.permissionLost.pictureMessage(hasControl: false) ?? "")
-    }
-    .task(id: hint) {
-      guard hint != nil else { return }
-      try? await Task.sleep(for: .seconds(3))
-      if !Task.isCancelled { withAnimation(motion) { hint = nil } }
-    }
+  }
+
+  private var observedPage: some View {
+    page
+      .onChange(of: scenePhase) { _, next in
+        // Control Center over the app, or a call, takes the hands off the computer, not its picture.
+        if next != .active { stream.stopScrollGlide() }
+        if next == .inactive { stream.releaseInput() }
+        stream.setSceneActive(next != .background, foreground: next == .active)
+      }
+      .onChange(of: host.app?.networkCost) { stream.refreshVideoLimit() }
+      .onChange(of: host.app?.networkChanges) { _, _ in
+        stream.networkChanged()
+      }
+      .onChange(of: host.app?.lock.canProcessShares) {
+        stream.setSceneActive(scenePhase != .background, foreground: scenePhase == .active)
+      }
+      .onChange(of: host.app?.account.account?.profile.id) { _, _ in
+        if stream.nodePrompt != nil { disconnectAndClose() }
+      }
+      .onChange(of: stream.shortcutScope) { _, _ in
+        stream.shortcutScopeChanged()
+      }
+  }
+
+  var body: some View {
+    observedPage
+      .onChange(of: stream.canManageShortcuts) { _, allowed in
+        if !allowed { stream.shortcuts.editor = nil }
+      }
+      .onChange(of: stream.activeDisplayIndex) { _, _ in
+        stream.stopScrollGlide()
+      }
+      .onChange(of: stream.canControl) { if !stream.canControl { stream.stopScrollGlide() } }
+      .onChange(of: stream.canKeepKeyboard) { if !stream.canKeepKeyboard { typing = false } }
+      .onChange(of: stream.controllerName) { _, name in
+        if name != nil { explain() }
+      }
+      .onChange(of: saysPermissionLost) { if !saysPermissionLost { explainsPermission = false } }
+      .alert("Permissions", isPresented: $explainsPermission) {
+        Button("OK", role: .cancel) {}
+      } message: {
+        Text(verbatim: RemoteDesktopNoticeCode.permissionLost.pictureMessage(hasControl: false) ?? "")
+      }
+      .task(id: hint) {
+        guard hint != nil else { return }
+        try? await Task.sleep(for: .seconds(3))
+        if !Task.isCancelled { withAnimation(motion) { hint = nil } }
+      }
   }
 
   private var preferredMouseKeys: Bool {
