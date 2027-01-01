@@ -122,8 +122,8 @@ export interface RemoteDesktopViewerProps {
   routeKind: RemoteDesktopRouteKind
   /** Control-session route label shown in the HUD when video uses a dedicated relay node. */
   sessionRoute?: string
-  /** A window of its own has no main connection status. */
-  reconnectHint?: 'stopping' | 'updating' | 'offline'
+  /** A window of its own knows no reason, only that it connects again by itself. */
+  reconnectHint?: 'stopping' | 'updating' | 'offline' | 'automatic'
   /** What the bar holds before the name and at its end: the way back, room for the window's own. */
   barStart?: ReactNode
   barEnd?: ReactNode
@@ -400,7 +400,7 @@ export function RemoteDesktopViewer({
   const hostStats = session?.hostStats ?? null
   const sharing = phase === 'live' && mode === 'control' && session?.sharesClipboard === true
   const [draggingFiles, setDraggingFiles] = useState(false)
-  const canDrop = () => !isWeb && sharing && canDropRemoteDesktopFiles(hostId)
+  const canDrop = () => !isWeb && canDropRemoteDesktopFiles(hostId)
   useEffect(() => {
     if (!draggingFiles) return
     const clear = () => setDraggingFiles(false)
@@ -678,7 +678,9 @@ export function RemoteDesktopViewer({
   )
   const showShortcutAccess = useSystemKeys(
     hostId,
-    capturing && (hasFirstFrame || wakesOnInput),
+    // Without its permission the host takes no input, whether or not the banner was dismissed.
+    capturing &&
+      (wakesOnInput || (hasFirstFrame && !hasBlankOverlay && notice?.code !== 'permission_lost')),
     phase,
     mode,
     fullscreen.active ? 'fullscreen' : pageRef,
@@ -1011,16 +1013,20 @@ export function RemoteDesktopViewer({
     phase === 'error' &&
     (viewerError?.officialRelayRestricted === true || viewerError?.code === 'restricted')
 
-  const reconnectMessage = (reconnecting || heldFrame) && (
-    <>
-      {t('viewer.reconnecting')}
-      {reconnectHint && (
-        <small className="k-rd-reconnect-hint">
-          {t(`viewer.reconnectHint.${reconnectHint}`, { host: displayName })}
-        </small>
-      )}
-    </>
-  )
+  const reconnectMessage =
+    (reconnecting || heldFrame) &&
+    (reconnectHint === 'automatic' ? (
+      t('viewer.reconnectingAutomatically')
+    ) : (
+      <>
+        {t('viewer.reconnecting')}
+        {reconnectHint && (
+          <small className="k-rd-reconnect-hint">
+            {t(`viewer.reconnectHint.${reconnectHint}`, { host: displayName })}
+          </small>
+        )}
+      </>
+    ))
   const reconnectButton = (
     <button
       type="button"
@@ -1104,7 +1110,7 @@ export function RemoteDesktopViewer({
             <div ref={hudWrapRef} className="k-rd-stats-wrap app-region-no-drag">
               <button
                 type="button"
-                className="k-rd-stats"
+                className="k-rd-t k-rd-stats"
                 aria-expanded={hudOpen}
                 aria-haspopup="dialog"
                 aria-label={t('viewer.hud.buttonTitle')}
@@ -1674,7 +1680,7 @@ export function RemoteDesktopViewer({
           data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
           onFocus={handleStageFocus}
         >
-          {draggingFiles && canDrop() && (
+          {draggingFiles && sharing && canDrop() && (
             <div className="k-rd-banner k-rd-drop-hint" role="status">
               {t('viewer.clipboard.dropHint')}
             </div>

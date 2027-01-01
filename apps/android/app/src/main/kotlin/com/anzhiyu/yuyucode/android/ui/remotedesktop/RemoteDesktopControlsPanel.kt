@@ -489,9 +489,20 @@ private fun PanelContent(
         }
     }
 
-    Column(inset.fillMaxWidth().clip(PanelShape).background(PanelFill)) {
+    DesktopQualityRow(inner, session, actions.onQuality, inset)
+}
+
+@Composable
+internal fun DesktopQualityRow(
+    width: Float,
+    session: RemoteDesktopSessionUiState,
+    onSelect: (RemoteDesktopQuality) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val qualityLabel = YuyuStrings.t("Quality (remote desktop)")
+    Column(modifier.fillMaxWidth().clip(PanelShape).background(PanelFill).semantics { contentDescription = qualityLabel }) {
         Segments(
-            width = inner,
+            width = width,
             options = listOf(
                 RemoteDesktopQuality.SMOOTH to YuyuStrings.t("Smooth"),
                 RemoteDesktopQuality.AUTO to YuyuStrings.t("Auto"),
@@ -499,7 +510,8 @@ private fun PanelContent(
                 RemoteDesktopQuality.NATIVE to YuyuStrings.t("Native"),
             ),
             selected = session.quality,
-            onSelect = actions.onQuality,
+            enabled = session.canSelectQuality,
+            onSelect = onSelect,
         )
     }
 }
@@ -514,10 +526,11 @@ private fun CellLabel(label: String, width: Float, color: Color) {
 private fun <T> Segments(
     width: Float,
     options: List<Pair<T, String>>,
-    selected: T,
+    selected: T?,
+    enabled: Boolean = true,
     onSelect: (T) -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup().alpha(if (enabled) 1f else 0.4f)) {
         for ((value, label) in options) {
             val on = value == selected
             Box(
@@ -525,7 +538,7 @@ private fun <T> Segments(
                     .weight(1f)
                     .fillMaxHeight()
                     .heightIn(min = RemoteDesktopMetrics.PANEL_BUTTON.dp)
-                    .selectable(selected = on, role = Role.RadioButton) { onSelect(value) }
+                    .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { onSelect(value) }
                     // The whole half reacts; the highlight leaves a margin around itself.
                     .padding(4.dp)
                     .clip(RoundedCornerShape(10.dp))

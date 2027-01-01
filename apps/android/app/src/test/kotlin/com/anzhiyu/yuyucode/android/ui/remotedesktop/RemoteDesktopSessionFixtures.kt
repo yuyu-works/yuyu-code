@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -112,7 +113,7 @@ internal class InlineDecoderExecutor : DecoderExecutor {
 }
 
 internal class FakeBinarySession(
-    override val viewerId: String,
+    override var viewerId: String,
     val openParams: RemoteDesktopBinaryOpenParams,
 ) : RemoteDesktopBinarySessionHandle {
     override val audioPath: RemoteDesktopAudioPath? = null
@@ -259,8 +260,10 @@ internal fun TestScope.createHarness(
     decoderExecutor: DecoderExecutor = InlineDecoderExecutor(),
     media: RemoteDesktopMediaFactory? = null,
     metered: () -> Boolean = { false },
+    mediaCostChanges: Flow<Unit> = emptyFlow(),
     paused: Boolean = false,
     place: RemoteDesktopReturn = RemoteDesktopReturn(),
+    qualityChoice: DesktopQualityChoice? = null,
     confirm: suspend (String) -> Boolean = { false },
 ): ControllerHarness {
     val dispatcher = StandardTestDispatcher(testScheduler)
@@ -279,6 +282,7 @@ internal fun TestScope.createHarness(
         onToast = onToast,
         pausedByLifecycle = paused,
         place = place,
+        qualityChoice = qualityChoice,
         confirmRdRelay = confirm,
         remoteTransport = transport,
         mainExecutor = mainExecutor,
@@ -287,6 +291,7 @@ internal fun TestScope.createHarness(
         sound = null,
         media = media,
         metered = metered,
+        mediaCostChanges = mediaCostChanges,
         decoderExecutor = decoderExecutor,
         codecFactory = codecFactory,
         phoneClipboard = phoneClipboard,
@@ -336,9 +341,9 @@ internal fun TestScope.bringToLive(
     runCurrent()
 }
 
-internal fun TestScope.notify(h: ControllerHarness, code: String, message: String = "") {
+internal fun TestScope.notify(h: ControllerHarness, code: String, message: String = "", afterSeq: Long? = null) {
     h.transport!!.openedSessions.last().emit(
-        RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.Notice(code = code, message = message)),
+        RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.Notice(code, message, afterSeq)),
     )
     runCurrent()
 }

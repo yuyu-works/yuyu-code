@@ -471,7 +471,12 @@ private final class RemoteDesktopStubChannel: HostChannel {
     ], fallbackMessage: "")
     let lost = RemoteDesktopNoticeCode.permissionLost
     let text = try #require(lost.pictureMessage(hasControl: false))
-    #expect(text.contains("System Settings") || text.contains("系统设置"))
+    // macOS 27 and 27.3 each call Accessibility something else, and a phone cannot tell which one runs.
+    let names = [
+      ["System Settings", "系统设置"], ["Accessibility", "辅助功能"], ["Screen & System Audio Recording", "录屏与系统录音"],
+      ["Device Control and Data Access", "设备控制和数据访问"], ["System & App Protection Override", "系统与App保护覆盖"],
+    ]
+    for name in names { #expect(name.contains(where: text.contains)) }
     #expect(error.errorDescription == text && lost.offersRetry && lost.staysAfterEnd)
   }
 

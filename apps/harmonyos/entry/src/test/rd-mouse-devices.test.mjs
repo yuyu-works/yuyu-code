@@ -213,6 +213,68 @@ test('hiding the toolbar at full pan exposes the last columns instead of leaving
   assert.equal(g.zoomed().x + g.zoomed().width, 800);
 });
 
+function threeFingers(f) {
+  const fingers = [1, 2, 3].map(id => ({ id, x: 200 + id * 40, y: 200 }));
+  for (const type of ['Down', 'Up']) {
+    f.stack().onTouch[0]({ type: 'TouchType.' + type, touches: type === 'Up' ? [] : fingers,
+      changedTouches: fingers, stopPropagation() {} });
+  }
+  return f.canvas().gestures;
+}
+
+for (const from of ['mouse', 'direct touch', 'pointer', 'view only']) {
+  test('a three-finger tap at full pan leaves no strip where the toolbar was, from ' + from, t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+    for (const sideways of [true, false]) {
+      const f = desktop(t);
+      f.stage.trackpad = from === 'pointer';
+      if (from === 'view only') f.live({ control: false });
+      f.resize(...(sideways ? [800, 450, 1600, 900] : [450, 800, 900, 1600]));
+      const g = f.canvas().gestures;
+      const end = () => Math.round(1000 * (sideways ? g.zoomed().x + g.zoomed().width :
+        g.zoomed().y + g.zoomed().height)) / 1000;
+      const before = sideways ? 736 : f.stage.plan.bar.y;
+      g.pinch({ x: 200, y: 200 }, 2);
+      if (from === 'mouse') {
+        f.mouse(1, 'Move', ...(sideways ? [731, 220] : [220, before - 5]));
+        for (let frame = 0; frame < 120; frame++) t.mock.timers.tick(16);
+      } else g.pinch({ x: 200, y: 200 }, 1, -2000, -2000);
+      assert.equal(end(), before);
+      threeFingers(f);
+      assert.equal(f.stage.chrome, false);
+      f.stack();
+      assert.equal(end(), 800);
+      g.pinch({ x: 200, y: 200 }, 1, -50, -50);
+      assert.equal(end(), 800, 'panning on keeps the edge');
+      const kept = g.zoomed();
+      threeFingers(f);
+      assert.equal(f.stage.chrome, true);
+      f.stack();
+      if (from !== 'pointer') assert.deepEqual(g.zoomed(), kept, 'the toolbar comes back over the picture');
+    }
+  });
+}
+
+test('the toolbar never comes back over the pointer, and leaves a picture that is not at an edge alone', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+  const f = desktop(t);
+  f.stage.trackpad = true;
+  f.resize(800, 450, 1600, 900);
+  const g = f.canvas().gestures;
+  g.pinch({ x: 400, y: 225 }, 2);
+  const middle = g.zoomed();
+  threeFingers(f);
+  f.stack();
+  assert.deepEqual(g.zoomed(), middle);
+  f.stage.cursorX = 1;
+  f.stage.cursorY = 0.5;
+  f.stack();
+  assert.equal(g.cursor().x, 800);
+  threeFingers(f);
+  f.stack();
+  assert.ok(g.cursor().x <= 736, 'the pointer is at ' + g.cursor().x);
+});
+
 test('the keyboard returns the side strip but keeps its key row, safe insets and black bars out of mouse input', t => {
   const f = desktop(t);
   Object.assign(f.stage, { side: 10, bottom: 12 });

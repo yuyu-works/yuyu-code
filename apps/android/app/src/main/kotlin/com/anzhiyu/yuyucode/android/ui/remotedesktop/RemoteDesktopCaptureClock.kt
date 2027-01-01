@@ -17,6 +17,8 @@ internal class RemoteDesktopCaptureClock(private val elapsedNanos: () -> Long) {
     private var offsetUs: Long? = null
     private var afterUs: Long? = null
     private var undatedAfterUs = 0L
+    private var checkSeq: UInt? = null
+    private var checkUs: Long? = null
     var retryAtMs = 0L
         private set
 
@@ -26,7 +28,22 @@ internal class RemoteDesktopCaptureClock(private val elapsedNanos: () -> Long) {
         offsetUs = null
         afterUs = null
         undatedAfterUs = 0L
+        checkSeq = null
+        checkUs = null
         retryAtMs = 0L
+    }
+
+    /** Unlike an interruption this drops nothing: pictures go on, and [answers] picks out the newer ones. */
+    fun check(received: UInt?) {
+        checkSeq = received
+        checkUs = offsetUs?.let { nowUs() - it }
+    }
+
+    /** Whether a drawn picture was captured after [check]. Hosts without timestamps go by arrival. */
+    fun answers(seq: UInt, capturedUs: Long): Boolean {
+        val received = checkSeq
+        val limit = checkUs
+        return (received == null || seq > received) && (limit == null || capturedUs <= 0L || capturedUs > limit)
     }
 
     fun locked(afterSeq: Long?) {
@@ -57,6 +74,7 @@ internal class RemoteDesktopCaptureClock(private val elapsedNanos: () -> Long) {
             if (capturedUs < lastUs) {
                 afterUs = null
                 offsetUs = null
+                checkUs = null
             }
             lastUs = capturedUs
         }

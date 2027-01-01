@@ -21,6 +21,7 @@
     "connecting": "正在连接 {{host}}…",
     "connectingP2p": "正在与 {{host}} 建立 P2P 直连…",
     "reconnecting": "正在重新连接",
+    "reconnectingAutomatically": "正在自动重连",
     "reconnectHint": {
       "stopping": "{{host}} 上的鱼鱼 Code 正在退出或重启，回来后会自动接上",
       "updating": "{{host}} 正在更新鱼鱼 Code，装好后会自动接上",
@@ -171,6 +172,7 @@
       "stored": "图已经在那边的剪贴板里了",
       "progress": "正在送图片 · {{percent}}%",
       "imageUnavailable": "图片通道暂时不可用，这张图没有贴过去。",
+      "sharingOff": "对方没有打开「共享剪贴板」，打开后需要重新连接。",
       "imageBlocked": "在 {{host}} 上复制了图片，点一下拿过来。",
       "long": "复制的文字太长，带不过去，最多一百万字。",
       "blocked": "在 {{host}} 上复制了文字。浏览器要你点一下，才能在这里粘贴。",

@@ -429,6 +429,42 @@ it('keeps shortcut capture while tabbing into a confirmation, then releases it a
   }
 })
 
+it.each([
+  ['a missing display', { notice: { code: 'no_active_display', message: '' } }],
+  ['a legacy lock', { locked: 'dark' }],
+  ['a lost permission', { notice: { code: 'permission_lost', message: '' } }],
+] as const)('lets go of system keys while %s covers the picture', (reason, covered) => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const api = window.kettu.remoteDesktop
+  const stop = vi.fn()
+  const capture = vi.fn(() => stop)
+  Object.assign(window.kettu, { remoteDesktop: { ...api, systemKeys: { capture } } })
+  try {
+    const { container } = mount()
+    fireEvent.click(container.querySelector('.k-rd-bar-shortcuts')!)
+    container.querySelector('textarea')!.focus()
+    expect(capture).toHaveBeenCalledOnce()
+    // The last painted picture stays known under the cover.
+    patch(covered)
+    expect(store.getState().byKey[key]!.hasFirstFrame).toBe(true)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(capture).toHaveBeenCalledOnce()
+    if (reason === 'a lost permission') {
+      fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Dismiss' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(document.activeElement).toBe(container.querySelector('textarea'))
+      expect(capture).toHaveBeenCalledOnce()
+    }
+    patch({ notice: null, locked: null })
+    expect(capture).toHaveBeenCalledTimes(2)
+    // A sleeping display still takes the key that wakes it.
+    patch({ hasFirstFrame: false, notice: { code: 'display_asleep', message: '' } })
+    expect(capture.mock.calls.length - stop.mock.calls.length).toBe(1)
+  } finally {
+    Object.assign(window.kettu, { remoteDesktop: api })
+  }
+})
+
 it('distinguishes a lock frame boundary of zero from a legacy host', () => {
   mount({ locked: 'dark', hasFirstFrame: false })
   expect(screen.getByText(/Unlock it at the computer itself/)).toBeTruthy()
@@ -966,6 +1002,11 @@ it('keeps only the diagnostics icon until a picture is available and after it en
   expectIconOnly()
   patch({ hasFirstFrame: true, fps: 30 })
   expect(stats.textContent).toContain('30 fps')
+  const quality = document.querySelector('.k-rd-bar-quality')!
+  for (const property of ['height', 'fontSize'] as const) {
+    expect(getComputedStyle(stats)[property]).toBe(getComputedStyle(quality)[property])
+  }
+  expect(getComputedStyle(stats).height).toBe('28px')
   expect(getComputedStyle(stats.querySelector('svg')!).display).toBe('none')
   patch({ phase: 'closed', fps: 0 })
   expectIconOnly()
@@ -1904,7 +1945,7 @@ it('disconnects and reconnects in a standalone window without handing the screen
   expect(standalone.taken).toHaveBeenCalledOnce()
   act(() => useHostsStore.setState({ status: null }))
   patch({ phase: 'reconnecting', hasFirstFrame: false, heldFrame: true })
-  expect(screen.getByRole('status').textContent).toBe('Reconnecting…')
+  expect(screen.getByRole('status').textContent).toBe('Reconnecting automatically…')
   patch({ phase: 'live', hasFirstFrame: true, heldFrame: false })
   fireEvent.click(button('Stream diagnostics'))
   expect(screen.queryByRole('button', { name: 'Dedicated route' })).toBeNull()
@@ -1918,6 +1959,12 @@ it('disconnects and reconnects in a standalone window without handing the screen
   expect(standalone.taken).toHaveBeenCalledOnce()
   expect(standalone.failed).not.toHaveBeenCalled()
   expect(standalone.giveBack).not.toHaveBeenCalled()
+})
+
+it('says in Chinese that a standalone window reconnects by itself', () => {
+  applyLanguage('zh-CN')
+  mount({ phase: 'reconnecting', hasFirstFrame: false }, { reconnectHint: 'automatic' })
+  expect(screen.getByRole('status').textContent).toBe('正在自动重连')
 })
 
 it('carries a read-only choice across windows without taking control from another device', () => {

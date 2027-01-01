@@ -763,6 +763,12 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
     return code == .permissionLost || code == .screenLocked ? .clear : .keep
   }
 
+  /// Whether the user was already told this before the picture went and it is on its way back. A lock
+  /// or a wait is about the new picture, so it is told each time.
+  public func isRepeat(_ rawCode: String, of repeated: inout Set<String>) -> Bool {
+    repeated.remove(rawCode) != nil && self != .screenLocked && self != .displayWaiting
+  }
+
   public func pictureMessage(hasControl: Bool) -> String? {
     switch self {
     case .displayAsleep:

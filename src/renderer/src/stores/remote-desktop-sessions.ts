@@ -71,6 +71,7 @@ import {
 } from '@shared/remote-desktop'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import { deviceClipboard, DesktopClipboard } from './remote-desktop-clipboard'
+import { isClipboardImage } from '@shared/remote-desktop-clipboard'
 import { PointerMoves, roundedPosition } from '@shared/remote-desktop-moves'
 import {
   attachRemoteWheel,
@@ -1827,7 +1828,8 @@ export function ownsClipboard(hostId: string | null, canvas: HTMLCanvasElement |
 export function canDropRemoteDesktopFiles(hostId: string | null): boolean {
   const entry = controlled(hostId)
   if (!entry?.binary || entry.snapshot.locked) return false
-  return entry.snapshot.sharesClipboard && entry.clipboard.filesConnected
+  // The stage also handles drops that need a reminder to turn on sharing.
+  return !entry.snapshot.sharesClipboard || entry.clipboard.filesConnected
 }
 
 export function pasteIntoRemoteDesktop(
@@ -1841,6 +1843,8 @@ export function pasteIntoRemoteDesktop(
   if (entry.snapshot.locked && (files.length || drop)) return entry.clipboard.cancelInput()
   entry.wheel?.finish()
   const shares = !!entry.binary && entry.snapshot.sharesClipboard
+  if (!entry.snapshot.sharesClipboard && (drop || (!text && files.some(isClipboardImage))))
+    commitSnapshot(entry, { clipboardNotice: { kind: 'sharingOff' } })
   const events = entry.clipboard.fromEvent(entry.keyTracker, shares, text, files, drop)
   for (const event of events) sendInputToEntry(entry, event)
 }

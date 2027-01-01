@@ -71,9 +71,10 @@ export function trackPictureViewer(
 
     reset()
     const { hasFirstFrame, locked, notice } = entry.snapshot
+    // An old frame still decoding would take the only slot from the new line's first.
+    entry.jpeg = null
     if (hasFirstFrame && !locked) return
     clearWatchdogs(entry)
-    entry.jpeg = null
     closeDecoder(entry)
     entry.lastKeyframeReqAt = -Infinity
     if (locked) entry.sink?.cover?.()

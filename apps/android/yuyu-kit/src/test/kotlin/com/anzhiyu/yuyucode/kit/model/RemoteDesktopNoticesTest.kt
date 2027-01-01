@@ -31,6 +31,16 @@ class RemoteDesktopNoticesTest {
     }
 
     @Test
+    fun aSilentCaptureFailureIsKnownButSilentExtensionsAreIgnored() {
+        assertEquals(SHOW, remoteDesktopNoticeEffect(null, "capture_failed", "", hasPicture = true))
+        assertEquals(KEEP, remoteDesktopNoticeEffect("capture_failed", "display_waiting", ""))
+        assertEquals(KEEP, remoteDesktopNoticeEffect("capture_failed", "future_code", ""))
+        assertEquals(KEEP, remoteDesktopNoticeEffect(null, "future_code", "", hasPicture = true))
+        assertEquals(CLEAR, remoteDesktopNoticeEffect("capture_failed", "display_ready", ""))
+        assertEquals(true, remoteDesktopNoticeEndsWithPicture("capture_failed"))
+    }
+
+    @Test
     fun `a picture ends only the wait for one`() {
         assertEquals(true, remoteDesktopNoticeEndsWithPicture("display_waiting"))
         assertEquals(true, remoteDesktopNoticeEndsWithPicture("display_asleep"))

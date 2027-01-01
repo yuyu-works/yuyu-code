@@ -25,9 +25,14 @@ export interface RemoteDesktopClipboardPart {
 /** What a clipboard has to give: its text, or why there is none to share. */
 export type ClipboardText = { kind: 'text'; text: string } | { kind: 'none' | 'private' | 'long' }
 
+export function isClipboardImage(file: File): boolean {
+  return file.type === 'image/png' || file.type === 'image/jpeg'
+}
+
 /** This device's own clipboard, as a page that shows another computer's screen may use it. */
 export interface RemoteDesktopOwnClipboard {
-  read(): Promise<ClipboardText>
+  /** For an image supplied by a paste event, only check for private marks. */
+  read(purpose?: 'image'): Promise<ClipboardText>
   files?: import('./remote-desktop-files').PageFileCall
   /** OS change number, or null when automatic replacement cannot be checked. */
   sequence?(): Promise<number | null>

@@ -254,6 +254,7 @@ internal class RemoteDesktopInput(
         finishPictureTap?.invoke()
         settle()
         presses = null
+        mouse.endClicks()
     }
 
     fun openKeyboard(releaseKeys: () -> Unit, show: () -> Unit) {
