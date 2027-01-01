@@ -122,6 +122,44 @@ export function desktopShortcutStrings(language: string): DesktopShortcutStrings
   return language.toLowerCase().startsWith('zh') ? ZH_SHORTCUTS : EN_SHORTCUTS;
 }
 
+const KEY_PUNCTUATION_FACE = new Map<string, string>([
+  ['Backquote', '\u0060'], ['Minus', '-'], ['Equal', '='], ['BracketLeft', '['],
+  ['BracketRight', ']'], ['Backslash', '\\'], ['Semicolon', ';'], ['Quote', "'"],
+  ['Comma', ','], ['Period', '.'], ['Slash', '/'],
+  ['NumpadAdd', '+'], ['NumpadSubtract', '-'], ['NumpadMultiply', '*'],
+  ['NumpadDivide', '/'], ['NumpadDecimal', '.'],
+]);
+
+export function desktopShortcutKeyFace(
+  language: string,
+  os: ShortcutOS,
+  code: string,
+  spoken: boolean = false,
+): string {
+  const words = desktopShortcutStrings(language);
+  switch (code) {
+    case 'MetaLeft': return os === 'mac' ? '⌘' : 'Win';
+    case 'Space': return words.space;
+    case 'Escape': return 'Esc';
+    case 'Tab': return 'Tab';
+    case 'Enter':
+    case 'NumpadEnter': return words.enter;
+    case 'Backspace': return words.backspace;
+    case 'Delete': return words.deleteKey;
+    case 'ArrowUp': return spoken ? words.up : '↑';
+    case 'ArrowDown': return spoken ? words.down : '↓';
+    case 'ArrowLeft': return spoken ? words.left : '←';
+    case 'ArrowRight': return spoken ? words.right : '→';
+    case 'PageUp': return spoken ? 'Page Up' : 'PgUp';
+    case 'PageDown': return spoken ? 'Page Down' : 'PgDn';
+    default: {
+      const punct = KEY_PUNCTUATION_FACE.get(code);
+      if (punct !== undefined) return punct;
+      return code.replace(/^(Key|Digit|Numpad)/, '');
+    }
+  }
+}
+
 export function desktopShortcutSymbol(language: string, os: ShortcutOS, item: RemoteDesktopShortcut): string {
   return shortcutSymbol(shortcutKey(item, os), os, desktopShortcutStrings(language).space);
 }

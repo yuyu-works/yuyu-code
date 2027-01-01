@@ -7,10 +7,11 @@ import type {
 } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import {
-  desktopShortcutA11y, desktopShortcutName, desktopShortcutStrings, desktopShortcutSymbol,
+  desktopShortcutA11y, desktopShortcutName, desktopShortcutStrings,
 } from '../yuyu/DesktopShortcutStrings';
 import type { DesktopShortcutStrings } from '../yuyu/DesktopShortcutStrings';
 import { DesktopShortcutEditor } from './DesktopShortcutEditor';
+import { DesktopShortcutFace } from './DesktopShortcutFace';
 import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 
@@ -85,10 +86,6 @@ export struct DesktopShortcutSheet {
 
   private nameOf(item: RemoteDesktopShortcut): string {
     return desktopShortcutName(this.language, this.os, item);
-  }
-
-  private symbolOf(item: RemoteDesktopShortcut): string {
-    return desktopShortcutSymbol(this.language, this.os, item);
   }
 
   private handIndexOf(id: string): number {
@@ -203,11 +200,22 @@ export struct DesktopShortcutSheet {
         .accessibilityGroup(true).accessibilityText(this.words().unpin + this.nameOf(item))
         .onClick((): void => this.unpin(item.id));
         Row({ space: 8 }) {
-          Text(this.nameOf(item)).layoutWeight(1).fontSize(16).fontColor(this.palette.ink)
-            .wordBreak(WordBreak.BREAK_ALL);
-          if (!item.key || item.name) {
-            Text(this.symbolOf(item)).constraintSize({ maxWidth: '50%' }).fontSize(14).fontColor(this.palette.ink2)
-              .letterSpacing(0.5).wordBreak(WordBreak.BREAK_ALL).textAlign(TextAlign.End);
+          if (item.key !== undefined && !item.name) {
+            Row() {
+              DesktopShortcutFace({
+                language: this.language, os: this.os, item: item,
+                iconSize: 18, gap: 3, fontSize: 16, maxFontScale: 1.3,
+                fontWeight: FontWeight.Normal, tint: this.palette.ink, textAlign: TextAlign.Start,
+              });
+            }.layoutWeight(1);
+          } else {
+            Text(this.nameOf(item)).layoutWeight(1).fontSize(16).fontColor(this.palette.ink)
+              .wordBreak(WordBreak.BREAK_ALL);
+            DesktopShortcutFace({
+              language: this.language, os: this.os, item: item,
+              iconSize: 15, gap: 3, fontSize: 14, maxFontScale: 1.3,
+              fontWeight: FontWeight.Normal, tint: this.palette.ink2, textAlign: TextAlign.End,
+            }).constraintSize({ maxWidth: '50%' });
           }
         }
         .layoutWeight(1).constraintSize({ minHeight: 54 }).padding({ top: 6, bottom: 6 })
@@ -245,11 +253,22 @@ export struct DesktopShortcutSheet {
         .accessibilityGroup(true).accessibilityText(this.words().pin + this.nameOf(item))
         .onClick((): void => this.pin(item.id));
         Row({ space: 8 }) {
-          Text(this.nameOf(item)).layoutWeight(1).fontSize(16).fontColor(this.palette.ink)
-            .wordBreak(WordBreak.BREAK_ALL);
-          if (!item.key || item.name) {
-            Text(this.symbolOf(item)).constraintSize({ maxWidth: '50%' }).fontSize(14).fontColor(this.palette.ink2)
-              .letterSpacing(0.5).wordBreak(WordBreak.BREAK_ALL).textAlign(TextAlign.End);
+          if (item.key !== undefined && !item.name) {
+            Row() {
+              DesktopShortcutFace({
+                language: this.language, os: this.os, item: item,
+                iconSize: 18, gap: 3, fontSize: 16, maxFontScale: 1.3,
+                fontWeight: FontWeight.Normal, tint: this.palette.ink, textAlign: TextAlign.Start,
+              });
+            }.layoutWeight(1);
+          } else {
+            Text(this.nameOf(item)).layoutWeight(1).fontSize(16).fontColor(this.palette.ink)
+              .wordBreak(WordBreak.BREAK_ALL);
+            DesktopShortcutFace({
+              language: this.language, os: this.os, item: item,
+              iconSize: 15, gap: 3, fontSize: 14, maxFontScale: 1.3,
+              fontWeight: FontWeight.Normal, tint: this.palette.ink2, textAlign: TextAlign.End,
+            }).constraintSize({ maxWidth: '50%' });
           }
         }
         .layoutWeight(1).constraintSize({ minHeight: 54 }).padding({ right: 14, top: 6, bottom: 6 })
@@ -300,7 +319,10 @@ export struct DesktopShortcutSheet {
 
   build() {
     Column() {
-      Column().width(36).height(5).borderRadius(3).backgroundColor(this.palette.lineStrong).margin({ top: 7 });
+      Column().width(36).height(5).borderRadius(3)
+        .backgroundColor(this.editing ? Color.Transparent : this.palette.lineStrong)
+        .visibility(this.editing ? Visibility.Hidden : Visibility.Visible)
+        .margin({ top: 7 });
       if (this.editing) {
         DesktopShortcutEditor({
           language: this.language, os: this.os, stored: this.items,

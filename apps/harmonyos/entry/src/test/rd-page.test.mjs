@@ -230,9 +230,10 @@ test('hand strip taps once with haptic, cancels on slide-off, omits plus/long-pr
   stacks[1].onClick[0]();
   assert.equal(chords.length, 1);
 
-  // Vertical layout wraps 4-char CJK cleanly and uses width 64
+  // Vertical layout keeps 4-char CJK on one line, splits 5 as 2+3 and 6 as 4+2, and uses width 64
   strip.vertical = true;
-  assert.ok(textOn(strip).includes('切换\n应用'));
+  assert.ok(textOn(strip).includes('切换应用'));
+  assert.ok(!textOn(strip).includes('切换\n应用'));
   assert.ok(all(strip, 'Stack').every(key => key.width[0] === 64 && key.constraintSize[0].minHeight >= 44));
 
   // Open Manage from Operation Panel: closes panel, opens sheet, blocks canvas control, revocation discards
@@ -2821,6 +2822,87 @@ test('side panel only pulls closed on right swipe when both tiles and shortcuts 
   panel.shortcutScroller = { currentOffset: () => { throw new Error('unattached'); } };
   swipeRight();
   assert.equal(closed, 3);
+});
+
+test('DesktopShortcutStrip measures real text widths without marquee and renders Mac icon faces vs Windows text', () => {
+  const drawnIcons = [];
+  const YuyuIcon = props => { drawnIcons.push(props); };
+  const { DesktopShortcutFace } = load('components/DesktopShortcutFace.ets', { ...parts, YuyuIcon });
+  const { DesktopShortcutStrip } = load('components/DesktopShortcutStrip.ets', { ...parts, DesktopShortcutFace });
+  const measured = [];
+  const makeMeasureUi = extra => ({
+    px2vp: px => px,
+    getMeasureUtils: () => ({
+      measureTextSize: opts => {
+        measured.push(opts);
+        const pxSize = parseFloat(String(opts.fontSize));
+        let ems = 0;
+        for (const ch of String(opts.textContent)) ems += /[a-z0-9 ]/.test(ch) ? 0.66 : 1;
+        return { width: Math.ceil(ems * pxSize) + extra, height: pxSize };
+      },
+    }),
+  });
+  const unnamedMac = { id: 'u-0az19t5k', key: { code: 'KeyT', modifiers: ['shift', 'meta'] }, hand: true };
+  const strip = open(DesktopShortcutStrip, {
+    language: 'zh-CN', os: 'mac', vertical: false, room: 390, supportsLiteral: true,
+    items: [{ id: 'switchApp', hand: true }, { id: 'screenshot', hand: true }, unnamedMac],
+    getUIContext: () => makeMeasureUi(2),
+  });
+  const text = textOn(strip);
+  assert.ok(text.includes('切换应用'));
+  assert.ok(text.includes('T'));
+  assert.deepEqual(drawnIcons.map(i => [i.icon, i.iconSize]), [['mac-shift', 17], ['mac-meta', 17]]);
+  const stacks = all(strip, 'Stack');
+  // Natural width for '切换应用' with +2 measured width must be at least (4*14 + 2) + 26 + 1.5 + 1 = 87
+  assert.ok(stacks[0].width[0] >= 87, 'cap width must include measured +2, padding, borders and 1vp slack');
+  assert.ok(measured.length > 0 && measured.every(m => m.fontWeight === 'FontWeight.Medium'));
+  // Marquee is gone: all texts use Ellipsis
+  for (const node of all(strip, 'Text')) {
+    assert.notEqual(node.textOverflow?.[0]?.overflow, 'TextOverflow.MARQUEE');
+  }
+  // Vertical mode: 5-char and 6-char split per rule, Mac unnamed face uses iconSize 15
+  drawnIcons.length = 0;
+  strip.items = [{ id: 'switchApp', hand: true }, { id: 'screenshot', hand: true }, unnamedMac];
+  strip.vertical = true;
+  const vText = textOn(strip);
+  assert.ok(vText.includes('切换应用'));
+  assert.ok(vText.includes('截取选定\n区域'));
+  assert.deepEqual(drawnIcons.map(i => [i.icon, i.iconSize]), [['mac-shift', 15], ['mac-meta', 15]]);
+
+  // Windows unnamed shortcut renders text face without mac icons
+  const unnamedWin = { id: 'u-11111111', key: { code: 'Escape', modifiers: ['ctrl', 'shift'] }, hand: true };
+  const winStrip = open(DesktopShortcutStrip, {
+    language: 'zh-CN', os: 'windows', vertical: false, room: 390, supportsLiteral: true,
+    items: [{ id: 'taskManager', hand: true }, unnamedWin],
+    getUIContext: () => makeMeasureUi(2),
+  });
+  const winText = textOn(winStrip);
+  assert.ok(winText.includes('任务管理器'));
+  assert.ok(winText.includes('Ctrl+Shift+Esc'));
+  assert.ok(!winText.includes('mac-'));
+  winStrip.vertical = true;
+  assert.ok(textOn(winStrip).includes('任务\n管理器'));
+
+  // Operation panel also renders Mac icon face for unnamed custom shortcuts and text for Windows
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', { ...parts, DesktopShortcutFace });
+  const basePanel = {
+    palette: { ink: '#FFFFFF', ink2: '#CCCCCC', ink3: '#999999', raised: '#222222', card: '#111111', line: '#333333',
+      lineStrong: '#444444', control: '#4D8DFF', primaryBg: '#4D8DFF', primaryInk: '#FFFFFF',
+      danger: '#FF453A', dangerTint: '#331111', success: '#30D158', successTint: '#113311',
+      warning: '#FFD60A', warningTint: '#333311', switchOn: '#4D8DFF' },
+    language: 'zh-CN', canManageShortcuts: true, supportsLiteral: true, aside: false, room: 390, bottom: 0, motion: 0,
+    computer: 'Mac', connection: 'Direct', facts: [], live: true, holder: '', control: true,
+    pointer: true, pointerSpeed: 1, buttons: false, showsLatency: false, poor: false, quality: 'auto',
+    zoomed: false, canRotate: false, canSwitch: false,
+  };
+  drawnIcons.length = 0;
+  const macPanel = open(RemoteDesktopPanel, { ...basePanel, shortcutOS: 'mac', shortcuts: [unnamedMac] });
+  assert.ok(textOn(macPanel).includes('T'));
+  assert.deepEqual(drawnIcons.map(i => [i.icon, i.iconSize]), [['mac-shift', 16], ['mac-meta', 16]]);
+  drawnIcons.length = 0;
+  const winPanel = open(RemoteDesktopPanel, { ...basePanel, shortcutOS: 'windows', shortcuts: [unnamedWin] });
+  assert.ok(textOn(winPanel).includes('Ctrl+Shift+Esc'));
+  assert.deepEqual(drawnIcons, []);
 });
 
 test('explicit release, losing control or losing image support clears a held paste key', async () => {

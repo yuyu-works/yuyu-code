@@ -1,12 +1,20 @@
-import { shortcutCanSend } from '@yuyu/kit';
+import { canonicalModifiers, shortcutCanSend, shortcutKey } from '@yuyu/kit';
 import type { RemoteDesktopShortcut, ShortcutOS } from '@yuyu/kit';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
-import { DESKTOP_HAND_HEIGHT, DESKTOP_HAND_SIDE_WIDTH, shortcutWidths } from '../state/RemoteDesktopLayout';
-import { desktopShortcutA11y, desktopShortcutName } from '../yuyu/DesktopShortcutStrings';
+import {
+  DESKTOP_HAND_CAP_BORDER, DESKTOP_HAND_HEIGHT, DESKTOP_HAND_SIDE_WIDTH,
+  fitShortcutWidths, shortcutCapWidth, verticalShortcutCaption,
+} from '../state/RemoteDesktopLayout';
+import {
+  desktopShortcutA11y, desktopShortcutKeyFace, desktopShortcutName, desktopShortcutSymbol,
+} from '../yuyu/DesktopShortcutStrings';
+import { DesktopShortcutFace } from './DesktopShortcutFace';
 
 const CAP_BG: string = '#1FFFFFFF';
 const CAP_BORDER: string = '#24FFFFFF';
 const CAP_PRESSED: string = '#4D8DFF';
+const CAP_TEXT_COLOR: string = '#FFFFFF';
+const SIDE_PAD_H: number = 3;
 
 @Component
 export struct DesktopShortcutStrip {
@@ -27,19 +35,57 @@ export struct DesktopShortcutStrip {
     this.cancelled = false;
   }
 
+  private usesFace(item: RemoteDesktopShortcut): boolean {
+    return item.key !== undefined && !item.name;
+  }
+
+  private measureTextVp(content: string, baseSize: number, maxScale: number, weight: FontWeight): number {
+    const scale = Math.min(Math.max(this.textScale, 1), maxScale);
+    try {
+      const ui = this.getUIContext();
+      const size = ui.getMeasureUtils().measureTextSize({
+        textContent: content,
+        fontSize: `${baseSize * scale}vp`,
+        fontWeight: weight,
+        maxLines: 1,
+      });
+      return Math.ceil(ui.px2vp(Number(size.width)));
+    } catch {
+      let ems = 0;
+      for (const ch of content) ems += /[a-z0-9 ]/.test(ch) ? 0.66 : 1;
+      return Math.ceil(ems * baseSize * scale);
+    }
+  }
+
+  private contentWidth(item: RemoteDesktopShortcut): number {
+    if (this.usesFace(item) && this.os === 'mac') {
+      const bound = shortcutKey(item, 'mac');
+      const mods = canonicalModifiers(bound.modifiers, 'mac');
+      const main = desktopShortcutKeyFace(this.language, 'mac', bound.code);
+      const textWidth = main.length > 0 ? this.measureTextVp(main, 14, 1.5, FontWeight.Medium) : 0;
+      const parts = mods.length + (main.length > 0 ? 1 : 0);
+      return mods.length * 17 + textWidth + Math.max(0, parts - 1) * 3;
+    }
+    const label = this.usesFace(item)
+      ? desktopShortcutSymbol(this.language, this.os, item)
+      : desktopShortcutName(this.language, this.os, item);
+    return this.measureTextVp(label, 14, 1.5, FontWeight.Medium);
+  }
+
   private widths(): number[] {
-    return shortcutWidths(this.items.map((item: RemoteDesktopShortcut): string =>
-      desktopShortcutName(this.language, this.os, item)), Math.max(60, this.room - 8), this.textScale);
+    const natural = this.items.map((item: RemoteDesktopShortcut): number =>
+      shortcutCapWidth(this.contentWidth(item), this.room));
+    return fitShortcutWidths(natural, this.room);
+  }
+
+  private sideFitsFour(): boolean {
+    const inner = DESKTOP_HAND_SIDE_WIDTH - SIDE_PAD_H * 2 - DESKTOP_HAND_CAP_BORDER * 2;
+    return this.measureTextVp('截取选定', 12.5, 1.35, FontWeight.Medium) <= inner;
   }
 
   private caption(item: RemoteDesktopShortcut): string {
     const name = desktopShortcutName(this.language, this.os, item);
-    if (this.vertical && /^[\u3400-\u9fff]{3,4}$/.test(name)) return name.slice(0, 2) + '\n' + name.slice(2);
-    if (this.vertical && /^[\u3400-\u9fff]{5,8}$/.test(name)) {
-      const split = Math.ceil(name.length / 2);
-      return name.slice(0, split) + '\n' + name.slice(split);
-    }
-    return name;
+    return this.vertical ? verticalShortcutCaption(name, this.sideFitsFour()) : name;
   }
 
   private handleTouch(item: RemoteDesktopShortcut, event: TouchEvent, width: number): void {
@@ -72,21 +118,36 @@ export struct DesktopShortcutStrip {
   @Builder
   private Key(item: RemoteDesktopShortcut, width: number) {
     Stack() {
-      if (this.vertical) {
+      if (this.usesFace(item)) {
+        DesktopShortcutFace({
+          language: this.language,
+          os: this.os,
+          item: item,
+          iconSize: this.vertical ? 15 : 17,
+          gap: this.vertical ? 1.5 : 3,
+          fontSize: this.vertical ? 12.5 : 14,
+          maxFontScale: this.vertical ? 1.35 : 1.5,
+          fontWeight: FontWeight.Medium,
+          tint: CAP_TEXT_COLOR,
+          singleLine: !this.vertical,
+          textAlign: TextAlign.Center,
+        });
+      } else if (this.vertical) {
         Text(this.caption(item)).fontSize(12.5).maxFontScale(1.35).lineHeight(15)
           .fontColor(Color.White).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center)
+          .wordBreak(WordBreak.BREAK_WORD)
           .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis });
       } else {
         Text(this.caption(item)).fontSize(14).maxFontScale(1.5).fontColor(Color.White)
-          .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.MARQUEE });
+          .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       }
     }
     .width(width)
     .constraintSize({ minHeight: DESKTOP_HAND_HEIGHT, minWidth: 44 })
     .height(this.vertical ? 'auto' : DESKTOP_HAND_HEIGHT)
-    .padding(this.vertical ? { left: 3, right: 3, top: 4, bottom: 4 } : { left: 13, right: 13 })
+    .padding(this.vertical ? { left: SIDE_PAD_H, right: SIDE_PAD_H, top: 4, bottom: 4 } : { left: 13, right: 13 })
     .borderRadius(10)
-    .border({ width: 0.75, color: CAP_BORDER })
+    .border({ width: DESKTOP_HAND_CAP_BORDER, color: CAP_BORDER })
     .backgroundColor(this.pressedId === item.id ? CAP_PRESSED : CAP_BG)
     .enabled(this.canSend(item))
     .opacity(this.canSend(item) ? 1 : 0.4)
@@ -111,7 +172,8 @@ export struct DesktopShortcutStrip {
     ForEach(this.items, (item: RemoteDesktopShortcut, index: number) => {
       this.Key(item, this.vertical ? DESKTOP_HAND_SIDE_WIDTH : this.widths()[index]);
     }, (item: RemoteDesktopShortcut, index: number): string =>
-      this.language + this.os + this.supportsLiteral + this.vertical + (this.vertical ? DESKTOP_HAND_SIDE_WIDTH : this.widths()[index]) + JSON.stringify(item));
+      this.language + this.os + this.supportsLiteral + this.vertical + this.textScale +
+      (this.vertical ? DESKTOP_HAND_SIDE_WIDTH : this.widths()[index]) + JSON.stringify(item));
   }
 
   build() {

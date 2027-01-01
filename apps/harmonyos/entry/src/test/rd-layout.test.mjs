@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DESKTOP_KEY_ROW, desktopHeight, desktopKeyStep, desktopLayout, desktopLift, desktopPicture, desktopTextScale,
-  desktopNoticeBounds, desktopTileWidth, overlaps, within, shortcutWidths,
+  desktopNoticeBounds, desktopTileWidth, fitShortcutWidths, overlaps, shortcutCapWidth, shortcutWidths, verticalShortcutCaption, within,
 } from '../main/ets/state/RemoteDesktopLayout.ts';
 
 const PHONES = [[320, 640], [360, 640], [360, 780], [390, 844], [430, 932]];
@@ -111,38 +111,78 @@ test('portrait and landscape mock references match ph-strip and ph-side dimensio
   assert.equal(overlaps(ultra.picture, ultra.shortcuts), true);
 });
 
-test('shortcutWidths omits any trailing plus button, handles 0/1/3/12 items, and peeks halfway when overflowing', () => {
-  assert.deepEqual(shortcutWidths([], 386, 1), []);
-  assert.equal(shortcutWidths(['复制'], 386, 1).length, 1);
-  assert.equal(shortcutWidths(['复制', '粘贴', '撤销'], 386, 1).length, 3);
-  const labels = ['切换应用', '截取选定区域', '⇧⌘T', '锁定屏幕', '聚焦搜索', '全选', '保存', '复制', '粘贴', '撤销', '展开所有窗口', '显示桌面'];
-  assert.equal(shortcutWidths(labels, 386, 1).length, 12);
-  for (const room of [304, 360, 386, 430]) {
-    for (const scale of [1, 1.3, 2]) {
-      const widths = shortcutWidths(labels, room, scale);
-      let used = 0;
-      for (const width of widths) {
-        assert.ok(width >= 60);
-        if (used + width > room) {
-          assert.ok(Math.abs(used + width / 2 - room) < 0.01);
-          break;
+test('shortcutWidths keeps natural widths when fitting, peeks 30%-70% via 0..32 extra when overflowing, and never clips measured text', () => {
+  assert.deepEqual(shortcutWidths([], 390, 1), []);
+  assert.deepEqual(fitShortcutWidths([], 390), []);
+  const zh12 = ['切换应用', '截取选定区域', '⇧⌘T', '锁定屏幕', '聚焦搜索', '全选', '保存', '复制', '粘贴', '撤销', '展开所有窗口', '显示桌面'];
+  const en12 = ['Switch app', 'Capture a selection', '⇧⌘T', 'Lock screen', 'Spotlight', 'Select all', 'Save', 'Copy', 'Paste', 'Undo', 'Mission Control', 'Show desktop'];
+  // Measured width deliberately larger than the old estimate by +2 vp must still fit inside inner box (width - 26 - 1.5).
+  const widerMeasure = (label, scale) => {
+    let ems = 0;
+    for (const ch of label) ems += /[a-z0-9 ]/.test(ch) ? 0.66 : 1;
+    return Math.ceil(ems * 14 * scale) + 2;
+  };
+  for (const labels of [zh12, en12]) {
+    for (const count of [1, 3, 12]) {
+      const slice = labels.slice(0, count);
+      for (const scale of [1, 1.3, 1.5]) {
+        const room = 390;
+        const natural = slice.map(label => shortcutCapWidth(widerMeasure(label, scale), room));
+        const widths = shortcutWidths(slice, room, scale, widerMeasure);
+        assert.equal(widths.length, count);
+        const maxCap = room - 60;
+        for (let i = 0; i < count; i++) {
+          assert.ok(widths[i] >= 60 && widths[i] <= maxCap);
+          assert.ok(widths[i] >= natural[i], 'overflow expansion never shrinks below natural width');
+          const measured = widerMeasure(slice[i], scale);
+          if (measured + 28.5 <= maxCap) {
+            assert.ok(widths[i] - 26 - 1.5 >= measured, `clipped ${slice[i]} at scale ${scale}`);
+          }
         }
-        used += width + 6;
+        const total = natural.reduce((s, w) => s + w, 0) + 6 * (count - 1) + 16;
+        if (total <= room) {
+          assert.deepEqual(widths, natural, 'fitting rows must stay at natural width without stretching');
+        } else {
+          // Verify either a 0..32 extra peeks 30%..70% of the rightmost visible key, or natural fallback is used.
+          const extra = widths[0] - natural[0];
+          assert.ok(extra >= 0 && extra <= 32);
+          if (extra > 0) {
+            let x = 8;
+            let peeked = false;
+            for (const w of widths) {
+              const ratio = (room - x) / w;
+              if (ratio >= 0.3 && ratio <= 0.7) { peeked = true; break; }
+              x += w + 6;
+              if (x >= room) break;
+            }
+            assert.equal(peeked, true);
+          }
+        }
       }
     }
   }
+  // Very long labels cap at room - 60 so they ellipsize cleanly instead of scrolling.
+  const longWidths = shortcutWidths(['长'.repeat(24), '保存'], 390, 1.5, widerMeasure);
+  assert.equal(longWidths[0], 330);
+  assert.ok(longWidths[1] >= 60 && longWidths[1] <= 330);
 });
 
-test('a long first shortcut scrolls inside its key and leaves half the next one visible', () => {
-  for (const room of [200, 304]) {
-    for (const length of [12, 16]) {
-      for (const next of ['复制', '移'.repeat(16)]) {
-        const [first, second] = shortcutWidths(['长'.repeat(length), next, '保存'], room, 1.5);
-        assert.ok(first >= 60 && second >= 60);
-        assert.equal(first + 6 + second / 2, room);
-      }
-    }
-  }
+test('verticalShortcutCaption keeps <=4 CJK chars on one line, splits 5 as 2+3 and 6..8 as 4+rest, and preserves English', () => {
+  assert.equal(verticalShortcutCaption('保存'), '保存');
+  assert.equal(verticalShortcutCaption('全屏化'), '全屏化');
+  assert.equal(verticalShortcutCaption('切换应用'), '切换应用');
+  assert.equal(verticalShortcutCaption('锁定屏幕'), '锁定屏幕');
+  assert.equal(verticalShortcutCaption('聚焦搜索'), '聚焦搜索');
+  assert.equal(verticalShortcutCaption('任务管理器'), '任务\n管理器');
+  assert.equal(verticalShortcutCaption('截取选定区域'), '截取选定\n区域');
+  assert.equal(verticalShortcutCaption('截取整个大屏幕'), '截取整个\n大屏幕');
+  assert.equal(verticalShortcutCaption('重开关掉的标签页'), '重开关掉\n的标签页');
+  // When system font scale makes 4 chars too wide for one line, let ArkUI wrap naturally without forced breaks.
+  assert.equal(verticalShortcutCaption('截取选定区域', false), '截取选定区域');
+  assert.equal(verticalShortcutCaption('任务管理器', false), '任务管理器');
+  // English wraps by word naturally.
+  assert.equal(verticalShortcutCaption('Switch app'), 'Switch app');
+  assert.equal(verticalShortcutCaption('Capture a selection'), 'Capture a selection');
 });
 
 test('notices stay centered in the free area beside the toolbar, latency and open side panel', () => {

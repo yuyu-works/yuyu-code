@@ -21,9 +21,10 @@ function fixture(props = {}) {
     LengthMetrics: { vp: value => value },
     newShortcutId: () => 'u-' + (++serial).toString(36).padStart(8, '0'),
   };
+  const { DesktopShortcutFace } = load('components/DesktopShortcutFace.ets', shared);
   const { DesktopShortcutEditor } = load('components/DesktopShortcutEditor.ets', shared);
   const { DesktopShortcutSheet } = load('components/DesktopShortcutSheet.ets', {
-    ...shared, DesktopShortcutEditor,
+    ...shared, DesktopShortcutEditor, DesktopShortcutFace,
   });
   const sheet = open(DesktopShortcutSheet, {
     palette: DARK, language: 'zh-CN', os: 'mac', sheetHeight: 874, bottom: 34,
@@ -53,9 +54,9 @@ test('manage list splits At hand and Others, pins/unpins/reorders cleanly, and k
   const screen = textOn(sheet);
   assert.ok(screen.includes('放在手边'));
   assert.ok(screen.includes('其他'));
-  assert.ok(screen.includes('切换应用 ⌘⇥'));
-  assert.ok(screen.includes('截取选定区域 ⇧⌘4'));
-  assert.ok(screen.includes('复制 ⌘C'));
+  assert.ok(screen.includes('切换应用 mac-meta Tab'));
+  assert.ok(screen.includes('截取选定区域 mac-shift mac-meta 4'));
+  assert.ok(screen.includes('复制 mac-meta C'));
 
   // Pin Copy from Others -> appended to end of At hand
   const pinCopy = tagged('Stack', '放到手边，复制');
@@ -144,7 +145,7 @@ test('add sub-page covers all three tabs, Mac/Windows modifiers, auto-fill recog
     key: { code: 'KeyB', modifiers: ['shift', 'meta'] },
     hand: true,
   }]);
-  assert.ok(textOn(sheet).includes('恢复页面 ⇧⌘B'));
+  assert.ok(textOn(sheet).includes('恢复页面 mac-shift mac-meta B'));
 });
 
 test('edit sub-page updates custom in place, converts edited preset to custom + off, and deletes both', () => {
@@ -644,4 +645,42 @@ test('saving an untouched preset or custom shortcut does not invoke onEdit and r
   win.tagged('Row', '快捷键，开始菜单').onClick[0]();
   win.press('存好');
   assert.deepEqual(win.edits, []);
+});
+
+test('Manage list renders Mac icon faces and grabber, while Add/Edit hides grabber and centers preview box', () => {
+  const unnamed = { id: 'u-0az19t5k', key: { code: 'KeyT', modifiers: ['shift', 'meta'] }, hand: true };
+  const f = fixture({ language: 'zh-CN', os: 'mac', items: [{ id: 'switchApp', hand: true }, unnamed] });
+  const listText = textOn(f.sheet);
+  assert.ok(listText.includes('切换应用 mac-meta Tab'));
+  assert.ok(listText.includes('mac-shift mac-meta T'));
+  // Grabber bar is visible on Manage list
+  const grabberOnList = all(f.sheet, 'Column').find(c => c.width?.[0] === 36 && c.height?.[0] === 5);
+  assert.ok(grabberOnList);
+  assert.equal(grabberOnList.visibility?.[0], 'Visibility.Visible');
+  assert.equal(grabberOnList.backgroundColor?.[0], DARK.lineStrong);
+
+  // Open Add: grabber keeps its 36x5 slot (header doesn't jump) but is hidden & transparent
+  f.press('加一个');
+  const grabberInAdd = all(f.sheet, 'Column').find(c => c.width?.[0] === 36 && c.height?.[0] === 5);
+  assert.ok(grabberInAdd);
+  assert.equal(grabberInAdd.visibility?.[0], 'Visibility.Hidden');
+  assert.equal(grabberInAdd.backgroundColor?.[0], 'Color.Transparent');
+
+  // Empty preview box centers prompt vertically and horizontally at minHeight 104
+  const previewBox = all(f.sheet, 'Column').find(c => c.constraintSize?.[0]?.minHeight === 104);
+  assert.ok(previewBox);
+  assert.equal(previewBox.justifyContent?.[0], 'FlexAlign.Center');
+  assert.equal(previewBox.alignItems?.[0], 'HorizontalAlign.Center');
+
+  // Return to Manage and open Edit: grabber is hidden during Edit too
+  f.press('取消');
+  f.tagged('Row', '快捷键，切换应用').onClick[0]();
+  const grabberInEdit = all(f.sheet, 'Column').find(c => c.width?.[0] === 36 && c.height?.[0] === 5);
+  assert.equal(grabberInEdit.visibility?.[0], 'Visibility.Hidden');
+
+  // Windows Manage list uses plain text (no Mac icons)
+  const winSheet = fixture({ language: 'zh-CN', os: 'windows', items: [{ id: 'taskManager', hand: true }] });
+  const winText = textOn(winSheet.sheet);
+  assert.ok(winText.includes('任务管理器 Ctrl+Shift+Esc'));
+  assert.ok(!winText.includes('mac-'));
 });

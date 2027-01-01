@@ -15,6 +15,7 @@ import {
 } from '../yuyu/DesktopShortcutStrings';
 import { desktopControlsStrings, desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import type { DesktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
+import { DesktopShortcutFace } from './DesktopShortcutFace';
 import { showAppToast } from './ToastOverlay';
 import { YuyuIcon } from './YuyuIcon';
 
@@ -425,6 +426,29 @@ export struct RemoteDesktopPanel {
                 .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
                   this.pasteResult(result);
                 });
+            } else if (item.key !== undefined && !item.name) {
+              Stack() {
+                DesktopShortcutFace({
+                  language: this.language,
+                  os: this.shortcutOS,
+                  item: item,
+                  iconSize: 16,
+                  gap: 3,
+                  fontSize: 13.5,
+                  maxFontScale: 1.4,
+                  fontWeight: FontWeight.Medium,
+                  tint: this.palette.ink,
+                });
+              }
+              .constraintSize({ minWidth: 81, minHeight: 48 }).height(48).padding({ left: 13, right: 13 })
+              .borderRadius(12).backgroundColor(this.palette.raised)
+              .enabled(shortcutCanSend(item, this.shortcutOS, this.supportsLiteral))
+              .opacity(shortcutCanSend(item, this.shortcutOS, this.supportsLiteral) ? 1 : 0.4)
+              .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.6) }, disabled: { .opacity(0.4) } })
+              .accessibilityGroup(true).accessibilityText(desktopShortcutA11y(this.language, this.shortcutOS, item))
+              .onClick((): void => {
+                if (shortcutCanSend(item, this.shortcutOS, this.supportsLiteral)) this.onShortcut(item);
+              });
             } else {
               Text(desktopShortcutName(this.language, this.shortcutOS, item))
                 .constraintSize({ minWidth: 81, minHeight: 48 }).height(48).padding({ left: 13, right: 13 })

@@ -268,36 +268,73 @@ function placeHandShortcuts(plan: DesktopLayout, space: DesktopSpace): void {
   }
 }
 
-// Widen complete buttons just enough to show half of the next one. A long custom name can scroll
-// inside its own key without squeezing another key.
-export function shortcutWidths(labels: string[], room: number, textScale: number): number[] {
+export const DESKTOP_HAND_PAD: number = 8;
+export const DESKTOP_HAND_ITEM_GAP: number = 6;
+export const DESKTOP_HAND_CAP_PAD_H: number = 13;
+export const DESKTOP_HAND_CAP_BORDER: number = 0.75;
+export const DESKTOP_HAND_MIN_CAP: number = 60;
+
+export function shortcutCapWidth(contentWidth: number, room: number): number {
+  const maxCap = Math.max(DESKTOP_HAND_MIN_CAP, room - DESKTOP_HAND_MIN_CAP);
+  const natural = Math.ceil(contentWidth + DESKTOP_HAND_CAP_PAD_H * 2 + DESKTOP_HAND_CAP_BORDER * 2 + 1);
+  return Math.min(maxCap, Math.max(DESKTOP_HAND_MIN_CAP, natural));
+}
+
+// Keep natural widths when everything fits. When overflowing, add the smallest extra (0..32)
+// that leaves the rightmost visible key peeking 30%..70% past the edge.
+export function fitShortcutWidths(natural: number[], room: number): number[] {
+  if (natural.length === 0) return [];
+  const gap = DESKTOP_HAND_ITEM_GAP;
+  const pad = DESKTOP_HAND_PAD;
+  const maxCap = Math.max(DESKTOP_HAND_MIN_CAP, room - DESKTOP_HAND_MIN_CAP);
+  const clamped = natural.map((width: number): number =>
+    Math.min(maxCap, Math.max(DESKTOP_HAND_MIN_CAP, Math.ceil(width))));
+  let total = 0;
+  for (let i = 0; i < clamped.length; i++) total += clamped[i];
+  if (total + gap * (clamped.length - 1) + 2 * pad <= room) return clamped;
+  for (let extra = 0; extra <= 32; extra++) {
+    let x = pad;
+    for (let i = 0; i < clamped.length; i++) {
+      const width = Math.min(maxCap, clamped[i] + extra);
+      const ratio = (room - x) / width;
+      if (ratio >= 0.3 && ratio <= 0.7) {
+        return clamped.map((base: number): number => Math.min(maxCap, base + extra));
+      }
+      x += width + gap;
+      if (x >= room) break;
+    }
+  }
+  return clamped;
+}
+
+function estimateShortcutTextWidth(label: string, scale: number): number {
+  let ems = 0;
+  for (const ch of label) ems += /[a-z0-9 ]/.test(ch) ? 0.66 : 1;
+  return ems * 14 * scale;
+}
+
+export function shortcutWidths(
+  labels: string[],
+  room: number,
+  textScale: number,
+  measure?: (label: string, scale: number) => number,
+): number[] {
   if (labels.length === 0) return [];
   const scale = clamp(textScale, 1, 1.5);
-  const widths = labels.map((label: string): number => {
-    let ems = 0;
-    for (const ch of label) ems += /[a-z0-9 ]/.test(ch) ? 0.66 : 1;
-    return Math.max(60, Math.ceil(26 + ems * 14 * scale));
+  const natural = labels.map((label: string): number => {
+    const content = measure !== undefined ? measure(label, scale) : estimateShortcutTextWidth(label, scale);
+    return shortcutCapWidth(content, room);
   });
-  const total = widths.reduce((sum: number, value: number): number => sum + value + 6, -6);
-  if (total <= room) return widths;
-  if (widths.length > 1) {
-    widths[1] = Math.min(widths[1], Math.max(60, (room - 60 - 6) * 2));
-    widths[0] = Math.min(widths[0], Math.max(60, room - 6 - widths[1] / 2));
-  }
-  let used = 0;
-  let last = -1;
-  let extra = 0;
-  for (let i = 0; i < widths.length; i++) {
-    const remaining = room - used - widths[i] / 2;
-    if (remaining < 0) break;
-    last = i;
-    extra = remaining;
-    used += widths[i] + 6;
-  }
-  if (last > 0) {
-    for (let i = 0; i < last; i++) widths[i] += extra / last;
-  }
-  return widths;
+  return fitShortcutWidths(natural, room);
+}
+
+// Keep <= 4 CJK chars on one line when they fit; split 5 chars as 2+3 and 6..8 chars as 4+rest.
+export function verticalShortcutCaption(name: string, fitsFour: boolean = true): string {
+  if (!/^[㐀-鿿]+$/.test(name)) return name;
+  if (name.length <= 4 || !fitsFour) return name;
+  if (name.length === 5) return name.slice(0, 2) + '\n' + name.slice(2);
+  if (name.length <= 8) return name.slice(0, 4) + '\n' + name.slice(4);
+  return name;
 }
 
 // The top inset depends on whether the latency label is visible above the picture.

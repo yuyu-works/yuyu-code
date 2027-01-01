@@ -7,7 +7,7 @@ import {
 import type { RemoteDesktopModifier, RemoteDesktopShortcut, ShortcutDraft, ShortcutKey, ShortcutOS } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import {
-  desktopShortcutRecognizedName, desktopShortcutStrings,
+  desktopShortcutKeyFace, desktopShortcutRecognizedName, desktopShortcutStrings,
 } from '../yuyu/DesktopShortcutStrings';
 import type { DesktopShortcutStrings } from '../yuyu/DesktopShortcutStrings';
 import { TurnDots } from './TurnDots';
@@ -62,12 +62,6 @@ const OTHER_KEYS: string[] = [
   'Semicolon', 'Quote', 'Comma', 'Period', 'Slash',
 ];
 
-const PUNCTUATION_FACE = new Map<string, string>([
-  ['Backquote', '\u0060'], ['Minus', '-'], ['Equal', '='], ['BracketLeft', '['],
-  ['BracketRight', ']'], ['Backslash', '\\'], ['Semicolon', ';'], ['Quote', "'"],
-  ['Comma', ','], ['Period', '.'], ['Slash', '/'],
-]);
-
 function keyTabOf(code: string): number {
   if (!code || /^(Key[A-Z]|Digit[0-9])$/.test(code)) return 0;
   if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return 1;
@@ -114,7 +108,6 @@ export struct DesktopShortcutEditor {
 
   aboutToAppear(): void {
     this.active = true;
-    this.draftId = this.targetId && !isPresetFor(this.targetId, this.os) ? this.targetId : newShortcutId();
     if (this.initialCode === 'MetaLeft' && this.initialModifiers.length === 0) {
       this.code = '';
       this.modifiers = ['meta'];
@@ -126,6 +119,7 @@ export struct DesktopShortcutEditor {
     this.atHand = this.initialHand;
     this.nameEdited = this.initialNameEdited;
     this.tab = keyTabOf(this.code);
+    this.draftId = this.targetId && !isPresetFor(this.targetId, this.os) ? this.targetId : newShortcutId();
   }
 
   aboutToDisappear(): void {
@@ -171,26 +165,7 @@ export struct DesktopShortcutEditor {
   }
 
   private keyFace(code: string, spoken: boolean = false): string {
-    switch (code) {
-      case 'MetaLeft': return this.os === 'mac' ? '⌘' : 'Win';
-      case 'Space': return this.words().space;
-      case 'Escape': return 'Esc';
-      case 'Tab': return 'Tab';
-      case 'Enter': return this.words().enter;
-      case 'Backspace': return this.words().backspace;
-      case 'Delete': return this.words().deleteKey;
-      case 'ArrowUp': return spoken ? this.words().up : '↑';
-      case 'ArrowDown': return spoken ? this.words().down : '↓';
-      case 'ArrowLeft': return spoken ? this.words().left : '←';
-      case 'ArrowRight': return spoken ? this.words().right : '→';
-      case 'PageUp': return spoken ? 'Page Up' : 'PgUp';
-      case 'PageDown': return spoken ? 'Page Down' : 'PgDn';
-      default: {
-        const punct = PUNCTUATION_FACE.get(code);
-        if (punct !== undefined) return punct;
-        return code.replace(/^(Key|Digit)/, '');
-      }
-    }
+    return desktopShortcutKeyFace(this.language, this.os, code, spoken);
   }
 
   private setLabelQuietly(value: string): void {
@@ -336,38 +311,41 @@ export struct DesktopShortcutEditor {
   @Builder
   private Preview() {
     Column({ space: 6 }) {
-      Flex({
-        wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center, alignItems: ItemAlign.Center,
-        alignContent: FlexAlign.Center, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) },
-      }) {
+      Column() {
         if (!this.previewCode() && this.previewModifiers().length === 0) {
-          Text(this.words().pickKey).fontSize(14).fontColor(this.palette.ink3);
+          Text(this.words().pickKey).fontSize(14).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
         } else {
-          ForEach(this.previewModifiers(), (mod: RemoteDesktopModifier) => {
-            Stack() {
-              if (this.os === 'mac') {
-                YuyuIcon({ icon: 'mac-' + mod, iconSize: 26, tint: this.palette.ink });
-              } else {
-                Text(this.modText(mod)).fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+          Flex({
+            wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center, alignItems: ItemAlign.Center,
+            alignContent: FlexAlign.Center, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) },
+          }) {
+            ForEach(this.previewModifiers(), (mod: RemoteDesktopModifier) => {
+              Stack() {
+                if (this.os === 'mac') {
+                  YuyuIcon({ icon: 'mac-' + mod, iconSize: 26, tint: this.palette.ink });
+                } else {
+                  Text(this.modText(mod)).fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+                }
               }
+              .constraintSize({ minWidth: 56, minHeight: 56 }).padding({ left: 12, right: 12 })
+              .borderRadius(12).backgroundColor(this.palette.raised)
+              .border({ width: 0.75, color: this.palette.lineStrong })
+              .accessibilityLevel('no');
+            }, (mod: RemoteDesktopModifier): string => mod);
+            if (this.previewCode()) {
+              Stack() {
+                Text(this.keyFace(this.previewCode())).fontSize(24).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+              }
+              .constraintSize({ minWidth: 56, minHeight: 56 }).padding({ left: 12, right: 12 })
+              .borderRadius(12).backgroundColor(this.palette.raised)
+              .border({ width: 0.75, color: this.palette.lineStrong })
+              .accessibilityLevel('no');
             }
-            .constraintSize({ minWidth: 56, minHeight: 56 }).padding({ left: 12, right: 12 })
-            .borderRadius(12).backgroundColor(this.palette.raised)
-            .border({ width: 0.75, color: this.palette.lineStrong })
-            .accessibilityLevel('no');
-          }, (mod: RemoteDesktopModifier): string => mod);
-          if (this.previewCode()) {
-            Stack() {
-              Text(this.keyFace(this.previewCode())).fontSize(24).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
-            }
-            .constraintSize({ minWidth: 56, minHeight: 56 }).padding({ left: 12, right: 12 })
-            .borderRadius(12).backgroundColor(this.palette.raised)
-            .border({ width: 0.75, color: this.palette.lineStrong })
-            .accessibilityLevel('no');
-          }
+          }.width('100%');
         }
       }
       .width('100%').constraintSize({ minHeight: 104 }).padding(12)
+      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
       .borderRadius(16).backgroundColor(this.palette.hover)
       .border({ width: 0.75, color: this.palette.lineSubtle });
       if (this.isDuplicate()) {
