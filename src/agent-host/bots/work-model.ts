@@ -1,4 +1,4 @@
-import { isBotWorkModel, type Bot, type BotWorkModel } from '@shared/bots'
+import { isExternalBotSource, isBotWorkModel, type Bot, type BotWorkModel } from '@shared/bots'
 import {
   isPortableAgent,
   withLocalAgentChoice,
@@ -20,15 +20,29 @@ export function withOverrides(base: BotWorkModel, asked: Partial<BotWorkModel>):
 
 export function workModel(
   bot: Bot,
-  params: DispatchParams,
+  params: Pick<DispatchParams, 'source' | 'parentSessionId' | keyof BotWorkModel>,
   sessions: BotSessionBridge,
 ): BotWorkModel {
   if (bot.work) return withOverrides(bot.work, params)
-  const id = params.parentSessionId ?? params.source?.sessionId ?? bot.mainSessionId
-  const active = id && !params.source?.hostId ? sessions.workState?.(id) : null
+  // A mention or handoff identifies the sender, not the receiving Bot's chat.
+  const { source } = params
+  const id =
+    params.parentSessionId ??
+    (source && !source.hostId && (source.kind === 'main' || isExternalBotSource(source.kind))
+      ? source.sessionId
+      : undefined)
+  let active = id ? sessions.workState?.(id) : null
+  if (!active?.agentId && bot.mainSessionId && bot.mainSessionId !== id) {
+    active = sessions.workState?.(bot.mainSessionId)
+  }
   if (!active?.agentId) return withOverrides(bot, params)
+  const same = active.agentId === bot.agentId
   return withOverrides(
-    { agentId: active.agentId, model: active.model ?? null, effort: active.effort ?? null },
+    {
+      agentId: active.agentId,
+      model: active.model ?? (same ? bot.model : null),
+      effort: active.effort === undefined && same ? bot.effort : (active.effort ?? null),
+    },
     params,
   )
 }

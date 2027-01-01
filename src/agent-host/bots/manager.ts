@@ -6467,11 +6467,11 @@ export class BotManager {
           },
         )
       }
-      const targetModel = cleanText(targetBot.model)
+      const worker = workModel(targetBot, {}, this.deps.sessions)
       await this.assertUnattendedPlanQuota(
         targetBot,
-        targetBot.agentId,
-        targetModel,
+        worker.agentId,
+        worker.model,
         { kind: 'handoff', sessionId: sourceSessionId ?? '' },
         false,
         undefined,

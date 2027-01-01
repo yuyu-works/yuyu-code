@@ -587,6 +587,34 @@ describe('BotManager & BotTools', () => {
     expect(lists()).toHaveLength(2)
   })
 
+  it('keeps the saved model and effort only for the same dispatching agent', async () => {
+    const saved = { agentId: 'codex' as const, model: 'gpt-b', effort: 'medium' }
+    const bot = await manager.create({ name: 'Ops', handle: 'ops', ...saved })
+    sessions.bridge.workState = (id) => ({
+      agentId: id === 'same' ? 'codex' : 'claude-code',
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: null,
+      error: null,
+      workPending: false,
+    })
+    const dispatch = (id: string) =>
+      manager.dispatch({
+        botId: bot.id,
+        workspace: true,
+        targetHostId: null,
+        projectPath: '',
+        source: { kind: 'routine', sessionId: id },
+        title: id,
+        prompt: id,
+      })
+    expect(await dispatch('same')).toMatchObject(saved)
+    const other = await dispatch('other')
+    expect(other.agentId).toBe('claude-code')
+    expect(other.model).toBeNull()
+    expect(other.effort).toBeFalsy()
+  })
+
   it('records the dispatching chat or the chosen worker on each request', async () => {
     const bot = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'codex' })
     const active = { agentId: 'claude-code' as const, model: 'sonnet', effort: 'high' }
