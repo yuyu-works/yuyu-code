@@ -6,7 +6,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutineCardsModel.ts';
 import * as cards from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
 import * as routineText from '../main/ets/yuyu/YuyuRoutineText.ts';
-import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const HOUR = 3600000;
 const OFFSETS = { 'Asia/Tokyo': 9 * HOUR, 'Asia/Kolkata': 5.5 * HOUR, 'America/New_York': -5 * HOUR };
@@ -698,5 +698,212 @@ test('returning to a computer whose saved agent or project was removed falls bac
     assert.equal(page.projectPath, '/build');
     assert.equal(page.agentId, 'claude-code');
     assert.deepEqual(page.options, [{ id: 'model', value: 'claude-opus-4-6' }]);
+  }
+});
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+function retryForm(availableAgents, overrides = {}) {
+  const drafts = [];
+  const store = {
+    bots: [],
+    hosts: [
+      { id: 'tokyo', name: 'Tokyo', signal: 'connected' },
+      { id: 'york', name: 'York', signal: 'connected' },
+    ],
+    hostAgentsByHost: { york: [{ id: 'codex', name: 'Codex' }] },
+    hostProjectsByHost: {},
+    agentOptionsByHost: {},
+    selectedHostId: 'tokyo',
+    isHostConnected: id => store.hosts.some(h => h.id === id && h.signal === 'connected'),
+    hasCurrentBotList: () => false,
+    botById: () => undefined,
+    agentDisplayName: (_hostId, agentId) => ({ 'claude-code': 'Claude Code', codex: 'Codex' }[agentId] ?? agentId),
+    selectableModelChoices: () => [],
+    selectableEffortOption: () => undefined,
+    modelWordsFor: (_h, _a, raw) => kit.modelNameOnly(raw),
+    formatEffortChoiceLabel: (_h, _a, _m, raw) => raw,
+    routineZoneByHost: { tokyo: 'Asia/Tokyo', york: 'America/New_York' },
+    availableAgents,
+    createRoutine: async (hostId, draft) => { drafts.push([hostId, draft]); return { id: 'made' }; },
+    ...overrides,
+  };
+  const page = open(NewRoutinePage, { store, palette: {}, lang: 'en' });
+  return { page, store, drafts };
+}
+
+test('first agent-list failure shows error and Retry, disables Create, and retrying loads agents without clearing fields', async () => {
+  const calls = [];
+  const first = deferred();
+  const second = deferred();
+  const { page, store, drafts } = retryForm(hostId => {
+    calls.push(hostId);
+    return calls.length === 1 ? first.promise : second.promise;
+  });
+
+  // Still loading on initial connect: not treated as failed yet.
+  page.name = 'Morning digest';
+  page.prompt = 'Check nightly runs';
+  page.schedule = { kind: 'weekly', days: [1, 3, 5], time: '08:30' };
+  assert.deepEqual(calls, ['tokyo']);
+  assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+  assert.equal(page.canSubmit(), false);
+
+  // First load fails -> shows message and Retry in EN and ZH, Create stays disabled.
+  first.reject(new Error('timeout'));
+  await flush();
+  assert.match(textOn(page), /Couldn’t read agents.*Retry/);
+  assert.equal(page.canSubmit(), false);
+  assert.ok(!controls(page).some(c => c.label === 'Create'));
+  page.lang = 'zh-CN';
+  assert.match(textOn(page), /没读到智能体.*重试/);
+  page.lang = 'en';
+
+  // Tap Retry -> switches to loading state and cannot double-tap.
+  button(page, /^Retry$/).press();
+  assert.deepEqual(calls, ['tokyo', 'tokyo']);
+  assert.ok(!controls(page).some(c => c.label === 'Retry'));
+  assert.ok(all(page, 'TurnDots').length > 0);
+  page.retryAgents?.();
+  assert.deepEqual(calls, ['tokyo', 'tokyo']);
+
+  // Retry succeeds -> error disappears, first agent shown, Create enabled, filled fields intact.
+  const loaded = [{ id: 'claude-code', name: 'Claude Code' }, { id: 'codex', name: 'Codex' }];
+  store.hostAgentsByHost = { ...store.hostAgentsByHost, tokyo: loaded };
+  second.resolve(loaded);
+  await flush();
+  assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+  assert.match(textOn(page), /Agent Claude Code/);
+  assert.equal(page.canSubmit(), true);
+  assert.equal(page.name, 'Morning digest');
+  assert.equal(page.prompt, 'Check nightly runs');
+  assert.deepEqual(page.schedule, { kind: 'weekly', days: [1, 3, 5], time: '08:30' });
+  button(page, /^Create$/).press();
+  assert.equal(drafts[0][0], 'tokyo');
+  assert.equal(drafts[0][1].agentId, 'claude-code');
+  assert.equal(drafts[0][1].name, 'Morning digest');
+  assert.equal(drafts[0][1].prompt, 'Check nightly runs');
+  assert.deepEqual(drafts[0][1].schedule, { kind: 'weekly', days: [1, 3, 5], time: '08:30' });
+});
+
+test('switching computers clears previous failure, ignores late in-flight failure, and deduplicates concurrent reads', async () => {
+  // 1. After failure on Tokyo, switching to York does not show Tokyo’s failure.
+  {
+    const first = deferred();
+    const { page } = retryForm(() => first.promise);
+    page.prompt = 'Check';
+    first.reject(new Error('boom'));
+    await flush();
+    assert.match(textOn(page), /Couldn’t read agents.*Retry/);
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+    assert.match(textOn(page), /Agent Codex/);
+    assert.equal(page.canSubmit(), true);
+  }
+
+  // 2. Switching away mid-flight ignores a late failure on the old computer.
+  {
+    const pending = deferred();
+    const { page } = retryForm(() => pending.promise);
+    page.prompt = 'Check';
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    pending.reject(new Error('late'));
+    await flush();
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+    assert.equal(page.canSubmit(), true);
+  }
+
+  // 3. Returning while the same computer’s read is still in flight reuses it and still surfaces its failure.
+  {
+    const calls = [];
+    const pending = deferred();
+    const { page } = retryForm(hostId => {
+      calls.push(hostId);
+      return pending.promise;
+    });
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    button(page, /Computer /).press();
+    button(page, /^Tokyo$/).press();
+    assert.deepEqual(calls, ['tokyo']);
+    pending.reject(new Error('still failed'));
+    await flush();
+    assert.match(textOn(page), /Couldn’t read agents.*Retry/);
+  }
+
+  // 4. Closing the page discards a late failure.
+  {
+    const pending = deferred();
+    const { page } = retryForm(() => pending.promise);
+    page.aboutToDisappear?.();
+    pending.reject(new Error('closed'));
+    await flush();
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+  }
+});
+
+test('reconnect auto-retries once after failure and a late host list clears the failure', async () => {
+  // 1. Agents arriving on their own clear a prior failure.
+  {
+    const first = deferred();
+    const { page, store } = retryForm(() => first.promise);
+    page.prompt = 'Check';
+    first.reject(new Error('fail'));
+    await flush();
+    assert.match(textOn(page), /Couldn’t read agents.*Retry/);
+    store.hostAgentsByHost = { ...store.hostAgentsByHost, tokyo: [{ id: 'codex', name: 'Codex' }] };
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+    assert.match(textOn(page), /Agent Codex/);
+    assert.equal(page.canSubmit(), true);
+  }
+
+  // 2. Disconnecting and reconnecting triggers one automatic retry.
+  {
+    const calls = [];
+    const first = deferred();
+    const second = deferred();
+    const { page, store } = retryForm(hostId => {
+      calls.push(hostId);
+      return calls.length === 1 ? first.promise : second.promise;
+    });
+    page.prompt = 'Check';
+    first.reject(new Error('first fail'));
+    await flush();
+    assert.match(textOn(page), /Couldn’t read agents.*Retry/);
+
+    // Disconnect Tokyo.
+    store.hosts = [
+      { id: 'tokyo', name: 'Tokyo', signal: 'offline' },
+      { id: 'york', name: 'York', signal: 'connected' },
+    ];
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+
+    // Reconnect Tokyo -> auto-retries once, not failed while in flight.
+    store.hosts = [
+      { id: 'tokyo', name: 'Tokyo', signal: 'connected' },
+      { id: 'york', name: 'York', signal: 'connected' },
+    ];
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+    assert.deepEqual(calls, ['tokyo', 'tokyo']);
+
+    const loaded = [{ id: 'claude-code', name: 'Claude Code' }];
+    store.hostAgentsByHost = { ...store.hostAgentsByHost, tokyo: loaded };
+    second.resolve(loaded);
+    await flush();
+    assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
+    assert.match(textOn(page), /Agent Claude Code/);
+    assert.equal(page.canSubmit(), true);
   }
 });

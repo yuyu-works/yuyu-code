@@ -57,7 +57,7 @@ interface HostRoutineChoice {
 
 @Component
 export struct NewRoutinePage {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop template: RoutineExample | undefined = undefined;
   @Prop duplicateFrom: Routine | undefined = undefined;
   @Prop initialHostId: string = '';
@@ -83,10 +83,17 @@ export struct NewRoutinePage {
   @State saving: boolean = false;
   @State errorText: string = '';
   @State agentChanged: boolean = false;
+  @State agentsFailedHost: string = '';
+  @State agentsRetryingHost: string = '';
   private copiedDraft?: RoutineDraft;
   private copiedHostId?: string;
   private scopeChanged: boolean = false;
   private savedByHost: Map<string, HostRoutineChoice> = new Map();
+  private closed: boolean = false;
+  private loadingAgentsHost: string = '';
+  private agentsLoadSeq: number = 0;
+  private lastHostOnline: boolean = false;
+  private inFlightAgentReads: Map<string, Promise<LiveAgent[]>> = new Map();
 
   aboutToAppear(): void {
     const online = this.store.hosts.filter((h: HostSummary): boolean => h.signal === 'connected');
@@ -121,6 +128,106 @@ export struct NewRoutinePage {
     } else {
       this.agentId = defaultAgent;
     }
+    this.lastHostOnline = this.hostId.length > 0 && this.store.isHostConnected(this.hostId);
+    this.requestAgents(this.hostId, false);
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    this.invalidateAgentLoad();
+    this.inFlightAgentReads.clear();
+  }
+
+  private onStoreChanged(): void {
+    if (this.closed || this.hostId.length === 0) return;
+    const online = this.store.isHostConnected(this.hostId);
+    const wasOnline = this.lastHostOnline;
+    this.lastHostOnline = online;
+    const agents = this.store.hostAgentsByHost ? this.store.hostAgentsByHost[this.hostId] : undefined;
+    if (agents !== undefined) {
+      if (this.agentsFailedHost === this.hostId) this.agentsFailedHost = '';
+      if (this.loadingAgentsHost === this.hostId) this.loadingAgentsHost = '';
+      if (this.agentsRetryingHost === this.hostId) this.agentsRetryingHost = '';
+      return;
+    }
+    if (!online) {
+      this.invalidateAgentLoad(this.hostId);
+      return;
+    }
+    if (!wasOnline) {
+      this.requestAgents(this.hostId, false);
+    }
+  }
+
+  private invalidateAgentLoad(dropInFlightHost?: string): void {
+    this.agentsLoadSeq += 1;
+    this.loadingAgentsHost = '';
+    this.agentsRetryingHost = '';
+    this.agentsFailedHost = '';
+    if (dropInFlightHost !== undefined && dropInFlightHost.length > 0) {
+      this.inFlightAgentReads.delete(dropInFlightHost);
+    }
+  }
+
+  private requestAgents(hostId: string, manual: boolean): void {
+    if (this.closed || hostId.length === 0) return;
+    if (!this.store.isHostConnected(hostId)) return;
+    if (this.store.hostAgentsByHost && this.store.hostAgentsByHost[hostId] !== undefined) return;
+    if (typeof this.store.availableAgents !== 'function') return;
+    if (this.loadingAgentsHost === hostId) return;
+
+    const seq = ++this.agentsLoadSeq;
+    this.loadingAgentsHost = hostId;
+    if (this.agentsFailedHost === hostId) this.agentsFailedHost = '';
+    this.agentsRetryingHost = manual ? hostId : '';
+
+    let pending = this.inFlightAgentReads.get(hostId);
+    if (pending === undefined) {
+      pending = this.store.availableAgents(hostId);
+      this.inFlightAgentReads.set(hostId, pending);
+      const tracked = pending;
+      void tracked.then(
+        (): void => {
+          if (this.inFlightAgentReads.get(hostId) === tracked) {
+            this.inFlightAgentReads.delete(hostId);
+          }
+        },
+        (): void => {
+          if (this.inFlightAgentReads.get(hostId) === tracked) {
+            this.inFlightAgentReads.delete(hostId);
+          }
+        },
+      );
+    }
+
+    void pending.then(
+      (): void => {
+        if (this.closed || seq !== this.agentsLoadSeq || this.hostId !== hostId) return;
+        this.loadingAgentsHost = '';
+        this.agentsRetryingHost = '';
+        if (this.agentsFailedHost === hostId) this.agentsFailedHost = '';
+      },
+      (): void => {
+        if (this.closed || seq !== this.agentsLoadSeq || this.hostId !== hostId) return;
+        this.loadingAgentsHost = '';
+        this.agentsRetryingHost = '';
+        if (!this.store.isHostConnected(hostId)) return;
+        if (this.store.hostAgentsByHost && this.store.hostAgentsByHost[hostId] !== undefined) return;
+        this.agentsFailedHost = hostId;
+      },
+    );
+  }
+
+  private retryAgents(): void {
+    this.requestAgents(this.hostId, true);
+  }
+
+  private agentsLoadStatus(): 'idle' | 'retrying' | 'failed' {
+    if (this.hostId.length === 0 || !this.store.isHostConnected(this.hostId)) return 'idle';
+    if (this.store.hostAgentsByHost && this.store.hostAgentsByHost[this.hostId] !== undefined) return 'idle';
+    if (this.agentsRetryingHost === this.hostId) return 'retrying';
+    if (this.agentsFailedHost === this.hostId) return 'failed';
+    return 'idle';
   }
 
   private botGoneFor(hostId: string): boolean {
@@ -236,7 +343,9 @@ export struct NewRoutinePage {
         };
         this.savedByHost.set(this.hostId, current);
       }
+      this.invalidateAgentLoad();
       this.hostId = sel.hostId;
+      this.lastHostOnline = this.hostId.length > 0 && this.store.isHostConnected(this.hostId);
       const saved = this.savedByHost.get(sel.hostId);
       if (saved !== undefined) {
         const restored = this.restoreHostChoice(sel.hostId, saved);
@@ -250,6 +359,7 @@ export struct NewRoutinePage {
         this.options = sel.options.slice();
         this.agentChanged = false;
       }
+      this.requestAgents(this.hostId, false);
       return;
     }
     if (sel.runnerPicked) this.agentChanged = true;
@@ -450,6 +560,10 @@ export struct NewRoutinePage {
               agentId: this.selectedAgent().id,
               options: this.selectedAgent().options,
               noAgents: this.selectedAgent().state === 'empty',
+              agentsLoadStatus: this.agentsLoadStatus(),
+              onRetryAgents: (): void => {
+                this.retryAgents();
+              },
               botName: this.followingBotName(),
               botId: this.hostId === this.copiedHostId ? this.copiedDraft?.botId ?? '' : '',
               botGone: this.botGone(),
