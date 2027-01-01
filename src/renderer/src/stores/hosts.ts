@@ -339,10 +339,11 @@ export function useOtherHosts(): OtherHost[] {
   return useHostsStore(otherHosts)
 }
 
-/** Null until the pairing list is known. A disconnected computer can still be paired. */
-export function hostPaired(state: HostsStore, hostId: string | null): boolean | null {
+/** Null while waiting for the list, undefined when the device key could not be read. */
+export function hostPaired(state: HostsStore, hostId: string | null): boolean | null | undefined {
   if (hostId === null) return true
-  if (!state.status?.hosts || state.status.keyFailed) return null
+  if (state.status?.keyFailed) return undefined
+  if (!state.status?.hosts) return null
   return state.status.hosts.some((host) => host.id === hostId && !host.removed)
 }
 

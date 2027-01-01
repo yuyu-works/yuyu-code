@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { BotUnavailable } from '@renderer/features/bots/bot-unavailable'
 import { BotDispatchEntry } from '@renderer/features/session/entries/bot-dispatch-entry'
 import { SessionView } from '@renderer/features/session/session-view'
 import { openStepSession } from '@renderer/features/tasks/model'
@@ -117,6 +118,30 @@ describe('SessionView missing and unknown-host recovery (#11158)', () => {
       expect(sessionHost(id)).toBeNull()
     },
   )
+
+  it('stops waiting for the Bot pairing list when the device key fails', () => {
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({ status: { ...status, hosts: null } })
+    const { container } = render(
+      <TooltipProvider>
+        <BotUnavailable
+          hostId={HOST_A}
+          hostName="Box A"
+          offline={false}
+          hostLoading={false}
+          botsLoaded
+          retrying={false}
+          onRetry={() => {}}
+        />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    const kind = () =>
+      container.querySelector('[data-bot-unavailable]')?.getAttribute('data-bot-unavailable')
+    expect(kind()).toBe('loading')
+    act(() => useHostsStore.setState({ status: { ...status, hosts: null, keyFailed: true } }))
+    expect(kind()).toBe('unavailable')
+  })
 
   it('explains an unpaired session without probing another computer', async () => {
     render(
