@@ -7,7 +7,8 @@ import { setImmediate as settle } from 'node:timers/promises';
 import * as recoveryText from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
 import { localizeTurnFailedTitle } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, mountedComponent, mountedComponents, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, mountedComponents, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { AttachmentDraft, attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { hasUpdatableAgents, tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
@@ -3439,6 +3440,103 @@ test('covering a child form keeps its draft until its own route is removed', () 
   page.popRoute();
   page.onNavStackChanged();
   assert.equal(discarded, 1);
+});
+
+const { NewSubSessionPage } = load('pages/NewSubSessionPage.ets', { ...kit, attachmentsReady });
+
+function sendingChild(split) {
+  const { page, store, show, accountSession } = heldPages(['NewSubSessionPage'], split);
+  const answer = Promise.withResolvers();
+  const opened = [];
+  Object.assign(store, {
+    findSession: id => ({ id, agentId: 'agent' }), hostAgentsByHost: { a: [{ id: 'agent' }] },
+    agentOptionsByHost: { a: [] }, hostSignal: () => 'connected', isOfficialDisabled: () => false,
+    refreshHostAgents() {}, refreshHostModelProviders() {}, refreshAgentOptions: async () => true,
+    defaultProviderView: () => null, makeAttachmentDraft: (host, saved, changed) =>
+      new AttachmentDraft(host, saved, {}, changed),
+    sendOnce: () => answer.promise,
+    openSession(id) { opened.push(id); store.activeSessionId = id; },
+  });
+  page.openSubSessionPage('a/parent', 'newSubSession');
+  const route = page.topRoute();
+  const mount = () => open(NewSubSessionPage, show('NewSubSessionPage'));
+  const first = mount();
+  first.prompt = 'Build';
+  const sent = first.send();
+  assert.equal(first.starting, true);
+  first.aboutToDisappear();
+  page.openSessionInStack('b/other');
+  page.onNavStackChanged();
+  const back = () => { page.popRoute(); page.onNavStackChanged(); };
+  const finish = async () => { answer.resolve('a/child'); await sent; };
+  return { page, store, route, mount, back, finish, opened, accountSession };
+}
+
+test('a child sent before a notification opens after remounting the same pending form', async () => {
+  for (const split of [false, true]) {
+    const f = sendingChild(split);
+    f.back();
+    assert.equal(f.mount().starting, true);
+    await f.finish();
+    assert.equal(f.page.topRoute().sessionId, 'a/child');
+    assert.equal(f.store.activeSessionId, 'a/child');
+    assert.deepEqual(f.opened, ['b/other', 'a/child']);
+  }
+});
+
+test('a covered child receipt waits for its own route, including across unlock', async () => {
+  for (const locked of [false, true]) {
+    const f = sendingChild(false);
+    f.page.security.locked = locked;
+    await f.finish();
+    f.page.security.locked = false;
+    f.page.onSecurityChange();
+    assert.equal(f.store.activeSessionId, 'b/other');
+    assert.ok(f.page.navStack.includes(f.route));
+    f.back();
+    await settle();
+    f.page.onNavStackChanged();
+    assert.equal(f.page.topRoute().sessionId, 'a/child');
+    assert.equal(f.store.activeSessionId, 'a/child');
+    assert.deepEqual(f.opened, ['b/other', 'a/child']);
+  }
+});
+
+test('a remounted child submission still waits for unlock and respects a replacement draft', async () => {
+  for (const change of ['none', 'account', 'gone', 'draft', 'queue']) {
+    const f = sendingChild(true);
+    f.back();
+    const current = f.mount();
+    f.page.security.locked = true;
+    await f.finish();
+    assert.deepEqual(f.opened, ['b/other']);
+    if (change === 'account') f.accountSession.sessionGeneration++;
+    if (change === 'gone') f.back();
+    if (change === 'queue') current.form.draft = new AttachmentDraft('a', [], {}, () => {});
+    if (change === 'draft') {
+      f.page.childForms.delete(f.route.id);
+      f.mount().prompt = 'Another task';
+    }
+    f.page.security.locked = false;
+    f.page.onSecurityChange();
+    assert.equal(f.store.activeSessionId === 'a/child', change === 'none', change);
+    assert.equal(current.starting, false);
+  }
+});
+
+test('a child sent from a discarded or replaced shared form cannot open', async () => {
+  for (const change of ['gone', 'draft', 'account']) {
+    const f = sendingChild(false);
+    f.back();
+    if (change === 'gone') f.back();
+    if (change === 'account') f.accountSession.sessionGeneration++;
+    if (change === 'draft') f.page.childForms.delete(f.route.id);
+    const next = change === 'draft' ? f.mount() : undefined;
+    if (next) next.prompt = 'Keep me';
+    await f.finish();
+    assert.deepEqual(f.opened, ['b/other']);
+    if (next) assert.equal(next.prompt, 'Keep me');
+  }
 });
 
 test('a late child creation leaves a new draft mounted on the same route', () => {

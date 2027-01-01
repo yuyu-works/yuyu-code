@@ -20,6 +20,11 @@ import { sessionStrings } from '../theme/SessionStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 
+// A fresh identity for each send, even when retrying with the same upload queue.
+export interface SubSessionSubmission {
+  draft: AttachmentDraft;
+}
+
 // A route can outlive several ArkUI components. Keep the actual upload queue with it
 // so a file that finishes while covered is attached to the returning composer.
 export class SubSessionForm {
@@ -30,6 +35,7 @@ export class SubSessionForm {
   provider: SessionProviderView | null = null;
   draft?: AttachmentDraft;
   visit?: number;
+  submission?: SubSessionSubmission;
   starting: boolean = false;
   failure: string = '';
   keepRemoteAttachments: boolean = false;
@@ -58,7 +64,7 @@ export struct NewSubSessionPage {
   onVisit?: () => number;
   formForRoute?: (initial: SubSessionForm) => SubSessionForm;
   private form: SubSessionForm = new SubSessionForm();
-  onCreated: (id: string, visit?: number) => void = () => {};
+  onCreated: (id: string, visit?: number, submission?: SubSessionSubmission) => void = () => {};
   private visit?: number;
   @State private prompt: string = '';
   @State private selectedAgent: string = '';
@@ -312,6 +318,9 @@ export struct NewSubSessionPage {
     const draft = this.draft;
     if (!this.canStart() || !draft) return;
     const form = this.form;
+    if (form.discarded || form.starting || (this.onVisit && this.visit !== form.visit)) return;
+    const submission: SubSessionSubmission = { draft };
+    form.submission = submission;
     form.draft = draft;
     form.starting = true;
     form.prompt = this.prompt;
@@ -326,8 +335,7 @@ export struct NewSubSessionPage {
     const provider = this.providerArgForStart();
     const prompt = this.prompt;
     const created = this.onCreated;
-    // A retry on the same form owns a new receipt.
-    const visit = this.onVisit?.() ?? this.visit;
+    const visit = this.visit;
     try {
       const id = await this.store.sendOnce(
         hostId,
@@ -344,11 +352,12 @@ export struct NewSubSessionPage {
           requestId,
         ),
       );
+      draft.releaseTiles(draft.take());
+      if (form.discarded || form.submission !== submission || form.draft !== draft) return;
       form.keepRemoteAttachments = false;
       form.prompt = '';
-      draft.releaseTiles(draft.take());
       // The original route can still be underneath another page.
-      created(id, visit);
+      created(id, visit, submission);
     } catch (error) {
       const err = error instanceof Error ? error : new Error('Host request failed');
       if (mayHaveArrived(err)) form.keepRemoteAttachments = true;

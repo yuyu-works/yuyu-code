@@ -5399,6 +5399,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private prefetchTasksMeta(hostId: string, hostTasks: TaskSummary[]): void {
+    this.loadActiveStepRef(hostTasks);
     const live = hostTasks
       .filter((t: TaskSummary): boolean => t.archivedAt === undefined)
       .slice()
@@ -5411,6 +5412,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         void this.loadTaskSessions(hostId, task.id);
       }
     }
+  }
+
+  // A direct snapshot carries origin but no task reference. Ask for the owning
+  // summary even when the open step falls outside the recent tasks above.
+  private loadActiveStepRef(tasks: TaskSummary[]): void {
+    const session = this.activeSummary;
+    if (!session || session.origin !== 'task' || session.task !== undefined) return;
+    const task = tasks.find((t: TaskSummary): boolean => t.hostId === session.hostId && t.archivedAt === undefined &&
+      t.steps.some((step: TaskStepSummary): boolean => step.sessionId !== undefined &&
+        t.hostId + '/' + step.sessionId === session.id));
+    if (task) void this.loadTaskSessions(task.hostId, task.id);
   }
 
   private hasMissingTaskSessions(hostId: string, task: TaskSummary): boolean {
@@ -5474,6 +5486,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.saveListsToCache(task.hostId);
     if (task.archivedAt === undefined && this.hasMissingTaskSessions(task.hostId, task)) {
       void this.loadTaskSessions(task.hostId, task.id);
+    } else {
+      this.loadActiveStepRef([task]);
     }
   }
 
@@ -5843,6 +5857,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return res.taskView;
     }
     throw new Error('Missing task view');
+  }
+
+  // HostSessions publishes the read before this resumes. Keep its connection guard through the queued write.
+  async checkStepHold(hostId: string, taskId: string,
+    current: (view?: TaskViewSummary) => boolean): Promise<() => boolean> {
+    const client = this.requireHostClient(hostId);
+    const mine = this.hostWriteGuard(hostId);
+    const allowed = (): boolean => mine() && current();
+    const view = (await client.call(client.wire.getTask(taskId), undefined, allowed, 'noReplay')).taskView;
+    if (!view) throw new Error('Missing task view');
+    return mine() && current(view) ? allowed : (): boolean => false;
   }
 
   async retryTaskStep(hostId: string, taskId: string, stepId: string, note?: string,
@@ -10731,7 +10756,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private syncSelection(): void {
     const id = this.activeSessionId;
+    const previous = this.activeSummary;
     this.activeSummary = id === null ? undefined : this.findSession(id);
+    if (this.activeSummary?.origin === 'task' &&
+      (previous?.id !== id || previous?.origin !== 'task' || previous?.task !== undefined)) {
+      this.loadActiveStepRef(this.tasks);
+    }
     const hostId = this.activeSummary?.hostId ??
       (id !== null && id.indexOf('/') > 0 ? id.substring(0, id.indexOf('/')) : undefined);
     this.activeHost = hostId === undefined ? undefined : this.hosts.find((host: HostSummary): boolean => host.id === hostId);
