@@ -42,7 +42,12 @@ import { useNow } from '@renderer/lib/use-now'
 import { useHostName } from '@renderer/stores/window-host'
 import { OverviewAwayCard } from './overview-away-card'
 import { OverviewDetailPane } from './overview-detail-pane'
-import { sameOverviewRound, useStoppingKeys } from './overview-round'
+import {
+  formatOverviewRowTime,
+  sameOverviewRound,
+  useStoppingKeys,
+  type OverviewRowTimeLabels,
+} from './overview-round'
 import { useOverviewInboxModel } from './overview-inbox-model'
 import { OverviewInboxView } from './overview-inbox-view'
 import {
@@ -52,7 +57,7 @@ import {
   type OverviewWorkItem,
 } from './overview-model'
 import { OverviewNoticeActions } from './overview-notice-actions'
-import { formatOverviewRowTime, OverviewRow, type OverviewRowTimeLabels } from './overview-row'
+import { OverviewRow } from './overview-row'
 import { OverviewStopDialog } from './overview-stop-dialog'
 import { useOverviewUiStore, type OverviewFilterKind, type OverviewTab } from './overview-store'
 
@@ -615,10 +620,21 @@ export default function OverviewPage() {
                           {!shut &&
                             group.items.map((item, idx) => {
                               const picked = pickMode && pickedSet.has(item.key)
+                              const prev = idx > 0 ? group.items[idx - 1]! : null
+                              const prevHasOpenSubs =
+                                prev !== null &&
+                                Boolean(expandedSubs[prev.key]) &&
+                                prev.subsessions.length > 0
+                              const selfHasOpenSubs =
+                                Boolean(expandedSubs[item.key]) && item.subsessions.length > 0
                               const pickPrev =
-                                picked && idx > 0 && pickedSet.has(group.items[idx - 1]!.key)
+                                picked &&
+                                prev !== null &&
+                                !prevHasOpenSubs &&
+                                pickedSet.has(prev.key)
                               const pickNext =
                                 picked &&
+                                !selfHasOpenSubs &&
                                 idx + 1 < group.items.length &&
                                 pickedSet.has(group.items[idx + 1]!.key)
                               return (
@@ -682,10 +698,21 @@ export default function OverviewPage() {
                         {idleExpanded &&
                           model.idleSessions.map((item, idx) => {
                             const picked = pickMode && pickedSet.has(item.key)
+                            const prev = idx > 0 ? model.idleSessions[idx - 1]! : null
+                            const prevHasOpenSubs =
+                              prev !== null &&
+                              Boolean(expandedSubs[prev.key]) &&
+                              prev.subsessions.length > 0
+                            const selfHasOpenSubs =
+                              Boolean(expandedSubs[item.key]) && item.subsessions.length > 0
                             const pickPrev =
-                              picked && idx > 0 && pickedSet.has(model.idleSessions[idx - 1]!.key)
+                              picked &&
+                              prev !== null &&
+                              !prevHasOpenSubs &&
+                              pickedSet.has(prev.key)
                             const pickNext =
                               picked &&
+                              !selfHasOpenSubs &&
                               idx + 1 < model.idleSessions.length &&
                               pickedSet.has(model.idleSessions[idx + 1]!.key)
                             return (

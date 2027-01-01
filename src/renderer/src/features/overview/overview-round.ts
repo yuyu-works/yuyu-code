@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { sameTaskRound } from '@renderer/features/tasks/same-task-round'
+import { formatInboxTime } from '@renderer/features/inbox/time-format'
 import { host, taskHost } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -49,4 +50,33 @@ export function sameOverviewRound(item: OverviewWorkItem): boolean {
     return shown.turnStartedAt === live.turnStartedAt
   }
   return shown.lastTurn?.endedAt === live.lastTurn?.endedAt && shown.userTurnAt === live.userTurnAt
+}
+
+const MINUTE_MS = 60_000
+const HOUR_MS = 60 * MINUTE_MS
+const DAY_MS = 24 * HOUR_MS
+
+export interface OverviewRowTimeLabels {
+  justNow: string
+  minutes: (count: number) => string
+  hours: (count: number) => string
+}
+
+export function formatOverviewRowTime(
+  at: number,
+  locale: string,
+  now: number,
+  preferClock: boolean,
+  labels: OverviewRowTimeLabels,
+): string {
+  if (!Number.isFinite(at) || at <= 0) return ''
+  const diff = now - at
+  if (preferClock || diff < 0 || diff >= DAY_MS) {
+    return formatInboxTime(at, locale, now)
+  }
+  if (diff < MINUTE_MS) return labels.justNow
+  if (diff < HOUR_MS) {
+    return labels.minutes(Math.max(1, Math.round(diff / MINUTE_MS)))
+  }
+  return labels.hours(Math.max(1, Math.round(diff / HOUR_MS)))
 }
