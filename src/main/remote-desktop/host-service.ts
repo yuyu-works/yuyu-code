@@ -2421,14 +2421,16 @@ export class RemoteDesktopHostService {
         if (!clipboard) return
         const came = clipboard.receive(parsed, image)
         if (!came) return
-        const enqueue = () =>
-          clipboard.enqueue(() => this.handleClipboardText(viewer, came, current))
-        const work = (image ? image.enqueueText(came.paste, enqueue) : enqueue()).catch(
-          (error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`),
+        const write = () => clipboard.enqueue(() => this.handleClipboardText(viewer, came, current))
+        const queued = image?.enqueueText(came.paste, write) ?? target.late?.then(write) ?? write()
+        const work = queued.catch((error: unknown) =>
+          this.log.warn(`Could not paste: ${(error as Error).message}`),
         )
         this.clipboardWork = work
+        if (image || target.late) target.late = work
         if (!image || came.paste) target.paste = work
         await work
+        if (target.late === work) target.late = undefined
         if (target.paste === work) target.paste = undefined
         if (this.clipboardWork === work) this.clipboardWork = null
         break

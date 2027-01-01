@@ -715,6 +715,40 @@ describe('input following an image paste', () => {
     },
   )
 
+  it.each([false, true])(
+    'distinguishes sync between pictures from a local copy (copied: %s)',
+    async (copied) => {
+      const h = await ready()
+      const writing = Promise.withResolvers<void>()
+      h.clipboard.write = async () => {
+        await writing.promise
+        h.changed()
+      }
+      h.send({ type: 'input', event: meta })
+      const first = await h.image()
+      h.send(clipboardParts(1, 'sync')[0]!)
+      first()
+      await advance(100)
+      expect(h.inputs()).toEqual([meta, paste])
+      const second = h.png.slice()
+      second[40]++
+      const id = h.offer(imageInfo(second), second.length)
+      await advance(100)
+      // The second picture needs the sync's clipboard stamp. Key-up only needs the first paste.
+      h.send({ type: 'input', event: release })
+      expect(h.inputs()).toEqual([meta, paste, release])
+      h.send({ type: 'input', event: ENTER })
+      writing.resolve()
+      await advance()
+      expect(h.clip.written.at(-1)).toEqual(clipFrame(2, id))
+      if (copied) h.changed()
+      h.clip.push(clipFrame(3, id, 0, second))
+      await advance(450)
+      expect(h.images).toEqual(copied ? [h.png] : [h.png, second])
+      expect(h.inputs()).toEqual([meta, paste, release, ...(copied ? [] : [paste, ENTER])])
+    },
+  )
+
   it('keeps an image 15 ms after text behind the preceding paste', async () => {
     const h = await ready()
     const writing = Promise.withResolvers<void>()

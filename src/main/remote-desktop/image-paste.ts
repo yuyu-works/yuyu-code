@@ -2,6 +2,11 @@ import type { RemoteDesktopInputEvent } from '@shared/remote-desktop'
 import { IMAGE_PASTE_WAIT_MS } from '@shared/remote-desktop-clip'
 import type { ViewerRecord } from './host-viewer'
 
+// Snapshot only earlier writes. A later sync can itself be waiting for this image.
+function beforeImage({ paste, late }: ViewerRecord['inputTarget']): Promise<unknown> | undefined {
+  return paste && late && paste !== late ? Promise.all([paste, late]) : (paste ?? late)
+}
+
 /** A marker occupies the same place in input order as a text paste. The bytes arrive
  * independently, so waiting for them on the clipboard writer would block the write itself. */
 export class ImagePaste {
@@ -17,7 +22,7 @@ export class ImagePaste {
   private focus?: number
   private previous?: ImagePaste
   private preceding?: Promise<void>
-  before?: Promise<void>
+  before?: Promise<unknown>
   pressed = false
 
   constructor(
@@ -25,7 +30,7 @@ export class ImagePaste {
     private readonly remove: () => void,
   ) {
     // The offer can arrive before queued pointer moves let us attach to the input.
-    this.before = input.paste
+    this.before = beforeImage(input)
   }
 
   attach(focus: () => number): void {
@@ -33,15 +38,16 @@ export class ImagePaste {
     const input = this.input
     this.previous = input.image
     if (this.previous?.declined) this.previous.finish(false)
-    this.before = this.preceding = input.paste
+    this.before = beforeImage(input)
+    this.preceding = input.paste
     const aim = () => {
       this.preceding = undefined
       if (this.previous?.failed) this.failed = true
       this.previous = undefined
       this.focus = focus()
     }
-    if (this.before)
-      input.paste = this.before.then(() => {
+    if (this.preceding)
+      input.paste = this.preceding.then(() => {
         aim()
         return this.result.promise
       })

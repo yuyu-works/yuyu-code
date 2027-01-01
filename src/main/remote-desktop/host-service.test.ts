@@ -11281,6 +11281,86 @@ describe('input and cursor copies across the desktop bridge', () => {
     },
   )
 
+  function recordShortcuts(s: Awaited<ReturnType<typeof setup>>) {
+    // Text uses node:timers/promises while the image uses a global timer.
+    vi.useFakeTimers({ fakeNodeBuiltins: true })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const sent: [number, string | undefined][] = []
+    const send = s.capture.sendControl.bind(s.capture)
+    const start = Date.now()
+    s.capture.sendControl = (message) => {
+      if (message.type === 'input' && message.event.kind === 'key') {
+        const { code } = message.event
+        sent.push([Date.now() - start, code === 'KeyV' ? s.held.last : code])
+      }
+      return send(message)
+    }
+    s.paste.resolve()
+    return sent
+  }
+
+  it.each([
+    [0, 'paste'],
+    [60, 'paste'],
+    [199, 'paste'],
+    [60, 'cancel'],
+    [60, 'sync'],
+  ] as const)('keeps the third text behind both captions at +%i ms (%s)', async (offset, mode) => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    const sent = recordShortcuts(s)
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.advanceTimersByTimeAsync(400)
+    await hold.stopped
+    await s.client.paste('A', true)
+    await s.client.paste('B', true)
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    const cancel = mode === 'cancel'
+    if (cancel) s.viewer.write({ type: 'clipboard.cancel' })
+    else hold.resume()
+    await vi.advanceTimersByTimeAsync(cancel ? 0 : 200)
+    expect(sent.at(-1)).toEqual([cancel ? 400 : 600, 'A'])
+    await vi.advanceTimersByTimeAsync(offset)
+    if (mode === 'sync') {
+      s.local.text = 'C'
+      await s.client.offer()
+    } else await s.client.paste('C', true)
+    s.viewer.write(key)
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    await vi.advanceTimersByTimeAsync(650)
+    expect(sent.map(([, value]) => value)).toEqual([
+      ...(cancel ? [] : ['image']),
+      'A',
+      'B',
+      ...(mode === 'sync' ? [] : ['C']),
+      'Enter',
+    ])
+    expect(s.held.last).toBe('C')
+    hold.resume()
+    await hold.drain()
+  })
+
+  it('keeps ordinary keys immediate and plain text pastes 200 ms apart', async () => {
+    const s = await setup()
+    const sent = recordShortcuts(s)
+    s.viewer.write(key)
+    expect(sent).toEqual([[0, 'Enter']])
+    const reserve = vi.spyOn(s.service['clipboard']!, 'enqueue')
+    s.viewer.write({ ...pasteText, text: 'A' })
+    s.viewer.write({ ...pasteText, id: 2, text: 'B' })
+    expect(reserve).toHaveBeenCalledTimes(2)
+    s.viewer.write(key)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(sent).toEqual([
+      [0, 'Enter'],
+      [0, 'A'],
+      [200, 'B'],
+      [400, 'Enter'],
+    ])
+  })
+
   it('serializes a slow host image with a subsequent text paste', async () => {
     const s = await setup()
     const started = Promise.withResolvers<void>(),
