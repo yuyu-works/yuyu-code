@@ -2,7 +2,6 @@
 // empty isolated workspace); its chats, requests and webhook calls live in the Bots' database.
 
 import { BotSettingsFiles } from './settings-files'
-import { parseDeliveryRechecks, type StoredDeliveryRecheckEntry } from './delivery-recheck'
 import messages from '@shared/message-templates.json'
 import { createHash } from 'node:crypto'
 import { constants as fsConstants, type Dirent, type Stats } from 'node:fs'
@@ -399,7 +398,6 @@ export interface BotRuntimeState {
   siblingOpeningTurns: string[]
   /** Requests whose worktree is cleaned up once nothing holds it any more. */
   heldCleanups: string[]
-  deliveryRechecks?: Record<string, StoredDeliveryRecheckEntry>
 }
 
 export function emptyBotRuntimeState(): BotRuntimeState {
@@ -448,10 +446,13 @@ function botKeyed<T>(value: unknown, parse: (item: unknown) => T | null): Record
 function parseSlot(raw: unknown): BotMainTurnSlot | null {
   if (!isRecord(raw)) return null
   if (raw.kind === 'other') return { kind: 'other' }
-  return (raw.kind === 'handoff_initial' || raw.kind === 'handoff_summary') &&
+  if (
+    (raw.kind === 'handoff_initial' || raw.kind === 'handoff_summary') &&
     typeof raw.handoffId === 'string'
-    ? { kind: raw.kind, handoffId: raw.handoffId }
-    : null
+  ) {
+    return { kind: raw.kind, handoffId: raw.handoffId }
+  }
+  return null
 }
 
 function parseChannelReply(raw: unknown): BotStoredChannelReply | null {
@@ -573,8 +574,6 @@ function parseRuntime(raw: unknown): BotRuntimeState {
   }
   state.siblingOpeningTurns = stringList(raw.siblingOpeningTurns)
   state.heldCleanups = stringList(raw.heldCleanups)
-  const rechecks = parseDeliveryRechecks(raw.deliveryRechecks)
-  if (rechecks) state.deliveryRechecks = rechecks
   return state
 }
 

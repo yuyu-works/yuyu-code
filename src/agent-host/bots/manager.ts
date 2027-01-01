@@ -496,6 +496,7 @@ import {
   WAIT_HOST_MS,
   HANDOVER_END_MS,
   WAITING_HOST_RECONCILE_MS,
+  DELIVERY_PROJECT_RECHECK_COOLDOWN_MS,
   REMOTE_PERMISSION_RECHECK_MS,
   REMOTE_PERMISSION_RETRY_MS,
   REPORT_DEBOUNCE_MS,
@@ -931,8 +932,10 @@ export class BotManager {
     string,
     { failures: number; nextRetryAt: number; stopped: boolean }
   >()
-  /** Projects whose deliveries are being rechecked; true when asked again meanwhile. */
-  private readonly deliveryRechecks = new Map<string, boolean>()
+  /** Projects whose deliveries are currently being rechecked. */
+  private readonly deliveryRechecks = new Set<string>()
+  /** Next timestamp a per-(host, project) turn-end sibling recheck may run. */
+  private readonly deliveryRecheckCooldowns = new Map<string, number>()
   private readonly lastWorkTurnEndedAt = new Map<string, number>()
   /** Work can give up one slot with several independent permission requests still open. */
   private readonly heldAnswers = new HeldWorkAnswers()
@@ -1139,7 +1142,6 @@ export class BotManager {
       autoArchivingWork: this.autoArchivingWork,
       cleanedUndeliveredWorktrees: this.cleanedUndeliveredWorktrees,
       deliveryCleanupFailures: this.deliveryCleanupFailures,
-      deliveryRechecks: this.deliveryRechecks,
       lastWorkTurnEndedAt: this.lastWorkTurnEndedAt,
       goesOn: (request) => this.goesOn(request),
       isSessionUnreadable: (request) => this.isSessionUnreadable(request),
@@ -1934,13 +1936,11 @@ export class BotManager {
       this.siblingOpeningTurns.add(sessionId)
     }
     this.deliveryActions.heldCleanups.restore(runtime.heldCleanups)
-    this.deliveryActions.restoreRechecks(runtime.deliveryRechecks)
   }
 
   private runtimeSnapshot(): BotRuntimeState {
     const byBot = <T, U>(map: Map<string, T>, pick: (value: T) => U): Record<string, U> =>
       Object.fromEntries([...map.entries()].map(([key, value]) => [key, pick(value)]))
-    const deliveryRechecks = this.deliveryActions.snapshotRechecks()
     return {
       pendingReports: byBot(this.pendingReports, (items) => items.map((r) => r.id)),
       unattendedRounds: byBot(this.unattendedRounds, (n) => n),
@@ -1958,7 +1958,6 @@ export class BotManager {
       siblingBriefs: byBot(this.siblingBriefs, (value) => ({ ...value })),
       siblingOpeningTurns: [...this.siblingOpeningTurns],
       heldCleanups: this.deliveryActions.heldCleanups.snapshot(),
-      ...(Object.keys(deliveryRechecks).length > 0 ? { deliveryRechecks } : {}),
     }
   }
 
@@ -2065,9 +2064,12 @@ export class BotManager {
     this.deliverySweepTimer = null
     if (this.finishedWorkTimer) clearTimeout(this.finishedWorkTimer)
     this.finishedWorkTimer = null
+    this.deliveryActions.clearRetryState()
     this.deliveryActions.heldCleanups.stop()
     this.deliveryTriage.clearAll()
     this.targets.invalidateRemoteTargets()
+    this.deliveryCleanupFailures.clear()
+    this.deliveryRecheckCooldowns.clear()
     this.finishingRequests.clear()
     this.reportingRequests.clear()
     this.autoArchivingWork.clear()
@@ -2097,8 +2099,6 @@ export class BotManager {
     if (flushRuntime) {
       void this.saveRuntimeNow({ force: true, webhookDeliveries: olderCalls })
     }
-    this.deliveryActions.clearRetryState()
-    this.deliveryCleanupFailures.clear()
     this.pendingReports.clear()
     this.channelReplies.clear()
     this.temporaryGrants.clear()
@@ -7452,7 +7452,7 @@ export class BotManager {
         this.heldAnswers.delete(reqId)
         this.pendingRework.delete(reqId)
         this.wakeBoundaries.delete(reqId)
-        this.deliveryActions.forgetRequest(reqId)
+        this.deliveryCleanupFailures.delete(reqId)
         this.requests.delete(reqId)
       }
     }
@@ -14199,7 +14199,6 @@ export class BotManager {
     this.wakeBoundaries.delete(request.id)
     this.lastWaitingProbeFailure.delete(request.id)
     this.cleanedUndeliveredWorktrees.delete(request.id)
-    this.deliveryActions.resetRequest(request.id)
     this.releaseStartupAutoResumeSlot(request.id)
     delete request.delivery
     delete request.worktreeBase
@@ -14703,7 +14702,7 @@ export class BotManager {
   async retryPending(requestId: string): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([requestId])
-    this.deliveryActions.resetRequest(requestId)
+    this.deliveryCleanupFailures.delete(requestId)
     const request = this.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
     if (request.pendingRemoteStop) await this.remoteReconciler.ensureSaved()
@@ -15550,7 +15549,6 @@ export class BotManager {
     }
     this.lastWaitingProbeFailure.delete(request.id)
     this.cleanedUndeliveredWorktrees.delete(request.id)
-    this.deliveryActions.resetRequest(request.id)
     this.releaseStartupAutoResumeSlot(request.id)
 
     const wasRunningUnarchived =
@@ -16379,7 +16377,6 @@ export class BotManager {
     this.reportingRequests.delete(req.id)
     this.autoArchivingWork.delete(req.id)
     this.cleanedUndeliveredWorktrees.delete(req.id)
-    this.deliveryActions.forgetRequest(req.id)
     this.lastWorkTurnEndedAt.delete(req.id)
     this.requests.delete(req.id)
     return releasedStartupSlot
@@ -20281,7 +20278,6 @@ export class BotManager {
           this.knownTurnEnd(request) ?? (request.targetHostId === null ? request.endedAt : null)
         if (prevEnded === null || update.lastTurnEndedAt > prevEnded) {
           this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
-          this.deliveryActions.resetRequest(request.id)
           if (
             request.delivery &&
             request.delivery.cleanedAt === undefined &&
@@ -20778,7 +20774,6 @@ export class BotManager {
       this.syncMainDispatchCard(bot, request)
       if (request.delivery) this.syncDeliveryCard(bot, request)
       this.emitRequest(request)
-      this.deliveryActions.resetRequest(request.id)
       if (request.delivery) void this.deliveryActions.cleanUpDelivery(request)
       else if (request.worktree) {
         void this.deliveryActions.cleanUpUndelivered(
@@ -21024,7 +21019,6 @@ export class BotManager {
     const delivery = deliveryFromReport(previous, report, change, this.now(), fallbackBase)
     if (delivery.base && !request.worktreeBase) request.worktreeBase = delivery.base
     request.delivery = delivery
-    this.deliveryActions.resetRequest(request.id)
     this.deliveryTriage.clear(request.id)
     this.touchRequest(request)
     this.workStall.syncWorkStallMonitor(request, { deliveryReported: true })
@@ -21137,7 +21131,6 @@ export class BotManager {
       ...(prior?.stoppedAt !== undefined ? { stoppedAt: prior.stoppedAt } : {}),
       ...(keepTriaging ? { triaging: true as const } : {}),
     }
-    this.deliveryActions.resetRequest(latest.id)
     if (resolvedBase && !latest.worktreeBase) latest.worktreeBase = resolvedBase
     this.touchRequest(latest)
     await this.persistRequests()
@@ -21205,8 +21198,7 @@ export class BotManager {
       ) {
         return 'gone'
       }
-      options.onRemoteFailure?.(answer)
-      if (answer.code !== 'not_found' && answer.code !== 'outdated') options.onUnread?.()
+      options.onUnread?.(answer.code)
       return 'kept'
     }
     const refused = refusalOf(answer.data)
@@ -21218,24 +21210,36 @@ export class BotManager {
     return 'kept'
   }
 
-  /** Coalesced, throttled recheck of other uncleaned deliveries in the same project. */
-  private recheckProjectDeliveries(
+  /**
+   * Local recheck of other due uncleaned deliveries in the same project, coalesced and cooled
+   * down per (host, project).
+   */
+  private async recheckProjectDeliveries(
     projectPath: string,
     targetHostId: string | null,
     excludeRequestId?: string,
   ): Promise<void> {
-    return this.deliveryActions.recheckProjectDeliveries(
-      projectPath,
-      targetHostId,
-      excludeRequestId,
-    )
-  }
-
-  /** Immediately checks one delivery regardless of backoff. */
-  async recheckDelivery(requestId: string): Promise<BotRequest | null> {
-    await this.load()
-    await this.requests.recall([requestId])
-    return this.deliveryActions.recheckDelivery(requestId, { fresh: true })
+    if (this.disposed || !projectPath) return
+    const key = `${targetHostId ?? ''}\0${pathKey(projectPath, this.deps.platform)}`
+    if (
+      this.deliveryRechecks.has(key) ||
+      this.now() < (this.deliveryRecheckCooldowns.get(key) ?? 0)
+    ) {
+      return
+    }
+    this.deliveryRechecks.add(key)
+    try {
+      const checked = await this.deliveryActions.recheckProjectDeliveriesOnce(
+        projectPath,
+        targetHostId,
+        excludeRequestId,
+      )
+      if (checked && !this.disposed) {
+        this.deliveryRecheckCooldowns.set(key, this.now() + DELIVERY_PROJECT_RECHECK_COOLDOWN_MS)
+      }
+    } finally {
+      this.deliveryRechecks.delete(key)
+    }
   }
 
   /** Tells a work session on another computer what the user answered on its delivery card. */

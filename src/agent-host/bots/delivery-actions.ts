@@ -43,20 +43,19 @@ import type {
 } from './manager-state'
 import type { BotManagerDeps } from './manager-deps'
 import {
+  DELIVERY_RECHECK_BACKOFF_MS,
+  DELIVERY_SWEEP_EVERY_MS,
   DELIVERY_WATCH_MS,
   FINISHED_WORK_DELAY_MS,
   LEFT_WORK_RETRY_MS,
   UNDELIVERED_KEEP_MS,
 } from './manager-timings'
 import { fetchRepositoriesOnce } from './delivery-fetch'
-import { DELIVERY_CLEANUP_MAX_RETRIES, isPermanentDeliveryCleanupError } from './delivery-cleanup'
 import {
-  DeliveryRecheckScheduler,
-  deliveryProjectKey,
-  deliveryRecheckFingerprint,
-  type DeliveryCleanupFailureState,
-  type StoredDeliveryRecheckEntry,
-} from './delivery-recheck'
+  isPermanentDeliveryCleanupError,
+  DELIVERY_CLEANUP_MAX_RETRIES,
+  DELIVERY_CLEANUP_MAX_BACKOFF_MS,
+} from './delivery-cleanup'
 import { buildBotWorkAutoArchiveSummary } from './work-auto-archive-summary'
 import { plannedLimitContinueAt } from './work-state'
 
@@ -64,8 +63,7 @@ export interface RemoveWorkOptions {
   explain?: boolean
   fresh?: boolean
   turnEndedAt?: number
-  onUnread?: () => void
-  onRemoteFailure?: (answer: Extract<BotRemoteAnswer, { ok: false }>) => void
+  onUnread?: (code?: string) => void
   expected?: WorktreeInspection
 }
 
@@ -84,8 +82,10 @@ export interface DeliveryActionsHost {
   readonly reportingRequests: Map<string, number>
   readonly autoArchivingWork: Set<string>
   readonly cleanedUndeliveredWorktrees: Set<string>
-  readonly deliveryCleanupFailures: Map<string, DeliveryCleanupFailureState>
-  readonly deliveryRechecks?: Map<string, boolean>
+  readonly deliveryCleanupFailures: Map<
+    string,
+    { failures: number; nextRetryAt: number; stopped: boolean }
+  >
   readonly lastWorkTurnEndedAt?: Map<string, number>
   /** Whether a webhook's or a channel's next message goes on in this work's session. */
   goesOn(request: BotRequest): boolean
@@ -153,22 +153,16 @@ export function isWorkStateInUse(state: BotWorkSessionState): boolean {
 export class DeliveryActions {
   private deliverySweepInFlight = false
   private readonly leftWorkRetryAt = new Map<string, number>()
+  private readonly recheckBackoff = new Map<
+    string,
+    { step: number; nextAt: number; fingerprint: string }
+  >()
   private deliveriesSweptAt = 0
-  private readonly localProjectRechecks = new Map<string, boolean>()
-  private readonly inFlightCleanups = new Map<string, Promise<void>>()
-
-  /** Per-request backoff, project coalescing, and restart staggering for delivery checks. */
-  readonly rechecks: DeliveryRecheckScheduler
 
   /** Undelivered work whose worktree was in use when it was to be cleaned up. */
   readonly heldCleanups: HeldCleanups
 
   constructor(private readonly host: DeliveryActionsHost) {
-    this.rechecks = new DeliveryRecheckScheduler({
-      failures: host.deliveryCleanupFailures,
-      now: () => host.now(),
-      changed: () => host.saveRuntimeSoon(),
-    })
     this.heldCleanups = new HeldCleanups({
       requests: host.requests,
       now: () => host.now(),
@@ -182,86 +176,47 @@ export class DeliveryActions {
     })
   }
 
-  /** Clears transient retry tracking on manager disposal (after runtime snapshot is captured). */
+  /** Clears transient retry tracking on manager disposal. */
   clearRetryState(): void {
     this.leftWorkRetryAt.clear()
-    this.rechecks.clearTransient()
-    this.localProjectRechecks.clear()
-    this.inFlightCleanups.clear()
+    this.recheckBackoff.clear()
   }
 
-  /** Resets backoff for a request whose work or delivery just changed. */
-  resetRequest(requestId: string): void {
-    this.rechecks.reset(requestId)
+  private recheckFingerprint(request: BotRequest): string {
+    const d = request.delivery
+    const steps = d?.steps.map((s) => `${s.kind}:${s.state}`).join(',') ?? ''
+    const ended = this.host.lastWorkTurnEndedAt?.get(request.id) ?? request.endedAt ?? ''
+    return `${request.status}|${ended}|${d?.reportedAt ?? ''}|${steps}|${d?.choice ?? ''}|${d?.held ? 1 : 0}`
   }
 
-  /** Drops all delivery recheck and retry tracking for a deleted or removed-Bot request. */
-  forgetRequest(requestId: string): void {
-    this.rechecks.forget(requestId)
-    this.leftWorkRetryAt.delete(requestId)
-    this.heldCleanups.drop(requestId)
-  }
-
-  snapshotRechecks(): Record<string, StoredDeliveryRecheckEntry> {
-    return this.rechecks.snapshot()
-  }
-
-  restoreRechecks(saved?: Readonly<Record<string, StoredDeliveryRecheckEntry>>): void {
-    const candidates: { request: BotRequest; fingerprint: string }[] = []
-    for (const request of this.host.requests.values()) {
-      const delivered =
-        request.delivery !== undefined &&
-        request.delivery.cleanedAt === undefined &&
-        this.host.requestHasWorktree(request) &&
-        BOT_TERMINAL_STATUSES.has(request.status)
-      if (!delivered && !this.isRecheckableUndeliveredWork(request)) continue
-      const savedEntry = saved?.[request.id]
-      candidates.push({
-        request,
-        fingerprint: this.fingerprintOf(request, savedEntry?.wasHeld === true),
-      })
+  private canAttemptRecheck(request: BotRequest, now: number): boolean {
+    const entry = this.recheckBackoff.get(request.id)
+    if (!entry) return true
+    if (entry.fingerprint !== this.recheckFingerprint(request)) {
+      this.recheckBackoff.delete(request.id)
+      return true
     }
-    this.rechecks.restore(saved ?? {}, candidates, this.host.now())
+    return now >= entry.nextAt
   }
 
-  private fingerprintOf(request: BotRequest, held: boolean): string {
-    const here = request.targetHostId === null && request.sessionId !== null
-    const state = here ? this.host.deps.sessions.workState?.(request.sessionId!) : null
-    const lastTurnEndedAt =
-      (here ? state?.lastTurnEndedAt : null) ??
-      this.host.lastWorkTurnEndedAt?.get(request.id) ??
-      null
-    const localWorktreeState = here
-      ? (this.host.deps.sessions.worktreeState?.(request.sessionId!) ?? null)
-      : null
-    const localSessionMark = here
-      ? [
-          state?.pinnedAt ?? '',
-          state?.archivedAt ?? '',
-          state?.restoredAt ?? '',
-          state?.status ?? '',
-          state?.permissionCount ?? '',
-          state?.workPending ? 1 : 0,
-          state?.interrupted != null ? 1 : 0,
-          this.workSessionCleanupHold(request) ?? '',
-        ].join('|')
-      : null
-    return deliveryRecheckFingerprint(request, {
-      lastTurnEndedAt,
-      localWorktreeState,
-      localSessionMark,
-      held,
+  private recordRecheckBackoff(request: BotRequest, fingerprint: string): void {
+    if (
+      this.host.disposed() ||
+      this.host.requests.get(request.id) !== request ||
+      this.recheckFingerprint(request) !== fingerprint
+    ) {
+      return
+    }
+    const prev = this.recheckBackoff.get(request.id)
+    const step =
+      prev && prev.fingerprint === fingerprint
+        ? Math.min(prev.step + 1, DELIVERY_RECHECK_BACKOFF_MS.length - 1)
+        : 0
+    this.recheckBackoff.set(request.id, {
+      step,
+      nextAt: this.host.now() + DELIVERY_RECHECK_BACKOFF_MS[step]!,
+      fingerprint,
     })
-  }
-
-  private async canCheckRequest(request: BotRequest, now: number): Promise<boolean> {
-    if (this.host.disposed() || this.host.requests.get(request.id) !== request) return false
-    if (request.targetHostId === null && this.rechecks.wasHeld(request.id)) {
-      const held = (await this.deliveredWorkHold(request)) !== null
-      if (this.host.disposed() || this.host.requests.get(request.id) !== request) return false
-      return this.rechecks.canAttempt(request.id, this.fingerprintOf(request, held), now)
-    }
-    return this.rechecks.canAttempt(request.id, this.fingerprintOf(request, false), now)
   }
 
   /** Whether a local work session is there but the record of its worktree did not read. */
@@ -364,7 +319,7 @@ export class DeliveryActions {
     note?: string,
   ): Promise<BotRequest> {
     await this.host.load()
-    this.rechecks.reset(requestId)
+    this.host.deliveryCleanupFailures.delete(requestId)
     const request = this.host.requests.get(requestId)
     if (!request) throw notFound(`Bot request ${requestId} not found`)
     const delivery = request.delivery
@@ -481,6 +436,7 @@ export class DeliveryActions {
                 .catch(() => 'kept' as const)
         assertCurrent()
         if (precheck === 'removed' || precheck === 'merged_kept' || precheck === 'gone') {
+          this.recheckBackoff.delete(request.id)
           await this.convergeDeliveryMerged(request.id, precheck)
           if (request.projectPath) {
             void this.host.recheckProjectDeliveries(
@@ -524,6 +480,7 @@ export class DeliveryActions {
         }
       }
     }
+    this.recheckBackoff.delete(request.id)
     request.updatedAt = Math.max(request.updatedAt, this.host.now())
     await this.host.persistRequests()
     this.host.syncDeliveryCard(bot, request)
@@ -589,83 +546,53 @@ export class DeliveryActions {
   }
 
   canAttemptDeliveryCleanup(requestId: string, now: number): boolean {
-    const request = this.host.requests.get(requestId)
-    if (!request) return false
-    return this.rechecks.canAttempt(
-      requestId,
-      this.fingerprintOf(request, this.rechecks.wasHeld(requestId)),
-      now,
-    )
+    const state = this.host.deliveryCleanupFailures.get(requestId)
+    if (!state) return true
+    if (state.stopped) return false
+    return now >= state.nextRetryAt
   }
 
-  private recordDeliveryCleanupFailure(requestId: string, error: unknown, startGen: number): void {
-    if (this.host.disposed() || !this.host.requests.has(requestId)) return
+  private recordDeliveryCleanupFailure(requestId: string, error: unknown): void {
     const message = error instanceof Error ? error.message : String(error)
-    const outcome = this.rechecks.recordError(requestId, error, startGen)
-    if (outcome.permanent) {
+    if (isPermanentDeliveryCleanupError(error)) {
+      this.host.deliveryCleanupFailures.set(requestId, {
+        failures: DELIVERY_CLEANUP_MAX_RETRIES,
+        nextRetryAt: Number.POSITIVE_INFINITY,
+        stopped: true,
+      })
       this.host.deps.log(
         'warn',
         `Stopping automatic worktree cleanup retries for ${requestId} (permanent error): ${message}`,
       )
       return
     }
-    if (outcome.stopped) {
+    const prev = this.host.deliveryCleanupFailures.get(requestId)
+    const failures = (prev?.failures ?? 0) + 1
+    if (failures >= DELIVERY_CLEANUP_MAX_RETRIES) {
+      this.host.deliveryCleanupFailures.set(requestId, {
+        failures,
+        nextRetryAt: Number.POSITIVE_INFINITY,
+        stopped: true,
+      })
       this.host.deps.log(
         'warn',
-        `Stopping automatic worktree cleanup retries for ${requestId} after ${outcome.failures} failed attempts: ${message}`,
+        `Stopping automatic worktree cleanup retries for ${requestId} after ${failures} failed attempts: ${message}`,
       )
       return
     }
-    if (outcome.delayMs > 0) {
-      this.host.deps.log(
-        'warn',
-        `Could not clean up the worktree of ${requestId} (attempt ${outcome.failures}/${DELIVERY_CLEANUP_MAX_RETRIES}, next retry in ${Math.round(outcome.delayMs / 60_000)}m): ${message}`,
-      )
-    }
-  }
-
-  private recordRemoteFailure(
-    requestId: string,
-    answer: Extract<BotRemoteAnswer, { ok: false }>,
-    startGen: number,
-  ): void {
-    if (this.host.disposed() || !this.host.requests.has(requestId)) return
-    if (answer.code === 'offline') {
-      const delayMs = this.rechecks.recordOffline(requestId, startGen)
-      if (delayMs > 0) {
-        this.host.deps.log(
-          'info',
-          `Deferred delivery check for ${requestId}: peer is offline (next retry in ${Math.round(delayMs / 60_000)}m)`,
-        )
-      }
-      return
-    }
-    if (answer.code === 'not_found') {
-      const delayMs = this.rechecks.recordNotFound(requestId, startGen)
-      if (delayMs > 0) {
-        this.host.deps.log(
-          'info',
-          `Deferred delivery check for ${requestId}: peer session not found (next retry in ${Math.round(delayMs / 60_000)}m)`,
-        )
-      }
-      return
-    }
-    this.recordDeliveryCleanupFailure(requestId, new Error(answer.message), startGen)
-  }
-
-  /** Immediately checks one delivery regardless of backoff, using the fresh inspection path. */
-  async recheckDelivery(
-    requestId: string,
-    options: { fresh?: boolean; recheckSiblings?: boolean } = {},
-  ): Promise<BotRequest | null> {
-    await this.host.load()
-    const request = this.host.requests.get(requestId)
-    if (!request) return null
-    await this.cleanUpDelivery(request, {
-      fresh: options.fresh ?? true,
-      recheckSiblings: options.recheckSiblings,
+    const delayMs = Math.min(
+      DELIVERY_CLEANUP_MAX_BACKOFF_MS,
+      DELIVERY_SWEEP_EVERY_MS * 2 ** failures,
+    )
+    this.host.deliveryCleanupFailures.set(requestId, {
+      failures,
+      nextRetryAt: this.host.now() + delayMs,
+      stopped: false,
     })
-    return this.host.requests.get(requestId) ?? null
+    this.host.deps.log(
+      'warn',
+      `Could not clean up the worktree of ${requestId} (attempt ${failures}/${DELIVERY_CLEANUP_MAX_RETRIES}, next retry in ${Math.round(delayMs / 60_000)}m): ${message}`,
+    )
   }
 
   /**
@@ -674,89 +601,33 @@ export class DeliveryActions {
    */
   async cleanUpDelivery(
     request: BotRequest,
-    options?: { recheckSiblings?: boolean; fresh?: boolean; onChecked?: () => void },
+    options?: { recheckSiblings?: boolean; fresh?: boolean },
   ): Promise<void> {
-    if (this.host.disposed() || this.host.workUnread()) return
-    if (this.host.requests.get(request.id) !== request) return
+    if (this.host.workUnread()) return
     const delivery = request.delivery
     if (!delivery || delivery.cleanedAt !== undefined || delivery.choice === 'discard') return
     if (!request.sessionId || !this.host.requestHasWorktree(request)) return
     if (!BOT_TERMINAL_STATUSES.has(request.status)) return
-    if (options?.fresh) {
-      this.rechecks.reset(request.id)
-      while (this.host.deliveryCleaning.has(request.id)) {
-        const existing = this.inFlightCleanups.get(request.id)
-        if (!existing) return
-        await existing
-        if (this.host.disposed() || this.host.requests.get(request.id) !== request) return
-        const currentDelivery = request.delivery
-        if (
-          !currentDelivery ||
-          currentDelivery.cleanedAt !== undefined ||
-          currentDelivery.choice === 'discard' ||
-          !BOT_TERMINAL_STATUSES.has(request.status)
-        ) {
-          return
-        }
-      }
-    } else {
-      if (this.host.deliveryCleaning.has(request.id)) return
-      if (!(await this.canCheckRequest(request, this.host.now()))) return
-      if (
-        this.host.disposed() ||
-        this.host.requests.get(request.id) !== request ||
-        this.host.deliveryCleaning.has(request.id)
-      ) {
-        return
-      }
-    }
     if (this.host.deliveryCleaning.has(request.id)) return
+    if (!options?.fresh && !this.canAttemptRecheck(request, this.host.now())) return
+    const fingerprint = this.recheckFingerprint(request)
     this.host.deliveryCleaning.add(request.id)
-    const startGen = this.rechecks.generation(request.id)
     let shouldAutoArchive = false
-    let releaseInFlight!: () => void
-    const inFlight = new Promise<void>((resolve) => {
-      releaseInFlight = resolve
-    })
-    this.inFlightCleanups.set(request.id, inFlight)
     try {
       const held = await this.deliveredWorkHold(request)
-      // It may have gone on, been deleted, or the host may be shutting down while that was asked.
-      if (
-        this.host.disposed() ||
-        this.host.requests.get(request.id) !== request ||
-        !BOT_TERMINAL_STATUSES.has(request.status)
-      ) {
-        return
-      }
+      // It may have gone on while that was asked.
+      if (!BOT_TERMINAL_STATUSES.has(request.status)) return
       // With its worktree gone, only the card is left to do.
       if (held !== null && !this.isWorktreeGone(request)) {
-        options?.onChecked?.()
         if (!botDeliveryMerged(delivery) && (await this.inspectWorkWorktreeMerged(request))) {
-          if (this.host.disposed() || this.host.requests.get(request.id) !== request) return
           const changed = await this.convergeDeliveryMerged(request.id, 'merged_kept')
-          const current = this.host.requests.get(request.id)
-          if (current && current.delivery?.cleanedAt === undefined && !this.host.disposed()) {
-            this.rechecks.recordKept(current.id, this.fingerprintOf(current, true), startGen, {
-              held: true,
-            })
-          }
-          if (
-            changed &&
-            options?.recheckSiblings !== false &&
-            request.projectPath &&
-            !this.host.disposed()
-          ) {
+          if (changed && options?.recheckSiblings !== false && request.projectPath) {
             void this.host.recheckProjectDeliveries(
               request.projectPath,
               request.targetHostId,
               request.id,
             )
           }
-        } else if (!this.host.disposed() && this.host.requests.get(request.id) === request) {
-          this.rechecks.recordKept(request.id, this.fingerprintOf(request, true), startGen, {
-            held: true,
-          })
         }
         this.host.deps.log(
           'info',
@@ -764,87 +635,39 @@ export class DeliveryActions {
         )
         return
       }
-      if (options?.fresh && request.targetHostId === null && this.host.deps.fetchProject) {
-        await this.fetchProjectOnce(request, new Set(), undefined, { fresh: true })
-        if (
-          this.host.disposed() ||
-          this.host.requests.get(request.id) !== request ||
-          !BOT_TERMINAL_STATUSES.has(request.status)
-        ) {
-          return
-        }
-      }
-      options?.onChecked?.()
-      let remoteFailure: Extract<BotRemoteAnswer, { ok: false }> | null = null
+      let unread = false
       const result = await this.host.removeWorkWorktree(request, 'merged', {
         ...(options?.fresh ? { fresh: true } : {}),
-        onRemoteFailure: (answer) => {
-          remoteFailure = answer
-        },
+        onUnread: () => (unread = true),
       })
-      if (this.host.disposed() || this.host.requests.get(request.id) !== request) return
-      if (remoteFailure) {
-        this.recordRemoteFailure(request.id, remoteFailure, startGen)
-        return
-      }
+      if (!unread) this.host.deliveryCleanupFailures.delete(request.id)
       if (result === 'removed') {
         this.host.deps.log(
           'info',
           `Cleaned up delivered worktree for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=delivery-merged)`,
         )
       }
-      if (result === 'removed' || result === 'gone') {
-        this.rechecks.forget(request.id)
-        const changed = await this.convergeDeliveryMerged(request.id, result)
-        shouldAutoArchive = true
-        if (
-          changed &&
-          options?.recheckSiblings !== false &&
-          request.projectPath &&
-          !this.host.disposed()
-        ) {
-          void this.host.recheckProjectDeliveries(
-            request.projectPath,
-            request.targetHostId,
-            request.id,
-          )
-        }
-      } else if (result === 'merged_kept') {
-        const changed = await this.convergeDeliveryMerged(request.id, result)
-        const current = this.host.requests.get(request.id)
-        if (current && current.delivery?.cleanedAt === undefined && !this.host.disposed()) {
-          this.rechecks.recordKept(current.id, this.fingerprintOf(current, false), startGen)
-        }
-        if (
-          changed &&
-          options?.recheckSiblings !== false &&
-          request.projectPath &&
-          !this.host.disposed()
-        ) {
-          void this.host.recheckProjectDeliveries(
-            request.projectPath,
-            request.targetHostId,
-            request.id,
-          )
-        }
-      } else if (
-        request.delivery?.cleanedAt === undefined &&
-        request.delivery?.choice !== 'discard'
-      ) {
-        this.rechecks.recordKept(request.id, this.fingerprintOf(request, false), startGen)
+      if (result !== 'removed' && result !== 'gone' && result !== 'merged_kept') {
+        this.recordRecheckBackoff(request, fingerprint)
+        return
+      }
+      const changed = await this.convergeDeliveryMerged(request.id, result)
+      if (result === 'merged_kept') this.recordRecheckBackoff(request, fingerprint)
+      else this.recheckBackoff.delete(request.id)
+      shouldAutoArchive = result === 'removed' || result === 'gone'
+      if (changed && options?.recheckSiblings !== false && request.projectPath) {
+        void this.host.recheckProjectDeliveries(
+          request.projectPath,
+          request.targetHostId,
+          request.id,
+        )
       }
     } catch (error) {
-      if (!this.host.disposed() && this.host.requests.get(request.id) === request) {
-        this.recordDeliveryCleanupFailure(request.id, error, startGen)
-      }
+      this.recordDeliveryCleanupFailure(request.id, error)
     } finally {
       this.host.deliveryCleaning.delete(request.id)
-      if (this.inFlightCleanups.get(request.id) === inFlight) {
-        this.inFlightCleanups.delete(request.id)
-      }
-      releaseInFlight()
     }
-    if (shouldAutoArchive && !this.host.disposed()) {
+    if (shouldAutoArchive) {
       const latest = this.host.requests.get(request.id)
       if (latest && (await this.deliveredWorkHold(latest)) === null) {
         await this.maybeAutoArchiveFinishedWork(latest, true)
@@ -857,54 +680,38 @@ export class DeliveryActions {
    * asked now, so it goes only when it holds nothing that would be lost.
    */
   private async cleanUpDiscarded(request: BotRequest): Promise<void> {
-    if (this.host.disposed() || this.host.workUnread()) return
-    if (this.host.requests.get(request.id) !== request) return
+    if (this.host.workUnread()) return
     if (this.host.deliveryCleaning.has(request.id) || this.workSessionInUse(request) !== null) {
       return
     }
-    if (!(await this.canCheckRequest(request, this.host.now()))) return
-    if (
-      this.host.disposed() ||
-      this.host.requests.get(request.id) !== request ||
-      this.host.deliveryCleaning.has(request.id)
-    ) {
-      return
-    }
+    if (!this.canAttemptRecheck(request, this.host.now())) return
+    const fingerprint = this.recheckFingerprint(request)
     this.host.deliveryCleaning.add(request.id)
-    const startGen = this.rechecks.generation(request.id)
     try {
-      let remoteFailure: Extract<BotRemoteAnswer, { ok: false }> | null = null
+      let unread = false
       const result = await this.host.removeWorkWorktree(request, 'merged', {
-        onRemoteFailure: (answer) => {
-          remoteFailure = answer
-        },
+        onUnread: () => (unread = true),
       })
-      if (this.host.disposed() || this.host.requests.get(request.id) !== request) return
-      if (remoteFailure) {
-        this.recordRemoteFailure(request.id, remoteFailure, startGen)
-        return
-      }
+      if (!unread) this.host.deliveryCleanupFailures.delete(request.id)
       const latest = this.host.requests.get(request.id)
-      if (result !== 'removed' && result !== 'gone') {
-        if (latest?.delivery?.cleanedAt === undefined) {
-          this.rechecks.recordKept(request.id, this.fingerprintOf(request, false), startGen)
+      if (
+        (result !== 'removed' && result !== 'gone') ||
+        latest?.delivery?.choice !== 'discard' ||
+        latest.delivery.cleanedAt !== undefined
+      ) {
+        if (result !== 'removed' && result !== 'gone') {
+          this.recordRecheckBackoff(request, fingerprint)
         }
         return
       }
-      this.rechecks.forget(request.id)
-      if (latest?.delivery?.choice !== 'discard' || latest.delivery.cleanedAt !== undefined) {
-        return
-      }
+      this.recheckBackoff.delete(request.id)
       latest.delivery = { ...latest.delivery, cleanedAt: this.host.now() }
       await this.settleDelivery(latest)
     } catch (error) {
-      if (!this.host.disposed() && this.host.requests.get(request.id) === request) {
-        this.recordDeliveryCleanupFailure(request.id, error, startGen)
-      }
+      this.recordDeliveryCleanupFailure(request.id, error)
     } finally {
       this.host.deliveryCleaning.delete(request.id)
     }
-    if (this.host.disposed()) return
     const latest = this.host.requests.get(request.id)
     if (latest?.delivery?.cleanedAt !== undefined && this.canAutoArchiveFinishedWork(latest)) {
       await this.maybeAutoArchiveFinishedWork(latest)
@@ -951,7 +758,9 @@ export class DeliveryActions {
       const result = await this.host.removeWorkWorktree(request, 'merged', {
         explain: left === undefined,
         ...left,
-        onUnread: () => (unread = true),
+        onUnread: (code) => {
+          if (code !== 'not_found' && code !== 'outdated') unread = true
+        },
       })
       // Nothing in it would be lost, but it came to be in use, or is on the computer it is on.
       if (result === 'merged_kept' || waitsOn()) this.heldCleanups.wait(request.id, true)
@@ -1070,23 +879,20 @@ export class DeliveryActions {
     request: BotRequest,
     fetched?: Set<string>,
     projectsCache?: { scanned: readonly Project[] | null },
-  ): Promise<{
-    result: 'gone' | 'kept'
-    remoteFailure?: Extract<BotRemoteAnswer, { ok: false }>
-  }> {
-    if (!request.sessionId) return { result: 'kept' }
+  ): Promise<'gone' | 'kept'> {
+    if (!request.sessionId) return 'kept'
     const { status, endedAt } = request
     const stoppedShort = status === 'failed' || status === 'cancelled'
     if (request.targetHostId === null) {
-      if (this.host.isSessionUnreadable?.(request)) return { result: 'kept' }
-      const result =
+      if (this.host.isSessionUnreadable?.(request)) return 'kept'
+      return (
         (await this.host.deps.sessions.recheckExternallyRemovedBotWorktree?.(request.sessionId, {
           ...(stoppedShort && endedAt !== null ? { workEndedAt: endedAt } : {}),
           ...(fetched
             ? { beforeInspect: () => this.fetchProjectOnce(request, fetched, projectsCache) }
             : {}),
         })) ?? 'kept'
-      return { result }
+      )
     }
     const turnEndedAt = this.host.lastWorkTurnEndedAt?.get(request.id)
     const answer = await this.host.callRemote({
@@ -1096,9 +902,9 @@ export class DeliveryActions {
       op: 'recheck_gone',
       ...(turnEndedAt !== undefined ? { turnEndedAt } : {}),
     })
-    if (!answer.ok) return { result: 'kept', remoteFailure: answer }
+    if (!answer.ok) return 'kept'
     const data = answer.data as { result?: unknown } | null
-    return { result: data?.result === 'gone' ? 'gone' : 'kept' }
+    return data?.result === 'gone' ? 'gone' : 'kept'
   }
 
   async recheckUndeliveredWorktree(
@@ -1106,51 +912,41 @@ export class DeliveryActions {
     fetched?: Set<string>,
     duringSweep = false,
     projectsCache?: { scanned: readonly Project[] | null },
-  ): Promise<boolean> {
-    if (this.host.disposed() || this.host.requests.get(request.id) !== request) return false
-    if (!this.isRecheckableUndeliveredWork(request)) return false
-    if (this.host.deliveryCleaning.has(request.id) || this.host.goesOn(request)) return false
-    if (this.workSessionCleanupHold(request) !== null) return false
+  ): Promise<void> {
+    if (!this.isRecheckableUndeliveredWork(request)) return
+    if (this.host.deliveryCleaning.has(request.id) || this.host.goesOn(request)) return
+    if (this.workSessionCleanupHold(request) !== null) return
     const alreadyRemoved =
       this.host.cleanedUndeliveredWorktrees.has(request.id) ||
       (request.targetHostId === null &&
         this.host.deps.sessions.worktreeState?.(request.sessionId!) === 'removed')
     // A sweep archives once, after the complete session-use and restore checks.
     if (alreadyRemoved) {
-      this.rechecks.forget(request.id)
+      this.recheckBackoff.delete(request.id)
       if (!duringSweep) await this.archiveRecheckedWork(request)
-      return false
+      return
     }
-    if (
-      !this.rechecks.canAttempt(request.id, this.fingerprintOf(request, false), this.host.now())
-    ) {
-      return false
-    }
+    if (!this.canAttemptRecheck(request, this.host.now())) return
+    const fingerprint = this.recheckFingerprint(request)
     this.host.deliveryCleaning.add(request.id)
-    const startGen = this.rechecks.generation(request.id)
     let gone = false
     const { status } = request
     try {
-      const outcome = await this.recheckExternallyRemovedWorkWorktree(
+      const result = await this.recheckExternallyRemovedWorkWorktree(
         request,
         fetched,
         projectsCache,
       )
-      if (this.host.disposed() || this.host.requests.get(request.id) !== request) return true
-      if (outcome.remoteFailure) {
-        this.recordRemoteFailure(request.id, outcome.remoteFailure, startGen)
-      } else if (outcome.result === 'gone' && request.status === status) {
+      if (result === 'gone' && request.status === status) {
         gone = true
-        this.rechecks.forget(request.id)
+        this.recheckBackoff.delete(request.id)
         this.heldCleanups.drop(request.id)
         this.host.cleanedUndeliveredWorktrees.add(request.id)
       } else {
-        this.rechecks.recordKept(request.id, this.fingerprintOf(request, false), startGen)
+        this.recordRecheckBackoff(request, fingerprint)
       }
     } catch (error) {
-      if (!this.host.disposed() && this.host.requests.get(request.id) === request) {
-        this.recordDeliveryCleanupFailure(request.id, error, startGen)
-      }
+      this.recordRecheckBackoff(request, fingerprint)
       this.host.deps.log(
         'warn',
         `Could not recheck undelivered worktree of ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
@@ -1158,8 +954,7 @@ export class DeliveryActions {
     } finally {
       this.host.deliveryCleaning.delete(request.id)
     }
-    if (gone && !duringSweep && !this.host.disposed()) await this.archiveRecheckedWork(request)
-    return true
+    if (gone && !duringSweep) await this.archiveRecheckedWork(request)
   }
 
   private async archiveRecheckedWork(request: BotRequest): Promise<void> {
@@ -1170,38 +965,12 @@ export class DeliveryActions {
     }
   }
 
-  /** Coalesces and throttles turn-end sibling rechecks per (host, project). */
-  async recheckProjectDeliveries(
-    projectPath: string,
-    targetHostId: string | null,
-    excludeRequestId?: string,
-  ): Promise<void> {
-    if (this.host.disposed() || !projectPath) return
-    const key = deliveryProjectKey(projectPath, targetHostId, this.host.deps.platform)
-    const inFlight = this.host.deliveryRechecks ?? this.localProjectRechecks
-    if (inFlight.has(key)) return
-    if (!this.rechecks.canRecheckProject(key, this.host.now())) return
-    inFlight.set(key, false)
-    try {
-      const checked = await this.recheckProjectDeliveriesOnce(
-        projectPath,
-        targetHostId,
-        excludeRequestId,
-      )
-      if (checked > 0 && !this.host.disposed()) {
-        this.rechecks.markProjectRechecked(key, this.host.now())
-      }
-    } finally {
-      inFlight.delete(key)
-    }
-  }
-
   async recheckProjectDeliveriesOnce(
     projectPath: string,
     targetHostId: string | null,
     excludeRequestId?: string,
-  ): Promise<number> {
-    let checked = 0
+  ): Promise<boolean> {
+    const now = this.host.now()
     const delivered = [...this.host.requests.values()].filter(
       (request) =>
         request.id !== excludeRequestId &&
@@ -1211,37 +980,29 @@ export class DeliveryActions {
         request.delivery.cleanedAt === undefined &&
         request.delivery.choice !== 'discard' &&
         BOT_TERMINAL_STATUSES.has(request.status) &&
-        samePath(request.projectPath, projectPath, this.host.deps.platform),
+        samePath(request.projectPath, projectPath, this.host.deps.platform) &&
+        this.canAttemptDeliveryCleanup(request.id, now) &&
+        this.canAttemptRecheck(request, now),
     )
     for (const candidate of delivered) {
-      if (this.host.disposed()) return checked
-      if (this.host.requests.get(candidate.id) !== candidate) continue
-      if (!(await this.canCheckRequest(candidate, this.host.now()))) continue
-      if (this.host.disposed() || this.host.requests.get(candidate.id) !== candidate) continue
-      await this.cleanUpDelivery(candidate, {
-        recheckSiblings: false,
-        onChecked: () => {
-          checked += 1
-        },
-      })
+      if (this.host.disposed()) return true
+      await this.cleanUpDelivery(candidate, { recheckSiblings: false })
     }
     const undelivered = [...this.host.requests.values()].filter(
       (request) =>
         request.id !== excludeRequestId &&
         request.targetHostId === targetHostId &&
         this.isRecheckableUndeliveredWork(request) &&
-        samePath(request.projectPath, projectPath, this.host.deps.platform),
+        samePath(request.projectPath, projectPath, this.host.deps.platform) &&
+        this.canAttemptRecheck(request, now),
     )
     const fetched = new Set<string>()
     const projectsCache = { scanned: null as readonly Project[] | null }
     for (const candidate of undelivered) {
-      if (this.host.disposed()) return checked
-      if (this.host.requests.get(candidate.id) !== candidate) continue
-      if (await this.recheckUndeliveredWorktree(candidate, fetched, false, projectsCache)) {
-        checked += 1
-      }
+      if (this.host.disposed()) return true
+      await this.recheckUndeliveredWorktree(candidate, fetched, false, projectsCache)
     }
-    return checked
+    return delivered.length > 0 || undelivered.length > 0
   }
 
   hasPendingMainReport(request: BotRequest): boolean {
@@ -1426,7 +1187,7 @@ export class DeliveryActions {
       const state = await this.freeWorkState(request)
       if (!state || (state.restoredAt ?? 0) > (state.lastTurnEndedAt ?? 0)) continue
       // Marks its delivery as cleaned up, then archives it.
-      if (unmarked) await this.cleanUpDelivery(request)
+      if (unmarked) await this.cleanUpDelivery(request, { fresh: true })
       else await this.maybeAutoArchiveFinishedWork(request, true)
     }
   }
@@ -1507,31 +1268,44 @@ export class DeliveryActions {
         const days = (at: number): number => Math.floor((at - endedAt) / LEFT_WORK_RETRY_MS)
         return days(now) > days(sweptAt)
       }
-      // Prune backoff entries for requests that were removed, cleaned, or are no longer recheckable.
-      this.rechecks.prune((requestId) => {
+      // Prune failure entries for requests that were removed, cleaned, or fell out of the watch window.
+      for (const requestId of this.host.deliveryCleanupFailures.keys()) {
         const req = this.host.requests.get(requestId)
-        if (!req || !this.host.requestHasWorktree(req)) return false
-        if (req.delivery !== undefined) return req.delivery.cleanedAt === undefined
-        return this.isRecheckableUndeliveredWork(req)
-      })
+        if (
+          !req?.delivery ||
+          !this.host.requestHasWorktree(req) ||
+          req.delivery.cleanedAt !== undefined ||
+          !inWindow(req)
+        ) {
+          this.host.deliveryCleanupFailures.delete(requestId)
+        }
+      }
+      for (const requestId of this.recheckBackoff.keys()) {
+        const req = this.host.requests.get(requestId)
+        if (
+          !req ||
+          !this.host.requestHasWorktree(req) ||
+          req.delivery?.cleanedAt !== undefined ||
+          this.host.cleanedUndeliveredWorktrees.has(requestId)
+        ) {
+          this.recheckBackoff.delete(requestId)
+        }
+      }
       for (const [requestId, retryAt] of this.leftWorkRetryAt) {
         if (retryAt <= now || !this.host.requests.has(requestId)) {
           this.leftWorkRetryAt.delete(requestId)
         }
       }
-      const watchedCandidates = [...this.host.requests.values()].filter(
+      const watched = [...this.host.requests.values()].filter(
         (request) =>
           request.delivery !== undefined &&
           request.delivery.cleanedAt === undefined &&
           this.host.requestHasWorktree(request) &&
           BOT_TERMINAL_STATUSES.has(request.status) &&
-          isWatched(request),
+          isWatched(request) &&
+          this.canAttemptDeliveryCleanup(request.id, now) &&
+          this.canAttemptRecheck(request, now),
       )
-      const watched: BotRequest[] = []
-      for (const request of watchedCandidates) {
-        if (this.host.disposed()) return
-        if (await this.canCheckRequest(request, now)) watched.push(request)
-      }
       const fetched = new Set<string>()
       const projectsCache = { scanned: null as readonly Project[] | null }
       // Check the newest local work first so a sibling cannot reuse an older fetch for it.
