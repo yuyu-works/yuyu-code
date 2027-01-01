@@ -243,7 +243,7 @@ export class ClipboardShare {
     sink: DataLaneOutputSink,
     onData: (listen: (data: Uint8Array) => void) => void,
     enabled: () => boolean,
-    paste: (current: () => boolean) => Promise<void>,
+    paste: (current: () => boolean) => Promise<boolean>,
   ): HostClip {
     if (
       !this.images ||
@@ -296,13 +296,10 @@ export class ClipboardShare {
         if (stamp === null || (await this.sequence()) !== stamp)
           throw new Error('Clipboard changed')
         const current = () => offer.current() && focused(offer.id)
-        const pressing = offer.paste && current()
-        if (pressing) {
-          await paste(current)
-          this.leaveForPaste()
-        }
-        if (offer.current()) done(offer.paste && current())
-        if (pressing) await this.free()
+        const pasted = offer.paste && current() && (await paste(current))
+        if (pasted) this.leaveForPaste()
+        if (offer.current()) done(pasted)
+        if (pasted) await this.free()
       })
     const files =
       viewer.dataLaneControl.files && sink.grant && this.clipboard.shelf

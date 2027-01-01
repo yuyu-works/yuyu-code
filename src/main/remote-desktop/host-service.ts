@@ -2052,13 +2052,16 @@ export class RemoteDesktopHostService {
           this.canInput(viewer) &&
           !this.screenLock.locked &&
           viewer.viewerId === this.activeControllerId,
-        (current) =>
-          this.sendPluginControl(
+        async (current) => {
+          const paste = { current, pressed: false }
+          await this.sendPluginControl(
             viewer,
             { type: 'input', event: pasteKey(this.platform) },
             this.pauseAgentComputerUseIfNeeded(),
-            current,
-          ),
+            paste,
+          )
+          return paste.pressed
+        },
       )
       onLaneClosed = () => clip.close()
       return { viewer, created: false, afterAccept: () => clip.start() }
@@ -4045,12 +4048,12 @@ export class RemoteDesktopHostService {
     viewer: ViewerRecord,
     message: RemoteDesktopHostToPluginControl,
     after?: Promise<unknown>,
-    current?: () => boolean,
+    paste?: { current: () => boolean; pressed: boolean },
     releasing = false,
   ): Promise<void> {
     const target = viewer.inputTarget
     const run = (): Promise<void> => {
-      if (current && !current()) return Promise.resolve()
+      if (paste && !paste.current()) return Promise.resolve()
       if (
         message.type === 'session.setMode' &&
         message.mode === 'control' &&
@@ -4077,7 +4080,9 @@ export class RemoteDesktopHostService {
         return Promise.resolve()
       }
       try {
-        return Promise.resolve(viewer.pluginStreams.sendControl(message))
+        const write = Promise.resolve(viewer.pluginStreams.sendControl(message))
+        if (paste) paste.pressed = true
+        return write
       } catch (error) {
         return Promise.reject(error)
       }

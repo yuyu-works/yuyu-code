@@ -117,7 +117,7 @@ describe('ClipboardShare', () => {
       { write: async () => {}, close() {} },
       () => {},
       () => true,
-      async () => {},
+      async () => false,
     )
     return { share, viewer, clip, readImage, board, send }
   }
