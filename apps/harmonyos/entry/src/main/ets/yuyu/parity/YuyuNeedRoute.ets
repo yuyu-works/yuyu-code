@@ -24,7 +24,7 @@ import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
 import { teamOverviewRows } from '../YuyuTeamViewText';
 import { needWords } from './YuyuNeedText';
-import { inboxReadTarget, inboxRowDetail, needCardIdentity, resolveInboxTarget } from './YuyuNeedModel';
+import { inboxReadTarget, inboxRowDetail, inboxThreadRevision, needCardIdentity, resolveInboxTarget } from './YuyuNeedModel';
 import type { NeedRead, InboxCandidate, InboxTarget, NeedReview } from './YuyuNeedModel';
 import { YuyuNeedPage } from './YuyuNeedPage';
 
@@ -424,7 +424,7 @@ export struct YuyuNeedRoute {
     if (!this.stop || !this.pageVisible || !this.foreground || securityLock.snapshot().locked || this.writing.has(thread.id)) return;
     const source = this.sources.get(thread.hostId);
     const live = this.store.inboxThreads().find(row => row.id === thread.id);
-    if (!source || !this.connected(source) || !live || JSON.stringify(live) !== JSON.stringify(thread)) return;
+    if (!source || !this.connected(source) || !live || inboxThreadRevision(live) !== inboxThreadRevision(thread)) return;
     const active = this.activeOwner();
     const words = needWords(this.language);
     const strings = overviewStrings(this.language);
@@ -567,7 +567,7 @@ export struct YuyuNeedRoute {
             store: this.store, readings: this.readings, palette: this.palette, language: this.language,
             isWide: this.isWide, isDark: this.isDark, textSizeIndex: this.textSizeIndex, topInset: this.topInset,
             bottomInset: this.bottomInset, selectedHost: this.selected.hostId, selectedItem: this.selected.key,
-            actionGeneration: this.actionGeneration, onRefresh: () => this.refresh(), onRetry: id => this.refresh(id),
+            actionGeneration: this.actionGeneration, pageVisible: this.pageVisible, onRefresh: () => this.refresh(), onRetry: id => this.refresh(id),
             onOpenTeam: (teamId, requestId) => this.openTeam(teamId, requestId), onOpen: row => this.open(row),
             onMarkAllRead: ids => { void this.markAll(ids); },
             onThreadAction: (thread, action) => { void this.threadAction(thread, action); },
