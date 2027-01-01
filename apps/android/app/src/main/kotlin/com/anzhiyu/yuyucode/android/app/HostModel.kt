@@ -421,6 +421,8 @@ data class HostUiState(
     val relayRoutePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
     /** Direct LAN/VPN addresses last reported by this host. */
     val directAddresses: List<DirectAddress> = emptyList(),
+    /** Whether the saved record for this computer has any usable relay; null when unknown/incomplete. */
+    val hasUsableRelay: Boolean? = null,
     /** 最近一次连接失败或离线时的中继归因。 */
     val missedProblem: RelayProblem? = null,
     /** Structured failure reason for the latest failed connection/reconnection attempt. */
@@ -1221,6 +1223,29 @@ data class HostUiState(
 }
 
 /**
+ * Whether a navigation entry to a Bot on a computer with [isPaired] / [hasSyncedBots] /
+ * [botPresent] can open the Bot's page or chat. Before the computer has synced its Bot list
+ * (`hasSyncedBots == false`), an empty list is not treated as missing.
+ */
+internal fun canOpenBotEntry(
+    isPaired: Boolean,
+    hasSyncedBots: Boolean,
+    botPresent: Boolean,
+): Boolean = isPaired && (botPresent || !hasSyncedBots)
+
+/** Whether [botId] is confirmed absent from this computer (Bot list synced and no match). */
+internal fun HostUiState.isBotConfirmedMissing(botId: String?): Boolean =
+    hasSyncedBots && !botId.isNullOrBlank() && bot(botId) == null
+
+/** Whether [botId] can still be opened on this computer without landing on "Bot not found". */
+internal fun HostUiState?.canOpenBotOnHost(botId: String?): Boolean =
+    this != null && !botId.isNullOrBlank() && canOpenBotEntry(
+        isPaired = isPairedBotHomeHost,
+        hasSyncedBots = hasSyncedBots,
+        botPresent = bot(botId) != null,
+    )
+
+/**
  * 单台 Kettu 主机的运行时控制器（1:1 复刻 iOS HostModel.swift）。
  * 封装加密通道 `RemoteChannel`（或测试 `FixtureChannel`）、`HostClient`、离线缓存、会话状态池与实时负载轮询。
  */
@@ -1668,6 +1693,12 @@ class HostModel(
             officialRelayActive = computeOfficialRelayActive(initialUsesKettu),
             relayRoutePreference = currentKnownHost.relayRoutePreference,
             directAddresses = currentKnownHost.addresses,
+            hasUsableRelay = resolveHasUsableRelay(
+                relay = currentKnownHost.relay,
+                usesOfficialRelay = initialUsesKettu,
+                ownRelays = initialOwnEndpoints,
+                directAddresses = currentKnownHost.addresses,
+            ),
             supportsQueueReorder = channel.hasFeature(QUEUE_REORDER_FEATURE),
             supportsBrowserControl = channel.hasFeature(BROWSER_CONTROL_FEATURE),
         ),
@@ -1913,6 +1944,12 @@ class HostModel(
                         relayPolicy = hostRelay?.policy,
                         usesKettuRelay = usesOfficial,
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
+                        hasUsableRelay = resolveHasUsableRelay(
+                            relay = hostRelay,
+                            usesOfficialRelay = usesOfficial,
+                            ownRelays = ownEndpoints,
+                            directAddresses = currentKnownHost.addresses,
+                        ),
                     )
                     val nextLabel = updated.displayReachLabel(snapshot, main)
                     val withLabel = updated.copy(reachLabel = nextLabel)
@@ -2363,6 +2400,12 @@ class HostModel(
                         officialRelayActive = computeOfficialRelayActive(usesOfficial),
                         relayRoutePreference = h.relayRoutePreference,
                         directAddresses = h.addresses,
+                        hasUsableRelay = resolveHasUsableRelay(
+                            relay = h.relay,
+                            usesOfficialRelay = usesOfficial,
+                            ownRelays = ownEndpoints,
+                            directAddresses = h.addresses,
+                        ),
                     )
                     updated.copy(reachLabel = updated.displayReachLabel(snapshot, main))
                 }

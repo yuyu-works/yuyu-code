@@ -2667,7 +2667,11 @@ export struct BotWorkReadOnlyBar {
   }
 
   private canOpenBot(): boolean {
-    return this.store.hasPairedHost(this.homeHostId());
+    const botId = this.botRef()?.botId;
+    if (botId === undefined || botId.length === 0) return false;
+    const homeHostId = this.homeHostId();
+    if (!this.store.hasPairedHost(homeHostId)) return false;
+    return this.store.botById(homeHostId, botId) !== undefined || !this.store.hasCurrentBotList(homeHostId);
   }
 
   private bot(): BotView | undefined {
@@ -2863,7 +2867,7 @@ export struct BotWorkReadOnlyBar {
               const title = this.summary?.title ?? this.thread.title ?? this.rawSessionId();
               const quote = this.lang === 'zh-CN' ? `关于“${title}”：` : `Regarding "${title}": `;
               const hid = this.homeHostId();
-              if (!this.store.hasPairedHost(hid)) return;
+              if (!this.canOpenBot()) return;
               this.onTellBot(hid, bid, this.resolveSourceChatId(bid, hid), quote);
             });
           }

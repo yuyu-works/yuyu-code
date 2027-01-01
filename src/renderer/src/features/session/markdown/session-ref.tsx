@@ -45,10 +45,15 @@ import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
-import { rawSessionId } from '@shared/session-keys'
+import { rawSessionId, sessionKey } from '@shared/session-keys'
 import { openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
-import { useHostsStore, useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
+import {
+  hostPaired,
+  useHostsStore,
+  useOtherHost,
+  useResolvedHostLabel,
+} from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openBot, openSession } from '@renderer/stores/view'
@@ -70,13 +75,15 @@ function useThreadHost(): string | null {
 }
 
 /** The records `target` names in this window's own lists; never asks a host for them. */
-function useThreadRef(target: ThreadRefTarget, threadHost: string | null): ThreadRefRecord | null {
-  const selfHostId = useHostsStore((s) => s.status?.self.hostId ?? null)
+function useThreadRef(
+  target: ThreadRefTarget,
+  expected: string | null | undefined,
+): ThreadRefRecord | null {
   const hosts: ThreadRefHosts | undefined =
-    target.hostId === null
+    expected === undefined
       ? undefined
       : {
-          expected: toClientHostId(target.hostId, { composerHostId: threadHost, selfHostId }),
+          expected,
           ofSession: hostOfSession,
           ofRequest: (request) => [botHost(request.botId), request.targetHostId],
         }
@@ -148,6 +155,39 @@ function useStateLabel(record: ThreadRefRecord, mark: ThreadRefMark): string {
     : t(`threadRef.state.${mark}`)
 }
 
+function UnlistedRef({
+  target,
+  hostId,
+  children,
+}: {
+  target: ThreadRefTarget
+  hostId: string | null
+  children: ReactNode
+}) {
+  const { t } = useTranslation(['session', 'common'])
+  const paired = useHostsStore((s) => hostPaired(s, hostId))
+  const text = <InsideLink value>{children}</InsideLink>
+  if (paired === false || target.kind === 'request') {
+    return (
+      <span
+        title={paired === false ? t('common:deepLink.hostUnpaired') : t('threadRef.gone')}
+        className="text-secondary"
+      >
+        {text}
+      </span>
+    )
+  }
+  return (
+    <button
+      type="button"
+      className="thread-link cursor-pointer text-left focus-ring"
+      onClick={() => openSession(sessionKey(hostId, target.id), onHost(hostId, ''))}
+    >
+      {text}
+    </button>
+  )
+}
+
 /**
  * A session or a Bot's work request named in a reply, drawn like a file or artifact reference: its
  * live status and title over the link's line, with a card on hover. A click opens the session, or
@@ -158,23 +198,38 @@ export function SessionRef({
   target,
   label,
   fallback,
+  inboxHostId,
   'data-icon-gap-start': iconGapStart,
   'data-icon-gap-end': iconGapEnd,
 }: {
   target: ThreadRefTarget
   /** The reply's own words for it; the live title without them. */
   label?: ReactNode
-  fallback: ReactElement
+  fallback?: ReactElement
+  inboxHostId?: string | null
 } & IconGapProps) {
   const { t } = useTranslation(['session', 'sidebar'])
-  const threadHost = useThreadHost()
-  const record = useThreadRef(target, threadHost)
+  const contextHost = useThreadHost()
+  const threadHost = inboxHostId === undefined ? contextHost : inboxHostId
+  const selfHostId = useHostsStore((s) => s.status?.self.hostId ?? null)
+  const expected =
+    target.hostId === null
+      ? inboxHostId
+      : toClientHostId(target.hostId, { composerHostId: threadHost, selfHostId })
+  const record = useThreadRef(target, expected)
   const [hovered, setHovered] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const hostId = record ? recordHost(record) : null
   const host = useOtherHost(hostId)
   const hostName = useResolvedHostLabel(hostId, record?.request?.targetHostName)
-  if (!record) return fallback
+  if (!record)
+    return (
+      fallback ?? (
+        <UnlistedRef target={target} hostId={expected === undefined ? threadHost : expected}>
+          {label ?? target.id}
+        </UnlistedRef>
+      )
+    )
 
   const { session, request } = record
   const title = session ? sessionTitle(session) : request!.title

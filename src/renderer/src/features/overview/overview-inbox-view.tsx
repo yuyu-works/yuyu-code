@@ -34,12 +34,15 @@ import { useTranslation } from 'react-i18next'
 import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/ime-guard'
 import { formatCjkBoundaries } from '@shared/overview-flow'
 import type { RoutineRun } from '@shared/routines'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PausedTitle } from '@renderer/components/paused-title'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { useInboxBotChat } from '@renderer/features/inbox/use-inbox-bot-chat'
+import { isTypingTarget } from '@renderer/features/inbox/typing-target'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import {
   InboxMessageView,
@@ -79,19 +82,12 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
-import { resolveShownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { markSessionsRead, markSessionUnread } from '@renderer/stores/sessions'
 import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
-import {
-  openArtifact,
-  openBot,
-  openRoutine,
-  openSession,
-  setInboxShownBot,
-} from '@renderer/stores/view'
+import { openArtifact, openRoutine, openSession } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import type { OverviewInboxItem, OverviewInboxModel } from './overview-inbox-model'
 import { canReadOverview, useOverviewForeground } from './use-overview-foreground'
@@ -106,16 +102,6 @@ const INBOX_LIST_GLIDE = rowGlide(
 )
 const THIS_WORK_GLIDE = rowGlide('.k-ib-att')
 const REQUEST_UNDO_MS = 4_000
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return (
-    target.tagName === 'INPUT' ||
-    target.tagName === 'TEXTAREA' ||
-    target.isContentEditable ||
-    Boolean(target.closest('.cm-editor'))
-  )
-}
 
 function InboxItemMark({
   item,
@@ -176,7 +162,6 @@ export function OverviewInboxView({
   const undoPendingCommit = useInboxUiStore((s) => s.undoPendingCommit)
   const setReadingPaneState = useInboxUiStore((s) => s.setReadingPaneState)
   const openDecisionCompare = useInboxUiStore((s) => s.openDecisionCompare)
-  const botChatShown = useBotsStore((s) => s.chatShown)
 
   const replyInputRef = useRef<HTMLInputElement>(null)
   const emptyWrapRef = useRef<HTMLDivElement>(null)
@@ -332,23 +317,16 @@ export function OverviewInboxView({
     readingVisible && selectedItem?.readerKind === 'inbox'
       ? (selectedItem?.senderKey ?? null)
       : null
-  const visibleBotId =
-    readingVisible &&
-    selectedItem?.readerKind === 'inbox' &&
-    selectedItem.sender?.sender.kind === 'bot' &&
-    selectedItem.sender.bot
-      ? selectedItem.sender.bot.id
-      : null
+  const botChat = useInboxBotChat(
+    readingVisible && selectedItem.readerKind === 'inbox' && !pendingMessage
+      ? selectedItem.sender
+      : null,
+  )
 
   useLayoutEffect(() => {
     setReadingPaneState(true, visibleSenderKey)
     return () => setReadingPaneState(false, null)
   }, [visibleSenderKey, setReadingPaneState])
-
-  useLayoutEffect(() => {
-    setInboxShownBot(visibleBotId)
-    return () => setInboxShownBot(null)
-  }, [visibleBotId])
 
   // Foreground-only auto-mark-read for the opened Inbox sender (respects manual Mark as unread
   // and guards against infinite retry loops if `agentInbox.markRead` fails on a remote host).
@@ -360,6 +338,7 @@ export function OverviewInboxView({
     if (
       !inForeground ||
       !readingVisible ||
+      botChat?.latestHidden ||
       selectedItem?.readerKind !== 'inbox' ||
       !selectedItem.sender
     )
@@ -396,7 +375,7 @@ export function OverviewInboxView({
       }
     }, 600)
     return () => clearTimeout(timer)
-  }, [inForeground, readingVisible, selectedItem, heldUnreadSenderKey])
+  }, [inForeground, readingVisible, selectedItem, heldUnreadSenderKey, botChat?.latestHidden])
 
   // Keyboard navigation: ArrowUp / ArrowDown step across visual list order, R focuses reply.
   useEffect(() => {
@@ -659,14 +638,15 @@ export function OverviewInboxView({
         data-kind={item.visualKind}
         data-wait={isWaiting ? '' : undefined}
         data-new={isUnreadNews ? '' : undefined}
-        onClick={() =>
+        onClick={() => {
+          if (isSelected) botChat?.showLatest()
           selectInboxItem(item.key, {
             senderKey: item.senderKey,
             narrowOpen: true,
             holdInNews: item.group === 'news',
             showAllClear: false,
           })
-        }
+        }}
       >
         <span className="k-oi-row__who" aria-hidden="true">
           <InboxItemMark item={item} size={19} botSize={26} />
@@ -840,9 +820,8 @@ export function OverviewInboxView({
     // due reminder, Bot chat, or pending Bot worktree delivery)
     if (selectedItem.sender) {
       const sender = selectedItem.sender
-      if (!pendingMessage && sender.sender.kind === 'bot' && sender.bot) {
-        const bot = sender.bot
-        const shownSessionId = resolveShownBotChatSession(bot, botChatShown) ?? bot.mainSessionId
+      if (botChat) {
+        const { bot, shownSessionId } = botChat
         if (shownSessionId) {
           const botHeader = (
             <InboxSenderTopBar
@@ -850,18 +829,6 @@ export function OverviewInboxView({
               narrow={narrow}
               embedded
               pager={waitingPager}
-              extraEnd={
-                sender.pendingDeliveries.length > 0 ? (
-                  <button
-                    type="button"
-                    className="k-ib-btn app-region-no-drag"
-                    data-kind="main"
-                    onClick={() => openBot(bot.id)}
-                  >
-                    {t('inbox.bot.reviewWork', { count: sender.pendingDeliveries.length })}
-                  </button>
-                ) : undefined
-              }
               onAfterRemove={handleAfterRemoveSender}
             />
           )
@@ -1593,7 +1560,7 @@ function WaitingSessionFallbackReader({
                 <button
                   type="button"
                   className="k-ib-att"
-                  onClick={() => openSession(item.session!.id, item.session!.projectPath)}
+                  onClick={() => openSessionHome(item.session!)}
                 >
                   <span className="k-ib-att__icon" aria-hidden="true">
                     <Icon icon={BubbleChatIcon} size={17} stroke={1.6} />

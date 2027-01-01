@@ -1353,7 +1353,7 @@ class AppModel(val context: Context) {
         whenSessionReady {
             if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) finishWelcome()
             if (hostId.isNotEmpty() && hostId !in hostModels) {
-                showToast(YuyuStrings.t("This item is no longer available."))
+                showToast(YuyuStrings.t("Target computer is not paired on this device."))
             } else {
                 _externalNavQueue.value = ExternalNavCommand(
                     section = AppSection.Overview,
@@ -5616,7 +5616,7 @@ internal fun resolveBotDeliveryDeepLinkTarget(
                 bot.chatForSessionId(sid) != null || bot.mainSessionId == sid
             }
         }
-    val resolvedBotId = resolvedBot?.id ?: botId?.takeIf { it.isNotBlank() }
+    val resolvedBotId = resolvedBot?.id ?: botId?.takeIf { it.isNotBlank() && hostState?.isBotConfirmedMissing(it) != true }
 
     if (openArtifactDirectly && !artifactId.isNullOrBlank()) {
         val inferredHostId = deliverableHostId?.trim()?.takeIf { it.isNotEmpty() }

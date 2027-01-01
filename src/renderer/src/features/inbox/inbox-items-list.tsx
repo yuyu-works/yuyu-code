@@ -12,6 +12,7 @@ import { SafeMarkdown } from '@renderer/features/session/markdown/safe-markdown'
 import type { InboxSubItemPick } from './inbox-store'
 
 export function InboxSubItemsList({
+  hostId,
   messageKey,
   items,
   sessionId,
@@ -19,6 +20,7 @@ export function InboxSubItemsList({
   disabled,
   onPick,
 }: {
+  hostId: string | null
   messageKey: string
   items: readonly AgentInboxSubItem[]
   sessionId: string | null
@@ -91,6 +93,7 @@ export function InboxSubItemsList({
 
               {sub.context && (
                 <SafeMarkdown
+                  inboxHostId={hostId}
                   markdown={sub.context}
                   sessionId={sessionId}
                   className="k-ib-md"

@@ -23,7 +23,7 @@ import {
   useActivityCounts,
   useActivitySessions,
 } from '@renderer/features/sidebar/use-activity-sessions'
-import { routineHost, routineKey } from '@renderer/lib/host'
+import { botHost, routineHost, routineKey } from '@renderer/lib/host'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { isAway, shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import { isProjectArchived, useProjectsStore } from '@renderer/stores/projects'
@@ -137,6 +137,16 @@ export function isCancelledOrArchivedTaskSender(
   return task?.status === 'cancelled' || task?.archivedAt != null
 }
 
+function isOwnBotHostSender(
+  sender: InboxSenderRow,
+  sessionsById: Readonly<Record<string, SessionSummary>>,
+): boolean {
+  if (sender.sender.kind !== 'bot' || !sender.bot) return false
+  if (botHost(sender.bot.id) !== sender.hostId) return false
+  const session = sender.session ?? (sender.sessionId ? sessionsById[sender.sessionId] : undefined)
+  return session?.origin !== 'bot_work' && session?.bot?.role !== 'work'
+}
+
 /**
  * Resolves the canonical Overview/Inbox deduplication key for an `InboxSenderRow`
  * (`task:<id>`, `routine:<id>`, `session:<rootId>`, or `inbox:<senderKey>`).
@@ -156,8 +166,8 @@ export function canonicalWaitingKeyForSender(
   if (sender.sender.kind === 'routine') {
     return `routine:${sender.routine?.id ?? routineKey(sender.hostId, sender.sender.id)}`
   }
-  if (sender.sender.kind === 'bot') {
-    const mainSessionId = sender.bot?.mainSessionId ?? sender.sessionId
+  if (isOwnBotHostSender(sender, sessionsById)) {
+    const mainSessionId = sender.bot!.mainSessionId ?? sender.sessionId
     if (mainSessionId && sessionsById[mainSessionId]) {
       return `session:${rootSessionIdOf(mainSessionId, sessionsById)}`
     }
@@ -225,8 +235,7 @@ export function indexSendersAndFailures(
         putIfStronger(senderBySession, rootId, sender)
       }
     }
-    if (sender.sender.kind === 'bot' && sender.bot)
-      putIfStronger(senderByBot, sender.bot.id, sender)
+    if (isOwnBotHostSender(sender, sessionsById)) putIfStronger(senderByBot, sender.bot!.id, sender)
   }
 
   const failedInboxByRoutine = new Map<string, AgentInboxItem>()

@@ -16,6 +16,7 @@ import { HostCallError } from '../../state/HostSessions';
 import type { NeedItem } from '../../state/RequestStore';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../../state/SecurityLockStore';
 import { withSessionChanges } from '../../state/SessionUpdates';
+import { resolveThreadRefBotChat } from '../../state/ThreadRefDirectory';
 import { TEAM_STATE_KEY } from '../../state/TeamState';
 import { overviewStrings } from '../../theme/OverviewStrings';
 import { projectStrings } from '../../theme/ProjectStrings';
@@ -86,6 +87,8 @@ export struct YuyuNeedRoute {
   onOpenSession: (sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
+  onOpenBotChat: (hostId: string, botId: string, chatId: string) => void = () => {};
+  onOpenBotTasks: (hostId: string, botId: string, requestId?: string) => void = () => {};
   onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   onSelectTarget: (hostId: string, id: string) => void = () => {};
   @State private selected: InboxTarget = { hostId: '', key: '' };
@@ -472,10 +475,18 @@ export struct YuyuNeedRoute {
       if (!thread || (detail ?? thread.latest).id !== row.messageId) {
         return this.store.showToast(needWords(this.language).gone);
       }
-      if (!detail && this.store.bots.some(bot => bot.id === thread.sender.id && bot.hostId === row.hostId)) {
-        void this.store.markInboxThread(inboxReadTarget(thread, thread.latest), false);
-        this.onOpenBot(row.hostId, thread.sender.id);
-        return;
+      if (!detail && thread.latest.sessionId) {
+        const rawSid = thread.latest.sessionId;
+        const fullSid = rawSid.includes('/') ? rawSid : `${row.hostId}/${rawSid}`;
+        const session = this.store.findSession(fullSid);
+        const chat = session !== undefined && session.origin === 'bot_main'
+          ? resolveThreadRefBotChat(this.store, session)
+          : undefined;
+        if (chat !== undefined) {
+          void this.store.markInboxThread(inboxReadTarget(thread, thread.latest), false);
+          this.onOpenBotChat(chat.hostId, chat.botId, chat.chatId);
+          return;
+        }
       }
     } else {
       const matches = buildUnifiedReviewItems(this.store, null).filter(item => item.hostId === row.hostId && item.key === row.key);
@@ -533,6 +544,7 @@ export struct YuyuNeedRoute {
         onThreadAction: (thread, action) => { void this.threadAction(thread, action); },
         onSelectKey: (key: string): void => this.onSelectTarget(key ? this.selected.hostId : '', key),
         onOpenSession: this.onOpenSession, onOpenTask: this.onOpenTask, onOpenBot: this.onOpenBot,
+        onOpenBotChat: this.onOpenBotChat, onOpenBotTasks: this.onOpenBotTasks,
         onOpenRoutine: this.onOpenRoutine, onOpenDocument: this.onOpenDocument,
         onOpenLink: this.onOpenLink, onOpenArtifactLink: this.onOpenArtifactLink,
         taskCard: (row: NeedItem, view: TaskViewSummary): void => {

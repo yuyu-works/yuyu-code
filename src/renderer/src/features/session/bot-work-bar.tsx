@@ -46,7 +46,7 @@ import { sessionFolder } from '@renderer/lib/session-folder'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { useBotChatOfSession, useBotWorkRequest } from '@renderer/stores/bot-pages'
-import { useBotsStore } from '@renderer/stores/bots'
+import { botMissing, useBotsStore } from '@renderer/stores/bots'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { revealMessage } from '@renderer/stores/reveal'
@@ -90,6 +90,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
           hosts ? otherHosts(useHostsStore.getState()).some((h) => h.id === id) : false,
       })
     : null
+  const missing = useBotsStore((s) => targetBotId !== null && botMissing(s, targetBotId))
   const knownBot = useBotsStore((s) => (targetBotId ? s.byId[targetBotId] : undefined))
   // Here before a button needs to know whether that chat is still open.
   useBotChatOfSession(knownBot, request?.source.sessionId)
@@ -148,7 +149,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const barRef = useRef<HTMLDivElement>(null)
   const probeRef = useRef<HTMLDivElement>(null)
 
-  const botId = knownBot?.id ?? targetBotId ?? null
+  const botId = missing ? null : targetBotId
   const botName = knownBot?.name ?? botRef?.botName ?? t('work.botFallback')
   const avatar: BotAvatarSpec = knownBot?.avatar ?? {
     kind: 'monogram',

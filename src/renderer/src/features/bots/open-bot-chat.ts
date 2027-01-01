@@ -6,9 +6,10 @@ import { backTo } from '@renderer/app/history'
 import { botKey, hostOfBotKey } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { ensureBotChat } from '@renderer/stores/bot-pages'
-import { useBotsStore } from '@renderer/stores/bots'
+import { botMissing, useBotsStore } from '@renderer/stores/bots'
 import { revealMessage } from '@renderer/stores/reveal'
-import { openBot, openSession } from '@renderer/stores/view'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { openBot, openSession, useViewStore } from '@renderer/stores/view'
 
 /**
  * Selects the unarchived chat owning `sessionId` inside `botId` when present. A chat the Bot's view
@@ -55,8 +56,16 @@ export function openBotChat(
   const botId = bot?.id ?? ownerId
   const chat = bot ? botChatOfSession(bot, sessionId) : null
   const shown = chat && !chat.archived ? chat : null
-  selectBotChatSession(botId, sessionId)
-  openBot(botId, options)
+  if (botMissing(state, botId)) {
+    // Some entry points open a chat directly, including the shell promoting a session to a Bot.
+    const main = useViewStore.getState().main
+    if (sessionId && (main.kind !== 'session' || main.sessionId !== sessionId)) {
+      openSession(sessionId, useSessionsStore.getState().byId[sessionId]?.projectPath ?? '')
+    }
+  } else {
+    selectBotChatSession(botId, sessionId)
+    openBot(botId, options)
+  }
   const loading = !chat && bot && botHasMoreChats(bot) ? sessionId : null
   const target = shown?.sessionId ?? loading ?? bot?.mainSessionId ?? sessionId ?? null
   if (target && entryId) {
@@ -72,12 +81,14 @@ export function botOfChatSession(
   session: Pick<SessionHome, 'origin' | 'archivedAt' | 'bot' | 'projectPath'>,
 ): string | null {
   if (session.origin !== 'bot_main' || session.archivedAt || !session.bot?.botId) return null
-  if (hostOfBotKey(session.bot.botId) !== null) return session.bot.botId
   const sessionHostId = hostOfPath(session.projectPath)
-  if (sessionHostId !== null && session.bot.homeHostId == null) {
-    return botKey(sessionHostId, session.bot.botId)
-  }
-  return session.bot.botId
+  const botId =
+    hostOfBotKey(session.bot.botId) === null &&
+    sessionHostId !== null &&
+    session.bot.homeHostId == null
+      ? botKey(sessionHostId, session.bot.botId)
+      : session.bot.botId
+  return botMissing(useBotsStore.getState(), botId) ? null : botId
 }
 
 /** Opens a session where it lives: a Bot's chat in the Bot's workbench, any other as a session. */

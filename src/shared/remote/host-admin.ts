@@ -141,6 +141,7 @@ export const HOST_SETTING_KEYS = {
     'agentPasswords',
     'strictPermissions',
     'toolLoopAbortCap',
+    'codexMcpOnDemand',
     'documentProjectFiles',
     'replyCards',
     'lightModel',
@@ -242,6 +243,7 @@ export interface HostSettingsPart {
     strictPermissions?: SettingsFile['general']['strictPermissions']
     /** Opt-in hard abort cap for consecutive identical tool-call loops; absent from older hosts (defaults to null). */
     toolLoopAbortCap?: SettingsFile['general']['toolLoopAbortCap']
+    codexMcpOnDemand?: boolean
     /** Absent from older hosts, which save no document into its project by themselves. */
     documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
     /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
@@ -754,6 +756,7 @@ function diagnosticsOf(
 export function withHostSettings(file: SettingsFile, part: HostSettingsPart): SettingsFile {
   const settings = withReportedHostSettings(file, part)
   settings.general.toolLoopAbortCap ??= null
+  settings.general.codexMcpOnDemand ??= true
   return settings
 }
 
@@ -948,7 +951,7 @@ export function splitSettingsPatch(
     } else {
       const kept = pick(value as object, keys, true)
       if (section === 'general' && options?.remoteGeneral !== undefined) {
-        for (const key of ['toolLoopAbortCap', 'replyCards'] as const) {
+        for (const key of ['toolLoopAbortCap', 'replyCards', 'codexMcpOnDemand'] as const) {
           if (options.remoteGeneral?.[key] === undefined) delete kept[key]
         }
       }
