@@ -3579,6 +3579,7 @@ async function start(): Promise<void> {
     runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
     remoteDesktopSupported,
+    canChangeSettings: (id) => !remoteDesktop.isWatchingOnly(id),
     diagnostics: mainDiagnosticsApi.admin,
     storage: storageCleanup,
     themes,

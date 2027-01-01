@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import type { IpcMainEvent } from 'electron'
 import type { AppState } from '../app-state'
 import { expect, it, vi } from 'vitest'
+import { SIGNED_OUT, type AccountStatus } from '@shared/account'
 import type { RemoteDesktopViewerInbound } from '@shared/remote-desktop'
 import type { ScreenWindowApi } from '@shared/screen-window'
 import { registerScreenWindowIpc, ScreenWindows } from './screen-windows'
@@ -12,8 +13,8 @@ const fake = vi.hoisted(() => ({
   command: vi.fn(),
   create: vi.fn(),
   send: vi.fn(),
-  open: vi.fn(),
   invoke: vi.fn(),
+  open: vi.fn(),
   main: vi.fn(() => [] as unknown[]),
 }))
 
@@ -141,7 +142,15 @@ it.each([true, false])('shows a relay question before takeover (ready first: %s)
   })
   fake.create.mockReturnValue(window)
   const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
-  registerScreenWindowIpc(vi.fn(), (name, handler) => handlers.set(name, handler), windows)
+  registerScreenWindowIpc(
+    vi.fn(),
+    (name, handler) => handlers.set(name, handler),
+    windows,
+    {
+      call: vi.fn(),
+    },
+    () => SIGNED_OUT,
+  )
   fake.send.mockImplementation((name: string, ...args: unknown[]) =>
     handlers.get(name)?.({ sender: contents } as unknown as IpcMainEvent, ...args),
   )
@@ -195,7 +204,15 @@ it.each([true, false])('shows a relay question before takeover (ready first: %s)
 it.each(['cancel', 'failure'])('retires only the matching window on %s', (reason) => {
   const windows = new ScreenWindows({ systemLocale: 'en' })
   const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
-  registerScreenWindowIpc(vi.fn(), (name, handler) => handlers.set(name, handler), windows)
+  registerScreenWindowIpc(
+    vi.fn(),
+    (name, handler) => handlers.set(name, handler),
+    windows,
+    {
+      call: vi.fn(),
+    },
+    () => SIGNED_OUT,
+  )
   const send = (name: string, ...args: unknown[]) =>
     handlers.get(name)!({} as IpcMainEvent, ...args)
   const create = () =>
@@ -242,7 +259,15 @@ it('delivers a hand-back only to the matching window and waits for that sender',
   windows.setTaken(sender)
   const handle = vi.fn()
   const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
-  registerScreenWindowIpc(handle, (name, handler) => handlers.set(name, handler), windows)
+  registerScreenWindowIpc(
+    handle,
+    (name, handler) => handlers.set(name, handler),
+    windows,
+    {
+      call: vi.fn(),
+    },
+    () => SIGNED_OUT,
+  )
   const forward = handle.mock.calls.find(([channel]) => channel === 'screen-window:hand-back')?.[2]
   expect(forward).toBeDefined()
   fake.event.mockClear()
@@ -269,6 +294,66 @@ it('delivers a hand-back only to the matching window and waits for that sender',
   })
 })
 
+it('only reads and edits shortcuts for the computer bound to the calling screen', async () => {
+  const windows = new ScreenWindows({ systemLocale: 'en' })
+  const sender = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+  fake.create.mockReturnValueOnce(
+    Object.assign(new EventEmitter(), { webContents: sender, isDestroyed: () => false }),
+  )
+  windows.open({
+    hostId: 'studio',
+    hostName: 'Studio',
+    platform: 'darwin',
+    mode: 'control',
+    quality: 'auto',
+    routeKind: 'direct',
+  })
+  const handle = vi.fn()
+  const mayEdit = vi.fn(() => true)
+  const call = vi.fn().mockResolvedValue({
+    remoteDesktop: { shortcuts: { mac: [{ id: 'save', hand: true }] }, enabled: true },
+  })
+  registerScreenWindowIpc(
+    handle,
+    vi.fn(),
+    windows,
+    { call },
+    () =>
+      ({
+        state: 'signed-in',
+        account: { id: 'account-a' },
+      }) as AccountStatus,
+    undefined,
+    mayEdit,
+  )
+  const ipc = handle.mock.calls.find(([name]) => name === 'screen-window:shortcuts')?.[2]
+  expect(ipc).toBeDefined()
+  const identity = handle.mock.calls.find(
+    ([name]) => name === 'screen-window:shortcut-account',
+  )?.[2]
+  fake.invoke.mockImplementation(async (name, items) => {
+    if (name === 'screen-window:shortcut-account') return identity({ event: { sender } })
+    expect(name).toBe('screen-window:shortcuts')
+    return ipc({ event: { sender } }, items)
+  })
+  await expect(api.screen.shortcutAccount()).resolves.toBe('account-a')
+  expect(() => identity({ event: { sender: {} } })).toThrow()
+  await expect(api.screen.shortcuts()).resolves.toEqual({ mac: [{ id: 'save', hand: true }] })
+  expect(call).toHaveBeenCalledWith('studio', 'settings.get', undefined)
+  await api.screen.shortcuts([{ id: 'save', hand: true }])
+  expect(call).toHaveBeenLastCalledWith('studio', 'settings.update', {
+    patch: { remoteDesktop: { shortcuts: { mac: [{ id: 'save', hand: true }] } } },
+  })
+  await expect(ipc({ event: { sender: {} } }, [])).rejects.toThrow()
+  await expect(ipc({ event: { sender } }, { enabled: true, hostId: 'elsewhere' })).rejects.toThrow()
+  mayEdit.mockReturnValue(false)
+  await expect(api.screen.shortcuts([])).rejects.toThrow()
+  expect(mayEdit).toHaveBeenCalledWith('studio')
+  expect(call).toHaveBeenCalledTimes(2)
+  call.mockResolvedValueOnce({ remoteDesktop: { enabled: true } })
+  await expect(api.screen.shortcuts()).resolves.toBeUndefined()
+})
+
 it('shares explicit quality across trusted windows without waiting for sound release', async () => {
   const main = new EventEmitter()
   const contents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
@@ -287,7 +372,7 @@ it('shares explicit quality across trusted windows without waiting for sound rel
     appState: { get: () => state, update: (patch) => Object.assign(state, patch) },
   })
   const invoke = vi.fn()
-  registerScreenWindowIpc(invoke, vi.fn(), windows)
+  registerScreenWindowIpc(invoke, vi.fn(), windows, { call: vi.fn() }, () => SIGNED_OUT)
   const call = invoke.mock.calls.find(([name]) => name === 'screen-window:quality')![2]
   const quality = (id: string, value: unknown = null, sender = main) =>
     call({ event: { sender } }, id, value)
@@ -355,7 +440,13 @@ it('hands over the last local choice only after release, and waits for the actua
   })
   const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
   const invoke = vi.fn()
-  registerScreenWindowIpc(invoke, (name, handler) => handlers.set(name, handler), windows)
+  registerScreenWindowIpc(
+    invoke,
+    (name, handler) => handlers.set(name, handler),
+    windows,
+    { call: vi.fn() },
+    () => SIGNED_OUT,
+  )
   const call = invoke.mock.calls.find(([name]) => name === 'screen-window:sound')![2]
   const sound = (id: string, value: boolean | null = null, mute = false) =>
     call({ event: { sender: main } }, id, value, mute) as Promise<boolean | null>
