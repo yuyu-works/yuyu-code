@@ -60,6 +60,12 @@ extension PushNotice {
   }
 }
 
+/// What a Bot sender's row opens when none of its messages needs a page of its own.
+public enum InboxBotTarget: Hashable, Sendable {
+  case bot(hostId: String, botId: String)
+  case session(hostId: String, sessionId: String)
+}
+
 extension InboxSenderThread {
   /// A nil route opens the Bot chat. Waiting hand-offs take precedence over open choices.
   public func inboxRoute(
@@ -89,6 +95,27 @@ extension InboxSenderThread {
 
   public func messageRoute(for item: AgentInboxItem) -> InboxDetailRoute {
     .message(hostId: hostId, itemId: item.id, sessionId: item.sessionId, fromSender: sender)
+  }
+
+  /// Resolves whether a Bot sender opens the Bot's page (here or where it moved) or the message's
+  /// own session on `hostId`. Dispatched work sessions always open the session.
+  public func botTarget(
+    summary: SessionSummary?,
+    bot: BotView?,
+    homeHostId: (BotSessionRef) -> String? = { _ in nil }
+  ) -> InboxBotTarget {
+    let session = InboxBotTarget.session(hostId: hostId, sessionId: latest.sessionId)
+    guard sender.kind == .bot, !sender.id.isEmpty, summary?.isBotWork != true else { return session }
+    if let bot {
+      guard bot.chat(forSessionId: latest.sessionId) != nil || summary?.isBotMain == true else {
+        return session
+      }
+      return .bot(hostId: hostId, botId: sender.id)
+    }
+    guard summary?.isBotMain == true, let ref = summary?.bot,
+      let home = homeHostId(ref), !home.isEmpty
+    else { return session }
+    return .bot(hostId: home, botId: sender.id)
   }
 }
 

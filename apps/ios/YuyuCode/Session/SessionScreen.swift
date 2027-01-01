@@ -3017,14 +3017,9 @@ private struct SessionKeyboardShortcutsModifier: ViewModifier {
 }
 
 /// Async session subscriptions (devices, reply runs, step info, workflow suggestions, panel summary).
-private struct RemoteStepMatch: Equatable, Hashable {
-  let taskHostId: String
-  let ref: SessionTaskRef
-}
-
 private enum StepWatchKey: Hashable {
   case local(ObjectIdentifier)
-  case remote(ObjectIdentifier, taskHostId: String, taskId: String)
+  case remote(ObjectIdentifier, taskHost: ObjectIdentifier, taskId: String)
 }
 
 private struct SessionTasksModifier: ViewModifier {
@@ -3050,8 +3045,11 @@ private struct SessionTasksModifier: ViewModifier {
 
   private var stepWatchKey: StepWatchKey? {
     if isStep { return .local(ObjectIdentifier(model)) }
-    if let remoteMatch {
-      return .remote(ObjectIdentifier(model), taskHostId: remoteMatch.taskHostId, taskId: remoteMatch.ref.taskId)
+    if let remoteMatch, remoteMatch.isFor(sessionHostId: model.host.id, sessionId: model.id),
+      let taskHost = app.host(remoteMatch.taskHostId)
+    {
+      return .remote(
+        ObjectIdentifier(model), taskHost: ObjectIdentifier(taskHost), taskId: remoteMatch.ref.taskId)
     }
     return nil
   }
@@ -3109,7 +3107,10 @@ private struct SessionTasksModifier: ViewModifier {
                 best = (other.id, match.task, match.ref)
               }
             }
-            return best.map { RemoteStepMatch(taskHostId: $0.taskHostId, ref: $0.ref) }
+            return best.map {
+              RemoteStepMatch(
+                sessionHostId: sessionHostId, sessionId: sessionId, taskHostId: $0.taskHostId, ref: $0.ref)
+            }
           } onChange: {
             wake.yield(())
           }
@@ -3122,8 +3123,10 @@ private struct SessionTasksModifier: ViewModifier {
           let found = StepSessionModel(session: model)
           step = found
           await found.start()
-        case .remote(_, let taskHostId, _):
-          guard let remoteMatch, let taskHost = app.host(taskHostId) else {
+        case .remote:
+          guard let remoteMatch, remoteMatch.isFor(sessionHostId: model.host.id, sessionId: model.id),
+            let taskHost = app.host(remoteMatch.taskHostId)
+          else {
             step = nil
             return
           }
@@ -3135,7 +3138,10 @@ private struct SessionTasksModifier: ViewModifier {
         }
       }
       .onChange(of: remoteMatch) { _, next in
-        if let next { step?.updateRemoteRef(next.ref) }
+        guard let next, next.isFor(sessionHostId: model.host.id, sessionId: model.id),
+          step?.session === model
+        else { return }
+        step?.updateRemoteRef(next.ref)
       }
       .task(id: drawnLive == model.id && model.callsWorkflow) {
         // Only a thread with a workflow tool's call has cards to read.

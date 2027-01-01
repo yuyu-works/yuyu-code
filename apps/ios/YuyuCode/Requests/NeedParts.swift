@@ -343,7 +343,12 @@ struct TaskNeedBody: View {
       }
     case .asking(_, _, let sessionId, let question):
       OpenCapsule(title: question == nil ? Text("Open session") : Text("Open session to reply")) {
-        app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: app.usesSplitSelection)
+        if let target = app.stepHost(for: sessionId, in: view, summary: task, from: host) {
+          failure = nil
+          app.open(SessionRef(hostId: target.id, sessionId: sessionId), regular: app.usesSplitSelection)
+        } else {
+          failure = AppModel.computerNotPairedMessage
+        }
       }
     default: openTask
     }

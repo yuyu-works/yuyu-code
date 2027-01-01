@@ -243,13 +243,16 @@ struct InboxDetailPage: View {
             .padding(.top, 5)
 
           if let context = item.context, !context.isEmpty {
-            Text(verbatim: context)
-              .font(Typography.scaled(17, relativeTo: .body))
-              .tracking(-0.2)
-              .foregroundStyle(Palette.ink)
-              .lineSpacing(4)
-              .fixedSize(horizontal: false, vertical: true)
-              .padding(.top, 9)
+            MarkdownText(
+              markdown: context,
+              font: Typography.scaled(17, relativeTo: .body),
+              tallAt: 17,
+              projectPath: item.projectPath ?? info.summary?.projectPath
+            )
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.artifactLinkHost, host)
+            .environment(\.threadRefs, host?.threadRefs)
+            .padding(.top, 9)
           }
 
           if !isSummary, let options = item.options, !options.isEmpty {
@@ -750,7 +753,12 @@ struct InboxDetailPage: View {
     {
       app.open(.routineRun(RoutineRunRef(host: host, routine: routine, run: run, sessionId: item.sessionId)))
     } else if thread.sender.kind == .bot {
-      app.open(BotRef(hostId: host.id, botId: thread.sender.id))
+      switch app.inboxBotTarget(for: thread) {
+      case .bot(let hostId, let botId):
+        app.open(BotRef(hostId: hostId, botId: botId))
+      case .session(let hostId, let sessionId):
+        app.open(SessionRef(hostId: hostId, sessionId: sessionId), regular: splitCanDockColumns)
+      }
     } else {
       app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
     }
