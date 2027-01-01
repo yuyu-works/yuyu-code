@@ -513,7 +513,7 @@ test('an offline computer cannot replace a manual pick until it reconnects', asy
   assert.equal(drafts[0][1].inheritBotAgent, undefined);
 });
 
-test('returning to the original computer resumes following unless a runner was picked', async () => {
+test('returning to the original computer resumes following even after picking on another computer', async () => {
   for (const pick of [null, /Model /, /Effort /]) {
     const { page, drafts, store } = copyForm();
     store.hostAgentsByHost.york = [store.hostAgentsByHost.tokyo[0]];
@@ -526,11 +526,10 @@ test('returning to the original computer resumes following unless a runner was p
     }
     button(page, /Computer /).press();
     button(page, /^Tokyo$/).press();
-    if (pick) assert.match(textOn(page), /Agent Claude Code/);
-    else assertFollowing(page, 'Ops');
+    assertFollowing(page, 'Ops');
     await page.submit();
     assert.equal(drafts[0][1].botId, 'bot-1');
-    assert.equal(drafts[0][1].inheritBotAgent, pick ? undefined : true);
+    assert.equal(drafts[0][1].inheritBotAgent, true);
   }
 });
 
@@ -587,4 +586,117 @@ test('an offline original computer still offers the only online destination', as
   await page.submit();
   assert.equal(drafts[0][0], 'york');
   assert.equal(drafts[0][1].botId, undefined);
+});
+
+test('switching away from a fixed Claude routine to a Codex-only computer and back restores agent, project and model', async () => {
+  const { page, drafts } = copyForm({
+    duplicateFrom: baseBotRoutine({
+      botId: undefined,
+      inheritBotAgent: false,
+      projectPath: '/build',
+      agentId: 'claude-code',
+      options: [{ id: 'model', value: 'claude-opus-4-6' }],
+    }),
+  });
+  assert.match(textOn(page), /Project Build.*Agent Claude Code.*Model Claude Opus 4.6/);
+  button(page, /Computer /).press();
+  button(page, /^York$/).press();
+  assert.match(textOn(page), /Project No project.*Agent Codex/);
+  button(page, /Computer /).press();
+  button(page, /^Tokyo$/).press();
+  assert.match(textOn(page), /Project Build.*Agent Claude Code.*Model Claude Opus 4.6/);
+  await page.submit();
+  const [host, draft] = drafts[0];
+  assert.equal(host, 'tokyo');
+  assert.equal(draft.projectPath, '/build');
+  assert.equal(draft.agentId, 'claude-code');
+  assert.deepEqual(draft.options, [{ id: 'model', value: 'claude-opus-4-6' }]);
+});
+
+test('picking an agent on another computer keeps Bot following on the original computer, while editing on the original stays edited', async () => {
+  // 1. Follow Bot on Tokyo -> switch to York -> pick agent on York -> return to Tokyo: still follows Bot Ops.
+  {
+    const { page, store, drafts } = copyForm();
+    store.hostAgentsByHost.york = store.hostAgentsByHost.tokyo;
+    assertFollowing(page, 'Ops');
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    button(page, /Agent /).press();
+    button(page, /^Codex$/).press();
+    assert.match(textOn(page), /Agent Codex/);
+    button(page, /Computer /).press();
+    button(page, /^Tokyo$/).press();
+    assertFollowing(page, 'Ops');
+    await page.submit();
+    assert.equal(drafts[0][1].botId, 'bot-1');
+    assert.equal(drafts[0][1].inheritBotAgent, true);
+  }
+
+  // 2. Edit agent on Tokyo -> switch to York -> return to Tokyo: stays edited (not following Bot).
+  {
+    const { page, drafts } = copyForm();
+    button(page, /Agent /).press();
+    button(page, /^Claude Code$/).press();
+    button(page, /Model /).press();
+    button(page, /^Claude Opus 4.6$/).press();
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    button(page, /Computer /).press();
+    button(page, /^Tokyo$/).press();
+    assert.match(textOn(page), /Agent Claude Code.*Model Claude Opus 4.6/);
+    await page.submit();
+    assert.equal(drafts[0][1].botId, 'bot-1');
+    assert.equal(drafts[0][1].inheritBotAgent, undefined);
+    assert.equal(drafts[0][1].agentId, 'claude-code');
+    assert.deepEqual(drafts[0][1].options, [{ id: 'model', value: 'claude-opus-4-6' }]);
+  }
+});
+
+test('returning to a computer whose saved agent or project was removed falls back to default, while unloaded lists preserve saved choices', async () => {
+  // Removed agent and project fall back to default.
+  {
+    const { page, store, drafts } = copyForm({
+      duplicateFrom: baseBotRoutine({
+        botId: undefined,
+        inheritBotAgent: false,
+        projectPath: '/build',
+        agentId: 'claude-code',
+        options: [{ id: 'model', value: 'claude-opus-4-6' }],
+      }),
+    });
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    store.hostAgentsByHost.tokyo = [{ id: 'codex', name: 'Codex' }];
+    store.hostProjectsByHost.tokyo = [];
+    button(page, /Computer /).press();
+    button(page, /^Tokyo$/).press();
+    assert.match(textOn(page), /Project No project.*Agent Codex/);
+    await page.submit();
+    assert.equal(drafts[0][1].projectPath, null);
+    assert.equal(drafts[0][1].agentId, 'codex');
+    assert.deepEqual(drafts[0][1].options, []);
+  }
+
+  // Unloaded lists preserve saved agent, project and model until loaded.
+  {
+    const { page, store } = copyForm({
+      duplicateFrom: baseBotRoutine({
+        botId: undefined,
+        inheritBotAgent: false,
+        projectPath: '/build',
+        agentId: 'claude-code',
+        options: [{ id: 'model', value: 'claude-opus-4-6' }],
+      }),
+    });
+    button(page, /Computer /).press();
+    button(page, /^York$/).press();
+    delete store.hostAgentsByHost.tokyo;
+    delete store.hostProjectsByHost.tokyo;
+    delete store.agentOptionsByHost.tokyo;
+    button(page, /Computer /).press();
+    button(page, /^Tokyo$/).press();
+    assert.equal(page.projectPath, '/build');
+    assert.equal(page.agentId, 'claude-code');
+    assert.deepEqual(page.options, [{ id: 'model', value: 'claude-opus-4-6' }]);
+  }
 });

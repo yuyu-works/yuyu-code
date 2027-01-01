@@ -3,29 +3,40 @@
 
 import {
   buildDuplicateRoutineDraft,
+  isBooleanOption,
   previewSchedule,
   resolveNewRoutineSubmitDraft,
   routineZone,
   scheduleTimeZoneOf,
+  showingConfigOptions,
   STANDARD_PERMISSION_SCOPE,
   withScheduleTimeZone,
 } from '@yuyu/kit';
 import type {
+  ConfigChoice,
   HostSummary,
   PermissionScope,
+  Project,
   Routine,
   RoutineDraft,
   RoutineExample,
   RoutineOption,
   RoutineSchedule,
+  SessionConfig,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { AgentStartOptions } from '../state/BotProtocol';
 import type { LiveAgent } from '../state/LiveSessions';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { routineCopy } from '../theme/RoutineStrings';
-import { RoutineScopeRows, RoutineTimeLimitRow, RoutineWhereRows } from '../components/RoutineForm';
+import {
+  optionValue,
+  RoutineScopeRows,
+  RoutineTimeLimitRow,
+  RoutineWhereRows,
+} from '../components/RoutineForm';
 import type { RoutineWhereSelection } from '../components/RoutineForm';
 import { ScheduleEditor } from '../components/ScheduleEditor';
 import { TurnDots } from '../components/TurnDots';
@@ -35,6 +46,13 @@ interface RoutineAgentChoice {
   id: string;
   options: RoutineOption[];
   state: 'ready' | 'waiting' | 'empty';
+}
+
+interface HostRoutineChoice {
+  projectPath: string | null;
+  agentId: string;
+  options: RoutineOption[];
+  agentChanged: boolean;
 }
 
 @Component
@@ -68,6 +86,7 @@ export struct NewRoutinePage {
   private copiedDraft?: RoutineDraft;
   private copiedHostId?: string;
   private scopeChanged: boolean = false;
+  private savedByHost: Map<string, HostRoutineChoice> = new Map();
 
   aboutToAppear(): void {
     const online = this.store.hosts.filter((h: HostSummary): boolean => h.signal === 'connected');
@@ -104,19 +123,139 @@ export struct NewRoutinePage {
     }
   }
 
-  private botGone(): boolean {
+  private botGoneFor(hostId: string): boolean {
     const id = this.copiedDraft?.botId;
-    return !!id && this.copiedHostId === this.hostId &&
-      this.store.hasCurrentBotList(this.hostId) && !this.store.botById(this.hostId, id);
+    return !!id && this.copiedHostId === hostId &&
+      this.store.hasCurrentBotList(hostId) && !this.store.botById(hostId, id);
+  }
+
+  private botGone(): boolean {
+    return this.botGoneFor(this.hostId);
+  }
+
+  private followingBotNameFor(hostId: string, agentChanged: boolean): string {
+    const draft = this.copiedDraft;
+    if (!draft?.botId || draft.inheritBotAgent !== true || agentChanged ||
+      hostId !== this.copiedHostId || this.botGoneFor(hostId)) {
+      return '';
+    }
+    return this.store.botById(hostId, draft.botId)?.name.trim() || 'Bot';
   }
 
   private followingBotName(): string {
-    const draft = this.copiedDraft;
-    if (!draft?.botId || draft.inheritBotAgent !== true || this.agentChanged ||
-      this.hostId !== this.copiedHostId || this.botGone()) {
-      return '';
+    return this.followingBotNameFor(this.hostId, this.agentChanged);
+  }
+
+  private compatibleOptionsFor(hostId: string, agentId: string, options: RoutineOption[]): RoutineOption[] {
+    if (options.length === 0) return [];
+    const list = this.store.agentOptionsByHost ? this.store.agentOptionsByHost[hostId] : undefined;
+    if (list === undefined) return options.slice();
+    const entry = list.find((item: AgentStartOptions): boolean => item.agentId === agentId);
+    if (entry === undefined) return options.slice();
+    const model = entry.config.find((cfg: SessionConfig): boolean => cfg.category === 'model');
+    const choices = this.store.selectableModelChoices(hostId, agentId);
+    const supported = options.filter((opt: RoutineOption): boolean =>
+      opt.id !== model?.id || choices.some((ch: ConfigChoice): boolean => ch.value === opt.value));
+    const picks = new Map<string, string | boolean>();
+    for (let i = 0; i < supported.length; i++) {
+      picks.set(supported[i].id, supported[i].value);
     }
-    return this.store.botById(this.hostId, draft.botId)?.name.trim() || 'Bot';
+    const shown = showingConfigOptions(entry.config, picks, entry.levels ?? {}, entry.noLevels ?? []);
+    const modelCfg = shown.find((c: SessionConfig): boolean => c.category === 'model');
+    const pickedModel = modelCfg !== undefined ? optionValue(supported, modelCfg.id) : '';
+    const activeModel =
+      pickedModel.length > 0
+        ? pickedModel
+        : (modelCfg !== undefined && typeof modelCfg.value === 'string' ? modelCfg.value : undefined);
+    const effortOpt = this.store.selectableEffortOption(hostId, agentId, activeModel);
+    const configs: SessionConfig[] = [];
+    for (let i = 0; i < shown.length; i++) {
+      if (shown[i].category !== 'thought_level') configs.push(shown[i]);
+    }
+    if (effortOpt !== undefined && effortOpt.choices.length > 0) {
+      configs.push(effortOpt);
+    }
+    return supported.filter((opt: RoutineOption): boolean => {
+      const cfg = configs.find((item: SessionConfig): boolean => item.id === opt.id);
+      if (cfg === undefined) return false;
+      if (cfg.category === 'model') return true;
+      if (isBooleanOption(cfg)) return typeof opt.value === 'boolean' || opt.value === 'default';
+      return cfg.choices.some((ch: ConfigChoice): boolean => ch.value === opt.value);
+    });
+  }
+
+  private restoreHostChoice(hostId: string, saved: HostRoutineChoice): HostRoutineChoice {
+    const projects = this.store.hostProjectsByHost ? this.store.hostProjectsByHost[hostId] : undefined;
+    const projectPath = saved.projectPath !== null && projects !== undefined &&
+      !projects.some((p: Project): boolean => p.path === saved.projectPath)
+      ? null
+      : saved.projectPath;
+    if (this.followingBotNameFor(hostId, saved.agentChanged).length > 0) {
+      return {
+        projectPath,
+        agentId: saved.agentId,
+        options: saved.options.slice(),
+        agentChanged: false,
+      };
+    }
+    const agents = this.store.isHostConnected(hostId) && this.store.hostAgentsByHost
+      ? this.store.hostAgentsByHost[hostId]
+      : undefined;
+    if (agents === undefined) {
+      return {
+        projectPath,
+        agentId: saved.agentId,
+        options: saved.options.slice(),
+        agentChanged: saved.agentChanged,
+      };
+    }
+    if (agents.some((a: LiveAgent): boolean => a.id === saved.agentId)) {
+      return {
+        projectPath,
+        agentId: saved.agentId,
+        options: this.compatibleOptionsFor(hostId, saved.agentId, saved.options),
+        agentChanged: saved.agentChanged,
+      };
+    }
+    return {
+      projectPath,
+      agentId: agents.length > 0 ? agents[0].id : '',
+      options: [],
+      agentChanged: saved.agentChanged,
+    };
+  }
+
+  private applyWhereSelection(sel: RoutineWhereSelection): void {
+    if (sel.hostId !== this.hostId) {
+      if (this.hostId.length > 0) {
+        const current: HostRoutineChoice = {
+          projectPath: this.projectPath,
+          agentId: this.agentId,
+          options: this.options.slice(),
+          agentChanged: this.agentChanged,
+        };
+        this.savedByHost.set(this.hostId, current);
+      }
+      this.hostId = sel.hostId;
+      const saved = this.savedByHost.get(sel.hostId);
+      if (saved !== undefined) {
+        const restored = this.restoreHostChoice(sel.hostId, saved);
+        this.projectPath = restored.projectPath;
+        this.agentId = restored.agentId;
+        this.options = restored.options;
+        this.agentChanged = restored.agentChanged;
+      } else {
+        this.projectPath = sel.projectPath;
+        this.agentId = sel.agentId;
+        this.options = sel.options.slice();
+        this.agentChanged = false;
+      }
+      return;
+    }
+    if (sel.runnerPicked) this.agentChanged = true;
+    this.projectPath = sel.projectPath;
+    this.agentId = sel.agentId;
+    this.options = sel.options;
   }
 
   /** The clock the routine will run by: a copy keeps the zone it was given, others go by the computer. */
@@ -317,11 +456,7 @@ export struct NewRoutinePage {
               palette: this.palette,
               lang: this.lang,
               onChange: (sel: RoutineWhereSelection): void => {
-                if (sel.runnerPicked) this.agentChanged = true;
-                this.hostId = sel.hostId;
-                this.projectPath = sel.projectPath;
-                this.agentId = sel.agentId;
-                this.options = sel.options;
+                this.applyWhereSelection(sel);
               },
             });
           }
