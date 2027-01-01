@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -59,6 +60,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.YuyuSheetDragHandle
 import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.android.ui.home.rememberVerticalDragReorderState
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
@@ -74,6 +76,15 @@ internal val ShortcutSheetProperties = ModalBottomSheetProperties(shouldDismissO
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun allowShortcutSheetStateChange(target: SheetValue, editingDraft: Boolean): Boolean =
     !(target == SheetValue.Hidden && editingDraft)
+
+@Composable
+internal fun ShortcutSheetDragHandle(editingDraft: Boolean) {
+    if (editingDraft) {
+        Spacer(Modifier.fillMaxWidth().height(24.dp))
+    } else {
+        YuyuSheetDragHandle()
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,6 +109,7 @@ internal fun RemoteDesktopShortcutSheet(
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
         containerColor = SheetCardBackground,
         contentColor = HudInk,
+        dragHandle = { ShortcutSheetDragHandle(editingDraft = draft != null) },
         properties = ShortcutSheetProperties,
     ) {
         RemoteDesktopShortcutSheetContent(

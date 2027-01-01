@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
@@ -343,7 +344,12 @@ private fun ShortcutPreviewBox(draft: ShortcutDraft, mac: Boolean) {
 }
 
 internal fun shortcutPickerModifiers(mac: Boolean): List<Pair<RemoteDesktopModifier, KeyFace>> = if (mac) {
-    modifierKeys(mac = true)
+    listOf(
+        RemoteDesktopModifier.META to KeyFace("Command", icon = YuyuIcon.KeyCommand),
+        RemoteDesktopModifier.ALT to KeyFace("Option", icon = YuyuIcon.KeyOption),
+        RemoteDesktopModifier.CTRL to KeyFace("Control", icon = YuyuIcon.KeyControl),
+        RemoteDesktopModifier.SHIFT to KeyFace("Shift", icon = YuyuIcon.KeyShift),
+    )
 } else {
     listOf(
         RemoteDesktopModifier.META to KeyFace("Win"),

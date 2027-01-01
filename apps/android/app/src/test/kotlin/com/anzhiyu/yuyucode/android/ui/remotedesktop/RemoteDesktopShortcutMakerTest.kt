@@ -1038,4 +1038,92 @@ class RemoteDesktopShortcutMakerTest {
             }
         }
     }
+
+    @Test
+    fun chineseMacShortcutEditorUsesEnglishModifierNamesWhileKeyboardRowStaysLocalized() {
+        val draft = mutableStateOf(ShortcutDraft())
+        LargeTextAndNarrowLayoutTest().withScene(402, 874, 1f, locale = "zh-Hans", content = {
+            ShortcutMaker(
+                draft = draft.value,
+                mac = true,
+                onChange = { draft.value = it },
+            )
+        }) {
+            assertEquals(
+                listOf("Command", "Option", "Control", "Shift"),
+                shortcutPickerModifiers(mac = true).map { it.second.name },
+            )
+            assertEquals(
+                listOf("命令", "选项", "控制", "Shift"),
+                modifierKeys(mac = true).map { it.second.name },
+            )
+            for (name in listOf("Command", "Option", "Control", "Shift")) {
+                assertButtonOnScreen(name)
+            }
+            for (localized in listOf("命令", "选项", "控制")) {
+                assertFalse("Unexpected localized modifier $localized", hasText(localized))
+            }
+        }
+    }
+
+    @Test
+    fun shortcutSheetHidesDragHandleWhileEditingWithoutShiftingTitle() {
+        val channel = FakeHostChannel().handle("settings.get") { _, _ ->
+            buildJsonObject {
+                put("remoteDesktop", buildJsonObject {
+                    put("enabled", true)
+                    put("shortcuts", buildJsonObject {
+                        put("mac", JsonArray(emptyList()))
+                        put("windows", JsonArray(emptyList()))
+                    })
+                })
+            }
+        }
+        val host = HostModel(KnownHost(name = "Studio", publicKey = ByteArray(32) { 1 }), channel, deviceCache = null)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val list = DesktopShortcutList(
+            host = host,
+            prefs = RemoteDesktopPrefs(settings(hashMapOf()), tablet = false),
+            server = "one",
+            mac = true,
+            account = AccountStatus.PlainSignedOut,
+            scope = scope,
+        ) { true }
+        val draft = mutableStateOf<ShortcutDraft?>(null)
+        try {
+            scope.launch { list.watch() }
+            list.open()
+            LargeTextAndNarrowLayoutTest().withScene(402, 874, 1f, locale = "zh-Hans", content = {
+                Column(Modifier.fillMaxSize()) {
+                    ShortcutSheetDragHandle(editingDraft = draft.value != null)
+                    RemoteDesktopShortcutSheetContent(
+                        mac = true,
+                        shortcuts = list,
+                        draft = draft.value,
+                        draftError = null,
+                        onDraftChange = { draft.value = it },
+                        onDraftErrorChange = {},
+                        onClose = {},
+                    )
+                }
+            }) {
+                val closeLabel = YuyuStrings.t("Close")
+                fun closeHandles() = allNodes().filter {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(closeLabel) == true
+                }
+                assertEquals(1, closeHandles().size)
+                val listTitleTop = findTextNode(YuyuStrings.t("Shortcuts")).first.boundsInRoot.top
+
+                assertTrue(assertButtonOnScreen(YuyuStrings.t("Add (shortcut)")).config[SemanticsActions.OnClick].action!!.invoke())
+                settle()
+                assertTrue(draft.value != null)
+                assertTrue("Drag handle should not expose Close while editing", closeHandles().isEmpty())
+                val addTitleTop = findTextNode(YuyuStrings.t("Add a shortcut")).first.boundsInRoot.top
+                assertEquals(listTitleTop, addTitleTop, 0.5f)
+            }
+        } finally {
+            scope.cancel()
+            host.stop()
+        }
+    }
 }
