@@ -33,7 +33,7 @@ struct RemoteDesktopShortcutEditor: View {
   }
 
   private var canSaveDraft: Bool {
-    guard store.isReady, !store.isSaving, let key = selectedKey else { return false }
+    guard stream.canManageShortcuts, store.isReady, !store.isSaving, let key = selectedKey else { return false }
     if editor.mode == .add && full { return false }
     if isDuplicateKey { return false }
     return key.isValid(isMac: mac)
@@ -152,11 +152,12 @@ struct RemoteDesktopShortcutEditor: View {
         } label: {
           Text("Add one (shortcut)", tableName: "Yuyu")
             .fontWeight(.semibold)
-            .foregroundStyle(store.isReady && !store.isSaving && !full ? accent : .white.opacity(0.35))
+            .foregroundStyle(
+              stream.canManageShortcuts && store.isReady && !store.isSaving && !full ? accent : .white.opacity(0.35))
             .frame(minWidth: 48, minHeight: 44, alignment: .trailing)
             .contentShape(Rectangle())
         }
-        .disabled(!store.isReady || store.isSaving || full)
+        .disabled(!stream.canManageShortcuts || !store.isReady || store.isSaving || full)
       }
     }
     .font(.desktop(16))
@@ -309,6 +310,7 @@ struct RemoteDesktopShortcutEditor: View {
 
         if case .edit(let id, _) = editor.mode {
           Button {
+            guard stream.canManageShortcuts else { return }
             focus = nil
             store.delete(id)
             editor.mode = .list
@@ -323,7 +325,7 @@ struct RemoteDesktopShortcutEditor: View {
               .contentShape(Rectangle())
           }
           .buttonStyle(RemoteDesktopPressStyle())
-          .disabled(!store.isReady || store.isSaving)
+          .disabled(!stream.canManageShortcuts || !store.isReady || store.isSaving)
           .padding(.top, 4)
         }
       }

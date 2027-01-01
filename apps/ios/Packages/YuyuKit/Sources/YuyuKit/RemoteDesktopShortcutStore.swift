@@ -83,6 +83,7 @@ private extension HostClient {
     }
   }
 
+  @ObservationIgnored public var canManage: () -> Bool = { true }
   public var editor: Editor?
   public enum Failure: Equatable { case read, save }
   public private(set) var failure: Failure?
@@ -150,13 +151,13 @@ private extension HostClient {
   }
 
   public func openEditor() {
-    guard editor == nil else { return }
+    guard canManage(), editor == nil else { return }
     editor = Editor()
     reload()
   }
 
   public func startAdding() {
-    guard let editor, !groups.isFull else { return }
+    guard canManage(), let editor, !groups.isFull else { return }
     editor.draft = RemoteDesktopShortcutDraft()
     editor.name = ""
     editor.nameEdited = false
@@ -167,7 +168,7 @@ private extension HostClient {
   }
 
   public func startEditing(_ item: RemoteDesktopShortcut, title: String) {
-    guard let editor else { return }
+    guard canManage(), let editor else { return }
     let key = item.key(isMac: hostIsMacOS)
     editor.draft = RemoteDesktopShortcutDraft(key: key)
     editor.name = item.isPreset ? title : (item.name ?? "")
@@ -180,7 +181,7 @@ private extension HostClient {
 
   @discardableResult
   public func apply(_ edit: RemoteDesktopShortcutList.Edit) -> Result<Void, RemoteDesktopShortcutList.EditError> {
-    guard isReady, window.write == nil else { return .failure(.invalid) }
+    guard canManage(), isReady, window.write == nil else { return .failure(.invalid) }
     switch RemoteDesktopShortcutList.apply(edit, to: items, isMac: hostIsMacOS) {
     case .failure(let error):
       return .failure(error)
@@ -201,7 +202,7 @@ private extension HostClient {
 
   @discardableResult
   public func saveDraft(presetTitle: ((String) -> String?)? = nil) -> Bool {
-    guard let editor, isReady, window.write == nil, let key = editor.draft.key(isMac: hostIsMacOS) else {
+    guard canManage(), let editor, isReady, window.write == nil, let key = editor.draft.key(isMac: hostIsMacOS) else {
       return false
     }
     let existing = Set(items.map(\.id))
@@ -402,7 +403,7 @@ private extension HostClient {
   /// Only the last confirmed table is displayed. The editor stays disabled until the
   /// computer replies, and a failed edit has nothing to undo or resend.
   public func replace(_ items: [RemoteDesktopShortcut]) {
-    guard let scope, isReady, window.write == nil,
+    guard canManage(), let scope, isReady, window.write == nil,
       let next = RemoteDesktopShortcut.read(.array(items.map(\.json)), isMac: scope.hostIsMacOS),
       next != self.items
     else { return }

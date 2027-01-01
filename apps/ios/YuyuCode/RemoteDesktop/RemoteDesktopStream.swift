@@ -293,6 +293,7 @@ final class RemoteDesktopStream {
     self.client = RemoteDesktopClient(channel: host.client.channel)
     shortcuts = Self.makeShortcutStore(host, window: shortcutWindow)
     clipboard = RemoteDesktopViewerClipboard(board: DesktopPasteboard())
+    shortcuts.canManage = { [weak self] in self?.canManageShortcuts ?? false }
     clipboard.onNotice = { [weak self] in self?.clipboardNotice($0) }
     clipboard.typeWhileLocked = { [weak self] in self?.enqueueInput(.text($0)) }
     clipboard.pictureCovered = { [weak self] in self?.displaySwitch.coveredUntilPicture ?? true }
@@ -563,6 +564,7 @@ final class RemoteDesktopStream {
   func shortcutScopeChanged() {
     guard started, !shortcuts.updateScope() else { return }
     shortcuts = Self.makeShortcutStore(host, window: shortcutWindow)
+    shortcuts.canManage = { [weak self] in self?.canManageShortcuts ?? false }
     if shortcutsVisible { showShortcuts(true) }
   }
 

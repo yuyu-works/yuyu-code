@@ -990,4 +990,74 @@ import Testing
     try await wait { old.isReady }
     #expect(old.items.isEmpty)
   }
+
+  @Test func cannotManageBlocksWritesOnNewAndLegacyHosts() async throws {
+    let modernHost = ShortcutComputer(["mac": [copy.json]])
+    let modern = viewer(modernHost)
+    modern.canManage = { false }
+    defer { modern.stop() }
+    try await wait { modern.isReady }
+
+    modern.openEditor()
+    #expect(modern.editor == nil)
+    let modernError: RemoteDesktopShortcutList.EditError? =
+      if case .failure(let error) = modern.apply(.pin(id: "paste")) { error } else { nil }
+    #expect(modernError == .invalid)
+    modern.replace([save])
+    #expect(!modern.isSaving && modern.failure == nil && modern.items == [copy] && modernHost.writes.isEmpty)
+
+    let legacyHost = ShortcutComputer(nil)
+    let defaults = try #require(UserDefaults(suiteName: domain))
+    let legacy = viewer(legacyHost, id: "legacy")
+    defer { legacy.stop() }
+    try await wait { legacy.isReady }
+    legacy.replace([copy])
+    #expect(legacy.items == [copy])
+    let storedBefore = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("remoteDesktop.shortcuts.") }
+    #expect(!storedBefore.isEmpty)
+
+    legacy.canManage = { false }
+    legacy.openEditor()
+    #expect(legacy.editor == nil)
+    let legacyError: RemoteDesktopShortcutList.EditError? =
+      if case .failure(let error) = legacy.apply(.pin(id: "paste")) { error } else { nil }
+    #expect(legacyError == .invalid)
+    legacy.replace([save])
+    let storedAfter = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("remoteDesktop.shortcuts.") }
+    #expect(legacy.items == [copy] && legacy.failure == nil)
+    #expect(storedBefore.keys == storedAfter.keys)
+    for (key, value) in storedBefore {
+      #expect((storedAfter[key] as? Data) == (value as? Data))
+    }
+  }
+
+  @Test func losingManagePermissionWhileAddingBlocksSaveDraft() async throws {
+    let host = ShortcutComputer(["mac": [copy.json]])
+    var manageable = true
+    let phone = viewer(host)
+    phone.canManage = { manageable }
+    defer { phone.stop() }
+
+    phone.openEditor()
+    try await wait { phone.isReady }
+    let editor = try #require(phone.editor)
+    phone.startAdding()
+    editor.draft.toggle(.meta)
+    editor.draft.select("KeyB")
+    editor.name = "Build"
+    editor.nameEdited = true
+
+    manageable = false
+    let saved = phone.saveDraft()
+    #expect(!saved)
+    #expect(editor.mode == .add && editor.validationError == nil)
+    #expect(!phone.isSaving && phone.failure == nil && phone.items == [copy] && host.writes.isEmpty)
+
+    // Blocked startAdding / startEditing leave the current editor mode untouched.
+    editor.mode = .list
+    phone.startAdding()
+    #expect(editor.mode == .list)
+    phone.startEditing(copy, title: "Copy")
+    #expect(editor.mode == .list)
+  }
 }
