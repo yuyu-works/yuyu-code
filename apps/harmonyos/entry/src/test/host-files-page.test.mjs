@@ -514,6 +514,95 @@ test('only valid, present project files offer localized single-file exports', as
   page.aboutToDisappear();
 });
 
+const retryButton = page => controls(page).find(b => b.label === 'Retry');
+
+for (const action of ['share', 'save']) {
+  test('a project row that changed on the way offers Retry, which starts the same ' + action + ' at zero', async () => {
+    const f = transfers();
+    const page = f.rows();
+    await settle();
+    const words = hostFilesCopy('en');
+    page.toggleFolder('sub');
+    controls(page).find(b => b.label === (action === 'save' ? words.hostDownload : words.hostShare + '…')).press();
+    await settle();
+    f.reply();
+    await settle();
+    assert.equal(retryButton(page), undefined, 'not while it downloads');
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    assert.ok(textOn(page).includes(fileExportError('en', 'fileChanged')));
+    page.toggleFolder('sub');
+    page.query = 'other';
+    const retry = retryButton(page);
+    retry.press();
+    retry.press();
+    await settle();
+    assert.equal(retryButton(page), undefined);
+    assert.ok(!textOn(page).includes(fileExportError('en', 'fileChanged')));
+    assert.equal(f.pending.length, 3);
+    assert.equal(f.pending[2].params.path, 'sub/file.bin');
+    assert.equal(f.pending[2].params.projectPath, '/p');
+    assert.equal(f.pending[2].params.offset, 0);
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    assert.deepEqual(f.ops.filter(op => /^(share|save):/.test(op)), [action + ':file.bin']);
+    assert.equal(retryButton(page), undefined);
+    page.aboutToDisappear();
+  });
+}
+
+test('other project row failures and a cancelled download offer no Retry', async () => {
+  for (const end of ['hostChanged', 'not_found', 'forbidden', 'offline', 'localWrite', 'cancel']) {
+    const f = transfers();
+    const page = f.rows();
+    await settle();
+    page.toggleFolder('sub');
+    controls(page).find(b => b.label === hostFilesCopy('en').hostDownload).press();
+    await settle();
+    if (end === 'hostChanged') f.store.allowed = false;
+    if (end === 'localWrite') f.fileIo.write = async () => { throw new Error('full'); };
+    if (end === 'cancel') controls(page).find(b => b.label === page.copy().cancel).press();
+    else if (end === 'offline') f.client.receive({ type: 'error', id: f.pending[0].id, error: { code: 'offline', message: '' } });
+    else f.reply(['not_found', 'forbidden'].includes(end) ? { kind: end } : {});
+    await settle();
+    assert.equal(page.exportError, end === 'cancel' ? '' : end);
+    assert.equal(retryButton(page), undefined, end);
+    page.aboutToDisappear();
+  }
+});
+
+test('a project row Retry goes with its project, page, connection and listed file', async () => {
+  for (const end of ['project', 'computer', 'left', 'offline', 'unlisted', 'deleted']) {
+    const f = transfers();
+    const page = f.rows();
+    await settle();
+    page.toggleFolder('sub');
+    controls(page).find(b => b.label === hostFilesCopy('en').hostDownload).press();
+    await settle();
+    f.reply();
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    const retry = retryButton(page);
+    if (end === 'project') page.projectPath = '/other';
+    if (end === 'computer') page.hostId = 'pc';
+    if (end === 'project' || end === 'computer') page.projectChanged();
+    if (end === 'left') page.aboutToDisappear();
+    if (end === 'offline') f.store.hostOnline = () => false;
+    if (end === 'unlisted') f.store.listProjectFiles = async () => ({ paths: ['sub/new.bin'], truncated: false });
+    if (end === 'deleted') f.store.gitChangesDetailed = async () => [{ path: 'sub/file.bin', status: 'deleted' }];
+    if (end === 'unlisted' || end === 'deleted') await page.reload(true);
+    await settle();
+    assert.equal(retryButton(page), undefined, end);
+    retry.press();
+    await settle();
+    assert.equal(f.pending.length, 2, end);
+    page.aboutToDisappear();
+  }
+});
+
 test('project row exports stop on cancel, project switch or permission loss', async () => {
   for (const end of ['cancel', 'switch', 'revoked']) {
     const f = transfers();
