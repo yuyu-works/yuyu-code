@@ -8,6 +8,7 @@ import type { ScreenWindowApi } from '@shared/screen-window'
 import { registerScreenWindowIpc, ScreenWindows } from './screen-windows'
 
 const fake = await vi.hoisted(async () => ({
+  activate: vi.fn(),
   expose: vi.fn(),
   event: vi.fn(),
   command: vi.fn(),
@@ -28,7 +29,7 @@ const fake = await vi.hoisted(async () => ({
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: fake.expose },
   screen: fake.screen,
-  app: { getPath: () => '/fake' },
+  app: { getPath: () => '/fake', focus: fake.activate },
 }))
 vi.mock('../json-file', () => ({
   readJsonFile: async () => ({ kind: 'missing' }),
@@ -311,7 +312,14 @@ it('delivers a hand-back only to the matching window and waits for that sender',
   })
 })
 
-it('keeps a small window on screen and restores the original standalone window', async () => {
+it('keeps a small window on screen and restores the original standalone window', async ({
+  onTestFinished,
+}) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  onTestFinished(() => {
+    Object.defineProperty(process, 'platform', platform)
+  })
   const displays = [
     fake.screen.getPrimaryDisplay(),
     { workArea: { x: 1200, y: 24, width: 1600, height: 900 } },
@@ -357,6 +365,7 @@ it('keeps a small window on screen and restores the original standalone window',
     webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() }),
     isDestroyed: () => false,
     destroy: vi.fn(),
+    close: vi.fn(),
     setAlwaysOnTop: vi.fn(),
     setVisibleOnAllWorkspaces: vi.fn(),
     setAspectRatio: vi.fn(),
@@ -372,6 +381,8 @@ it('keeps a small window on screen and restores the original standalone window',
   respond.createWindow({})
   expect(fake.create.mock.calls.at(-1)?.[0]).toMatchObject({
     ...rect,
+    type: 'panel',
+    acceptFirstMouse: true,
     frame: false,
     minWidth: 240,
     maxWidth: 800,
@@ -400,7 +411,10 @@ it('keeps a small window on screen and restores the original standalone window',
   fake.screen.emit('display-removed')
   expect(rect.x + rect.width).toBeLessThanOrEqual(1200)
   expect(rect).toEqual({ x: 620, y: 500, width: 560, height: 280 })
+  owner.focus.mockClear()
   child.emit('closed')
+  expect(fake.activate).toHaveBeenCalledWith({ steal: true })
+  expect(owner.focus).toHaveBeenCalledOnce()
   expect(owner.show).toHaveBeenCalledOnce()
   expect(windows.list()[0]?.small).toBeFalsy()
   expect(fake.screen.listenerCount('display-removed')).toBe(0)
@@ -415,7 +429,7 @@ it('keeps a small window on screen and restores the original standalone window',
   expect(rect.x + rect.width).toBeLessThanOrEqual(800)
   expect(rect.y + rect.height).toBeLessThanOrEqual(450)
   contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
-  expect(child.destroy).toHaveBeenCalledOnce()
+  expect(child.close).toHaveBeenCalledOnce()
   child.emit('closed')
 
   // With a tall picture the usual minimum width would hide the bottom controls.
@@ -809,6 +823,17 @@ it('hands over the last local choice only after release, and waits for the actua
 })
 
 it.each([
+  'cloud off',
+  'return first then second',
+  'return second then first',
+  'main ended',
+  'main reload',
+  'main reconnect',
+  'main only',
+  'main lost display',
+  'main lost display with spare',
+  'extra lost display',
+  'extra lost display with spare',
   'disconnect',
   'unplug',
   'unplug with spare',
@@ -819,7 +844,9 @@ it.each([
   'return',
 ])('keeps displays separate through %s', async (action) => {
   let account = 'a'
+  let cloud = true
   const windows = new ScreenWindows({
+    cloudOn: () => cloud,
     systemLocale: 'en',
     account: { signedIn: () => ({ id: account }) },
     appState: { get: () => ({ desktopSound: { studio: true } }), update: vi.fn() },
@@ -916,6 +943,78 @@ it.each([
   await Promise.resolve()
   expect(played).not.toHaveBeenCalled()
   expect(windows.list()).toHaveLength(2)
+  if (action.startsWith('main ') || action.startsWith('extra ') || action.startsWith('return ')) {
+    const reverse = action === 'return second then first'
+    const back = reverse ? next : first
+    const remaining = reverse ? first : next
+    const index = reverse ? 1 : 0
+    const requestId = windows.targetOf(back.sender)!.requestId
+    fake.command.mockClear()
+    windows.giveBack(back.sender, { ...target, displayIndex: index })
+    expect(fake.command).toHaveBeenCalledExactlyOnceWith({
+      kind: 'show-screen',
+      handover: expect.objectContaining({ requestId, displayIndex: index }),
+    })
+    expect(back.win.close).not.toHaveBeenCalled()
+    const main = new EventEmitter()
+    const send = (value: unknown) => windows.display(main as never, value)
+    const live = { ...state, viewerId: 'main', index }
+    send(live)
+    windows.close('studio', requestId)
+    expect(back.win.close).toHaveBeenCalledOnce()
+    expect(windows.list()).toMatchObject([{ additional: true, taken: true }])
+    if (action.startsWith('return ')) {
+      fake.command.mockClear()
+      windows.giveBack(remaining.sender, { ...target, displayIndex: 1 - index })
+      expect(fake.command).toHaveBeenCalledExactlyOnceWith({
+        kind: 'show-screen',
+        handover: expect.objectContaining({
+          requestId: windows.targetOf(remaining.sender)!.requestId,
+          displayIndex: 1 - index,
+        }),
+      })
+      expect(remaining.win.close).not.toHaveBeenCalled()
+      windows.close('studio', windows.targetOf(remaining.sender)!.requestId)
+      expect(windows.list()).toEqual([])
+    } else if (action === 'main only') {
+      windows.closeOf(remaining.sender)
+      send({ ...live, displays: [{ id: 78, index: 0 }] })
+      expect(windows.list()).toEqual([])
+      fake.show.mockClear()
+      expect(windows.select(first.sender, 'studio', 0)).toBe(false)
+      expect(fake.show).toHaveBeenCalledOnce()
+    } else if (action.includes('lost display')) {
+      const lostMain = action.startsWith('main')
+      const displays = [{ id: lostMain ? 78 : 77, index: 0 }]
+      if (action.endsWith('spare')) displays.push({ id: 79, index: 1 })
+      const update = { ...live, displays }
+      if (action.endsWith('spare')) send(update)
+      else remaining.send({ ...update, viewerId: 'second' })
+      expect(remaining.win.close).toHaveBeenCalledTimes(lostMain ? 0 : 1)
+      if (lostMain) {
+        expect(windows.list()[0]?.additional).toBeFalsy()
+        expect(windows.targetOf(remaining.sender)?.displayIndex).toBe(0)
+      }
+    } else {
+      send({ type: 'leave', hostId: 'studio', viewerId: 'main' })
+      expect(windows.list()[0]?.additional).toBe(true)
+      if (action === 'main reload')
+        main.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+      else if (action === 'main ended') send({ type: 'ended', hostId: 'studio' })
+      else {
+        remaining.send({ ...state, viewerId: 'second', displays: [{ id: 78, index: 0 }] })
+        expect(windows.list()[0]?.additional).toBe(true)
+        send({ ...live, viewerId: 'new-line' })
+        send({ ...live, viewerId: 'new-line', index: null })
+        expect(windows.list()[0]?.additional).toBe(true)
+        send({ ...live, viewerId: 'new-line' })
+      }
+      expect(!!windows.list()[0]?.additional).toBe(action === 'main reconnect')
+    }
+    windows.closeAll()
+    await pending
+    return
+  }
   if (action === 'return') {
     windows.giveBack(next.sender, { ...target, displayIndex: 1, mode: 'view' })
     expect(fake.command).toHaveBeenCalledWith(
@@ -949,6 +1048,10 @@ it.each([
     expect(windows.targetOf(next.sender)?.displayIndex).toBe(action === 'close' ? 1 : 0)
     windows.closeAll()
   }
+  if (action === 'cloud off') {
+    cloud = false
+    windows.hostsChanged(null)
+  }
   if (action === 'quit') windows.closeAll()
   if (action === 'disconnect') {
     next.send({ type: 'disconnect', hostId: 'another' })
@@ -965,4 +1068,47 @@ it.each([
   expect(first.win.close).toHaveBeenCalledOnce()
   expect(next.win.close).toHaveBeenCalledOnce()
   await pending
+})
+
+it('closes a direct small viewer normally on sign out without a host update', async () => {
+  const { prepareSmallWindow, openSmallWindow } = await import('./small-window')
+  let account: { id: string } | null = { id: 'a' }
+  const windows = new ScreenWindows({ systemLocale: 'en', account: { signedIn: () => account } })
+  const source = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+  const owner = Object.assign(new EventEmitter(), {
+    webContents: source,
+    isDestroyed: () => false,
+    getBounds: () => ({}),
+  })
+  const child = Object.assign(new EventEmitter(), {
+    webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() }),
+    isDestroyed: () => false,
+    setAspectRatio: vi.fn(),
+    setAlwaysOnTop: vi.fn(),
+    setVisibleOnAllWorkspaces: vi.fn(),
+    showInactive: vi.fn(),
+    getBounds: () => ({}),
+    close: vi.fn(),
+    destroy: vi.fn(),
+  })
+  fake.screen.getDisplayMatching.mockReturnValue(fake.screen.getPrimaryDisplay())
+  fake.screen.getAllDisplays.mockReturnValue([fake.screen.getPrimaryDisplay()])
+  const frameName = await prepareSmallWindow(source as never, 2)
+  const result = openSmallWindow(
+    owner as never,
+    { url: 'about:blank', frameName: frameName! },
+    () => child as never,
+  )
+  if (result?.action !== 'allow') throw new Error('Small window unavailable')
+  result.createWindow!({})
+  try {
+    windows.hostsChanged(null)
+    expect(child.close).not.toHaveBeenCalled()
+    account = null
+    windows.hostsChanged(null)
+    expect(child.close).toHaveBeenCalledOnce()
+    expect(child.destroy).not.toHaveBeenCalled()
+  } finally {
+    child.emit('closed')
+  }
 })

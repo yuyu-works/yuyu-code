@@ -417,6 +417,11 @@ export function RemoteDesktopHub() {
     void Promise.allSettled([...tasks, minSpin]).finally(() => setRefreshing(false))
   }
 
+  const disconnect = (hostId: string | null) => {
+    if (hostId) window.kettu.displayWindows?.send({ type: 'disconnect', hostId })
+    disconnectRemoteDesktopSession(hostId, 'user')
+  }
+
   const handleConnectCard = (item: HubComputer): void => {
     const inWindow =
       item.hostId !== null && screenWindows.some((w) => w.hostId === item.hostId && w.taken)
@@ -536,7 +541,7 @@ export function RemoteDesktopHub() {
                   onConnect={() => handleConnectCard(reachable[0]!)}
                   onCancel={() => handleCancelCard(reachable[0]!)}
                   onOpenWindow={() => handleOpenInWindow(reachable[0]!)}
-                  onDisconnect={() => disconnectRemoteDesktopSession(reachable[0]!.hostId, 'user')}
+                  onDisconnect={() => disconnect(reachable[0]!.hostId)}
                 />
               ) : reachable.length > 1 ? (
                 <div className="k-rd-grid">
@@ -550,7 +555,7 @@ export function RemoteDesktopHub() {
                       onConnect={() => handleConnectCard(item)}
                       onCancel={() => handleCancelCard(item)}
                       onOpenWindow={() => handleOpenInWindow(item)}
-                      onDisconnect={() => disconnectRemoteDesktopSession(item.hostId, 'user')}
+                      onDisconnect={() => disconnect(item.hostId)}
                     />
                   ))}
                 </div>

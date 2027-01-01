@@ -5,6 +5,12 @@ import type { ScreenChoice, ScreenWindowState } from '@shared/screen-window'
 import type { RemoteDesktopAttachOptions } from './remote-desktop-sessions'
 import { remoteDesktopSessionKey } from './remote-desktop-session-model'
 
+// A viewer can leave its display group temporarily while reconnecting or changing routes.
+export function mainScreenEnded(hostId: string | null): void {
+  if (hostId && typeof window !== 'undefined' && window.kettu?.screenWindows)
+    window.kettu.displayWindows?.send({ type: 'ended', hostId })
+}
+
 interface SmallScreen {
   restore(): void
   focus(): void

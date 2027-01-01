@@ -34,7 +34,7 @@ export function WindowMenu({
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger
         className="k-rd-t k-rd-i k-rd-bar-windows"
-        aria-label={move?.label ?? t('viewer.windows')}
+        aria-label={t('viewer.windows')}
         title={t('viewer.windows')}
         aria-busy={move?.busy || undefined}
         data-busy={move?.busy ? '' : undefined}

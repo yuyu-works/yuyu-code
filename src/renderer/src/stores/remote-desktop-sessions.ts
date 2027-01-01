@@ -14,7 +14,7 @@ export {
   isRemoteDesktopSessionAlive,
   useRemoteDesktopSessionsStore,
 } from './remote-desktop-session-store'
-import { useScreenWindowsStore } from './screen-window-list'
+import { mainScreenEnded, useScreenWindowsStore } from './screen-window-list'
 import { supportsWebCodecs } from '@renderer/features/remote-desktop/viewer-canvas'
 import type { ScreenChoice } from '@shared/screen-window'
 import {
@@ -862,6 +862,7 @@ function finishSession(
   moved = false,
 ): void {
   entry.pendingIntent = false
+  if (isRemoteDesktopSessionAlive(entry.snapshot.phase)) mainScreenEnded(entry.hostId)
   const reason = typeof result === 'string' && result !== 'user_disconnected' ? result : undefined
   commitSnapshot(entry, {
     ...(typeof result === 'string'
@@ -1698,6 +1699,7 @@ export function forgetRemoteDesktopHost(hostId: string | null): void {
   if (alive) releaseEntryInputs(entry)
   entry.connectEpoch += 1
   teardownTransport(entry, alive)
+  if (alive) mainScreenEnded(hostId)
   managed.delete(key)
   useRemoteDesktopSessionsStore.setState((state) => {
     if (!(key in state.byKey) && state.lastActiveKey !== key) return state

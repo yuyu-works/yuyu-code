@@ -24,6 +24,7 @@ type Display = { hostId: string; viewerId: string; index: number | null }
 export type DisplayAction =
   | ({ type: 'state'; displays?: { id: number; index: number }[] } & Display)
   | { type: 'disconnect'; hostId: string }
+  | { type: 'ended'; hostId: string }
   | { type: 'owner'; hostId: string; choiceAt: number }
   | { type: 'leave'; hostId: string; viewerId: string }
   | { type: 'open'; target: ScreenHandover }
@@ -38,6 +39,10 @@ interface DisplayWindowsApi {
 export class DisplayWindows<T> {
   private readonly groups = new Map<string, Map<T, Display>>()
   constructor(private readonly send: (window: T, update: DisplayUpdate) => void) {}
+
+  has(hostId: string, win: T) {
+    return this.groups.get(hostId)?.has(win) ?? false
+  }
 
   find(hostId: string, index: number) {
     for (const [win, member] of this.groups.get(hostId) ?? [])

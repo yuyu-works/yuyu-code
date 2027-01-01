@@ -18,8 +18,12 @@ const WIDTH = 380
 const MIN = 240
 const GAP = 20
 const children = new Set<BrowserWindow>()
-export function closeSmallWindows() {
-  for (const win of children) if (!win.isDestroyed()) win.destroy()
+export function closeSmallWindows(quitting = false) {
+  for (const win of children) {
+    if (win.isDestroyed()) continue
+    if (quitting) win.destroy()
+    else win.close()
+  }
 }
 const pending = new WeakMap<WebContents, { name: string; ratio: number }>()
 type Placement = Rectangle & { displayId?: number }
@@ -99,6 +103,7 @@ export function openSmallWindow(
       const win = create({
         ...options,
         ...place(owner, ratio, saved),
+        ...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
         focusable: false,
         acceptFirstMouse: true,
         roundedCorners: true,
@@ -155,7 +160,7 @@ export function openSmallWindow(
       screen.on('display-removed', reposition)
       screen.on('display-metrics-changed', reposition)
       const close = () => {
-        if (!win.isDestroyed()) win.destroy()
+        if (!win.isDestroyed()) win.close()
       }
       owner.once('closed', close)
       const navigate = (

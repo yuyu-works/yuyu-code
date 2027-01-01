@@ -1160,6 +1160,7 @@ async function start(): Promise<void> {
   const hostSessionsRef: { current: HostSessions | null } = { current: null }
   let remoteBrowserRef: RemoteBrowser | null = null
   let remoteHostRef: RemoteHost | null = null
+  let screenWindowsRef: ScreenWindows | null = null
   const browserSessionHostOf = (sessionId: string): string | null =>
     hostOfSessionKey(sessionId) ??
     remoteBrowserRef?.hostOf(sessionId) ??
@@ -2253,6 +2254,7 @@ async function start(): Promise<void> {
   })
   /** The sign-in changed: the relay's token, groups, and the direct connections it holds on without one. */
   function accountChanged(): void {
+    screenWindowsRef?.hostsChanged(null)
     relayToken.update()
     remoteHost.accountChanged()
     remoteHost.relayChanged()
@@ -2621,7 +2623,7 @@ async function start(): Promise<void> {
     const status = hostsStatus(lastRemoteHostNames)
     const currentHosts = status.hosts
     hostSessions.connections(currentHosts)
-    screenWindows.hostsChanged(status.hostsReadFailed ? null : currentHosts)
+    screenWindowsRef?.hostsChanged(status.hostsReadFailed ? null : currentHosts)
     island.remoteHosts(
       (currentHosts ?? [])
         .filter((host) => !host.removed)
@@ -2858,7 +2860,8 @@ async function start(): Promise<void> {
     hostClosed: (hostId, port) => hostSessions.closed(hostId, port),
   })
   remoteHostRef = remoteHost
-  const screenWindows = new ScreenWindows({ systemLocale, appState, account, remoteHost })
+  const screenWindows = new ScreenWindows({ systemLocale, appState, account, remoteHost, cloudOn })
+  screenWindowsRef = screenWindows
   const userForwardsStatus = (): UserForwardsStatus => ({
     enabled: settings.get().remote.allowUserForwards,
     activeTunnels: remoteHost.activeUserForwards,
@@ -3774,6 +3777,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('cloud') || transition.effectiveCloudChanged) {
       reconcileDesktopAccountChange(account, next, transition)
+      screenWindowsRef?.hostsChanged(null)
       relayToken.update()
       remoteHost.accountChanged()
       remoteHost.relayChanged()

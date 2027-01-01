@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {
+  app,
   BrowserWindow,
   screen,
   type IpcMainEvent,
@@ -75,6 +76,7 @@ export class ScreenWindows {
   private readonly byDisplay = new Map<string, Entry>()
   private nextOrder = 0
   private accountId?: string
+  private cloudEnabled?: boolean
 
   private forHost(hostId: string) {
     return [...this.byDisplay.values()]
@@ -84,6 +86,21 @@ export class ScreenWindows {
 
   private primary(hostId: string) {
     return this.forHost(hostId).find((e) => !e.target.additional)
+  }
+
+  // Display membership changes on every route. Main ownership lasts until the session ends.
+  private readonly mainDisplays = new Map<string, { sender: WebContents; displayId?: number }>()
+
+  private promote(hostId: string, entry = this.forHost(hostId).find((e) => !e.closing)) {
+    if (!entry?.target.additional) return
+    entry.target.additional = false
+    this.changed()
+  }
+
+  private mainEnded(hostId: string, sender: WebContents) {
+    if (this.mainDisplays.get(hostId)?.sender !== sender) return
+    this.mainDisplays.delete(hostId)
+    if (!this.primary(hostId)) this.promote(hostId)
   }
 
   // A choice reserves the display immediately, before a new viewer or its first frame arrives.
@@ -103,6 +120,8 @@ export class ScreenWindows {
       else showMainWindow()
       return false
     }
+    const main = this.mainDisplays.get(hostId)
+    if (main?.sender === sender) main.displayId = undefined
     if (source && source.key !== key) {
       this.assign(source, index)
       source.displayId = undefined
@@ -118,8 +137,16 @@ export class ScreenWindows {
     this.byDisplay.set(entry.key, entry)
   }
 
-  private updateDisplays(entry: Entry, index: number, displays?: { id: number; index: number }[]) {
-    const hostId = entry.target.hostId
+  private updateDisplays(
+    sender: WebContents,
+    entry: Entry | null,
+    hostId: string,
+    index: number | null,
+    displays?: { id: number; index: number }[],
+  ) {
+    if (!entry && this.mainDisplays.get(hostId)?.sender !== sender)
+      this.mainDisplays.set(hostId, { sender })
+    const main = this.mainDisplays.get(hostId)
     const siblings = this.forHost(hostId)
     if (
       Array.isArray(displays) &&
@@ -128,6 +155,30 @@ export class ScreenWindows {
         (d) => d && Number.isSafeInteger(d.id) && Number.isSafeInteger(d.index) && d.index >= 0,
       )
     ) {
+      const extra = siblings.find((e) => e.target.additional && !e.closing)
+      if (main && extra && !this.primary(hostId)) {
+        // Either viewer may report the new list first. Keep the surviving physical screen.
+        const own = displays.find((d) => d.id === main.displayId)
+        const other = displays.find((d) => d.id === extra.displayId)
+        if (extra.displayId !== undefined && !other && (own || displays.length === 1)) {
+          this.closeEntry(extra)
+          if (entry === extra) return false
+        } else if (
+          main.displayId !== undefined &&
+          !own &&
+          other &&
+          (entry === null || this.displays.has(hostId, main.sender))
+        ) {
+          this.assign(extra, other.index)
+          this.mainEnded(hostId, main.sender)
+          if (!entry) return false
+        }
+      }
+      if (!entry) {
+        if (main && index !== null) main.displayId = displays.find((d) => d.index === index)?.id
+        return true
+      }
+      if (index === null) return true
       // A removed display can reuse the survivor's index. Match physical ids before changing keys.
       if (
         siblings.length > 1 &&
@@ -154,6 +205,7 @@ export class ScreenWindows {
       }
       entry.displayId = displays.find((d) => d.index === index)?.id
     }
+    if (!entry || index === null) return true
     const other = this.byDisplay.get(JSON.stringify([hostId, index]))
     if (!other || other === entry) this.assign(entry, index)
     return true
@@ -203,6 +255,10 @@ export class ScreenWindows {
       return
     }
     if (!screenHostId(message.hostId) || (origin && message.hostId !== origin.hostId)) return
+    if (message.type === 'ended') {
+      if (!source) this.mainEnded(message.hostId, sender)
+      return
+    }
     if (message.type === 'disconnect') {
       const entries = this.forHost(message.hostId)
       if (source && entries.length === 1 && !source.target.additional) return
@@ -226,17 +282,18 @@ export class ScreenWindows {
     if (message.type === 'state') {
       if (message.index !== null && (!Number.isSafeInteger(message.index) || message.index < 0))
         return
-      if (
-        source &&
-        message.index !== null &&
-        !this.updateDisplays(source, message.index, message.displays)
-      )
+      if (!this.updateDisplays(sender, source, message.hostId, message.index, message.displays))
         return
       if (!this.watched.has(sender)) {
         this.watched.add(sender)
-        sender.once('destroyed', () => this.displays.forget(sender))
+        const forget = () => {
+          this.displays.forget(sender)
+          for (const id of this.mainDisplays.keys()) this.mainEnded(id, sender)
+        }
+        sender.once('destroyed', forget)
+        sender.on('render-process-gone', forget)
         sender.on('did-start-navigation', (event) => {
-          if (event.isMainFrame && !event.isSameDocument) this.displays.forget(sender)
+          if (event.isMainFrame && !event.isSameDocument) forget()
         })
       }
     } else if (message.type !== 'leave') return
@@ -249,6 +306,7 @@ export class ScreenWindows {
   constructor(
     private readonly deps: {
       systemLocale: Locale
+      cloudOn?: () => boolean
       account?: { signedIn(): { id: string } | null }
       remoteHost?: { readonly deviceId: string | null }
       appState?: {
@@ -258,6 +316,7 @@ export class ScreenWindows {
     },
   ) {
     this.accountId = deps.account?.signedIn()?.id
+    this.cloudEnabled = deps.cloudOn?.()
   }
 
   private qualityKey(hostId: string) {
@@ -367,10 +426,14 @@ export class ScreenWindows {
   /** A screen can hear its own computer return, but never receives the host list. */
   hostsChanged(hosts: readonly Pick<HostStatus, 'id' | 'connection' | 'removed'>[] | null): void {
     const account = this.deps.account?.signedIn()?.id
+    const cloud = this.deps.cloudOn?.()
+    const disabled = this.cloudEnabled && !cloud
+    this.cloudEnabled = cloud
     const switched = this.accountId !== account
     this.accountId = account
     for (const entry of this.byDisplay.values()) {
       if (
+        disabled ||
         entry.account !== account ||
         (hosts && !hosts.some((h) => h.id === entry.target.hostId && !h.removed))
       ) {
@@ -385,7 +448,7 @@ export class ScreenWindows {
       entry.offline = state === 'offline' || state === 'connecting' ? { account } : undefined
       if (returned) sendEvent(liveContents(entry.window), 'screen-window:host-online', null)
     }
-    if (switched) closeSmallWindows()
+    if (switched || disabled) closeSmallWindows()
   }
 
   /** A handover uses its computer's slot. Other displays have independent lifetimes. */
@@ -424,9 +487,9 @@ export class ScreenWindows {
       this.displays.forget(contents)
       if (this.byDisplay.get(entry.key)?.window !== window) return
       this.byDisplay.delete(entry.key)
-      if (!entry.target.additional && !entry.returning) {
-        const remaining = this.forHost(target.hostId)[0]
-        if (remaining) remaining.target.additional = false
+      if (!entry.target.additional && !entry.returning && !this.mainDisplays.has(target.hostId)) {
+        const remaining = this.forHost(target.hostId).find((e) => !e.closing)
+        if (remaining?.target.additional) return this.promote(target.hostId, remaining)
       }
       this.changed()
     })
@@ -472,7 +535,7 @@ export class ScreenWindows {
 
   closeAll(): void {
     for (const entry of [...this.byDisplay.values()]) this.closeEntry(entry)
-    closeSmallWindows()
+    closeSmallWindows(true)
   }
 
   /** What the page of `contents` is to show. */
@@ -585,13 +648,8 @@ export class ScreenWindows {
     if (!entry || handover.hostId !== entry.target.hostId) return
     if (entry.target.additional) {
       const first = this.primary(handover.hostId)
-      if (!first) {
-        showMainWindow()
-        return
-      }
-      first.target.additional = true
-      entry.target.additional = false
-      this.changed()
+      if (first) first.target.additional = true
+      this.promote(handover.hostId, entry)
     }
     sendCommand({
       kind: 'show-screen',
@@ -653,7 +711,11 @@ export class ScreenWindows {
             return
           entry.small = child ?? undefined
           if (child) window.hide()
-          else window.show()
+          else {
+            window.show()
+            window.focus()
+            if (process.platform === 'darwin') app.focus({ steal: true })
+          }
           this.changed()
         }) ?? { action: 'deny' },
     )
@@ -698,6 +760,7 @@ export function registerScreenWindowIpc(
   handle('screen-windows:list', 0, () => screenWindows.list())
   on('screen-window:show-main', () => {
     showMainWindow()
+    if (process.platform === 'darwin') app.focus({ steal: true })
   })
   handle('screen-window:select', 2, ({ event }, id, index) => {
     const hostId = screenHostId(id)

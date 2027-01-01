@@ -167,9 +167,9 @@ async function narrow() {
   return screen.getByRole('menu')
 }
 
-function renderViewerStyles() {
+function renderViewerStyles(path = '../features/remote-desktop/remote-desktop-viewer.css') {
   const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
-  render(<style>{read('../features/remote-desktop/remote-desktop-viewer.css')}</style>)
+  render(<style>{read(path)}</style>)
 }
 
 type FileSurface = 'page' | 'standalone' | 'pane'
@@ -4132,7 +4132,9 @@ it.each([
   Object.defineProperty(document, 'exitFullscreen', { value: exit, configurable: true })
   try {
     fireEvent(document, new Event('fullscreenchange'))
-    fireEvent.keyDown(button(label), { key: 'ArrowDown' })
+    const options = button('Window options')
+    expect(options.getAttribute('aria-label')).toBe(options.title)
+    fireEvent.keyDown(options, { key: 'ArrowDown' })
     await act(async () => {
       vi.advanceTimersByTime(100)
     })
@@ -4285,7 +4287,7 @@ it('does not move a busy screen again in full screen', () => {
   const { restore } = fullscreenViewer('light', { move })
   try {
     fireEvent(document, new Event('fullscreenchange'))
-    const moving = button('Moving')
+    const moving = button('Window options')
     expect(moving.hasAttribute('disabled')).toBe(true)
     fireEvent.click(moving)
     expect(run).not.toHaveBeenCalled()
@@ -4376,7 +4378,7 @@ it.each(['toolbar', 'more'])(
       expect(button('Display 1').textContent).toBe('Display 1')
       if (where === 'more') {
         await narrow()
-        expect(name.textContent).toBe('Studio　Built-in Display')
+        expect(name.textContent).toBe('Studio — Built-in Display')
       } else {
         fireEvent.keyDown(button('Display 1'), { key: 'ArrowDown' })
         await settle()
@@ -4450,7 +4452,7 @@ it.each(['one', 'two', 'old', 'watch', 'busy'])(
           smallWindow: { restore: vi.fn(), close: vi.fn() },
         },
       )
-      fireEvent.keyDown(button('Move out'), { key: 'ArrowDown' })
+      fireEvent.keyDown(button('Window options'), { key: 'ArrowDown' })
       await settle()
       const items = screen.getAllByRole('menuitem')
       expect(items.map((item) => item.textContent)).toEqual([
@@ -4505,7 +4507,7 @@ it('leaves full screen before splitting the main viewer', async () => {
       })),
     })
     fireEvent(document, new Event('fullscreenchange'))
-    fireEvent.keyDown(button('Move out'), { key: 'ArrowDown' })
+    fireEvent.keyDown(button('Window options'), { key: 'ArrowDown' })
     await act(async () => {
       vi.advanceTimersByTime(100)
     })
@@ -4523,4 +4525,17 @@ it('leaves full screen before splitting the main viewer', async () => {
     restore()
     Object.defineProperty(window, 'kettu', { configurable: true, value: saved })
   }
+})
+
+it('ellipsizes the small window hint at minimum width', () => {
+  renderViewerStyles('../features/remote-desktop/small-screen.css')
+  const { container } = render(
+    <div className="k-rd-small" style={{ width: 240 }}>
+      <footer>Click to enlarge and interact</footer>
+    </div>,
+  )
+  const style = getComputedStyle(container.querySelector('footer')!)
+  expect(style.textOverflow).toBe('ellipsis')
+  expect(style.overflow).toBe('hidden')
+  expect(style.display).toBe('block')
 })

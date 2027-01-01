@@ -29,7 +29,10 @@ import {
 } from './remote-desktop-sessions'
 import { hostPlatformById, useHostPlatformsStore } from './host-platforms'
 import { smallScreens, useScreenWindowsStore, type ScreenReturn } from './screen-window-list'
-import { bindScreenWindowActions } from './screen-windows-init'
+import {
+  bindScreenWindowActions,
+  initScreenWindows as subscribeScreenWindows,
+} from './screen-windows-init'
 import { runWithoutUnsavedGuard } from './unsaved-guard'
 import { guardViewChange, openRemoteDesktop, openRemoteDesktopHub, useViewStore } from './view'
 
@@ -155,6 +158,7 @@ export function receiveScreenWindows(list: readonly ScreenWindowState[]): void {
     return false
   })
   // A second display keeps its own stream; it never retires the main page's viewer.
+  const previousAdditional = additional
   additional = current.filter((w) => w.additional)
   for (const w of additional) if (w.taken && w.watchOnly === 'owner') mergeWindowChoice(w.hostId, w)
   const windows = current
@@ -164,7 +168,10 @@ export function receiveScreenWindows(list: readonly ScreenWindowState[]): void {
         !prefix ||
         !w.requestId?.startsWith(prefix) ||
         pendingOpens.get(w.hostId)?.requestId === w.requestId ||
-        before.some((prev) => prev.requestId === w.requestId),
+        before.some((prev) => prev.requestId === w.requestId) ||
+        previousAdditional.some(
+          (prev) => prev.hostId === w.hostId && prev.requestId === w.requestId,
+        ),
     )
   useScreenWindowsStore.setState({ windows, additional })
   const taken = (list: readonly ScreenWindowState[], hostId: string): boolean =>
@@ -256,27 +263,20 @@ export function receiveScreenWindowLastFrame({
 // A viewer can import this module before the first separate window emits an event.
 bindScreenWindowActions({ cancelMove, pruneWindows })
 
-/** Follows the windows synchronously when the transport is already loaded. */
+export function receiveScreenDisconnect(hostId: string): void {
+  const session = sessionOf(hostId)
+  if (session && isRemoteDesktopSessionAlive(session.phase))
+    disconnectRemoteDesktopSession(hostId, 'user')
+}
+
+/** Use the same subscriptions synchronously when the transport is already loaded. */
 export function initScreenWindows(): void {
-  const api = window.kettu.screenWindows
-  if (!api) return
-  useScreenWindowsStore.setState({ cancelMove, pruneWindows })
-  let changed = false
-  api.onChanged((windows) => {
-    changed = true
-    receiveScreenWindows(windows)
+  subscribeScreenWindows({
+    receiveScreenWindows,
+    receiveScreenWindowOpenFailed,
+    receiveScreenWindowLastFrame,
+    receiveScreenDisconnect,
   })
-  api.onOpenFailed(receiveScreenWindowOpenFailed)
-  api.onLastFrame(receiveScreenWindowLastFrame)
-  api.onDisconnect?.((hostId) => {
-    if (sessionOf(hostId)?.attached) disconnectRemoteDesktopSession(hostId, 'user')
-  })
-  api.list().then(
-    (windows) => {
-      if (!changed) receiveScreenWindows(windows)
-    },
-    (error: unknown) => console.error('Could not read the windows that show a screen', error),
-  )
 }
 
 /** Moves the screen the main window shows to a window of its own. */

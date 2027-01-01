@@ -193,7 +193,7 @@ export function RemoteDesktopViewer({
   hideRouteTools = false,
   onThumbnail,
 }: RemoteDesktopViewerProps) {
-  const { t } = useTranslation(['remoteDesktop', 'yuyu'])
+  const { t, i18n } = useTranslation(['remoteDesktop', 'yuyu'])
   const { t: common } = useTranslation('common')
   const sessionKey = remoteDesktopSessionKey(hostId)
   const session = useRemoteDesktopSessionsStore((s) => s.byKey[sessionKey] ?? null)
@@ -898,7 +898,10 @@ export function RemoteDesktopViewer({
   const currentDisplayLabel = t('viewer.displayIndex', { index: activeDisplayIndex + 1 })
   const displayLabel =
     displayOptions.find((o) => o.value === String(activeDisplayIndex))?.label ?? currentDisplayLabel
-  const title = displays.length > 1 && nameScreens ? displayName + '　' + displayLabel : displayName
+  const title =
+    displays.length > 1 && nameScreens
+      ? displayName + (i18n.language.startsWith('zh') ? '　' : ' — ') + displayLabel
+      : displayName
   useEffect(() => {
     if (screenShortcuts) document.title = title
   }, [screenShortcuts, title])
