@@ -35,13 +35,23 @@ describe('remote desktop shortcut vectors', () => {
       key: { code: 'Key' + String.fromCharCode(65 + (i % 26)), modifiers: [] },
     }))
     expect(readRemoteDesktopShortcuts({ mac: [null, ...items] }).mac).toEqual(items.slice(0, 50))
-    const name = '🎨'.repeat(16)
+    const name = '🎨'.repeat(24)
     const id = newShortcutId()
     expect(id).toMatch(/^u-[a-z0-9]{8}$/)
     const item = { id, name, key: { code: 'F12', modifiers: [] } }
     expect(
       readRemoteDesktopShortcuts({ windows: [item], mac: [{ ...item, name: name + 'a' }] }),
     ).toEqual({ windows: [item], mac: [] })
+  })
+  it('keeps both languages of each suggested shortcut name intact on save', () => {
+    for (const sample of [...vectors.recognized, ...vectors.cases]) {
+      if (sample.key.code === 'MetaLeft') continue
+      const os = sample.os as ShortcutOS
+      for (const name of [sample.name, sample.nameEn]) {
+        const row = { id: 'u-namedkey', key: sample.key, name }
+        expect(readRemoteDesktopShortcuts({ [os]: [row] })[os]).toEqual([row])
+      }
+    }
   })
   it('distinguishes an older host, defaults and a deliberately empty list', () => {
     const part = hostSettingsPart(DEFAULT_SETTINGS, 'darwin')

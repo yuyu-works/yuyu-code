@@ -83,7 +83,7 @@ export type RemoteDesktopShortcut =
   { id: ShortcutPreset; name?: never; key?: never; hand?: true; off?: true } | CustomShortcut
 export type RemoteDesktopShortcuts = Partial<Record<ShortcutOS, RemoteDesktopShortcut[]>>
 export const MAX_SHORTCUTS = 50
-export const MAX_SHORTCUT_NAME = 16
+export const MAX_SHORTCUT_NAME = 24
 
 export function shortcutOS(platform: string): ShortcutOS {
   return platformFamily(platform) === 'apple' ? 'mac' : 'windows'
