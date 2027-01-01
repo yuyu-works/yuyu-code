@@ -583,6 +583,15 @@ describe('locale catalogs (en vs zh-CN)', () => {
     expect(t('settings:general.promptCacheDropNotice.name')).toBe('提示词缓存命中下降提醒')
   })
 
+  it('tells a wait for a free Bot slot from one for the daily limit', () => {
+    const zh = createTestI18n('zh-CN', ['routines'])
+    const en = createTestI18n('en', ['routines'])
+    expect(zh('routines:owed.bot_slots.title')).toBe('等待 Bot 名额')
+    expect(zh('routines:owed.bot_daily.title')).toBe('等待 Bot 每日额度重置')
+    expect(en('routines:owed.bot_slots.title')).toBe('Waiting for its Bot')
+    expect(en('routines:owed.bot_daily.title')).toBe('Waiting for the Bot’s daily limit to reset')
+  })
+
   it('joins Chinese names to their surrounding words in accessible labels', () => {
     const t = createTestI18n('zh-CN', ['sidebar', 'overview', 'bots'])
     expect(t('sidebar:row.moreFor', { title: '本机' })).toBe('本机的更多操作')
