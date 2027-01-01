@@ -8,6 +8,7 @@ import { setImmediate as settle } from 'node:timers/promises';
 import * as recoveryText from '../main/ets/yuyu/YuyuSessionRecoveryText.ts';
 import { localizeTurnFailedTitle } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 import { all, controls, load, mountedComponent, mountedComponents, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { AttachmentDraft, attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { hasUpdatableAgents, tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
@@ -2150,7 +2151,7 @@ test('an external Bot job has a new profile parent while a message opens its exa
   store.findSession = id => ({ hostId: 'a', origin: id === 'a/job' ? 'bot_work' : 'bot_main',
     bot: { botId: 'same' }, projectPath: '' });
   store.resolveBotHomeHost = () => 'b';
-  store.hasPairedHost = id => id === 'b';
+  store.hasPairedHost = id => id === 'a' || id === 'b';
   store.botById = () => ({ id: 'same', chats: [{ id: 'side', kind: 'user', sessionId: 'source' }] });
   link({ kind: 'session', hostId: 'a', sessionId: 'job', entryId: 'hit' });
   assert.equal(page.topRoute().sessionId, 'a/job');
@@ -3676,4 +3677,123 @@ test('ShellNav openBotChat forwards string entryId from inbox without marking fr
   const route = page.topRoute();
   assert.deepEqual([route.kind, route.hostId, route.botId, route.chatId, route.entryId, route.fromParitySearch],
     ['bot_chat', 'b', 'helper', 'side', 'e1', false]);
+});
+
+test('Index blocks unpaired computers across session, need, and external deep links without false alarms on cold start', async () => {
+  const { page, store, link } = phone();
+  const toasts = [];
+  store.showToast = (text, _a, _b, tone) => toasts.push([text, tone]);
+  store.hasPairedHost = id => store.hosts.some(h => h.id === id);
+  const expected = [targetComputerNotPairedText('en'), 'alert'];
+
+  // 1. Warm app: unpaired targets across openSessionInStack, openNeedItem, openSessionWithExternalPlan, and all 4 deep-link kinds.
+  const calls = [
+    () => page.openSessionInStack('unpaired/s1'),
+    () => page.openSessionWithExternalPlan('unpaired/s1'),
+    () => page.openNeedItem({ kind: 'bot_work', hostId: 'unpaired', sessionId: 'unpaired/s1' }),
+    () => page.openNeedItem({ kind: 'bot_work', hostId: 'a', botHomeHostId: 'unpaired', botId: 'bot-1' }),
+    () => page.openNeedItem({ kind: 'task', hostId: 'unpaired', task: { id: 't1', projectPath: '' } }),
+    () => link({ kind: 'session', hostId: 'unpaired', sessionId: 's1' }),
+    () => link({ kind: 'task', hostId: 'unpaired', taskId: 't1' }),
+    () => link({ kind: 'bot', hostId: 'unpaired', botId: 'bot-1' }),
+    () => link({ kind: 'bot', hostId: 'unpaired', botId: 'bot-1', chatId: 'main' }),
+    () => link({ kind: 'routine', hostId: 'unpaired', routineId: 'r1' }),
+    () => link({ kind: 'routine', hostId: 'unpaired' }),
+  ];
+  for (const run of calls) {
+    toasts.length = 0;
+    run();
+    assert.equal(page.topRoute(), undefined);
+    assert.equal(store.activeSessionId, null);
+    assert.deepEqual(toasts, [expected]);
+  }
+
+  const coldOpts = {
+    ...parts, ...trail, YuyuShellPage, YuyuShellTabs, IOS_PARITY_UI: true,
+    accountScopeKey: () => 'account', accountSession: { state: { status: 'signedIn' }, sessionGeneration: 1 },
+    securityLock: { isLocked: false, nowMs: () => 1234 },
+    teamOverviewRows: () => [], showComputers() {}, emptyInstanceSnapshot: () => ({ activeId: 'first', gate: '', certAlert: null, policy: {} }),
+  };
+  // 2. Cold start: deep link for a paired host waits for restoreHosts instead of falsely claiming unpaired.
+  const cold = launch(coldOpts);
+  const coldToasts = [];
+  Object.assign(cold.page.store, {
+    hosts: [], hostsUnread: false, unreadableHostIds: [],
+    hasPairedHost: id => cold.page.store.hosts.some(h => h.id === id),
+    findSession: () => undefined, openSession(id) { cold.page.store.activeSessionId = id; },
+    showToast: (text, _a, _b, tone) => coldToasts.push([text, tone]),
+  });
+  cold.page.teamInFrontId = () => '';
+  cold.page.pendingDeepLink = JSON.stringify({ link: { kind: 'session', hostId: 'b', sessionId: 's-cold' } });
+  cold.page.aboutToAppear();
+  // Before restoreHosts finishes, must NOT have toasted not-paired or navigated yet.
+  assert.deepEqual(coldToasts, []);
+  assert.equal(cold.page.topRoute(), undefined);
+  // Paired hosts finish loading from disk -> link opens cleanly without error.
+  cold.page.store.hosts = [{ id: 'b' }];
+  cold.restored.resolve();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(coldToasts, []);
+  assert.equal(cold.page.topRoute()?.sessionId, 'b/s-cold');
+
+  // 3. Cold start: deep link for an unpaired host waits for restoreHosts and then toasts not-paired.
+  const coldUnpaired = launch(coldOpts);
+  const unpairedToasts = [];
+  Object.assign(coldUnpaired.page.store, {
+    hosts: [], hostsUnread: false, unreadableHostIds: [],
+    hasPairedHost: id => coldUnpaired.page.store.hosts.some(h => h.id === id),
+    findSession: () => undefined, openSession(id) { coldUnpaired.page.store.activeSessionId = id; },
+    showToast: (text, _a, _b, tone) => unpairedToasts.push([text, tone]),
+  });
+  coldUnpaired.page.teamInFrontId = () => '';
+  coldUnpaired.page.pendingDeepLink = JSON.stringify({ link: { kind: 'task', hostId: 'ghost', taskId: 't1' } });
+  coldUnpaired.page.aboutToAppear();
+  assert.deepEqual(unpairedToasts, []);
+  coldUnpaired.page.store.hosts = [{ id: 'b' }];
+  coldUnpaired.restored.resolve();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(unpairedToasts, [expected]);
+  assert.equal(coldUnpaired.page.topRoute(), undefined);
+
+  // 3b. Cold start: notification press for a paired host waits for restoreHosts instead of falsely claiming unpaired.
+  const coldNotice = launch({ ...coldOpts, resolvePendingPressEnvelope: raw => JSON.parse(raw) });
+  const noticeToasts = [];
+  Object.assign(coldNotice.page.store, {
+    hosts: [], hostsUnread: false, unreadableHostIds: [],
+    hasPairedHost: id => coldNotice.page.store.hosts.some(h => h.id === id),
+    findSession: () => undefined, openSession(id) { coldNotice.page.store.activeSessionId = id; },
+    showToast: (text, _a, _b, tone) => noticeToasts.push([text, tone]),
+  });
+  coldNotice.page.consumeNotificationAction = Object.getPrototypeOf(coldNotice.page).consumeNotificationAction;
+  coldNotice.page.teamInFrontId = () => '';
+  coldNotice.page.pendingNotificationAction = JSON.stringify({
+    action: 'open', sessionId: 'b/s-notice', entryId: '', itemId: '', requestId: '', replyText: '',
+  });
+  coldNotice.page.aboutToAppear();
+  assert.deepEqual(noticeToasts, []);
+  assert.equal(coldNotice.page.topRoute(), undefined);
+  coldNotice.page.store.hosts = [{ id: 'b' }];
+  coldNotice.restored.resolve();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(noticeToasts, []);
+  assert.equal(coldNotice.page.topRoute()?.sessionId, 'b/s-notice');
+
+  // 4. Unreadable pairing store never falsely reports a computer as unpaired.
+  toasts.length = 0;
+  store.hostsUnread = true;
+  page.openSessionInStack('unreadable-host/s1');
+  assert.deepEqual(toasts, []);
+  assert.equal(page.topRoute()?.sessionId, 'unreadable-host/s1');
+  store.hostsUnread = false;
+  page.onBackPress();
+
+  store.unreadableHostIds = ['locked-host'];
+  page.openSessionInStack('locked-host/s2');
+  assert.deepEqual(toasts, []);
+  assert.equal(page.topRoute()?.sessionId, 'locked-host/s2');
+  store.unreadableHostIds = [];
+  page.onBackPress();
 });
