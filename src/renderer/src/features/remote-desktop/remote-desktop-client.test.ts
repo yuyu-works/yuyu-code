@@ -4209,7 +4209,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
       t.control({ ...imageSharing, capabilities: [] })
       const sent = () =>
-        t.fake.sent.flatMap((m) =>
+        t.fake.sent.flatMap((m): unknown[] =>
           m.type === 'input' ? [m.event] : m.type === 'clipboard' ? [m.text] : [],
         )
       const moved = { kind: 'mouseMove', x: 0.5, y: 0 } as const
