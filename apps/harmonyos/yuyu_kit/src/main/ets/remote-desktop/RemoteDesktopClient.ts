@@ -15,6 +15,7 @@ import type { DesktopAudioSink } from './RemoteDesktopAudioLane';
 import { RemoteDesktopClipLane } from './RemoteDesktopClipLane';
 import type { DesktopClipSink } from './RemoteDesktopClipLane';
 import { IMAGE_CAPABILITY } from './RemoteDesktopClip';
+import { REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY, parseRemoteDesktopCursorImage } from './RemoteDesktopCursorImage';
 import {
   encodeRemoteDesktopControlMessage, parseAvcConfiguration, REMOTE_DESKTOP_VIDEO_HEADER_BYTES,
   RemoteDesktopControlDecoder, RemoteDesktopFrameGate, RemoteDesktopReceiveAckScheduler,
@@ -287,6 +288,7 @@ export class RemoteDesktopBinarySession {
   private offersAudio = false;
   private paired = false;
   private offersImages = false;
+  private offersCursorImages = false;
   private imageId = -1;
   private images?: RemoteDesktopClipLane;
   private gate = new RemoteDesktopFrameGate();
@@ -421,7 +423,7 @@ export class RemoteDesktopBinarySession {
       if (signal?.aborted) throw new DataLaneCancelled();
       const viewerId = this.viewerId;
       const pluginId = REMOTE_DESKTOP_PLUGIN_ID;
-      const controlMeta: DesktopEvent = { ...params, viewerId, clipboard: true };
+      const controlMeta: DesktopEvent = { ...params, viewerId, clipboard: true, cursorImages: true };
       this.quality = params.quality as RemoteDesktopQuality | undefined;
       this.controlQuality = this.currentQuality();
       if (this.controlQuality !== undefined) controlMeta.quality = this.controlQuality;
@@ -553,12 +555,20 @@ export class RemoteDesktopBinarySession {
         if (!displayIndex(index)) throw new Error('Invalid desktop display');
         if (this.display.report(index, message.displays)) this.gate.lost(false);
       }
+      if (type === 'cursor.image') {
+        if (!this.offersCursorImages || !parseRemoteDesktopCursorImage(message)) continue;
+      }
+      if (type === 'cursor.state' && !this.offersCursorImages && message.image !== undefined) {
+        delete message.image;
+      }
       if (this.media && !this.media.control(message)) continue;
       if (type === 'session.ready' || type === 'mode.changed') {
         if (type === 'session.ready') {
           this.offersAudio = Array.isArray(message.capabilities) && message.capabilities.includes('audio.listen');
           this.offersImages = message.clipboard === true && Array.isArray(message.capabilities) &&
             message.capabilities.includes(IMAGE_CAPABILITY);
+          this.offersCursorImages = Array.isArray(message.capabilities) &&
+            message.capabilities.includes(REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY);
           this.syncImages();
           if (!this.offersAudio) this.audio.listen();
         }
