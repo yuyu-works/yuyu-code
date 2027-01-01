@@ -5782,7 +5782,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async createRoutine(hostId: string, draft: RoutineDraft, current?: () => boolean): Promise<Routine> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    return await this.sendOnce(
+    const created = await this.sendOnce(
       hostId,
       'new-routine',
       'routines.create',
@@ -5794,12 +5794,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           current,
           current ? 'noReplay' : undefined,
         );
-        if (current && !current()) throw new Error('Routine changed');
         if (res.routineChanged === undefined) throw new Error('Missing routine');
-        this.upsertRoutineLocal(res.routineChanged);
         return res.routineChanged;
       },
     );
+    if (current && !current()) throw new Error('Routine changed');
+    this.upsertRoutineLocal(created);
+    return created;
   }
 
   async updateRoutine(hostId: string, routineId: string, patch: RoutineUpdatePatch, current?: () => boolean): Promise<Routine> {

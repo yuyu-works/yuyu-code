@@ -1288,3 +1288,87 @@ test('AppStore.createRoutine reuses requestId across unanswered retries without 
   // Never calls sessions.checkSend for routines.create.
   assert.equal(sent.some(call => call.method === 'sessions.checkSend'), false);
 });
+
+test('AppStore.createRoutine clears requestId when current() turns false after reply on first try or retry', async t => {
+  const { store } = openApp();
+  store.hosts = [{ id: 'h1', name: 'Studio', connection: 'direct', signal: 'connected' }];
+  const sent = [];
+  const outcomes = [];
+  let createdSeq = 0;
+
+  const client = new HostSessions('h1', 'Studio', async raw => {
+    const req = JSON.parse(raw);
+    sent.push({ method: req.method, params: req.params });
+    const next = outcomes.shift() ?? { ok: true };
+    if (next.throwError) throw next.throwError;
+    if (next.beforeReply) next.beforeReply();
+    createdSeq += 1;
+    client.receive({
+      type: 'response',
+      id: req.id,
+      result: {
+        id: `r-${createdSeq}`,
+        name: req.params.name,
+        prompt: req.params.prompt,
+        agentId: req.params.agentId,
+        projectPath: req.params.projectPath,
+        options: req.params.options,
+        trigger: req.params.trigger,
+        scope: req.params.scope,
+        timeLimitMinutes: req.params.timeLimitMinutes,
+        enabled: true,
+      },
+    });
+  }, () => {});
+  store.clients.set('h1', client);
+  t.after(() => client.close());
+
+  const makeDraft = name => ({
+    name,
+    prompt: 'Check build',
+    agentId: 'codex',
+    projectPath: '/repo/app',
+    options: [],
+    schedule: kit.standardRoutineSchedule(),
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 30,
+  });
+
+  // Case A: current() turns false after reply on the first attempt -> throws Routine changed, not inserted, next create rotates requestId.
+  {
+    const draft = makeDraft('First try changed');
+    let alive = true;
+    outcomes.push({ beforeReply: () => { alive = false; } });
+    await assert.rejects(() => store.createRoutine('h1', draft, () => alive), /Routine changed/);
+    assert.equal(store.routines.some(r => r.name === draft.name), false);
+    const id1 = sent.at(-1).params.requestId;
+
+    outcomes.push({ ok: true });
+    const created = await store.createRoutine('h1', draft, () => true);
+    assert.equal(created.name, draft.name);
+    assert.equal(store.routines.some(r => r.id === created.id), true);
+    const id2 = sent.at(-1).params.requestId;
+    assert.notEqual(id2, id1);
+  }
+
+  // Case B: timeout on first attempt, then current() turns false after reply on retry -> throws Routine changed, not inserted, next create rotates requestId.
+  {
+    const draft = makeDraft('Retry changed');
+    outcomes.push({ throwError: new Error('timeout') });
+    await assert.rejects(() => store.createRoutine('h1', draft, () => true), /timeout/);
+    const idTimeout = sent.at(-1).params.requestId;
+
+    let alive = true;
+    outcomes.push({ beforeReply: () => { alive = false; } });
+    await assert.rejects(() => store.createRoutine('h1', draft, () => alive), /Routine changed/);
+    assert.equal(store.routines.some(r => r.name === draft.name), false);
+    const idRetry = sent.at(-1).params.requestId;
+    assert.equal(idRetry, idTimeout);
+
+    outcomes.push({ ok: true });
+    const created = await store.createRoutine('h1', draft, () => true);
+    assert.equal(created.name, draft.name);
+    const idNext = sent.at(-1).params.requestId;
+    assert.notEqual(idNext, idTimeout);
+  }
+});
