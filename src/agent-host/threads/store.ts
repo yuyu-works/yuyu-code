@@ -13,6 +13,7 @@ import type { ArtifactState } from '@shared/artifacts'
 import type { ArtifactCall, ArtifactCallName, ArtifactCalls } from '../artifacts/model'
 import type { RuntimeCall, RuntimeCallName, RuntimeCalls } from '../artifacts/runtime/calls'
 import { translate, type HostMessage } from '../i18n'
+import { DEFAULT_IDLE_RECLAIM_MS } from '../idle-reclaim'
 import { recordHostDbTiming } from '../perf'
 import type { RoutineCall, RoutineCallName, RoutineCalls } from '../routines/calls'
 import type { TaskCall, TaskCallName, TaskCalls } from '../workflow/model'
@@ -223,6 +224,8 @@ interface QueuedRead {
 /** One worker and the requests it has yet to answer. */
 interface Slot {
   kind: SlotKind
+  /** Opening, or doing background database work between requests. */
+  busy: boolean
   worker: ThreadWorker
   pending: Map<number, Pending>
   /** How the database opened in it; `unavailable` when it never got that far. */
@@ -257,6 +260,8 @@ export class ThreadStore {
   private readerStarts = 0
   private readonly restarts: Record<SlotKind, number[]> = { writer: [], reader: [] }
   private readonly inflight = new Set<Promise<unknown>>()
+  private cacheTimer: ReturnType<typeof setTimeout> | null = null
+  private cacheGeneration = 0
   /** Each session's writes in flight, which a read of the session waits for. */
   private readonly writes = new Map<string, Set<Promise<unknown>>>()
   /** 非会话表各域的在途写集合，用于保证只读查询分流至 reader 时的写后读一致性。 */
@@ -301,6 +306,7 @@ export class ThreadStore {
     )
     const slot: Slot = {
       kind,
+      busy: true,
       worker,
       pending: new Map(),
       ready,
@@ -310,8 +316,16 @@ export class ThreadStore {
     worker.onMessage((reply) => {
       switch (reply.type) {
         case 'ready':
+          slot.busy = reply.status === 'unavailable' || reply.status === 'newer'
           settleReady(reply.status)
+          if (slot === this.writer) this.checkCacheIdle()
           if (reply.status === 'recovered') this.options.onRecovered?.()
+          break
+        case 'maintenance':
+          if (slot === this.writer && !slot.retired) {
+            slot.busy = reply.active
+            this.checkCacheIdle()
+          }
           break
         case 'recovered':
           // The reader still has the damaged file open.
@@ -388,6 +402,7 @@ export class ThreadStore {
     }
     this.reader = slot
     this.drainReaderQueue()
+    this.checkCacheIdle()
   }
 
   private async handleSearchReaderControl(
@@ -419,6 +434,7 @@ export class ThreadStore {
   }
 
   private restartReader(): void {
+    this.cancelCacheTimer()
     if (this.reader) this.retire(this.reader)
     this.reader = null
     this.failReaderQueues(new ThreadStoreError('The thread reader was replaced', 'unavailable'))
@@ -433,6 +449,7 @@ export class ThreadStore {
 
   /** A worker stopped on its own: its requests fail, and it starts again unless it keeps stopping. */
   private exited(slot: Slot, error: Error | null): void {
+    this.cancelCacheTimer()
     slot.retired = true
     const reason = `The thread ${slot.kind} stopped${error ? `: ${error.message}` : ''}`
     this.options.log('error', reason)
@@ -562,8 +579,10 @@ export class ThreadStore {
   }
 
   private track<T>(promise: Promise<T>): Promise<T> {
+    this.cancelCacheTimer()
     const done = (): void => {
       this.inflight.delete(promise)
+      if (!this.inflight.size) this.checkCacheIdle()
     }
     this.inflight.add(promise)
     promise.then(done, done)
@@ -1000,6 +1019,7 @@ export class ThreadStore {
     }
     const excluded = this.searchExcluded ? [...this.searchExcluded] : undefined
     this.searchRebuildDepth++
+    this.cancelCacheTimer()
     try {
       if (this.reader) {
         await this.sendReader<null>({ op: 'closeSearchReader' }).catch(() => undefined)
@@ -1011,25 +1031,53 @@ export class ThreadStore {
     } finally {
       this.searchRebuildDepth--
       if (this.searchRebuildDepth === 0) this.drainReaderQueue()
+      this.checkCacheIdle()
     }
   }
 
-  /** Releases unused SQLite page caches on open writer and reader workers while idle. */
+  private cancelCacheTimer(): void {
+    this.cacheGeneration++
+    if (this.cacheTimer) clearTimeout(this.cacheTimer)
+    this.cacheTimer = null
+  }
+
+  private checkCacheIdle(): void {
+    this.cancelCacheTimer()
+    if (
+      this.stopped ||
+      this.closing ||
+      !this.reader ||
+      this.writer.busy ||
+      this.writer.retired ||
+      this.inflight.size ||
+      this.searchRebuildDepth
+    ) {
+      return
+    }
+    this.cacheTimer = setTimeout(() => {
+      this.cacheTimer = null
+      void this.shrinkMemory()
+    }, DEFAULT_IDLE_RECLAIM_MS)
+    this.cacheTimer.unref()
+  }
+
+  /** Check the writer first: background work can start while its notification is in flight. */
   async shrinkMemory(): Promise<void> {
-    if (this.stopped || this.closing) return
-    const tasks: Promise<unknown>[] = []
-    if (!this.writer.retired) {
-      tasks.push(this.send<null>(this.writer, { op: 'shrinkMemory' }).catch(() => undefined))
-    }
+    if (this.stopped || this.closing || this.writer.retired || this.writer.busy) return
+    this.cancelCacheTimer()
+    const generation = this.cacheGeneration
     const reader = this.reader
-    if (reader && !reader.retired) {
-      tasks.push(this.send<null>(reader, { op: 'shrinkMemory' }).catch(() => undefined))
+    const released = await this.send<boolean>(this.writer, { op: 'shrinkMemory' }).catch(
+      () => false,
+    )
+    if (released && generation === this.cacheGeneration && reader && !reader.retired) {
+      await this.send<boolean>(reader, { op: 'shrinkMemory' }).catch(() => undefined)
     }
-    if (tasks.length > 0) await Promise.all(tasks)
   }
 
   /** Waits for the requests in flight, folds the WAL into the file and stops the workers. */
   close(): Promise<void> {
+    this.cancelCacheTimer()
     this.closing ??= (async () => {
       const reader = this.reader
       this.reader = null

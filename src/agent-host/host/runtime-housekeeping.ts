@@ -20,7 +20,6 @@ export interface HostHousekeepingSource {
   isStartupLoading(): boolean
   hub: { readonly activeRequestCount: number }
   sessions: { hasActiveTurn(): boolean; sessionFolders(): string[] }
-  threads: { shrinkMemory(): Promise<void> } | null
   usage: { shrinkMemory(): Promise<void> }
   reminders: { store: { sessionsChanged(ids: ReadonlySet<string>, archiveChanged: boolean): void } }
   projects: { terminalPaths(): string[] }
@@ -36,8 +35,8 @@ export function createHostHousekeeping(source: HostHousekeepingSource): HostHous
       source.isStartupLoading() ||
       source.hub.activeRequestCount > 0 ||
       source.sessions.hasActiveTurn(),
-    shrinkDatabases: () =>
-      Promise.all([source.threads?.shrinkMemory(), source.usage.shrinkMemory()]).then(() => {}),
+    // ThreadStore now measures database inactivity independently of running turns.
+    shrinkDatabases: () => source.usage.shrinkMemory(),
     sessionsChanged: (ids, archiveChanged) =>
       source.reminders.store.sessionsChanged(ids, archiveChanged),
     collectFolders: () => [

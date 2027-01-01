@@ -42,6 +42,7 @@ export interface DiffCompactorOptions {
   compactOptions?: CompactDiffOptions
   /** Called once compaction reaches `done` (or finds nothing to do); for tests. */
   onIdle?: () => void
+  onWorking?: (active: boolean) => void
 }
 
 export interface DiffCompactionState {
@@ -272,6 +273,7 @@ export class DiffCompactor {
   private run(): Promise<void> {
     if (this.stopped || !this.db.isWritable()) return Promise.resolve()
     if (this.activeRun) return this.activeRun
+    this.options.onWorking?.(true)
     const task = this.execute()
       .catch((error: unknown) => {
         if (this.stopped) return
@@ -281,6 +283,7 @@ export class DiffCompactor {
       })
       .finally(() => {
         this.activeRun = null
+        this.options.onWorking?.(false)
       })
     this.activeRun = task
     return task

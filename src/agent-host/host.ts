@@ -6081,7 +6081,6 @@ export class AgentHost {
       isStartupLoading: () => this.startupLoading,
       hub: this.hub,
       sessions: this.sessions,
-      threads: this.threads,
       usage: this.usage,
       reminders: this.reminders,
       projects: this.projects,

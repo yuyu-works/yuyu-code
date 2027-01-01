@@ -53,6 +53,12 @@ export function startThreadService(
   let diffCompactor: DiffCompactor | null = null
   let stopWalFolding: (() => void) | null = null
   let closed = false
+  // The indexer and compactor can overlap, and both yield between slices.
+  let maintenance = 0
+  const onWorking = (active: boolean): void => {
+    maintenance += active ? 1 : -1
+    if (!closed && maintenance === (active ? 1 : 0)) reply({ type: 'maintenance', active })
+  }
   let nextReaderToken = 1
   const readerAcks = new Map<number, () => void>()
   const controlSearchReader = (action: 'suspend' | 'resume'): Promise<void> => {
@@ -70,6 +76,7 @@ export function startThreadService(
         SearchIndex.removeObsolete(path.dirname(file))
         const indexerOptions: IndexerOptions = {
           ...indexing,
+          onWorking,
           ...(excludedSearchSessions !== undefined
             ? { excludedSessionIds: excludedSearchSessions }
             : {}),
@@ -91,7 +98,7 @@ export function startThreadService(
       log('error', `Search is unavailable, its index did not open: ${(error as Error).message}`)
     }
     if (!reader) {
-      diffCompactor = new DiffCompactor(db, log, compaction)
+      diffCompactor = new DiffCompactor(db, log, { ...compaction, onWorking })
       diffCompactor.start()
       const writer = db
       stopWalFolding = startWalFolding(
@@ -114,13 +121,13 @@ export function startThreadService(
       return
     }
     if (request.op === 'shrinkMemory') {
-      if (!closed) {
+      if (!closed && !maintenance) {
         db?.shrinkMemory()
         if (reads) reads.shrinkMemory()
         else indexer?.current()?.shrinkMemory()
         bots?.shrinkMemory()
       }
-      reply({ type: 'result', id: request.id, value: null })
+      reply({ type: 'result', id: request.id, value: !closed && !maintenance })
       return
     }
     if (request.op === 'bots') {

@@ -175,6 +175,7 @@ export interface EncodedThreadLoad {
 
 export type ThreadReply =
   | { type: 'ready'; status: ThreadDbStatus }
+  | { type: 'maintenance'; active: boolean }
   // The database was damaged and replaced by an empty one, which a reader must open again.
   | { type: 'recovered' }
   // The writer is about to recreate or finished recreating the search index; suspend or resume readers.

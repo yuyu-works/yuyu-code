@@ -23,6 +23,8 @@ export interface IndexerOptions {
   afterRebuild?: () => Promise<void> | void
   /** Called whenever a reconcile has nothing left to do; for tests. */
   onIdle?: () => void
+  /** Includes the pauses between slices, even on a cancelled or failed build. */
+  onWorking?: (active: boolean) => void
 }
 
 // Positions read from the thread database for one slice: a bounded range, however many of the
@@ -408,6 +410,7 @@ export class Indexer {
       return this.activeReconcile ?? Promise.resolve()
     }
     this.working = true
+    this.options.onWorking?.(true)
     const run = (async () => {
       let ok = true
       try {
@@ -430,6 +433,7 @@ export class Indexer {
       } finally {
         this.working = false
         this.activeReconcile = null
+        this.options.onWorking?.(false)
       }
       if (ok && !this.stopped && !this.cancelCurrent && !this.needsRebuild && this.index) {
         this.options.onIdle?.()
