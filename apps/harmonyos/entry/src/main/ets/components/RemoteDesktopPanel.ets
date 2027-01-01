@@ -321,7 +321,7 @@ export struct RemoteDesktopPanel {
         }
         if (this.live && this.canMuteThere) {
           DesktopTile({
-            palette: this.palette, wide: this.tileWidth(), icon: 'volume-off', label: 'Mute remote',
+            palette: this.palette, wide: this.tileWidth(), icon: 'volume-off', label: this.copy().muteRemote,
             active: this.mutedThere, onTap: (): void => this.onMuteThere(),
           });
         }

@@ -430,9 +430,9 @@ struct DesktopStage {
       },
       muteNotice: (notice: DesktopMuteNotice): void => {
         if (!this.visible || this.desktopOutput !== output) return;
-        showAppToast(notice === 'local' ? "Someone there changed the sound, so it's no longer muted." :
-          notice === 'unsupported' ? "That computer can't be muted on its own." :
-          'Take control to mute that computer.');
+        const copy = desktopControlsStrings(this.language);
+        showAppToast(notice === 'local' ? copy.muteLocal :
+          notice === 'unsupported' ? copy.muteUnsupported : copy.muteDenied);
       },
       log: (line: string): void => { hilog.info(0x0000, 'YuyuCode', '%{public}s', line); },
       language: this.language,

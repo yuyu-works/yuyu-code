@@ -830,3 +830,134 @@ test('DesktopStage wires mute tile props, tap handler, and one-shot toasts to Re
   assert.equal(toasts.length, 1);
   assert.equal(toasts[0], "Someone there changed the sound, so it's no longer muted.");
 });
+
+test('criterion 7: bilingual strings, localized toasts, and narrow/large-font/landscape tile layout stay intact', async t => {
+  const strings = load('yuyu/RemoteDesktopStrings.ets');
+  const en = strings.desktopControlsStrings('en');
+  const zh = strings.desktopControlsStrings('zh-CN');
+  assert.equal(en.muteRemote, 'Mute remote');
+  assert.equal(en.muteLocal, "Someone there changed the sound, so it's no longer muted.");
+  assert.equal(en.muteUnsupported, "That computer can't be muted on its own.");
+  assert.equal(en.muteDenied, 'Take control to mute that computer.');
+  assert.equal(zh.muteRemote, '那边静音');
+  assert.equal(zh.muteLocal, '那边有人调了声音，已恢复现场的设置');
+  assert.equal(zh.muteUnsupported, '那台电脑不支持单独静音');
+  assert.equal(zh.muteDenied, '要先接管，才能让那边静音');
+
+  const parts = { ...kit, ...layout, ...strings, $r: name => name };
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', parts);
+  for (const [language, soundLabel, muteLabel] of [['zh-CN', '声音', '那边静音'], ['en', 'Sound', 'Mute remote']]) {
+    for (const [room, aside, textScale] of [[320, false, 1.3], [320, true, 1.3], [360, false, 2], [390, false, 1]]) {
+      const panel = open(RemoteDesktopPanel, {
+        palette: {}, language, platform: 'darwin', aside, room, bottom: 0, motion: 0,
+        computer: 'Studio Mac', connection: 'Direct', facts: [], live: true, holder: '', control: true,
+        pointer: true, pointerSpeed: 1, buttons: false, showsLatency: false, poor: false, quality: 'auto',
+        zoomed: true, canRotate: true, canSwitch: true, canSpeak: true, canListen: true, listening: true,
+        canMuteThere: true, mutedThere: false, nodes: [], automatic: true, canPasteImage: false,
+      });
+      panel.textScale = textScale;
+      const tiles = all(panel, 'Column').filter(set => set.height?.[0] === 80);
+      const soundIdx = tiles.findIndex(tile => tile.accessibilityText?.[0] === soundLabel);
+      const muteIdx = tiles.findIndex(tile => tile.accessibilityText?.[0] === muteLabel);
+      assert.equal(muteIdx, soundIdx + 1, `${language} room=${room} scale=${textScale}`);
+      for (const tile of tiles) {
+        assert.equal(tile.width?.[0], tiles[0].width?.[0]);
+        assert.ok(tile.width?.[0] >= 72);
+      }
+    }
+  }
+
+  // Verify all three toasts localize cleanly in Chinese through DesktopStage.
+  for (const [language, expected] of [
+    ['zh-CN', [zh.muteLocal, zh.muteDenied, zh.muteUnsupported]],
+    ['en', [en.muteLocal, en.muteDenied, en.muteUnsupported]],
+  ]) {
+    const system = soundSystem();
+    const toasts = [];
+    const pageParts = { ...kit, ...layout, ...system.prefs, ...strings, $r: name => name };
+    const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+      ...pageParts, ...load('components/RemoteDesktopPanel.ets', pageParts),
+      ...load('state/DesktopCursorPictures.ets', { ...kit }),
+      ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
+      AppStorage: { get: key => ({ foreground: true, inactive: false, security: { locked: false } })[key] },
+      HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',
+      DesktopChoices, DesktopViewState, RemoteDesktopViewer, DesktopSound: system.DesktopSound,
+      desktopChange: () => 1,
+      RemoteDesktopVideoController: class {
+        submit() {}
+        resetDisplay(presented) { presentedCb = presented; }
+        decoderQueueDepth() { return 0; }
+        close() {}
+      },
+      emptyRelaySnapshot: () => ({ relayOn: false }), emptySecuritySnapshot: () => ({ locked: false }),
+      resolveProtectedPalette: () => ({}), supportsVoiceInput: () => false, hilog: { info() {} },
+      systemDateTime: { getUptime: () => 5000, TimeType: {} }, showAppToast: text => toasts.push(text),
+    });
+    let controlStream;
+    let videoStream;
+    let viewerId = '';
+    let presentedCb;
+    const phone = new StreamMux({ role: 'initiator', transport: { async send(frame) { computer.receive(frame); } } });
+    const computer = new StreamMux({
+      role: 'responder',
+      transport: { async send(frame) { phone.receive(frame); } },
+      onIncoming({ open: req, accept }) {
+        if (req.target.channel === 'rd/control') {
+          viewerId = req.meta.viewerId;
+          controlStream = accept();
+          controlStream.onData(chunk => controlStream.consume(chunk.length));
+        } else if (req.target.channel === 'rd/video') {
+          videoStream = accept();
+        } else if (req.target.channel === 'rd/audio') {
+          accept();
+        }
+      },
+    });
+    const dial = t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+      options.onStage('direct');
+      await request.attach(phone);
+      return phone;
+    });
+    const binding = {
+      link: {
+        hostId: 'one', route: 'direct', features: [DATA_LANE_FEATURE, REMOTE_DESKTOP_REPLACES],
+        async request() { return { supported: true, installed: true, enabled: true, permissionsReady: true }; },
+      },
+      options: { host: { id: 'one' } }, allowed: () => true, observe: () => () => {}, dispose() {},
+    };
+    const store = {
+      hostById: () => ({ name: 'Test' }), hostPlugins: () => [], desktopConnection: () => binding,
+      hostConnectionGeneration: () => 1,
+    };
+    const stage = open(DesktopStage, {
+      store, hostId: 'one', language, palette: {}, phone: true, choices: new DesktopChoices(), retry: false,
+    });
+    stage.build = () => stage.Panel();
+    t.after(() => { stage.aboutToDisappear(); phone.close(); computer.close(); });
+    await setImmediate();
+    dial.mock.restore();
+
+    await controlStream.write(encodeRemoteDesktopControlMessage({
+      type: 'session.ready', viewerId, mode: 'control', activeDisplayIndex: 0, displays,
+      capabilities: ['audio.listen', 'audio.mute'],
+    }));
+    await videoStream.write(encodeRemoteDesktopVideoFrame({
+      seq: 1, displayIndex: 0, kind: 'jpeg', width: 320, height: 240, timestampUs: 1000,
+      cursorIncluded: false, hardwareEncoded: false, payload: Uint8Array.of(1),
+    }));
+    presentedCb?.();
+    await setImmediate();
+
+    await controlStream.write(encodeRemoteDesktopControlMessage({
+      type: 'audio.mute.state', state: 'local', requested: false,
+    }));
+    await controlStream.write(encodeRemoteDesktopControlMessage({
+      type: 'audio.mute.state', state: 'off', requested: false, denied: true,
+    }));
+    await controlStream.write(encodeRemoteDesktopControlMessage({
+      type: 'audio.mute.state', state: 'unsupported', requested: false,
+    }));
+    await setImmediate();
+    assert.deepEqual(toasts, expected);
+  }
+});
