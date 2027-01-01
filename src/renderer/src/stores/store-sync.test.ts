@@ -17381,7 +17381,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
-    async function botWithTool(item: import('@shared/bot-tools').BotToolItem, writes: string[]) {
+    async function botWithTool(
+      item: import('@shared/bot-tools').BotToolItem,
+      writes: string[],
+      /** What happens elsewhere while the links are written back. */
+      meanwhile?: () => void,
+    ) {
       const { editBotTools } = await import('@shared/bot-tools')
       const { BotLibrary } = await import('../../../agent-host/host/bot-library')
       const { LOCAL_SCOPE } = await import('./host-scope')
@@ -17402,6 +17407,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           if (toolsEdit.put) {
             writes.push('bot')
             await library.given(toolsEdit.put)
+            meanwhile?.()
           }
           return updated
         },
@@ -17409,9 +17415,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       return () => useBotsStore.getState().byId[bot.id]!
     }
 
-    it.each([false, true])(
-      'restores a disabled Bot skill without changing its agents (restore fails: %s)',
-      async (fail) => {
+    it.each(['restored', 'fails', 'added again'] as const)(
+      'restores a disabled Bot skill without changing its agents (%s)',
+      async (outcome) => {
+        const fail = outcome === 'fails'
         const { applyListEdit } = await import('@shared/settings')
         const { botToolOf } = await import('@shared/bot-tools')
         const { LOCAL_SCOPE } = await import('./host-scope')
@@ -17420,7 +17427,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const settings = useSettingsStore.getState().settings
         const writes: string[] = []
         const item = botToolOf('skill', notesSkill)
-        const bot = await botWithTool(item, writes)
+        const again = { ...notesSkill, version: 'again', on: true }
+        const bot = await botWithTool(item, writes, () => {
+          if (outcome !== 'added again') return
+          useSettingsStore.setState({
+            settings: { ...settings, marketplace: { ...settings.marketplace, skills: [again] } },
+          })
+        })
         useSettingsStore.setState({
           settings: { ...settings, marketplace: { ...settings.marketplace, skills: [notesSkill] } },
           async update({ marketplace }) {
@@ -17447,8 +17460,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(bot().ownTools).toEqual([])
         toastMock.mock.calls[0]![1].onClick()
         await vi.advanceTimersByTimeAsync(0)
-        expect.soft(writes).toEqual(['bot', 'skill'])
         expect.soft(bot().ownTools).toEqual([item])
+        if (outcome === 'added again') {
+          expect(writes).toEqual(['bot'])
+          expect(keptSkills(LOCAL_SCOPE)).toEqual([again])
+          expect(toastMock.mock.calls[1]![2].tone).toBe('warning')
+          return
+        }
+        expect.soft(writes).toEqual(['bot', 'skill'])
         expect(keptSkills(LOCAL_SCOPE)).toEqual(fail ? [] : [notesSkill])
         expect(toastMock.mock.calls[1]![2].tone).toBe(fail ? 'warning' : 'success')
         if (fail) {
@@ -17472,6 +17491,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       failure?:
         'remove' | 'undo' | 'changed' | 'during' | 'expired' | 'list' | 'offline' | 'old' | 'whole',
       expireOffline = false,
+      linking?: 'added again' | 'expired',
     ) {
       const { applyListEdit } = await import('@shared/settings')
       const { botToolOf } = await import('@shared/bot-tools')
@@ -17548,7 +17568,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       })
       const item = botToolOf('mcp', server)
-      const bot = await botWithTool(item, writes)
+      const again = { ...server, version: '2.0.0', spec: makeOAuthCatalogServer().spec }
+      const bot = await botWithTool(item, writes, () => {
+        if (linking === 'expired') vi.setSystemTime(Date.now() + 10 * 60_000)
+        if (linking !== 'added again') return
+        useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...marketplace, mcp: [again] } },
+        })
+      })
 
       await actions.uninstallServer(LOCAL_SCOPE, server.id)
       expect(servers()).toEqual(remaining)
@@ -17570,6 +17597,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       writes.length = 0
       undo.onClick()
       await vi.advanceTimersByTimeAsync(0)
+      if (linking) {
+        expect(writes).toEqual(['bot'])
+        expect(servers()).toEqual(linking === 'expired' ? [] : [again])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const why = linking === 'expired' ? 'undoExpired' : 'serverChanged'
+        expect(toastMock.mock.calls[0]![0]).toContain(t(`get.uninstall.${why}`))
+        return
+      }
       expect(servers()).toEqual(editProjects ? [scoped, server] : [...remaining, server])
       if (olderHost) {
         expect(writes).toEqual(
@@ -17659,6 +17694,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     it('restores a reserved server and its Bot tool from the uninstall notice', async () => {
       await restoreReservedServer(false)
     })
+
+    it.each(['added again', 'expired'] as const)(
+      'checks the server again once its Bot links are back (%s)',
+      async (linking) => {
+        await restoreReservedServer(false, undefined, false, linking)
+      },
+    )
 
     it('restores a reserved server and its Bot tool after a project scope change', async () => {
       await restoreReservedServer(true)

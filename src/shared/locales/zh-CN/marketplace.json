@@ -4104,6 +4104,7 @@
       "inputsNotSaved": "服务器列表已更新，但输入的更改未能保存。",
       "undoExpired": "撤销已过期，请检查服务器并重新填写缺少的输入。",
       "serverChanged": "服务器已修改或移除，请核对最新设置。",
+      "skillChanged": "技能已重新添加，请核对最新设置。",
       "botLoses": "「{{name}}」会用不了它",
       "twoBotsLose": "「{{name}}」「{{other}}」会用不了它",
       "botsLose_other": "{{count}} 个 Bot 会用不了它"
