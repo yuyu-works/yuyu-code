@@ -508,7 +508,6 @@ fun RemoteDesktopScreen(
                 mouseOver = mouse.overPicture,
                 hostShowsPointer = session.cursorVisible,
                 pointerInPicture = session.cursorIncluded,
-                cursorImages = session.supportsCursorImages,
             ),
         )
 

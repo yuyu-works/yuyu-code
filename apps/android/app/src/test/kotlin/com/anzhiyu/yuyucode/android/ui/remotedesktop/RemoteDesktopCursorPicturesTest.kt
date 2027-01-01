@@ -207,7 +207,6 @@ class RemoteDesktopCursorPicturesTest {
 
             // Old host without cursor.image capability ignores cursor images completely.
             bringToLive(first, RemoteDesktopRouteKind.DIRECT, ready = sampleSessionReady(first.viewerId))
-            assertFalse(h.controller.uiState.value.supportsCursorImages)
             val idA = hexId(1)
             val imgA = buildCursorImage(idA, width = 20, height = 20, hotX = 10, hotY = 10, scale = 2)
             first.emit(RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.CursorImage(imgA)))
@@ -232,7 +231,7 @@ class RemoteDesktopCursorPicturesTest {
                 RemoteDesktopRouteKind.DIRECT,
                 ready = sampleSessionReady(second.viewerId, capabilities = capabilities),
             )
-            assertTrue(h.controller.uiState.value.supportsCursorImages)
+            renderVideo(second, included = false)
 
             // 1) Image arrives before cursor.state.
             second.emit(RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.CursorImage(imgA)))
@@ -261,7 +260,8 @@ class RemoteDesktopCursorPicturesTest {
             assertSame(picA, h.controller.uiState.value.cursorPicture)
             assertEquals(1, decodes.get())
 
-            // Hiding cursor clears active picture; showing restores the same cached picture.
+            // Hiding cursor drops custom picture so trackpad/mouse fall back to preset arrow,
+            // while view-only and direct touch stay hidden.
             second.emit(
                 RemoteDesktopBinaryInbound.Control(
                     RemoteDesktopHostToViewerControl.CursorState(
@@ -270,7 +270,52 @@ class RemoteDesktopCursorPicturesTest {
                 ),
             )
             runCurrent()
-            assertNull(h.controller.uiState.value.cursorPicture)
+            val hiddenState = h.controller.uiState.value
+            assertNull(hiddenState.cursorPicture)
+            assertEquals("arrow", hiddenState.cursorShape)
+            assertTrue(
+                drawsPointer(
+                    hasPicture = hiddenState.hasCurrentPicture,
+                    mode = RemoteDesktopTouchMode.TRACKPAD,
+                    canControl = hiddenState.canControl,
+                    mouseKeysShown = false,
+                    hostShowsPointer = hiddenState.cursorVisible,
+                    pointerInPicture = hiddenState.cursorIncluded,
+                ),
+            )
+            assertTrue(
+                drawsPointer(
+                    hasPicture = hiddenState.hasCurrentPicture,
+                    mode = RemoteDesktopTouchMode.DIRECT,
+                    canControl = hiddenState.canControl,
+                    mouseKeysShown = false,
+                    hostShowsPointer = hiddenState.cursorVisible,
+                    pointerInPicture = hiddenState.cursorIncluded,
+                    mouseOver = true,
+                ),
+            )
+            assertFalse(
+                drawsPointer(
+                    hasPicture = hiddenState.hasCurrentPicture,
+                    mode = RemoteDesktopTouchMode.DIRECT,
+                    canControl = hiddenState.canControl,
+                    mouseKeysShown = false,
+                    hostShowsPointer = hiddenState.cursorVisible,
+                    pointerInPicture = hiddenState.cursorIncluded,
+                ),
+            )
+            assertFalse(
+                drawsPointer(
+                    hasPicture = hiddenState.hasCurrentPicture,
+                    mode = RemoteDesktopTouchMode.TRACKPAD,
+                    canControl = false,
+                    mouseKeysShown = false,
+                    hostShowsPointer = hiddenState.cursorVisible,
+                    pointerInPicture = hiddenState.cursorIncluded,
+                ),
+            )
+
+            // Showing cursor restores the same cached picture; an embedded visible host cursor never stacks.
             second.emit(
                 RemoteDesktopBinaryInbound.Control(
                     RemoteDesktopHostToViewerControl.CursorState(
@@ -279,8 +324,20 @@ class RemoteDesktopCursorPicturesTest {
                 ),
             )
             runCurrent()
-            assertSame(picA, h.controller.uiState.value.cursorPicture)
+            val visibleState = h.controller.uiState.value
+            assertSame(picA, visibleState.cursorPicture)
             assertEquals(1, decodes.get())
+            assertFalse(
+                drawsPointer(
+                    hasPicture = visibleState.hasCurrentPicture,
+                    mode = RemoteDesktopTouchMode.TRACKPAD,
+                    canControl = visibleState.canControl,
+                    mouseKeysShown = true,
+                    hostShowsPointer = visibleState.cursorVisible,
+                    pointerInPicture = true,
+                    mouseOver = true,
+                ),
+            )
 
             // 2) cursor.state arrives before cursor.image: draws preset until late image finishes decoding.
             val idB = hexId(2)

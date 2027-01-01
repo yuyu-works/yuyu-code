@@ -80,7 +80,54 @@ class RemoteDesktopInputPolicyTest {
     }
 
     @Test
-    fun `cursor image capable hosts hide the overlay when host hides cursor or embeds it in video`() {
+    fun `hidden host cursor still draws for trackpad and external mouse while staying hidden for view-only and touch`() {
+        for (inPicture in listOf(false, true)) {
+            assertTrue(
+                drawsPointer(
+                    hasPicture = true,
+                    mode = TRACKPAD,
+                    canControl = true,
+                    mouseKeysShown = false,
+                    hostShowsPointer = false,
+                    pointerInPicture = inPicture,
+                ),
+            )
+            for (mode in RemoteDesktopTouchMode.entries) {
+                assertTrue(
+                    drawsPointer(
+                        hasPicture = true,
+                        mode = mode,
+                        canControl = true,
+                        mouseKeysShown = false,
+                        hostShowsPointer = false,
+                        pointerInPicture = inPicture,
+                        mouseOver = true,
+                    ),
+                )
+            }
+            assertFalse(
+                drawsPointer(
+                    hasPicture = true,
+                    mode = DIRECT,
+                    canControl = true,
+                    mouseKeysShown = false,
+                    hostShowsPointer = false,
+                    pointerInPicture = inPicture,
+                ),
+            )
+            for (mode in RemoteDesktopTouchMode.entries) {
+                assertFalse(
+                    drawsPointer(
+                        hasPicture = true,
+                        mode = mode,
+                        canControl = false,
+                        mouseKeysShown = false,
+                        hostShowsPointer = false,
+                        pointerInPicture = inPicture,
+                    ),
+                )
+            }
+        }
         for (mode in RemoteDesktopTouchMode.entries) {
             for (control in listOf(true, false)) {
                 for (mouseOver in listOf(false, true)) {
@@ -90,61 +137,14 @@ class RemoteDesktopInputPolicyTest {
                             mode = mode,
                             canControl = control,
                             mouseKeysShown = true,
-                            hostShowsPointer = false,
-                            pointerInPicture = false,
-                            mouseOver = mouseOver,
-                            cursorImages = true,
-                        ),
-                    )
-                    assertFalse(
-                        drawsPointer(
-                            hasPicture = true,
-                            mode = mode,
-                            canControl = control,
-                            mouseKeysShown = true,
                             hostShowsPointer = true,
                             pointerInPicture = true,
                             mouseOver = mouseOver,
-                            cursorImages = true,
-                        ),
-                    )
-                    assertFalse(
-                        drawsPointer(
-                            hasPicture = false,
-                            mode = mode,
-                            canControl = control,
-                            mouseKeysShown = true,
-                            hostShowsPointer = true,
-                            pointerInPicture = false,
-                            mouseOver = mouseOver,
-                            cursorImages = true,
                         ),
                     )
                 }
             }
         }
-        assertTrue(
-            drawsPointer(
-                hasPicture = true,
-                mode = TRACKPAD,
-                canControl = true,
-                mouseKeysShown = false,
-                hostShowsPointer = true,
-                pointerInPicture = false,
-                cursorImages = true,
-            ),
-        )
-        assertTrue(
-            drawsPointer(
-                hasPicture = true,
-                mode = DIRECT,
-                canControl = false,
-                mouseKeysShown = false,
-                hostShowsPointer = true,
-                pointerInPicture = false,
-                cursorImages = true,
-            ),
-        )
     }
 
     @Test
