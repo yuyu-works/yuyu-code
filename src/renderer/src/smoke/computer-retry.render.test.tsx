@@ -41,11 +41,12 @@ import {
   answerUnsavedGuard,
 } from '@renderer/stores/unsaved-guard'
 import { useViewStore, guardViewChange, openRemoteDesktop } from '@renderer/stores/view'
-import { useScreenWindowsStore } from '@renderer/stores/screen-window-list'
+import { smallScreens, useScreenWindowsStore } from '@renderer/stores/screen-window-list'
 import {
   initScreenWindows,
   openScreenInOwnWindow,
   moveScreenOut,
+  receiveScreenWindows,
   takeScreenBack,
   resetScreenWindowsForTest,
 } from '@renderer/stores/screen-windows'
@@ -3759,3 +3760,135 @@ it('moves both displays from the main page after the first has taken over and re
   expect(window.kettu.screenWindows!.focus).toHaveBeenCalledWith('host')
   expect(bridge.open).toHaveBeenCalledOnce()
 })
+
+function DirtySmallWindowPage({ dirty }: { dirty: boolean }) {
+  useUnsavedGuard({ scope: 'main', dirty, name: 'Workflow', onSave: () => true })
+  return (
+    <TooltipProvider>
+      <UnsavedGuardHost />
+      <SmallWindowPage />
+    </TooltipProvider>
+  )
+}
+
+it.each(['page', 'hub', 'unsaved'] as const)(
+  'returns the second screen after the first was shrunk to a small window (%s)',
+  async (where) => {
+    const bridge = windowBridge()
+    const displaySend = vi.fn()
+    Object.defineProperty(window.kettu, 'displayWindows', {
+      value: { send: displaySend, subscribe: () => () => {} },
+    })
+    const child = new TestWindow() as unknown as Window & typeof globalThis
+    vi.spyOn(window, 'open').mockReturnValue(child)
+    const childClose = vi.spyOn(child, 'close').mockImplementation(() => {})
+    const childDraw = vi.fn()
+    const t = mountPane('you', undefined, <></>)
+    t.getContext.mockReturnValue({
+      drawImage: t.drawImage,
+      clearRect: t.clearRect,
+      isContextLost: () => false,
+    } as never)
+    vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+      this: HTMLCanvasElement,
+    ) {
+      return (
+        this.ownerDocument === child.document
+          ? { drawImage: childDraw }
+          : { drawImage: t.drawImage, clearRect: t.clearRect, isContextLost: () => false }
+      ) as never
+    })
+    try {
+      const win1: ScreenWindowState = {
+        hostId: 'host',
+        hostName: 'Remote',
+        requestId: 'win-1',
+        taken: true,
+      }
+      const win2: ScreenWindowState = {
+        hostId: 'host',
+        hostName: 'Remote',
+        requestId: 'win-2',
+        taken: true,
+        additional: true,
+      }
+      act(() => {
+        useViewStore.setState({ main: { kind: 'remote-desktop-hub' } })
+        receiveScreenWindows([win1, win2])
+      })
+      t.view.rerender(
+        <TooltipProvider>
+          <SmallWindowPage />
+        </TooltipProvider>,
+      )
+      act(() =>
+        takeScreenBack({
+          ...target,
+          requestId: 'win-1',
+          displayIndex: 0,
+        }),
+      )
+      expect(useScreenWindowsStore.getState().returning.host).toBeTruthy()
+      expect(t.opens).toHaveLength(1)
+      t.ready('control', myself, undefined, false, sharedControl, twoDisplays)
+      await t.live(0)
+      expect(bridge.close).toHaveBeenCalledExactlyOnceWith('host', 'win-1')
+      act(() => receiveScreenWindows([win2]))
+      expect(useScreenWindowsStore.getState().returning.host).toBeUndefined()
+
+      await shrinkViewer(t.view.container)
+      expect(smallScreens.getState().host).toBeTruthy()
+      await t.live(0)
+      if (where === 'hub') {
+        act(() => useViewStore.setState({ main: { kind: 'remote-desktop-hub' } }))
+      } else if (where === 'unsaved') {
+        act(() => useViewStore.setState({ main: { kind: 'remote-desktop-hub' } }))
+        t.view.rerender(<DirtySmallWindowPage dirty />)
+      }
+      displaySend.mockClear()
+      bridge.close.mockClear()
+
+      // Window 2 returns: main process promotes it, broadcasts windows, then sends show-screen.
+      act(() => receiveScreenWindows([{ ...win2, additional: false }]))
+      act(() =>
+        takeScreenBack({
+          ...target,
+          requestId: 'win-2',
+          displayIndex: 1,
+          replaces: 'win-2-viewer',
+        }),
+      )
+
+      expect(childClose).toHaveBeenCalledOnce()
+      expect(smallScreens.getState().host).toBeUndefined()
+      expect(displaySend).not.toHaveBeenCalledWith({ type: 'disconnect', hostId: 'host' })
+      if (where === 'unsaved') {
+        expect(getUnsavedGuardSnapshot().pending).toBeTruthy()
+        expect(bridge.close).not.toHaveBeenCalled()
+        await act(async () => {
+          fireEvent.click(t.view.getByRole('button', { name: 'Don’t save' }))
+        })
+      }
+      expect(useViewStore.getState().main).toMatchObject({
+        kind: 'remote-desktop',
+        hostId: 'host',
+      })
+      expect(t.opens).toHaveLength(2)
+      t.screen.activeDisplayIndex = 1
+      t.ready('control', myself, undefined, false, sharedControl, twoDisplays)
+      await t.live(1)
+      expect(bridge.close).toHaveBeenCalledExactlyOnceWith('host', 'win-2')
+      act(() => receiveScreenWindows([]))
+      expect(useScreenWindowsStore.getState().returning.host).toBeUndefined()
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+        phase: 'live',
+        activeDisplayIndex: 1,
+        hasFirstFrame: true,
+      })
+    } finally {
+      act(() => {
+        child.dispatchEvent(new Event('pagehide'))
+      })
+    }
+  },
+)

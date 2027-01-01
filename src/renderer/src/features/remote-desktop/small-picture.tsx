@@ -31,6 +31,7 @@ export function SmallPicture({
   source,
   close,
   restore,
+  onSink,
 }: {
   child: Window
   sound: ViewerSound
@@ -40,6 +41,7 @@ export function SmallPicture({
   source: HTMLCanvasElement
   close: () => void
   restore: () => void
+  onSink?: (sink: RemoteDesktopCanvasSink) => void
 }) {
   const { t } = useTranslation(['remoteDesktop', 'yuyu'])
   const { hostId, key } = initial
@@ -162,9 +164,10 @@ export function SmallPicture({
         return true
       },
     }
+    onSink?.(sink)
     attachRemoteDesktopViewer(hostId, initial.hostName, sink)
     return clear
-  }, [hostId, initial, source, sound])
+  }, [hostId, initial, source, sound, onSink])
   useEffect(() => {
     const resize = () => setStage({ width: child.innerWidth, height: child.innerHeight })
     child.addEventListener('resize', resize)

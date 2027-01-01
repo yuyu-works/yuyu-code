@@ -3499,7 +3499,7 @@ export function openRemoteDesktop(hostId: string | null, hostName?: string): voi
   if (hostId) {
     const { windows, returning } = useScreenWindowsStore.getState()
     const small = smallScreens.getState()[hostId]
-    if (small) return small.focus()
+    if (!returning[hostId] && small) return small.focus()
     if (!returning[hostId] && windows.some((w) => w.hostId === hostId && w.taken))
       return window.kettu.screenWindows?.focus(hostId)
   }

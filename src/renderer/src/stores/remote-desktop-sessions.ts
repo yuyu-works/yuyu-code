@@ -1435,7 +1435,7 @@ export function attachRemoteDesktopViewer(
   clearIdleTimer(entry)
   const phase = entry.snapshot.phase
   // A floating viewer borrows the connection. Restoring the page must respect its own choice.
-  if (small) {
+  if (small && !options?.onAttach) {
     entry.documentHidden = false
     commitSnapshot(entry, { hasFirstFrame: false })
     if (!sink.small && !options?.initialMode && entry.snapshot.watchOnly) {
