@@ -623,7 +623,7 @@ internal class RemoteDesktopSessionController(
         val before = _uiState.value
         val mediaHost = binarySession?.supportsMedia == true
         if (!known && mediaHost && before.viewerId != null && before.activeDisplayIndex < 0) return
-        val playing = before.hasCurrentPicture && before.activeDisplayIndex == reported
+        val playing = before.hasRenderedVideo && !before.reconnecting && before.activeDisplayIndex == reported
         val (activeIndex, correct) = place.resolve(displays, reported, known, playing, mediaHost)
         val lost = RemoteDesktopDisplay.lostIdentity(before.displays, before.activeDisplayIndex, displays) ||
             (activeIndex < 0 && before.activeDisplay != null)
