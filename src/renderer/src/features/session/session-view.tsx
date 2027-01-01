@@ -52,7 +52,7 @@ import { useMissingCopy } from '@renderer/features/settings/harness-install'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { ensureFiles, ensureFreshFiles, keepFilesFresh, refreshFiles } from '@renderer/stores/files'
-import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { hostPaired, isAway, useHostsStore, useOtherHost } from '@renderer/stores/hosts'
 import {
   findProjectForSession,
   isProjectArchived,
@@ -168,7 +168,7 @@ export function SessionView({
   /** What stands in for the thread before the first message, in a side chat's window. */
   blank?: ReactNode
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'common'])
   const pane = usePane()
   const summary = useSessionsStore((s) => s.byId[sessionId])
   const embeddedHostId = hostOfSessionKey(sessionId)
@@ -180,7 +180,8 @@ export function SessionView({
         : undefined
   const targetHostId = paneHostId !== undefined ? paneHostId : resolveSessionHost(sessionId)
   const targetRemoteHost = useOtherHost(typeof targetHostId === 'string' ? targetHostId : null)
-  const baseHydrationKey = `${paneHostId ?? ''}\0${sessionId}`
+  const paired = useHostsStore((s) => hostPaired(s, targetHostId ?? null))
+  const baseHydrationKey = `${paired}\0${paneHostId ?? ''}\0${sessionId}`
   const [retry, setRetry] = useState<{ key: string; count: number }>({
     key: baseHydrationKey,
     count: 0,
@@ -189,7 +190,7 @@ export function SessionView({
   const hydrationKey = `${baseHydrationKey}\0${retryCount}`
   const [hydration, setHydration] = useState<
     | { key: string; status: 'not_found' }
-    | { key: string; status: 'error'; error: string; code?: 'host_unknown' }
+    | { key: string; status: 'error'; error: string; code?: 'host_unknown' | 'host_unpaired' }
     | null
   >(null)
   useEffect(() => {
@@ -235,15 +236,17 @@ export function SessionView({
               : t('view.sessionNotFoundBody'),
           }
         : settled?.status === 'error'
-          ? settled.code === 'host_unknown'
-            ? {
-                title: t('view.hostUnknownTitle'),
-                message: t('view.hostUnknownBody'),
-              }
-            : {
-                title: t('view.couldntOpen'),
-                message: settled.error.trim() || t('view.hostSilent'),
-              }
+          ? settled.code === 'host_unpaired'
+            ? { title: t('common:deepLink.hostUnpaired'), message: t('view.hostUnpairedBody') }
+            : settled.code === 'host_unknown'
+              ? {
+                  title: t('view.hostUnknownTitle'),
+                  message: t('view.hostUnknownBody'),
+                }
+              : {
+                  title: t('view.couldntOpen'),
+                  message: settled.error.trim() || t('view.hostSilent'),
+                }
           : null
     return (
       <div className="ks-session flex h-full min-h-0 flex-col">

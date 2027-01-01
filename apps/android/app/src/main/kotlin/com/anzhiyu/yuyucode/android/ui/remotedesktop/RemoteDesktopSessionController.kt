@@ -513,6 +513,13 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    internal fun canSendShortcut(): Boolean {
+        val state = _uiState.value
+        if (stopped || pausedByLifecycle || !clipboardAccess.acceptsInput || !state.allowsShortcuts) return false
+        val session = binarySession ?: return usingLegacyRpc
+        return !session.isClosed && state.viewerId == session.viewerId && session.pendingMode != RemoteDesktopMode.VIEW
+    }
+
     val acceptsPointer: Boolean
         get() = !stopped && !pausedByLifecycle && clipboardAccess.acceptsInput && _uiState.value.canControl &&
             (binarySession?.let { !it.isClosed && it.pendingMode != RemoteDesktopMode.VIEW } ?: usingLegacyRpc)

@@ -93,6 +93,13 @@ internal fun RemoteDesktopToolbarBacking(layout: RemoteDesktopLayout) {
     Box(Modifier.placeAt(layout.strip).background(Color.Black.copy(alpha = 0.7f)))
 }
 
+/** For a picture that reaches under the hand shortcut strip, matching the toolbar's own backing. */
+@Composable
+internal fun RemoteDesktopShortcutStripBacking(layout: RemoteDesktopLayout) {
+    val backing = layout.shortcutsBacking ?: return
+    Box(Modifier.placeAt(backing).background(Color.Black.copy(alpha = 0.7f)))
+}
+
 @Composable
 private fun ToolbarButton(
     icon: YuyuIcon,

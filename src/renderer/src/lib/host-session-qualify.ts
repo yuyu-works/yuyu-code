@@ -575,23 +575,15 @@ export function scopeBotRequestForWindow<
     sessionId: string | null
     source?: { sessionId?: string; hostId?: string | null }
   },
->(home: string | null, request: R, connectsTo: (hostId: string) => boolean): R {
-  const resolveHost = (recorded: string | null | undefined): string | null =>
-    home === null
-      ? (recorded ?? null)
-      : recorded === null || recorded === undefined
-        ? home
-        : connectsTo(recorded)
-          ? recorded
-          : null
-  const targetHostId = resolveHost(request.targetHostId)
+>(home: string | null, request: R, resolveHost: ResolveHost): R {
+  const targetHostId = resolveHost(home, request.targetHostId)
   const sessionId =
     request.sessionId && targetHostId !== null
       ? sessionKey(targetHostId, request.sessionId)
       : request.sessionId
   let nextSource = request.source
   if (request.source?.sessionId) {
-    const sourceHostId = resolveHost(request.source.hostId)
+    const sourceHostId = resolveHost(home, request.source.hostId)
     const scopedSourceSid =
       sourceHostId !== null
         ? (scopeRemoteSessionId(sourceHostId, request.source.sessionId) ?? request.source.sessionId)

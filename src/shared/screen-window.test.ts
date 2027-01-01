@@ -15,6 +15,15 @@ const HANDOVER = {
 }
 
 describe('parseScreenHandover', () => {
+  it('retains a selected display, including the primary one', () => {
+    for (const displayIndex of [0, 2]) {
+      const selection = { ...HANDOVER, displayIndex }
+      expect(parseScreenHandover(selection)).toEqual(selection)
+    }
+    for (const displayIndex of [-1, NaN, 0.5, '2'])
+      expect(parseScreenHandover({ ...HANDOVER, displayIndex })).toBeNull()
+  })
+
   it('keeps an unchosen quality absent from both sides of a handover', () => {
     const { hostId, hostName, mode, routeKind } = HANDOVER
     const unchosen = { hostId, hostName, mode, routeKind }

@@ -639,3 +639,63 @@ test('Export and delete requires a complete save on the original connection', as
     assert.equal(sheet.working, false);
   }
 });
+
+test('SessionDetailPage and BotWorkReadOnlyBar treat a Bot as gone only after its home host Bot list was read', () => {
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', kit);
+  const store = makeStore({ withRemoteStatus: true });
+  // Remove the Bot from home host HOST_A while leaving the colliding same-ID Bot on worker HOST_B.
+  store.bots = store.bots.filter((b) => b.hostId !== HOST_A);
+  let loaded = false;
+  store.hasCurrentBotList = (hostId) => hostId === HOST_A && loaded;
+
+  const summary = makeCrossWorkSession();
+  store.activeSummary = summary;
+  const openedChats = [];
+  const detail = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
+    store,
+    sessionId: summary.id,
+    onOpenBotChat: (...args) => openedChats.push(args),
+  });
+
+  const told = [];
+  const bar = open(BotWorkReadOnlyBar, {
+    store,
+    sessionId: summary.id,
+    summary,
+    thread: makeCrossWorkThread(),
+    online: true,
+    palette: {},
+    lang: 'en',
+    isDark: false,
+    onTellBot: (hostId, botId, chatId) => told.push([hostId, botId, chatId]),
+  });
+
+  // 1. Before HOST_A's Bot list is read -> Bot is NOT treated as gone yet (Rule 3).
+  assert.equal(detail.canOpenActiveBot(), true);
+  detail.openBotWorkFallbackChat();
+  assert.deepEqual(openedChats.splice(0), [[HOST_A, BOT_ID, 'main']]);
+  const before = renderSnapshot(bar);
+  assert.ok(before.text.includes('Tell Snapshot Bot'));
+  const staleTell = controls(bar).find((c) => c.label.includes('Tell Snapshot Bot'));
+  assert.ok(staleTell);
+  staleTell.press();
+  assert.deepEqual(told.splice(0), [[HOST_A, BOT_ID, 'main']]);
+
+  // 2. Once HOST_A's Bot list IS read and BOT_ID is absent -> button disabled/hidden and no Bot-not-found navigation.
+  loaded = true;
+  assert.equal(detail.canOpenActiveBot(), false);
+  detail.openBotWorkFallbackChat();
+  assert.deepEqual(openedChats, []);
+  const afterGone = renderSnapshot(bar);
+  assert.ok(!afterGone.text.includes('Tell '));
+  staleTell.press();
+  assert.deepEqual(told, []);
+
+  // 3. When BOT_ID is present on HOST_A with the list read -> both work normally on HOST_A (never worker HOST_B).
+  store.bots = [...store.bots, makeBot(HOST_A, 'Studio Alpha')];
+  assert.equal(detail.canOpenActiveBot(), true);
+  detail.openBotWorkFallbackChat();
+  assert.deepEqual(openedChats.splice(0), [[HOST_A, BOT_ID, 'main']]);
+  const afterBack = renderSnapshot(bar);
+  assert.ok(afterBack.text.includes('Tell Studio Alpha'));
+});

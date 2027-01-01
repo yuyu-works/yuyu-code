@@ -550,9 +550,13 @@ export struct YuyuUsagePage {
     return usageLastRead(card.readAt!, this.now, this.language, i18n.System.is24HourClock(), host?.online === false);
   }
 
+  private tileHasVisual(stats: boolean): boolean {
+    return stats ? this.board.spark.length > 0 : !this.lastBalance && this.tileRings.length > 0;
+  }
+
   @Builder
   private Tile(stats: boolean) {
-    Column({ space: 8 }) {
+    Column() {
       Column({ space: 8 }) {
         Row({ space: 6 }) {
           YuyuIcon({ icon: stats ? 'chart-line' : 'speed', iconSize: 18, tint: this.palette.ink2 });
@@ -599,7 +603,8 @@ export struct YuyuUsagePage {
           Text(this.quotaRead(this.board.fullest!.card))
             .fontColor(this.palette.ink2).fontSize(scaledFont(TypeSize.facts, this.textSizeIndex));
         }
-      }.alignItems(HorizontalAlign.Start).width('100%');
+      }.alignItems(HorizontalAlign.Start).width('100%')
+        .padding({ bottom: this.tileHasVisual(stats) ? 8 : 0 });
       if (stats && this.board.spark.length > 0) {
         UsageTileSpark({ values: this.board.spark, palette: this.palette });
       } else if (!stats && !this.lastBalance && this.tileRings.length > 0) {

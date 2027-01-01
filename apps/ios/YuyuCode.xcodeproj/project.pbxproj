@@ -1106,6 +1106,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGNING_ALLOWED = NO;
+				EXECUTABLE_NAME = "";
 				EXCLUDED_SOURCE_FILE_NAMES = "*.swift";
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.anzhiyu.yuyucode.ios.YuyuKitResources;
@@ -1122,6 +1123,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGNING_ALLOWED = NO;
+				EXECUTABLE_NAME = "";
 				EXCLUDED_SOURCE_FILE_NAMES = "*.swift";
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.anzhiyu.yuyucode.ios.YuyuKitResources;

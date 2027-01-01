@@ -1,3 +1,4 @@
+import { targetComputerNotPairedText } from '../../../entry/src/main/ets/yuyu/YuyuWorkflowText.ts';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { PendingActionTracker } from '../../../entry/src/main/ets/yuyu/YuyuPendingActions.ts';
 import * as choiceMenu from '../../../entry/src/main/ets/state/ChoiceMenuModel.ts';
@@ -45,6 +46,7 @@ const palette = {
 };
 
 const parts = {
+  targetComputerNotPairedText,
   ...kit, ownAnswers, ...requestFeedback,
   ...serverCopy, ...botFeedback,
   ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle: () => {},
@@ -1519,8 +1521,10 @@ function pendingTargetDock(store, inbox) {
   let props;
   let answered = 0;
   const copy = load('components/RequestCopy.ets', parts);
+  const threadRefStrings = load('theme/ThreadRefStrings.ets', parts);
+  const threadRefs = load('state/ThreadRefDirectory.ets', { ...parts, ...threadRefStrings });
   const scope = {
-    ...parts, ...copy, needCardIdentity, shouldLeaveOverviewDetail,
+    ...parts, ...copy, ...threadRefStrings, ...threadRefs, needCardIdentity, shouldLeaveOverviewDetail,
     ...load('components/OverviewReviewTypes.ets', { ...parts, ...copy }),
     securityLock: { isLocked: false, lockCount: 0 },
     accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'owner',

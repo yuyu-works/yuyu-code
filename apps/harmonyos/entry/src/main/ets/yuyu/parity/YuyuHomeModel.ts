@@ -22,6 +22,7 @@ export interface HomeReading {
   missing?: string[];
   offlineSince?: number;
   updateRequired?: boolean;
+  directOnlyUnreachable?: boolean;
   personalBotId?: string;
   mutedSessions?: string[];
   noForkAgents?: string[];
@@ -40,6 +41,7 @@ export function isProjectListed(session: SessionSummary, visibility?: HomeWorkVi
 export interface HomeInput {
   hosts: HostSummary[];
   hostsUnread?: boolean;
+  isPhone?: boolean;
   readings: HomeReading[];
   sessions: SessionSummary[];
   subSessions?: SessionSummary[];

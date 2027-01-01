@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { InboxVisualKind } from '@shared/inbox-groups'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useToastCeiling } from '@renderer/components/ui/toast'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -12,7 +13,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { inboxVisualIcon } from './inbox-icons'
 import { InboxIdentityMark } from './inbox-mark'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { emitAppEvent } from '@renderer/app/events'
 import './inbox.css'
 import { openInboxItem, useInboxUiStore, type InboxToastPayload } from './inbox-store'
 
@@ -99,8 +100,9 @@ export default function InboxToastHost() {
           dismiss(itemId)
           if (openInboxItem(itemId, hostId, sessionId)) return
           const session = useSessionsStore.getState().byId[sessionId]
-          if (session && hostOfSession(session) === hostId)
-            openSession(sessionId, session.projectPath)
+          if (session && hostOfSession(session) === hostId) openSessionHome(session)
+          else
+            emitAppEvent({ kind: 'open-notice-session', sessionId, ...(hostId ? { hostId } : {}) })
         }}
       >
         {t('inbox.actions.open')}

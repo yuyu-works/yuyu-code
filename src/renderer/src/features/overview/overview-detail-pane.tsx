@@ -68,7 +68,7 @@ import { runStatus } from '@renderer/features/routines/model'
 import { quickArchiveSession } from '@renderer/features/sidebar/archive-with-undo'
 import { useOutputs } from '@renderer/features/sidebar/use-outputs'
 import { archiveTask, updateTask } from '@renderer/features/tasks/actions'
-import { latestRound } from '@renderer/features/tasks/model'
+import { latestRound, openStepSession } from '@renderer/features/tasks/model'
 import { StepNeedCards } from '@renderer/features/tasks/needs'
 import { removeStepAttachment } from '@renderer/features/tasks/step-attachments'
 import { retriggerStepWithDraft } from '@renderer/features/tasks/retrigger-step'
@@ -1207,9 +1207,11 @@ function WorkflowDetailSection({
                 <button
                   type="button"
                   onClick={() =>
-                    openSession(
+                    openStepSession(
                       inspectedStep.sessionId!,
-                      inspectedStep.projectPath ?? taskSummary.projectPath,
+                      taskSummary.projectPath,
+                      inspectedStep.hostId,
+                      inspectedStep.projectPath,
                     )
                   }
                 >

@@ -28,6 +28,8 @@ export interface HomeWords {
   pairingFailed: string;
   offline: string;
   unreachable: string;
+  unreachableDirectPhone: string;
+  unreachableDirectDevice: string;
   reconnecting: string;
   direct: string;
   relay: string;
@@ -47,7 +49,10 @@ const zh: HomeWords = {
   notReached: '还没到', less: '收短', more: '展开', pinned: '已置顶', projects: '项目', noProject: '无项目', main: '主对话', chat: '对话',
   newChat: '新建对话', newSession: '新建会话', loading: '正在读取', failed: '没读到会话',
   empty: '还没有会话', hidden: '显示空项目', pair: '添加电脑', pairingFailed: '没读到配对信息',
-  offline: '离线', unreachable: '连不上这台电脑', reconnecting: '正在重连', direct: '内网', relay: '中继',
+  offline: '离线', unreachable: '连不上这台电脑',
+  unreachableDirectPhone: '它没开中继，手机要和它在同一个 Wi-Fi。',
+  unreachableDirectDevice: '它没开中继，这台设备要和它在同一个 Wi-Fi。',
+  reconnecting: '正在重连', direct: '内网', relay: '中继',
   update: '更新电脑端', retry: '重试', busy: '正在运行', approve: '等你批准',
   error: '出错了', done: '完成', unread: '未读',
 };
@@ -60,7 +65,10 @@ const en: HomeWords = {
   notReached: 'Not reached', less: 'Show fewer', more: 'Show more', pinned: 'Pinned', projects: 'Projects', noProject: 'No project', main: 'Main chat', chat: 'Chat',
   newChat: 'New chat', newSession: 'New session', loading: 'Loading', failed: 'Couldn’t read sessions',
   empty: 'No sessions yet', hidden: 'Show empty projects', pair: 'Add computer', pairingFailed: 'Couldn’t read pairings',
-  offline: 'Offline', unreachable: 'Can’t connect to this computer', reconnecting: 'Reconnecting',
+  offline: 'Offline', unreachable: 'Can’t connect to this computer',
+  unreachableDirectPhone: 'Its relay is off, so your phone needs to be on the same Wi-Fi.',
+  unreachableDirectDevice: 'Its relay is off, so this device needs to be on the same Wi-Fi.',
+  reconnecting: 'Reconnecting',
   direct: 'Local', relay: 'Relay', update: 'Update computer', retry: 'Retry', busy: 'Running',
   approve: 'Needs approval', error: 'Error', done: 'Done', unread: 'Unread',
 };

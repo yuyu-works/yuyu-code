@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import android.view.KeyEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier.ALT
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier.CTRL
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier.META
@@ -17,18 +18,22 @@ class RemoteDesktopKeysTest {
         val mac = RemoteDesktopShortcut.entries.associateWith { shortcutKey(it, mac = true) }
         assertEquals(RemoteKey("ArrowUp", listOf(CTRL)), mac[RemoteDesktopShortcut.ALL_WINDOWS])
         assertEquals(RemoteKey("F11"), mac[RemoteDesktopShortcut.DESKTOP])
-        assertEquals(RemoteKey("KeyC", listOf(META)), mac[RemoteDesktopShortcut.COPY])
-        assertEquals(RemoteKey("KeyV", listOf(META)), mac[RemoteDesktopShortcut.PASTE])
-        assertEquals(RemoteKey("KeyZ", listOf(META)), mac[RemoteDesktopShortcut.UNDO])
-        assertEquals(RemoteKey("Tab", listOf(META)), mac[RemoteDesktopShortcut.SWITCH_APP])
+        assertEquals(RemoteKey("KeyC", listOf(META)), shortcutKey(RemoteDesktopShortcut.COPY, mac = true))
+        assertEquals(RemoteKey("KeyV", listOf(META)), shortcutKey(RemoteDesktopShortcut.PASTE, mac = true))
+        assertEquals(RemoteKey("KeyZ", listOf(META)), shortcutKey(RemoteDesktopShortcut.UNDO, mac = true))
+        assertEquals(RemoteKey("Tab", listOf(META)), shortcutKey(RemoteDesktopShortcut.SWITCH_APP, mac = true))
+        assertEquals(RemoteKey("Space", listOf(META)), RemoteShortcut.presetKey("search", mac = true))
+        assertNull(RemoteShortcut.presetKey("startMenu", mac = true))
 
         val windows = RemoteDesktopShortcut.entries.associateWith { shortcutKey(it, mac = false) }
         assertEquals(RemoteKey("Tab", listOf(META)), windows[RemoteDesktopShortcut.ALL_WINDOWS])
         assertEquals(RemoteKey("KeyD", listOf(META)), windows[RemoteDesktopShortcut.DESKTOP])
-        assertEquals(RemoteKey("KeyC", listOf(CTRL)), windows[RemoteDesktopShortcut.COPY])
-        assertEquals(RemoteKey("KeyV", listOf(CTRL)), windows[RemoteDesktopShortcut.PASTE])
-        assertEquals(RemoteKey("KeyZ", listOf(CTRL)), windows[RemoteDesktopShortcut.UNDO])
-        assertEquals(RemoteKey("Tab", listOf(ALT)), windows[RemoteDesktopShortcut.SWITCH_APP])
+        assertEquals(RemoteKey("KeyC", listOf(CTRL)), shortcutKey(RemoteDesktopShortcut.COPY, mac = false))
+        assertEquals(RemoteKey("KeyV", listOf(CTRL)), shortcutKey(RemoteDesktopShortcut.PASTE, mac = false))
+        assertEquals(RemoteKey("KeyZ", listOf(CTRL)), shortcutKey(RemoteDesktopShortcut.UNDO, mac = false))
+        assertEquals(RemoteKey("Tab", listOf(ALT)), shortcutKey(RemoteDesktopShortcut.SWITCH_APP, mac = false))
+        assertEquals(RemoteKey("MetaLeft"), RemoteShortcut.presetKey("startMenu", mac = false))
+        assertNull(RemoteShortcut.presetKey("search", mac = false))
     }
 
     @Test

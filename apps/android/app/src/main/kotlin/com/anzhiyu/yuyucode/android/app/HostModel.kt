@@ -1344,6 +1344,7 @@ class HostModel(
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
+    internal val desktopShortcuts = DesktopShortcutStore(scope)
 
     /** Parent job inherited by child [SessionModel] scopes so stopping the host cancels them automatically. */
     internal val scopeJob: Job?
@@ -2899,6 +2900,7 @@ class HostModel(
                 }
                 notifySessionModels(parsed)
                 if (parsed is HostEventMessage.Other) {
+                    if (parsed.type == "settings.changed") desktopShortcuts.changes.update { it + 1 }
                     if (parsed.type == "devices.restarted") {
                         deviceListWatcher.onDevicesRestarted()
                     }

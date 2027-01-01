@@ -27,6 +27,7 @@ import { useInboxUiStore } from './inbox-store'
 import { useInboxUndoBanner } from './message-actions'
 import { useInboxSenders, type InboxSenderRow } from './senders-model'
 import { formatInboxTime, formatLaterTime } from './time-format'
+import { inboxBotChat } from './use-inbox-bot-chat'
 
 const INBOX_ROWS_GLIDE = rowGlide(
   '.k-ib-row',
@@ -103,13 +104,14 @@ export function InboxSenderList({
 
   const handleOpenSender = useCallback(
     (sender: InboxSenderRow, group: InboxGroupId) => {
+      if (sender.key === effectiveSelectedKey) inboxBotChat(sender)?.showLatest()
       selectSender(sender.key, {
         narrowOpen: true,
         holdInNews: group === 'news',
         showAllClear: false,
       })
     },
-    [selectSender],
+    [effectiveSelectedKey, selectSender],
   )
 
   const handleMarkAllRead = useCallback(() => {

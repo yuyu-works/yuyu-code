@@ -1,6 +1,7 @@
 import { isSessionRunning, sessionNeedsAnswer } from '../../../../../yuyu_kit/src/main/ets/model/SessionMenuModel';
 import type { AccountViewState, BotView, ExternalDeepLink, HostSummary, Project, SessionSummary } from '../../../../../yuyu_kit/src/main/ets/index';
 import { sessionCardText } from '../yuyu/YuyuSessionCardText';
+import { targetComputerNotPairedText } from '../yuyu/YuyuWorkflowText';
 import { CARD_ROWS, validCardId } from './SessionSnapshot';
 import type { CardStatus, SessionRow, SessionSnapshot } from './SessionSnapshot';
 
@@ -251,6 +252,12 @@ export class SessionCardFeed {
       if (!this.live.has(host.id)) return null;
       if (sessions.some((row: SessionSummary): boolean => row.id === id && row.hostId === host.id &&
         row.archivedAt === undefined)) return { sessionId: id };
+    } else {
+      const slash = id.indexOf('/');
+      const targetHostId = link.hostId || (slash > 0 ? id.substring(0, slash) : '');
+      if (targetHostId.length > 0 && this.paired !== undefined && !this.paired.has(targetHostId)) {
+        return { notice: targetComputerNotPairedText(language) };
+      }
     }
     return { notice: link.kind === 'session' ? words.missing : words.unavailable };
   }

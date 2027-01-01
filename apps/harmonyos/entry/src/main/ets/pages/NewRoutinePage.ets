@@ -96,6 +96,7 @@ export struct NewRoutinePage {
   private inFlightAgentReads: Map<string, Promise<LiveAgent[]>> = new Map();
 
   aboutToAppear(): void {
+    this.closed = false;
     const online = this.store.hosts.filter((h: HostSummary): boolean => h.signal === 'connected');
     const preferredHost = this.duplicateFrom?.hostId
       ?? (this.initialHostId || undefined)
@@ -417,9 +418,15 @@ export struct NewRoutinePage {
         this.botGone(),
       );
       const created = await this.store.createRoutine(this.hostId, draft);
+      if (this.closed) return;
       this.onCreated(created);
     } catch (e) {
-      this.errorText = friendlyErrorWords(e, this.lang);
+      const message = friendlyErrorWords(e, this.lang);
+      if (this.closed) {
+        this.store.showToast(message, '', undefined, 'alert');
+        return;
+      }
+      this.errorText = message;
       this.saving = false;
     }
   }

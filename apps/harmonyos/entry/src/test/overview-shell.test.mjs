@@ -18,7 +18,7 @@ function fixture(route) {
     YuyuOverviewView(args) { work = args; },
   };
   const { YuyuOverviewShell } = load('yuyu/parity/YuyuOverviewShell.ets', bindings);
-  const page = open(YuyuOverviewShell, { store: { inboxThreads: () => [] }, palette: {}, route, root: true,
+  const page = open(YuyuOverviewShell, { store: { inboxThreads: () => [], findSession: () => undefined }, palette: {}, route, root: true,
     strings: { language: 'en', navOverview: 'Overview', ovModeInbox: 'Inbox' } });
   return { page, backSteps, read() { textOn(page); return page.inbox ? inbox : work; } };
 }
@@ -98,4 +98,51 @@ test('the retained switcher follows unread, waiting and language changes', () =>
   assert.match(textOn(page), /总览 收件箱\s+等你$/);
   threads.length = 0;
   assert.equal(textOn(page), '总览 收件箱');
+});
+
+
+test('YuyuOverviewShell forwards Bot chat and Bot tasks callbacks to YuyuNeedRoute', () => {
+  const f = fixture({ kind: 'need', hostId: 'a', targetId: 'msg:a/m' });
+  const calls = [];
+  f.page.nav.openBotChat = (...args) => calls.push(['bot_chat', ...args]);
+  f.page.nav.openBotTasks = (...args) => calls.push(['bot_tasks', ...args]);
+  const props = f.read();
+  props.onOpenBotChat('a', 'bot-1', 'main');
+  props.onOpenBotTasks('a', 'bot-1', 'req-0123456789ab');
+  assert.deepEqual(calls, [
+    ['bot_chat', 'a', 'bot-1', 'main'],
+    ['bot_tasks', 'a', 'bot-1', 'req-0123456789ab'],
+  ]);
+});
+
+test('opening a session from inbox detail resolves Bot chats and preserves notification entryId for that request only', () => {
+  const raw = 'com.anzhiyu.yuyucode.harmonyos://overview?inbox=1&hostId=a&sessionId=a%2Fs&itemId=a%2Fs%3A%3Aq&entryId=e';
+  const f = fixture(externalPage(parseExternalDeepLink(raw), 'b'));
+  const opened = [];
+  const session = { id: 'a/s', hostId: 'a', origin: 'bot_main', bot: { botId: 'bot', role: 'main' } };
+  Object.assign(f.page.store, {
+    findSession: id => id === session.id ? session : undefined,
+    resolveBotHomeHost: () => 'a',
+    hasPairedHost: id => id === 'a',
+    botById: (host, bot) => host === 'a' && bot === 'bot'
+      ? { id: 'bot', chats: [{ id: 'side', kind: 'user', sessionId: 's' }] } : undefined,
+  });
+  f.page.nav.openBotChat = (...args) => opened.push(['bot_chat', ...args]);
+  f.page.nav.openSession = (...args) => opened.push(['session', ...args]);
+
+  // Same notification request -> opens the exact Bot chat with entryId.
+  f.read().onOpenSession('a/s');
+  // Switching to a sibling request on the same Bot chat -> opens the Bot chat without the old entryId.
+  f.read().onSelectTarget('a', 'a/s::other');
+  f.read().onOpenSession('a/s');
+  // Non-bot_main (e.g. bot_work) -> opens the session itself, never bot_chat.
+  session.origin = 'bot_work';
+  session.bot = { botId: 'bot', role: 'work' };
+  f.read().onOpenSession('a/s');
+
+  assert.deepEqual(opened, [
+    ['bot_chat', 'a', 'bot', 'side', 'e'],
+    ['bot_chat', 'a', 'bot', 'side'],
+    ['session', 'a', 'a/s'],
+  ]);
 });
