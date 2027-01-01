@@ -63,15 +63,15 @@ extension HostModel {
       guard !Task.isCancelled, generation == welcomeGeneration, !wasRemoved else { return .ignored }
       let stale = error is StaleTaskAnswer
       if !stale {
-        guard let refusal = error as? HostRequestError, !refusal.isConnectionLost, refusal.code != "timeout",
-          !refusal.unsentLocally, refusal.reply == nil
-        else { return .failed(words(for: error)) }
+        let refusal = error as? HostRequestError
         guard checked else {
-          if refusal.code == "not_found" { onRefresh(nil) }
-          return .failed(words(for: refusal))
+          if let refusal, refusal.code == "not_found", refusal.reply == nil { onRefresh(nil) }
+          return .failed(words(for: error))
         }
+        // The computer may have taken an answer whose reply got lost, so only one that never left skips the read.
+        if refusal?.unsentLocally == true { return .failed(words(for: error)) }
       }
-      guard state.isConnected else { return .failed(words(for: error)) }
+      guard state.isConnected else { return stale ? .ignored : .failed(words(for: error)) }
       do {
         let now = try await client.task(taskId)
         guard !Task.isCancelled, generation == welcomeGeneration, !wasRemoved, now.id == taskId else { return .ignored }

@@ -6,7 +6,7 @@ import YuyuKit
   static func main() async { exit(await Testing.__swiftPMEntryPoint() as CInt) }
 }
 
-private func reviewTask(_ id: String) throws -> JSONValue {
+private func reviewTask(_ id: String, updatedAt: Int = 3_000) throws -> JSONValue {
   var view = try #require(taskView().objectValue)
   guard case .array(var rounds)? = view["rounds"], var round = rounds[1].objectValue else {
     throw CancellationError()
@@ -16,18 +16,24 @@ private func reviewTask(_ id: String) throws -> JSONValue {
   rounds[1] = .object(round)
   view["rounds"] = .array(rounds)
   view["needs"] = [["kind": "review", "stepId": "build", "roundId": .string(id)]]
+  view["updatedAt"] = .int(updatedAt)
   return .object(view)
 }
 
 actor Computer: HostChannel {
   private var reads: [Result<JSONValue, HostRequestError>]
-  private let rejection: String
+  private let failure: HostRequestError
   private(set) var reviews: [String] = []
   private(set) var gets = 0
 
+  init(_ reads: [Result<JSONValue, HostRequestError>], failure: HostRequestError) {
+    self.reads = reads
+    self.failure = failure
+  }
+
   init(_ reads: [Result<JSONValue, HostRequestError>], rejection: String) {
     self.reads = reads
-    self.rejection = rejection
+    self.failure = HostRequestError(code: rejection, message: "Computer refused")
   }
 
   nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
@@ -40,7 +46,7 @@ actor Computer: HostChannel {
     }
     #expect(method == "tasks.review")
     reviews.append(try #require(params["roundId"]?.stringValue))
-    throw HostRequestError(code: rejection, message: "Computer refused")
+    throw failure
   }
 }
 
@@ -54,7 +60,8 @@ final class HostModel {
   let version = "0.2.18"
   var app: HostModel? { self }
   var lock: HostModel { self }
-  let locked = false, unlocking = false, wasRemoved = false, isConnected = true
+  let locked = false, unlocking = false, wasRemoved = false
+  var isConnected = true
   let welcomeGeneration = 1
   var tasks: [String: TaskSummary] = [:]
   var workflowSnapshots: [String: TaskView] = [:]
@@ -90,16 +97,38 @@ final class HostModel {
     #expect(model.actionError == "This step has changed")
   }
 
-  @Test(arguments: ["local", "preflight", "refused", "waiting", "offline", "timeout", "removed", "gone", "deleted"])
+  @Test(arguments: [
+    "local", "preflight", "refused", "waiting", "offline", "timeout", "lostWaiting", "unreadable",
+    "removed", "gone", "deleted",
+  ])
   func oldApprovalNeverAnswersTheNewRound(_ path: String) async throws {
-    let old = try reviewTask("r2"), new = try reviewTask("r3")
+    let old = try reviewTask("r2"), refreshed = try reviewTask("r2", updatedAt: 4_000), new = try reviewTask("r3")
     let missing = HostRequestError(code: "not_found", message: "Task deleted")
     let gone = ["removed", "gone", "deleted"].contains(path)
     let local = path == "local" || path == "deleted"
     let before = local || path == "preflight" || path == "gone"
-    let transport = path == "offline" || path == "timeout"
-    let latest: Result<JSONValue, HostRequestError> = gone ? .failure(missing) : .success(path == "waiting" ? old : new)
-    let computer = Computer(before ? [latest] : [.success(old), latest], rejection: transport ? path : "conflict")
+    let unsent = path == "offline"
+    let stillWaiting = path == "waiting" || path == "lostWaiting"
+    let failure: HostRequestError =
+      switch path {
+      case "offline": HostRequestError(code: "offline", message: "Computer refused", unsentLocally: true)
+      case "timeout", "lostWaiting": HostRequestError(code: "timeout", message: "Computer refused")
+      case "unreadable":
+        HostRequestError(
+          code: "internal", message: "Computer refused", reply: ReplyFailure(stage: .decode, code: "bad_json"))
+      default: HostRequestError(code: "conflict", message: "Computer refused")
+      }
+    let latest: Result<JSONValue, HostRequestError> =
+      if gone {
+        .failure(missing)
+      } else if path == "lostWaiting" {
+        .success(refreshed)
+      } else if path == "waiting" {
+        .success(old)
+      } else {
+        .success(new)
+      }
+    let computer = Computer(before ? [latest] : [.success(old), latest], failure: failure)
     let host = HostModel(computer)
     let shown = try (local ? new : old).decode(as: TaskView.self)
     host.workflowSnapshots[shown.id] = shown
@@ -108,16 +137,38 @@ final class HostModel {
     let writes = await computer.reviews
     let reads = await computer.gets
     #expect(!sent && writes == (before ? [] : ["r2"]))
-    #expect(reads == (before || transport ? 1 : 2))
+    #expect(reads == (before || unsent ? 1 : 2))
     #expect(host.taskSends.isEmpty)
     if gone {
       #expect(model.removed && model.view == nil && model.actionError == nil)
       #expect(host.workflowSnapshots[shown.id] == nil)
-    } else if path == "waiting" || transport {
+    } else if unsent {
       #expect(model.actionError == "Computer refused" && model.view == shown)
+    } else if stillWaiting {
+      let expected = try (path == "lostWaiting" ? refreshed : old).decode(as: TaskView.self)
+      #expect(model.actionError == "Computer refused" && model.view == expected)
     } else {
       #expect(model.actionError == "This step has changed")
       #expect(model.view?.actionableNeeds() == [.review(stepId: "build", roundId: "r3")])
+    }
+  }
+
+  @Test func disconnectedStaleAnswerIsIgnoredWithoutError() async throws {
+    let old = try reviewTask("r2")
+    let computer = Computer([.success(old)], rejection: "conflict")
+    let host = HostModel(computer)
+    let shown = try old.decode(as: TaskView.self)
+    let need = try #require(TaskDock.needs(shown).first)
+    let result = await host.send(shown.id, host.stepKey(shown.id, need), expected: shown) { _ in
+      host.isConnected = false
+      throw StaleTaskAnswer()
+    }
+    let reads = await computer.gets
+    let writes = await computer.reviews
+    #expect(reads == 1 && writes.isEmpty && host.taskSends.isEmpty)
+    if case .ignored = result {
+    } else {
+      Issue.record("Expected stale answer while disconnected to be ignored")
     }
   }
 }
