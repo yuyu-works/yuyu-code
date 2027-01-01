@@ -18,3 +18,15 @@ export interface SpendRange {
 }
 
 export const SPEND_BATCH = 10_000
+
+export function sumSpend(values: SessionSpend[]): SessionSpend {
+  const sum: SessionSpend = { costs: {}, tokens: 0, unpricedTokens: 0 }
+  for (const value of values) {
+    sum.tokens += value.tokens
+    sum.unpricedTokens += value.unpricedTokens
+    for (const [code, cost] of Object.entries(value.costs)) {
+      sum.costs[code] = (sum.costs[code] ?? 0) + cost
+    }
+  }
+  return sum
+}

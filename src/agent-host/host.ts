@@ -387,6 +387,7 @@ import {
 } from './marketplace/extension-tools'
 import type { BotChannelCredentials } from './bots/channels/manager'
 import { BotManager } from './bots/manager'
+import { botSpend, sessionSpend } from './bots/spend'
 import { botRemoteHandoffRpcHandlers, botToolsCrossHostDeps } from './bots/remote-handoffs'
 import { dropAddedWorkspaces } from './bots/own-workspace'
 import { resultsSinceMessage } from './bots/routine-results'
@@ -13381,6 +13382,8 @@ export class AgentHost {
       'routines.countRemoved': (params) => routines.countRemoved(params),
       'routines.markSeen': ({ routineId }) => routines.markSeen(routineId),
       'bots.list': () => this.bots.list(),
+      'bots.spend': (params) =>
+        botSpend(params, this.usage, sessions, this.bots.pages, (call) => this.botRemoteCall(call)),
       'bots.get': ({ botId }) => this.bots.get(botId),
       'bots.chats': (params) => this.bots.pages.chats(params),
       'bots.requests': (params) => this.bots.pages.requests(params),
@@ -14098,6 +14101,8 @@ export class AgentHost {
           clock,
           model === undefined && project === undefined ? undefined : { model, project },
         ),
+      'usage.sessions': (params) =>
+        sessionSpend(this.usage, sessions.allRecords(), new Set(params.sessionIds), params),
       'usage.total': ({ from, to }) => this.usage.total(from, to),
       'usage.status': () => this.usage.status(),
       'usage.sync': () => this.usage.sync(),

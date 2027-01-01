@@ -165,6 +165,13 @@ export const ROUTINE_KEEP_ALL_RUNS_FEATURE = 'routine-keep-all-runs'
  */
 export const BOT_MOVE_KEEPS_CHATS_FEATURE = 'bot-move-keeps-chats'
 
+export const BOT_HOST_FEATURES = [
+  BOT_ROUTINE_FULL_ACCESS_FEATURE,
+  ROUTINE_KEEP_ALL_RUNS_FEATURE,
+  BOT_MOVE_KEEPS_CHATS_FEATURE,
+  BOT_WORK_SPEND_FEATURE,
+]
+
 /**
  * The welcome's feature of a host whose `sessions.create` enforces realpath containment of
  * `projectPath` within `authorizedRoots` for remote Bot subdirectory dispatches.

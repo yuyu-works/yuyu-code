@@ -3639,6 +3639,7 @@ export type BotRemoteCall =
       sheet?: number
       results?: SheetResults
     }
+  | { kind: 'session_spend'; hostId: string; sessionIds: string[]; from: number; to: number }
   | { kind: 'read_work_requests'; hostId: string; sessionId: string }
   | {
       kind: 'respond_permission'
