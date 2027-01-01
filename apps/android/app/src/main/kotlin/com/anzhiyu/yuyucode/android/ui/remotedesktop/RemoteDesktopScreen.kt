@@ -138,6 +138,7 @@ import com.anzhiyu.yuyucode.android.voice.rememberVoiceInput
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
@@ -224,10 +225,17 @@ fun RemoteDesktopScreen(
     val sound = rememberDesktopSound(host.id, prefs, { app.showToast(it) }) { soundSelected = it }
     val confirmNode = rememberRelayConsent(host.id)
     val controller = remember(place) {
+        val server = app.state.value.activeInstance.key
         RemoteDesktopSessionController(
             host = host,
             scope = scope,
             place = place,
+            qualityChoice = if (host.channel is FixtureChannel) null else prefs.qualityChoice(server, owner) {
+                app.state.value.activeInstance.key == server &&
+                    app.account.status.value.accountOrNull?.profile?.id == owner.account &&
+                    app.hostById(host.id) === host && !host.isDeviceForgotten &&
+                    !host.currentKnownHost.belongsToOtherAccount(owner.account)
+            },
             pausedByLifecycle = true,
             onRemoteCursorUpdate = { cursor ->
                 // What the computer says while a finger moves the pointer, and just after, is where it was.
@@ -240,11 +248,11 @@ fun RemoteDesktopScreen(
             confirmRdRelay = confirmNode,
             sound = sound,
             media = DesktopMediaPeer.factory(app),
+            mediaCostChanges = app.desktopCostChanges,
             metered = {
                 runCatching {
                     context.getSystemService(ConnectivityManager::class.java)?.let {
-                        it.isActiveNetworkMetered ||
-                            it.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+                        desktopVideoLimited(it.isActiveNetworkMetered, it.restrictBackgroundStatus)
                     } ?: true
                 }.getOrDefault(true)
             },
@@ -503,8 +511,14 @@ fun RemoteDesktopScreen(
             ),
         )
 
-        // Keep the decoder surface attached behind a cover spanning the entire zoomed picture.
-        if (!session.hasRenderedVideo) Box(Modifier.fillMaxSize().background(Color.Black))
+        // Keep the surface mounted for the first fresh picture, including the lock screen.
+        if (session.coverPicture) {
+            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                if (!session.showPictureCard) session.lockPictureHint?.let {
+                    Text(it, style = YuyuType.rowTitle, color = HudInk)
+                }
+            }
+        }
 
         // The black bars take gestures too, which makes the whole screen a trackpad in pointer mode.
         Box(
@@ -911,6 +925,9 @@ private fun RemoteDesktopPicture(
     }
 }
 
+internal fun desktopVideoLimited(metered: Boolean, restrictBackgroundStatus: Int): Boolean =
+    metered || restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+
 private fun desktopNetwork(context: Context): RdDesktopTrace.Network = runCatching {
     val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching RdDesktopTrace.Network.UNKNOWN
     val network = manager.activeNetwork ?: return@runCatching RdDesktopTrace.Network.UNKNOWN
@@ -945,6 +962,9 @@ internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private 
 
     fun setSound(hostId: String, enabled: Boolean) = prefs.edit { putBoolean("sound-$hostId", enabled) }
 
+    fun qualityChoice(server: String, owner: DesktopOwner, current: () -> Boolean) =
+        DesktopQualityChoice(prefs, server, owner, current)
+
     var showsLatency: Boolean
         get() = prefs.getBoolean("latency", true)
         set(value) = prefs.edit { putBoolean("latency", value) }
@@ -962,6 +982,34 @@ internal class RemoteDesktopPrefs(private val prefs: SharedPreferences, private 
 
     private fun mouseKeys(mode: RemoteDesktopTouchMode): String =
         if (mode == RemoteDesktopTouchMode.DIRECT) "touch-mouse-keys" else "mouse-keys"
+}
+
+/** The pairing token identifies a live page only. The computer ID survives an app restart. */
+internal class DesktopQualityChoice(
+    private val prefs: SharedPreferences,
+    server: String,
+    owner: DesktopOwner,
+    private val isCurrent: () -> Boolean,
+) {
+    val current get() = isCurrent()
+    // Keep local pairings outside the account namespace, even if an account ID is "signed-out".
+    private val key = when {
+        server.isBlank() || owner.host.isBlank() -> null
+        owner.account == null -> "quality-signed-out:$server:${owner.host}"
+        owner.account.isBlank() -> null
+        else -> "quality:$server:${owner.account}:${owner.host}"
+    }
+
+    fun read(): RemoteDesktopQuality? {
+        if (key == null || !current) return null
+        val raw = runCatching { prefs.getString(key, null) }.getOrNull() ?: return null
+        return RemoteDesktopQuality.entries.firstOrNull { it.rawValue == raw }
+    }
+
+    fun save(value: RemoteDesktopQuality) {
+        if (key == null || !current) return
+        runCatching { prefs.edit { putString(key, value.rawValue) } }
+    }
 }
 
 /**
@@ -1114,12 +1162,11 @@ private fun Banners(
             )
         }
 
-        // Amber notice banner (e.g., uipi_blocked, permission_lost, encoder_fallback).
-        val notice = session.noticeMessage?.takeIf { it.isNotBlank() && session.isActiveSession }
+        val notice = session.bannerMessage
         if (notice != null) AmberBanner(
             icon = YuyuIcon.Alert,
             text = notice,
-            onDismiss = onDismissNotice.takeUnless { session.noticeCode == "screen_locked" && !session.hasRenderedVideo },
+            onDismiss = onDismissNotice.takeUnless { session.noticeCode == "screen_locked" && session.coverPicture },
         )
     }
 }
@@ -1193,18 +1240,28 @@ private fun PhaseOverlay(
             is RemoteDesktopSessionUiState.Phase.Reconnecting -> Unit
 
             is RemoteDesktopSessionUiState.Phase.Live ->
-                if (session.waitingForPicture && (session.noticeCode != "screen_locked" || onWake != null)) {
-                    ConnectingOverlayCard(text = YuyuStrings.t("Waiting for video stream…")) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (onWake != null) {
-                                YuyuButton(text = YuyuStrings.t("Shift"), icon = YuyuIcon.Sun, onClick = onWake)
+                if (session.showPictureCard) {
+                    val reason = session.pictureNotice
+                    ConnectingOverlayCard(
+                        text = reason?.let { localizedNoticeMessage(it, hostName, canWake = onWake != null) }
+                            ?: session.lockPictureHint
+                            ?: YuyuStrings.t("Waiting for video stream…"),
+                        showProgress = reason == null,
+                    ) {
+                        if (onWake != null || session.showPictureRetry) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (onWake != null) {
+                                    YuyuButton(text = YuyuStrings.t("Wake"), icon = YuyuIcon.Sun, onClick = onWake)
+                                }
+                                if (session.showPictureRetry) {
+                                    YuyuButton(
+                                        text = YuyuStrings.t("Retry"),
+                                        style = YuyuButtonStyle.Subtle,
+                                        icon = YuyuIcon.Refresh,
+                                        onClick = onReconnect,
+                                    )
+                                }
                             }
-                            YuyuButton(
-                                text = YuyuStrings.t("Retry"),
-                                style = YuyuButtonStyle.Subtle,
-                                icon = YuyuIcon.Refresh,
-                                onClick = onReconnect,
-                            )
                         }
                     }
                 }
@@ -1328,6 +1385,7 @@ private fun RelayConsentDialog(name: String, onAnswer: (Boolean) -> Unit) {
 private fun ConnectingOverlayCard(
     text: String,
     modifier: Modifier = Modifier,
+    showProgress: Boolean = true,
     actions: @Composable () -> Unit = {},
 ) {
     Column(
@@ -1342,7 +1400,7 @@ private fun ConnectingOverlayCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        DotMatrix(size = 24.dp, color = HudInk, animated = true)
+        if (showProgress) DotMatrix(size = 24.dp, color = HudInk, animated = true)
         Text(
             text = text,
             style = YuyuType.rowTitle,
@@ -1671,12 +1729,16 @@ private fun p2pDiagnosisText(reason: P2pFailureReason?): String = when (reason) 
 /** Structured remote desktop failure reasons resolved dynamically on language changes. */
 internal sealed interface RemoteDesktopFailure {
     data object StartFailed : RemoteDesktopFailure
+    data object PermissionsMissing : RemoteDesktopFailure
     data object FirstFrameTimeout : RemoteDesktopFailure
     data class HostDisabled(val hostName: String) : RemoteDesktopFailure
     data class Raw(val message: String) : RemoteDesktopFailure
 
     fun localizedMessage(): String = when (this) {
         StartFailed -> YuyuStrings.t("Couldn't start remote desktop")
+        PermissionsMissing -> YuyuStrings.t(
+            "That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.",
+        )
         FirstFrameTimeout -> YuyuStrings.t("No new picture arrived. Try again.")
         is HostDisabled -> YuyuStrings.tf(
             "Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.",
@@ -1686,7 +1748,12 @@ internal sealed interface RemoteDesktopFailure {
     }
 }
 
-internal fun localizedNoticeMessage(code: String, hostName: String): String = when (code) {
+internal fun localizedNoticeMessage(
+    code: String,
+    hostName: String,
+    canWake: Boolean = false,
+    showsLockScreen: Boolean = false,
+): String = when (code) {
     "screen_saver_view_only" -> YuyuStrings.tf(
         "The screen saver on %@ is on. This phone only watches, so Kettu leaves it on. The picture appears by itself when it ends.",
         hostName,
@@ -1699,24 +1766,21 @@ internal fun localizedNoticeMessage(code: String, hostName: String): String = wh
         "The screen saver on %@ is on and Kettu couldn’t close it. The picture appears by itself when it ends.",
         hostName,
     )
-    "screen_locked" -> YuyuStrings.tf("%@ is locked. Unlock it at the computer itself.", hostName)
+    "screen_locked" -> if (showsLockScreen) YuyuStrings.tf("%@ is locked", hostName)
+        else YuyuStrings.tf("%@ is locked. Unlock it at the computer itself.", hostName)
     "uipi_blocked" -> YuyuStrings.t(
         "Windows blocked input to an elevated administrator window. Interact with it on the computer directly.",
     )
-    "permission_lost" -> YuyuStrings.t(
-        "Screen Recording or Accessibility permission was revoked on the computer.",
-    )
+    "permission_lost" -> RemoteDesktopFailure.PermissionsMissing.localizedMessage()
     "encoder_fallback" -> YuyuStrings.t(
         "Hardware video encoder is unavailable; switched to compatibility encoding.",
     )
-    "display_asleep" -> localizedWithChineseFallback(
-        "Host display is asleep and could not be woken.",
-        "电脑显示器处于休眠状态，无法唤醒。",
+    "display_asleep" -> if (canWake) YuyuStrings.t("The display is asleep. Tap Wake to continue.")
+        else YuyuStrings.t("The display is asleep. The picture returns when it wakes.")
+    "no_active_display" -> YuyuStrings.t(
+        "No display is on at that computer. Connect one or open the lid, and the picture will appear.",
     )
-    "no_active_display" -> localizedWithChineseFallback(
-        "No active display is available on the host computer.",
-        "电脑上没有可用的活动显示器。",
-    )
+    "capture_failed" -> YuyuStrings.t("That computer can’t capture its screen right now. Retrying automatically.")
     "display_waiting" -> YuyuStrings.t("Waiting for this display's picture…")
     else -> YuyuStrings.t(
         "The computer sent a notice this version of the app doesn't know yet. Update the app to see it.",
@@ -1724,11 +1788,6 @@ internal fun localizedNoticeMessage(code: String, hostName: String): String = wh
 }
 
 internal fun desktopReconnectTitle(zh: Boolean) = if (zh) "正在重新连接" else "Reconnecting…"
-
-private fun localizedWithChineseFallback(key: String, zhFallback: String): String {
-    val translated = YuyuStrings.t(key)
-    return if (YuyuStrings.isChinese() && translated == key) zhFallback else translated
-}
 
 internal fun localizedClosedReason(reason: String, host: HostUiState): String = when (reason) {
     "rd_owner_disconnected" -> HostMessage(reason).text ?: YuyuStrings.tf("Disconnected from the computer on %@.", host.name)

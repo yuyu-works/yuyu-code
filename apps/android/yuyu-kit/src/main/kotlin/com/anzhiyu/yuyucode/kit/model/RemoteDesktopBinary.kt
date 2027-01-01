@@ -12,6 +12,8 @@ import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.serialization.json.JsonElement
@@ -948,6 +950,7 @@ data class RemoteDesktopBinaryOpenParams(
     val confirmRdRelay: (suspend (String) -> Boolean)? = { false },
     val media: RemoteDesktopMediaFactory? = null,
     val metered: () -> Boolean = { false },
+    val mediaCostChanges: Flow<Unit> = emptyFlow(),
     val mediaChanged: (Boolean) -> Unit = {},
     val mediaNow: () -> Long = { System.nanoTime() / 1_000_000 },
     val mediaRetryDelay: suspend (Long) -> Unit = { delay(it) },
@@ -967,7 +970,12 @@ sealed class RemoteDesktopBinaryInbound {
         val routeKind: RemoteDesktopRouteKind?,
         val rdNodeName: String? = null,
     ) : RemoteDesktopBinaryInbound()
-    data class Control(val message: RemoteDesktopHostToViewerControl) : RemoteDesktopBinaryInbound()
+    // Most control messages have no viewer ID on the wire. A different candidate can be
+    // opening by the time the UI reads them from this session's queue.
+    data class Control(
+        val message: RemoteDesktopHostToViewerControl,
+        val sourceViewerId: String? = null,
+    ) : RemoteDesktopBinaryInbound()
     /** Retired media events release their payload even while the UI is suspended. */
     class Video internal constructor(
         packet: RemoteDesktopVideoPacket,
@@ -1037,13 +1045,14 @@ class RemoteDesktopBinarySession internal constructor(
 
     // The host pairs its new video sink before acknowledging the open. Fence the
     // old reader before sending the request, even if its close arrives first.
-    private fun refreshVideoLocked() {
+    private fun refreshVideoLocked(resetMediaOnChange: Boolean = false) {
         val current = media ?: return
         val control = controlStream ?: return
         val previous = videoStream ?: return
         val path = lane ?: return
         if (changingVideo || _closed || deciding || current.displayWait != null) return
         if (!current.retiredVideo && current.budget() == current.capped) return
+        if (resetMediaOnChange) current.reset()
         changingVideo = true
         audio?.bindVideo(null)
         clip?.bindVideo(null)
@@ -1440,6 +1449,7 @@ class RemoteDesktopBinarySession internal constructor(
                     lock, path, first, viewerId, opening,
                     write = { messages.trySend(it) },
                     received = { clip?.pace?.picture(it) },
+                    recheckBudget = { refreshVideoLocked(resetMediaOnChange = true) },
                     emit = ::emit,
                 ) else null
                 pendingMode?.takeIf { it != opening.mode }?.let {
@@ -1542,7 +1552,7 @@ class RemoteDesktopBinarySession internal constructor(
                     stream.consume(event.data.size)
                     for (json in messages) {
                         val msg = RemoteDesktopHostToViewerControl.fromJson(json) ?: continue
-                        val event = RemoteDesktopBinaryInbound.Control(msg)
+                        val event = RemoteDesktopBinaryInbound.Control(msg, viewerId)
                         if (msg is RemoteDesktopHostToViewerControl.SessionClosed) return closeWithEvent(event)
                         synchronized(lock) {
                             if (_closed || controlStream !== stream) return

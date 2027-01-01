@@ -35,6 +35,7 @@ import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-s
 import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
 import { SETTINGS_EXTRA_TEXT } from './android-settings-strings.mjs'
 import { PLAN_ENGLISH, PLAN_TEXT } from './android-plan-strings.mjs'
+import { DESKTOP_PICTURE_TEXT, OLD_PICTURE_KEYS } from './android-remote-desktop-strings.mjs'
 import { TEAM_EXTRA_TEXT, TEAM_OVERRIDES } from './android-team-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
@@ -205,11 +206,6 @@ const ANDROID_MAC_PERMISSION_TEXT = [
   ['Mac screen permission', MAC_SCREEN.en, MAC_SCREEN.zh],
   ['Accessibility permission', MAC_CONTROL.en, MAC_CONTROL.zh],
   ['Screen recording permission', MAC_SCREEN.en, MAC_SCREEN.zh],
-  [
-    'Screen Recording or Accessibility permission was revoked on the computer.',
-    'Permission to record the screen or control the computer was revoked.',
-    '电脑上的录屏或控制电脑权限已被撤销。',
-  ],
 ]
 
 /** YuyuStrings.kt with Yuyu Code in its tables, and how many strings that changed. */
@@ -801,8 +797,7 @@ function brandTable(source) {
     ['Could not prepare session', '无法准备会话'],
     ["Can't run", '无法运行'],
     ['The turn failed', '本轮对话失败'],
-    ['Host display is asleep and could not be woken.', '电脑显示器处于休眠状态，无法唤醒。'],
-    ['No active display is available on the host computer.', '电脑上没有可用的活动显示器。'],
+    ...DESKTOP_PICTURE_TEXT,
     [
       'Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.',
       '请在 %@ 的“设置 › 远程访问”中开启远程桌面。远程设备无法代为开启。',
@@ -1182,6 +1177,7 @@ function brandTable(source) {
     ['Controls (remote desktop)', '操作'],
     ['Touch (remote desktop)', '屏幕触控'],
     ['Pointer (remote desktop)', '鼠标指针'],
+    ['Quality (remote desktop)', '画质'],
     ['Hide keyboard (remote desktop)', '收起'],
     ['View only', '仅观看'],
     ['Privacy screen', '隐私屏'],
@@ -1733,6 +1729,7 @@ function brandTable(source) {
     ...STALE_DEVICE_KEYS,
     ...STALE_ROUTINE_KEYS,
     ...OLD_HEATMAP_GRAY_KEYS,
+    ...OLD_PICTURE_KEYS,
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
     'Direct chats start at this default permission level; dispatched project work stays within Access.',
     'New chats of your own start at this level. Project work never goes beyond what you granted.',
@@ -1796,6 +1793,7 @@ function brandTable(source) {
     ['Controls (remote desktop)', 'Controls'],
     ['Touch (remote desktop)', 'Touch'],
     ['Pointer (remote desktop)', 'Pointer'],
+    ['Quality (remote desktop)', 'Quality'],
     ['Hide keyboard (remote desktop)', 'Hide keyboard'],
     ['Waiting for you (sync)', 'Waiting for you'],
     ['Allow (pairing)', 'Allow'],

@@ -1,0 +1,26 @@
+// The viewer can offer different actions while waiting for a picture.
+export const DESKTOP_PICTURE_TEXT = [
+  ['Wake', '唤醒'],
+  ['%@ is locked', '%@ 已锁屏'],
+  ['Waiting for the lock screen…', '正在等锁屏画面'],
+  ['The display is asleep. Tap Wake to continue.', '显示器睡着了，点「唤醒」就能接着看。'],
+  ['The display is asleep. The picture returns when it wakes.', '显示器睡着了，要等那台电脑亮屏。'],
+  [
+    'No display is on at that computer. Connect one or open the lid, and the picture will appear.',
+    '那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。',
+  ],
+  [
+    'That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.',
+    '那台电脑没有给录屏或辅助功能权限。请在它的系统设置里打开，再重试。',
+  ],
+  [
+    'That computer can’t capture its screen right now. Retrying automatically.',
+    '那台电脑暂时抓不到画面，正在自动重试。',
+  ],
+]
+
+export const OLD_PICTURE_KEYS = [
+  'Screen Recording or Accessibility permission was revoked on the computer.',
+  'Host display is asleep and could not be woken.',
+  'No active display is available on the host computer.',
+]

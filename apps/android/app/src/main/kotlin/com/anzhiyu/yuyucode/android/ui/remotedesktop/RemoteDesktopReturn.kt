@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableStateOf
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCursorState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
-import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportArea
 import com.anzhiyu.yuyucode.kit.model.TrackpadViewportState
 import kotlinx.coroutines.CoroutineScope
@@ -20,7 +19,7 @@ private fun List<RemoteDesktopDisplay>.matching(id: Long?) = singleOrNull { it.i
 internal val accountChanged = RemoteDesktopSessionUiState.Phase.Closed("account_changed")
 internal data class DesktopOwner(val account: String?, val pairing: Any, val host: String)
 private data class Saved(val owner: DesktopOwner, val left: Long, val display: RemoteDesktopReturn.Screen,
-    val zoom: Float, val x: Float, val y: Float, val quality: RemoteDesktopQuality)
+    val zoom: Float, val x: Float, val y: Float)
 private var last: Saved? = null
 private var visit = 0L
 
@@ -34,7 +33,6 @@ internal class RemoteDesktopReturn(
     private val page = if (owner == null) 0L else ++visit
     private val saved = last?.takeIf { it.owner == owner && now() - it.left in 0L until 300_000L }
         .also { if (owner != null) last = it }
-    val quality = saved?.quality ?: RemoteDesktopQuality.AUTO
     val viewport = mutableStateOf(TrackpadViewportState())
     private var pending = saved?.let { TrackpadViewportState(zoom = it.zoom, panX = it.x, panY = it.y) }
     private var rendered = false
@@ -131,10 +129,10 @@ internal class RemoteDesktopReturn(
         fit()
     }
 
-    fun leave(quality: RemoteDesktopQuality) {
+    fun leave() {
         if (!sameAccount) return discard()
         if (owner == null || visit != page || !rendered) return
         val view = pending ?: viewport.value
-        last = shown?.let { Saved(owner, now(), it, view.zoom, view.panX, view.panY, quality) }
+        last = shown?.let { Saved(owner, now(), it, view.zoom, view.panX, view.panY) }
     }
 }

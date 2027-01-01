@@ -867,6 +867,7 @@ class DataLaneAndRemoteDesktopBinaryTest {
                         "type" to "mode.changed", "viewerId" to session.viewerId, "mode" to "view",
                     )))
                     val update = session.events.receive() as RemoteDesktopBinaryInbound.Control
+                    assertEquals(session.viewerId, update.sourceViewerId)
                     assertEquals(RemoteDesktopMode.VIEW, (update.message as RemoteDesktopHostToViewerControl.ModeChanged).mode)
                     assertEquals(RemoteDesktopMode.VIEW, session.pendingMode)
                     video.reject(HostRpcException("timeout", "Video timed out"))
