@@ -160,10 +160,10 @@ internal class RemoteDesktopSessionController(
 
     private val receipts = RemoteDesktopVideoReceipts(_uiState)
     private val localMetrics = RemoteDesktopLocalMetrics(_uiState)
-    private val cursorPictures = cursorPicturesFactory(scope, _uiState)
+    private val cursorPictures: RemoteDesktopCursorPictures = cursorPicturesFactory(scope, _uiState)
     private val legacyAckCoalescer = RemoteDesktopAckCoalescer()
     private val inputCoalescer = RemoteDesktopInputCoalescer()
-    private val clipboard = phoneClipboard?.let { phone ->
+    private val clipboard: RemoteDesktopClipboardShare? = phoneClipboard?.let { phone ->
         RemoteDesktopClipboardShare(
             phone = phone,
             send = { binarySession?.send(RemoteDesktopViewerToHostControl.Clipboard(it)) },
@@ -193,9 +193,9 @@ internal class RemoteDesktopSessionController(
         )
     }
 
-    val clipboardAccess = RemoteDesktopClipboardAccess(::releaseHeldInputs, { clipboard?.loseFocus() }) { clipboard?.interrupt() }
-    private val mute = RemoteDesktopMuteController(scope, _uiState, sound, clipboardAccess, muteChoice, { if (!stopped && !pausedByLifecycle) binarySession?.send(it) }, onToast) { binarySession?.pendingMode }
-    val screenInput = RemoteDesktopInput(scope, { uiState.value.takesClicks }, ::sendScreenInput).apply {
+    val clipboardAccess: RemoteDesktopClipboardAccess = RemoteDesktopClipboardAccess(::releaseHeldInputs, { clipboard?.loseFocus() }) { clipboard?.interrupt() }
+    private val mute: RemoteDesktopMuteController = RemoteDesktopMuteController(scope, _uiState, sound, clipboardAccess, muteChoice, { if (!stopped && !pausedByLifecycle) binarySession?.send(it) }, onToast) { binarySession?.pendingMode }
+    val screenInput: RemoteDesktopInput = RemoteDesktopInput(scope, { uiState.value.takesClicks }, ::sendScreenInput).apply {
         onDeferredClick = { clipboard?.cancelImagePaste() }
     }
 
