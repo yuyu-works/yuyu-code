@@ -805,6 +805,25 @@ describe('custom skills sync read error isolation (#12438)', () => {
     expect(await b.manager.listConflicts()).toEqual([])
   })
 
+  it('syncs ordinary ._ text files with the rest of a custom skill', async () => {
+    const { a, b, vault, settle } = await makePair()
+    const dir = a.skills.managedSkillDir(await seedCustomSkill(a))
+    const text = 'Café notes'
+    await writeFile(join(dir, '._notes.md'), text)
+    await settle()
+    const peer = b.skills.managedSkillDir(b.settings.get().marketplace.skills[0]!)
+    expect(await readFile(join(peer, '._notes.md'), 'utf8')).toBe(text)
+    const revision = vault.revision
+    await settle()
+    expect(vault.revision).toBe(revision)
+    await writeFile(join(dir, 'notes.md'), 'edited')
+    await settle()
+    expect(await readFile(join(peer, 'notes.md'), 'utf8')).toBe('edited')
+    for (const folder of [dir, peer]) {
+      expect(await readFile(join(folder, '._notes.md'), 'utf8')).toBe(text)
+    }
+  })
+
   it('restores a skill with only system metadata beside its text', async () => {
     const { a } = await makePair()
     const skill = await seedCustomSkill(a)

@@ -2910,7 +2910,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
   async restoreBackupState(snapshotState: ExportedSyncItems, context: SyncRestoreContext = {}) {
     const current =
-      context.current ?? (await readForRollback(this, rollbackDomains(context).effectiveOptional))
+      context.current ??
+      (await readForRollback(this, rollbackDomains(context).effectiveOptional, snapshotState))
     const { batch, unread, blocked, isAsNow } = this.planRestore(snapshotState, {
       ...context,
       current,

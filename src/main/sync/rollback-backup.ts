@@ -47,6 +47,7 @@ interface Restore {
 export async function readForRollback(
   adapter: LocalSyncAdapter,
   optionalDomains: SyncOptionalDomains,
+  snapshotState: ExportedSyncItems,
   source?: Restore,
 ): Promise<ExportedSyncItems> {
   const input = await adapter.readLocalInput()
@@ -110,12 +111,15 @@ export async function readForRollback(
     }
   }
   for (const domain of ['hosts-network', 'optional'] as const) {
+    const local = domain === 'hosts-network' ? input.hostsNetwork : input.optional
+    const bindings = new Map(local?.sshBookmarks?.map((s) => [s.id, s.credentialId]))
     for (const [id, value] of Object.entries(current[domain])) {
       if (value.kind !== 'ssh_bookmark' && value.kind !== 'ssh_credential') continue
-      const login = value.kind === 'ssh_bookmark' ? value.credentialId : value.id
-      if (login && protectKey('ssh-secret:' + login, !source?.snapshotState[domain]?.[id])) {
-        omit(domain, id)
-      }
+      const deleting = !snapshotState[domain]?.[id]
+      let login = value.kind === 'ssh_bookmark' ? value.credentialId : value.id
+      // Portable bookmarks omit local key files, but deleting the last bookmark removes its login.
+      if (deleting && value.kind === 'ssh_bookmark') login = bindings.get(value.id) ?? login
+      if (login && protectKey('ssh-secret:' + login, deleting)) omit(domain, id)
     }
   }
   if (!source) return current
@@ -171,7 +175,8 @@ export async function saveForRollback(
       { cause },
     )
   }
-  const read = () => readForRollback(adapter, effectiveOptional, source).catch(failed)
+  const read = () =>
+    readForRollback(adapter, effectiveOptional, snapshotState, source).catch(failed)
   let state = await read()
   for (let attempt = 0; attempt < 2; attempt++) {
     try {

@@ -719,7 +719,6 @@ export class MarketSkillsService {
       const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => null)
       if (!entries) return 'read_failed'
       for (const entry of entries) {
-        if (entry.isFile() && entry.name.startsWith('._')) continue
         if (isIgnoredSkillEntry(entry)) {
           if (!entry.isFile()) omitted?.()
           continue
@@ -744,7 +743,7 @@ export class MarketSkillsService {
         const buf = await readFile(full).catch(() => null)
         if (!buf) return 'read_failed'
         if (isSyncBinaryFile(safeRel, buf)) {
-          omitted?.()
+          if (!entry.name.startsWith('._')) omitted?.()
           continue
         }
         totalBytes += buf.byteLength
