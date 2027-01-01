@@ -47,7 +47,7 @@ const scope = {
   RequestDock: props => docks.push(props),
   securityLock, ownAnswers, emptySecuritySnapshot: securityLock.snapshot,
   ...kit, ...model, ...words, ...team, botWorkAskedInChats, partsWords, homeWaitingCount, yuyuUiCopy,
-  scaledFont: (n, index) => index > 2 ? n * 2 : n,
+  scaledFont: (n, index) => index > 2 ? n * 2 : n, withAlpha: c => c, glassOptions: () => ({}), MONO_FONT_FAMILY: 'mono',
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };
 for (const path of ['theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings',
@@ -56,6 +56,7 @@ for (const path of ['theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStri
   Object.assign(scope, load(path + '.ets', scope));
 }
 scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
+scope.popMenuOptions = () => ({});
 const { LIGHT_PALETTE, resolveProtectedPalette } = load('theme/Palette.ets', scope);
 Object.assign(scope, { resolveProtectedPalette }, load('components/ReviewItemTitle.ets', scope));
 const taskDockScope = { ...scope, ...stopText, ANSWER_WAIT_OPACITY: 0.5, TurnDots: () => {} };
@@ -65,12 +66,16 @@ Object.assign(scope, load('components/RequestSheet.ets', scope));
 const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', scope);
 Object.assign(scope, load('yuyu/parity/YuyuNeedActions.ets', scope));
 
+const threadRefScope = { ...scope, ...load('theme/ThreadRefStrings.ets', scope) };
+Object.assign(scope, load('state/ThreadRefDirectory.ets', threadRefScope));
+const markdownCalls = [];
 const notices = { replyKey: async () => '' };
 const questionCards = [];
 const { YuyuInboxDetailPage } = load('yuyu/parity/YuyuInboxDetailPage.ets', {
   ...scope, ...decisionNote, ...requestFeedback, ownAnswers, pendingErrorMessage, permissionOptionLabel: option => option.label,
   NoticeSubjects: notices, QuestionCard: props => questionCards.push(props),
   BotWorkRequestCard: props => questionCards.push(props),
+  MarkdownText: props => markdownCalls.push(props),
   ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle() {}, showsAskedAccess: () => false,
 });
 const { YuyuNeedRoute } = load('yuyu/parity/YuyuNeedRoute.ets', {
@@ -113,7 +118,7 @@ function mount(t, data = {}, props = {}) {
     agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [report('Cached report')]),
     agentInboxRevision: 1, agentInboxChanged() { this.agentInboxRevision++; },
     pendingAsksBySession: {}, overviewResolvedRecords: [], overviewDeferredAt: {},
-    bots: [], botSessions: [], botRequests: [], sessions: [], tasks: [], routines: [],
+    bots: [], botSessions: [], botRequests: [], sessions: [], subSessions: [], taskSessions: [], archivedSessions: [], tasks: [], routines: [],
     globalNeedItems: () => [], pendingBotDeliveries: () => [], refreshPendingAsks() {},
     openAgentInboxItems: () => kit.selectOpenAgentInboxItems(store.agentInboxState, Date.now(), null),
     doneAgentInboxItems: () => kit.selectDoneAgentInboxItems(store.agentInboxState, null),
@@ -2716,4 +2721,148 @@ test('#2387 round4: wide YuyuNeedPage keeps inline GenUI card across draft saves
   detail.refreshQueue();
   assert.notEqual(scope.reviewItemRevision(detail.view.item, 'en'), initialKey);
   assert.throws(() => initialGuard(row.request.id), kit.AnswerNotShown);
+});
+
+
+test('YuyuInboxDetailPage wires ThreadRefDirectory with syncLists across body, explanation, plan, summary and routes session/request taps', t => {
+  const bot = {
+    id: 'bot-1', hostId: 'a', name: 'Helper', agentId: 'codex', mainSessionId: 'main-s',
+    chats: [{ id: 'main', sessionId: 'main-s', kind: 'main', title: 'Main' }],
+  };
+  const msgA = {
+    id: 'm-a', title: 'Check kettu://artifact/art-1', taskTitle: '', kind: 'hand_off', unread: true, status: 'open',
+    sessionId: 's-msg', createdAt: 10, updatedAt: 20,
+    context: 'See [Session](kettu://session/shared-1) and [Job](kettu://request/req-0123456789ab)',
+    options: [{ id: 'opt-1', label: 'Use remote', summary: 'Step [Remote](kettu://session/b/step-1)' }],
+  };
+  const msgB = {
+    id: 'm-b', title: 'From B', taskTitle: '', kind: 'report', unread: true, status: 'open',
+    sessionId: 's-msg-b', createdAt: 30, updatedAt: 40,
+    context: 'Check [Session](kettu://session/shared-1)',
+  };
+
+  let inboxState = kit.createEmptyAgentInboxState();
+  inboxState = kit.applyAgentInboxList(inboxState, 'a', [msgA]);
+  inboxState = kit.applyAgentInboxList(inboxState, 'b', [msgB]);
+
+  const openedSessions = [];
+  const openedBotChats = [];
+  const openedBotTasks = [];
+  const { store, page } = mount(t, {
+    agentInboxState: inboxState,
+    markInboxThread: async () => {},
+    bots: [bot],
+    sessions: [
+      { id: 'a/shared-1', hostId: 'a', title: 'Session on A', phase: 'idle', status: 'idle', updatedAt: 10, pendingRequestCount: 0 },
+      { id: 'b/shared-1', hostId: 'b', title: 'Session on B', phase: 'idle', status: 'idle', updatedAt: 10, pendingRequestCount: 0 },
+    ],
+    botSessions: [
+      {
+        id: 'a/main-s', hostId: 'a', title: 'Bot Main', origin: 'bot_main', phase: 'idle', status: 'idle',
+        updatedAt: 10, pendingRequestCount: 0, bot: { botId: 'bot-1', role: 'main', homeHostId: 'a' },
+      },
+      {
+        id: 'b/work-1', hostId: 'b', title: 'Bot Work', origin: 'bot_work', phase: 'running', status: 'running',
+        updatedAt: 10, pendingRequestCount: 0, bot: { botId: 'bot-1', role: 'work', homeHostId: 'a' },
+      },
+    ],
+    taskSessions: [
+      { id: 'b/step-1', hostId: 'b', title: 'Remote Step', phase: 'running', status: 'running', updatedAt: 10, pendingRequestCount: 0 },
+    ],
+    botRequests: [
+      { id: 'req-0123456789ab', hostId: 'a', targetHostId: 'b', botId: 'bot-1', title: 'Queued job', status: 'queued', updatedAt: 50 },
+      { id: 'req-abcdef012345', hostId: 'a', targetHostId: 'b', botId: 'bot-1', title: 'Running job', status: 'running', sessionId: 'work-1', updatedAt: 60 },
+    ],
+    botById: (h, id) => store.bots.find(b => b.hostId === h && b.id === id),
+    resolveBotHomeHost: (worker, ref) => ref?.homeHostId || worker,
+  }, {
+    targetHostId: 'a',
+    targetId: 'msg:a/m-a',
+    onOpenSession: id => openedSessions.push(id),
+    onOpenBotChat: (h, b, c) => openedBotChats.push([h, b, c]),
+    onOpenBotTasks: (h, b, r) => openedBotTasks.push([h, b, r]),
+  });
+
+  markdownCalls.length = 0;
+  textOn(page);
+  const detail = mountedComponent(page, YuyuInboxDetailPage);
+  assert.ok(detail, 'YuyuInboxDetailPage should mount');
+  assert.ok(detail.threadRefs, 'YuyuInboxDetailPage should hold a ThreadRefDirectory');
+  assert.equal(detail.threadRefs.github, undefined, 'must use syncLists only, never sync with GitHub');
+
+  // Title MarkdownText has no threadRefs; body (context) and summary (opt.summary) both receive threadRefs.
+  const titleMd = markdownCalls.find(c => JSON.stringify(c.blocks).includes('art-1'));
+  const contextMd = markdownCalls.find(c => JSON.stringify(c.blocks).includes('shared-1'));
+  const summaryMd = markdownCalls.find(c => JSON.stringify(c.blocks).includes('step-1'));
+  assert.ok(titleMd, 'title MarkdownText rendered');
+  assert.equal(titleMd.threadRefs, undefined, 'title should not pass threadRefs');
+  assert.ok(contextMd && contextMd.threadRefs === detail.threadRefs, 'body context should pass threadRefs');
+  assert.ok(summaryMd && summaryMd.threadRefs === detail.threadRefs, 'option summary with thread ref should render MarkdownText with threadRefs');
+
+  // Bare session resolves on message host A first.
+  detail.threadRefs.onOpen({ kind: 'session', id: 'shared-1' });
+  // Remote step on host B opens host B session.
+  detail.threadRefs.onOpen({ kind: 'session', hostId: 'b', id: 'step-1' });
+  // Bot main chat opens Bot chat route.
+  detail.threadRefs.onOpen({ kind: 'session', id: 'main-s' });
+  // Request without session opens Bot tasks route; request with session opens its session.
+  detail.threadRefs.onOpen({ kind: 'request', id: 'req-0123456789ab' });
+  detail.threadRefs.onOpen({ kind: 'request', id: 'req-abcdef012345' });
+  // Unlisted session does nothing.
+  detail.threadRefs.onOpen({ kind: 'session', hostId: 'unpaired', id: 'ghost' });
+
+  assert.deepEqual(openedSessions, ['a/shared-1', 'b/step-1', 'b/work-1']);
+  assert.deepEqual(openedBotChats, [['a', 'bot-1', 'main']]);
+  assert.deepEqual(openedBotTasks, [['a', 'bot-1', 'req-0123456789ab']]);
+
+  // Switching to a message from host B re-syncs threadRefs to host B.
+  detail.hostId = 'b';
+  detail.hostScope = 'b';
+  detail.rowId = 'msg:b/m-b';
+  textOn(detail);
+  openedSessions.length = 0;
+  detail.threadRefs.onOpen({ kind: 'session', id: 'shared-1' });
+  assert.deepEqual(openedSessions, ['b/shared-1']);
+
+  // Plan and LastAgentMessage (explanation) also pass threadRefs when rendering MarkdownText.
+  const planPerm = kit.waitingOpenRequests([{
+    id: 'plan-1', kind: 'permission', createdAt: 100, permission: {
+      requestId: 'plan-req', sessionId: 's', actionKind: 'plan', toolKind: 'other',
+      title: 'Review plan', summary: '', risk: 'safe',
+      plan: { markdown: 'Inspect [Session](kettu://session/shared-1)' },
+      options: [{ optionId: 'yes', label: 'Approve', kind: 'allow_once', tone: 'primary' }],
+    },
+  }])[0];
+  const needItem = {
+    id: 'need-plan', hostId: 'a', hostName: 'Mac a', hostOnline: true, kind: 'session',
+    title: 'Plan', sessionId: 'a/s', folder: '', projectName: '', askedAt: 100, agentIds: [],
+    request: planPerm,
+  };
+  store.globalNeedItems = () => [needItem];
+  markdownCalls.length = 0;
+  const planDetail = open(YuyuInboxDetailPage, {
+    store, hostId: 'a', hostScope: 'a', rowId: 'need-plan', palette: LIGHT_PALETTE, lang: 'en',
+  });
+  textOn(planDetail);
+  const planMd = markdownCalls.find(c => JSON.stringify(c.blocks).includes('Inspect'));
+  assert.ok(planMd && planMd.threadRefs === planDetail.threadRefs, 'plan MarkdownText should pass threadRefs');
+
+  const permNeed = request('a');
+  store.globalNeedItems = () => [permNeed];
+  store.sessionOutputsFor = () => ({ reply: 'Look at [Session](kettu://session/shared-1)' });
+  markdownCalls.length = 0;
+  const permDetail = open(YuyuInboxDetailPage, {
+    store, hostId: 'a', hostScope: 'a', rowId: permNeed.id, palette: LIGHT_PALETTE, lang: 'en',
+  });
+  textOn(permDetail);
+  const explainMd = markdownCalls.find(c => JSON.stringify(c.blocks).includes('Look at'));
+  assert.ok(explainMd && explainMd.threadRefs === permDetail.threadRefs, 'LastAgentMessage with thread ref should render MarkdownText with threadRefs');
+  permDetail.aboutToDisappear();
+
+  // Disappearing disposes ThreadRefDirectory.
+  let disposed = false;
+  const origDispose = planDetail.threadRefs.dispose.bind(planDetail.threadRefs);
+  planDetail.threadRefs.dispose = () => { disposed = true; origDispose(); };
+  planDetail.aboutToDisappear();
+  assert.equal(disposed, true);
 });

@@ -1182,6 +1182,7 @@ struct Index {
     nav.newBotChat = (host, bot) => run(() => { void this.handleHomeBotAction(host, bot, 'new_chat'); });
     nav.dispatchBot = (host, bot) => run(() => this.openBot(host, bot, 'dispatch'));
     nav.openBotPanel = (host, bot, panel) => run(() => this.openBotPanel(host, bot, panel));
+    nav.openBotTasks = (host, bot, reqId) => run(() => this.openBotPanel(host, bot, 'tasks', reqId ?? ''));
     nav.openBotSettings = (host, bot, tab, row) => run(() => this.openBotSettings(host, bot, tab, row));
     nav.openPausedCalls = (host, bot) => run(() => this.openBot(host, bot, 'pausedCalls'));
 

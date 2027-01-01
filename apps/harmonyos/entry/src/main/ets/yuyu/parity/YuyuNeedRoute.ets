@@ -86,6 +86,8 @@ export struct YuyuNeedRoute {
   onOpenSession: (sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
+  onOpenBotChat: (hostId: string, botId: string, chatId: string) => void = () => {};
+  onOpenBotTasks: (hostId: string, botId: string, requestId?: string) => void = () => {};
   onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   onSelectTarget: (hostId: string, id: string) => void = () => {};
   @State private selected: InboxTarget = { hostId: '', key: '' };
@@ -533,6 +535,7 @@ export struct YuyuNeedRoute {
         onThreadAction: (thread, action) => { void this.threadAction(thread, action); },
         onSelectKey: (key: string): void => this.onSelectTarget(key ? this.selected.hostId : '', key),
         onOpenSession: this.onOpenSession, onOpenTask: this.onOpenTask, onOpenBot: this.onOpenBot,
+        onOpenBotChat: this.onOpenBotChat, onOpenBotTasks: this.onOpenBotTasks,
         onOpenRoutine: this.onOpenRoutine, onOpenDocument: this.onOpenDocument,
         onOpenLink: this.onOpenLink, onOpenArtifactLink: this.onOpenArtifactLink,
         taskCard: (row: NeedItem, view: TaskViewSummary): void => {

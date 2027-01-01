@@ -99,3 +99,18 @@ test('the retained switcher follows unread, waiting and language changes', () =>
   threads.length = 0;
   assert.equal(textOn(page), '总览 收件箱');
 });
+
+
+test('YuyuOverviewShell forwards Bot chat and Bot tasks callbacks to YuyuNeedRoute', () => {
+  const f = fixture({ kind: 'need', hostId: 'a', targetId: 'msg:a/m' });
+  const calls = [];
+  f.page.nav.openBotChat = (...args) => calls.push(['bot_chat', ...args]);
+  f.page.nav.openBotTasks = (...args) => calls.push(['bot_tasks', ...args]);
+  const props = f.read();
+  props.onOpenBotChat('a', 'bot-1', 'main');
+  props.onOpenBotTasks('a', 'bot-1', 'req-0123456789ab');
+  assert.deepEqual(calls, [
+    ['bot_chat', 'a', 'bot-1', 'main'],
+    ['bot_tasks', 'a', 'bot-1', 'req-0123456789ab'],
+  ]);
+});
