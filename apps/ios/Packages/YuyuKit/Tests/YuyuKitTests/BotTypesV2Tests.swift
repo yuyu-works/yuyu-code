@@ -2162,6 +2162,26 @@ struct BotTypesV2Tests {
         sessionId: "", targetHostId: "host-b", fallbackHostId: "host-a", isPaired: paired.contains)
         == nil)
   }
+
+  @Test func waitingWorkWebhookOnUnpairedHostResolvesToComputerNotPaired() {
+    let bot = BotView(id: "b1", name: "Ops", handle: "ops")
+    let request = BotRequest(
+      id: "req-hook", botId: "b1", status: .waitingUser, source: .init(kind: .webhook),
+      targetHostId: "host-unpaired", sessionId: "s-hook",
+      projectPath: "/srv/app", projectName: "app", agentId: "codex", prompt: "deploy",
+      createdAt: 1_000, updatedAt: 2_000)
+    let board = BotTaskBoard(
+      bot: bot, requests: [request], handed: BotHandoffSections(), bots: [bot],
+      summary: { _, _ in nil })
+    #expect(board.waitingWork.map(\.id) == ["req-hook"])
+    let paired: Set<String> = ["host-home"]
+    let target = BotWorkSessionTarget.resolve(
+      sessionId: board.waitingWork.first?.sessionId,
+      targetHostId: board.waitingWork.first?.targetHostId,
+      fallbackHostId: "host-home",
+      isPaired: paired.contains)
+    #expect(target == .computerNotPaired)
+  }
 }
 
 private struct V2RecordingChannel: HostChannel {
