@@ -176,7 +176,8 @@ extension SessionSummary {
   /// turnStartedAt, so use the timestamp of the summary the user saw in that case.
   public func matchesOverviewTurn(_ shown: SessionSummary) -> Bool {
     guard id == shown.id, createdAt == shown.createdAt, agentId == shown.agentId, origin == shown.origin,
-      projectPath == shown.projectPath, turnStartedAt == shown.turnStartedAt else { return false }
+      projectPath == shown.projectPath, turnStartedAt == shown.turnStartedAt
+    else { return false }
     return turnStartedAt != nil || updatedAt == shown.updatedAt
   }
 }
@@ -1277,5 +1278,19 @@ public final class DeferredWorkflowAnswerCoordinator {
   private func appendDeferredFailure(_ failure: SendFailure) {
     deferredForegroundFailures.removeAll { $0.id == failure.id }
     deferredForegroundFailures.append(failure)
+  }
+}
+
+/// Display label priority for a session's agent/Bot row: live resolved Bot name, then the name
+/// recorded on the session, then the harness agent name.
+public enum SessionActorLabel {
+  public static func resolve(
+    resolvedBotName: String?,
+    recordedBotName: String?,
+    agentName: String
+  ) -> String {
+    if let resolvedBotName, !resolvedBotName.isEmpty { return resolvedBotName }
+    if let recordedBotName, !recordedBotName.isEmpty { return recordedBotName }
+    return agentName
   }
 }

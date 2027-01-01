@@ -1075,7 +1075,7 @@ private struct OverviewDetailContent: View {
               Spacer(minLength: 0)
             }
             OverviewRequestBody(item: need, openBelow: true) {
-              app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: splitCanDockColumns)
+              app.openSessionOrBotChat(sessionId, on: host, summary: summary, regular: splitCanDockColumns)
             }
             .holdsAnswers(ofCards: [need.reviewKey(in: app.requests)], asks: app.requests.asks)
             .id(need.reviewKey(in: app.requests))
@@ -1191,7 +1191,7 @@ private struct OverviewDetailContent: View {
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         Button {
-          app.open(SessionRef(hostId: host.id, sessionId: sessionId), regular: splitCanDockColumns)
+          app.openSessionOrBotChat(sessionId, on: host, summary: summary, regular: splitCanDockColumns)
         } label: {
           Image(icon: .chat)
             .frame(minWidth: 32, minHeight: 32)
@@ -1233,7 +1233,13 @@ private struct OverviewDetailContent: View {
           .foregroundStyle(Palette.ink3)
           .frame(width: 66, alignment: .leading)
         AgentMark(summary.agentId, size: 16)
-        Text(verbatim: summary.bot?.botName ?? host.agentName(summary.agentId))
+        Text(
+          verbatim: SessionActorLabel.resolve(
+            resolvedBotName: summary.bot.flatMap { app.resolveBot(for: $0, fallbackHost: host)?.bot.name },
+            recordedBotName: summary.bot?.botName,
+            agentName: host.agentName(summary.agentId)
+          )
+        )
           .font(Typography.scaled(14.5, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
@@ -1320,7 +1326,7 @@ private struct OverviewDetailContent: View {
       }
 
       Button {
-        app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: splitCanDockColumns)
+        app.openSessionOrBotChat(summary.id, on: host, summary: summary, regular: splitCanDockColumns)
       } label: {
         HStack(spacing: 12) {
           Image(icon: .chat).font(Typography.icon(19)).foregroundStyle(Palette.ink2)

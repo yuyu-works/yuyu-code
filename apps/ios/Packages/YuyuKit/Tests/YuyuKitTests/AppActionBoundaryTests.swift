@@ -101,7 +101,8 @@ struct AppActionBoundaryTests {
 
   @Test func newSessionDoesNotWaitForAnUnfinishedPreparation() throws {
     let start = try source(
-      "NewSession/NewSessionView", from: "private func start() {", to: "let summary = try await SendOnce.shared.startSession(")
+      "NewSession/NewSessionView", from: "private func start() {",
+      to: "let summary = try await SendOnce.shared.startSession(")
     #expect(!start.contains("await preparation"))
     #expect(!start.contains("orderedOptionPicks("))
     #expect(start.contains("host.welcomeGeneration == connection ? preparedSession?.id : nil"))
@@ -207,7 +208,8 @@ struct AppActionBoundaryTests {
     #expect(inline.contains("LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil)"))
     #expect(inline.contains("piece.link = nil"))
     #expect(inline.contains("piece.font = inlineCodeFont"))
-    let table = try source("Artifacts/DocumentViewer", from: "private func lightweightCellText(", to: "private static func cellFormulas(")
+    let table = try source(
+      "Artifacts/DocumentViewer", from: "private func lightweightCellText(", to: "private static func cellFormulas(")
     #expect(table.contains("LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil)"))
     #expect(table.contains("piece.link = nil"))
   }
@@ -218,11 +220,137 @@ struct AppActionBoundaryTests {
     #expect(helper.contains("resolveBot(for: owner, fallbackHost: host)"))
     #expect(helper.contains("found.bot.chats?.first(where: { $0.sessionId == session.id })"))
     #expect(!helper.contains("defaultChat"))
-    let threadRef = try source("Session/ThreadReferences", from: "if let session = record.session", to: "if let request = record.request")
+    let threadRef = try source(
+      "Session/ThreadReferences", from: "if let session = record.session", to: "if let request = record.request")
     #expect(threadRef.contains("app.botChatRoute(for: session, on: computer)"))
     #expect(threadRef.contains("app.open(.botChat(route))"))
-    let detail = try source("Overview/InboxDetailPage", from: "private func openFullSession(", to: "if item.autoArchiveSummary == true")
+    let detail = try source(
+      "Overview/InboxDetailPage", from: "private func openFullSession(", to: "if item.autoArchiveSummary == true")
     #expect(detail.contains("app.botChatRoute(for:"))
     #expect(detail.contains("app.open(.botChat(route))"))
+  }
+
+  @Test func inboxBotRowsAndFullSessionOpenMatchedBotChatBeforeDefaultBot() throws {
+    let inboxOpen = try source(
+      "Overview/InboxView", from: "switch app.inboxBotTarget(for: thread)",
+      to: "case .session(let hostId, let sessionId):")
+    #expect(inboxOpen.contains("app.botChatRoute(for: host.summary(thread.latest.sessionId), on: host)"))
+    #expect(inboxOpen.contains(".botChat(chat)"))
+    #expect(inboxOpen.contains(".bot(BotRef(hostId: hostId, botId: botId))"))
+    #expect(inboxOpen.contains("app.openInPlace(route)"))
+    #expect(inboxOpen.contains("app.open(route)"))
+
+    let detailBot = try source(
+      "Overview/InboxDetailPage", from: "} else if thread.sender.kind == .bot {", to: "// MARK: - Visual Preview")
+    #expect(detailBot.contains("app.inboxBotTarget(for: thread)"))
+    #expect(detailBot.contains("app.botChatRoute(for: info.summary ?? host.summary(item.sessionId), on: host)"))
+    #expect(detailBot.contains("app.open(.botChat(chat))"))
+    #expect(detailBot.contains("app.open(BotRef(hostId: hostId, botId: botId))"))
+  }
+
+  @Test func sessionActorLabelPrefersResolvedBotNameThenRecordedThenAgent() {
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: "Scout", recordedBotName: "Old Scout", agentName: "Codex")
+        == "Scout")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: nil, recordedBotName: "Old Scout", agentName: "Codex")
+        == "Old Scout")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: "", recordedBotName: "Old Scout", agentName: "Codex")
+        == "Old Scout")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: nil, recordedBotName: "", agentName: "Codex")
+        == "Codex")
+    #expect(
+      SessionActorLabel.resolve(resolvedBotName: nil, recordedBotName: nil, agentName: "Codex")
+        == "Codex")
+  }
+
+  @Test func overviewUsesResolvedBotHostNameAndSharedBotChatSessionOpener() throws {
+    let helper = try source("App/AppModel", from: "func openSessionOrBotChat(", to: "func inboxBotTarget(")
+    #expect(helper.contains("botChatRoute(for: summary ?? host.summary(sessionId), on: host)"))
+    #expect(helper.contains("open(.botChat(route))"))
+    #expect(helper.contains("open(SessionRef(hostId: host.id, sessionId: sessionId), regular: regular)"))
+
+    let payload = try source("Overview/OverviewStore", from: "enum Payload {", to: "var canDelete:")
+    #expect(payload.contains("botHost: HostModel?"))
+    #expect(payload.contains("var botHost: HostModel?"))
+    let store = try source("Overview/OverviewStore", from: "func allItems(in app: AppModel)", to: "// 3. Routines")
+    #expect(store.components(separatedBy: "botHost: resolvedBotHost").count - 1 == 2)
+
+    let row = try source("Overview/OverviewView", from: "if let bot = item.bot {", to: "if let task = item.task")
+    #expect(row.contains("host: item.botHost ?? item.host"))
+
+    let openDirect = try source("Overview/OverviewView", from: "private func openDirect(", to: "// MARK: - Top Bar")
+    #expect(
+      openDirect.contains("app.openSessionOrBotChat(summary.id, on: item.host, summary: summary, regular: inSplitList)")
+    )
+
+    let detailSession = try source(
+      "Overview/OverviewDetailPage", from: "OverviewRequestBody(item: need, openBelow: true)",
+      to: "private func sessionFooter(")
+    #expect(detailSession.components(separatedBy: "app.openSessionOrBotChat(").count - 1 == 3)
+    #expect(detailSession.contains("SessionActorLabel.resolve("))
+    #expect(detailSession.contains("app.resolveBot(for: $0, fallbackHost: host)?.bot.name"))
+  }
+
+  @Test func triggerCardNotifiesWhenTargetComputerIsUnpaired() throws {
+    let opener = try source("App/AppModel", from: "func openBotWorkSession(", to: "func inboxBotTarget(")
+    #expect(opener.contains("BotWorkSessionTarget.resolve("))
+    #expect(opener.contains("case .computerNotPaired:"))
+    #expect(opener.contains("showComputerNotPaired()"))
+
+    let card = try source(
+      "Bots/BotThreadCardsV2", from: "if let asked = display.asked {", to: "if status == .running {")
+    #expect(card.contains("app.openBotWorkSession("))
+    #expect(card.contains("live?.sessionId ?? entry.job.sessionId"))
+    #expect(card.contains("targetHostId: live?.targetHostId ?? entry.job.targetHostId"))
+  }
+
+  @Test func missingBotDisablesHeaderPillAndOpensNeedSessionDirectly() throws {
+    let pill = try source(
+      "Session/SessionScreen", from: "private var botWorkHeaderPillView:", to: "private var alsoOpenPillView:")
+    #expect(pill.contains("if let bot, let homeHost {"))
+    #expect(!pill.contains("if let ref = botRef, let homeHost {"))
+
+    let needOpen = try source(
+      "Requests/NeedItem", from: "func open(in app: AppModel, regular: Bool)", to: "extension NeedItem: Equatable")
+    #expect(
+      needOpen.contains("if let bot = bot(in: app), bot.bot != nil, app.pairedBotHomeHost(bot.ref.hostId) != nil"))
+  }
+
+  @Test func waitingWorkRowsCheckPairingBeforeOpeningRemoteSession() throws {
+    let waitingWork = try source(
+      "Bots/BotTasksView", from: "ForEach(board.waitingWork)", to: "if working > 0 {")
+    #expect(waitingWork.contains("app.openBotWorkSession("))
+    #expect(waitingWork.contains("targetHostId: request.targetHostId"))
+    #expect(!waitingWork.contains("app.open(SessionRef(hostId: request.targetHostId ?? host.id"))
+  }
+
+  @Test func botWorkCardsRequireLiveBotAndRouteDeliverySessionThroughPairingCheck() throws {
+    let delivery = try source(
+      "Bots/BotThreadCardsV2", from: "struct BotDeliveryCard: View {", to: "BotDeliveryDetailBlock(")
+    #expect(delivery.contains("if let sid = entry.sessionId, !sid.isEmpty {"))
+    #expect(delivery.contains("app.openBotWorkSession("))
+    #expect(delivery.contains("targetHostId: entry.targetHostId"))
+    #expect(!delivery.contains("app.open(SessionRef(hostId: targetHost.id, sessionId: sid)"))
+
+    let permissionCard = try source(
+      "Bots/BotThreadCardsV2", from: "struct BotWorkReadOnlyPermissionCard: View {",
+      to: "struct BotWorkReadOnlyBar: View {")
+    #expect(permissionCard.contains("if escalated, let homeHost, let bot {"))
+    #expect(
+      permissionCard.contains("BotWorkApprovalTarget.resolve(bot: bot, request: workRequest, bots: homeHost.bots)"))
+    #expect(permissionCard.contains("botId: target.botId, chatId: target.chatId"))
+    #expect(!permissionCard.contains("if escalated, let homeHost, let botId = botRef?.botId"))
+
+    let readOnlyBar = try source(
+      "Bots/BotThreadCardsV2", from: "struct BotWorkReadOnlyBar: View {",
+      to: "private func resolveSourceChatId(")
+    #expect(readOnlyBar.components(separatedBy: "actions(homeHost, bot: bot, botName: botName").count - 1 == 2)
+    #expect(readOnlyBar.contains("if let bot, let homeHost {"))
+    #expect(readOnlyBar.contains("resolveSourceChatId(botId: bot.id, on: homeHost)"))
+    #expect(readOnlyBar.contains("botId: bot.id, chatId: chatId"))
+    #expect(!readOnlyBar.contains("if let homeHost, let botId = botRef?.botId"))
   }
 }

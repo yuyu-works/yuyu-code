@@ -760,7 +760,11 @@ struct InboxDetailPage: View {
     } else if thread.sender.kind == .bot {
       switch app.inboxBotTarget(for: thread) {
       case .bot(let hostId, let botId):
-        app.open(BotRef(hostId: hostId, botId: botId))
+        if let chat = app.botChatRoute(for: info.summary ?? host.summary(item.sessionId), on: host) {
+          app.open(.botChat(chat))
+        } else {
+          app.open(BotRef(hostId: hostId, botId: botId))
+        }
       case .session(let hostId, let sessionId):
         app.open(SessionRef(hostId: hostId, sessionId: sessionId), regular: splitCanDockColumns)
       }
