@@ -85,6 +85,18 @@ test('phone helpers (pin, unpin, move, add, edit, delete) delegate cleanly to ap
   stored = unpinShortcut(stored, 'mac', 'screenshot').items;
   assert.equal(stored.some(i => i.id === 'screenshot'), false);
 
+  // Untouched preset edit (pinned or unpinned) returns the exact original stored array
+  const untouchedPinned = editShortcut(stored, 'mac', 'switchApp', {
+    id: 'u-00000000', key: { code: 'Tab', modifiers: ['meta'] }, name: '切换应用', hand: true, nameEdited: false,
+  });
+  assert.equal(untouchedPinned.ok, true);
+  assert.equal(untouchedPinned.items, stored);
+  const untouchedOther = editShortcut(stored, 'mac', 'save', {
+    id: 'u-00000000', key: { code: 'KeyS', modifiers: ['meta'] }, name: '保存', hand: false, nameEdited: false,
+  });
+  assert.equal(untouchedOther.ok, true);
+  assert.equal(untouchedOther.items, stored);
+
   // Edit preset keeping hand & position
   const edited = editShortcut(stored, 'mac', 'switchApp', {
     id: 'u-22222222', key: { code: 'Tab', modifiers: ['ctrl'] }, name: '切窗口', hand: true, nameEdited: true,

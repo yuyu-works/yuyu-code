@@ -197,19 +197,75 @@ test('edit sub-page updates custom in place, converts edited preset to custom + 
   assert.equal(edits[3].some(i => i.id === 'copy' && i.off === true), false);
 });
 
-test('external keyboard requests focus on appear and name blur, and records unless Name is focused', () => {
+test('external keyboard focuses a leaf node with no focusable children, and refocuses on submit, blur, and key taps', () => {
+  // Capture the real parent-child UI tree of DesktopShortcutEditor so we can verify the focus target is a true leaf.
+  const KeyType = { Down: 0, Up: 1, CANCEL: 3 };
   const focused = [];
-  const { sheet, editor, edits, press, KeyType } = fixture({
+  const stack = [];
+  const makeNode = name => (...args) => {
+    const node = { name, args, set: {}, children: [] };
+    if (stack.length > 0) stack[stack.length - 1].children.push(node);
+    const chain = new Proxy({}, {
+      get: (_, key) => (...values) => {
+        if (key === '$') {
+          stack.push(node);
+          try { values[0](); } finally { stack.pop(); }
+        } else {
+          node.set[key] = values;
+        }
+        return chain;
+      },
+    });
+    return chain;
+  };
+  const treeParts = {
+    ...kit, ...words, KeyType,
+    LengthMetrics: { vp: value => value },
+    newShortcutId: () => 'u-00000001',
+    ForEach: (list, render) => list.forEach((item, index) => render(item, index)),
+    Column: makeNode('Column'), Row: makeNode('Row'), Stack: makeNode('Stack'),
+    Flex: makeNode('Flex'), Scroll: makeNode('Scroll'), Text: makeNode('Text'),
+    TextInput: makeNode('TextInput'), Toggle: makeNode('Toggle'),
+    YuyuIcon: makeNode('YuyuIcon'), TurnDots: makeNode('TurnDots'),
+  };
+  const { DesktopShortcutEditor: TreeEditor } = load('components/DesktopShortcutEditor.ets', treeParts);
+  const rootHolder = { name: 'Root', set: {}, children: [] };
+  const treeInst = open(TreeEditor, {
+    language: 'en', os: 'mac', stored: [], bottom: 34, palette: DARK, status: 'ready',
+    getUIContext: () => ({ getFocusController: () => ({ requestFocus: id => focused.push(id) }) }),
+  });
+  stack.push(rootHolder);
+  treeInst.build();
+  stack.pop();
+  const walk = node => [node, ...node.children.flatMap(walk)];
+  const treeNodes = walk(rootHolder);
+  const rootCol = treeNodes.find(n => n.name === 'Column' && n.set.onKeyEvent);
+  assert.ok(rootCol, 'root Column must own onKeyEvent for bubbled keys');
+  assert.equal(rootCol.set.id, undefined, 'root Column wrapping TextInput must not hold EDITOR_FOCUS_ID');
+  assert.equal(rootCol.set.focusable, undefined, 'root Column must not be focusable');
+  const focusNode = treeNodes.find(n => n.set.id?.[0]);
+  assert.ok(focusNode && focusNode !== rootCol);
+  const focusId = focusNode.set.id[0];
+  assert.equal(focusNode.set.focusable?.[0], true);
+  assert.equal(focusNode.set.onClick, undefined);
+  const descendants = walk(focusNode).slice(1);
+  assert.equal(descendants.some(n =>
+    n.name === 'TextInput' || n.name === 'Toggle' || n.set.focusable?.[0] === true || n.set.onClick), false,
+    'focus target must have zero focusable or clickable descendants');
+
+  // Now exercise full sheet interactions: appear, submit, blur, modifier tap, keycap tap, and hardware recording
+  focused.length = 0;
+  const { sheet, editor, edits, press, tagged } = fixture({
     language: 'en', os: 'mac', items: [],
     getUIContext: () => ({ getFocusController: () => ({ requestFocus: id => focused.push(id) }) }),
   });
   press('Add');
   const editorRoot = all(sheet, 'Column').find(node => node.onKeyEvent);
-  assert.ok(editorRoot);
-  const focusId = editorRoot.id?.[0];
-  assert.ok(typeof focusId === 'string' && focusId.length > 0);
-  assert.ok(editorRoot.onAppear?.[0]);
-  editorRoot.onAppear[0]();
+  const focusLeaf = all(sheet, 'Column').find(node => node.id?.[0] === focusId);
+  assert.ok(editorRoot && focusLeaf);
+  assert.equal(editorRoot.id, undefined);
+  assert.ok(focusLeaf.onAppear?.[0]);
+  focusLeaf.onAppear[0]();
   assert.deepEqual(focused, [focusId]);
   const [nameInput] = all(sheet, 'TextInput');
 
@@ -219,8 +275,21 @@ test('external keyboard requests focus on appear and name blur, and records unle
     keyCode: 2022, type: KeyType.Down, metaKey: 1, getModifierKeyState: () => false,
   });
   assert.equal(ignored, false);
-  nameInput.onBlur[0]();
+
+  // Submitting Name input requests focus on the dedicated leaf node
+  assert.ok(nameInput.onSubmit?.[0], 'Name TextInput must wire onSubmit');
+  nameInput.onSubmit[0]();
   assert.deepEqual(focused, [focusId, focusId]);
+
+  // Tapping a modifier or key cap while Name input is focused also returns focus to the leaf node
+  tagged('Column', 'Command').onClick[0]();
+  assert.deepEqual(focused, [focusId, focusId, focusId]);
+  tagged('Text', 'F').onClick[0]();
+  assert.deepEqual(focused, [focusId, focusId, focusId, focusId]);
+
+  // Blur clears nameFocused and focuses the leaf node (never a parent container)
+  nameInput.onBlur[0]();
+  assert.deepEqual(focused, [focusId, focusId, focusId, focusId, focusId]);
 
   // Outside Name input, Cmd+F (keyCode 2022 = KeyF) records and auto-fills 'Find'
   const handled = editorRoot.onKeyEvent[0]({
@@ -483,4 +552,96 @@ test('English Letters and numbers key tab uses adaptive minFontSize/maxFontSize 
   assert.ok(tabText.set.minFontSize?.[0] <= 10, 'minFontSize must allow shrinking to fit');
   assert.equal(tabText.set.maxFontSize?.[0], 13.5);
   assert.equal(tabText.set.maxLines?.[0], 1);
+});
+
+test('Windows standalone Win restores deleted startMenu via touch or keyboard without double Win, while Mac rejects bare Command', () => {
+  // 1. Deleted startMenu on Windows can be re-added by tapping Win alone (single Win in preview)
+  const deleted = fixture({ language: 'zh-CN', os: 'windows', items: [{ id: 'startMenu', off: true }] });
+  deleted.press('加一个');
+  deleted.tagged('Column', 'Win').onClick[0]();
+  assert.equal(deleted.editor().code, '');
+  assert.deepEqual(deleted.editor().modifiers, ['meta']);
+  assert.equal(deleted.editor().label, '开始菜单');
+  assert.equal(textNodes(deleted.sheet).filter(n => n.text === 'Win').length, 2, '1 Win cap in Preview + 1 in Hold row');
+  assert.equal(deleted.disabled('存好'), false);
+  deleted.press('存好');
+  assert.deepEqual(deleted.edits[0], [{ id: 'startMenu', hand: true }]);
+
+  // 2. Opening existing startMenu shows Win highlighted in Hold, single Win in preview, and toggling Win clears cleanly
+  const editStart = fixture({ language: 'zh-CN', os: 'windows', items: [] });
+  editStart.tagged('Row', '快捷键，开始菜单').onClick[0]();
+  assert.equal(editStart.editor().code, '');
+  assert.deepEqual(editStart.editor().modifiers, ['meta']);
+  assert.equal(textNodes(editStart.sheet).filter(n => n.text === 'Win').length, 2);
+  assert.equal(editStart.disabled('存好'), false);
+  editStart.tagged('Column', 'Win').onClick[0]();
+  assert.equal(editStart.editor().code, '');
+  assert.deepEqual(editStart.editor().modifiers, []);
+  assert.equal(editStart.disabled('存好'), true);
+  editStart.tagged('Column', 'Win').onClick[0]();
+  assert.equal(textNodes(editStart.sheet).filter(n => n.text === 'Win').length, 2);
+  assert.equal(editStart.disabled('存好'), false);
+
+  // 3. External keyboard on Windows records standalone Left Win, then upgrades to Win+E if E follows
+  const hwWin = fixture({ language: 'zh-CN', os: 'windows', items: [{ id: 'startMenu', off: true }] });
+  hwWin.press('加一个');
+  const winRoot = all(hwWin.sheet, 'Column').find(n => n.onKeyEvent);
+  // Ctrl+Left Win is NOT a standalone Win
+  assert.equal(winRoot.onKeyEvent[0]({
+    keyCode: 2076, type: hwWin.KeyType.Down, metaKey: 1, getModifierKeyState: ([name]) => name === 'Ctrl',
+  }), false);
+  // Bare Left Win records standalone Win
+  assert.equal(winRoot.onKeyEvent[0]({
+    keyCode: 2076, type: hwWin.KeyType.Down, metaKey: 1, getModifierKeyState: () => false,
+  }), true);
+  assert.equal(hwWin.editor().code, '');
+  assert.deepEqual(hwWin.editor().modifiers, ['meta']);
+  assert.equal(hwWin.editor().label, '开始菜单');
+  assert.equal(hwWin.disabled('存好'), false);
+  // Pressing E while holding Win turns it into Win+E (File Explorer)
+  assert.equal(winRoot.onKeyEvent[0]({
+    keyCode: 2021, type: hwWin.KeyType.Down, metaKey: 1, getModifierKeyState: () => false,
+  }), true);
+  assert.equal(hwWin.editor().code, 'KeyE');
+  assert.deepEqual(hwWin.editor().modifiers, ['meta']);
+  assert.equal(hwWin.editor().label, '文件资源管理器');
+  // Pressing bare Left Win again and saving restores startMenu
+  assert.equal(winRoot.onKeyEvent[0]({
+    keyCode: 2076, type: hwWin.KeyType.Down, metaKey: 0, getModifierKeyState: () => false,
+  }), true);
+  hwWin.press('存好');
+  assert.deepEqual(hwWin.edits[0], [{ id: 'startMenu', hand: true }]);
+
+  // 4. Mac still rejects bare Command via both touch and external keyboard
+  const hwMac = fixture({ language: 'en', os: 'mac', items: [] });
+  hwMac.press('Add');
+  hwMac.tagged('Column', 'Command').onClick[0]();
+  assert.equal(hwMac.disabled('Save'), true);
+  const macRoot = all(hwMac.sheet, 'Column').find(n => n.onKeyEvent);
+  assert.equal(macRoot.onKeyEvent[0]({
+    keyCode: 2076, type: hwMac.KeyType.Down, metaKey: 1, getModifierKeyState: () => false,
+  }), false);
+});
+
+test('saving an untouched preset or custom shortcut does not invoke onEdit and returns to the Manage list', () => {
+  const initial = [
+    { id: 'copy', hand: true },
+    { id: 'u-12345678', name: '构建', key: { code: 'KeyB', modifiers: ['shift', 'meta'] }, hand: true },
+    { id: 'u-87654321', key: { code: 'KeyT', modifiers: ['shift', 'meta'] }, hand: true },
+  ];
+  const f = fixture({ language: 'zh-CN', os: 'mac', items: initial });
+  for (const label of ['快捷键，复制', '快捷键，保存', '快捷键，构建', '快捷键，⇧⌘T']) {
+    f.tagged('Row', label).onClick[0]();
+    assert.equal(all(f.sheet, 'TextInput').length, 1);
+    f.press('存好');
+    assert.equal(all(f.sheet, 'TextInput').length, 0);
+    assert.equal(all(f.sheet, 'List').length, 1);
+  }
+  assert.deepEqual(f.edits, [], 'untouched presets and custom items must trigger zero writes');
+
+  // Also verify untouched Windows startMenu skips write
+  const win = fixture({ language: 'zh-CN', os: 'windows', items: [] });
+  win.tagged('Row', '快捷键，开始菜单').onClick[0]();
+  win.press('存好');
+  assert.deepEqual(win.edits, []);
 });

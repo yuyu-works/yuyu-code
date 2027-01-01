@@ -2704,6 +2704,63 @@ test('DesktopStage keeps Add draft across real re-read on resume and Back return
   assert.equal(stage.shortcutStep, 0);
 });
 
+test('side panel only pulls closed on right swipe when both tiles and shortcuts rows are at offset 0', () => {
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', { ...parts });
+  let closed = 0;
+  const panel = open(RemoteDesktopPanel, {
+    palette: {}, language: 'zh-CN', shortcutOS: 'mac', shortcuts: [{ id: 'save', hand: true }],
+    canManageShortcuts: true, supportsLiteral: true, aside: true, room: 320, bottom: 0, motion: 0,
+    computer: 'Mac', connection: 'Direct', facts: [], live: true, holder: '', control: true,
+    pointer: true, pointerSpeed: 1, buttons: false, showsLatency: false, poor: false, quality: 'auto',
+    zoomed: false, canRotate: false, canSwitch: false,
+    onClose: () => { closed++; },
+    getUIContext: () => ({ animateTo: (_opts, fn) => fn() }),
+  });
+  let tilesX = 0;
+  let shortcutsX = 0;
+  panel.tiles = { currentOffset: () => ({ xOffset: tilesX }) };
+  panel.shortcutScroller = { currentOffset: () => ({ xOffset: shortcutsX }) };
+  const pan = () => all(panel, 'Column')[0].parallelGesture[0].set;
+  const swipeRight = () => {
+    const g = pan();
+    g.onActionStart[0]();
+    g.onActionUpdate[0]({ offsetX: 80, offsetY: 0 });
+    g.onActionEnd[0]({ velocityX: 800, velocityY: 0 });
+  };
+
+  // Shortcuts row scrolled right -> swiping right back must NOT pull or close the side panel
+  shortcutsX = 48;
+  swipeRight();
+  assert.equal(panel.pull, 0);
+  assert.equal(closed, 0);
+
+  // Tiles row scrolled right -> swiping right back must NOT pull or close the side panel
+  shortcutsX = 0;
+  tilesX = 24;
+  swipeRight();
+  assert.equal(panel.pull, 0);
+  assert.equal(closed, 0);
+
+  // Both rows at 0 -> swiping right closes the side panel
+  tilesX = 0;
+  shortcutsX = 0;
+  swipeRight();
+  assert.equal(closed, 1);
+
+  // View-only mode (shortcuts row omitted) with undefined or throwing currentOffset treats offset as 0
+  panel.pull = 0;
+  panel.control = false;
+  panel.shortcutScroller = { currentOffset: () => undefined };
+  swipeRight();
+  assert.equal(closed, 2);
+
+  panel.pull = 0;
+  panel.control = true;
+  panel.shortcutScroller = { currentOffset: () => { throw new Error('unattached'); } };
+  swipeRight();
+  assert.equal(closed, 3);
+});
+
 test('explicit release, losing control or losing image support clears a held paste key', async () => {
   const down = { keyCode: 2038, type: 0, metaKey: 1 };
   for (const change of [{ control: false }, { canPasteImage: false }, { screen: 1 }, { phase: 'opening' }, 'release']) {

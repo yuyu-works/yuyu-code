@@ -414,15 +414,16 @@ export function editShortcut(
   const checkedName = cleanShortcutName(draft.name);
   if (!checkedName.ok) return { ok: false, items: clean, error: 'invalid' };
 
+  const wasHand = shortcutGroups(clean, os).hand.some((row: RemoteDesktopShortcut): boolean => row.id === targetId);
   const targetIsPreset = isPresetFor(targetId, os);
   if (targetIsPreset) {
     const presetKey = shortcutKey({ id: targetId }, os);
     if (sameShortcutKey(presetKey, draft.key) && !draft.nameEdited) {
+      if (draft.hand === wasHand) return { ok: true, items: stored };
       return draft.hand ? pinShortcut(clean, os, targetId) : unpinShortcut(clean, os, targetId);
     }
   }
   if (!isValidCustomKey(draft.key, os)) return { ok: false, items: clean, error: 'invalid' };
-  const wasHand = shortcutGroups(clean, os).hand.some((row: RemoteDesktopShortcut): boolean => row.id === targetId);
   const item: RemoteDesktopShortcut = {
     id: targetIsPreset ? draft.id : targetId,
     key: canonicalShortcutKey(draft.key, os),

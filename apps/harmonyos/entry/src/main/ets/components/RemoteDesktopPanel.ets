@@ -182,6 +182,7 @@ export struct RemoteDesktopPanel {
   private open: boolean = true;
   private page: Scroller = new Scroller();
   private tiles: Scroller = new Scroller();
+  private shortcutScroller: Scroller = new Scroller();
 
   aboutToDisappear(): void {
     this.open = false;
@@ -237,6 +238,14 @@ export struct RemoteDesktopPanel {
     if (result === PasteButtonOnClickResult.SUCCESS) {
       this.onPaste((active: () => boolean): Promise<DesktopPaste | undefined> => this.readPaste(active));
     } else if (this.canPasteImage) showAppToast(this.copy().pasteDenied);
+  }
+
+  private horizontalOffset(scroller: Scroller): number {
+    try {
+      return scroller.currentOffset()?.xOffset ?? 0;
+    } catch {
+      return 0;
+    }
   }
 
   // Pulls the panel back to where it came from, once what is in it cannot scroll that way.
@@ -405,7 +414,7 @@ export struct RemoteDesktopPanel {
             .onClick((): void => this.onManageShortcuts());
         }
       }.width('100%').padding({ left: DESKTOP_PANEL_SIDE, right: DESKTOP_PANEL_SIDE, top: 6, bottom: 2 });
-      Scroll() {
+      Scroll(this.shortcutScroller) {
         Row({ space: SHORTCUT_GAP }) {
           ForEach(this.shortcutRowItems(), (item: RemoteDesktopShortcut) => {
             if (item.id === 'paste' && this.canPasteImage) {
@@ -568,8 +577,10 @@ export struct RemoteDesktopPanel {
     .parallelGesture(
       PanGesture({ fingers: 1, direction: this.aside ? PanDirection.Right : PanDirection.Down, distance: 8 })
         .onActionStart((): void => {
-          this.pulling = !this.sliding &&
-            (this.aside ? this.tiles.currentOffset().xOffset <= 0 : this.page.currentOffset().yOffset <= 0);
+          const atStart = this.aside
+            ? this.horizontalOffset(this.tiles) <= 0 && (!this.control || this.horizontalOffset(this.shortcutScroller) <= 0)
+            : this.page.currentOffset().yOffset <= 0;
+          this.pulling = !this.sliding && atStart;
         })
         .onActionUpdate((event: GestureEvent): void => {
           if (this.pulling) this.pull = Math.max(0, this.aside ? event.offsetX : event.offsetY);

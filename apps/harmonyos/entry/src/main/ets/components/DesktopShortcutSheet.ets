@@ -14,6 +14,24 @@ import { DesktopShortcutEditor } from './DesktopShortcutEditor';
 import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 
+function sameShortcutList(a: RemoteDesktopShortcut[], b: RemoteDesktopShortcut[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x.id !== y.id || x.hand !== y.hand || x.off !== y.off || x.name !== y.name) return false;
+    if ((x.key === undefined) !== (y.key === undefined)) return false;
+    if (x.key !== undefined && y.key !== undefined) {
+      if (x.key.code !== y.key.code || x.key.modifiers.length !== y.key.modifiers.length) return false;
+      for (let j = 0; j < x.key.modifiers.length; j++) {
+        if (x.key.modifiers[j] !== y.key.modifiers[j]) return false;
+      }
+    }
+  }
+  return true;
+}
+
 @Component
 export struct DesktopShortcutSheet {
   @Prop language: string;
@@ -128,7 +146,7 @@ export struct DesktopShortcutSheet {
       ? editShortcut(this.items, this.os, this.targetId, draft)
       : addShortcut(this.items, this.os, draft);
     if (!result.ok) return;
-    this.onEdit(result.items);
+    if (!sameShortcutList(result.items, this.items)) this.onEdit(result.items);
     this.editing = false;
   }
 

@@ -18,9 +18,6 @@ const vectors = JSON.parse(readFileSync(
   'utf8',
 ));
 
-// Phone toolbar reuses its existing English words for All windows and Desktop per spec section 1.
-const PHONE_EN_NAME = { allWindows: 'All windows', showDesktop: 'Desktop' };
-
 test('rd shortcuts match the shared normalization vector for mac and windows without mutating input', () => {
   const { input, expected, expectedWindows } = vectors.normalize;
   const raw = { mac: structuredClone(input), windows: structuredClone(input) };
@@ -123,11 +120,10 @@ for (const example of vectors.cases) {
     assert.deepEqual(key, example.key);
     assert.equal(shortcutSymbol(key, os, desktopShortcutStrings('zh-CN').space), example.symbol);
     assert.equal(shortcutSymbol(key, os, desktopShortcutStrings('en').space), example.symbolEn);
-    const expectedEn = !item.key && PHONE_EN_NAME[item.id] ? PHONE_EN_NAME[item.id] : example.nameEn;
     assert.equal(desktopShortcutName('zh-CN', os, item), example.name);
-    assert.equal(desktopShortcutName('en', os, item), expectedEn);
+    assert.equal(desktopShortcutName('en', os, item), example.nameEn);
     assert.equal(desktopShortcutA11y('zh-CN', os, item), '快捷键，' + example.name);
-    assert.equal(desktopShortcutA11y('en', os, item), 'Shortcut, ' + expectedEn);
+    assert.equal(desktopShortcutA11y('en', os, item), 'Shortcut, ' + example.nameEn);
 
     const events = shortcutEvents(key);
     assert.deepEqual(events, example.events);
@@ -174,4 +170,9 @@ test('input.literal capability constant, sanitizer, and mid-chord key tracker re
   const plainTracker = new RemoteDesktopKeyTracker();
   plainTracker.recordEvent({ kind: 'key', code: 'ControlLeft', action: 'down', modifiers: ['ctrl'] });
   assert.deepEqual(plainTracker.releaseAll(), [{ kind: 'key', code: 'ControlLeft', action: 'up', modifiers: [] }]);
+  // Bottom toolbar English labels stay unchanged even though shortcut list uses spec English names
+  assert.equal(rdStrings.desktopControlsStrings('en').windows, 'All windows');
+  assert.equal(rdStrings.desktopControlsStrings('en').desktop, 'Desktop');
+  assert.equal(desktopShortcutName('en', 'mac', { id: 'allWindows' }), 'Mission Control');
+  assert.equal(desktopShortcutName('en', 'mac', { id: 'showDesktop' }), 'Show desktop');
 });

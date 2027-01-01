@@ -1,6 +1,5 @@
 import { matchingPresetId, recognizedExtraName, shortcutKey, shortcutSymbol } from '@yuyu/kit';
 import type { RemoteDesktopShortcut, ShortcutKey, ShortcutOS } from '@yuyu/kit';
-import { desktopControlsStrings } from './RemoteDesktopStrings';
 
 export interface DesktopShortcutStrings {
   title: string;
@@ -129,7 +128,6 @@ export function desktopShortcutSymbol(language: string, os: ShortcutOS, item: Re
 
 export function desktopShortcutPresetName(language: string, id: string): string {
   const zh = language.toLowerCase().startsWith('zh');
-  const controls = desktopControlsStrings(language);
   switch (id) {
     case 'copy': return zh ? '复制' : 'Copy';
     case 'paste': return zh ? '粘贴' : 'Paste';
@@ -137,9 +135,9 @@ export function desktopShortcutPresetName(language: string, id: string): string 
     case 'switchApp': return zh ? '切换应用' : 'Switch app';
     case 'search': return zh ? '聚焦搜索' : 'Spotlight';
     case 'startMenu': return zh ? '开始菜单' : 'Start menu';
-    case 'allWindows': return controls.windows.replace(/\u2060/g, '');
+    case 'allWindows': return zh ? '展开所有窗口' : 'Mission Control';
     case 'taskView': return zh ? '任务视图' : 'Task view';
-    case 'showDesktop': return controls.desktop;
+    case 'showDesktop': return zh ? '显示桌面' : 'Show desktop';
     case 'screenshot': return zh ? '截取选定区域' : 'Capture a selection';
     case 'forceQuit': return zh ? '强制退出应用' : 'Force quit';
     case 'taskManager': return zh ? '任务管理器' : 'Task Manager';

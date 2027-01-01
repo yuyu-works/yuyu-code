@@ -4,7 +4,7 @@ import {
   hasDuplicateShortcutKey, isPresetFor, isShortcutCode, isValidCustomKey, newShortcutId,
   sameShortcutKey, shortcutKey,
 } from '@yuyu/kit';
-import type { RemoteDesktopModifier, RemoteDesktopShortcut, ShortcutDraft, ShortcutOS } from '@yuyu/kit';
+import type { RemoteDesktopModifier, RemoteDesktopShortcut, ShortcutDraft, ShortcutKey, ShortcutOS } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import {
   desktopShortcutRecognizedName, desktopShortcutStrings,
@@ -115,8 +115,13 @@ export struct DesktopShortcutEditor {
   aboutToAppear(): void {
     this.active = true;
     this.draftId = this.targetId && !isPresetFor(this.targetId, this.os) ? this.targetId : newShortcutId();
-    this.code = this.initialCode;
-    this.modifiers = canonicalModifiers(this.initialModifiers, this.os);
+    if (this.initialCode === 'MetaLeft' && this.initialModifiers.length === 0) {
+      this.code = '';
+      this.modifiers = ['meta'];
+    } else {
+      this.code = this.initialCode;
+      this.modifiers = canonicalModifiers(this.initialModifiers, this.os);
+    }
     this.label = this.initialName;
     this.atHand = this.initialHand;
     this.nameEdited = this.initialNameEdited;
@@ -194,19 +199,40 @@ export struct DesktopShortcutEditor {
     this.settingLabel = false;
   }
 
+  private currentKey(): ShortcutKey | undefined {
+    if (this.code) {
+      return { code: this.code, modifiers: canonicalModifiers(this.modifiers, this.os) };
+    }
+    if (this.os === 'windows' && this.modifiers.length === 1 && this.modifiers[0] === 'meta') {
+      return { code: 'MetaLeft', modifiers: [] };
+    }
+    return undefined;
+  }
+
+  private previewModifiers(): RemoteDesktopModifier[] {
+    const current = this.currentKey();
+    if (current) return canonicalModifiers(current.modifiers, this.os);
+    return canonicalModifiers(this.modifiers, this.os);
+  }
+
+  private previewCode(): string {
+    const current = this.currentKey();
+    return current ? current.code : this.code;
+  }
+
   private syncAutoName(): void {
     if (this.nameEdited) return;
-    if (!this.code) {
+    const current = this.currentKey();
+    if (!current) {
       this.setLabelQuietly('');
       return;
     }
-    const recognized = desktopShortcutRecognizedName(
-      this.language, this.os, { code: this.code, modifiers: this.modifiers },
-    );
+    const recognized = desktopShortcutRecognizedName(this.language, this.os, current);
     this.setLabelQuietly(recognized ?? '');
   }
 
   private toggleModifier(mod: RemoteDesktopModifier): void {
+    if (this.nameFocused) this.focusEditor();
     const next = this.modifiers.includes(mod)
       ? this.modifiers.filter((item: RemoteDesktopModifier): boolean => item !== mod)
       : this.modifiers.concat([mod]);
@@ -215,37 +241,42 @@ export struct DesktopShortcutEditor {
   }
 
   private chooseKey(code: string): void {
+    if (this.nameFocused) this.focusEditor();
     this.code = this.code === code ? '' : code;
     this.syncAutoName();
   }
 
   private unchangedPresetKey(): boolean {
-    if (!this.targetId || !isPresetFor(this.targetId, this.os) || !this.code) return false;
-    return sameShortcutKey(shortcutKey({ id: this.targetId }, this.os), { code: this.code, modifiers: this.modifiers });
+    const current = this.currentKey();
+    if (!this.targetId || !isPresetFor(this.targetId, this.os) || !current) return false;
+    return sameShortcutKey(shortcutKey({ id: this.targetId }, this.os), current);
   }
 
   private isDuplicate(): boolean {
-    if (!this.code) return false;
+    const current = this.currentKey();
+    if (!current) return false;
     if (this.unchangedPresetKey()) return false;
     const allowRestore = !this.isEditing() && !this.nameEdited && this.atHand;
     return hasDuplicateShortcutKey(
-      this.stored, this.os, { code: this.code, modifiers: this.modifiers }, this.targetId || undefined, allowRestore,
+      this.stored, this.os, current, this.targetId || undefined, allowRestore,
     );
   }
 
   private canSave(): boolean {
-    if (this.isBusy() || !this.code) return false;
+    const current = this.currentKey();
+    if (this.isBusy() || !current) return false;
     if (!cleanShortcutName(this.label).ok) return false;
     if (this.isDuplicate()) return false;
     if (this.unchangedPresetKey() && !this.nameEdited) return true;
-    return isValidCustomKey({ code: this.code, modifiers: this.modifiers }, this.os);
+    return isValidCustomKey(current, this.os);
   }
 
   private submit(): void {
-    if (!this.canSave()) return;
+    const current = this.currentKey();
+    if (!this.canSave() || !current) return;
     this.onSave({
       id: this.draftId,
-      key: { code: this.code, modifiers: canonicalModifiers(this.modifiers, this.os) },
+      key: current,
       name: this.label,
       hand: this.atHand,
       nameEdited: this.nameEdited,
@@ -255,12 +286,21 @@ export struct DesktopShortcutEditor {
   private handleHardwareKey(event: KeyEvent): boolean {
     if (this.nameFocused || this.isBusy() || event.type !== KeyType.Down) return false;
     const mapped = harmonyKeyCodeToW3C(event.keyCode);
-    if (!mapped || !isShortcutCode(mapped)) return false;
+    if (!mapped) return false;
     const held: RemoteDesktopModifier[] = [];
     if (physicalModifier(event, 'Ctrl')) held.push('ctrl');
     if (physicalModifier(event, 'Alt')) held.push('alt');
     if (physicalModifier(event, 'Shift')) held.push('shift');
     if (event.metaKey === 1) held.push('meta');
+    if (this.os === 'windows' && mapped === 'MetaLeft' &&
+      held.every((mod: RemoteDesktopModifier): boolean => mod === 'meta')) {
+      this.modifiers = ['meta'];
+      this.code = '';
+      this.tab = 0;
+      this.syncAutoName();
+      return true;
+    }
+    if (!isShortcutCode(mapped)) return false;
     this.modifiers = canonicalModifiers(held, this.os);
     this.code = mapped;
     this.tab = keyTabOf(mapped);
@@ -300,10 +340,10 @@ export struct DesktopShortcutEditor {
         wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center, alignItems: ItemAlign.Center,
         alignContent: FlexAlign.Center, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) },
       }) {
-        if (!this.code && this.modifiers.length === 0) {
+        if (!this.previewCode() && this.previewModifiers().length === 0) {
           Text(this.words().pickKey).fontSize(14).fontColor(this.palette.ink3);
         } else {
-          ForEach(canonicalModifiers(this.modifiers, this.os), (mod: RemoteDesktopModifier) => {
+          ForEach(this.previewModifiers(), (mod: RemoteDesktopModifier) => {
             Stack() {
               if (this.os === 'mac') {
                 YuyuIcon({ icon: 'mac-' + mod, iconSize: 26, tint: this.palette.ink });
@@ -316,9 +356,9 @@ export struct DesktopShortcutEditor {
             .border({ width: 0.75, color: this.palette.lineStrong })
             .accessibilityLevel('no');
           }, (mod: RemoteDesktopModifier): string => mod);
-          if (this.code) {
+          if (this.previewCode()) {
             Stack() {
-              Text(this.keyFace(this.code)).fontSize(24).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+              Text(this.keyFace(this.previewCode())).fontSize(24).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
             }
             .constraintSize({ minWidth: 56, minHeight: 56 }).padding({ left: 12, right: 12 })
             .borderRadius(12).backgroundColor(this.palette.raised)
@@ -333,7 +373,12 @@ export struct DesktopShortcutEditor {
       if (this.isDuplicate()) {
         Text(this.words().duplicate).fontSize(13).fontColor(this.palette.danger).width('100%').padding({ left: 4 });
       }
-    }.width('100%');
+    }
+    .width('100%')
+    .id(EDITOR_FOCUS_ID)
+    .focusable(true)
+    .focusOnTouch(true)
+    .onAppear((): void => this.focusEditor());
   }
 
   @Builder
@@ -478,6 +523,7 @@ export struct DesktopShortcutEditor {
                 this.nameFocused = false;
                 this.focusEditor();
               })
+              .onSubmit((): void => this.focusEditor())
               .onChange((text: string): void => {
                 if (this.settingLabel) return;
                 if (text !== this.label) {
@@ -511,9 +557,6 @@ export struct DesktopShortcutEditor {
       .enabled(!this.isBusy()).opacity(this.isBusy() ? 0.55 : 1);
     }
     .width('100%').height('100%')
-    .id(EDITOR_FOCUS_ID)
-    .focusable(true)
-    .onAppear((): void => this.focusEditor())
     .onKeyEvent((event: KeyEvent): boolean => this.handleHardwareKey(event));
   }
 }
