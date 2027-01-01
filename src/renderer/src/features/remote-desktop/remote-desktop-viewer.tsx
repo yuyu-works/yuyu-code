@@ -899,7 +899,7 @@ export function RemoteDesktopViewer({
     displays.length > 1 && siblings.open ? displayName + '　' + displayLabel : displayName
   const displayItems = displayOptions.map((o) => (
     <div key={o.value} className="flex items-center gap-1">
-      <DropdownMenuRadioItem className="min-w-0 flex-1" value={o.value}>
+      <DropdownMenuRadioItem className="min-w-0 flex-1" value={o.value} closeOnClick>
         <span className="max-w-52 truncate">{o.label}</span>
       </DropdownMenuRadioItem>
       {siblings.open && Number(o.value) !== activeDisplayIndex && (

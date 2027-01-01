@@ -36,7 +36,7 @@ export function SmallPicture({
   close: () => void
   restore: () => void
 }) {
-  const { t } = useTranslation('remoteDesktop')
+  const { t } = useTranslation(['remoteDesktop', 'yuyu'])
   const { hostId, key } = initial
   const session = useRemoteDesktopSessionsStore((s) => s.byKey[key])
   const canvas = useRef<HTMLCanvasElement>(null)

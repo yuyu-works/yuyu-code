@@ -248,6 +248,8 @@ export class ViewerAccess {
       if (this.intent !== 'pane-watch') {
         if (this.action?.state === 'sent') this.action.state = 'granted'
         this.intent = 'desktop'
+        // A single viewer has no sibling that can relay a newer owner decision.
+        if (snapshot.watchOnly === 'owner' && !this.display) Object.assign(patch, choice())
       }
     } else {
       if (returnedGrant || (snapshot.mode === 'control' && this.intent !== 'pane-watch')) {

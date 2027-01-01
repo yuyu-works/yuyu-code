@@ -959,8 +959,8 @@ describe('the clipboard of a computer under control', () => {
     const { service, ready, send, inputs } = await connect()
     try {
       expect(ready).toMatchObject([
-        { capabilities: ['input.literal'] },
-        { capabilities: ['input.literal'] },
+        { capabilities: ['input.literal', 'session.controlFrom'] },
+        { capabilities: ['input.literal', 'session.controlFrom'] },
       ])
       const events = ['Space', 'KeyW']
         .flatMap((code) => shortcutEvents({ code, modifiers: ['ctrl'] }))

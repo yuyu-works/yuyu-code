@@ -2111,7 +2111,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     const owner = await h.viewer('speaker')
     const reader = await h.viewer('reader', 'view')
     expect(owner.ready).toMatchObject({
-      capabilities: ['audio.listen', 'audio.mute', 'input.literal'],
+      capabilities: ['audio.listen', 'audio.mute', 'input.literal', 'session.controlFrom'],
     })
     owner.request(true)
     expect(owner.states().at(-1)).toMatchObject({ denied: true, requested: false })
@@ -2208,7 +2208,9 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
   it('output mute is not advertised or sent to an older helper', async () => {
     const h = await muteHost(['audio.capture'])
     const owner = await h.viewer('old')
-    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen', 'input.literal'] })
+    expect(owner.ready).toMatchObject({
+      capabilities: ['audio.listen', 'input.literal', 'session.controlFrom'],
+    })
     await owner.listen()
     owner.request(true)
     expect(owner.states().at(-1)).toMatchObject({ state: 'unsupported', requested: false })

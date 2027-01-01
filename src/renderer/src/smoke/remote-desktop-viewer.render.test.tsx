@@ -3996,7 +3996,7 @@ it.each(['toolbar', 'more'])(
       expect(document.querySelector('.k-rd-host-name')?.textContent).toContain('Built-in Display')
       if (where === 'more') await narrow()
       else {
-        fireEvent.keyDown(button('Display'), { key: 'ArrowDown' })
+        fireEvent.keyDown(button('Display 1'), { key: 'ArrowDown' })
         await settle()
       }
       const menu = within(screen.getByRole('menu'))

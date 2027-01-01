@@ -25,6 +25,7 @@ import {
   setRemoteDesktopLastFrame,
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useThreadsStore } from '@renderer/stores/threads'
 import type {
   DisplayAction,
@@ -196,6 +197,13 @@ function mountPane(
 ) {
   applyLanguage('en')
   seedStores()
+  const status = useHostsStore.getState().status!
+  useHostsStore.setState({
+    status: {
+      ...status,
+      hosts: [...status.hosts, { ...status.hosts[0]!, id: 'host', name: 'Remote' }],
+    },
+  })
   const computer = {
     app: null,
     control: control === 'you' ? ('you' as const) : ('agent' as const),
