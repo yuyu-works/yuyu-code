@@ -287,6 +287,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'idleSessions.compactMinPercent',
   'idleSessions.compactLeadMinutes',
   'idleSessions.compactShortCache',
+  'idleSessions.compactBotMain',
   'startedSessions',
   'bots',
   'usage.sidebar',

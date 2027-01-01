@@ -79,6 +79,7 @@ export const SPLIT_SETTINGS = {
   'idleSessions.compactMinPercent': field('idleSessions', 'compactMinPercent'),
   'idleSessions.compactLeadMinutes': field('idleSessions', 'compactLeadMinutes'),
   'idleSessions.compactShortCache': field('idleSessions', 'compactShortCache'),
+  'idleSessions.compactBotMain': field('idleSessions', 'compactBotMain'),
   'usage.indicators.cacheHit': entry('usage.indicators', 'cacheHit'),
   ...PLUGIN_PARTS,
 } as const satisfies Record<string, SplitSetting>

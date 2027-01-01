@@ -1382,6 +1382,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     compactMinPercent: DEFAULT_IDLE_COMPACT_MIN_PERCENT,
     compactLeadMinutes: DEFAULT_IDLE_COMPACT_LEAD_MINUTES,
     compactShortCache: false,
+    compactBotMain: true,
   },
   workflow: {
     enabled: true,
