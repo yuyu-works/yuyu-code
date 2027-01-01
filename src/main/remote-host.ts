@@ -848,7 +848,7 @@ export class RemoteHost {
   /** Starts a failed transfer again, which goes on from what the remote host kept of it. */
   retryFileTransfer(transferId: string): boolean {
     const message = this.fileTransfers.get(transferId)
-    return message !== undefined && this.startFileTransfer(message)
+    return message !== undefined && this.startFileTransfer({ ...message, retry: true })
   }
 
   /** 取消正在进行的内置文件/目录传输任务。 */

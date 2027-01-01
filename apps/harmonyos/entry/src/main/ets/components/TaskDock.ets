@@ -3,7 +3,7 @@
 // Handles review, person, asking, blocked, stuck, and end_merge TaskNeedSummary
 // items with multi-item paging.
 
-import { actionableTaskNeeds, taskRetryIdentity, AnswerPause, compareStableVersion, isNoteOnlyReview, parseStableVersionParts, wordedText, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
+import { actionableTaskNeeds, taskRetryIdentity, AnswerPause, compareStableVersion, isNoteOnlyReview, parseStableVersionParts, stepSessionKey, wordedText, workflowOutcomeName, workflowStepDisplayName } from '@yuyu/kit';
 import type {
   AskedRequest,
   DockEntry,
@@ -298,7 +298,7 @@ export struct TaskDock {
   }
 
   private fullSessionId(raw: string): string {
-    return raw.startsWith(this.hostId + '/') ? raw : `${this.hostId}/${raw}`;
+    return stepSessionKey(this.hostId, raw);
   }
 
   private needIdentity(item: TaskNeedSummary): string {

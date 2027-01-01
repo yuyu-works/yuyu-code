@@ -132,7 +132,12 @@ export interface ViewerRecord {
   /** Key codes sent by this viewer with no matching key-up yet. */
   readonly pressedKeys: Set<string>
   inputGeneration: number
-  inputTarget: { paste?: Promise<void> }
+  inputTarget: {
+    paste?: Promise<void>
+    image?: import('./image-paste').ImagePaste
+    /** Last text write delayed by an image, including automatic clipboard sync. */
+    late?: Promise<void>
+  }
   displayId?: number
   readonly writes: ControlWrites
   /** True from a `no_active_display` notice until a display is back. */

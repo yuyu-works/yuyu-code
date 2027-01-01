@@ -55,7 +55,7 @@ import type { InstalledYuyuPlugin } from '@shared/plugins'
 import { applyListEdit, type ListEdit } from '@shared/settings'
 import { botToolOf, type BotToolItem } from '@shared/bot-tools'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { isAnswerLost } from '@renderer/lib/host-errors'
 import { i18n } from '@renderer/lib/i18n'
 import { olderHostMessage } from '@renderer/lib/older-host'
@@ -70,7 +70,7 @@ import {
 import type { HostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, useViewStore } from '@renderer/stores/view'
 import { installedTextOf } from './installed-text'
-import { oauthFlow } from './model'
+import { oauthFlow, skillVersion } from './model'
 import { giveToBot, readyForBot, takeFromBots } from './for-bot'
 import { agentItemReady, readyToast, readyWho, tryAction } from './ready'
 
@@ -109,11 +109,14 @@ export function keptServers(scope: HostScope): MarketServer[] {
   return scope.useSettingsStore.getState().settings.marketplace.mcp
 }
 
-async function readMarketplace(scope: HostScope): Promise<HostSettingsPart['marketplace']> {
+async function readMarketplace(
+  scope: HostScope,
+  mode?: 'fresh',
+): Promise<HostSettingsPart['marketplace']> {
   const id = scope.hostId
   const latest =
     id === null
-      ? await window.kettu.settings.get()
+      ? await window.kettu.settings.get(mode)
       : ((await window.kettu.hosts.request(id, 'settings.get', undefined)) as HostSettingsPart)
   return latest.marketplace
 }
@@ -465,6 +468,9 @@ export function cancelSkillInstall(scope: HostScope, id: string): void {
   scope.request('market.cancelAddSkill', { id }).catch((e: unknown) => warn(errorMessage(e)))
 }
 
+// Leave a minute before the host can prune a first install still missing from settings.
+const UNSAVED_SKILL_MS = 9 * 60_000
+
 /**
  * Adds a skill for `agents`: the host copies its files, then Kettu keeps it. `busyId` marks the
  * row or listing that asked. True once it is kept.
@@ -485,54 +491,78 @@ export async function installSkill(
 ): Promise<boolean> {
   const busy = busyKey('skill', busyId)
   const market = scope.useMarketplaceStore
-  if (market.getState().busy.includes(busy)) return false
-  setBusy(market, busy, true)
-  try {
+  let added: { skill: MarketSkill; at: number; kept?: boolean } | undefined
+
+  async function download() {
     const skill = await scope.request('market.addSkill', { source })
+    return { skill, at: Date.now() }
+  }
+
+  async function current(id: string, retry = false) {
     // A first install isn't saved yet. A remote settings event can trail the add reply.
-    const skills =
-      scope.hostId === null || source.kind === 'local'
-        ? keptSkills(scope)
-        : (await readMarketplace(scope)).skills
-    const had = skills.find((s) => s.id === skill.id)
-    const entry: MarketSkill = had
-      ? servedAs(skill, had)
-      : { ...skill, agents: scope.forBot ? [] : agents, on: true }
-    if (had && !scope.forBot && options?.agentsPicked) entry.agents = agents
-    await editSkills(scope, { put: [entry] })
-    if (scope.forBot) {
-      const own = botToolOf('skill', entry)
-      await giveToBot(scope, [own])
-      readyForBot(scope, { ...own, title: skillName(scope, entry) }, async () => {
-        if (!had) await removeSkill(scope, entry.id, { quiet: true })
-      })
-    } else if (!options?.silentToast) {
-      const name = skillName(scope, entry)
-      if (!entry.on) {
-        readyToast(t('market.get.installed', { name }), t('market.is.off'), {
-          label: t('market.do.turnOn'),
-          onClick: () => void setSkillOn(scope, entry.id, true),
-        })
-      } else {
-        const undo = () =>
-          void removeSkill(scope, entry.id, { quiet: true }).catch((e: unknown) =>
-            warn(t('toast.changeFailed', { name, error: errorMessage(e) })),
-          )
-        agentItemReady(scope, name, entry.agents, had ? undefined : undo)
+    const local =
+      window.kettu.client !== 'web' &&
+      ((!retry && scope.hostId === null) || source.kind === 'local')
+    const skills = local ? keptSkills(scope) : (await readMarketplace(scope, 'fresh')).skills
+    return skills.find((s) => s.id === id)
+  }
+
+  return attempt()
+
+  async function attempt(): Promise<boolean> {
+    if (market.getState().busy.includes(busy)) return false
+    setBusy(market, busy, true)
+    try {
+      const retry = !!added
+      added ??= await download()
+      let had = await current(added.skill.id, retry)
+      if (
+        (retry && had && had.version !== added.skill.version) ||
+        (!had && ((retry && added.kept !== false) || Date.now() - added.at > UNSAVED_SKILL_MS))
+      ) {
+        added = undefined
+        added = await download()
+        had = await current(added.skill.id, retry)
       }
+      added.kept = !!had
+      const { skill } = added
+      const entry: MarketSkill = had
+        ? servedAs(skill, had)
+        : { ...skill, agents: scope.forBot ? [] : agents, on: true }
+      if (had && !scope.forBot && options?.agentsPicked) entry.agents = agents
+      await editSkills(scope, { put: [entry] })
+      if (had) void market.getState().loadSkillUsage()
+      if (scope.forBot) {
+        const own = botToolOf('skill', entry)
+        await giveToBot(scope, [own])
+        readyForBot(scope, { ...own, title: skillName(scope, entry) }, async () => {
+          if (!had) await removeSkill(scope, entry.id, { quiet: true })
+        })
+      } else if (!options?.silentToast) {
+        const name = skillName(scope, entry)
+        if (!entry.on) {
+          readyToast(t('market.get.installed', { name }), t('market.is.off'), {
+            label: t('market.do.turnOn'),
+            onClick: () => void setSkillOn(scope, entry.id, true),
+          })
+        } else {
+          const undo = () =>
+            void removeSkill(scope, entry.id, { quiet: true }).catch((e: unknown) =>
+              warn(t('toast.changeFailed', { name, error: errorMessage(e) })),
+            )
+          agentItemReady(scope, name, entry.agents, had ? undefined : undo)
+        }
+      }
+      return true
+    } catch (e) {
+      options?.onError?.(errorMessage(e))
+      if (!options?.silentError && !cancelled(e)) {
+        warnRetry(t('toast.skillFailed', { error: errorMessage(e) }), () => void attempt())
+      }
+      return false
+    } finally {
+      setBusy(scope.useMarketplaceStore, busy, false)
     }
-    return true
-  } catch (e) {
-    options?.onError?.(errorMessage(e))
-    if (!options?.silentError && !cancelled(e)) {
-      warnRetry(
-        t('toast.skillFailed', { error: errorMessage(e) }),
-        () => void installSkill(scope, source, agents, busyId, options),
-      )
-    }
-    return false
-  } finally {
-    setBusy(scope.useMarketplaceStore, busy, false)
   }
 }
 
@@ -600,16 +630,30 @@ export async function rollBackSkill(
   scope: HostScope,
   id: string,
   title?: string,
+  updatedAt?: number,
 ): Promise<boolean> {
   const busy = busyKey('skill', id)
   const market = scope.useMarketplaceStore
   if (market.getState().busy.includes(busy)) return false
   setBusy(market, busy, true)
   try {
-    const restored = await scope.request('market.rollBackSkill', { id })
+    if (updatedAt !== undefined) {
+      // Older hosts ignore updatedAt, so recheck the confirmed copy before requesting rollback.
+      const { recentUpdates } = await scope.request('market.skillUsage', undefined)
+      const current = recentUpdates?.find((entry) => entry.id === id)
+      if (current?.updatedAt !== updatedAt) {
+        void market.getState().loadSkillUsage()
+        warn(t('updatesPage.earlierCopyGone'))
+        return false
+      }
+    }
+    const restored = await scope.request(
+      'market.rollBackSkill',
+      updatedAt === undefined ? { id } : { id, updatedAt },
+    )
     void market.getState().loadSkillUsage()
     void market.getState().checkSkillUpdates([id])
-    const restoredVer = restored.version?.slice(0, 7) ?? ''
+    const restoredVer = skillVersion(restored.version)
     toast(
       restoredVer
         ? t('updatesPage.rolledBack', {
@@ -624,6 +668,11 @@ export async function rollBackSkill(
     )
     return true
   } catch (e) {
+    if (errorCode(e) === 'not_found') {
+      void market.getState().loadSkillUsage()
+      warn(t('updatesPage.earlierCopyGone'))
+      return false
+    }
     warn(
       t('toast.changeFailed', {
         name: title ?? id,
@@ -965,46 +1014,65 @@ export async function updateManagedSkill(
         ? { kind: 'github', url: githubSkillUpdateUrl(kept) }
         : null
   if (!source) return 'skipped'
-  const busy = busyKey('skill', kept.id)
+  return updateSkillFiles(scope, kept, source, options)
+}
+
+async function updateSkillFiles(
+  scope: HostScope,
+  kept: MarketSkill,
+  source: SkillSource,
+  options?: UpdateActionOptions,
+): Promise<ItemUpdateOutcome> {
   const market = scope.useMarketplaceStore
-  if (market.getState().busy.includes(busy)) return 'skipped'
-  setBusy(market, busy, true)
-  try {
-    if (kept.source === 'catalog') {
-      const repoId = kept.id.split(':')[0]
-      if (repoId) await market.getState().loadSkillRepository(repoId, true)
-    }
-    const fresh = await scope.request('market.addSkill', { source })
-    const current = keptSkills(scope).find((s) => s.id === kept.id)
-    if (!current) {
+  const keys = [busyKey('skill', kept.id)]
+  const community = source.kind === 'kettu'
+  if (community) keys.push(busyKey('community', source.id))
+  const name = (skill: MarketSkill) =>
+    community ? skillName(scope, skill) : (skill.displayName ?? skill.name)
+  let fresh: MarketSkill | undefined
+  return attempt()
+
+  async function attempt(): Promise<ItemUpdateOutcome> {
+    if (keys.some((key) => market.getState().busy.includes(key))) return 'skipped'
+    for (const key of keys) setBusy(market, key, true)
+    try {
+      let current: MarketSkill | undefined
+      if (fresh) {
+        // The host saves an installed skill with its files. A rollback may have replaced both.
+        current = (await readMarketplace(scope, 'fresh')).skills.find((s) => s.id === kept.id)
+        if (current?.version !== fresh.version) fresh = undefined
+      }
+      if (!fresh) {
+        if (source.kind === 'catalog') {
+          const repoId = kept.id.split(':')[0]
+          if (repoId) await market.getState().loadSkillRepository(repoId, true)
+        }
+        fresh = await scope.request('market.addSkill', { source })
+        current = keptSkills(scope).find((s) => s.id === kept.id)
+        if (current) await editSkills(scope, { put: [servedAs(fresh, current)] })
+      }
       clearSkillUpdate(market, kept.id)
-      return 'skipped'
-    }
-    await editSkills(scope, { put: [servedAs(fresh, current)] })
-    clearSkillUpdate(market, kept.id)
-    void market.getState().loadSkillUsage()
-    if (!options?.silentSuccess) {
-      toast(
-        t('toast.updated', {
-          name: fresh.displayName ?? fresh.name,
-          version: fresh.version?.slice(0, 7) ?? '',
-        }),
-        undefined,
-        {
-          tone: 'success',
-        },
+      if (community) communityChanged(scope)
+      if (!current) return 'skipped'
+      void market.getState().loadSkillUsage()
+      if (!options?.silentSuccess) {
+        toast(
+          t('toast.updated', { name: name(fresh), version: skillVersion(fresh.version) }),
+          undefined,
+          { tone: 'success' },
+        )
+      }
+      return 'updated'
+    } catch (e) {
+      if (cancelled(e)) return 'skipped'
+      warnRetry(
+        t('toast.updateFailed', { name: name(kept), error: errorMessage(e) }),
+        () => void attempt(),
       )
+      return 'failed'
+    } finally {
+      for (const key of keys) setBusy(market, key, false)
     }
-    return 'updated'
-  } catch (e) {
-    if (cancelled(e)) return 'skipped'
-    warnRetry(
-      t('toast.updateFailed', { name: kept.displayName ?? kept.name, error: errorMessage(e) }),
-      () => void updateManagedSkill(scope, kept),
-    )
-    return 'failed'
-  } finally {
-    setBusy(market, busy, false)
   }
 }
 
@@ -1286,42 +1354,7 @@ export async function updateCommunitySkill(
 ): Promise<ItemUpdateOutcome> {
   const listing = listingIdOf(kept.id)
   if (!listing) return 'skipped'
-  const communityBusy = busyKey('community', listing)
-  const skillBusy = busyKey('skill', kept.id)
-  const market = scope.useMarketplaceStore
-  const activeBusy = market.getState().busy
-  if (activeBusy.includes(communityBusy) || activeBusy.includes(skillBusy)) return 'skipped'
-  setBusy(market, communityBusy, true)
-  setBusy(market, skillBusy, true)
-  try {
-    const skill = await scope.request('market.addSkill', { source: { kind: 'kettu', id: listing } })
-    const current = keptSkills(scope).find((s) => s.id === kept.id)
-    if (!current) {
-      clearSkillUpdate(market, kept.id)
-      communityChanged(scope)
-      return 'skipped'
-    }
-    await editSkills(scope, { put: [servedAs(skill, current)] })
-    clearSkillUpdate(market, kept.id)
-    communityChanged(scope)
-    void market.getState().loadSkillUsage()
-    if (!options?.silentSuccess) {
-      const name = skillName(scope, skill)
-      toast(t('toast.updated', { name, version: skill.version ?? '' }), undefined, {
-        tone: 'success',
-      })
-    }
-    return 'updated'
-  } catch (e) {
-    warnRetry(
-      t('toast.updateFailed', { name: skillName(scope, kept), error: errorMessage(e) }),
-      () => void updateCommunitySkill(scope, kept),
-    )
-    return 'failed'
-  } finally {
-    setBusy(market, communityBusy, false)
-    setBusy(market, skillBusy, false)
-  }
+  return updateSkillFiles(scope, kept, { kind: 'kettu', id: listing }, options)
 }
 
 /** Updates a server from the Kettu Marketplace to what its listing now runs, keeping its choices. */

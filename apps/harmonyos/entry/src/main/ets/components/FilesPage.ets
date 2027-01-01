@@ -1126,6 +1126,7 @@ export struct FilesPage {
               if (this.folderErrors.has(row.path)) {
                 Text(this.folderErrors.get(row.path) ?? '').fontSize(12).fontColor(this.palette.danger).layoutWeight(1);
                 Button(projectFilesText(this.language).retry).fontSize(12).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                  .enabled(this.store.hostOnline(this.hostId))
                   .onClick((): void => { void this.loadFolder(row.path); });
               } else if (this.loadingFolders.has(row.path)) {
                 TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 14 });
@@ -1270,6 +1271,14 @@ export struct FilesPage {
       if (!this.store.hostOnline(this.hostId) && this.hasListing && !this.contentSearch()) {
         Text(projectFilesText(this.language).offlineCache).fontSize(13).fontColor(this.palette.ink2).padding(10);
       }
+      if (this.hasListing && this.errorText.length > 0 && !this.loading && !this.contentSearch()) {
+        Row({ space: 12 }) {
+          Text(this.errorText).fontColor(this.palette.dangerStrong).fontSize(14).layoutWeight(1);
+          Button(projectFilesText(this.language).retry).constraintSize({ minHeight: 36 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .responseRegion(minTouchRegion(36)).fontSize(14).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).enabled(this.store.hostOnline(this.hostId)).onClick((): void => { void this.reload(); });
+        }.width('100%').padding(12);
+      }
       if (this.list.truncated && !this.loading && !this.contentSearch()) {
         Text(projectFilesText(this.language).partialList).fontSize(12).fontColor(this.palette.ink3).padding(6);
       }
@@ -1281,10 +1290,12 @@ export struct FilesPage {
       } else if (this.loading && !this.contentSearch()) {
         Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 20 }); }
           .layoutWeight(1).width('100%').justifyContent(FlexAlign.Center);
-      } else if (this.errorText.length > 0 && !this.contentSearch()) {
+      } else if (!this.hasListing && this.errorText.length > 0 && !this.contentSearch()) {
         Column({ space: 8 }) {
           Text(this.errorText).fontSize(13.5).fontColor(this.palette.danger);
-          Button(this.zh() ? '重试' : 'Retry').height(34).onClick((): void => { void this.reload(); });
+          Button(projectFilesText(this.language).retry).constraintSize({ minHeight: 36 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+            .responseRegion(minTouchRegion(36)).fontSize(14).fontColor(this.palette.control)
+            .backgroundColor(this.palette.controlTint).onClick((): void => { void this.reload(); });
         }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center).padding(20);
       } else if (this.contentSearch()) {
         if (this.searchingText) {

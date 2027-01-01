@@ -157,6 +157,42 @@ class RemoteDesktopClipboardTest {
     }
 
     @Test
+    fun `what the phone could not take is not overwritten by what it had`() {
+        phone.copy("here")
+        phone.takes = false
+        share.receive(RemoteDesktopClipboardPart(1, 0, 1, "there"))
+        for (pause in listOf({}, { share.reset() }, { share.forgetCopies() })) {
+            pause()
+            assertFalse(share.paste())
+        }
+        // A password for the lock screen can only come from here.
+        share.notice("screen_locked")
+        assertTrue(share.paste())
+        assertEquals(listOf(RemoteDesktopInputEvent.Text("here")), typed)
+        share.notice("screen_unlocked")
+        assertFalse(share.paste())
+        assertTrue(sent.isEmpty())
+
+        phone.copy("newer")
+        assertTrue(share.paste())
+        assertEquals("newer", sent.single().text)
+    }
+
+    @Test
+    fun `a stamp that cannot be read neither shares the text nor refuses it`() {
+        val unfocused = object : RemoteDesktopPhoneClipboard {
+            override val stamp: Long? = null
+            override fun read(images: Boolean, physical: Boolean) = RemoteDesktopPhoneClipboard.Held(1L, "here", false)
+            override fun write(text: String) = true
+        }
+        val share = RemoteDesktopClipboardShare(unfocused, { sent += it }, { typed += it }, { said += it })
+        share.receive(RemoteDesktopClipboardPart(1, 0, 1, "there"))
+        assertTrue(said.isEmpty())
+        assertTrue(share.paste())
+        assertEquals("here", sent.single().text)
+    }
+
+    @Test
     fun `parts are checked`() {
         fun parse(json: String) = RemoteDesktopClipboardPart.fromJson(YuyuJson.parseToJsonElement(json) as kotlinx.serialization.json.JsonObject)
         assertEquals(RemoteDesktopClipboardPart(3, 1, 2, "a"), parse("""{"type":"clipboard","id":3,"part":1,"parts":2,"text":"a"}"""))
@@ -221,5 +257,47 @@ class RemoteDesktopClipboardTest {
             share.receive(decoded!!)
         }
         assertEquals(text, phone.held?.text)
+    }
+
+    @Test
+    fun `local copy after part zero keeps the phone copy and skips writing`() {
+        phone.copy("before")
+        share.receive(RemoteDesktopClipboardPart(40, 0, 2, "remote "))
+        phone.copy("local newer")
+        share.receive(RemoteDesktopClipboardPart(40, 1, 2, "old"))
+        assertEquals("local newer", phone.held?.text)
+        assertTrue(said.isEmpty())
+        assertTrue(share.paste())
+        assertEquals("local newer", sent.last().text)
+
+        // Also when the clipboard started empty before part zero.
+        val emptyPhone = Phone()
+        val freshShare = RemoteDesktopClipboardShare(emptyPhone, { sent += it }, { typed += it }, { said += it })
+        freshShare.receive(RemoteDesktopClipboardPart(41, 0, 2, "remote "))
+        emptyPhone.copy("fresh local")
+        freshShare.receive(RemoteDesktopClipboardPart(41, 1, 2, "old"))
+        assertEquals("fresh local", emptyPhone.held?.text)
+
+        // Without a new local copy, incoming multi-part text is written as usual.
+        share.receive(RemoteDesktopClipboardPart(42, 0, 2, "from "))
+        share.receive(RemoteDesktopClipboardPart(42, 1, 2, "computer"))
+        assertEquals("from computer", phone.held?.text)
+    }
+
+    @Test
+    fun `skipped incoming text after a local copy does not mark the newer copy as older`() {
+        phone.copy("stale")
+        phone.takes = false
+        share.receive(RemoteDesktopClipboardPart(50, 0, 1, "from computer"))
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.NOT_TAKEN), said)
+        assertFalse(share.paste())
+
+        share.receive(RemoteDesktopClipboardPart(51, 0, 2, "old "))
+        phone.copy("brand new")
+        share.receive(RemoteDesktopClipboardPart(51, 1, 2, "computer"))
+        assertEquals("brand new", phone.held?.text)
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.NOT_TAKEN), said)
+        assertTrue(share.paste())
+        assertEquals("brand new", sent.single().text)
     }
 }

@@ -13,10 +13,10 @@ export function desktopKeyRepeats(code: string): boolean {
 export class DesktopKeyRepeat {
   private timer = -1;
 
-  start(send: () => void): void {
+  start(send: (repeated: boolean) => void): void {
     this.stop();
-    this.timer = setInterval(send, REPEAT_EVERY);
-    send();
+    this.timer = setInterval((): void => send(true), REPEAT_EVERY);
+    send(false);
   }
 
   stop(): void {

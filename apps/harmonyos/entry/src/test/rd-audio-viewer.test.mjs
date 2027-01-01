@@ -177,6 +177,7 @@ async function desktop(t, {
     const parts = { ...kit, ...layout, ...system.prefs, ...load('yuyu/RemoteDesktopStrings.ets'), $r: name => name };
     const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
       ...parts, ...load('components/RemoteDesktopPanel.ets', parts),
+      ...load('state/DesktopCursorPictures.ets', { ...kit }),
       ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
       AppStorage: { get: key => ({ foreground: true, inactive: false, security: { locked: false } })[key] },
       HOST_FOREGROUND_KEY: 'foreground', APP_INACTIVE_PRIVACY_KEY: 'inactive', SECURITY_LOCK_STATE_KEY: 'security',

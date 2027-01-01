@@ -882,6 +882,18 @@ describe('createValidators', () => {
     rejects(() => detect({ url, headers: many }))
   })
 
+  it('checks the optional time of a confirmed skill backup', () => {
+    const rollBack = posix['market.rollBackSkill']
+    const id = 'github:example/notes'
+    expect(rollBack({ id })).toStrictEqual({ id })
+    for (const updatedAt of [0, 1700000000000, Number.MAX_SAFE_INTEGER]) {
+      expect(rollBack({ id, updatedAt })).toEqual({ id, updatedAt })
+    }
+    for (const updatedAt of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, NaN, '1', null]) {
+      rejects(() => rollBack({ id, updatedAt }))
+    }
+  })
+
   it('checks which local skills are compared and synced', () => {
     const digest = 'a'.repeat(64)
     expect(posix['market.localSkillSources'](undefined)).toEqual({})
@@ -2973,6 +2985,20 @@ describe('routine requests', () => {
     scope: { level: 'read', web: false },
     timeLimitMinutes: 60,
   }
+
+  it('keeps an optional routine creation request id only when supplied', () => {
+    const create = posix['routines.create']
+    expect(create(draft)).not.toHaveProperty('requestId')
+    const requestId = 'a'.repeat(256)
+    expect(create({ ...draft, requestId })).toHaveProperty('requestId', requestId)
+  })
+
+  it.each(['  ', 'a'.repeat(257)])(
+    'rejects an invalid routine creation request id (#%#)',
+    (requestId) => {
+      rejects(() => posix['routines.create']({ ...draft, requestId }))
+    },
+  )
 
   it('preserves an explicit initial enabled state for routine copies', () => {
     const create = posix['routines.create']

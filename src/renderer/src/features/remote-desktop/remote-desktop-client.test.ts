@@ -27,6 +27,7 @@ import {
   type RemoteDesktopRouteKind,
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerInbound,
+  type RemoteDesktopInputEvent,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -1254,6 +1255,59 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(open.mock.calls[1]![1]).not.toHaveProperty('quality')
   })
 
+  it.each([false, true])('output mute follows the negotiated viewer connection (web %s)', (web) => {
+    const fake = createFakeBinaryHandle()
+    fake.handle.listen = vi.fn()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+    })
+    vi.stubGlobal('localStorage', { getItem: () => '1' })
+    const audio = new ViewerSound('muted', () => ({ push: vi.fn(), close: vi.fn() }), web)
+    attachRemoteDesktopViewer('muted', 'Studio', { ...noopCanvasSink, audio })
+    readyForQuality(fake)
+    audio.available(true)
+    audio.mute(true)
+    expect(fake.sent).not.toContainEqual({ type: 'audio.mute', on: true })
+    fake.emit({
+      type: 'control',
+      message: {
+        type: 'session.ready',
+        viewerId: 'viewer',
+        mode: 'control',
+        displays: [],
+        activeDisplayIndex: 0,
+        width: 300,
+        height: 150,
+        hardware: false,
+        codec: 'jpeg',
+        capabilities: ['audio.listen', 'audio.mute'],
+      },
+    })
+    audio.control(true)
+    audio.mute(true)
+    expect(fake.sent).not.toContainEqual({ type: 'audio.mute', on: true })
+    fake.emit({
+      type: 'control',
+      message: { type: 'audio.mute.state', state: 'off', requested: false },
+    })
+    expect(fake.sent.filter((m) => m.type === 'audio.mute')).toEqual([
+      { type: 'audio.mute', on: true },
+    ])
+    const message = { type: 'audio.mute.state', state: 'on', requested: true } as const
+    fake.emit({ type: 'control', message })
+    expect(audio.snapshot().mute).toEqual(message)
+    fake.emit({ type: 'control', message: { ...message, state: 'bogus' } as never })
+    expect(audio.snapshot().mute).toEqual(message)
+    audio.mute(false)
+    expect(fake.sent.at(-1)).toEqual({ type: 'audio.mute', on: false })
+    detachRemoteDesktopViewer('muted')
+    expect(audio.snapshot().mute).toBeUndefined()
+  })
   it('pauses just the picture on a hidden connection, move and listening retry', () => {
     const fake = createFakeBinaryHandle()
     const listen = vi.fn()
@@ -3781,6 +3835,254 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     return { ...t, selection, files, sent, lock, paste, offer, accept, transfers }
   }
 
+  async function readingPicture(desktop: boolean, first?: RemoteDesktopInputEvent) {
+    const frames: Uint8Array[] = []
+    const device = desktop ? await fileSession() : undefined
+    const t = device ?? (await paintedSession())
+    if (device) device.files.mockResolvedValueOnce(null)
+    else {
+      t.control(imageSharing)
+      t.fake.handle.writeClip = async (_, data) => {
+        frames.push(data)
+      }
+      t.fake.emit({ type: 'clip', viewerId: 'v', open: true })
+    }
+    const read = Promise.withResolvers<ArrayBuffer>()
+    const bytes = Uint8Array.from(Buffer.from('ffd8ffc0000b080001000201011100ffd9', 'hex'))
+    const file = new File([bytes], 'shot.jpg', { type: 'image/jpeg' })
+    vi.spyOn(file, 'arrayBuffer').mockReturnValue(read.promise)
+    if (first) sendRemoteDesktopInput('pointer', first)
+    pasteIntoRemoteDesktop('pointer', '', [file])
+    const sent = () =>
+      t.fake.sent.filter((m) => m.type === 'clipboard.target' || m.type === 'input')
+    return {
+      ...t,
+      sent,
+      frames,
+      finish: () => read.resolve(bytes.buffer),
+      fail: () => read.reject(Error('read')),
+    }
+  }
+
+  it.each(['ControlLeft', 'MetaLeft'] as const)(
+    'releases %s before scrolling during an image read',
+    async (code) => {
+      const down = { kind: 'key', code, action: 'down' } as const
+      const up = { ...down, action: 'up' } as const
+      const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
+      const t = await readingPicture(code === 'MetaLeft', down)
+      for (const event of [up, wheel, enter]) sendRemoteDesktopInput('pointer', event)
+      expect(t.inputs()).toEqual([down, up, wheel])
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent().slice(-2)).toEqual([
+        { type: 'clipboard.target', id: 1 },
+        { type: 'input', event: enter },
+      ])
+    },
+  )
+
+  it.each(['read', 'clip close'])(
+    'keeps the modifier down for a queued A until %s',
+    async (why) => {
+      const down = { kind: 'key', code: 'MetaLeft', action: 'down' } as const
+      const up = { ...down, action: 'up' } as const
+      const a = { ...down, code: 'KeyA', action: 'press' } as const
+      const t = await readingPicture(false, down)
+      sendRemoteDesktopInput('pointer', a)
+      sendRemoteDesktopInput('pointer', up)
+      expect(t.inputs()).toEqual([down])
+      if (why === 'clip close') t.fake.emit({ type: 'clip', viewerId: 'v', open: false })
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual(why === 'clip close' ? [down, up] : [down, a, up])
+    },
+  )
+
+  it.each(['success', 'early release', 'queued A', 'click'])(
+    'orders releases between consecutive image reads on %s',
+    async (why) => {
+      const t = await readingPicture(false)
+      const down = { kind: 'key', code: 'ControlLeft', action: 'down' } as const
+      const up = { ...down, action: 'up' } as const
+      const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
+      const a = { ...enter, code: 'KeyA' }
+      const next = Promise.withResolvers<ArrayBuffer>()
+      const bytes = Uint8Array.from(Buffer.from('ffd8ffc0000b080002000201011100ffd9', 'hex'))
+      const file = new File([bytes], 'next.jpg', { type: 'image/jpeg' })
+      vi.spyOn(file, 'arrayBuffer').mockReturnValue(next.promise)
+      sendRemoteDesktopInput('pointer', down)
+      pasteIntoRemoteDesktop('pointer', '', [file])
+      if (why === 'early release') sendRemoteDesktopInput('pointer', up)
+      if (why === 'click') sendRemoteDesktopInput('pointer', click)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual([])
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const queued = why === 'queued A'
+      if (queued) sendRemoteDesktopInput('pointer', a)
+      if (why !== 'early release') sendRemoteDesktopInput('pointer', up)
+      sendRemoteDesktopInput('pointer', wheel)
+      const before = [down, ...(why === 'click' ? [click] : []), ...(queued ? [] : [up]), wheel]
+      expect(t.inputs()).toEqual(before)
+      next.resolve(bytes.buffer)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual([...before, ...(queued ? [a, up] : [])])
+    },
+  )
+
+  it('releases a mouse button on clipboard disconnect during a read', async () => {
+    const t = await readingPicture(false, click)
+    const up = { ...click, action: 'up' } as const
+    sendRemoteDesktopInput('pointer', { kind: 'text', text: 'caption' })
+    sendRemoteDesktopInput('pointer', up)
+    expect(t.inputs()).toEqual([click])
+    t.fake.emit({ type: 'clip', viewerId: 'v', open: false })
+    t.finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.inputs()).toEqual([click, up])
+  })
+
+  it.each(['success', 'error', 'timeout'])(
+    'orders a text paste during a local image read on %s',
+    async (why) => {
+      const t = await readingPicture(false)
+      await vi.advanceTimersByTimeAsync(10)
+      pasteIntoRemoteDesktop('pointer', 'caption')
+      sendRemoteDesktopInput('pointer', enter)
+      const sent = () =>
+        t.fake.sent.filter(
+          (m) => m.type === 'clipboard' || m.type === 'clipboard.target' || m.type === 'input',
+        )
+      await vi.advanceTimersByTimeAsync(100)
+      expect(sent()).toEqual([])
+      if (why === 'error') t.fail()
+      else if (why === 'timeout') await vi.advanceTimersByTimeAsync(1_000)
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const caption = expect.objectContaining({ type: 'clipboard', text: 'caption', paste: true })
+      expect(sent()).toEqual(
+        why === 'success'
+          ? [{ type: 'clipboard.target', id: 1 }, caption, { type: 'input', event: enter }]
+          : [caption],
+      )
+      sendRemoteDesktopInput('pointer', enter)
+      expect(t.inputs()).toEqual(why === 'success' ? [enter, enter] : [enter])
+    },
+  )
+
+  it.each(['click', 'timeout', 'same target'])(
+    'keeps only a pending image when pasting text after %s',
+    async (why) => {
+      const t = await readingPicture(false)
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      if (why === 'click') sendRemoteDesktopInput('pointer', click)
+      if (why === 'timeout') await vi.advanceTimersByTimeAsync(8_001)
+      if (why === 'same target') sendRemoteDesktopInput('pointer', { kind: 'text', text: 'a' })
+      pasteIntoRemoteDesktop('pointer', 'caption')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.frames.map((frame) => frame[1])).toEqual(why === 'same target' ? [1] : [1, 4])
+      expect(t.fake.sent).toContainEqual(
+        expect.objectContaining({ type: 'clipboard', text: 'caption' }),
+      )
+    },
+  )
+
+  it('sends a fresh draft immediately after clicking away during an image read', async () => {
+    const t = await readingPicture(false)
+    const text = { kind: 'text', text: 'new draft' } as const
+    for (const event of [click, text, enter]) sendRemoteDesktopInput('pointer', event)
+    expect(t.inputs()).toEqual([click, text, enter])
+    t.finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.sent().some((m) => m.type === 'clipboard.target')).toBe(false)
+    expect(t.frames[0]?.[3]).toBe(0)
+  })
+
+  it.each(['desktop', 'web'])(
+    'sends the image marker before keys during a slow %s read',
+    async (where) => {
+      const t = await readingPicture(where === 'desktop')
+      await vi.advanceTimersByTimeAsync(100)
+      const caption = { kind: 'text', text: 'note' } as const
+      sendRemoteDesktopInput('pointer', caption)
+      sendRemoteDesktopInput('pointer', enter)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(t.sent()).toEqual([])
+      t.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.sent()).toEqual([
+        { type: 'clipboard.target', id: 1 },
+        { type: 'input', event: caption },
+        { type: 'input', event: enter },
+      ])
+      sendRemoteDesktopInput('pointer', enter)
+      sendRemoteDesktopInput('pointer', click)
+      expect(t.inputs()).toEqual([caption, enter, enter, click])
+    },
+  )
+
+  it.each(['timeout', 'error', 'click', 'display', 'disconnect'])(
+    'ends the local image wait on %s',
+    async (why) => {
+      const t = await readingPicture(false)
+      const text = { kind: 'text', text: 'note' } as const
+      const down = { ...enter, action: 'down', code: 'ShiftLeft' } as const
+      const up = { ...down, action: 'up' } as const
+      for (const event of [down, text, { ...enter, code: 'NumpadEnter' }, text, up])
+        sendRemoteDesktopInput('pointer', event)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(t.sent()).toEqual([])
+      if (why === 'click') sendRemoteDesktopInput('pointer', click)
+      if (why === 'display') await selectRemoteDesktopDisplay('pointer', 1)
+      if (why === 'disconnect')
+        t.fake.emit({ type: 'closed', transportDropped: true, routeKind: 'p2p' })
+      if (why === 'error') t.fail()
+      await vi.advanceTimersByTimeAsync(why === 'timeout' ? 1 : 0)
+      const expected =
+        why === 'display' || why === 'disconnect'
+          ? []
+          : [down, text, up, ...(why === 'click' ? [click] : [])]
+      expect(t.inputs()).toEqual(expected)
+      t.finish()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(t.sent().some((m) => m.type === 'clipboard.target')).toBe(false)
+      if (expected.length) {
+        sendRemoteDesktopInput('pointer', enter)
+        expect(t.inputs()).toEqual([...expected, enter])
+      }
+    },
+  )
+
+  it('passes a wheel and a click immediately during a local image read', async () => {
+    const t = await readingPicture(false)
+    const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
+    sendRemoteDesktopInput('pointer', wheel)
+    sendRemoteDesktopInput('pointer', click)
+    expect(t.inputs()).toEqual([wheel, click])
+    t.finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.sent().some((m) => m.type === 'clipboard.target')).toBe(false)
+  })
+
+  it.each(['mismatch', 'timeout'])('keeps Enter local on an image file lookup %s', async (why) => {
+    const t = await fileSession()
+    const inspected = Promise.withResolvers<FileSelection | 'pasteAgain'>()
+    t.files.mockReturnValueOnce(inspected.promise)
+    const file = new File(['image'], 'shot.jpg', { type: 'image/jpeg' })
+    t.paste(false, file)
+    sendRemoteDesktopInput('pointer', enter)
+    if (why === 'timeout') await vi.advanceTimersByTimeAsync(1_000)
+    inspected.resolve(why === 'timeout' ? t.selection : 'pasteAgain')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.inputs()).toEqual([])
+    expect(t.sent).toEqual([])
+    expect(t.fake.sent.some((m) => m.type === 'clipboard.target')).toBe(false)
+    sendRemoteDesktopInput('pointer', enter)
+    expect(t.inputs()).toEqual([enter])
+  })
+
   it('pastes the event image at the session entry and stops on a file mismatch', async () => {
     const t = await fileSession()
     const bytes = Uint8Array.from(Buffer.from('ffd8ffc0000b080001000201011100ffd9', 'hex'))
@@ -4011,6 +4313,112 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
         ])
       },
     )
+  // A browser on a Mac reports no key as released while ⌘ is down.
+  describe('keys let go of during a ⌘ shortcut', () => {
+    const meta = 'MetaLeft'
+    async function typing(capture: boolean, platform = 'darwin') {
+      vi.stubGlobal('window', { kettu: { client: 'desktop', platform } })
+      const t = await paintedSession()
+      let held = false
+      const key = (action: 'down' | 'up', code: string, repeat = false) => {
+        if (code === meta) held = action === 'down'
+        sendRemoteDesktopKeyEvent(
+          'pointer',
+          action,
+          { code, repeat, metaKey: held, ctrlKey: false, altKey: false, shiftKey: false },
+          { captureShortcuts: capture },
+        )
+      }
+      const sent = () =>
+        t
+          .inputs()
+          .flatMap((event) => (event.kind === 'key' ? [`${event.code} ${event.action}`] : []))
+      return { ...t, key, sent }
+    }
+
+    it.each([
+      ['⌘ goes up', true],
+      ['⌘ goes up', false],
+      ['the pointer moves without ⌘', true],
+      ['the pointer moves without ⌘', false],
+      ['the next key comes without ⌘', false],
+    ] as const)('releases them once %s (captured: %s)', async (when, capture) => {
+      const t = await typing(capture)
+      t.key('down', meta)
+      t.key('down', 'KeyC')
+      t.key('down', 'KeyX')
+      const down = [...(capture ? [`${meta} down`] : []), 'KeyC down', 'KeyX down']
+      expect(t.sent()).toEqual(down)
+      const none = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }
+      if (when === '⌘ goes up') t.key('up', meta)
+      else reconcileRemoteDesktopModifiers('pointer', { ...none, metaKey: true })
+      if (when === 'the pointer moves without ⌘') reconcileRemoteDesktopModifiers('pointer', none)
+      if (when === 'the next key comes without ⌘')
+        sendRemoteDesktopKeyEvent('pointer', 'down', { ...none, code: 'KeyA' })
+      const up = ['KeyX up', 'KeyC up', ...(capture ? [`${meta} up`] : [])]
+      const next = when === 'the next key comes without ⌘' ? ['KeyA down'] : []
+      expect(t.sent()).toEqual([...down, ...up, ...next])
+      // One that was held longer still says so, and is not released twice.
+      t.key('up', meta)
+      t.key('up', 'KeyC')
+      expect(t.sent()).toEqual([...down, ...up, ...next])
+    })
+
+    it('keeps a key down that was held before ⌘ or is still repeating after it', async () => {
+      const t = await typing(false)
+      t.key('down', 'ArrowDown')
+      t.key('down', meta)
+      t.key('down', 'ArrowDown', true)
+      t.key('down', 'ArrowRight')
+      for (let i = 0; i < 3; i++) t.key('down', 'ArrowRight', true)
+      expect(t.sent().filter((sent) => sent.endsWith('up'))).toEqual([])
+      t.fake.sent.length = 0
+      t.key('up', meta)
+      for (let i = 0; i < 2; i++) t.key('down', 'ArrowRight', true)
+      t.key('up', 'ArrowRight')
+      t.key('up', 'ArrowDown')
+      expect(t.sent()).toEqual([
+        'ArrowRight up',
+        'ArrowRight down',
+        'ArrowRight down',
+        'ArrowRight up',
+        'ArrowDown up',
+      ])
+    })
+
+    it('leaves each shortcut of a row alone until ⌘ goes up', async () => {
+      const t = await typing(true)
+      t.key('down', meta)
+      for (const code of ['KeyC', 'ShiftLeft', 'KeyZ', 'KeyC']) t.key('down', code)
+      expect(t.sent().filter((sent) => sent.endsWith('up'))).toEqual([])
+      t.key('up', meta)
+      expect(t.sent().slice(5)).toEqual(['KeyZ up', 'KeyC up', `${meta} up`])
+      t.key('up', 'ShiftLeft')
+      expect(t.sent().at(-1)).toBe('ShiftLeft up')
+    })
+
+    it('releases a pasted V that the browser handled first', async () => {
+      const t = await typing(true)
+      t.control(imageSharing)
+      t.key('down', meta)
+      t.key('down', 'KeyV')
+      pasteIntoRemoteDesktop('pointer', '')
+      expect(t.sent()).toEqual([`${meta} down`, 'KeyV down'])
+      t.key('up', meta)
+      expect(t.sent().slice(2)).toEqual(['KeyV up', `${meta} up`])
+    })
+
+    it('waits for the release itself where browsers report it', async () => {
+      const t = await typing(true, 'win32')
+      t.key('down', meta)
+      t.key('down', 'KeyC')
+      t.key('up', meta)
+      expect(t.sent()).toEqual([`${meta} down`, 'KeyC down', `${meta} up`])
+      t.key('up', 'KeyC')
+      expect(t.sent().at(-1)).toBe('KeyC up')
+    })
+  })
+
   it.each(['darwin', 'win32', 'linux'])(
     'leaves uncaptured paste repeats to the browser on %s',
     async (platform) => {
@@ -4198,6 +4606,42 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(t.inputs()).toEqual([{ kind: 'text', text: 'new' }])
   })
+
+  it.each(['text', 'private'] as const)(
+    'cancels a paste and the Enter after it when the window is left while the clipboard is read (%s)',
+    async (kind) => {
+      const t = await paintedSession()
+      const held = kind === 'text' ? { kind, text: 'old' } : { kind }
+      const read = createDeferred<typeof held>()
+      const clipboard = { read: vi.fn(() => read.promise), write: vi.fn() }
+      vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
+      t.control({ ...imageSharing, capabilities: [] })
+      const sent = () =>
+        t.fake.sent.flatMap((m): unknown[] =>
+          m.type === 'input' ? [m.event] : m.type === 'clipboard' ? [m.text] : [],
+        )
+      const moved = { kind: 'mouseMove', x: 0.5, y: 0 } as const
+      pasteIntoRemoteDesktop('pointer', 'old')
+      for (const event of [enter, moved]) sendRemoteDesktopInput('pointer', event)
+      await flushMicrotasks()
+      expect(clipboard.read).toHaveBeenCalledOnce()
+      expect(sent()).toEqual([])
+
+      const { createRemotePointer } = await import('./remote-pointer')
+      createRemotePointer('pointer').blur()
+      read.resolve(held)
+      fakeNow += 500
+      await vi.advanceTimersByTimeAsync(500)
+      expect(sent()).toEqual([])
+      expect(t.fake.sent.at(-1)).toEqual({ type: 'input.releaseAll' })
+
+      // Back in the window, only what is pasted now goes over.
+      pasteIntoRemoteDesktop('pointer', 'new')
+      sendRemoteDesktopInput('pointer', enter)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(sent()).toEqual([kind === 'text' ? 'new' : { kind: 'text', text: 'new' }, enter])
+    },
+  )
 
   it.each([5000, 14000])(
     'recovers a static selection once at confirmation after %i ms',
@@ -5529,6 +5973,44 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.inputs()).toEqual([])
   })
 
+  it.each(['blur', 'display'])(
+    'does not bring the last move and turn of the wheel to what comes after %s',
+    async (change) => {
+      const t = await paintedSession()
+      const wheel = wheelCanvas()
+      const { createRemotePointer } = await import('./remote-pointer')
+      const pointer = createRemotePointer('pointer')
+      const moved = (x: number) => ({ kind: 'mouseMove', x, y: 0 }) as const
+      for (const x of [0.1, 0.2]) sendRemoteDesktopInput('pointer', moved(x))
+      wheel(8)
+      // The second move and the wheel wait for their turn.
+      expect(t.inputs()).toEqual([moved(0.1)])
+
+      if (change === 'blur') {
+        pointer.blur()
+        window.dispatchEvent(new Event('blur'))
+      }
+      if (change === 'display') {
+        await selectRemoteDesktopDisplay('pointer', 1)
+        t.control({ type: 'displays.changed', activeDisplayIndex: 1, displays: screens })
+      }
+      t.frame(2, false, change === 'display' ? 1 : 0)
+      await flushMicrotasks()
+      fakeNow += 500
+      await vi.advanceTimersByTimeAsync(500)
+      expect(t.inputs()).toEqual([moved(0.1)])
+
+      sendRemoteDesktopInput('pointer', moved(0.3))
+      wheel(5)
+      await vi.advanceTimersByTimeAsync(16)
+      expect(t.inputs()).toMatchObject([
+        moved(0.1),
+        moved(0.3),
+        { kind: 'wheel', deltaX: 0, deltaY: 5 },
+      ])
+    },
+  )
+
   it.each([
     ['wheel', 'empty'],
     ['wheel', 'full'],
@@ -6031,6 +6513,43 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
           expect(t.session()).toMatchObject({ phase: 'live', locked: null, notice: null })
           await t.picture()
           expect(t.session()).toMatchObject({ hasFirstFrame: true, locked: null, quality: 'auto' })
+        },
+      )
+
+      it.each(['no picture came', 'the capture failed', 'an unlock brought nothing'] as const)(
+        'waits the full time again after a manual reconnect once %s',
+        async (why) => {
+          const t = replay()
+          t.live('direct')
+          if (why === 'an unlock brought nothing') {
+            t.notice('screen_locked', 8)
+            t.notice('screen_unlocked')
+          }
+          const failed = why === 'the capture failed'
+          await t.pass(failed ? 9_000 : 15_000)
+          if (failed) t.notice('capture_failed')
+          expect(t.session()).toMatchObject(
+            failed
+              ? { phase: 'live', notice: { code: 'capture_failed' } }
+              : { phase: 'error', viewerError: { code: 'frame_timeout' } },
+          )
+
+          reconnectRemoteDesktopSession(hostId, 'Mac')
+          t.ready('rd_2')
+          await t.pass(5_000)
+          t.live('direct')
+          const requests = () =>
+            t.last().sent.filter((message) => message.type === 'video.requestKeyframe').length
+          await t.pass(1_499)
+          expect(requests()).toBe(0)
+          await t.pass(1)
+          expect(requests()).toBe(1)
+          await t.pass(2_500)
+          expect(requests()).toBe(2)
+          await t.pass(10_999)
+          expect(t.session()).toMatchObject({ phase: 'live', notice: null, viewerError: null })
+          await t.pass(1)
+          expect(t.session().viewerError?.code).toBe('frame_timeout')
         },
       )
 
@@ -9315,6 +9834,95 @@ describe('full viewer sound', () => {
     viewer.available(true)
     return { line, player, viewer, make }
   }
+  it('waits for a mute status even when the first one reports a local change', () => {
+    const { viewer, line } = setup()
+    localStorage.setItem('rd.mute.one', '1')
+    viewer.output(['audio.listen', 'audio.mute'])
+    viewer.control(true)
+    viewer.toggle()
+    const local = { type: 'audio.mute.state', state: 'local', requested: false } as const
+    viewer.receive(local)
+    viewer.receive(local)
+    expect(line.handle.send).toHaveBeenCalledExactlyOnceWith({ type: 'audio.mute', on: true })
+    expect(viewer.snapshot().muteNotice).toBeUndefined()
+    expect(localStorage.getItem('rd.mute.one')).toBe('1')
+    viewer.receive({ ...local, requested: true })
+    viewer.receive(local)
+    expect(viewer.snapshot().muteNotice?.reason).toBe('local')
+    expect(localStorage.getItem('rd.mute.one')).toBe('0')
+    viewer.dismissMuteNotice()
+    viewer.receive(local)
+    expect(viewer.snapshot().muteNotice).toBeUndefined()
+  })
+  it('cancels a choice before the first status without sending an unmute', () => {
+    const { viewer, line } = setup()
+    localStorage.setItem('rd.mute.one', '1')
+    viewer.output(['audio.listen', 'audio.mute'])
+    viewer.control(true)
+    viewer.toggle()
+    viewer.mute(true)
+    viewer.mute(false)
+    expect(localStorage.getItem('rd.mute.one')).toBe('0')
+    viewer.receive({ type: 'audio.mute.state', state: 'off', requested: false })
+    expect(line.handle.send).not.toHaveBeenCalled()
+  })
+  it('keeps a saved choice on an unsupported computer and only notifies its controller', () => {
+    const { viewer, line } = setup()
+    localStorage.setItem('rd.mute.one', '1')
+    viewer.output(['audio.listen', 'audio.mute'])
+    viewer.control(true)
+    viewer.toggle()
+    viewer.receive({ type: 'audio.mute.state', state: 'unsupported', requested: false })
+    expect(viewer.snapshot().muteNotice?.reason).toBe('unsupported')
+    expect(viewer.snapshot().canMute).toBeUndefined()
+    expect(localStorage.getItem('rd.mute.one')).toBe('1')
+    expect(line.handle.send).not.toHaveBeenCalled()
+  })
+  it.each(['local', 'unsupported'] as const)(
+    'handles %s before the desktop finishes reading the saved choice',
+    async (state) => {
+      const saved = Promise.withResolvers<boolean>()
+      const line = session()
+      const viewer = new ViewerSound(
+        'studio',
+        () => ({ push: vi.fn(), close: vi.fn() }),
+        false,
+        (_id, _value, mute) => (mute ? saved.promise : Promise.resolve(true)),
+      )
+      viewer.attach(line.handle)
+      viewer.available(true)
+      viewer.output(['audio.listen', 'audio.mute'])
+      viewer.control(true)
+      await Promise.resolve()
+      expect(viewer.snapshot().on).toBe(true)
+      viewer.receive({ type: 'audio.mute.state', state, requested: false })
+      expect(viewer.snapshot().muteNotice).toBeUndefined()
+      expect(line.handle.send).not.toHaveBeenCalled()
+      saved.resolve(true)
+      await saved.promise
+      if (state === 'local') {
+        expect(line.handle.send).toHaveBeenCalledExactlyOnceWith({ type: 'audio.mute', on: true })
+        expect(viewer.snapshot().muteNotice).toBeUndefined()
+      } else {
+        expect(line.handle.send).not.toHaveBeenCalled()
+        expect(viewer.snapshot().muteNotice?.reason).toBe('unsupported')
+      }
+    },
+  )
+  it('accepts the first requested status without duplicating an early click', () => {
+    const { viewer, line } = setup()
+    viewer.output(['audio.listen', 'audio.mute'])
+    viewer.control(true)
+    viewer.toggle()
+    viewer.mute(true)
+    viewer.receive({ type: 'audio.mute.state', state: 'local', requested: true })
+    expect(line.handle.send).not.toHaveBeenCalled()
+    expect(viewer.snapshot().mute?.requested).toBe(true)
+    expect(localStorage.getItem('rd.mute.one')).toBe('1')
+    viewer.mute(false)
+    expect(line.handle.send).toHaveBeenCalledExactlyOnceWith({ type: 'audio.mute', on: false })
+    expect(localStorage.getItem('rd.mute.one')).toBe('0')
+  })
   it('is opt-in per computer and releases the output when the full viewer goes away', () => {
     const { line, player, viewer, make } = setup()
     expect(line.listen).not.toHaveBeenCalled()
@@ -9588,39 +10196,46 @@ describe('clipboard files on the viewing device', () => {
     expect(write).not.toHaveBeenCalled()
     client.reset()
   })
-  it('preserves the original image target while checking for files', async () => {
-    const check = Promise.withResolvers<null>()
-    const client = new ViewerClipboard({
-      own: {
-        read: async () => ({ kind: 'none' }),
-        write: async () => {},
-        files: async () => check.promise,
-      },
-      hostId: 'h',
-      send() {},
-      type() {},
-      fileAction() {},
-      say() {},
-    })
-    const sent: Uint8Array[] = []
-    client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, async (_, data) => {
-      sent.push(data)
-    })
-    const png = Uint8Array.from(
-      Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-        'base64',
-      ),
-    )
-    const task = pasteOnDevice(client, true, '', [
-      new File([png], 'image.png', { type: 'image/png' }),
-    ])
-    client.noteInput({ kind: 'key', code: 'KeyA', action: 'down' })
-    check.resolve(null)
-    await task
-    expect(sent[0]?.[3]).toBe(0)
-    client.reset()
-  })
+  it.each(['key', 'mouseButton'] as const)(
+    'preserves the original image target while checking for files (%s)',
+    async (kind) => {
+      const check = Promise.withResolvers<null>()
+      const client = new ViewerClipboard({
+        own: {
+          read: async () => ({ kind: 'none' }),
+          write: async () => {},
+          files: async () => check.promise,
+        },
+        hostId: 'h',
+        send() {},
+        type() {},
+        fileAction() {},
+        say() {},
+      })
+      const sent: Uint8Array[] = []
+      client.lane({ type: 'clip', viewerId: 'v', open: true, files: true }, async (_, data) => {
+        sent.push(data)
+      })
+      const png = Uint8Array.from(
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          'base64',
+        ),
+      )
+      const task = pasteOnDevice(client, true, '', [
+        new File([png], 'image.png', { type: 'image/png' }),
+      ])
+      client.noteInput(
+        kind === 'key'
+          ? { kind, code: 'KeyA', action: 'down' }
+          : { kind, button: 'left', action: 'down' },
+      )
+      check.resolve(null)
+      await task
+      expect(sent[0]?.[3]).toBe(kind === 'key' ? 1 : 0)
+      client.reset()
+    },
+  )
 })
 
 it('retries screen window loads and caches success', async ({ onTestFinished }) => {

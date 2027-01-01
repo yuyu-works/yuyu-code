@@ -212,6 +212,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/remote-desktop/mac-screen-lock.test.ts',
   'src/main/remote-desktop/privacy-settings.test.ts',
   'src/main/remote-desktop/screen-windows.test.ts',
+  'src/main/remote-desktop/turned-off.test.ts',
   // Draining the video queue runs every timer, including ones left by other files in the worker.
   'src/main/remote-desktop/video-delivery.test.ts',
   'src/main/remote-desktop/video-grid.test.ts',

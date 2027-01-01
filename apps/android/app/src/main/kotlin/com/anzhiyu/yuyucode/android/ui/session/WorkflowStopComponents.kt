@@ -146,6 +146,7 @@ internal fun StopWorkflowConfirmDialog(
 private data class HeldBarAction(
     val label: String,
     val primary: Boolean,
+    val enabled: Boolean = true,
     val onClick: () -> Unit,
 )
 
@@ -169,6 +170,7 @@ internal fun WorkflowStepHeldBar(
     onStopWorkflow: () -> Unit,
     onBackToOrigin: () -> Unit,
     modifier: Modifier = Modifier,
+    canKeepGoing: Boolean = true,
 ) {
     val colors = Palette.colors
     val shape = RoundedCornerShape(14.dp)
@@ -191,6 +193,7 @@ internal fun WorkflowStepHeldBar(
             HeldBarAction(
                 label = YuyuStrings.t("Keep going"),
                 primary = false,
+                enabled = canKeepGoing,
                 onClick = onKeepGoing,
             ),
             HeldBarAction(
@@ -208,6 +211,7 @@ internal fun WorkflowStepHeldBar(
             HeldBarAction(
                 label = YuyuStrings.t("Keep going"),
                 primary = true,
+                enabled = canKeepGoing,
                 onClick = onKeepGoing,
             ),
         )
@@ -273,7 +277,7 @@ internal fun WorkflowStepHeldBar(
                         actions.forEach { action ->
                             HeldBarInlineButton(
                                 action = action,
-                                enabled = buttonsEnabled,
+                                enabled = buttonsEnabled && action.enabled,
                             )
                         }
                     }
@@ -321,7 +325,7 @@ internal fun WorkflowStepHeldBar(
                                 actions.forEach { action ->
                                     HeldBarInlineButton(
                                         action = action,
-                                        enabled = buttonsEnabled,
+                                        enabled = buttonsEnabled && action.enabled,
                                     )
                                 }
                             }
@@ -335,14 +339,14 @@ internal fun WorkflowStepHeldBar(
                     val w0 = subcompose("measure_btn_0") {
                         HeldBarTwoRowButton(
                             action = actions[0],
-                            enabled = buttonsEnabled,
+                            enabled = buttonsEnabled && actions[0].enabled,
                             singleLineMeasure = true,
                         )
                     }.firstOrNull()?.measure(unconstrained)?.width ?: 0
                     val w1 = subcompose("measure_btn_1") {
                         HeldBarTwoRowButton(
                             action = actions[1],
-                            enabled = buttonsEnabled,
+                            enabled = buttonsEnabled && actions[1].enabled,
                             singleLineMeasure = true,
                         )
                     }.firstOrNull()?.measure(unconstrained)?.width ?: 0
@@ -394,7 +398,7 @@ internal fun WorkflowStepHeldBar(
                                     actions.forEach { action ->
                                         HeldBarTwoRowButton(
                                             action = action,
-                                            enabled = buttonsEnabled,
+                                            enabled = buttonsEnabled && action.enabled,
                                             singleLineMeasure = false,
                                             modifier = Modifier.weight(1f),
                                         )
@@ -408,7 +412,7 @@ internal fun WorkflowStepHeldBar(
                                     actions.forEach { action ->
                                         HeldBarTwoRowButton(
                                             action = action,
-                                            enabled = buttonsEnabled,
+                                            enabled = buttonsEnabled && action.enabled,
                                             singleLineMeasure = false,
                                             modifier = Modifier.fillMaxWidth(),
                                         )
@@ -571,7 +575,7 @@ internal fun OriginWorkflowStatusRow(
         isStopped -> {
             val doneNames = task.steps
                 .filter { it.state == StepState.DONE }
-                .map { it.name.ifBlank { it.id } }
+                .map { it.shownName.ifBlank { it.id } }
             if (doneNames.isNotEmpty()) {
                 YuyuStrings.tf("Finished %@ (workflow)", formatWorkflowStepNameList(doneNames))
             } else {
@@ -580,7 +584,7 @@ internal fun OriginWorkflowStatusRow(
         }
         heldStep != null -> {
             val idx = task.steps.indexOfFirst { it.id == heldStep.id }
-            val name = heldStep.name.ifBlank { heldStep.id }
+            val name = heldStep.shownName.ifBlank { heldStep.id }
             if (idx >= 0) {
                 YuyuStrings.tf("Step %1\$lld, “%2\$@”, has stopped", idx + 1, name)
             } else {
@@ -600,7 +604,7 @@ internal fun OriginWorkflowStatusRow(
                     "On step %1\$lld of %2\$lld: %3\$@",
                     activeIdx + 1,
                     task.steps.size,
-                    step.name.ifBlank { step.id },
+                    step.shownName.ifBlank { step.id },
                 )
             } else {
                 task.title.ifBlank { task.workflowName }

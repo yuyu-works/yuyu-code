@@ -675,7 +675,7 @@ import {
 } from './storage'
 import { sendsFile } from './sends'
 import { sideHandlers } from './host/side-handlers'
-import { fromThere, startTaskOnce } from './host/sent-once'
+import { createRoutineOnce, fromThere, startTaskOnce } from './host/sent-once'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
 import { UsageManager } from './usage/manager'
@@ -12355,7 +12355,8 @@ export class AgentHost {
         })
         return restored
       },
-      'market.rollBackSkill': ({ id }) => this.marketSkills.rollBackSkill(id, this.saveSkill),
+      'market.rollBackSkill': ({ id, updatedAt }) =>
+        this.marketSkills.rollBackSkill(id, this.saveSkill, updatedAt),
       'market.builtinSkills': () => this.marketSkills.builtinSkills(),
       'market.skillTerminal': () => this.skillTerminal.rows(),
       'market.setSkillTerminal': async ({ agentId, on }) => {
@@ -13374,7 +13375,7 @@ export class AgentHost {
       'sessions.takeReturned': ({ sessionId }, { portId }) =>
         sessions.takeReturned(sessionId, portId),
       'routines.list': () => routines.list(),
-      'routines.create': (draft) => routines.create(draft),
+      'routines.create': (draft) => createRoutineOnce(sessions.sends, routines, draft),
       'routines.update': ({ routineId, changes, shown }, { device }) =>
         routines.update(routineId, changes, undefined, shown, undefined, device),
       'routines.delete': ({ routineId }) => routines.delete(routineId),

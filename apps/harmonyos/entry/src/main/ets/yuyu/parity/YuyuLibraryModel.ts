@@ -1,7 +1,7 @@
 import type { ArtifactSummary, HostSummary, SessionSummary } from '../../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { MarketplaceInstalledItem, MarketplaceInstalledSummary } from '../../../../../../yuyu_kit/src/main/ets/model/MarketplaceModels';
 import type { ParsedSkillUpdateInfo } from '../../../../../../yuyu_kit/src/main/ets/model/MarketplaceRedesign';
-import { startedTaskSteps, workflowLocaleName, workflowStepName } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
+import { startedTaskSteps, stepSessionKey, workflowLocaleName, workflowStepName } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
 import type { PullRequestRef, TaskNeedSummary, TaskSummary, TaskViewSummary } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
 import { currentWorkflowStep } from '../../../../../../yuyu_kit/src/main/ets/model/WorkflowReturn';
 
@@ -179,7 +179,7 @@ function taskLine(host: HostSummary, task: TaskSummary, view: TaskViewSummary | 
   let pr: PullRequestRef | undefined;
   if (task.status === 'done') {
     for (const started of startedTaskSteps(task).slice().reverse()) {
-      if (started.sessionId) pr = sessions.get(host.id + '/' + started.sessionId)?.pr;
+      if (started.sessionId) pr = sessions.get(stepSessionKey(host.id, started.sessionId))?.pr;
       if (pr) break;
     }
   }

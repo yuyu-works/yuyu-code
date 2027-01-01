@@ -58,6 +58,7 @@ function desktop(t, cost = 'free', { beforeActivate, videoController, createMedi
   let panel;
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
     RemoteDesktopPanel: props => { panel = props; },
+    ...load('state/DesktopCursorPictures.ets', { ...kit }),
     ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
     ...kit, ...layout, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState, RemoteDesktopViewer,
     connection, HOST_NETWORK_COST_KEY: networkCostKey,

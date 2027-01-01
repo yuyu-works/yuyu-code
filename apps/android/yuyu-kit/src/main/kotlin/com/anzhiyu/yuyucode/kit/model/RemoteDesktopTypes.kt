@@ -366,6 +366,7 @@ data class RemoteDesktopCursorState(
     val y: Double,
     val visible: Boolean,
     val shape: String = "arrow",
+    val image: String? = null,
 )
 
 /** Keyboard modifier flags accepted by mouse and key input events. */

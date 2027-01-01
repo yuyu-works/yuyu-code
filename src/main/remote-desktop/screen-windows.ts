@@ -112,7 +112,12 @@ export class ScreenWindows {
 
   // Screen and main use different origins. Read only on takeover, after the
   // outgoing player stops, so a last click in the old window is honored.
-  async sound(sender: WebContents, hostId: string, value: boolean | null): Promise<boolean | null> {
+  async sound(
+    sender: WebContents,
+    hostId: string,
+    value: boolean | null,
+    mute = false,
+  ): Promise<boolean | null> {
     const state = this.deps.appState
     if (!state) return null
     const entry = this.byHost.get(hostId)
@@ -131,8 +136,9 @@ export class ScreenWindows {
       this.readers.set(sender, hosts)
     }
     const choices = state.get().desktopSound
-    if (value === null) return choices?.[hostId] === true
-    state.update({ desktopSound: { ...choices, [hostId]: value } })
+    const key = mute ? `mute:${hostId}` : hostId
+    if (value === null) return choices?.[key] === true
+    state.update({ desktopSound: { ...choices, [key]: value } })
     return value
   }
 
@@ -440,10 +446,10 @@ export function registerScreenWindowIpc(
     if (!hostId || (value !== null && !isRemoteDesktopQuality(value))) return null
     return screenWindows.quality(event.sender, hostId, value)
   })
-  handle('screen-window:sound', 2, ({ event }, id, value) => {
+  handle('screen-window:sound', 3, ({ event }, id, value, mute) => {
     const hostId = screenHostId(id)
     if (!hostId || (value !== null && typeof value !== 'boolean')) return null
-    return screenWindows.sound(event.sender, hostId, value)
+    return screenWindows.sound(event.sender, hostId, value, mute === true)
   })
   on('screen-window:sound-released', (event, id, requestId) => {
     const hostId = screenHostId(id)

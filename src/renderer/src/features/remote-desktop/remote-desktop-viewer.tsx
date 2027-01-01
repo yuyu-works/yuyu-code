@@ -109,6 +109,7 @@ import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error
 import { ShortcutAccess } from './shortcut-access'
 import { useSystemKeys } from './use-system-keys'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { MuteItem, MuteNotice } from './viewer-mute'
 import { ViewerSound } from './viewer-sound'
 import { useViewerBarFold } from './viewer-bar-fold'
 import { useViewerFullscreen } from './viewer-fullscreen'
@@ -350,6 +351,9 @@ export function RemoteDesktopViewer({
   }, [sound, canListen, listenDisabled])
   const reconnecting = phase === 'reconnecting' || phase === 'reconnecting-p2p'
   const mode = session?.mode ?? 'control'
+  const controls = phase === 'live' && mode === 'control'
+  useEffect(() => sound.control(controls), [sound, controls])
+  const offersMute = controls && !!speaker.canMute
   const quality = session?.quality ?? null
   const codec = session?.codec ?? (webCodecsAvailable ? 'h264' : 'jpeg')
   const displays = session?.displays ?? []
@@ -964,17 +968,20 @@ export function RemoteDesktopViewer({
       fullscreen.active,
       showShortcutAccess,
       Boolean(move),
+      offersMute,
     ].join('|'),
     privacyControl?.visible ?? false,
     canListen,
   )
   const hasMoreItems =
+    offersMute ||
     folded.includes('quality') ||
     folded.includes('shortcuts') ||
     (folded.includes('display') && displays.length > 1) ||
     folded.includes('readOnly') ||
     folded.includes('sound') ||
     folded.includes('privacy')
+  if (moreOpen && !hasMoreItems) setMoreOpen(false)
   const menuOpen = displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
   const barHidden = fullscreen.active && !fullscreen.barShown && !hudOpen && !menuOpen
   const moving = useRef(false)
@@ -1108,6 +1115,7 @@ export function RemoteDesktopViewer({
         <header
           ref={barRef}
           data-fold={folded.join(' ')}
+          data-more={offersMute || undefined}
           data-kettu-region="topbar"
           data-corner-head={fullscreen.active ? undefined : ''}
           className={cn('k-rd-header', !fullscreen.active && ['app-region-drag', SHEET_HEAD])}
@@ -1448,6 +1456,14 @@ export function RemoteDesktopViewer({
                     {audioStatus ?? t('viewer.listen')}
                   </DropdownMenuCheckboxItem>
                 )}
+                {offersMute && (
+                  <>
+                    {folded.includes('quality') && !folded.includes('shortcuts') && (
+                      <DropdownMenuSeparator />
+                    )}
+                    <MuteItem sound={sound} speaker={speaker} />
+                  </>
+                )}
                 {privacyControl?.visible && folded.includes('privacy') && (
                   <DropdownMenuCheckboxItem
                     checked={privacyControl.pressed}
@@ -1583,6 +1599,7 @@ export function RemoteDesktopViewer({
               </button>
             </div>
           )}
+          <MuteNotice sound={sound} speaker={speaker} />
           {privacyControl?.warning && (
             <div className="k-rd-banner" data-tone="warning" role="status">
               <span className="k-rd-banner__lead">

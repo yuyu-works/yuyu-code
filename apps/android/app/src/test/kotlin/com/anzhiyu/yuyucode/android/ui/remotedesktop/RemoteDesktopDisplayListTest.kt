@@ -202,6 +202,46 @@ class RemoteDesktopDisplayListTest {
     }
 
     @Test
+    fun anUnlistedScreenStaysWhenTheListComesBeforeThePictureOnReturn() = runTest {
+        for (binary in listOf(true, false)) {
+            val initial = listOf(main, side.copy(index = 1))
+            val channel = FakeHostChannel().handle("remoteDesktop.open") { _, _ -> buildJsonObject {
+                legacyOpen("rpc").forEach { (key, value) -> put(key, value) }
+                put("displays", displayTable(initial))
+                put("activeDisplayIndex", 1)
+            } }
+            val h = createHarness(binary, channel = channel)
+            val c = h.controller
+            try {
+                c.start()
+                runCurrent()
+                val stream = h.transport?.openedSessions?.single()
+                if (stream != null) bringToLive(stream, RemoteDesktopRouteKind.DIRECT,
+                    ready = sampleSessionReady(stream.viewerId).copy(displays = initial, activeDisplayIndex = 1))
+                frame(h, 1)
+                update(h, listOf(main), 1)
+                c.setLifecyclePaused(true)
+                c.detachSurfaceBlocking()
+                runCurrent()
+                c.setLifecyclePaused(false)
+                runCurrent()
+                assertTrue(c.uiState.value.coverPicture)
+                update(h, listOf(main), 1)
+                assertEquals(1, c.uiState.value.activeDisplayIndex)
+                c.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+                runCurrent()
+                if (stream != null) sendVideoPacket(stream, RemoteDesktopFrameKind.KEY, 3u, 1)
+                else legacyPacket(channel, RemoteDesktopFrameKind.KEY, 3, 1)
+                assertTrue(c.uiState.value.canControl)
+                assertEquals(1, c.uiState.value.activeDisplayIndex)
+                assertEquals(0, h.selections())
+            } finally {
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
     fun aLiveStatusListOnlyRulesOutLegacyFallbackAndNeverSelectsAStaleScreen() = runTest {
         for (binary in listOf(true, false)) {
             val reply = CompletableDeferred<Unit>()

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import { fileExportError, hostFilesCopy } from '../main/ets/yuyu/YuyuHostFilesText.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -434,15 +435,21 @@ function transfers() {
       ops.push('share:' + files[0].name);
       return store.sharing?.promise ?? !store.fail;
     },
-    saveLocalDeliverables: async (_, files) => {
+    saveLocalDeliverables: async (_, files, current) => {
       if (store.fail) throw new Error('write');
+      if (store.saving) {
+        const wait = store.saving;
+        store.saving = undefined;
+        await wait.promise;
+        if (current && !current()) return false;
+      }
       ops.push('save:' + files[0].name);
       return true;
     },
     openLocalDeliverable: async (_, file) => { ops.push('preview:' + file.name); },
   };
   const parts = {
-    ...kit, ...state, ...drafts, fileExportError, hostFilesCopy, projectFilesText, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
+    ...kit, ...state, ...drafts, friendlyErrorWords, fileExportError, hostFilesCopy, projectFilesText, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
     ...load('state/HostFileTransfer.ets', { ...kit, ...state, ...platform, hostFilesCopy }),
     scaledFont: n => n, LazyForEach() {}, MONO_FONT_FAMILY: 'mono', emptySecuritySnapshot: () => ({ locked: false }),
   };
@@ -1086,4 +1093,411 @@ test('project ZIP action requires a current online folder and cancels when leavi
   await settle();
   assert.deepEqual(f.cancelled, [f.pending[0].id]);
   assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+});
+
+test('auto-refresh with unchanged text (with or without version) does not interrupt an active save', async () => {
+  for (const version of ['v1', undefined]) {
+    const f = transfers();
+    f.store.readProjectFile = async (_, __, path) => ({ path, kind: 'text', text: 'hello', size: 5, version });
+    const page = f.preview();
+    await settle();
+    const download = page.exportFile('save');
+    await settle();
+    f.reply();
+    await settle();
+    // Quiet auto-refresh arrives mid-save with identical content -> must not disturb the save.
+    await page.reload(() => true, true);
+    f.reply();
+    await download;
+    assert.equal(page.exportError, '');
+    assert.ok(f.ops.includes('save:file.bin'));
+    page.aboutToDisappear();
+  }
+});
+
+test('auto-refresh with changed text during save stops cleanly, explains fileChanged, and allows Retry', async () => {
+  for (const phase of ['downloading', 'picker']) {
+    const f = transfers();
+    let currentContent = { path: 'sub/file.bin', kind: 'text', text: 'v1', size: 2, version: 'v1' };
+    f.store.readProjectFile = async () => ({ ...currentContent });
+    const page = f.preview();
+    await settle();
+    const pickerGate = phase === 'picker' ? Promise.withResolvers() : undefined;
+    if (pickerGate) f.store.saving = pickerGate;
+    const download = page.exportFile('save');
+    await settle();
+    f.reply();
+    await settle();
+    if (phase === 'picker') {
+      f.reply();
+      await settle();
+    }
+    // File changes on the computer and auto-refresh updates preview content mid-save.
+    currentContent = { path: 'sub/file.bin', kind: 'text', text: 'v2-updated', size: 10, version: 'v2' };
+    await page.reload(() => true, true);
+    if (phase === 'picker') pickerGate.resolve();
+    else f.reply();
+    await download;
+    assert.equal(page.exportError, 'fileChanged');
+    assert.ok(textOn(page).includes(fileExportError('en', 'fileChanged')));
+    assert.ok(!f.ops.includes('save:file.bin'));
+    const retry = retryButton(page);
+    assert.ok(retry, `Retry button must appear for phase=${phase}`);
+    retry.press();
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    assert.equal(page.exportError, '');
+    assert.ok(f.ops.includes('save:file.bin'));
+    page.aboutToDisappear();
+  }
+});
+
+test('leaving preview page during an active text save stops quietly with no error message', async () => {
+  const f = transfers();
+  f.store.readProjectFile = async (_, __, path) => ({ path, kind: 'text', text: 'hello', size: 5, version: 'v1' });
+  const page = f.preview();
+  await settle();
+  const download = page.exportFile('save');
+  await settle();
+  page.aboutToDisappear();
+  await download;
+  assert.equal(page.exportError, '');
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+});
+
+test('project file list failure offers Retry on initial load and keeps existing list when a refresh fails', async () => {
+  const f = transfers();
+  let reads = 0;
+  let shouldFail = true;
+  f.store.listProjectFiles = async () => {
+    reads++;
+    if (shouldFail) throw new Error('offline');
+    return { paths: ['sub/file.bin', 'README.md'], truncated: false };
+  };
+  const page = f.rows();
+  await settle();
+  assert.equal(reads, 1);
+  assert.equal(page.hasListing, false);
+  assert.ok(textOn(page).includes(page.errorText) && page.errorText.length > 0);
+  const initialRetry = retryButton(page);
+  assert.ok(initialRetry, 'initial error must offer Retry button');
+
+  // Tapping Retry reloads the current project directory and displays the list.
+  shouldFail = false;
+  initialRetry.press();
+  await settle();
+  assert.equal(reads, 2);
+  assert.equal(page.hasListing, true);
+  assert.equal(page.errorText, '');
+  assert.ok(textOn(page).includes('README.md'));
+
+  // A subsequent manual refresh failure keeps the existing list visible alongside an inline Retry banner.
+  shouldFail = true;
+  await page.reload();
+  await settle();
+  assert.equal(reads, 3);
+  assert.equal(page.hasListing, true);
+  assert.ok(page.errorText.length > 0);
+  const shown = textOn(page);
+  assert.ok(shown.includes('README.md'), 'existing file list must remain visible on refresh failure');
+  assert.ok(shown.includes(page.errorText), 'refresh error must still be shown');
+  const refreshRetry = retryButton(page);
+  assert.ok(refreshRetry, 'inline refresh error must offer Retry');
+
+  // Tapping inline Retry recovers and clears the error.
+  shouldFail = false;
+  refreshRetry.press();
+  await settle();
+  assert.equal(reads, 4);
+  assert.equal(page.errorText, '');
+  assert.ok(textOn(page).includes('README.md'));
+  page.aboutToDisappear();
+});
+
+test('HostFilesPage offers Retry on failed directory read and failed file read, re-reads same target, and disables Retry offline', async () => {
+  // 1. Directory read fails -> shows Retry, disabled offline, re-reads same directory online.
+  {
+    const dirCalls = [];
+    let failSub = true;
+    let online = true;
+    const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+      ...kit, HostFilesState, hostFilesCopy, fileExportError, scaledFont: n => n,
+      ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
+      LazyForEach(source, draw) { for (let i = 0; i < source.totalCount(); i++) draw(source.getData(i)); },
+    });
+    const client = new HostSessions('mac', 'Mac', async raw => {
+      const { id, method, params } = JSON.parse(raw);
+      if (method === 'fs.roots') {
+        client.receive({ type: 'response', id, result: { home: '/p', sep: '/', roots: [] } });
+        return;
+      }
+      if (method === 'fs.listDir') {
+        dirCalls.push(params.path);
+        if (params.path === '/p/sub' && failSub) {
+          client.receive({ type: 'error', id, error: { code: 'timeout', message: 'timeout' } });
+          return;
+        }
+        const entries = params.path === '/p'
+          ? [{ path: '/p/sub', name: 'sub', kind: 'dir', readable: true }]
+          : [{ path: '/p/sub/readme.md', name: 'readme.md', kind: 'file', readable: true, size: 10 }];
+        client.receive({ type: 'response', id, result: { path: params.path, entries, truncated: false } });
+      }
+    }, () => {});
+    const store = {
+      requireHostClient: () => client, hostConnectionGeneration: () => 1, hostOnline: () => online,
+      onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }),
+      projectsForHost: () => [], textSizeIndex: 2,
+    };
+    const page = open(HostFilesPage, { hostId: 'mac', store, palette: {}, strings: { language: 'en' } });
+    await settle();
+    await page.files.list('/p/sub');
+    await settle();
+    assert.ok(page.errorText().length > 0);
+    assert.ok(retryButton(page), 'directory read failure must offer Retry');
+
+    online = false;
+    assert.equal(retryButton(page), undefined, 'Retry must be disabled when offline');
+
+    online = true;
+    failSub = false;
+    retryButton(page).press();
+    await settle();
+    assert.deepEqual(dirCalls, ['/p', '/p/sub', '/p/sub']);
+    assert.equal(page.errorText(), '');
+    assert.match(textOn(page), /readme.md/);
+    page.aboutToDisappear();
+  }
+
+  // 2. File read (edit) fails with timeout -> shows Retry, disabled offline, re-reads same file online.
+  {
+    const readPaths = [];
+    let failRead = true;
+    let online = true;
+    const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+      ...kit, HostFilesState, hostFilesCopy, fileExportError, scaledFont: n => n,
+      ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
+      LazyForEach(source, draw) { for (let i = 0; i < source.totalCount(); i++) draw(source.getData(i)); },
+    });
+    const client = new HostSessions('mac', 'Mac', async raw => {
+      const { id, method, params } = JSON.parse(raw);
+      if (method === 'fs.roots') {
+        client.receive({ type: 'response', id, result: { home: '/p', sep: '/', roots: [] } });
+        return;
+      }
+      if (method === 'fs.listDir') {
+        client.receive({ type: 'response', id, result: { path: '/p', entries: [
+          { path: '/p/notes.txt', name: 'notes.txt', kind: 'file', readable: true, writable: true, size: 5 },
+        ], truncated: false } });
+        return;
+      }
+      if (method === 'fs.read') {
+        readPaths.push(params.path);
+        if (failRead) {
+          client.receive({ type: 'error', id, error: { code: 'timeout', message: 'timeout' } });
+          return;
+        }
+        client.receive({ type: 'response', id, result: {
+          path: '/p/notes.txt', kind: 'text', text: 'hello', version: 'v1', editable: true,
+        } });
+      }
+    }, () => {});
+    const store = {
+      requireHostClient: () => client, hostConnectionGeneration: () => 1, hostOnline: () => online,
+      onHostConnectionChange: () => () => {}, hostById: () => ({ platform: 'darwin' }),
+      projectsForHost: () => [], textSizeIndex: 2,
+    };
+    const page = open(HostFilesPage, { hostId: 'mac', store, palette: {}, strings: { language: 'en' } });
+    await settle();
+    await page.edit(page.files.entries[0]);
+    await settle();
+    assert.ok(page.errorText().length > 0);
+    assert.ok(retryButton(page), 'file read failure must offer Retry');
+
+    online = false;
+    assert.equal(retryButton(page), undefined, 'file Retry must be disabled when offline');
+
+    online = true;
+    failRead = false;
+    retryButton(page).press();
+    await settle();
+    assert.deepEqual(readPaths, ['/p/notes.txt', '/p/notes.txt']);
+    assert.equal(page.editing, true);
+    page.aboutToDisappear();
+  }
+
+  // 3. Host file download/preview timeout -> shows Retry, disabled offline, re-reads same file at offset 0.
+  {
+    const f = transfers();
+    const page = f.host();
+    await settle();
+    const task = page.download(page.files.entries[0], 'preview');
+    await settle();
+    f.client.receive({ type: 'error', id: f.pending[0].id, error: { code: 'timeout', message: 'timeout' } });
+    await task;
+    assert.equal(page.errorText(), fileExportError('en', 'timeout'));
+    assert.ok(retryButton(page), 'timeout download failure must offer Retry');
+
+    f.store.hostOnline = () => false;
+    assert.equal(retryButton(page), undefined, 'download Retry must be disabled offline');
+
+    f.store.hostOnline = () => true;
+    retryButton(page).press();
+    await settle();
+    assert.equal(f.pending.length, 2);
+    assert.equal(f.pending[1].params.path, '/p/file.bin');
+    assert.equal(f.pending[1].params.offset, 0);
+    f.reply({ size: 3 });
+    await settle();
+    assert.ok(f.ops.includes('preview:file.bin'));
+    page.aboutToDisappear();
+  }
+});
+
+test('FilesPage and FilePreviewPage disable Retry buttons while offline', async () => {
+  // FilesPage inline refresh failure Retry disabled offline.
+  {
+    const f = transfers();
+    const page = f.rows();
+    await settle();
+    f.store.listProjectFiles = async () => { throw new Error('timeout'); };
+    await page.reload();
+    await settle();
+    assert.ok(retryButton(page), 'inline refresh error offers Retry while online');
+    f.store.hostOnline = () => false;
+    assert.equal(retryButton(page), undefined, 'inline refresh Retry disabled while offline');
+    page.aboutToDisappear();
+  }
+
+  // FilePreviewPage read failure Retry disabled offline.
+  {
+    const f = transfers();
+    f.store.readProjectFile = async () => { throw new Error('timeout'); };
+    const page = f.preview();
+    await settle();
+    assert.ok(retryButton(page), 'file preview read error offers Retry while online');
+    f.store.hostOnline = () => false;
+    assert.equal(retryButton(page), undefined, 'file preview Retry disabled while offline');
+    page.aboutToDisappear();
+  }
+});
+
+
+test('tapping an unreadable host file after a failed download shows only forbidden with no Retry', async () => {
+  const pending = [];
+  let failOpen = false;
+  const fileIo = {
+    OpenMode: { CREATE: 1, WRITE_ONLY: 2 },
+    mkdir: async () => { if (failOpen) throw new Error('disk full'); },
+    open: async () => ({ fd: 3 }),
+    write: async (_, data) => data.byteLength,
+    fsync: async () => {},
+    close: async () => {},
+    stat: async () => ({ size: 0 }),
+    unlink: async () => {},
+    rmdir: async () => {},
+  };
+  const client = new HostSessions('mac', 'Mac', async (raw, upload, response, guard, mode, gate, chunk) => {
+    const { id, method } = JSON.parse(raw);
+    if (method === 'file.read') {
+      pending.push({ id, method, guard, mode, chunk });
+      return;
+    }
+    const result = method === 'fs.roots'
+      ? { home: '/p', sep: '/', roots: [] }
+      : {
+          path: '/p',
+          entries: [
+            { path: '/p/a.bin', name: 'a.bin', kind: 'file', size: 5, readable: true },
+            { path: '/p/secret.bin', name: 'secret.bin', kind: 'file', size: 5, readable: false },
+          ],
+        };
+    client.receive({ type: 'response', id, result });
+  }, () => {});
+  const store = {
+    requireHostClient: () => client,
+    hostConnectionGeneration: () => 1,
+    hostOnline: () => true,
+    onHostConnectionChange: () => () => {},
+    hostById: () => ({ platform: 'darwin' }),
+    projectsForHost: () => [],
+    hostWriteGuard: () => () => true,
+    textSizeIndex: 2,
+    fileDraftRevision: 1,
+  };
+  const platform = {
+    fileIo,
+    util: { generateRandomUUID: () => 'id' },
+    shareLocalDeliverables: async () => true,
+    saveLocalDeliverables: async () => true,
+    openLocalDeliverable: async () => {},
+  };
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    ...kit, ...state, ...drafts, friendlyErrorWords, fileExportError, hostFilesCopy,
+    ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
+    ...load('state/HostFileTransfer.ets', { ...kit, ...state, ...platform, hostFilesCopy }),
+    scaledFont: n => n,
+    LazyForEach(source, draw) {
+      for (let i = 0; i < source.totalCount(); i++) draw(source.getData(i));
+    },
+  });
+  const page = open(HostFilesPage, {
+    hostId: 'mac', store, palette: {}, strings: { language: 'en' },
+    getUIContext: () => ({ getHostContext: () => ({ tempDir: '/temp' }) }),
+  });
+  await settle();
+
+  // 1. Download a.bin fails with timeout -> shows timeout error and Retry button.
+  controls(page).find(c => c.label.includes('a.bin')).press();
+  await settle();
+  assert.equal(pending.length, 1);
+  client.receive({ type: 'error', id: pending[0].id, error: { code: 'timeout', message: 'timeout' } });
+  await settle();
+  assert.equal(page.errorText(), fileExportError('en', 'timeout'));
+  assert.ok(retryButton(page), 'failed download must show Retry');
+
+  // 2. Tap unreadable secret.bin -> shows only forbidden, no Retry button.
+  controls(page).find(c => c.label.includes('secret.bin')).press();
+  await settle();
+  assert.equal(page.errorText(), hostFilesCopy('en').hostForbidden);
+  assert.ok(textOn(page).includes(hostFilesCopy('en').hostForbidden));
+  assert.equal(retryButton(page), undefined, 'forbidden error must not keep prior download Retry');
+  page.strings = { language: 'zh-CN' };
+  assert.ok(textOn(page).includes(hostFilesCopy('zh-CN').hostForbidden));
+  assert.equal(controls(page).find(b => b.label === '重试'), undefined);
+  page.strings = { language: 'en' };
+
+  // 3. A subsequent pre-download failure (localWrite) must not inherit stale files.error into Retry.
+  failOpen = true;
+  await page.download(page.files.entries[0], 'preview');
+  await settle();
+  assert.equal(page.errorText(), fileExportError('en', 'localWrite'));
+  assert.equal(retryButton(page), undefined, 'localWrite must not inherit stale timeout Retry');
+
+  // 4. download() catch fallback clears retryAction and shows offline without Retry.
+  failOpen = false;
+  const second = page.download(page.files.entries[0], 'preview');
+  await settle();
+  assert.equal(pending.length, 2);
+  client.receive({ type: 'error', id: pending[1].id, error: { code: 'timeout', message: 'timeout' } });
+  await second;
+  assert.ok(retryButton(page));
+  const savedUiContext = page.getUIContext;
+  page.getUIContext = () => { throw new Error('no context'); };
+  await page.download(page.files.entries[0], 'preview');
+  page.getUIContext = savedUiContext;
+  assert.equal(page.errorText(), load('theme/HostAdminStrings.ets').hostAdminStrings('en').hostOfflineNotice);
+  assert.equal(retryButton(page), undefined, 'download catch must not keep Retry');
+
+  // 5. draftOwnerChanged() -> openHost() clears localError and retryAction immediately.
+  page.localError = 'forbidden';
+  page.retryAction = () => {};
+  store.fileDraftRevision = 2;
+  page.draftOwnerChanged();
+  assert.equal(page.localError, '');
+  assert.equal(page.retryAction, undefined);
+
+  page.aboutToDisappear();
 });

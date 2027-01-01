@@ -124,11 +124,13 @@ import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionsSnapshot
 import com.anzhiyu.yuyucode.android.widget.WidgetSnapshotStore
 import com.anzhiyu.yuyucode.android.widget.buildWidgetPlanHostInput
+import com.anzhiyu.yuyucode.android.ui.bots.BotRenameStore
 import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
 import com.anzhiyu.yuyucode.android.ui.newsession.AndroidNewSessionAttachmentStorage
 import com.anzhiyu.yuyucode.android.ui.session.ThreadMediaCache
 import com.anzhiyu.yuyucode.android.widget.carryInvalidations
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionDrafts
+import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineCreation
 import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineTextDrafts
 import com.anzhiyu.yuyucode.android.widget.resolveWidgetRequest
 import com.anzhiyu.yuyucode.kit.account.AccountAvatarStore
@@ -196,6 +198,7 @@ import com.anzhiyu.yuyucode.kit.model.ProviderImportLink
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.PlanLimitDisplayMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopImageFiles
+import com.anzhiyu.yuyucode.kit.model.RoutineDraft
 import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
@@ -420,6 +423,7 @@ class AppModel(val context: Context) {
         isHostOnline = { hostId -> hostModels[hostId]?.isOnline == true },
         saveState = { key, state -> saveGenUiDraftState(key, state) },
     )
+    internal val botRename = BotRenameStore()
     private val prefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
         .also(ReadingStore::bind)
     internal val newSessionWorkspaces = NewSessionWorkspaces(
@@ -541,6 +545,13 @@ class AppModel(val context: Context) {
 
     val drafts: DraftStore get() = activeScope.drafts
     internal val routineDrafts: RoutineTextDrafts get() = activeScope.routineDrafts
+
+    /** Sends a new routine, which goes on when its page is left. [state] is what the page showed. */
+    internal fun createRoutine(host: HostModel, draft: RoutineDraft, state: HostUiState, last: RoutineCreation?) =
+        RoutineCreation.start(
+            scope, routineDrafts, host.client, draft, state,
+            known = requests.state.value.routinesByHost[host.id]?.mapTo(HashSet()) { it.id }, last = last,
+        )
     internal val newSessionDrafts: NewSessionDrafts get() = activeScope.newSessionDrafts
     /** What waits for a Bot on the server in use. It stays with that server when another takes its place. */
     val pendingBotShares: PendingBotShareStore get() = activeScope.pendingBotShares
@@ -815,6 +826,7 @@ class AppModel(val context: Context) {
             ThreadMediaCache.forCacheDir(activeScope.layout.cacheRoot).prune()
         }
         scope.launch(Dispatchers.IO) { RemoteDesktopImageFiles(activeScope.layout.cacheRoot).sweep() }
+        scope.launch(Dispatchers.IO) { sweepFileCopies(activeScope.layout.cacheRoot) }
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()
@@ -1524,6 +1536,7 @@ class AppModel(val context: Context) {
                     subscriptionAlerts?.syncLogin(subscriptionLogin())
                     externalPairing.invalidateSession()
                     val transition = PreSignInLocalState.evaluateAccountTransition(status, lastSettledAccountId)
+                    targetScope.newSessionDrafts.selectAccount(transition, targetScope.knownHostStore)
                     if (transition.ignoreTransitional) {
                         if (!initialized) {
                             applyRegionsActive()
@@ -1535,6 +1548,7 @@ class AppModel(val context: Context) {
                     }
                     if (transition.notifyAccountChanged) {
                         targetScope.clearRoutineDrafts()
+                        botRename.clearAll()
                     }
                     val signedIn = status is AccountStatus.SignedIn
                     val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
@@ -1580,6 +1594,16 @@ class AppModel(val context: Context) {
                             AccountAvatarRegistry.syncForAccount(accountId = accountId, rawUrl = avatarUrl)
                         }
                     }
+            }
+            launch {
+                initialRegionsReady.await()
+                targetScope.knownHostStore.readout.collect { readout ->
+                    if (activeScope === targetScope && readout.complete) {
+                        val drafts = targetScope.newSessionDrafts
+                        val transition = PreSignInLocalState.evaluateAccountTransition(targetScope.account.status.value, drafts.accountId)
+                        if (!transition.notifyAccountChanged) drafts.selectAccount(transition, targetScope.knownHostStore)
+                    }
+                }
             }
             launch {
                 initialRegionsReady.await()
@@ -1914,6 +1938,7 @@ class AppModel(val context: Context) {
         } else {
             previousScope.clearRoutineDrafts()
             genUiDrafts.clearAll()
+            botRename.clearAll()
         }
         notifications.retainTypedAnswers(emptySet())
         previousScope.account.endVoice()
@@ -2078,6 +2103,7 @@ class AppModel(val context: Context) {
                 genUiDrafts.removeHost(id)
             }
             hostModels.remove(id)?.let {
+                botRename.clearHost(it)
                 it.stopSavingCache()
                 it.stop()
             }
@@ -3490,11 +3516,13 @@ class AppModel(val context: Context) {
         subscriptionAlerts?.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
         genUiDrafts.removeHost(hostId)
+        hostModels[hostId]?.let(botRename::clearHost)
     }
 
     /** Clears pending shares targeting a deleted or migrated Bot. */
     fun onHostBotRemoved(hostId: String, botId: String) {
         pendingBotShareDispatcher.removeBot(hostId, botId)
+        hostModels[hostId]?.let { botRename.clearBot(it, botId) }
     }
 
     /** Prunes pending shares for Bots no longer present after a full Bot sync. */
@@ -4541,6 +4569,7 @@ class AppModel(val context: Context) {
         clearLiveUpdateStateForHost(hostId)
         notifications.removeHost(hostId)
         hostModels.remove(hostId)?.let {
+            botRename.clearHost(it)
             it.stopSavingCache()
             it.stopSavingDrafts()
             it.stop()

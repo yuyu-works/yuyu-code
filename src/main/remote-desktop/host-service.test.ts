@@ -54,6 +54,7 @@ import {
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
+import { clipboardParts } from '@shared/remote-desktop-clipboard'
 import { InputCopies } from '@shared/remote-desktop-copies'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { DataLaneRouter } from '../../remote-host/data-lane'
@@ -667,6 +668,17 @@ describe('what the owner did to a viewer whose line broke', () => {
     expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: [] })
     bridge.state.capabilities = ['audio.capture']
     expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: ['audio.listen'] })
+  })
+
+  it('output mute requires both capabilities in open', async () => {
+    const { service, bridge, rpc } = setupOwner()
+    onTestFinished(() => service.dispose())
+    bridge.state.capabilities = ['audio.mute']
+    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: [] })
+    bridge.state.capabilities = ['audio.capture', 'audio.mute']
+    expect(await rpc({ mode: 'view' })).toMatchObject({
+      capabilities: ['audio.listen', 'audio.mute'],
+    })
   })
 
   const refusal = {
@@ -1862,6 +1874,10 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     let pluginSocket: net.Socket | null = null
     const controls = new Map<string, number>()
     const taps: number[] = []
+    const mute: boolean[] = []
+    let verifyingLoopback = false
+    let crash = () => {}
+    let report: (state: string) => void = () => {}
     const cancelled: number[] = []
     const videos = new Map<string, number>()
     const keys: [number, string, string][] = []
@@ -1899,7 +1915,16 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       return {
         write: (line: string) => {
           const msg = JSON.parse(line.trim()) as Record<string, unknown>
+          if (msg.type === 'rd.audio.mute') {
+            mute.push(msg.on as boolean)
+            report(msg.on && !verifyingLoopback ? 'on' : 'off')
+          }
           if (msg.type === 'kettu.handshake') {
+            crash = () => {
+              pluginSocket?.destroy()
+              for (const listener of exitListeners) listener(1, null)
+            }
+            report = (state) => emitStdout({ type: 'rd.audio.mute.state', state })
             expect(msg.protocolVersion).toBe(REMOTE_DESKTOP_IPC_PROTOCOL_VERSION)
             const sb = msg.streamBus as {
               socketPath: string
@@ -2015,7 +2040,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
         socketPathFromHandshake,
       }
     }
-    const connect = async (viewerId: string, channel: string) => {
+    const connect = async (viewerId: string, channel: string, mode = 'view', replaces?: string) => {
       const { client, host } = createMemoryPortPair()
       const messages: unknown[] = []
       const ack = new Promise<unknown>((resolve) =>
@@ -2027,14 +2052,219 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       service.connectDataLanePort(
         { deviceId: '6'.repeat(32), deviceName: 'Reader', via: 'direct', role: 'owner' },
         channel,
-        { viewerId, mode: 'view', v: 1 },
+        { viewerId, mode, v: 1, replaces },
         host as never,
       )
       expect(await ack).toMatchObject({ ok: true })
       return { client, messages }
     }
-    return { service, open, send, videoPacket, keys, taps, videos, cancelled, connect }
+    return {
+      service,
+      open,
+      send,
+      videoPacket,
+      keys,
+      taps,
+      videos,
+      cancelled,
+      connect,
+      mute,
+      verifyLoopback: () => {
+        verifyingLoopback = true
+      },
+      report: (s: string) => report(s),
+      crash: () => crash(),
+    }
   }
+
+  async function muteHost(capabilities = ['audio.capture', 'audio.mute'], hold = false) {
+    const h = await socketHost(capabilities, hold)
+    const viewer = async (id: string, mode = 'control', replaces?: string) => {
+      const control = await h.connect(id, 'rd/control', mode, replaces)
+      await h.connect(id, 'rd/video')
+      const messages = () =>
+        control.messages.flatMap((msg) => {
+          const item = msg as { type: string; data: Uint8Array }
+          if (item.type !== 'lane.data') return []
+          const decoded = new RemoteDesktopControlDecoder().push(item.data)
+          return decoded.ok ? (decoded.messages as { type: string; state?: string }[]) : []
+        })
+      return {
+        ready: messages().find((m) => m.type === 'session.ready'),
+        states: () => messages().filter((m) => m.type === 'audio.mute.state'),
+        request: (on: unknown) =>
+          control.client.send({
+            type: 'lane.data',
+            data: encodeRemoteDesktopControlMessage({ type: 'audio.mute', on }),
+          }),
+        listen: () => h.connect(id, 'rd/audio'),
+        close: () => control.client.close(),
+      }
+    }
+    return { ...h, viewer }
+  }
+
+  it('output mute requires listening and control and broadcasts local takeover', async () => {
+    const h = await muteHost()
+    const owner = await h.viewer('speaker')
+    const reader = await h.viewer('reader', 'view')
+    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen', 'audio.mute'] })
+    owner.request(true)
+    expect(owner.states().at(-1)).toMatchObject({ denied: true, requested: false })
+    await reader.listen()
+    reader.request(true)
+    expect(reader.states().at(-1)).toMatchObject({ denied: true, requested: false })
+    await owner.listen()
+    owner.request('true')
+    expect(h.mute).toEqual([])
+    owner.request(true)
+    await vi.waitFor(() => expect(h.mute).toEqual([true]))
+    expect(owner.states().at(-1)).toMatchObject({ state: 'on', requested: true })
+    expect(reader.states().at(-1)).toMatchObject({ state: 'on', requested: false })
+    h.report('unknown')
+    expect(owner.states().at(-1)).toMatchObject({ state: 'on' })
+    h.report('local')
+    expect(reader.states().at(-1)).toMatchObject({ state: 'local', requested: false })
+    expect(owner.states().at(-1)).toMatchObject({ state: 'local', requested: false })
+    owner.request(false)
+    expect(h.mute).toEqual([true])
+    owner.request(true)
+    expect(h.mute).toEqual([true, true])
+    h.report('unsupported')
+    expect(owner.states().at(-1)).toMatchObject({ state: 'unsupported', requested: false })
+  })
+
+  it.each(['listen', 'demote', 'close', 'off'])(
+    'output mute ends on %s while another viewer listens',
+    async (end) => {
+      const h = await muteHost()
+      const owner = await h.viewer('speaker')
+      const other = await h.viewer('reader', 'view')
+      const sound = await owner.listen()
+      await other.listen()
+      owner.request(true)
+      await vi.waitFor(() => expect(h.mute).toEqual([true]))
+      if (end === 'listen') sound.client.close()
+      if (end === 'demote') await h.service.demoteActiveControllerToReadOnly()
+      if (end === 'close') owner.close()
+      if (end === 'off') owner.request(false)
+      await vi.waitFor(() => expect(h.mute).toEqual([true, false]))
+      expect(other.states().at(-1)).toMatchObject({ state: 'off', requested: false })
+    },
+  )
+
+  it.each(['on', 'unsupported', 'off', 'demote', 'close', 'listen'])(
+    'output mute stays requested through quiet loopback trials until %s',
+    async (end) => {
+      const h = await muteHost()
+      h.verifyLoopback()
+      const owner = await h.viewer('speaker')
+      const reader = await h.viewer('reader', 'view')
+      const audio = await owner.listen()
+      await reader.listen()
+      owner.request(true)
+      await vi.waitFor(() => expect(h.mute).toEqual([true]))
+      h.report('off')
+      expect(owner.states().every((msg) => msg.state === 'off')).toBe(true)
+      expect(owner.states().at(-1)).toMatchObject({ state: 'off', requested: true })
+      expect(reader.states().at(-1)).toMatchObject({ state: 'off', requested: false })
+      if (end === 'on' || end === 'unsupported') {
+        h.report(end)
+        expect(owner.states().at(-1)).toMatchObject({ state: end, requested: end === 'on' })
+        expect(reader.states().at(-1)).toMatchObject({ state: end, requested: false })
+        expect(h.mute).toEqual([true])
+        return
+      }
+      if (end === 'off') owner.request(false)
+      if (end === 'demote') await h.service.demoteActiveControllerToReadOnly()
+      if (end === 'close') owner.close()
+      if (end === 'listen') audio.client.close()
+      await vi.waitFor(() => expect(h.mute).toEqual([true, false]))
+      expect(reader.states().at(-1)).toMatchObject({ state: 'off', requested: false })
+    },
+  )
+
+  it('output mute waits for the tap and cancels a pending request on demotion', async () => {
+    const h = await muteHost(undefined, true)
+    const owner = await h.viewer('pending')
+    await owner.listen()
+    owner.request(true)
+    await vi.waitFor(() => expect(h.taps.length).toBe(1))
+    expect(h.mute).toEqual([])
+    await h.service.demoteActiveControllerToReadOnly()
+    h.send(
+      PluginStreamFrameType.ACK,
+      h.taps[0]!,
+      encodeAckPayload({ ok: true, initWindow: 262144 }),
+    )
+    expect(owner.states().at(-1)).toMatchObject({ requested: false })
+    expect(h.mute).toEqual([])
+  })
+
+  it('output mute is not advertised or sent to an older helper', async () => {
+    const h = await muteHost(['audio.capture'])
+    const owner = await h.viewer('old')
+    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen'] })
+    await owner.listen()
+    owner.request(true)
+    expect(owner.states().at(-1)).toMatchObject({ state: 'unsupported', requested: false })
+    expect(h.mute).toEqual([])
+  })
+
+  it.each(['exit', 'disconnectAll'])(
+    'output mute reopens once for the same controller listening after helper restart (%s)',
+    async (reason) => {
+      const h = await muteHost()
+      const other = await h.viewer('reader', 'view')
+      await other.listen()
+      const owner = await h.viewer('before')
+      await owner.listen()
+      owner.request(true)
+      await vi.waitFor(() => expect(h.mute).toEqual([true]))
+      if (reason === 'exit') h.crash()
+      else await h.service.disconnectAll('plugin_stopped')
+      const next = await h.viewer('after', 'control', 'before')
+      expect(h.mute.filter(Boolean)).toHaveLength(1)
+      await next.listen()
+      await vi.waitFor(() => expect(h.mute.filter(Boolean)).toHaveLength(2))
+      expect(next.states().at(-1)).toMatchObject({ state: 'on', requested: true })
+    },
+  )
+
+  it('output mute never follows a normal replacement or a withdrawn request', async () => {
+    for (const action of ['disconnect', 'cancel', 'local']) {
+      const h = await muteHost()
+      const owner = await h.viewer('before')
+      await owner.listen()
+      owner.request(true)
+      await vi.waitFor(() => expect(h.mute).toEqual([true]))
+      if (action === 'disconnect') owner.close()
+      else {
+        if (action === 'cancel') owner.request(false)
+        else h.report('local')
+        h.crash()
+      }
+      const next = await h.viewer('after', 'control', 'before')
+      await next.listen()
+      await vi.waitFor(() => expect(h.taps).toHaveLength(2))
+      expect(h.mute.filter(Boolean)).toHaveLength(1)
+      expect(next.states().at(-1)).toMatchObject({ requested: false })
+    }
+  })
+
+  it('output mute cannot resume later if a returning viewer did not listen', async () => {
+    const h = await muteHost()
+    const owner = await h.viewer('before')
+    await owner.listen()
+    owner.request(true)
+    await vi.waitFor(() => expect(h.mute).toEqual([true]))
+    h.crash()
+    const abandoned = await h.viewer('abandoned', 'control', 'before')
+    abandoned.close()
+    const next = await h.viewer('after', 'control', 'before')
+    await next.listen()
+    expect(next.states().at(-1)).toMatchObject({ requested: false })
+  })
 
   it('cancels a pending native audio open before its ack without retiring the next listener', async () => {
     const { connect, send, taps, cancelled, videos, videoPacket } = await socketHost(
@@ -9068,6 +9298,7 @@ describe('media controls on the video port', () => {
         if (seq === 6) presses++
         expect(click()).toBe(++presses)
       }
+      expect(seen).toEqual([2, 4, 6, 8])
     } finally {
       viewer.close()
       media.close()
@@ -9709,6 +9940,49 @@ describe('media controls on the video port', () => {
     expect(t.inputs()).toHaveLength(256)
   })
 
+  it('delivers the whole pointer path when switching routes', async () => {
+    const at = (x: number) => ({ kind: 'mouseMove', x, y: 0.5 })
+    const by = (dx: number, dy = 0) => ({ kind: 'mouseMoveRel', dx, dy })
+    const key = { ...enter, code: 'KeyA' }
+    for (const [moves, expected] of [
+      [
+        [at(0.1), at(0.2), by(3, 1), by(5, -4), key],
+        [at(0.2), by(8, -3), key],
+      ],
+      [
+        [by(3), at(0.1), by(5)],
+        [by(3), at(0.1), by(5)],
+      ],
+      [
+        [by(9_000, -2), by(1_000, -2), by(1, -2), by(2, -2)],
+        [by(10_000, -4), by(3, -4)],
+      ],
+      [
+        [by(1, -9_999), by(1, -2)],
+        [by(1, -9_999), by(1, -2)],
+      ],
+    ]) {
+      const t = await switchRoute()
+      for (const event of moves!) t.send({ type: 'input', event })
+      t.handle.emitVideo(picture('jpeg', 2))
+      t.confirm(2)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual(expected)
+    }
+  })
+
+  it('keeps every relative move that comes after the switch is confirmed', async () => {
+    const t = await switchRoute()
+    t.send(pastePart)
+    await t.startPaste()
+    for (const dx of [3, 5]) t.send({ type: 'input', event: { kind: 'mouseMoveRel', dx, dy: 0 } })
+    await t.finishPaste()
+    expect(t.inputs().slice(1)).toEqual([
+      { kind: 'mouseMoveRel', dx: 3, dy: 0 },
+      { kind: 'mouseMoveRel', dx: 5, dy: 0 },
+    ])
+  })
+
   it('delivers keys in order when switching routes (8)', async () => {
     const t = await switchRoute()
     const before = t.releases()
@@ -10037,6 +10311,77 @@ describe('media controls on the video port', () => {
     expect(t.write).not.toHaveBeenCalled()
     expect(t.inputs()).toEqual([up, end, { ...enter, code: 'KeyB' }])
     expect(t.releases()).toBe(releases + 1)
+  })
+
+  it('delivers keys in order when switching routes (23)', async () => {
+    const t = await switchRoute()
+    const text = 'x'.repeat(1_000_000)
+    for (const part of clipboardParts(1, text)) t.send({ ...part })
+    t.send(shortcut)
+    t.key('Enter')
+    await t.startPaste()
+    await t.finishPaste()
+    expect(t.write).toHaveBeenCalledExactlyOnceWith(text, expect.any(AbortSignal))
+    expect(t.keys()).toEqual(['KeyV', 'Enter'])
+  })
+
+  it('delivers keys in order when switching routes (24)', async () => {
+    const t = await switchRoute()
+    t.handle.emitVideo(picture('jpeg', 2))
+    t.confirm(2)
+    for (const code of [
+      'display_asleep',
+      'no_active_display',
+      'permission_lost',
+      'capture_failed',
+    ] as const) {
+      t.send({ type: 'input', event: { ...enter, action: 'down' } })
+      t.handle.emitControl({ type: 'notice', code, message: '' })
+      await vi.advanceTimersByTimeAsync(0)
+      if (code === 'display_asleep')
+        t.handle.emitControl({ type: 'capture.resumed', seq: 3, locked: false })
+      t.send({ type: 'input', event: { ...enter, action: 'up' } })
+    }
+    expect(t.inputs()).toEqual(
+      Array(4)
+        .fill([
+          { ...enter, action: 'down' },
+          { ...enter, action: 'up' },
+        ])
+        .flat(),
+    )
+  })
+
+  it('delivers keys in order when switching routes (25)', async () => {
+    const t = await switchRoute()
+    t.send(pastePart)
+    t.key('Enter')
+    await t.startPaste()
+    t.send({ type: 'session.selectDisplay', displayIndex: 1 })
+    t.restart(3, 1)
+    t.confirm(3)
+    await t.finishPaste()
+    expect(t.inputs()).toEqual([])
+    t.key('KeyB')
+    expect(t.keys()).toEqual(['KeyB'])
+  })
+
+  it('delivers keys in order when switching routes (26)', async () => {
+    const by = (dx: number) => ({ kind: 'mouseMoveRel', dx, dy: 0 })
+    for (const moves of [[3], [1, 2]]) {
+      const t = await switchRoute()
+      for (const dx of moves) t.send({ type: 'input', event: by(dx) })
+      t.send({ type: 'clipboard.target', id: 3 })
+      t.send({ type: 'input', event: by(5) })
+      expect(t.inputs()).toEqual([])
+      t.handle.emitVideo(picture('jpeg', 2))
+      t.confirm(2)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual([by(3)])
+      t.send({ type: 'input', event: by(2) })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(t.inputs()).toEqual([by(3), by(2)])
+    }
   })
 
   it('keeps the old video alive without pairing it to a replacement control stream', async () => {
@@ -10746,6 +11091,19 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(s.inputs()).toEqual([down, up])
     expect(s.notices).toContainEqual({ kind: 'stored' })
   })
+  it('waits for an image without capture pause support', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    await s.client.pasteImage(new Blob([sample()]))
+    await hold.stopped
+    s.viewer.write(key)
+    await s.viewer.readUp(1000)
+    expect(s.inputs()).toEqual([])
+    hold.resume()
+    await vi.waitFor(() => expect(s.inputs()).toContainEqual(key))
+    expect(s.inputs()).toEqual([...pasteKeys(s), key])
+    expect(pasteKeys(s)).toHaveLength(1)
+  })
   it('only stores the picture if the target has not arrived', async () => {
     const s = await setup()
     await vi.waitFor(() => expect(s.client.connected).toBe(true))
@@ -10755,6 +11113,27 @@ describe('input and cursor copies across the desktop bridge', () => {
     s.resume()
     await vi.waitFor(() => expect(s.notices).toContainEqual({ kind: 'stored' }))
     expect(pasteKeys(s)).toHaveLength(0)
+  })
+  it('stores the picture after clicking away during the read and sends the new draft', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    const read = Promise.withResolvers<ArrayBuffer>()
+    const picture = s.client.pasteImage({ size: sample().length, arrayBuffer: () => read.promise })
+    const text = { type: 'input', event: { kind: 'text', text: 'new draft' } } as const
+    for (const message of [down, up, text, key]) {
+      s.client.noteInput(message.event)
+      void s.client.afterPaste(message.event, () => {
+        s.viewer.write(message)
+      })
+    }
+    await s.viewer.readUp(1_000)
+    expect(s.inputs()).toEqual([down, up, text, key])
+    read.resolve(sample().buffer)
+    await picture
+    await vi.waitFor(() => expect(s.notices).toContainEqual({ kind: 'stored' }))
+    expect(s.images).toEqual([sample()])
+    expect(s.outbound.some((data) => Buffer.from(data).includes('clipboard.target'))).toBe(false)
+    expect(s.inputs()).toEqual([down, up, text, key])
   })
   it('invalidates a late image when focus leaves before the ordered cancel', async () => {
     const s = await setup()
@@ -10802,6 +11181,86 @@ describe('input and cursor copies across the desktop bridge', () => {
     await vi.waitFor(() => expect(s.images).toEqual([sample()]))
     expect(pasteKeys(s)).toHaveLength(1)
   })
+  it('pastes two different pictures in order before Enter', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    const second = sample()
+    second[40] = 42
+    await s.client.pasteImage(new Blob([sample()]))
+    await hold.stopped
+    await s.client.pasteImage(new Blob([second]))
+    s.viewer.write(key)
+    await s.viewer.readUp(1000)
+    expect(s.inputs()).toEqual([])
+    hold.resume()
+    await vi.waitFor(() => expect(s.inputs()).toContainEqual(key), { timeout: 2_000 })
+    expect(s.images).toEqual([sample(), second])
+    expect(pasteKeys(s)).toHaveLength(2)
+    expect(s.inputs()).toEqual([...pasteKeys(s), key])
+  })
+  it.each([true, false])('pastes the last of three pictures (sync: %s)', async (sync) => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    startCopyClock()
+    s.paste.resolve()
+    const pasted: (Uint8Array | null)[] = []
+    const send = s.capture.sendControl.bind(s.capture)
+    s.capture.sendControl = (message) => {
+      if (message.type === 'input' && message.event.kind === 'key' && message.event.code === 'KeyV')
+        pasted.push(s.held.image)
+      return send(message)
+    }
+    const picture = async (value: number) => {
+      const bytes = sample()
+      bytes[40] = value
+      await s.client.pasteImage(new Blob([bytes]))
+      return bytes
+    }
+    await picture(1)
+    await vi.advanceTimersByTimeAsync(400)
+    await hold.stopped
+    if (sync) {
+      s.local.text = 'old'
+      await s.client.offer()
+      s.local.text = ''
+    }
+    await picture(2)
+    const last = await picture(3)
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    hold.resume()
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(pasted.at(-1)).toEqual(last)
+    expect(s.held.image).toEqual(last)
+  })
+
+  it.each(['paste before', 'sync after'])(
+    'keeps text around the second marker (%s)',
+    async (mode) => {
+      const s = await setup()
+      const hold = await holdChunk(s)
+      const sent = recordShortcuts(s)
+      const second = sample()
+      second[40]++
+      await s.client.pasteImage(new Blob([sample()]))
+      await vi.advanceTimersByTimeAsync(400)
+      await hold.stopped
+      if (mode === 'paste before') await s.client.paste('caption', true)
+      await s.client.pasteImage(new Blob([second]))
+      if (mode === 'sync after') {
+        s.local.text = 'sync'
+        await s.client.offer()
+      }
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      hold.resume()
+      await vi.advanceTimersByTimeAsync(1200)
+      expect(s.images).toEqual([sample(), second])
+      expect(sent.map(([, value]) => value)).toEqual(
+        mode === 'paste before' ? ['image', 'caption', 'image'] : ['image', 'image'],
+      )
+      expect(s.held.last).toBe(mode === 'paste before' ? 'image' : 'sync')
+    },
+  )
+
   it('coalesces a repeated paste until its receipt and accepts a later explicit paste', async () => {
     const s = await setup()
     const hold = await holdChunk(s)
@@ -10839,6 +11298,132 @@ describe('input and cursor copies across the desktop bridge', () => {
     await vi.waitFor(() => expect(s.images).toHaveLength(2))
     expect(pasteKeys(s)).toHaveLength(2)
   })
+  it.each(['success', 'cancel', 'timeout', 'sync'])(
+    'orders text received during an image transfer on %s',
+    async (why) => {
+      const s = await setup()
+      const hold = await holdChunk(s)
+      if (why === 'timeout') startCopyClock()
+      await s.client.pasteImage(new Blob([sample()]))
+      if (why === 'timeout') await vi.advanceTimersByTimeAsync(400)
+      await hold.stopped
+      let writing = false
+      void s.writing.promise.then(() => {
+        writing = true
+      })
+      const sync = why === 'sync'
+      const ok = why === 'success' || sync
+      if (sync) {
+        s.local.text = 'caption'
+        await s.client.offer()
+      } else await s.client.paste('caption', true)
+      s.viewer.write(key)
+      expect(await s.viewer.readUp(1000)).toBe(true)
+      if (why === 'timeout') await vi.advanceTimersByTimeAsync(7_599)
+      expect(writing).toBe(false)
+      expect(s.inputs()).toEqual([])
+      if (why === 'timeout') await vi.advanceTimersByTimeAsync(1)
+      else if (why === 'cancel') s.viewer.write({ type: 'clipboard.cancel' })
+      else hold.resume()
+      await s.writing.promise
+      expect(s.images).toEqual(ok ? [sample()] : [])
+      expect(pasteKeys(s)).toHaveLength(ok ? 1 : 0)
+      if (!sync) expect(s.inputs()).toEqual(pasteKeys(s))
+      s.paste.resolve()
+      await s.service['clipboardWork']
+      await vi.waitFor(() => expect(s.held.last).toBe('caption'))
+      expect(pasteKeys(s)).toHaveLength(why === 'success' ? 2 : 1)
+      expect(s.inputs()).toEqual([...pasteKeys(s), ...(ok ? [key] : [])])
+      if (!ok) {
+        s.viewer.write(key)
+        expect(await s.viewer.readUp(1000)).toBe(true)
+        expect(s.inputs()).toEqual([...pasteKeys(s), key])
+      }
+      hold.resume()
+      await hold.drain()
+    },
+  )
+
+  function recordShortcuts(s: Awaited<ReturnType<typeof setup>>) {
+    // Text uses node:timers/promises while the image uses a global timer.
+    vi.useFakeTimers({ fakeNodeBuiltins: true })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const sent: [number, string | undefined][] = []
+    const send = s.capture.sendControl.bind(s.capture)
+    const start = Date.now()
+    s.capture.sendControl = (message) => {
+      if (message.type === 'input' && message.event.kind === 'key') {
+        const { code } = message.event
+        sent.push([Date.now() - start, code === 'KeyV' ? s.held.last : code])
+      }
+      return send(message)
+    }
+    s.paste.resolve()
+    return sent
+  }
+
+  it.each([
+    [0, 'paste'],
+    [60, 'paste'],
+    [199, 'paste'],
+    [60, 'cancel'],
+    [60, 'sync'],
+  ] as const)('keeps the third text behind both captions at +%i ms (%s)', async (offset, mode) => {
+    const s = await setup()
+    const hold = await holdChunk(s)
+    const sent = recordShortcuts(s)
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.advanceTimersByTimeAsync(400)
+    await hold.stopped
+    await s.client.paste('A', true)
+    await s.client.paste('B', true)
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    const cancel = mode === 'cancel'
+    if (cancel) s.viewer.write({ type: 'clipboard.cancel' })
+    else hold.resume()
+    await vi.advanceTimersByTimeAsync(cancel ? 0 : 200)
+    expect(sent.at(-1)).toEqual([cancel ? 400 : 600, 'A'])
+    await vi.advanceTimersByTimeAsync(offset)
+    if (mode === 'sync') {
+      s.local.text = 'C'
+      await s.client.offer()
+    } else await s.client.paste('C', true)
+    s.viewer.write(key)
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    await vi.advanceTimersByTimeAsync(650)
+    expect(sent.map(([, value]) => value)).toEqual([
+      ...(cancel ? [] : ['image']),
+      'A',
+      'B',
+      ...(mode === 'sync' ? [] : ['C']),
+      'Enter',
+    ])
+    expect(s.held.last).toBe('C')
+    hold.resume()
+    await hold.drain()
+  })
+
+  it('keeps ordinary keys immediate and plain text pastes 200 ms apart', async () => {
+    const s = await setup()
+    const sent = recordShortcuts(s)
+    s.viewer.write(key)
+    expect(sent).toEqual([[0, 'Enter']])
+    const reserve = vi.spyOn(s.service['clipboard']!, 'enqueue')
+    s.viewer.write({ ...pasteText, text: 'A' })
+    s.viewer.write({ ...pasteText, id: 2, text: 'B' })
+    expect(reserve).toHaveBeenCalledTimes(2)
+    s.viewer.write(key)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(sent).toEqual([
+      [0, 'Enter'],
+      [0, 'A'],
+      [200, 'B'],
+      [400, 'Enter'],
+    ])
+  })
+
   it('serializes a slow host image with a subsequent text paste', async () => {
     const s = await setup()
     const started = Promise.withResolvers<void>(),
@@ -10856,8 +11441,9 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect.soft(s.held.last).toBeUndefined()
     end.resolve()
     await s.service['clipboardWork']
+    expect(s.images).toEqual([sample()])
     expect(s.held.last).toBe('paste')
-    expect(pasteKeys(s)).toHaveLength(1)
+    expect(pasteKeys(s)).toHaveLength(2)
   })
   function startCopyClock() {
     vi.useFakeTimers()
@@ -10951,7 +11537,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       s.viewer.write({ type: 'input.releaseAll' })
       expect(await s.viewer.readUp(1000)).toBe(true)
       await vi.waitFor(() => expect(s.inputs()).toContainEqual(down))
-      expect(s.inputs()).toContainEqual(key)
+      expect(s.inputs()).not.toContainEqual(key)
     } finally {
       gate.resolve(2)
     }
@@ -11057,7 +11643,10 @@ describe('input and cursor copies across the desktop bridge', () => {
     await client.pasteImage(new Blob([sample()]))
     await vi.waitFor(() => expect(images.length).toBe(1))
     startCopyClock()
-    viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'KeyC' } })
+    viewer.write({
+      type: 'input',
+      event: { kind: 'key', action: 'press', code: 'KeyC', modifiers: ['ctrl'] },
+    })
     await vi.advanceTimersByTimeAsync(360)
     expect(received).toHaveLength(0)
     held.image = sample()
@@ -11097,7 +11686,16 @@ describe('input and cursor copies across the desktop bridge', () => {
       }
       hold.resume()
       await hold.drain()
-      if (why === 'key' || why === 'mouse') {
+      if (why === 'key') {
+        await vi.waitFor(() => expect(s.inputs()).toContainEqual(key))
+        expect(s.inputs()).toEqual([
+          expect.objectContaining({ event: expect.objectContaining({ code: 'KeyV' }) }),
+          key,
+        ])
+        expect(images).toEqual([sample()])
+        return
+      }
+      if (why === 'mouse') {
         await vi.waitFor(() => expect(notices).toContainEqual({ kind: 'stored' }))
         expect(images).toEqual([sample()])
       } else {
@@ -12910,5 +13508,74 @@ describe('promoteToController ownership re-checks (#11617)', () => {
     } finally {
       await service.dispose()
     }
+  })
+})
+
+describe('quality raised before the video port is replaced', () => {
+  it('moves the announced limits and the encoder target to the new choice', async () => {
+    const bridge = new MockPluginBridge()
+    bridge.state.capabilities = ['video.rate']
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      program: '/mock/bin',
+      bridge,
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+    })
+    onTestFinished(() => service.dispose())
+    const viewerId = 'rd_raised'
+    const attach = async (channel: string, meta: Record<string, unknown> = {}) => {
+      const sent: RemoteDesktopLanePortMessage[] = []
+      const accepted = Promise.withResolvers<void>()
+      let receive!: (message: unknown) => void
+      service.connectDataLanePort(
+        { deviceId: viewerId, deviceName: 'Viewer', role: 'owner', via: 'p2p' },
+        channel,
+        { viewerId, mode: 'view', quality: 'auto', media: true, ...meta },
+        {
+          send(message) {
+            sent.push(message)
+            if (message.type !== 'lane.ack') return
+            if (message.ok) accepted.resolve()
+            else accepted.reject(new Error(message.error.message))
+          },
+          onMessage(listen) {
+            receive = listen
+          },
+          onClose() {},
+          close() {},
+        },
+      )
+      await accepted.promise
+      return {
+        receive: (message: unknown) => receive(message),
+        limits: () => sent.filter((message) => message.type === 'lane.limits'),
+      }
+    }
+    const limits = (bitrateBps: number) => ({ type: 'lane.limits', bitrateBps, fps: 60 })
+    const ask = (bitrateBps: number) => ({ type: 'lane.rate', bitrateBps, fps: 0 })
+    const control = await attach('rd/control')
+    const capped = await attach('rd/video', { maxBitrateBps: 4_000_000 })
+    const { sentControls } = bridge.viewerHandles.get(viewerId)!
+    const targets = () => sentControls.filter((message) => message.type === 'video.rate')
+    capped.receive(ask(4_000_000))
+    expect(capped.limits()).toEqual([limits(4_000_000)])
+    expect(targets()).toEqual([{ type: 'video.rate', bitrateBps: 4_000_000, fps: 0 }])
+
+    const quality = { type: 'session.setQuality', quality: 'native' }
+    control.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(quality) })
+    // A port opened for the earlier choice still names it. What the viewer chose since then counts.
+    const raised = await attach('rd/video')
+    expect(raised.limits()).toEqual([limits(24_000_000)])
+    // The cap of the replaced port is lifted before the new port asks for anything.
+    expect(targets().at(-1)).toEqual({ type: 'video.rate' })
+    raised.receive(ask(24_000_000))
+    capped.receive(ask(4_000_000))
+    expect(targets().at(-1)).toEqual({ type: 'video.rate', bitrateBps: 24_000_000, fps: 0 })
+    expect(sentControls.filter((message) => message.type === 'session.setQuality')).toEqual([
+      quality,
+    ])
+    expect(capped.limits().every((message) => message.bitrateBps === 4_000_000)).toBe(true)
+    expect(raised.limits()).toHaveLength(1)
   })
 })
