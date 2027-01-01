@@ -802,10 +802,6 @@ class RemoteDesktopClipTransferTest {
     fun theKeyboardKeepsToTheComputersOwnCopyAfterAReconnect() = exercise {
         val ways = listOf<suspend () -> Unit>(
             { share.receive(RemoteDesktopClipboardPart(1, 0, 1, "words")) },
-            {
-                assertTrue(share.paste(physical = true))
-                expectText("words")
-            },
             { share.noteInput(RemoteDesktopInputEvent.Key("KeyC", modifiers = listOf(RemoteDesktopModifier.CTRL))) },
         )
         for (way in ways) {
@@ -822,6 +818,19 @@ class RemoteDesktopClipTransferTest {
             assertTrue(share.paste(physical = true))
             expectText("newer")
         }
+    }
+
+    @Test
+    fun aTextThatMayBeLostWithTheConnectionGoesAgainFromTheKeyboard() = exercise {
+        share.receive(RemoteDesktopClipboardPart(1, 0, 1, "older"))
+        text = "words"
+        phone.stamp++
+        assertTrue(share.paste(physical = true))
+        expectText("words")
+        assertFalse(share.paste(physical = true))
+        reconnect()
+        assertTrue(share.paste(physical = true))
+        expectText("words")
     }
 
     @Test

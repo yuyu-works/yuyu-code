@@ -195,7 +195,10 @@ class RemoteDesktopClipboardShare(
     /** The same of a text. Apart from [both], since a copy can hold an image and a text. */
     private var sameText: Long? = null
 
-    /** What was here when the computer was last told to copy or cut, or what [reset] kept as the older one. */
+    /**
+     * What a hardware keyboard leaves to the computer: what was here when it was last told to copy
+     * or cut, a text that came from there, or what [reset] kept.
+     */
     private var outdated: Long? = null
 
     private var comingId = -1L
@@ -214,12 +217,13 @@ class RemoteDesktopClipboardShare(
     }
 
     /**
-     * A new connection, whose computer may hold something else by now. What it had too, or had made
+     * A new connection, whose computer may hold something else by now. What it surely had, or had made
      * the older one, is still nothing new here, so a hardware keyboard keeps to the computer's own copy.
+     * A text sent from here is not sure: what the transport took can be lost with the connection.
      * One drop can reset more than once.
      */
     fun reset() {
-        val known = listOfNotNull(sameText.takeIf { textSent() }, both, outdated).maxOrNull()
+        val known = listOfNotNull(both, outdated).maxOrNull()
         attach(null)
         screenLocked = false
         forgetCopies()
@@ -330,6 +334,7 @@ class RemoteDesktopClipboardShare(
             sameText = phone.stamp
             // A text still on its way there would replace this one.
             forgetPendingText()
+            sameText?.let { outdated = it }
         } else {
             say(Notice.NOT_TAKEN)
         }
