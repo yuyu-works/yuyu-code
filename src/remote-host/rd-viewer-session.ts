@@ -399,7 +399,7 @@ export class ViewerSession {
         ('action' in event && event.action === 'up') ||
         (event.kind === 'zoom' && event.phase === 'end')
       if ((stale && !release) || !this.track(event)) return
-      if (hands?.sharesClipboard && !this.paused && mayCopy(event)) {
+      if (hands?.sharesClipboard && !this.paused && mayCopy(event, this.pressed)) {
         this.quietAfter = performance.now() + COPY_WINDOW_MS
       }
     } else if (message.type === 'input.releaseAll') {
