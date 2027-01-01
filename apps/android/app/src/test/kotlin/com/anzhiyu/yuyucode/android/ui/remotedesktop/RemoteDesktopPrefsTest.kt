@@ -53,8 +53,6 @@ class RemoteDesktopPrefsTest {
         assertFalse(RemoteDesktopPrefs(settings(hashMapOf()), tablet = false).sound("home"))
     }
 
-    private fun settings(saved: MutableMap<String, Any?>) = desktopTestSettings(saved)
-
     @Test
     fun firstAutoIsSavedOnceAndOutlivesTheScreenAndTheApp() = runTest {
         val saved = mutableMapOf<String, Any?>()
@@ -347,3 +345,6 @@ class RemoteDesktopPrefsTest {
         }
     }
 }
+
+/** Settings that are kept nowhere but in [saved]. */
+internal fun settings(saved: MutableMap<String, Any?>): SharedPreferences = desktopTestSettings(saved)

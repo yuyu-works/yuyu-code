@@ -257,6 +257,7 @@ internal fun TestScope.createHarness(
     onToast: (String) -> Unit = {},
     mainExecutor: (() -> Unit) -> Unit = { it() },
     attachSurface: Boolean = true,
+    hostKey: ByteArray = ByteArray(32) { 0x11 },
     decoderExecutor: DecoderExecutor = InlineDecoderExecutor(),
     media: RemoteDesktopMediaFactory? = null,
     metered: () -> Boolean = { false },
@@ -271,7 +272,7 @@ internal fun TestScope.createHarness(
 ): ControllerHarness {
     val dispatcher = StandardTestDispatcher(testScheduler)
     val host = HostModel(
-        knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 0x11 }),
+        knownHost = KnownHost(name = "Studio", publicKey = hostKey),
         channel = channel,
         deviceCache = null,
         dispatcher = dispatcher,
