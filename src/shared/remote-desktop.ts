@@ -805,7 +805,7 @@ export type { ViewerAudioPacket } from './remote-desktop-audio'
 export type RemoteDesktopViewerInbound =
   | import('./remote-desktop-audio').ViewerAudioEvent
   | import('./remote-desktop-clip-lane').ClipEvent
-  | { type: 'clip.written'; serial: number; ok: boolean }
+  | { type: 'clip.written'; serial: number; ok: boolean; withdrawn?: boolean }
   | { type: 'rd-consent'; nodeName: string }
   | {
       type: 'phase'

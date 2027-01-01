@@ -12818,3 +12818,72 @@ describe('promoteToController ownership re-checks (#11617)', () => {
     }
   })
 })
+
+describe('quality raised before the video port is replaced', () => {
+  it('moves the announced limits and the encoder target to the new choice', async () => {
+    const bridge = new MockPluginBridge()
+    bridge.state.capabilities = ['video.rate']
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      program: '/mock/bin',
+      bridge,
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+    })
+    onTestFinished(() => service.dispose())
+    const viewerId = 'rd_raised'
+    const attach = async (channel: string, meta: Record<string, unknown> = {}) => {
+      const sent: RemoteDesktopLanePortMessage[] = []
+      const accepted = Promise.withResolvers<void>()
+      let receive!: (message: unknown) => void
+      service.connectDataLanePort(
+        { deviceId: viewerId, deviceName: 'Viewer', role: 'owner', via: 'p2p' },
+        channel,
+        { viewerId, mode: 'view', quality: 'auto', media: true, ...meta },
+        {
+          send(message) {
+            sent.push(message)
+            if (message.type !== 'lane.ack') return
+            if (message.ok) accepted.resolve()
+            else accepted.reject(new Error(message.error.message))
+          },
+          onMessage(listen) {
+            receive = listen
+          },
+          onClose() {},
+          close() {},
+        },
+      )
+      await accepted.promise
+      return {
+        receive: (message: unknown) => receive(message),
+        limits: () => sent.filter((message) => message.type === 'lane.limits'),
+      }
+    }
+    const limits = (bitrateBps: number) => ({ type: 'lane.limits', bitrateBps, fps: 60 })
+    const ask = (bitrateBps: number) => ({ type: 'lane.rate', bitrateBps, fps: 0 })
+    const control = await attach('rd/control')
+    const capped = await attach('rd/video', { maxBitrateBps: 4_000_000 })
+    const { sentControls } = bridge.viewerHandles.get(viewerId)!
+    const targets = () => sentControls.filter((message) => message.type === 'video.rate')
+    capped.receive(ask(4_000_000))
+    expect(capped.limits()).toEqual([limits(4_000_000)])
+    expect(targets()).toEqual([{ type: 'video.rate', bitrateBps: 4_000_000, fps: 0 }])
+
+    const quality = { type: 'session.setQuality', quality: 'native' }
+    control.receive({ type: 'lane.data', data: encodeRemoteDesktopControlMessage(quality) })
+    // A port opened for the earlier choice still names it. What the viewer chose since then counts.
+    const raised = await attach('rd/video')
+    expect(raised.limits()).toEqual([limits(24_000_000)])
+    // The cap of the replaced port is lifted before the new port asks for anything.
+    expect(targets().at(-1)).toEqual({ type: 'video.rate' })
+    raised.receive(ask(24_000_000))
+    capped.receive(ask(4_000_000))
+    expect(targets().at(-1)).toEqual({ type: 'video.rate', bitrateBps: 24_000_000, fps: 0 })
+    expect(sentControls.filter((message) => message.type === 'session.setQuality')).toEqual([
+      quality,
+    ])
+    expect(capped.limits().every((message) => message.bitrateBps === 4_000_000)).toBe(true)
+    expect(raised.limits()).toHaveLength(1)
+  })
+})

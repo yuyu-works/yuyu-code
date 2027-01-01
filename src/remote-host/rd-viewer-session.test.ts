@@ -483,7 +483,7 @@ describe('clipboard sharing across a route change', () => {
       expect(t.buttons).toEqual(['down', 'up'])
       await passed(500)
       for (const code of ['KeyC', 'KeyA', 'KeyB']) {
-        t.type(code)
+        t.type(code, 'press', code === 'KeyC' ? ['ctrl'] : undefined)
         await passed(relay)
         expect(t.keys.at(-1)).toBe(code)
       }
@@ -978,6 +978,15 @@ describe('clipboard sharing across a route change', () => {
     t.copied('from the menu')
     await t.finish()
     expect(t.received()).toEqual(['from the menu'])
+  })
+
+  it('does not wait for a clipboard check after plain typing', async () => {
+    const t = await moving(10, 5)
+    t.type('ControlLeft', 'up')
+    for (let i = 0; i < 10; i++) t.type('KeyC')
+    await passed(60)
+    expect(t.lives()).toHaveLength(2)
+    expect(t.keys.filter((code) => code === 'KeyC')).toHaveLength(10)
   })
 
   it('keeps a copy received before keyup and never sends the baseline', async () => {

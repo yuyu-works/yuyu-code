@@ -427,9 +427,13 @@ describe('Web routine creation', () => {
     useSettingsStore.setState({
       settings: { ...settings, general: { ...settings.general, defaultAgent: 'codex' } },
     })
+    // A form that opens without a project of its own takes the selected one.
+    const { projectPath: selected } = useViewStore.getState()
+    useViewStore.setState({ projectPath })
     onTestFinished(() => {
       dropFormDrafts()
       useSettingsStore.setState({ settings })
+      useViewStore.setState({ projectPath: selected })
       vi.restoreAllMocks()
     })
   })

@@ -14,6 +14,7 @@ import {
   type RemoteDesktopHostToViewerControl,
   type RemoteDesktopMode,
   type RemoteDesktopViewerToHostControl,
+  type RemoteDesktopModifier,
 } from '@shared/remote-desktop'
 import { RemoteDesktopComeback } from '@shared/remote-desktop-comeback'
 import type { ClipEvent } from '@shared/remote-desktop-clip-lane'
@@ -497,8 +498,11 @@ export function open(
         message.phase === 'live' ? [`${message.routeKind} at ${at}`] : [],
       ),
     viewers: () => [...host.viewers.values()],
-    type: (code: string, action: 'down' | 'up' | 'press' = 'press') =>
-      session.control({ type: 'input', event: { kind: 'key', code, action } }),
+    type: (
+      code: string,
+      action: 'down' | 'up' | 'press' = 'press',
+      modifiers?: RemoteDesktopModifier[],
+    ) => session.control({ type: 'input', event: { kind: 'key', code, action, modifiers } }),
   }
 }
 
