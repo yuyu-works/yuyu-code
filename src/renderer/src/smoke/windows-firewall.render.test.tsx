@@ -219,3 +219,38 @@ it('leaves an unknown policy out of the last relay confirmation', async () => {
   expect(screen.getByRole('alertdialog')).toBeTruthy()
   expect(screen.queryByText(/Windows Firewall/)).toBeNull()
 })
+
+it('keeps the sign-in button ahead of Allow when signed out', async () => {
+  const settings = useSettingsStore.getState().settings
+  useSettingsStore.setState({
+    settings: { ...settings, cloud: { ...settings.cloud, enabled: true } },
+  })
+  useRemoteStore.setState({ status: { ...status, relay: { state: 'signed_out' } } })
+  await mount()
+  const buttons = screen.getAllByRole('button').map((button) => button.textContent?.trim())
+  expect(buttons).toContain('Sign in')
+  expect(buttons).toContain('Allow')
+  expect(buttons.indexOf('Sign in')).toBeLessThan(buttons.indexOf('Allow'))
+})
+
+it('omits the second hint line while the relay is connecting, but keeps failed', async () => {
+  useRemoteStore.setState({
+    status: {
+      ...status,
+      relay: {
+        state: 'off',
+        ownRelays: [{ ...own, rtt: null, connection: { state: 'connecting' } }],
+      },
+    },
+  })
+  firewall.allow.mockResolvedValue('failed')
+  await mount()
+  expect(screen.getByText(title)).toBeTruthy()
+  expect(document.querySelectorAll('.ui-sg-label small')).toHaveLength(1)
+  expect(
+    screen.queryByText('No relay is in use, so devices can’t reach this computer now.'),
+  ).toBeNull()
+  fireEvent.click(screen.getByText('Allow'))
+  await settle()
+  expect(screen.getByText(/Couldn’t change it/)).toBeTruthy()
+})

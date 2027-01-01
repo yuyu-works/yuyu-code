@@ -245,22 +245,27 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
         hint={
           firewall.warning === 'failed'
             ? t('yuyu:windowsFirewall.failed')
-            : relay.part
-              ? t('yuyu:windowsFirewall.relay')
-              : t('yuyu:windowsFirewall.noRelay')
+            : relay.connecting
+              ? undefined
+              : relay.part
+                ? t('yuyu:windowsFirewall.relay')
+                : t('yuyu:windowsFirewall.noRelay')
         }
         actions={
-          <SetButton
-            icon={busy ? <Icon icon={RefreshIcon} size={14} /> : undefined}
-            loading={busy}
-            onClick={() => void firewall.act()}
-          >
-            {busy
-              ? t('yuyu:windowsFirewall.confirm')
-              : firewall.settings
-                ? t('yuyu:windowsFirewall.open')
-                : t('hosts.twoWay.allow')}
-          </SetButton>
+          <>
+            {relay.signInHint && <RelaySignIn />}
+            <SetButton
+              icon={busy ? <Icon icon={RefreshIcon} size={14} /> : undefined}
+              loading={busy}
+              onClick={() => void firewall.act()}
+            >
+              {busy
+                ? t('yuyu:windowsFirewall.confirm')
+                : firewall.settings
+                  ? t('yuyu:windowsFirewall.open')
+                  : t('hosts.twoWay.allow')}
+            </SetButton>
+          </>
         }
       >
         <Icon icon={AlertCircleIcon} size={14} />
