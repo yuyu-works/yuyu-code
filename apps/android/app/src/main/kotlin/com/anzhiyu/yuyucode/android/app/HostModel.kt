@@ -1221,6 +1221,29 @@ data class HostUiState(
 }
 
 /**
+ * Whether a navigation entry to a Bot on a computer with [isPaired] / [hasSyncedBots] /
+ * [botPresent] can open the Bot's page or chat. Before the computer has synced its Bot list
+ * (`hasSyncedBots == false`), an empty list is not treated as missing.
+ */
+internal fun canOpenBotEntry(
+    isPaired: Boolean,
+    hasSyncedBots: Boolean,
+    botPresent: Boolean,
+): Boolean = isPaired && (botPresent || !hasSyncedBots)
+
+/** Whether [botId] is confirmed absent from this computer (Bot list synced and no match). */
+internal fun HostUiState.isBotConfirmedMissing(botId: String?): Boolean =
+    hasSyncedBots && !botId.isNullOrBlank() && bot(botId) == null
+
+/** Whether [botId] can still be opened on this computer without landing on "Bot not found". */
+internal fun HostUiState?.canOpenBotOnHost(botId: String?): Boolean =
+    this != null && !botId.isNullOrBlank() && canOpenBotEntry(
+        isPaired = isPairedBotHomeHost,
+        hasSyncedBots = hasSyncedBots,
+        botPresent = bot(botId) != null,
+    )
+
+/**
  * 单台 Kettu 主机的运行时控制器（1:1 复刻 iOS HostModel.swift）。
  * 封装加密通道 `RemoteChannel`（或测试 `FixtureChannel`）、`HostClient`、离线缓存、会话状态池与实时负载轮询。
  */

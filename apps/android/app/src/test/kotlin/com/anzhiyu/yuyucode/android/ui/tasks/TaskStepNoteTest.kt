@@ -134,4 +134,124 @@ class TaskStepNoteTest {
             drafts.stopWriting()
         }
     }
+
+    @Test
+    fun `editing note after unsure send and timing out during step lookup surfaces ordinary error`(@TempDir tempDir: File) = runTest {
+        val drafts = DraftStore(tempDir, delayMillis = 0L)
+        val workerChannel = FixtureChannel().fail("sessions.queue", "timeout", "Queue timed out")
+        val workerHost = host("LinuxWorker", 0x22, workerChannel)
+        val taskChannel = FixtureChannel().respondJson("tasks.get", runningTaskJson(stepHostId = workerHost.id))
+        val taskHost = host("MacBook", 0x11, taskChannel, drafts)
+        try {
+            val note = taskHost.workflowNote("t-1")
+            val target = StepSessionTarget(sessionId = "sess-step", hostId = workerHost.id)
+            val hosts = mapOf(taskHost.id to taskHost, workerHost.id to workerHost)
+
+            note.write("First note A")
+            var firstUnsure: String? = null
+            val firstThrown = runCatching {
+                sendTaskScreenNote(
+                    note = note,
+                    taskId = "t-1",
+                    host = taskHost,
+                    target = target,
+                    hostById = hosts::get,
+                    onSentToExpected = {},
+                    onStepOver = {},
+                    onUnsureError = { firstUnsure = it },
+                )
+            }.exceptionOrNull()
+            assertNull(firstThrown)
+            assertEquals(workerHost.unsureWords, firstUnsure)
+            assertNotNull(note.state.value.unsure)
+
+            note.write("Edited note B")
+            taskChannel.fail("tasks.get", "timeout", "Lookup timed out")
+            var secondUnsure: String? = null
+            val secondThrown = runCatching {
+                sendTaskScreenNote(
+                    note = note,
+                    taskId = "t-1",
+                    host = taskHost,
+                    target = target,
+                    hostById = hosts::get,
+                    onSentToExpected = {},
+                    onStepOver = {},
+                    onUnsureError = { secondUnsure = it },
+                )
+            }.exceptionOrNull()
+
+            assertTrue(secondThrown is HostRpcException)
+            assertEquals("timeout", (secondThrown as HostRpcException).code)
+            assertEquals("Lookup timed out", secondThrown.message)
+            assertNull(secondUnsure)
+            assertEquals("Edited note B", note.state.value.text)
+            assertEquals(1, workerChannel.recorded.count { it.method == "sessions.queue" })
+            assertEquals(0, workerChannel.recorded.count { it.method == "sessions.checkSend" })
+        } finally {
+            taskHost.stop()
+            workerHost.stop()
+            drafts.flushNow()
+            drafts.stopWriting()
+        }
+    }
+
+    @Test
+    fun `retrying same note after unsure send when arrival check times out still reports unsure words`(@TempDir tempDir: File) = runTest {
+        val drafts = DraftStore(tempDir, delayMillis = 0L)
+        val workerChannel = FixtureChannel()
+            .fail("sessions.queue", "timeout", "Queue timed out")
+            .fail("sessions.checkSend", "timeout", "Check timed out")
+        val workerHost = host("LinuxWorker", 0x22, workerChannel)
+        val taskChannel = FixtureChannel().respondJson("tasks.get", runningTaskJson(stepHostId = workerHost.id))
+        val taskHost = host("MacBook", 0x11, taskChannel, drafts)
+        try {
+            val note = taskHost.workflowNote("t-1")
+            val target = StepSessionTarget(sessionId = "sess-step", hostId = workerHost.id)
+            val hosts = mapOf(taskHost.id to taskHost, workerHost.id to workerHost)
+
+            note.write("First note A")
+            var firstUnsure: String? = null
+            assertNull(
+                runCatching {
+                    sendTaskScreenNote(
+                        note = note,
+                        taskId = "t-1",
+                        host = taskHost,
+                        target = target,
+                        hostById = hosts::get,
+                        onSentToExpected = {},
+                        onStepOver = {},
+                        onUnsureError = { firstUnsure = it },
+                    )
+                }.exceptionOrNull(),
+            )
+            assertEquals(workerHost.unsureWords, firstUnsure)
+
+            var secondUnsure: String? = null
+            val secondThrown = runCatching {
+                sendTaskScreenNote(
+                    note = note,
+                    taskId = "t-1",
+                    host = taskHost,
+                    target = target,
+                    hostById = hosts::get,
+                    onSentToExpected = {},
+                    onStepOver = {},
+                    onUnsureError = { secondUnsure = it },
+                )
+            }.exceptionOrNull()
+
+            assertNull(secondThrown)
+            assertEquals(workerHost.unsureWords, secondUnsure)
+            assertEquals("First note A", note.state.value.text)
+            assertEquals(1, workerChannel.recorded.count { it.method == "sessions.checkSend" })
+            assertEquals(1, workerChannel.recorded.count { it.method == "sessions.queue" })
+        } finally {
+            taskHost.stop()
+            workerHost.stop()
+            drafts.flushNow()
+            drafts.stopWriting()
+        }
+    }
 }
