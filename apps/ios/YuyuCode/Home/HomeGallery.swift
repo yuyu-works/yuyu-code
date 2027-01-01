@@ -142,7 +142,12 @@
         app.showOverview()
       case "remote-desktop":
         Task { @MainActor in
-          try? await Task.sleep(for: .seconds(1))
+          if let mask = RemoteDesktopGallery.initialLandscapeMask {
+            try? await Task.sleep(for: .milliseconds(500))
+            await RemoteDesktopGallery.ensureOrientation(mask, settleMs: 600)
+          } else {
+            try? await Task.sleep(for: .seconds(1))
+          }
           app.remoteDesktop = RemoteDesktopTarget(hostId: "gallery-macbook")
         }
       default:

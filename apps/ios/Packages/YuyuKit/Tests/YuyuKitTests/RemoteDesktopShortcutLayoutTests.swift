@@ -347,4 +347,52 @@ import Testing
     let unfixable: [CGFloat] = [2000, 2000]
     #expect(Cap.stripWidths(natural: unfixable, room: 375, gap: gap, padding: padding) == unfixable)
   }
+
+  @Test func sidewaysColumnRectAndUprightRowPlacementStayConsistentAcrossTurns() throws {
+    typealias Cap = RemoteDesktopShortcutCapLayout
+    let video = CGSize(width: 1512, height: 982)
+    let portraitSafe = Layout.Insets(top: 62, bottom: 34)
+    let landscapeSafe = Layout.Insets(left: 62, bottom: 20, right: 62)
+
+    // iPhone 17 Pro portrait (402x874) -> landscape cutout-left (874x402) -> cutout-right -> portrait.
+    let upright = Layout(
+      size: CGSize(width: 402, height: 874), safe: portraitSafe, video: video,
+      cutoutOnRight: false, showsLatency: true, hasShortcuts: true)
+    let uprightStrip = try #require(upright.shortcuts)
+    #expect(uprightStrip == CGRect(x: 0, y: 724, width: 402, height: 44))
+
+    let leftCutout = Layout(
+      size: CGSize(width: 874, height: 402), safe: landscapeSafe, video: video,
+      cutoutOnRight: false, showsLatency: true, hasShortcuts: true)
+    let leftColumn = try #require(leftCutout.shortcuts)
+    #expect(leftColumn == CGRect(x: 62, y: 20, width: 64, height: 362))
+    #expect(leftColumn.minX == landscapeSafe.left && leftColumn.maxX <= leftCutout.toolbar.minX)
+
+    let rightCutout = Layout(
+      size: CGSize(width: 874, height: 402), safe: landscapeSafe, video: video,
+      cutoutOnRight: true, showsLatency: true, hasShortcuts: true)
+    let rightColumn = try #require(rightCutout.shortcuts)
+    #expect(rightColumn == CGRect(x: 8, y: 20, width: 64, height: 362))
+    #expect(rightColumn.minX == 8 && rightColumn.maxX <= rightCutout.toolbar.minX)
+
+    // iPhone SE (no safe area) landscape column hugs x = 0 with 8pt top/bottom clearance.
+    let seSideways = Layout(
+      size: CGSize(width: 667, height: 375), safe: .init(), video: video,
+      cutoutOnRight: false, showsLatency: true, hasShortcuts: true)
+    let seColumn = try #require(seSideways.shortcuts)
+    #expect(seColumn == CGRect(x: 0, y: 8, width: 64, height: 359))
+
+    // Upright row placement always starts the first cap at leading padding (8pt) with consistent total width.
+    let five: [CGFloat] = [84, 112, 76, 84, 84]
+    let row402 = Cap.stripRow(natural: five, room: uprightStrip.width, gap: 6, padding: 8)
+    #expect(row402.origins.first == 8)
+    #expect(row402.widths.count == five.count && row402.origins.count == five.count)
+    #expect(row402.totalWidth == (row402.origins.last ?? 0) + (row402.widths.last ?? 0) + 8)
+    for i in 1..<row402.origins.count {
+      #expect(row402.origins[i] == row402.origins[i - 1] + row402.widths[i - 1] + 6)
+    }
+
+    // Empty row returns zero total width and empty arrays.
+    #expect(Cap.stripRow(natural: [], room: 402) == .init(origins: [], widths: [], totalWidth: 0))
+  }
 }

@@ -227,39 +227,69 @@ struct RemoteDesktopShortcutBar: View {
   var body: some View {
     let items = stream.shortcuts.handItems
     let mac = stream.hostIsMacOS
-    let stack =
-      sideways
-      ? AnyLayout(VStackLayout(spacing: 6))
-      : AnyLayout(ShortcutStripRowLayout(room: bounds.width, gap: 6, padding: 8))
     ZStack(alignment: .topLeading) {
       if overPicture { ground.transition(.opacity) }
-      ScrollView(sideways ? .vertical : .horizontal) {
-        stack {
-          ForEach(items) { item in
-            let usable = stream.canSendShortcut(item)
-            let spoken = item.spokenTitle(mac: mac)
-            Button {
-              guard stream.shortcuts.editor == nil, usable, stream.sendShortcut(item) else { return }
-              UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            } label: {
-              capFace(item, mac: mac)
-            }
-            .buttonStyle(ShortcutKeyCapStyle())
-            .disabled(!usable)
-            .opacity(usable ? 1 : 0.38)
-            .accessibilityLabel(Text("Shortcut, \(spoken)", tableName: "Yuyu"))
-          }
-        }
-        .frame(minHeight: sideways ? nil : bounds.height)
+      // Use distinct ScrollViews per orientation so turning never carries horizontal bounce/inset
+      // state into the vertical column, and returning upright always starts cleanly at the left.
+      if sideways {
+        sidewaysStrip(items: items, mac: mac)
+      } else {
+        horizontalStrip(items: items, mac: mac)
       }
-      .scrollBounceBehavior(.basedOnSize)
-      .scrollIndicators(.hidden)
-      .frame(width: bounds.width, height: bounds.height)
-      .contentShape(Rectangle())
-      .offset(x: bounds.minX, y: bounds.minY)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .animation(.easeOut(duration: 0.2), value: overPicture)
+  }
+
+  private func sidewaysStrip(items: [RemoteDesktopShortcut], mac: Bool) -> some View {
+    ScrollView(.vertical) {
+      VStack(spacing: 6) {
+        ForEach(items) { item in
+          shortcutButton(item, mac: mac)
+        }
+      }
+      .frame(width: bounds.width)
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .scrollIndicators(.hidden)
+    .frame(width: bounds.width, height: bounds.height)
+    .clipped()
+    .contentShape(Rectangle())
+    .padding(.leading, bounds.minX)
+    .padding(.top, bounds.minY)
+  }
+
+  private func horizontalStrip(items: [RemoteDesktopShortcut], mac: Bool) -> some View {
+    ScrollView(.horizontal) {
+      ShortcutStripRowLayout(room: bounds.width, gap: 6, padding: 8) {
+        ForEach(items) { item in
+          shortcutButton(item, mac: mac)
+        }
+      }
+      .frame(minHeight: bounds.height)
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .scrollIndicators(.hidden)
+    .frame(width: bounds.width, height: bounds.height)
+    .clipped()
+    .contentShape(Rectangle())
+    .padding(.leading, bounds.minX)
+    .padding(.top, bounds.minY)
+  }
+
+  private func shortcutButton(_ item: RemoteDesktopShortcut, mac: Bool) -> some View {
+    let usable = stream.canSendShortcut(item)
+    let spoken = item.spokenTitle(mac: mac)
+    return Button {
+      guard stream.shortcuts.editor == nil, usable, stream.sendShortcut(item) else { return }
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    } label: {
+      capFace(item, mac: mac)
+    }
+    .buttonStyle(ShortcutKeyCapStyle())
+    .disabled(!usable)
+    .opacity(usable ? 1 : 0.38)
+    .accessibilityLabel(Text("Shortcut, \(spoken)", tableName: "Yuyu"))
   }
 
   /// Dark backdrop when zoomed or when a narrow landscape black bar lets the picture pass behind.
@@ -331,7 +361,7 @@ private struct ShortcutStripRowLayout: Layout {
   var padding: CGFloat = 8
 
   struct Cache {
-    var widths: [CGFloat] = []
+    var row = RemoteDesktopShortcutCapLayout.StripRow(origins: [], widths: [], totalWidth: 0)
     var height: CGFloat = 0
   }
 
@@ -351,29 +381,25 @@ private struct ShortcutStripRowLayout: Layout {
       natural.append(size.width)
       maxHeight = max(maxHeight, size.height)
     }
-    let widths = RemoteDesktopShortcutCapLayout.stripWidths(
+    let row = RemoteDesktopShortcutCapLayout.stripRow(
       natural: natural, room: room, gap: gap, padding: padding)
-    cache = Cache(widths: widths, height: maxHeight)
-    let totalWidth = widths.reduce(0, +) + gap * CGFloat(widths.count - 1) + 2 * padding
-    return CGSize(width: totalWidth, height: maxHeight)
+    cache = Cache(row: row, height: maxHeight)
+    return CGSize(width: row.totalWidth, height: maxHeight)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
     guard !subviews.isEmpty else { return }
-    let widths =
-      cache.widths.count == subviews.count
-      ? cache.widths
-      : RemoteDesktopShortcutCapLayout.stripWidths(
+    let row =
+      cache.row.widths.count == subviews.count
+      ? cache.row
+      : RemoteDesktopShortcutCapLayout.stripRow(
         natural: subviews.map { $0.sizeThatFits(.unspecified).width },
         room: room, gap: gap, padding: padding)
-    var x = bounds.minX + padding
     for (index, subview) in subviews.enumerated() {
-      let width = widths[index]
       subview.place(
-        at: CGPoint(x: x, y: bounds.midY),
+        at: CGPoint(x: bounds.minX + row.origins[index], y: bounds.midY),
         anchor: .leading,
-        proposal: ProposedViewSize(width: width, height: bounds.height))
-      x += width + gap
+        proposal: ProposedViewSize(width: row.widths[index], height: bounds.height))
     }
   }
 }

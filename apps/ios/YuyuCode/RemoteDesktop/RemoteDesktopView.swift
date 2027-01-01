@@ -348,6 +348,10 @@ struct RemoteDesktopView: View {
       if RemoteDesktopGallery.has("panel") {
         panelOpen = true
       }
+      if RemoteDesktopGallery.hasTurnSequence {
+        await RemoteDesktopGallery.stageTurns()
+        return
+      }
       let needsLandscape = RemoteDesktopGallery.has("landscape") || RemoteDesktopGallery.has("landscape-long")
       let needsEditor = RemoteDesktopGallery.hasEditorState
       guard needsLandscape || needsEditor else { return }

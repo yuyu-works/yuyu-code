@@ -169,6 +169,159 @@
         shape: RemoteDesktopCursorState.Shape(rawValue: name) ?? .arrow)
     }
 
+    static var targetLandscapeMask: UIInterfaceOrientationMask {
+      has("cutout-right") ? .landscapeLeft : .landscapeRight
+    }
+
+    static var initialLandscapeMask: UIInterfaceOrientationMask? {
+      (has("start-landscape") || has("turns")) ? targetLandscapeMask : nil
+    }
+
+    static var hasTurnSequence: Bool {
+      has("turn-after-2s") || has("start-landscape") || has("turns") || has("turn-back")
+    }
+
+    private static func matches(_ orientation: UIInterfaceOrientation, _ mask: UIInterfaceOrientationMask) -> Bool {
+      switch mask {
+      case .portrait: orientation == .portrait
+      case .landscapeLeft: orientation == .landscapeLeft
+      case .landscapeRight: orientation == .landscapeRight
+      default: orientation.isLandscape
+      }
+    }
+
+    private static func orientationName(_ orientation: UIInterfaceOrientation) -> String {
+      switch orientation {
+      case .portrait: "portrait"
+      case .portraitUpsideDown: "portraitUpsideDown"
+      case .landscapeLeft: "landscapeLeft"
+      case .landscapeRight: "landscapeRight"
+      default: "unknown"
+      }
+    }
+
+    @MainActor static func ensureOrientation(_ mask: UIInterfaceOrientationMask, settleMs: Int = 800) async {
+      OrientationLock.requestGalleryOrientation(mask)
+      for _ in 0..<20 {
+        if matches(OrientationLock.galleryOrientation, mask) { break }
+        try? await Task.sleep(for: .milliseconds(100))
+        if Task.isCancelled { return }
+        OrientationLock.requestGalleryOrientation(mask)
+      }
+      try? await Task.sleep(for: .milliseconds(settleMs))
+    }
+
+    @MainActor static func stageTurns() async {
+      if has("turn-after-2s") {
+        try? await Task.sleep(for: .seconds(2))
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "before-turn")
+        await ensureOrientation(targetLandscapeMask, settleMs: 800)
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "ready")
+      } else if has("start-landscape") {
+        await ensureOrientation(targetLandscapeMask, settleMs: 800)
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "ready")
+      } else if has("turns") {
+        await ensureOrientation(targetLandscapeMask, settleMs: 500)
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "start-landscape")
+        for round in 1...3 {
+          await ensureOrientation(.portrait, settleMs: 700)
+          guard !Task.isCancelled else { return }
+          logScrollState(stage: "round-\(round)-portrait")
+          await ensureOrientation(targetLandscapeMask, settleMs: 800)
+          guard !Task.isCancelled else { return }
+          logScrollState(stage: "round-\(round)-landscape")
+        }
+        logScrollState(stage: "ready")
+      } else if has("turn-back") {
+        try? await Task.sleep(for: .milliseconds(900))
+        guard !Task.isCancelled else { return }
+        scrollShortcutBarHorizontally(to: 140)
+        try? await Task.sleep(for: .milliseconds(350))
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "scrolled-portrait")
+        await ensureOrientation(targetLandscapeMask, settleMs: 800)
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "turned-landscape")
+        await ensureOrientation(.portrait, settleMs: 800)
+        guard !Task.isCancelled else { return }
+        logScrollState(stage: "ready")
+      }
+    }
+
+    @MainActor private static func allScrollViews() -> [UIScrollView] {
+      var found: [UIScrollView] = []
+      func walk(_ view: UIView) {
+        if let scroll = view as? UIScrollView { found.append(scroll) }
+        for child in view.subviews { walk(child) }
+      }
+      for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+        for window in scene.windows where !window.isHidden { walk(window) }
+      }
+      return found
+    }
+
+    @MainActor static func scrollShortcutBarHorizontally(to offsetX: CGFloat) {
+      for sv in allScrollViews() where sv.contentSize.width > sv.bounds.width + 1 && sv.bounds.height <= 90 {
+        let clamped = min(offsetX, max(0, sv.contentSize.width - sv.bounds.width))
+        sv.setContentOffset(CGPoint(x: clamped, y: sv.contentOffset.y), animated: false)
+      }
+    }
+
+    @MainActor static func logScrollState(stage: String) {
+      guard let path = UserDefaults.standard.string(forKey: "KettuRemoteLog") else { return }
+      let rectDict: (CGRect) -> [String: Double] = { r in
+        ["x": Double(r.origin.x), "y": Double(r.origin.y), "w": Double(r.size.width), "h": Double(r.size.height)]
+      }
+      let insetsDict: (UIEdgeInsets) -> [String: Double] = { i in
+        ["t": Double(i.top), "l": Double(i.left), "b": Double(i.bottom), "r": Double(i.right)]
+      }
+      let windowSafe: [String: Double] =
+        UIApplication.shared.connectedScenes
+        .compactMap { $0 as? UIWindowScene }
+        .first?.windows.first(where: { !$0.isHidden })
+        .map { insetsDict($0.safeAreaInsets) } ?? [:]
+      let scrolls: [[String: Any]] = allScrollViews().map { sv in
+        let winFrame = sv.convert(sv.bounds, to: nil)
+        let firstChild = sv.subviews.first.map { rectDict($0.convert($0.bounds, to: nil)) } ?? [:]
+        return [
+          "id": String(describing: Unmanaged.passUnretained(sv).toOpaque()),
+          "frame": rectDict(sv.frame),
+          "winFrame": rectDict(winFrame),
+          "bounds": rectDict(sv.bounds),
+          "contentOffset": ["x": Double(sv.contentOffset.x), "y": Double(sv.contentOffset.y)],
+          "contentSize": ["w": Double(sv.contentSize.width), "h": Double(sv.contentSize.height)],
+          "contentInset": insetsDict(sv.contentInset),
+          "adjustedContentInset": insetsDict(sv.adjustedContentInset),
+          "safeAreaInsets": insetsDict(sv.safeAreaInsets),
+          "adjustBehavior": sv.contentInsetAdjustmentBehavior.rawValue,
+          "alwaysBounceH": sv.alwaysBounceHorizontal,
+          "alwaysBounceV": sv.alwaysBounceVertical,
+          "clipsToBounds": sv.clipsToBounds,
+          "firstChildWin": firstChild,
+        ]
+      }
+      let payload: [String: Any] = [
+        "stage": stage,
+        "orientation": orientationName(OrientationLock.galleryOrientation),
+        "windowSafeArea": windowSafe,
+        "scrollViews": scrolls,
+      ]
+      guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else { return }
+      appendLogLine(data, to: path)
+    }
+
+    private static func appendLogLine(_ line: Data, to path: String) {
+      if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+      guard let file = FileHandle(forWritingAtPath: path) else { return }
+      defer { try? file.close() }
+      _ = try? file.seekToEnd()
+      try? file.write(contentsOf: line + Data("\n".utf8))
+    }
+
     /// Adds a line with what a computer would have been sent.
     static func log(_ event: RemoteDesktopInputEvent) {
       guard let path = UserDefaults.standard.string(forKey: "KettuRemoteLog"),

@@ -359,6 +359,39 @@ public enum RemoteDesktopShortcutCapLayout {
     return WindowsPlan(breakAt: bestBreak, scale: scale)
   }
 
+  /// Horizontal strip cap placements inside a row container.
+  public struct StripRow: Equatable, Sendable {
+    public let origins: [CGFloat]
+    public let widths: [CGFloat]
+    public let totalWidth: CGFloat
+
+    public init(origins: [CGFloat], widths: [CGFloat], totalWidth: CGFloat) {
+      self.origins = origins
+      self.widths = widths
+      self.totalWidth = totalWidth
+    }
+  }
+
+  /// Computes each cap's leading `x`, resolved width, and total content width for a horizontal row.
+  public static func stripRow(
+    natural: [CGFloat],
+    room: CGFloat,
+    gap: CGFloat = 6,
+    padding: CGFloat = 8,
+    maxExtra: Int = 32
+  ) -> StripRow {
+    let widths = stripWidths(natural: natural, room: room, gap: gap, padding: padding, maxExtra: maxExtra)
+    guard !widths.isEmpty else { return StripRow(origins: [], widths: [], totalWidth: 0) }
+    var origins: [CGFloat] = []
+    origins.reserveCapacity(widths.count)
+    var x = padding
+    for width in widths {
+      origins.append(x)
+      x += width + gap
+    }
+    return StripRow(origins: origins, widths: widths, totalWidth: x - gap + padding)
+  }
+
   /// Widens every cap uniformly by `0...maxExtra` when a horizontal row overflows so the last
   /// visible cap peeks 30%–70% past the trailing edge as a scroll hint.
   public static func stripWidths(

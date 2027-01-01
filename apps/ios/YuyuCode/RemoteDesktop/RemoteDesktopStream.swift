@@ -606,6 +606,10 @@ final class RemoteDesktopStream {
       countsClicks = RemoteDesktopGallery.has("clicks")
       hasRenderedFrame = true
       if !RemoteDesktopGallery.has("reconnecting") { displaySwitch.rendered() }
+      if RemoteDesktopGallery.has("zoom") {
+        let box = RemoteDesktopViewport.Size(width: size.width, height: size.height)
+        position = RemoteDesktopPosition(RemoteDesktopViewport(scale: 2.5), video: box, container: box)
+      }
       privacy = RemoteDesktopGallery.privacy
       phase = RemoteDesktopGallery.has("reconnecting") ? .reconnecting : .live
       handleHostCursorState(RemoteDesktopGallery.cursor)
