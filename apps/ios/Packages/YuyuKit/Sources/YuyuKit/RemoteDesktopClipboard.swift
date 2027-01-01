@@ -174,6 +174,7 @@ extension RemoteDesktopClipboardShare {
 
   public var onNotice: ((Notice?) -> Void)?
   public var typeWhileLocked: ((String) -> Void)?
+  public var pictureCovered: @MainActor () -> Bool = { false }
 
   typealias PrepareImage = @Sendable (Data) async throws -> (RDClipImage, Data)
   private let prepareImage: PrepareImage
@@ -276,7 +277,7 @@ extension RemoteDesktopClipboardShare {
     images && enabled && !share.screenLocked && session?.acceptsKeyboardPaste == true
   }
   private var enabled: Bool {
-    active && shares && controls && viewer != nil && session?.clipboardViewer == viewer
+    active && shares && controls && !pictureCovered() && viewer != nil && session?.clipboardViewer == viewer
   }
 
   private var canTransfer: Bool {

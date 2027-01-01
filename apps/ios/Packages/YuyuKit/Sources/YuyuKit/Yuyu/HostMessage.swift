@@ -98,6 +98,11 @@ public struct HostMessage: Codable, Hashable, Sendable {
 
   /// A counted message has a form for one in English, and only the other form in Chinese.
   private static func words(_ key: String, count: Double?) -> String? {
+    if key == "rd_permissions_missing" {
+      return t(
+        "That computer hasn’t allowed Screen Recording or Accessibility. Turn it on in its System Settings, then retry.")
+    }
+    if key == "rd_disabled" { return t("Enable Remote Desktop locally on that computer first.") }
     let language = YuyuBrand.showsChinese ? "zh" : "en"
     return table[key]?[language] ?? (count == 1 ? table["\(key)_one"]?[language] : nil)
       ?? table["\(key)_other"]?[language]

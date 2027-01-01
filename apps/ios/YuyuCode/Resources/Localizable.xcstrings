@@ -120703,6 +120703,16 @@
           }
         }
       }
+    },
+    "%@ is locked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已锁屏"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

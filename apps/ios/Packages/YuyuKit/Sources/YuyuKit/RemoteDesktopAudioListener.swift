@@ -59,6 +59,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
   private var playing = false
   @ObservationIgnored private weak var session: RemoteDesktopBinarySession?
   @ObservationIgnored private var viewerID: String?
+  @ObservationIgnored private var retryAt: ContinuousClock.Instant?
   @ObservationIgnored private var reader: Task<Void, Never>?
   @ObservationIgnored private var clock: Task<Void, Never>?
 
@@ -89,6 +90,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     session = next
     viewerID = id
     channelEnded = false
+    retryAt = nil
     visible = buffer != nil && id != nil
     reconcile()
   }
@@ -102,6 +104,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     if enabled, interruption != .none { interruption = .recheck }
     wanted = enabled
     channelEnded = false
+    retryAt = nil
     defaults.set(enabled, forKey: key)
     reconcile()
   }
@@ -168,7 +171,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
         self?.playbackAvailable()
       }
     } else {
-      listen(retry: false)
+      listen()
     }
   }
 
@@ -196,7 +199,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     return false
   }
 
-  private func activatePlayback(retry: Bool) -> Bool {
+  private func activatePlayback() -> Bool {
     let result = beginPlayback?() ?? .success
     guard !Task.isCancelled else {
       if result == .success { endPlayback?() }
@@ -209,7 +212,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
       reconcile()
       return false
     case .failed:
-      finished(.failed, retry: retry)
+      finished(.failed)
       return false
     case .success:
       playing = true
@@ -217,26 +220,26 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     }
   }
 
-  private func listen(retry: Bool) {
+  private func listen() {
     guard let session, let viewerID, let buffer else { return }
-    reader = Task { [weak self, retryDelay] in
-      if retry {
-        do { try await Task.sleep(for: retryDelay) } catch { return }
+    reader = Task { [weak self, retryAt] in
+      if let retryAt {
+        do { try await Task.sleep(until: retryAt, clock: .continuous) } catch { return }
       }
       guard !Task.isCancelled, self?.canListen(to: viewerID) == true else { return }
       // Keep accepting a delayed refusal even after a successful foreground recheck.
-      if self?.interruption == .recheck, self?.activatePlayback(retry: retry) != true { return }
+      if self?.interruption == .recheck, self?.activatePlayback() != true { return }
       let stream: MuxStream
       do {
         stream = try await session.openAudio(for: viewerID)
       } catch {
         guard !Task.isCancelled else { return }
         let code = (error as? HostRequestError)?.code
-        self?.finished(code.flatMap(RemoteDesktopAudioFailure.init(rawValue:)), retry: retry)
+        self?.finished(code.flatMap(RemoteDesktopAudioFailure.init(rawValue:)))
         return
       }
       guard !Task.isCancelled, self?.canListen(to: viewerID) == true else { return stream.cancel() }
-      if self?.playing != true, self?.activatePlayback(retry: retry) != true { return }
+      if self?.playing != true, self?.activatePlayback() != true { return }
       let start = ContinuousClock.now
       for await event in stream.events {
         guard !Task.isCancelled, let self, self.active else { return }
@@ -245,19 +248,19 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
           stream.consume(bytes.count)
           do {
             try buffer.receive(bytes, atMs: Int64((ContinuousClock.now - start) / .milliseconds(1)))
-            startClock(retry: retry)
+            startClock()
           } catch {
-            return finished(.failed, retry: retry)
+            return finished(.failed)
           }
-        case .end: return finished(nil, retry: retry)
+        case .end: return finished(nil)
         case .closed(let error):
-          return finished(error.flatMap { RemoteDesktopAudioFailure(rawValue: $0.code) }, retry: retry)
+          return finished(error.flatMap { RemoteDesktopAudioFailure(rawValue: $0.code) })
         }
       }
     }
   }
 
-  private func startClock(retry: Bool) {
+  private func startClock() {
     guard clock == nil, let buffer, buffer.canPlay else { return }
     clock = Task { [weak self] in
       var next = ContinuousClock.now
@@ -265,7 +268,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
         next += .milliseconds(20)
         do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
         guard !Task.isCancelled, let self, self.active else { return }
-        do { try buffer.tick() } catch { return finished(.failed, retry: retry) }
+        do { try buffer.tick() } catch { return finished(.failed) }
         if !buffer.canPlay {
           self.clock = nil
           return
@@ -276,7 +279,7 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
     }
   }
 
-  private func finished(_ failure: RemoteDesktopAudioFailure?, retry: Bool) {
+  private func finished(_ failure: RemoteDesktopAudioFailure?) {
     stop()
     // Loss of the entire lane is handled by the picture's reconnect. Keep the listener's choice.
     guard let viewerID, session?.audioPath?.viewerId == viewerID else { return }
@@ -285,7 +288,10 @@ public enum RemoteDesktopAudioFailure: String, Sendable {
       channelEnded = true
       return
     }
-    if failure == .failed && !retry { return listen(retry: true) }
+    if failure == .failed && retryAt == nil {
+      retryAt = .now + retryDelay
+      return listen()
+    }
     choose(false)
     onFailure?(failure)
   }

@@ -728,6 +728,7 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   case displayReady = "display_ready"
   case displayAsleep = "display_asleep"
   case noActiveDisplay = "no_active_display"
+  case captureFailed = "capture_failed"
   case privacyCovered = "privacy_covered"
   case privacyUncovered = "privacy_uncovered"
   case unknown
@@ -741,14 +742,40 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
     case .uipiCleared: [.uipiBlocked]
     case .screenSaverCleared: [.screenSaverViewOnly, .screenSaverProtected, .screenSaverActive]
     case .screenUnlocked: [.screenLocked]
-    case .displayReady: [.displayWaiting, .displayAsleep, .noActiveDisplay]
+    case .displayReady: [.displayWaiting, .displayAsleep, .noActiveDisplay, .captureFailed]
     default: nil
     }
   }
 
   /// Whether a picture shown after it ends it too, as the notice that ends it may never come.
   public var endsWithPicture: Bool {
-    self == .displayWaiting || self == .displayAsleep || self == .noActiveDisplay || self == .screenLocked
+    self == .screenLocked || Self.displayReady.ends?.contains(self) == true
+  }
+
+  public var offersRetry: Bool { self == .captureFailed || self == .noActiveDisplay || self == .permissionLost }
+
+  /// Only a successful open retires the previous viewer's permission and lock notices.
+  public static func viewerReady(
+    _ viewer: String, previous: String?, showing code: Self?, repeated: inout Set<String>
+  ) -> Effect {
+    guard viewer != previous else { return .keep }
+    repeated.remove(Self.permissionLost.rawValue)
+    return code == .permissionLost || code == .screenLocked ? .clear : .keep
+  }
+
+  public func pictureMessage(hasControl: Bool) -> String? {
+    switch self {
+    case .displayAsleep:
+      hasControl
+        ? t("The display is asleep. Tap Wake to continue.")
+        : t("The display is asleep. The picture returns when it wakes.")
+    case .noActiveDisplay:
+      t("No display is on at that computer. Connect one or open the lid, and the picture will appear.")
+    case .permissionLost: HostMessage("rd_permissions_missing").text
+    case .captureFailed:
+      t("That computer can’t capture its screen right now. Retrying automatically.")
+    default: nil
+    }
   }
 
   /// What a viewer does with the notice it shows once this one arrives.
@@ -761,6 +788,7 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
 
   public func effect(on shown: RemoteDesktopNoticeCode?, message: String) -> Effect {
     if self == .privacyCovered || self == .privacyUncovered { return .keep }
+    if self == .displayWaiting, shown?.offersRetry == true || shown == .displayAsleep { return .keep }
     if let ends { return shown.map(ends.contains) == true ? .clear : .keep }
     guard self == .unknown else { return .show }
     // Without a message it most likely ends another. With one it says something, but not more than a
@@ -772,6 +800,22 @@ public enum RemoteDesktopNoticeCode: String, Codable, Hashable, Sendable {
   /// Whether it still says something once the screen has ended: a permission taken away can be why
   /// it did. The rest are about a picture that is gone.
   public var staysAfterEnd: Bool { self == .permissionLost }
+}
+
+/// A brief message can expire while the condition underneath changes or ends.
+public struct RemoteDesktopNotices<Notice: Identifiable> {
+  public var current: Notice? {
+    didSet { if current != nil { brief = nil } }
+  }
+  public var brief: Notice?
+  public var visible: Notice? { brief ?? current }
+
+  public init() {}
+
+  public mutating func dismiss(_ id: Notice.ID) {
+    guard visible?.id == id else { return }
+    if brief != nil { brief = nil } else { current = nil }
+  }
 }
 
 /// Whether the pointer is drawn on this device rather than in the picture, as the user chose here
