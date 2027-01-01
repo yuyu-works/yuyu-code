@@ -895,12 +895,8 @@ fun UsageTabScreen(
 
                         // 4. Interactive stacked trend chart
                         item(key = "trend_chart") {
-                            if (!behind && pageState.loadingHours) {
-                                Text(YuyuStrings.t("Loading…"), figuresModifier.padding(horizontal = 20.dp),
-                                    style = YuyuType.facts, color = colors.ink3)
-                                return@item
-                            }
                             InteractiveTrendChartCard(
+                                loadingHours = !behind && pageState.loadingHours,
                                 bars = trendSeries.bars,
                                 unit = trendSeries.unit,
                                 seriesAgents = seriesAgents,
