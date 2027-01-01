@@ -325,6 +325,91 @@ struct TabletSplitLayoutTests {
     #expect(noProject.shownArtifacts.map(\.id) == ["a6", "a3", "a1"])
   }
 
+  private enum TestRoute: Equatable {
+    case session(String)
+    case sessionPanel(String, String)
+    case workbenchPanel(String, String)
+    case artifact(String)
+    case task(String)
+  }
+
+  @Test("Strips matching split-root session and its immediate panels while keeping routes above")
+  func stripsClearedSplitRootSessionAndImmediatePanelsOnly() {
+    func strip(_ path: [TestRoute], matching predicate: (String) -> Bool) -> [TestRoute] {
+      TabletSplitLayout.strippingClearedRootSession(
+        from: path,
+        matching: predicate,
+        rootSession: {
+          if case .session(let ref) = $0 { return ref }
+          return nil
+        },
+        panelSession: {
+          switch $0 {
+          case .sessionPanel(let ref, _), .workbenchPanel(let ref, _): return ref
+          default: return nil
+          }
+        })
+    }
+
+    let matchA: (String) -> Bool = { $0.hasPrefix("host-a/") }
+
+    // Plain split-root session opened from a non-Home tab clears to an empty path.
+    #expect(strip([.session("host-a/s1")], matching: matchA).isEmpty)
+
+    // Consecutive session/workbench panels attached to the same session clear with it.
+    #expect(
+      strip(
+        [
+          .session("host-a/s1"),
+          .sessionPanel("host-a/s1", "files"),
+          .workbenchPanel("host-a/s1", "terminal"),
+        ],
+        matching: matchA
+      ).isEmpty)
+
+    // Unrelated pages stacked above (such as an artifact) remain intact.
+    #expect(
+      strip(
+        [
+          .session("host-a/s1"),
+          .sessionPanel("host-a/s1", "files"),
+          .artifact("art-1"),
+          .sessionPanel("host-a/s1", "changes"),
+        ],
+        matching: matchA
+      ) == [.artifact("art-1"), .sessionPanel("host-a/s1", "changes")])
+
+    // A panel belonging to a different session is not treated as attached to the cleared root.
+    #expect(
+      strip(
+        [.session("host-a/s1"), .sessionPanel("host-a/s2", "files")],
+        matching: matchA
+      ) == [.sessionPanel("host-a/s2", "files")])
+
+    // Non-matching root session or non-session root (with matching session pushed above) stays untouched.
+    #expect(strip([.session("host-b/s1")], matching: matchA) == [.session("host-b/s1")])
+    #expect(
+      strip([.task("t-1"), .session("host-a/s1")], matching: matchA)
+        == [.task("t-1"), .session("host-a/s1")])
+  }
+
+  @Test("clearSelectionAcrossWindows clears non-Home split-root sessions only in split windows")
+  func clearSelectionAcrossWindowsClearsSplitRootSessionsAndPanels() throws {
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let model = try String(contentsOf: root.appending(path: "YuyuCode/App/AppModel.swift"), encoding: .utf8)
+    let start = try #require(model.range(of: "private func clearSelectionAcrossWindows("))
+    let end = try #require(model[start.upperBound...].range(of: "static func policy("))
+    let body = model[start.lowerBound..<end.lowerBound]
+    #expect(body.contains("for window in core.allModels"))
+    #expect(body.contains("guard window._usesSplitSelection, let path = window._paths[.home], !path.isEmpty"))
+    #expect(body.contains("TabletSplitLayout.strippingClearedRootSession("))
+    #expect(body.contains("case .session(let ref)"))
+    #expect(body.contains("case .sessionPanel(let ref, _), .workbenchPanel(let ref, _):"))
+    #expect(body.contains("window._paths[.home] = trimmed"))
+  }
+
   private func makeArtifact(
     id: String,
     project: String,
