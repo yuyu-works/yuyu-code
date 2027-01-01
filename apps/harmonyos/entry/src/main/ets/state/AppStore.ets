@@ -4,7 +4,7 @@ import { AgentUpdates } from '../yuyu/parity/YuyuAgentUpdates';
 import { forgetHomeModes } from '../yuyu/parity/YuyuHomeModeStore';
 import { parseDeviceActivityList } from './HostAdminProtocol';
 import { buildSessionsSnapshotParams } from './SwarmProtocol';
-import { withRoutineRuns } from './RoutineProtocol';
+import { encodeRoutineDraft, withRoutineRuns } from './RoutineProtocol';
 import {
   activeWorkflow, canStopWorkflowImmediately, retargetPendingShareAfterSend, sameShareImportSnapshot,
   clearAllGenUiDrafts, clearGenUiDraftsForHost, clearGenUiDraftsForSession, stepSessionHost, stepSessionKey, workflowNoteSession,
@@ -5782,11 +5782,24 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async createRoutine(hostId: string, draft: RoutineDraft, current?: () => boolean): Promise<Routine> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.createRoutine(draft), undefined, current, current ? 'noReplay' : undefined);
-    if (current && !current()) throw new Error('Routine changed');
-    if (res.routineChanged === undefined) throw new Error('Missing routine');
-    this.upsertRoutineLocal(res.routineChanged);
-    return res.routineChanged;
+    return await this.sendOnce(
+      hostId,
+      'new-routine',
+      'routines.create',
+      [JSON.stringify(encodeRoutineDraft(draft))],
+      async (requestId: string): Promise<Routine> => {
+        const res = await client.call(
+          client.wire.createRoutine(draft, undefined, requestId),
+          undefined,
+          current,
+          current ? 'noReplay' : undefined,
+        );
+        if (current && !current()) throw new Error('Routine changed');
+        if (res.routineChanged === undefined) throw new Error('Missing routine');
+        this.upsertRoutineLocal(res.routineChanged);
+        return res.routineChanged;
+      },
+    );
   }
 
   async updateRoutine(hostId: string, routineId: string, patch: RoutineUpdatePatch, current?: () => boolean): Promise<Routine> {

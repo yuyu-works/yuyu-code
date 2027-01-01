@@ -1144,3 +1144,147 @@ test('a prompt edit while the cards menu is open blocks run, toggle, duplicate a
   await tick();
   assert.deepEqual(saved.map(([action, hostId, id]) => [action, hostId, id]), [['run', 'a', 'daily']]);
 });
+
+test('LiveSessions.createRoutine keeps params identical without requestId and attaches requestId when given', () => {
+  const client = new HostSessions('h1', 'Studio', async () => {}, () => {});
+  const draft = {
+    name: 'Daily check',
+    prompt: 'Review build health',
+    agentId: 'codex',
+    projectPath: '/repo/app',
+    options: [{ id: 'model', value: 'gpt-5' }],
+    schedule: kit.standardRoutineSchedule(),
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 30,
+  };
+  const base = client.wire.createRoutine(draft);
+  assert.equal(base.method, 'routines.create');
+  assert.equal('requestId' in base.params, false);
+  assert.deepEqual(base.params, protocol.encodeRoutineDraft(draft));
+
+  const empty = client.wire.createRoutine(draft, undefined, '');
+  assert.equal('requestId' in empty.params, false);
+  assert.deepEqual(empty.params, protocol.encodeRoutineDraft(draft));
+
+  const withId = client.wire.createRoutine(draft, undefined, 'req-routine-1');
+  assert.equal(withId.method, 'routines.create');
+  assert.deepEqual(withId.params, { ...protocol.encodeRoutineDraft(draft), requestId: 'req-routine-1' });
+});
+
+test('AppStore.createRoutine reuses requestId across unanswered retries without checkSend and rotates after edit, host switch, refusal, or success', async t => {
+  const { store } = openApp();
+  store.hosts = [
+    { id: 'h1', name: 'Studio', connection: 'direct', signal: 'connected' },
+    { id: 'h2', name: 'Mini', connection: 'direct', signal: 'connected' },
+  ];
+  const sent = [];
+  const outcomes = new Map([['h1', []], ['h2', []]]);
+  let createdSeq = 0;
+
+  for (const host of store.hosts) {
+    const client = new HostSessions(host.id, host.name, async raw => {
+      const req = JSON.parse(raw);
+      sent.push({ hostId: host.id, method: req.method, params: req.params });
+      if (req.method !== 'routines.create') {
+        client.receive({ type: 'response', id: req.id, result: {} });
+        return;
+      }
+      const next = outcomes.get(host.id).shift() ?? { ok: true };
+      if (next.throwError) {
+        throw next.throwError;
+      }
+      if (next.rpcError) {
+        client.receive({ type: 'error', id: req.id, error: next.rpcError });
+        return;
+      }
+      createdSeq += 1;
+      client.receive({
+        type: 'response',
+        id: req.id,
+        result: {
+          id: `r-${createdSeq}`,
+          name: req.params.name,
+          prompt: req.params.prompt,
+          agentId: req.params.agentId,
+          projectPath: req.params.projectPath,
+          options: req.params.options,
+          trigger: req.params.trigger,
+          scope: req.params.scope,
+          timeLimitMinutes: req.params.timeLimitMinutes,
+          enabled: true,
+        },
+      });
+    }, () => {});
+    store.clients.set(host.id, client);
+    t.after(() => client.close());
+  }
+
+  const baseDraft = (overrides = {}) => ({
+    name: 'Morning check',
+    prompt: 'Summarize open PRs',
+    agentId: 'codex',
+    projectPath: '/repo/app',
+    options: [{ id: 'model', value: 'gpt-5' }],
+    schedule: kit.standardRoutineSchedule(),
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 30,
+    ...overrides,
+  });
+
+  // 1. Timeout on first attempt; same draft on same host reuses the exact same requestId, without sessions.checkSend.
+  outcomes.get('h1').push({ throwError: new Error('timeout') });
+  await assert.rejects(() => store.createRoutine('h1', baseDraft()), /timeout/);
+  await tick();
+  const id1 = sent[0]?.params?.requestId;
+  assert.equal(typeof id1, 'string');
+  assert.ok(id1.length > 0 && id1.length <= 256);
+
+  // Offline check stays outside sendOnce and preserves the kept requestId until back online.
+  store.hosts[0].signal = 'offline';
+  await assert.rejects(() => store.createRoutine('h1', baseDraft()), /Host is offline/);
+  assert.equal(sent.length, 1);
+  store.hosts[0].signal = 'connected';
+
+  outcomes.get('h1').push({ ok: true });
+  const created1 = await store.createRoutine('h1', baseDraft());
+  assert.equal(created1.id, 'r-1');
+  const id2 = sent[1]?.params?.requestId;
+  assert.equal(id2, id1);
+
+  // 2. After success, creating an identical routine again uses a new requestId.
+  outcomes.get('h1').push({ ok: true });
+  const created2 = await store.createRoutine('h1', baseDraft());
+  assert.equal(created2.id, 'r-2');
+  const idAfterSuccess = sent[2]?.params?.requestId;
+  assert.equal(typeof idAfterSuccess, 'string');
+  assert.notEqual(idAfterSuccess, id1);
+
+  // 3. After timeout, editing one character uses a new requestId.
+  outcomes.get('h1').push({ throwError: new Error('timeout') });
+  await assert.rejects(() => store.createRoutine('h1', baseDraft()), /timeout/);
+  const idPending = sent[3]?.params?.requestId;
+  outcomes.get('h1').push({ ok: true });
+  await store.createRoutine('h1', baseDraft({ prompt: 'Summarize open PRs!' }));
+  const idEdited = sent[4]?.params?.requestId;
+  assert.notEqual(idEdited, idPending);
+
+  // 4. Switching to another computer uses a new requestId even with the same draft.
+  outcomes.get('h2').push({ ok: true });
+  await store.createRoutine('h2', baseDraft());
+  const idOtherHost = sent[5]?.params?.requestId;
+  assert.notEqual(idOtherHost, idPending);
+
+  // 5. Explicit refusal from the computer clears the id so the next retry uses a new requestId.
+  const refusedDraft = baseDraft({ name: 'Refused check' });
+  outcomes.get('h1').push({ rpcError: { code: 'invalid_params', message: 'Invalid schedule' } });
+  await assert.rejects(() => store.createRoutine('h1', refusedDraft), /Invalid schedule/);
+  const idRefused = sent[6]?.params?.requestId;
+  outcomes.get('h1').push({ ok: true });
+  await store.createRoutine('h1', refusedDraft);
+  const idAfterRefusal = sent[7]?.params?.requestId;
+  assert.equal(typeof idRefused, 'string');
+  assert.notEqual(idAfterRefusal, idRefused);
+
+  // Never calls sessions.checkSend for routines.create.
+  assert.equal(sent.some(call => call.method === 'sessions.checkSend'), false);
+});
