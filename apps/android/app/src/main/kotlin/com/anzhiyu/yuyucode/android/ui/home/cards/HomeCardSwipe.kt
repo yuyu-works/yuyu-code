@@ -40,6 +40,8 @@ import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private class SwipeWidth(var px: Int = 0)
+
 internal fun homeArchiveDistance(width: Int, inset: Int, actions: Float, slot: Float): Float =
     maxOf(actions + slot * 0.45f, (width - 2 * inset).coerceAtLeast(0) * 0.62f)
 
@@ -57,15 +59,18 @@ internal fun HomeCardSwipe(
     val trailing = listOfNotNull(delete, archive)
     val density = LocalDensity.current
     val slot = with(density) { 72.dp.toPx() }
+    val insetPx = with(density) { horizontalInset.roundToPx() }
     val left = slot * leading.size
     val right = slot * trailing.size
     val context = LocalContext.current
     val animate = remember(context) { isSystemAnimationEnabled(context) }
-    var width by remember { mutableIntStateOf(0) }
+    val width = remember { SwipeWidth() }
     var drag by remember { mutableStateOf<Float?>(null) }
     var side by remember { mutableIntStateOf(0) }
-    val full = homeArchiveDistance(width, with(density) { horizontalInset.roundToPx() }, right, slot)
     val latestArchive by rememberUpdatedState(archive)
+    val latestOpened by rememberUpdatedState(opened)
+    val latestSlot by rememberUpdatedState(slot)
+    val latestInset by rememberUpdatedState(insetPx)
     val target = drag ?: when {
         opened.value != key -> 0f
         side < 0 -> -right
@@ -75,6 +80,7 @@ internal fun HomeCardSwipe(
         target, animationSpec = if (!animate || drag != null) snap() else spring(dampingRatio = 1f, stiffness = 680f),
         label = "Home swipe",
     )
+    val latestX by rememberUpdatedState(x)
     fun close(): Boolean {
         if (opened.value == null) return false
         opened.value = null
@@ -86,7 +92,7 @@ internal fun HomeCardSwipe(
                 CustomAccessibilityAction(action.label) { close(); action.onClick(); true }
             }
         }
-        .pointerInput(key, left, right, width, full) {
+        .pointerInput(key, left, right) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 var delta = 0f
@@ -94,10 +100,13 @@ internal fun HomeCardSwipe(
                     delta = over
                     change.consume()
                 } ?: return@awaitEachGesture
-                val min = if (latestArchive != null) -width.toFloat() else -right
-                var position = (x + delta).coerceIn(min, left)
+                val currentWidth = size.width
+                width.px = currentWidth
+                val currentFull = homeArchiveDistance(currentWidth, latestInset, right, latestSlot)
+                val min = if (latestArchive != null) -currentWidth.toFloat() else -right
+                var position = (latestX + delta).coerceIn(min, left)
                 drag = position
-                opened.value = null
+                latestOpened.value = null
                 try {
                     // A cancelled gesture (scroll, pointer loss, removal) must never archive.
                     val released = horizontalDrag(start.id) { change ->
@@ -107,9 +116,9 @@ internal fun HomeCardSwipe(
                     }
                     if (released) {
                         when {
-                            position <= -full && latestArchive != null -> latestArchive?.onClick?.invoke()
-                            right > 0 && position < -right * 0.4f -> { side = -1; opened.value = key }
-                            left > 0 && position > left * 0.4f -> { side = 1; opened.value = key }
+                            position <= -currentFull && latestArchive != null -> latestArchive?.onClick?.invoke()
+                            right > 0 && position < -right * 0.4f -> { side = -1; latestOpened.value = key }
+                            left > 0 && position > left * 0.4f -> { side = 1; latestOpened.value = key }
                         }
                     }
                 } finally {
@@ -117,8 +126,9 @@ internal fun HomeCardSwipe(
                 }
             }
         }
-    Box(modifier.fillMaxWidth().clipToBounds().onSizeChanged { width = it.width }.then(gestures)) {
+    Box(modifier.fillMaxWidth().clipToBounds().onSizeChanged { width.px = it.width }.then(gestures)) {
         if (abs(x) > 1f) {
+            val full = homeArchiveDistance(width.px, insetPx, right, slot)
             val end = x < 0
             Row(
                 Modifier.align(if (end) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = horizontalInset),
