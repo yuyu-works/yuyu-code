@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -39,6 +40,13 @@ import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionMode
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
+import com.anzhiyu.yuyucode.android.app.PreSignInLocalState
+import com.anzhiyu.yuyucode.kit.account.AccountProfile
+import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.kit.account.SignedInAccount
+import com.anzhiyu.yuyucode.kit.account.SignedOutReason
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import com.anzhiyu.yuyucode.kit.remote.KnownHostStore
 import java.io.File
 
 class NewSessionDraftsTest {
@@ -85,6 +93,112 @@ class NewSessionDraftsTest {
 
     private fun picture(name: String): suspend () -> Triple<ByteArray, String, String> =
         { Triple(byteArrayOf(1), "image/png", name) }
+
+    @Test
+    @DisplayName("keep new-session drafts per account")
+    fun keepNewSessionDraftsPerAccount1() = runTest {
+        checkReceipt(edited = false)
+    }
+
+    @Test
+    @DisplayName("keep new-session drafts per account")
+    fun keepNewSessionDraftsPerAccount2() = runTest {
+        checkReceipt(edited = true)
+    }
+
+    private suspend fun TestScope.checkReceipt(edited: Boolean) {
+        val hosts = KnownHostStore(File(folder, "hosts.json"))
+        val current = drafts()
+        fun select(id: String) {
+            val status = AccountStatus.SignedIn(SignedInAccount(AccountProfile(id, ""), "none"))
+            current.selectAccount(PreSignInLocalState.evaluateAccountTransition(status, current.accountId), hosts)
+        }
+        val target = NewSessionTarget()
+        select("a")
+        val first = current.open(null, target).draft.id
+        val attachments = current.attachments(first)
+        attachments.addPickedBatch(listOf(picture("one.png")))
+        val submitted = requireNotNull(current.submission(first) { current.type(first, "first") })
+        select("b")
+        val second = current.open(null, target).draft.id
+        current.type(second, "second")
+        current.attachments(second).addPickedBatch(listOf(picture("two.png")))
+        if (edited) current.type(first, "continued")
+        var cleared = false
+        current.sent(first, submitted) { cleared = true }
+        assertFalse(cleared)
+        assertEquals("second", current.open(second, target).draft.text)
+        assertEquals("two.png", current.attachments(second).state.value.items.single().preview.name)
+        assertEquals(!edited, attachments.state.value.isEmpty)
+        current.store.flushNow()
+        val cold = drafts().store
+        assertEquals("second", cold.read(second, "b")?.text)
+        if (edited) {
+            assertEquals("continued", cold.read(first, "a")?.text)
+            assertEquals("one.png", cold.read(first, "a")?.files?.single()?.attachment?.name)
+        } else {
+            assertNull(cold.read(first, "a"))
+        }
+    }
+
+    @Test
+    fun `New-session drafts are kept separately for each account`() = runTest {
+        val hosts = KnownHostStore(File(folder, "hosts.json"))
+        val paired = KnownHost("Mac", ByteArray(32) { 1 }, accountId = "a")
+        hosts.save(paired)
+        val target = NewSessionTarget()
+        fun signedIn(id: String) = AccountStatus.SignedIn(SignedInAccount(AccountProfile(id, ""), "none"))
+        fun NewSessionDrafts.select(status: AccountStatus) =
+            selectAccount(PreSignInLocalState.evaluateAccountTransition(status, accountId), hosts)
+
+        val original = drafts()
+        original.type("legacy", "older", place = NewSessionPlace(paired.id))
+        original.store.flushNow()
+        val current = drafts()
+        assertEquals("older", current.open(null, target).draft.text)
+        current.select(signedIn("b"))
+        assertFalse(current.open("legacy", target).restored)
+        current.select(AccountStatus.SignedOut(reason = SignedOutReason.EXPIRED))
+        val local = current.open(null, target).draft.id
+        current.beforeAccountChange { current.type(local, "local") }
+        current.select(signedIn("a"))
+        assertEquals("local", current.open(null, target).draft.text)
+        assertEquals("older", current.open(null, NewSessionTarget(paired.id)).draft.text)
+        val first = current.open(null, target).draft.id
+        val ready = CompletableDeferred<Unit>()
+        val images = current.attachments(first)
+        images.addPickedBatch(listOf(picture("one.png")))
+        images.addPickedBatch(listOf(suspend { ready.await(); picture("two.png")() }))
+        current.select(AccountStatus.SigningIn)
+        assertEquals(first, current.open(null, target).draft.id)
+        val sent = current.submission(first) { current.type(first, "first") }
+        current.select(signedIn("b"))
+        val second = current.open(first, target).draft
+        assertNotEquals(first, second.id)
+        assertTrue(second.isEmpty)
+        assertTrue(current.attachments(first).state.value.isEmpty)
+        current.type(second.id, "second")
+        current.attachments(second.id).addPickedBatch(listOf(picture("three.png")))
+        ready.complete(Unit)
+        current.type(first, "first edit")
+        var cleared = false
+        current.sent(first, sent) { cleared = true }
+        assertFalse(cleared)
+        assertEquals("second", current.open(null, target).draft.text)
+        current.sent(second.id)
+        assertFalse(current.open(null, target).restored)
+        current.store.flushNow()
+
+        val cold = drafts()
+        cold.select(signedIn("b"))
+        assertFalse(cold.open(first, target).restored)
+        cold.select(signedIn("a"))
+        val saved = cold.open(null, target).draft
+        assertEquals("first edit", saved.text)
+        assertEquals(listOf("one.png", "two.png"), saved.files.map { it.attachment.name })
+        assertEquals(2, cold.attachments(first).state.value.items.count { storage.readTemp(it.source).isNotEmpty() })
+        assertEquals("older", cold.open(null, NewSessionTarget(paired.id)).draft.text)
+    }
 
     @Test
     fun `text and pictures are there when the page or the app opens again`() = runTest {
