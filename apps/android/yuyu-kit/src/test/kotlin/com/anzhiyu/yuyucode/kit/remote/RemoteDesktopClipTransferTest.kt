@@ -732,14 +732,14 @@ class RemoteDesktopClipTransferTest {
     fun cancellingAPartialFinalFrameReopensOnlyImages() = exercise(window = 48) {
         val played = CompletableDeferred<Short>()
         val listener = host.launch {
-            checkNotNull(session.audioPath).listen {
+            checkNotNull(session.audioPath).listen(createOutput = {
                 object : RemoteDesktopAudioOutput {
                     override fun decode(payload: ByteArray) = ShortArray(1920) { 800 }
                     override fun play(samples: ShortArray) { played.complete(samples[960]) }
                     override fun reset() = Unit
                     override fun close() = Unit
                 }
-            }
+            })
         }
         val sound = incoming.receive().accept()
         startSingleFrame()
