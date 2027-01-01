@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_AUDIO_LISTEN_CAPABILITY
 import com.anzhiyu.yuyucode.kit.model.REMOTE_DESKTOP_AUDIO_MUTE_CAPABILITY
@@ -12,8 +13,10 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -304,6 +307,74 @@ class RemoteDesktopMuteControllerTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    fun `closeAndRelease cancels mute collectors and ignores later listening and view only changes`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val saved = hashMapOf<String, Any?>("mute-remote-office" to true)
+        val prefs = RemoteDesktopPrefs(desktopTestSettings(saved), tablet = false)
+        val listening = MutableStateFlow(true)
+        val toasts = mutableListOf<String>()
+        val transport = FakeRemoteTransport()
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 0x22 }),
+            channel = FakeHostChannel(),
+            deviceCache = null,
+            dispatcher = dispatcher,
+        )
+        val controller = RemoteDesktopSessionController(
+            host = host,
+            scope = this,
+            onRemoteCursorUpdate = {},
+            onToast = { toasts.add(it) },
+            remoteTransport = transport,
+            mainExecutor = { it() },
+            elapsedRealtimeMs = { testScheduler.currentTime },
+            elapsedRealtimeNanos = { testScheduler.currentTime * 1_000_000L },
+            decoderExecutor = InlineDecoderExecutor(),
+            codecFactory = VideoCodecFactory { _, config ->
+                RemoteDesktopVideoDecoderTest.FakeCodecInstance(config, inputCapacity = 1024)
+            },
+            muteChoice = DesktopMuteChoice({ prefs.muteRemote("office") }, { prefs.setMuteRemote("office", it) }, listening),
+        )
+        try {
+            controller.decoder.attachDecoderSurface(RemoteDesktopVideoDecoderTest.FakeSurface(), 1920, 1080)
+            controller.start()
+            runCurrent()
+            val session = transport.openedSessions.single()
+            bringToLive(
+                session,
+                RemoteDesktopRouteKind.DIRECT,
+                ready = sampleSessionReady(session.viewerId, capabilities = bothCaps),
+            )
+            renderVideo(session)
+            runCurrent()
+            assertEquals(listOf(true), session.muteRequests())
+            session.reportMute(RemoteDesktopMuteState.ON, requested = true)
+            runCurrent()
+            assertEquals(true, controller.uiState.value.muteRemote)
+
+            controller.closeAndRelease()
+            runCurrent()
+            assertNull(controller.uiState.value.muteRemote)
+
+            val sentBefore = session.muteRequests().size
+            val stateAfterClose = controller.uiState.value
+            listening.value = false
+            listening.value = true
+            controller.clipboardAccess.setLocalViewOnly(true)
+            controller.clipboardAccess.setLocalViewOnly(false)
+            controller.toggleMuteRemote()
+            runCurrent()
+
+            assertEquals(sentBefore, session.muteRequests().size)
+            assertEquals(stateAfterClose, controller.uiState.value)
+            assertTrue(toasts.isEmpty())
+        } finally {
+            controller.closeAndRelease()
+            host.stop()
         }
     }
 }

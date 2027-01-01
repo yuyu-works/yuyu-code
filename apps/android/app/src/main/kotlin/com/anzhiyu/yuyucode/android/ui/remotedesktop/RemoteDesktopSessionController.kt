@@ -845,6 +845,7 @@ internal class RemoteDesktopSessionController(
         place.leave()
         stopped = true
         changes?.cancel()
+        mute.close()
         clearLifecycleAndReconnectState()
         tearDownSession(closeRemoteViewer = true, resetPhase = false)
         decoder.release()
