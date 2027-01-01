@@ -5,7 +5,11 @@ import type {
   RemoteDesktopModifierFlagsLike,
 } from '@shared/remote-desktop'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
-import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import {
+  isClipboardImage,
+  writesElsewhere,
+  type RemoteDesktopOwnClipboard,
+} from '@shared/remote-desktop-clipboard'
 import { imageInfo } from '@shared/remote-desktop-clip'
 import { rasterBlobToPng } from '@renderer/web/raster-png'
 import { writeClipboardItem } from '@renderer/lib/clipboard-access'
@@ -29,7 +33,7 @@ export function deviceClipboard(): RemoteDesktopOwnClipboard {
     get files() {
       return own()?.files
     },
-    read: () => (own() ?? PAGE_CLIPBOARD).read(),
+    read: (purpose) => (own() ?? PAGE_CLIPBOARD).read(purpose),
     sequence: own()?.sequence,
     write(text, signal) {
       const clipboard = own()
@@ -108,7 +112,7 @@ export class DesktopClipboard extends ViewerClipboard {
       if (shares) void this.pasteFiles(files)
       return []
     }
-    const image = files.find(isImage)
+    const image = files.find(isClipboardImage)
     const file = shares && this.filesConnected && files.length > 0 && !image
     if (key && !file && (text || !image))
       return tracker.plan('down', key, { mode: 'control', captureShortcuts: true }).events
@@ -117,15 +121,13 @@ export class DesktopClipboard extends ViewerClipboard {
   }
 }
 
-const isImage = (file: File) => file.type === 'image/png' || file.type === 'image/jpeg'
-
 export async function pasteOnDevice(
   viewer: ViewerClipboard,
   shares: boolean,
   text: string,
   files: File[],
 ): Promise<void> {
-  const image = files.find(isImage)
+  const image = files.find(isClipboardImage)
   if (text && (image || !files.length)) return viewer.paste(text, shares)
   if (shares && viewer.filesConnected) return viewer.paste(text, shares, files, image)
   if (text) return viewer.paste(text, shares)

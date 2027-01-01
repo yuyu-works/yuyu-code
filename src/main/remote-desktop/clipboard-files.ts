@@ -446,8 +446,7 @@ export class PageFiles {
         const paths = r.paste || !drop ? await this.shelf.system.read() : drop
         if (
           r.paste &&
-          drop &&
-          (paths.length !== drop.length || paths.some((path, i) => path !== drop[i]))
+          (paths.length !== (drop?.length ?? 0) || paths.some((path, i) => path !== drop?.[i]))
         )
           return 'pasteAgain'
         const selected = await this.shelf.inspect(paths)

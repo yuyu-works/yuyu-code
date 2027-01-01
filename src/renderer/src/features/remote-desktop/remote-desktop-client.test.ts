@@ -3595,6 +3595,31 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     return { ...t, selection, files, sent, lock, paste, offer, accept, transfers }
   }
 
+  it('pastes the event image at the session entry and stops on a file mismatch', async () => {
+    const t = await fileSession()
+    const bytes = Uint8Array.from(Buffer.from('ffd8ffc0000b080001000201011100ffd9', 'hex'))
+    const image = new File([bytes], 'shot.jpg', { type: 'image/jpeg' })
+    t.files.mockResolvedValueOnce('pasteAgain')
+    t.paste()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.snapshot().clipboardNotice?.kind).toBe('pasteAgain')
+    expect(t.sent).toEqual([])
+    t.files.mockResolvedValueOnce(null)
+    t.paste(false, image)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.files).toHaveBeenLastCalledWith({ op: 'inspect', hostId: 'pointer', paste: true }, [
+      image,
+    ])
+    expect(JSON.parse(new TextDecoder().decode(t.sent[0]!.subarray(16)))).toMatchObject({
+      kind: 'image',
+      mime: 'image/jpeg',
+    })
+    t.fake.emit({ type: 'clip', viewerId: 'v', data: clipFrame(2, 1) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.sent[1]?.subarray(16)).toEqual(bytes)
+    expect(t.inputs()).toEqual([])
+  })
+
   it.each(['paste', 'drop'])('forgets an unconfirmed %s across a screen lock', async (way) => {
     const t = await fileSession()
     t.selection.offer.total = ASK_FILE_BYTES + 1
