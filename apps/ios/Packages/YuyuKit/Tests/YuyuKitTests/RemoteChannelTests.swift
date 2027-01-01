@@ -303,6 +303,18 @@ actor TestHost {
     try send(value, on: current)
   }
 
+  func sendList(_ result: JSONValue, id: Int, tag: String) throws {
+    guard let current else { return }
+    let data = try RawDeflate.deflate(JSONEncoder().encode(result))
+    let stream = takeStream()
+    try send(
+      [
+        "type": "response.stream", "id": .int(id), "etag": .string(tag), "size": .int(data.count),
+        "stream": .int(Int(stream)), "encoding": "deflate",
+      ], on: current)
+    try sendStream(stream, data, on: current)
+  }
+
   /// Sends JSON messages one after another, at once.
   func send(_ values: [JSONValue]) throws {
     for value in values { try send(value) }
@@ -417,6 +429,7 @@ actor TestHost {
       }
       welcome["relay"] = .object(relayObject)
     }
+    if features.contains("list-etag") { welcome["listEpoch"] = "test" }
     if let account { welcome["account"] = .string(account) }
     if let daemon { welcome["daemon"] = daemon }
     if version >= 2 { welcome["resume"] = .string(sessions[device]!.token) }
@@ -1141,6 +1154,98 @@ private var shortSessionTiming: RemoteChannel.Timing {
 }
 
 @Suite struct RemoteChannels {
+  @Test func revalidatesListsAcrossReconnectAndSeparatesWrites() async throws {
+    let setup = await Setup()
+    await setup.host.offer(features: ["list-etag"])
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let tag = JSONValue.string(String(repeating: "a", count: 64))
+    let pair = Task { await channel.requests([("routines.list", [:]), ("routines.list", [:])]) }
+    try await waitFor { await !setup.host.requests.isEmpty }
+    let first = await setup.host.requests
+    #expect(first.count == 1)
+    #expect(first.first?["ifNoneMatch"] == "")
+    try await setup.host.send(["type": "response", "id": 1, "result": ["old"], "etag": tag])
+    let values = try await pair.value.map { try $0.get() }
+    #expect(values == [["old"], ["old"]])
+    await setup.host.drop()
+    try await recorder.until { $0.states.filter { $0 == .connected }.count >= 2 }
+    let reading = Task { try await channel.request("routines.list", [:]) }
+    try await waitFor { await setup.host.requests.count == 2 }
+    let read = await setup.host.requests[1]
+    #expect(read["ifNoneMatch"] == tag)
+    let write = Task { try await channel.request("routines.update", [:]) }
+    try await waitFor { await setup.host.requests.count == 3 }
+    let update = await setup.host.requests[2]
+    try await setup.host.send(["type": "response", "id": update["id"]!, "result": true])
+    _ = try await write.value
+    let refresh = Task { try await channel.request("routines.list", [:]) }
+    try await waitFor { await setup.host.requests.count == 4 }
+    let fresh = await setup.host.requests[3]
+    try await setup.host.send(["type": "response", "id": read["id"]!, "etag": tag, "notModified": true])
+    try await setup.host.send(["type": "response", "id": fresh["id"]!, "result": ["new"]])
+    #expect(try await reading.value == ["old"])
+    #expect(try await refresh.value == ["new"])
+    await channel.stop()
+  }
+
+  @Test func sharesStreamedListsAndRetriesAMismatchedTag() async throws {
+    let setup = await Setup()
+    await setup.host.offer(features: ["list-etag"])
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    let tag = String(repeating: "b", count: 64)
+    let result: JSONValue = [.string(String(repeating: "x", count: 80_000))]
+    let reads = Task { await channel.requests([("bots.list", [:]), ("bots.list", [:]), ("bots.list", [:])]) }
+    try await waitFor { await !setup.host.requests.isEmpty }
+    #expect(await setup.host.requests.count == 1)
+    try await setup.host.sendList(result, id: 1, tag: tag)
+    let values = try await reads.value.map { try $0.get() }
+    #expect(values == [result, result, result])
+    let next = Task { try await channel.request("bots.list", [:]) }
+    try await waitFor { await setup.host.requests.count == 2 }
+    #expect(await setup.host.requests.last?["ifNoneMatch"] == .string(tag))
+    try await setup.host.send(["type": "response", "id": 2, "notModified": true, "etag": "different"])
+    try await waitFor { await setup.host.requests.count == 3 }
+    #expect(await setup.host.requests.last?["ifNoneMatch"] == nil)
+    try await setup.host.send(["type": "response", "id": 3, "result": ["current"]])
+    #expect(try await next.value == ["current"])
+    await channel.stop()
+  }
+
+  @Test func forgetsListCopiesOnEpochOrAccountChangeAndEvictsLeastRecentlyUsed() throws {
+    var lists = ListAnswers()
+    let tag = String(repeating: "b", count: 64)
+    func welcome(_ epoch: String) throws -> Welcome {
+      try #require(
+        Welcome(json: [
+          "type": "welcome", "protocol": 4, "host": ["name": "test", "platform": "darwin", "version": "1"],
+          "features": ["list-etag"], "listEpoch": .string(epoch),
+        ]))
+    }
+    lists.welcome(try welcome("a"))
+    func read(_ page: Int) -> ListAnswers.Read { lists.begin("usage.summary", ["page": .int(page)])! }
+    for index in 1...3 {
+      var entry = read(index)
+      entry.etag = tag
+      lists.save(entry, result: .string(String(repeating: "x", count: 1_500_000)))
+      if index == 2 { _ = read(1) }
+    }
+    #expect(read(1).condition == tag)
+    #expect(read(2).condition == "")
+    let pending = read(3)
+    lists.welcome(try welcome("b"))
+    #expect(lists.restore(pending, tag: tag) == nil)
+    #expect(read(1).condition == "")
+    var late = read(3)
+    late.etag = tag
+    lists.clear()
+    lists.save(late, result: ["late"])
+    #expect(read(3).condition == "")
+  }
+
   @Test(arguments: ["sessions.importBatch", "sessions.discoverImportable"])
   func expiresUnansweredImportRequestsWithoutDroppingTheConnection(method: String) async throws {
     let setup = await Setup()

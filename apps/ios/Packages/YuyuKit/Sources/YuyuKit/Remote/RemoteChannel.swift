@@ -342,7 +342,11 @@ public actor RemoteChannel: HostChannel {
     /// Its request's id on the session, once it went out.
     var wire: Int?
     // A welcome can run on the actor before the cancellation handler's cleanup task.
-    var cancelled: Bool { cancellation.withLock { $0 } }
+    var cancelled: Bool { followers.isEmpty && cancellation.withLock { $0 } }
+    var list: ListAnswers.Read?
+    var unconditional = false
+    var leader: Int?
+    var followers: Set<Int> = []
     /// Its uploads, given up when it ends before its request goes out.
     var uploads: [UInt32] = []
     /// Its result while the streams it names come in, and what has come in.
@@ -531,6 +535,7 @@ public actor RemoteChannel: HostChannel {
   private var earlyCompareConnection: Int?
   /// Requests until they settle, by an id of the channel's own; the queued ones wait to connect.
   private var calls: [Int: Call] = [:]
+  private var lists = ListAnswers()
   private var nextCall = 1
   private var queued: [Int] = []
   /// Unlike new calls, these still belong to the kept session and expire with it.
@@ -1262,6 +1267,7 @@ public actor RemoteChannel: HostChannel {
 
   /// Hosts of another account wait and hosts this account may reach are tried again at once.
   public func accountChanged() {
+    lists.clear()
     refreshConnections(accountChanged: true)
   }
 
@@ -1363,6 +1369,7 @@ public actor RemoteChannel: HostChannel {
 
   /// Ends the connection for good, as when the host is removed from the device.
   public func stop() {
+    lists.clear()
     guard !stopped else { return }
     stopped = true
     closeRelayLanes()
@@ -1526,6 +1533,7 @@ public actor RemoteChannel: HostChannel {
         failures = 0
         session.version = welcome.version
         session.features = welcome.features
+        lists.welcome(welcome)
         let resumed = resume != nil && welcome.resumed != nil
         let wasQuiet = quiet
         endQuiet(showing: false)
@@ -1791,7 +1799,9 @@ public actor RemoteChannel: HostChannel {
 
   /// Check the original hello and current policy after every dial, move or promotion.
   private func relayAllowed(_ session: Session, signedIn: String?) -> Bool {
-    guard !session.transport.relayWithdrawn, permitsHandoff(to: session.reach, owner: session.account) else { return false }
+    guard !session.transport.relayWithdrawn, permitsHandoff(to: session.reach, owner: session.account) else {
+      return false
+    }
     return !onKettuRelay(session.reach)
       || (relay?.canUseOfficial == true && session.officialEpoch == officialPolicyEpoch && session.account == signedIn)
   }
@@ -3749,13 +3759,29 @@ public actor RemoteChannel: HostChannel {
         }
       case "response":
         if let wire = value["id"]?.intValue, let id = inFlight.removeValue(forKey: wire) {
+          if value["notModified"] == true {
+            guard let call = calls[id], let read = call.list, lists.current(read), !call.unconditional else {
+              finish(id, .failure(Self.brokenStream("list")))
+              continue
+            }
+            if let result = lists.restore(read, tag: value["etag"]?.stringValue) {
+              sayPlace(of: id)
+              finish(id, .success(result))
+            } else {
+              calls[id]?.unconditional = true
+              post(id, call.params)
+            }
+            continue
+          }
           sayPlace(of: id)
+          if value["result"] != nil { calls[id]?.list?.etag = value["etag"]?.stringValue }
           received(value["result"] ?? .null, for: id)
         }
       case "response.stream":
         if let wire = value["id"]?.intValue, let id = inFlight.removeValue(forKey: wire) {
           // Its place is where it starts: events come between its parts, and are not in it.
           sayPlace(of: id)
+          calls[id]?.list?.etag = value["etag"]?.stringValue
           receivedStreamedResponse(value, for: id)
         } else if let stream = Self.streamId(value["stream"]) {
           // Given up before the host began to answer, which would send the whole of it all the same.
@@ -3776,6 +3802,12 @@ public actor RemoteChannel: HostChannel {
         if case .array(let items) = value["ids"] { ids = items.compactMap(\.stringValue) }
         continuation.yield(.terminalsRestarted(ids))
       case "event":
+        if let type = value["event"]?["type"]?.stringValue,
+          ["routine.", "bot.", "agents.", "agent.", "agentInbox.", "artifacts.", "usage.", "settings."].contains(
+            where: type.hasPrefix)
+        {
+          lists.active.removeAll()
+        }
         continuation.yield(.event(value["event"] ?? .null))
       case "addresses":
         if session != nil { remember(Welcome.addresses(value["addresses"]), at: session?.address) }
@@ -3811,6 +3843,7 @@ public actor RemoteChannel: HostChannel {
           continuation.yield(.host(host))
         }
       case "resync":
+        lists.active.removeAll()
         continuation.yield(.resync(sessionId: value["sessionId"]?.stringValue, seq: value["seq"]?.intValue))
       case "relay.regions":
         if let regions = relay?.regions, session?.features.contains(RelayRegions.channelFeature) == true {
@@ -4281,7 +4314,7 @@ public actor RemoteChannel: HostChannel {
     pausedResends.removeAll()
     uploads = [:]
     var again: [Int] = []
-    for (id, call) in calls where call.connection != nil {
+    for (id, call) in calls where call.connection != nil && call.leader == nil {
       if let wire = call.wire, wire <= read { continue }
       if let wire = call.wire { inFlight[wire] = nil }
       calls[id]?.wire = nil
@@ -4318,6 +4351,7 @@ public actor RemoteChannel: HostChannel {
   private func endSession() {
     pausedResends.removeAll()
     resumeToken = nil
+    lists.active.removeAll()
     endPictures()
     rdEnded = []
     keptUntil = nil
@@ -4499,14 +4533,29 @@ public actor RemoteChannel: HostChannel {
         return finish(id, .failure(CancellationError()))
       }
     }
+    var request: JSONObject = ["type": "request", "method": .string(call.method), "params": params]
+    if let read = lists.begin(call.method, params), !call.unconditional {
+      if call.mark == nil, call.shareGate == nil, call.notificationAnswer == nil, !call.batchAnswer {
+        if call.list == nil, let other = lists.active[read.key], let first = calls[other], !first.cancelled {
+          calls[id]?.leader = other
+          calls[other]?.followers.insert(id)
+          return
+        }
+        lists.active[read.key] = id
+      }
+      calls[id]?.list = read
+      if let tag = read.condition { request["ifNoneMatch"] = .string(tag) }
+    } else {
+      lists.separateWrites(call.method)
+    }
     let wire = nextId
     nextId += 1
-    let request: JSONValue = ["type": "request", "id": .int(wire), "method": .string(call.method), "params": params]
+    request["id"] = .int(wire)
     let frames: [Data]
     do {
       // Framing can outlast the caller or its deadline. Advance the live channel only on dispatch.
       var channel = session!.channel
-      frames = try channel.seal(.json(request))
+      frames = try channel.seal(.json(.object(request)))
       guard !call.cancelled, call.companyAccount == companyAccount else {
         return finish(id, .failure(CancellationError()))
       }
@@ -4568,7 +4617,10 @@ public actor RemoteChannel: HostChannel {
       for (stream, _) in streams { sendJSON(Self.cancelling(stream)) }
       return finish(id, .failure(CancellationError()))
     }
-    guard !streams.isEmpty else { return finish(id, .success(result)) }
+    guard !streams.isEmpty else {
+      if let read = call.list { lists.save(read, result: result) }
+      return finish(id, .success(result))
+    }
     calls[id]?.result = result
     calls[id]?.waiting = Set(streams.map(\.stream))
     for (stream, size) in streams { downloads[stream] = Download(call: id, size: size) }
@@ -4634,7 +4686,9 @@ public actor RemoteChannel: HostChannel {
         return finish(download.call, .failure(Self.broken(ReplyFailure(stage: .inflate, code: code))))
       }
       do {
-        finish(download.call, .success(try JSONValue(parsing: json)))
+        let result = try JSONValue(parsing: json)
+        if let read = calls[download.call]?.list { lists.save(read, result: result, raw: json) }
+        finish(download.call, .success(result))
       } catch {
         let failure = ReplyFailure(stage: .parse, code: String((error as NSError).code))
         finish(download.call, .failure(Self.broken(failure)))
@@ -4653,6 +4707,7 @@ public actor RemoteChannel: HostChannel {
   /// Unsent work ends here. A posted request may already have been read, so keep its receipt.
   private func cancel(_ id: Int) {
     guard let call = calls[id] else { return }
+    if !call.followers.isEmpty { return }
     if !call.posted || call.method == "account.attach" || sessionLimit(call.method) != nil || !call.waiting.isEmpty {
       return finish(id, .failure(CancellationError()))
     }
@@ -4662,6 +4717,12 @@ public actor RemoteChannel: HostChannel {
   /// in, and its uploads when its request never went out.
   private func finish(_ id: Int, _ result: Result<JSONValue, any Error>, gaveUp: UInt32? = nil) {
     guard let call = calls.removeValue(forKey: id) else { return }
+    if let leader = call.leader {
+      calls[leader]?.followers.remove(id)
+      if calls[leader]?.cancelled == true { cancel(leader) }
+    }
+    if let key = call.list?.key, lists.active[key] == id { lists.active[key] = nil }
+    lists.separateWrites(call.method)
     if call.shareGate != nil { pausedResends.remove(id) }
     if let wire = call.wire, inFlight[wire] == id { inFlight[wire] = nil }
     if call.connection == nil { queued.removeAll { $0 == id } }
@@ -4672,7 +4733,12 @@ public actor RemoteChannel: HostChannel {
     releaseUploads(call, gaveUp: gaveUp)
     releaseSlot(id)
     if !awaitsAnswer { waitingSince = nil }
-    settle(call, result)
+    if call.list != nil && call.cancellation.withLock({ $0 }) {
+      settle(call, .failure(CancellationError()))
+    } else {
+      settle(call, result)
+    }
+    for follower in call.followers { finish(follower, result) }
   }
 
   private func releaseUploads(_ call: Call, gaveUp: UInt32? = nil) {
@@ -4824,6 +4890,7 @@ public actor RemoteChannel: HostChannel {
     if reason == .removed, rollbackPosted, rollbackWelcome == latestAttachSnapshot?.welcomeId {
       rollbackConfirmed = true
     }
+    if reason == .removed || reason == .otherAccount { lists.clear() }
     if reason == .removed && !host.wasRemoved {
       host.wasRemoved = true
       keep()
