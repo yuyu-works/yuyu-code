@@ -1550,3 +1550,110 @@ test('tapping an unreadable host file after a failed download shows only forbidd
 
   page.aboutToDisappear();
 });
+
+test('saving a folder as ZIP clears prior files.error and pre-download cancel never resurfaces stale error or Retry', async () => {
+  const f = transfers();
+  let statFail = '';
+  let openGate = null;
+  const origOpen = f.fileIo.open;
+  f.fileIo.open = async (...args) => {
+    if (openGate) {
+      const gate = openGate;
+      openGate = null;
+      await gate.promise;
+    }
+    return origOpen(...args);
+  };
+  // Intercept fs.stat / fs.rename so we can leave real HostFilesState errors like mkdir timeout or rename busy.
+  const client = new HostSessions('mac', 'Mac', async (raw, upload, response, guard, mode, gate, chunk) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === 'file.read' || method === 'file.archive') {
+      f.pending.push({ id, method, params, guard, mode, chunk });
+      return;
+    }
+    if (method === 'fs.stat' && statFail) {
+      client.receive({ type: 'error', id, error: { code: statFail, message: statFail } });
+      return;
+    }
+    if (method === 'fs.rename' && statFail) {
+      client.receive({ type: 'error', id, error: { code: statFail, message: statFail } });
+      return;
+    }
+    const result = method === 'fs.roots' ? { home: '/p', sep: '/', roots: [] } :
+      { path: '/p', entries: [
+        { path: '/p/file.bin', name: 'file.bin', kind: 'file', size: 5, readable: true },
+        { path: '/p/sub', name: 'sub', kind: 'dir', readable: true },
+      ] };
+    client.receive({ type: 'response', id, result });
+  }, () => {}, id => f.cancelled.push(id));
+  f.store.requireHostClient = () => client;
+  const page = f.host();
+  await settle();
+
+  // 1. New folder fs.stat times out -> leaves files.error = 'timeout' with no Retry button.
+  statFail = 'timeout';
+  await page.files.name(null, 'newdir');
+  await settle();
+  assert.equal(page.files.error, 'timeout');
+  assert.equal(page.errorText(), fileExportError('en', 'timeout'));
+  assert.equal(retryButton(page), undefined);
+
+  // 2. Tap file download and cancel while openHostDownload is still running (before files.download starts).
+  const gate = Promise.withResolvers();
+  openGate = gate;
+  const cancelledDownload = page.download(page.files.entries[0], 'preview');
+  await settle();
+  assert.equal(f.pending.length, 0, 'files.download has not started yet');
+  const cancelBtn = controls(page).find(b => b.label === 'Cancel');
+  assert.ok(cancelBtn, 'Cancel button is shown during openHostDownload');
+  cancelBtn.press();
+  gate.resolve();
+  await cancelledDownload;
+  await settle();
+  assert.equal(f.pending.length, 0, 'cancelled before file.read is sent');
+  assert.equal(page.files.error, '', 'stale prior files.error must not linger after pre-download cancel');
+  assert.equal(page.errorText(), '', 'stale prior error text must not reappear');
+  assert.equal(retryButton(page), undefined, 'pre-download cancel must never pair stale error with Retry');
+  assert.deepEqual(f.ops.splice(0), ['close', 'unlink', 'rmdir']);
+
+  // 3. Leave files.error = 'busy' (e.g. failed rename), then Save folder as ZIP succeeds -> clears files.error.
+  statFail = 'busy';
+  await page.files.name(page.files.entries[0], 'renamed.bin');
+  await settle();
+  assert.equal(page.files.error, 'busy');
+  assert.equal(page.errorText(), fileExportError('en', 'busy'));
+
+  controls(page).find(b => b.label === 'Save folder as ZIP').press();
+  await settle();
+  assert.equal(f.pending.length, 1);
+  assert.equal(f.pending[0].method, 'file.archive');
+  client.receive({ type: 'response', id: f.pending[0].id, result: { kind: 'granted', bytes: Buffer.from('PK').toString('base64') } });
+  await settle();
+  assert.ok(f.ops.includes('save:p.zip'));
+  assert.equal(page.files.error, '', 'successful Save folder as ZIP must clear prior files.error');
+  assert.equal(page.errorText(), '', 'successful Save folder as ZIP must leave no stale error banner');
+  assert.equal(retryButton(page), undefined);
+
+  // 4. Failed single-file download leaves files.error + Retry; saving a subfolder as ZIP clears both.
+  const failedDownload = page.download(page.files.entries[0], 'preview');
+  await settle();
+  assert.equal(f.pending.length, 2);
+  assert.equal(f.pending[1].method, 'file.read');
+  client.receive({ type: 'error', id: f.pending[1].id, error: { code: 'timeout', message: 'timeout' } });
+  await failedDownload;
+  await settle();
+  assert.equal(page.files.error, 'timeout');
+  assert.ok(retryButton(page), 'real download timeout still offers Retry');
+
+  page.menu(page.files.entries[1]).find(i => i.value === hostFilesCopy('en').hostSaveZip).action();
+  await settle();
+  assert.equal(f.pending.length, 3);
+  assert.equal(f.pending[2].method, 'file.archive');
+  client.receive({ type: 'response', id: f.pending[2].id, result: { kind: 'granted', bytes: Buffer.from('PK').toString('base64') } });
+  await settle();
+  assert.ok(f.ops.includes('save:sub.zip'));
+  assert.equal(page.files.error, '', 'successful subfolder Save as ZIP must clear prior download error');
+  assert.equal(page.errorText(), '');
+  assert.equal(retryButton(page), undefined);
+  page.aboutToDisappear();
+});
