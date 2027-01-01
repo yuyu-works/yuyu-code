@@ -108,8 +108,8 @@ import { storedProposalFields, type StoredProposal } from './memory-proposals'
 import { storedBotTools } from '@shared/bot-tools'
 import { isRequestCause } from '@shared/bot-webhook-answers'
 import { botChatCursor, botPageOf } from '@shared/bot-paging'
-import { mediaKindOfName, type MediaFile, type MediaGrant } from '@shared/media'
-import { hasCompactNotes, removeTransferredFiles } from './left-chat-files'
+import type { MediaFile, MediaGrant } from '@shared/media'
+import { hasCompactNotes, onlyChatFiles, removeTransferredFiles } from './left-chat-files'
 import {
   grantLevelOfScope,
   grantsFromAuthorizedHosts,
@@ -1537,18 +1537,6 @@ async function movePathTaken(target: string): Promise<boolean> {
   }
 }
 
-/** A link left for the chats points at the user's folder. Never walk behind it. */
-async function onlyChatMedia(dir: string, root = true): Promise<boolean> {
-  for (const item of await readdir(dir, { withFileTypes: true })) {
-    if (root && item.name !== 'workspace') return false
-    if (root && item.isSymbolicLink()) continue
-    if (item.isDirectory()) {
-      if (!(await onlyChatMedia(path.join(dir, item.name), false))) return false
-    } else if (!item.isFile() || mediaKindOfName(item.name) === null) return false
-  }
-  return true
-}
-
 function isTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
@@ -2795,11 +2783,11 @@ export class BotStorage {
     if (await isLink(workspace)) await rm(workspace, { force: true })
   }
 
-  /** Removes the media left behind unless the directory holds other files. */
+  /** Removes leftover media and local compact notes unless the directory holds other files. */
   async deleteLeftDir(botId: string): Promise<void> {
     const dir = this.botDir(botId)
     if ((await movePathTaken(dir + MOVING_OUT)) || (await isLink(dir))) return
-    if ((await movePathTaken(dir)) && !(await onlyChatMedia(dir))) return
+    if ((await movePathTaken(dir)) && !(await onlyChatFiles(dir))) return
     await this.deleteBotDir(botId)
   }
 

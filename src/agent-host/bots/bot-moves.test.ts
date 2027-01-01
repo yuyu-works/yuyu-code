@@ -1862,6 +1862,30 @@ describe('moving workspace entries, verification and pack avatars', () => {
     expect(await readFile(path.join(notes, 'plan.md'), 'utf8')).toBe('public')
   })
 
+  it('clears only chat media and local compact notes after the last chat is gone', async () => {
+    const dir = path.join(studio.dir, 'bots', BOT)
+    const space = path.join(dir, 'workspace')
+    const notes = path.join(space, 'notes')
+    await mkdir(notes, { recursive: true })
+    const files = [
+      path.join(space, 'chart.png'),
+      path.join(notes, 'state-auto.md'),
+      path.join(notes, 'state-auto.chat.chat-a123.md'),
+      path.join(notes, 'state-auto.md.37ccf536-0f56-4dd3-a74a-ea1f23ee9367.tmp'),
+    ]
+    for (const file of files) await writeFile(file, 'local')
+    await studio.bots.moveHome(BOT, 'laptop')
+    const userNote = path.join(notes, 'state-auto-plan.md')
+    await writeFile(userNote, 'keep')
+    const storage = studio.bots['storage']
+    await storage.deleteLeftDir(BOT)
+    expect(await readFile(userNote, 'utf8')).toBe('keep')
+    for (const file of files) expect(await readFile(file, 'utf8')).toBe('local')
+    await rm(userNote)
+    await storage.deleteLeftDir(BOT)
+    await expect(lstat(dir)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('preserves executable bits, empty directories and symlinks (without following outside targets)', async () => {
     const srcSpace = path.join(studio.dir, 'bots', BOT, 'workspace')
     const outsideFile = path.join(root, 'outside-secret.txt')
