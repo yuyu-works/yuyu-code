@@ -6961,16 +6961,14 @@ class RemoteChannel private constructor(
             return (base * factor).toLong().coerceIn(1L, clampedMax)
         }
 
-        private val CANCELLABLE_SESSION_CALLS = setOf(
-            "sessions.watch", "sessions.open", "sessions.snapshot", "sessions.page", "sessions.show",
-        )
+        private val CANCELLABLE_SESSION_CALLS =
+            setOf("sessions.watch", "sessions.open", "sessions.snapshot", "sessions.page", "sessions.show")
 
         /** Maximum recursion depth when scanning request params for binary upload refs. */
         private const val MAX_UPLOAD_DEPTH: Int = 64
-
         private const val BINARY_REF_PREFIX = "\$kettu_binary:"
 
-        // A grant or switch may have changed and returned to its original value while offline.
+        // A grant, switch or shortcut list may have changed and returned to its original value while offline.
         private fun reconfirmationError(method: String, params: JsonElement, batch: Boolean): HostRpcException? {
             if (batch) return HostRpcException("stale", "This request changed. Review it and confirm again.")
             when (method) {
@@ -6981,6 +6979,8 @@ class RemoteChannel private constructor(
                     return HostRpcException("stale", "This request changed. Review it and confirm again.")
                 }
                 "settings.update" -> {
+                    if (params.obj("patch").obj("remoteDesktop")?.containsKey("shortcuts") == true)
+                        return HostRpcException("stale", "Reload shortcuts before saving.")
                     val targets = params.arr("disabledAgentIds") ?: return null
                     val disabled = params.obj("patch").arr("disabledAgents") ?: return null
                     if (targets.all { it in disabled }) return null

@@ -371,6 +371,11 @@ export class ViewerClipboard {
   reset(): void {
     this.supportsImages = false
     this.disconnect()
+    this.forgetSharedText()
+  }
+
+  /** A remote copy we skipped can make the last shared text stale. */
+  forgetSharedText(): void {
     this.both = null
   }
 

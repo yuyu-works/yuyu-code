@@ -31,8 +31,15 @@ import {
   useScreenReturn,
   useScreenWindow,
   useScreenWindowOpening,
+  useSmallScreen,
 } from '@renderer/stores/screen-window-list'
-import { openRemoteDesktopHub } from '@renderer/stores/view'
+import {
+  guardViewChange,
+  openRemoteDesktop,
+  openRemoteDesktopHub,
+  useViewStore,
+} from '@renderer/stores/view'
+import { runWithoutUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { RemoteDesktopViewer } from './remote-desktop-viewer'
 import { preloadRemoteDesktopViews, transitionRemoteDesktopScreen } from './screen-transition'
@@ -80,6 +87,7 @@ function BarStart({
 
 /** A screen that moved to its own window or is no longer available to this page. */
 function ScreenAway({
+  small,
   hostId,
   name,
   reason,
@@ -87,6 +95,7 @@ function ScreenAway({
   barEnd,
   cornered,
 }: {
+  small?: { restore: () => void }
   hostId: string | null
   name: string
   reason?: string
@@ -114,22 +123,37 @@ function ScreenAway({
           <div className="k-rd-away__frame" aria-hidden>
             <Icon icon={LinkSquare02Icon} size={24} stroke={1.6} />
           </div>
-          <h2>{reason ? t('viewer.disconnected') : t('viewer.ownWindow.title')}</h2>
-          <p>{reason ?? t('viewer.ownWindow.summary', { host: name })}</p>
-          {!reason && hostId !== null && (
-            <div className="k-rd-empty__actions">
-              <button type="button" className="k-rd-btn" onClick={() => bringScreenBack(hostId)}>
-                {t('viewer.ownWindow.back')}
+          {small && !reason ? (
+            <>
+              <h2>{t('viewer.smallWindow.title')}</h2>
+              <button type="button" className="k-rd-btn" data-v="primary" onClick={small.restore}>
+                {t('viewer.smallWindow.back')}
               </button>
-              <button
-                type="button"
-                className="k-rd-btn"
-                data-v="primary"
-                onClick={() => showScreenWindow(hostId)}
-              >
-                {t('viewer.ownWindow.show')}
-              </button>
-            </div>
+            </>
+          ) : (
+            <>
+              <h2>{reason ? t('viewer.disconnected') : t('viewer.ownWindow.title')}</h2>
+              <p>{reason ?? t('viewer.ownWindow.summary', { host: name })}</p>
+              {!reason && hostId !== null && (
+                <div className="k-rd-empty__actions">
+                  <button
+                    type="button"
+                    className="k-rd-btn"
+                    onClick={() => bringScreenBack(hostId)}
+                  >
+                    {t('viewer.ownWindow.back')}
+                  </button>
+                  <button
+                    type="button"
+                    className="k-rd-btn"
+                    data-v="primary"
+                    onClick={() => showScreenWindow(hostId)}
+                  >
+                    {t('viewer.ownWindow.show')}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -149,6 +173,7 @@ export function RemoteDesktopPage({
   const cornered = useCornered()
   const captioned = useCaptioned()
   const own = useScreenWindow(hostId)
+  const small = useSmallScreen(hostId)
   const opening = useScreenWindowOpening(hostId)
   const returning = useScreenReturn(hostId)
   // A later list can restore the computer, but only the user can open a new viewer.
@@ -216,7 +241,7 @@ export function RemoteDesktopPage({
 
   const barEnd = captioned && <CaptionSpace />
 
-  if (stop || (hostId !== null && own?.taken && !returning)) {
+  if (stop || small || (hostId !== null && own?.taken && !returning)) {
     const name = displayName
     const reason = !stop
       ? undefined
@@ -228,6 +253,10 @@ export function RemoteDesktopPage({
     return (
       <ScreenAway
         reason={reason}
+        small={
+          small ??
+          (own?.small && hostId !== null ? { restore: () => bringScreenBack(hostId) } : undefined)
+        }
         hostId={hostId}
         name={displayName}
         barStart={<BarStart hostId={hostId} cornered={cornered} divided={false} animate={false} />}
@@ -259,6 +288,20 @@ export function RemoteDesktopPage({
       cornered={cornered}
       attach={returning ?? undefined}
       move={move}
+      split={hostId && move ? (index) => moveScreenOut(hostId, index) : undefined}
+      smallWindow={{
+        restore(show) {
+          window.kettu.screenWindows?.showMain()
+          guardViewChange(() => {
+            if (show()) runWithoutUnsavedGuard(() => openRemoteDesktop(hostId, displayName))
+          })
+        },
+        close() {
+          const { main } = useViewStore.getState()
+          if (main.kind === 'remote-desktop' && main.hostId === hostId)
+            useViewStore.setState({ main: { kind: 'remote-desktop-hub' } })
+        },
+      }}
     />
   )
 }
