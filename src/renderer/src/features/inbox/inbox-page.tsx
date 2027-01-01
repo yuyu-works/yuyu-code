@@ -17,7 +17,7 @@ import { SessionView } from '@renderer/features/session/session-view'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { TopBar } from '@renderer/features/shell/top-bar'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
-import { resolveShownBotChatSession, useBotsStore } from '@renderer/stores/bots'
+import { useBotsStore } from '@renderer/stores/bots'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { markSessionUnread, useSessionsStore } from '@renderer/stores/sessions'
 import {
@@ -31,7 +31,7 @@ import { InboxMessageView, InboxSenderTopBar } from './inbox-message-view'
 import { InboxSenderList, InboxUndoBannerBar } from './inbox-sidebar-list'
 import { useInboxUiStore } from './inbox-store'
 import { RequestBar } from './request-bar'
-import { useInboxSenders } from './senders-model'
+import { inboxBotChat, useInboxSenders } from './senders-model'
 import './inbox.css'
 
 const BotWorkbench = lazyPart(() => import('@renderer/features/bots/bot-workbench'))
@@ -172,10 +172,8 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
   )
 
   // Tell `view` whenever a Bot is visibly open inside Inbox; in a narrow window, only after drilling in.
-  const visibleInboxBotId =
-    (!narrow || narrowOpened) && selectedSender?.sender.kind === 'bot' && selectedSender.bot
-      ? selectedSender.bot.id
-      : null
+  const botChat = inboxBotChat(selectedSender, botChatShown)
+  const visibleInboxBotId = !narrow || narrowOpened ? (botChat?.bot.id ?? null) : null
   useLayoutEffect(() => {
     setInboxShownBot(visibleInboxBotId)
     return () => setInboxShownBot(null)
@@ -368,26 +366,13 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
   }
 
   // Bot sender: opens the Bot's own chat directly inside the main sheet.
-  if (selectedSender.sender.kind === 'bot' && selectedSender.bot) {
-    const bot = selectedSender.bot
-    const shownSessionId = resolveShownBotChatSession(bot, botChatShown) ?? bot.mainSessionId
+  if (botChat) {
+    const { bot, shownSessionId } = botChat
     if (shownSessionId) {
       const botHeader = (
         <InboxSenderTopBar
           sender={selectedSender}
           narrow={narrow}
-          extraEnd={
-            selectedSender.pendingDeliveries.length > 0 ? (
-              <button
-                type="button"
-                className="k-ib-btn app-region-no-drag"
-                data-kind="main"
-                onClick={() => openBot(bot.id)}
-              >
-                {t('inbox.bot.reviewWork', { count: selectedSender.pendingDeliveries.length })}
-              </button>
-            ) : undefined
-          }
           onAfterRemove={handleAfterRemove}
         />
       )

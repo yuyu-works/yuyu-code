@@ -13,7 +13,12 @@ import {
   type AgentInboxItem,
   type AgentInboxSender,
 } from '@shared/agent-inbox'
-import type { BotRequest, BotView } from '@shared/bots'
+import {
+  botChatOfSession,
+  resolveShownBotChatSession,
+  type BotRequest,
+  type BotView,
+} from '@shared/bots'
 import { agentInboxHostKey, isPendingBotWorktreeDelivery } from '@shared/home-inbox'
 import {
   resolveSenderDisplayState,
@@ -315,6 +320,21 @@ function applyOptimisticCommits(
   return { byId: nextById, remindersById: nextReminders, snoozedReminderBySender }
 }
 
+export function inboxBotChat(
+  sender: InboxSenderRow | null | undefined,
+  shown: Readonly<Record<string, string>>,
+) {
+  if (sender?.sender.kind !== 'bot' || !sender.bot) return null
+  const { bot, sessionId, session, latest, pendingDeliveries } = sender
+  const chat = botChatOfSession(bot, sessionId)
+  if (latest ? session?.origin !== 'bot_main' && !chat : !pendingDeliveries.length) return null
+  const sendingChat = latest && !chat?.archived && !session?.archivedAt ? sessionId : null
+  return {
+    bot,
+    shownSessionId: sendingChat ?? resolveShownBotChatSession(bot, shown) ?? bot.mainSessionId,
+  }
+}
+
 export interface BuildInboxSendersInput {
   pendingMessage?: InboxMessageTarget | null
   byId: Readonly<Record<string, AgentInboxItem>>
@@ -432,28 +452,9 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
     const snoozedRem = snoozedReminderBySender.get(key) ?? null
     const pendingDeliveries = pendingDeliveriesByBotKey.get(key) ?? []
 
-    const qualifiedBotId = hostId ? botKey(hostId, sender.id) : sender.id
-    const explicitItemBotId =
-      sender.kind === 'bot'
-        ? items[0]?.botId && botsById[items[0].botId]
-          ? items[0].botId
-          : qualifiedBotId
-        : (items.find((item) => item.botId)?.botId ?? null)
-    const botKeyId =
-      sender.kind === 'bot'
-        ? explicitItemBotId
-        : explicitItemBotId
-          ? botsById[explicitItemBotId]
-            ? explicitItemBotId
-            : hostId && botsById[botKey(hostId, rawBotId(explicitItemBotId))]
-              ? botKey(hostId, rawBotId(explicitItemBotId))
-              : botsById[rawBotId(explicitItemBotId)]
-                ? rawBotId(explicitItemBotId)
-                : (Object.values(botsById).find(
-                    (b) => rawBotId(b.id) === rawBotId(explicitItemBotId),
-                  )?.id ?? null)
-          : null
-    const bot = botKeyId ? (botsById[botKeyId] ?? botsById[sender.id] ?? null) : null
+    const bucketBotId = sender.kind === 'bot' ? botKey(hostId, sender.id) : null
+    const unreadBotId =
+      (items[0] ? sessionsById[items[0].sessionId]?.bot?.botId : null) ?? bucketBotId
     const routineKeyId = sender.kind === 'routine' ? routineKey(hostId, sender.id) : null
     const routine = routineKeyId
       ? (routinesById[routineKeyId] ?? routinesById[sender.id] ?? null)
@@ -470,7 +471,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
       dueReminderAt: reminderAt,
       hasPendingDelivery: pendingDeliveries.length > 0,
       isMuted,
-      botUnread: Boolean(bot?.unread),
+      botUnread: Boolean(bucketBotId && unreadBotId && botsById[unreadBotId]?.unread),
       now,
     })
 
@@ -495,6 +496,10 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
       snoozedRem?.reminder.sessionId ??
       (sender.kind === 'session' ? sessionKeyForHost(sender.id, hostId) : null)
     const session = sessionId ? (sessionsById[sessionId] ?? null) : null
+
+    const botKeyId =
+      session?.bot?.botId ?? bucketBotId ?? (latest?.botId ? botKey(hostId, latest.botId) : null)
+    const bot = botKeyId ? (botsById[botKeyId] ?? null) : null
 
     const name =
       sender.kind === 'bot'
@@ -772,6 +777,7 @@ export function useInboxSenders(): {
  * sessions, tasks, bots, or routines change so streaming turns never re-render the sidebar.
  */
 interface WatchedSessionFields {
+  botId: string | undefined
   archived: boolean
   taskId: string | undefined
   hostId: string | null
@@ -822,6 +828,7 @@ export function computeInboxBadge(input: ComputeInboxBadgeInput): ComputedInboxB
     const session = sessionsById[sessionId]
     if (!watchedSessions.has(sessionId)) {
       watchedSessions.set(sessionId, {
+        botId: session?.bot?.botId,
         archived: session?.archivedAt != null,
         taskId: session?.task?.taskId,
         hostId: session ? hostOfPath(session.projectPath) : null,
@@ -928,12 +935,10 @@ export function computeInboxBadge(input: ComputeInboxBadgeInput): ComputedInboxB
 
     let botUnread = false
     if (sender.kind === 'bot') {
-      const qualifiedBotId = hostId ? botKey(hostId, sender.id) : sender.id
-      const firstBotId = items[0]?.botId
-      const firstBot = firstBotId ? watchBot(firstBotId) : undefined
-      const botKeyId = firstBot ? firstBotId! : qualifiedBotId
-      const bot = watchBot(botKeyId) ?? watchBot(sender.id)
-      botUnread = Boolean(bot?.unread)
+      const id =
+        (items[0] ? sessionsById[items[0].sessionId]?.bot?.botId : null) ??
+        botKey(hostId, sender.id)
+      botUnread = Boolean(watchBot(id)?.unread)
     }
 
     const display = resolveSenderDisplayState({
@@ -1049,6 +1054,7 @@ function watchedSessionsChanged(
   for (const [id, prev] of watched) {
     const session = sessionsById[id]
     if (Boolean(session?.archivedAt != null) !== prev.archived) return true
+    if (session?.bot?.botId !== prev.botId) return true
     if (session?.task?.taskId !== prev.taskId) return true
     const hostId = session ? hostOfPath(session.projectPath) : null
     if (hostId !== prev.hostId) return true

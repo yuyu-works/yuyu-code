@@ -40,6 +40,7 @@ import { PausedTitle } from '@renderer/components/paused-title'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { inboxBotChat } from '@renderer/features/inbox/senders-model'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import {
   InboxMessageView,
@@ -79,19 +80,13 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { agentName } from '@renderer/stores/agents'
-import { resolveShownBotChatSession, useBotsStore } from '@renderer/stores/bots'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { markSessionsRead, markSessionUnread } from '@renderer/stores/sessions'
 import { openTaskOn } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
-import {
-  openArtifact,
-  openBot,
-  openRoutine,
-  openSession,
-  setInboxShownBot,
-} from '@renderer/stores/view'
+import { openArtifact, openRoutine, openSession, setInboxShownBot } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import type { OverviewInboxItem, OverviewInboxModel } from './overview-inbox-model'
 import { canReadOverview, useOverviewForeground } from './use-overview-foreground'
@@ -332,13 +327,9 @@ export function OverviewInboxView({
     readingVisible && selectedItem?.readerKind === 'inbox'
       ? (selectedItem?.senderKey ?? null)
       : null
+  const botChat = pendingMessage ? null : inboxBotChat(selectedItem?.sender, botChatShown)
   const visibleBotId =
-    readingVisible &&
-    selectedItem?.readerKind === 'inbox' &&
-    selectedItem.sender?.sender.kind === 'bot' &&
-    selectedItem.sender.bot
-      ? selectedItem.sender.bot.id
-      : null
+    readingVisible && selectedItem?.readerKind === 'inbox' ? (botChat?.bot.id ?? null) : null
 
   useLayoutEffect(() => {
     setReadingPaneState(true, visibleSenderKey)
@@ -840,9 +831,8 @@ export function OverviewInboxView({
     // due reminder, Bot chat, or pending Bot worktree delivery)
     if (selectedItem.sender) {
       const sender = selectedItem.sender
-      if (!pendingMessage && sender.sender.kind === 'bot' && sender.bot) {
-        const bot = sender.bot
-        const shownSessionId = resolveShownBotChatSession(bot, botChatShown) ?? bot.mainSessionId
+      if (botChat) {
+        const { bot, shownSessionId } = botChat
         if (shownSessionId) {
           const botHeader = (
             <InboxSenderTopBar
@@ -850,18 +840,6 @@ export function OverviewInboxView({
               narrow={narrow}
               embedded
               pager={waitingPager}
-              extraEnd={
-                sender.pendingDeliveries.length > 0 ? (
-                  <button
-                    type="button"
-                    className="k-ib-btn app-region-no-drag"
-                    data-kind="main"
-                    onClick={() => openBot(bot.id)}
-                  >
-                    {t('inbox.bot.reviewWork', { count: sender.pendingDeliveries.length })}
-                  </button>
-                ) : undefined
-              }
               onAfterRemove={handleAfterRemoveSender}
             />
           )

@@ -6,7 +6,7 @@
 // - Fixed bottom dock: suggested chips, reply/note field, "Later" upward menu, and primary action
 //   ("Done" / "Send answers" / "Send N now") wired to 6-second Undo and auto-advance for todos.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
   Archive03Icon,
@@ -61,7 +61,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { showToast, toast } from '@renderer/components/ui/toast'
-import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { askCustomTime, openTimeMenu, sessionTimeAsk } from '@renderer/features/reminders/model'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
 import { SafeMarkdown } from '@renderer/features/session/markdown/safe-markdown'
@@ -73,12 +73,11 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useNow } from '@renderer/lib/use-now'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
-import { useBotsStore } from '@renderer/stores/bots'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { completeReminder, setReminder } from '@renderer/stores/reminders'
 import { markSessionUnread } from '@renderer/stores/sessions'
-import { openArtifact, openRoutine, openSession, openTask } from '@renderer/stores/view'
+import { openArtifact, openBot, openRoutine, openSession, openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { InboxSubItemsList } from './inbox-items-list'
 import { InboxSenderMark } from './inbox-mark'
@@ -197,6 +196,7 @@ function toPreviewOption(
 }
 
 function openSenderTarget(sender: InboxSenderRow): void {
+  if (sender.session?.origin === 'bot_main') return openSessionHome(sender.session)
   const latest = sender.latest
   if (sender.sender.kind === 'routine') {
     if (sender.sessionId && (sender.session || latest?.projectPath)) {
@@ -230,18 +230,18 @@ export interface InboxWaitingPager {
 
 /** Shared top bar for both message reading view and Bot chat inside Inbox. */
 export function InboxSenderTopBar({
+  message = false,
   sender,
   narrow,
   embedded = false,
   pager,
-  extraEnd,
   onAfterRemove,
 }: {
+  message?: boolean
   sender: InboxSenderRow
   narrow: boolean
   embedded?: boolean
   pager?: InboxWaitingPager | null
-  extraEnd?: ReactNode
   onAfterRemove: () => void
 }) {
   const { t, i18n } = useTranslation('overview')
@@ -249,19 +249,13 @@ export function InboxSenderTopBar({
   const hostName = useHostName()
   const otherHosts = useOtherHosts()
   const projects = useProjectsStore((s) => s.projects)
-  const botsById = useBotsStore((s) => s.byId)
   const closeNarrowMessage = useInboxUiStore((s) => s.closeNarrowMessage)
   const [menuOpen, setMenuOpen] = useState(false)
 
-  const sessionBot = useMemo(() => {
-    if (sender.bot) return null
-    const botId = sender.session?.bot?.botId
-    return botId ? (botsById[botId] ?? null) : null
-  }, [sender.bot, sender.session?.bot?.botId, botsById])
-
   const subtitle = useMemo(() => {
     const parts: string[] = []
-    const sessionBotName = sessionBot?.name ?? sender.session?.bot?.botName ?? null
+    const sessionBotName =
+      (sender.session?.bot ? sender.bot?.name : null) ?? sender.session?.bot?.botName ?? null
     if (sessionBotName) {
       parts.push(
         formatCjkBoundaries((slot) => t('inbox.meta.botWork', { name: slot(sessionBotName) })),
@@ -280,8 +274,8 @@ export function InboxSenderTopBar({
     }
     return parts.filter(Boolean).join(t('inbox.meta.sep'))
   }, [
-    sessionBot?.name,
-    sender.session?.bot?.botName,
+    sender.bot?.name,
+    sender.session?.bot,
     sender.placeLabel,
     sender.projectPath,
     sender.hostId,
@@ -307,7 +301,7 @@ export function InboxSenderTopBar({
   }, [sender.latest, sender.latestAt, i18n.language, now, t])
 
   const canOpenSession =
-    sender.sender.kind !== 'bot' &&
+    (message || sender.sender.kind !== 'bot') &&
     Boolean(sender.sessionId || sender.sender.kind === 'routine' || sender.sender.kind === 'task')
   const canRemove =
     sender.supportsSenderControls ||
@@ -393,16 +387,7 @@ export function InboxSenderTopBar({
         </button>
       )}
       <span className="k-ib-top__mark">
-        {sessionBot ? (
-          <BotAvatar
-            avatar={sessionBot.avatar}
-            name={sessionBot.name}
-            botId={sessionBot.id}
-            size={22}
-          />
-        ) : (
-          <InboxSenderMark sender={sender} size={17} botSize={22} />
-        )}
+        <InboxSenderMark sender={sender} size={17} botSize={22} />
       </span>
       <span className="k-ib-top__name" dir="auto" title={sender.name}>
         {sender.name}
@@ -415,7 +400,16 @@ export function InboxSenderTopBar({
       {!embedded && timeMeta && <time className="k-ib-top__time">{timeMeta}</time>}
       <span className="flex-1" />
       <BarGroup className={embedded ? 'shrink-0' : undefined}>
-        {extraEnd}
+        {sender.pendingDeliveries.length > 0 && (
+          <button
+            type="button"
+            className="k-ib-btn app-region-no-drag"
+            data-kind="main"
+            onClick={() => openBot(sender.pendingDeliveries[0]!.botId)}
+          >
+            {t('inbox.bot.reviewWork', { count: sender.pendingDeliveries.length })}
+          </button>
+        )}
         {pager && pager.total > 1 && (
           <span className="k-oi-turn" data-kettu-region="inbox-waiting-pager">
             <span>{t('inbox.requests.pager', { current: pager.current, total: pager.total })}</span>
@@ -960,11 +954,7 @@ export function InboxMessageView({
           onClick: () => openSenderTarget(sender),
         })
       }
-    } else if (
-      embedded &&
-      sender.sender.kind !== 'bot' &&
-      Boolean(sender.sessionId || sender.sender.kind === 'task')
-    ) {
+    } else if (embedded && Boolean(sender.sessionId || sender.sender.kind === 'task')) {
       const detailParts: string[] = []
       const steps = latest.finished?.steps
       const durMs = latest.finished?.durationMs
@@ -1688,6 +1678,7 @@ export function InboxMessageView({
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-message">
       <InboxSenderTopBar
+        message
         sender={sender}
         narrow={narrow}
         embedded={embedded}

@@ -240,6 +240,68 @@ describe('Inbox review fixes (items 2–13)', () => {
     expect(container.querySelector('.k-ib-dot')).toBeNull()
   })
 
+  it.each([null, REMOTE_HOST])(
+    'shows the dispatched message on %s without showing the Bot chat',
+    async (hostId) => {
+      const sessionId = hostId ? `kettu-host:${hostId}:work` : 'work'
+      const botId = 'release-bot'
+      const item = makeItem({
+        sessionId,
+        botId: botKey(hostId, botId),
+        sender: { kind: 'bot', id: botId },
+      })
+      const session = {
+        ...useSessionsStore.getState().byId.running!,
+        id: sessionId,
+        origin: 'bot_work' as const,
+        bot: { botId, role: 'work' as const },
+      }
+      useSessionsStore.setState((s) => ({ byId: { ...s.byId, [sessionId]: session } }))
+      useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: hostId } })
+      const { container } = render(
+        <TooltipProvider>
+          <InboxPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(container.querySelector('.k-ib-read')?.textContent).toContain(item.title)
+      expect(container.querySelector('.k-ib-open')).not.toBeNull()
+      expect(shownBotId(useViewStore.getState())).toBeNull()
+    },
+  )
+
+  it('does not borrow a local Bot for a remote sender with no session', () => {
+    const item = makeItem({ botId: botKey(REMOTE_HOST, 'release-bot') })
+    const { senders } = buildInboxSenders({
+      byId: { [item.id]: item },
+      hosts: { [item.id]: REMOTE_HOST },
+      sessionsById: {},
+      botsById: useBotsStore.getState().byId,
+      botRequestsById: {},
+      routinesById: {},
+      tasksById: {},
+      remindersById: {},
+      now: Date.now(),
+    })
+    expect(senders[0]?.bot).toBeNull()
+  })
+
+  it('shows the sending chat even before the Bot chat page is loaded', async () => {
+    const chat = { ...useSessionsStore.getState().byId['bot-main']!, id: 'second' }
+    useSessionsStore.setState((s) => ({ byId: { ...s.byId, second: chat } }))
+    const item = makeItem({ sessionId: chat.id, botId: 'release-bot' })
+    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+    const { container } = render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(container.querySelector('[data-card-session]')?.getAttribute('data-card-session')).toBe(
+      chat.id,
+    )
+  })
+
   it('item 2: reports a Bot shown inside Inbox through shownBotId (wide vs narrow drill-in)', async () => {
     const bot = useBotsStore.getState().byId['release-bot']!
     expect(bot).toBeDefined()
