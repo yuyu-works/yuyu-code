@@ -1873,6 +1873,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     const controls = new Map<string, number>()
     const taps: number[] = []
     const mute: boolean[] = []
+    let verifyingLoopback = false
     let crash = () => {}
     let report: (state: string) => void = () => {}
     const cancelled: number[] = []
@@ -1914,7 +1915,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
           const msg = JSON.parse(line.trim()) as Record<string, unknown>
           if (msg.type === 'rd.audio.mute') {
             mute.push(msg.on as boolean)
-            report(msg.on ? 'on' : 'off')
+            report(msg.on && !verifyingLoopback ? 'on' : 'off')
           }
           if (msg.type === 'kettu.handshake') {
             crash = () => {
@@ -2066,6 +2067,9 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       cancelled,
       connect,
       mute,
+      verifyLoopback: () => {
+        verifyingLoopback = true
+      },
       report: (s: string) => report(s),
       crash: () => crash(),
     }
@@ -2144,6 +2148,37 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       if (end === 'off') owner.request(false)
       await vi.waitFor(() => expect(h.mute).toEqual([true, false]))
       expect(other.states().at(-1)).toMatchObject({ state: 'off', requested: false })
+    },
+  )
+
+  it.each(['on', 'unsupported', 'off', 'demote', 'close', 'listen'])(
+    'output mute stays requested through quiet loopback trials until %s',
+    async (end) => {
+      const h = await muteHost()
+      h.verifyLoopback()
+      const owner = await h.viewer('speaker')
+      const reader = await h.viewer('reader', 'view')
+      const audio = await owner.listen()
+      await reader.listen()
+      owner.request(true)
+      await vi.waitFor(() => expect(h.mute).toEqual([true]))
+      h.report('off')
+      expect(owner.states().every((msg) => msg.state === 'off')).toBe(true)
+      expect(owner.states().at(-1)).toMatchObject({ state: 'off', requested: true })
+      expect(reader.states().at(-1)).toMatchObject({ state: 'off', requested: false })
+      if (end === 'on' || end === 'unsupported') {
+        h.report(end)
+        expect(owner.states().at(-1)).toMatchObject({ state: end, requested: end === 'on' })
+        expect(reader.states().at(-1)).toMatchObject({ state: end, requested: false })
+        expect(h.mute).toEqual([true])
+        return
+      }
+      if (end === 'off') owner.request(false)
+      if (end === 'demote') await h.service.demoteActiveControllerToReadOnly()
+      if (end === 'close') owner.close()
+      if (end === 'listen') audio.client.close()
+      await vi.waitFor(() => expect(h.mute).toEqual([true, false]))
+      expect(reader.states().at(-1)).toMatchObject({ state: 'off', requested: false })
     },
   )
 
