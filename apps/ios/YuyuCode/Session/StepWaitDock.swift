@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Over a step session's composer, what its task waits for the person to do, answered where the
 /// session was opened: a notification about a task opens a step's session. Folded, it leaves the
@@ -60,8 +60,10 @@ struct StepWaitDock<Composer: View>: View {
       openSession: { id in
         if id == session.id {
           session.stepDock.fold()
+        } else if let target = app.stepHost(for: id, in: view, from: session.host) {
+          app.open(SessionRef(hostId: target.id, sessionId: id), regular: app.usesSplitSelection)
         } else {
-          app.open(SessionRef(hostId: session.host.id, sessionId: id), regular: app.usesSplitSelection)
+          app.showComputerNotPaired()
         }
       },
       openDocument: { app.openDocument(of: task, roundId: $0, toReview: view.waitsForReview($0)) },

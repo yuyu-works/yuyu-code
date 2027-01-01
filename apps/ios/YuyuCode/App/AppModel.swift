@@ -163,7 +163,8 @@ final class AppModel {
       let store =
         sample
         ? InstanceStore(
-          file: FileManager.default.temporaryDirectory.appending(path: "yuyu-sample-instances-\(UUID().uuidString).json"),
+          file: FileManager.default.temporaryDirectory.appending(
+            path: "yuyu-sample-instances-\(UUID().uuidString).json"),
           officialOrigin: services.account.absoluteString,
           managedConfig: { nil })
         : InstanceStore(officialOrigin: services.account.absoluteString)
@@ -975,7 +976,8 @@ final class AppModel {
     core = root.core
     isRootBacking = false
     // Adopt navigation staged at launch only once. Other windows share the send queue, not the UI.
-    _overviewStore = root.core.hasAdoptedInitialNavigation
+    _overviewStore =
+      root.core.hasAdoptedInitialNavigation
       ? OverviewStore(sharing: root._overviewStore) : root._overviewStore
     if !core.hasAdoptedInitialNavigation {
       core.hasAdoptedInitialNavigation = true
@@ -2343,7 +2345,29 @@ final class AppModel {
     backgroundTask = .invalid
   }
 
+  static var computerNotPairedMessage: String {
+    String(localized: "This phone is not paired with that computer.", table: "Yuyu")
+  }
+
   func host(_ id: String) -> HostModel? { hosts.first { $0.info.id == id } }
+
+  /// Where a step's session lives: `taskHost` for a local step, the paired computer for a remote
+  /// step, or nil when this phone is not paired with that computer.
+  func stepHost(otherHostId: String?, from taskHost: HostModel) -> HostModel? {
+    guard let otherHostId, !otherHostId.isEmpty, otherHostId != taskHost.id else { return taskHost }
+    return host(otherHostId)
+  }
+
+  func stepHost(for sessionId: String, in view: TaskView?, summary: TaskSummary? = nil, from taskHost: HostModel)
+    -> HostModel?
+  {
+    let other = view?.otherHost(of: sessionId) ?? summary?.otherHost(of: sessionId)
+    return stepHost(otherHostId: other, from: taskHost)
+  }
+
+  func showComputerNotPaired() {
+    toast = Toast(message: Self.computerNotPairedMessage, action: String(localized: "OK")) {}
+  }
 
   /// Returns the host only if it is still paired to this device as a recognizable Bot home host.
   func pairedBotHomeHost(_ id: String) -> HostModel? {
@@ -3159,7 +3183,9 @@ final class AppModel {
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .home
     if selection != nil { selection = nil }
-    paths[.home] = [.usage(hostId: scopeToSender || scoped ? hostId : nil, agent: agent, request: UsageRequest(part: .quota))]
+    paths[.home] = [
+      .usage(hostId: scopeToSender || scoped ? hostId : nil, agent: agent, request: UsageRequest(part: .quota))
+    ]
   }
 
   /// Push a scoped page only when the computer filter would hide the requested routine.
