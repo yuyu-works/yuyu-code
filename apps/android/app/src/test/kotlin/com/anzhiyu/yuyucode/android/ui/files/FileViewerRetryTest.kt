@@ -40,7 +40,7 @@ class FileViewerRetryTest {
             .fail("files.read", "timeout", "Read timed out")
             .respond("git.status", JsonNull)
             .respond("git.changes", buildJsonArray {})
-            .respond("files.diff", JsonNull)
+            .respond("git.fileDiff", JsonNull)
         var app: AppModel? = null
         var host: HostModel? = null
         try {

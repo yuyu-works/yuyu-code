@@ -89,6 +89,44 @@ class RemoteDesktopMediaFramesTest {
     }
 
     @Test
+    fun `switching generation with unconsumed frames still lets the new generation fill 64 and reject the 65th`() {
+        val lock = Any()
+        val emitted = mutableListOf<Video>()
+        val queue = RemoteDesktopMediaFrames(lock) { emitted += it }
+
+        // Leave a partial previous generation unconsumed when switching generations.
+        assertTrue(queue.offer(picture(1, withConfig = true)))
+        for (seq in 2..12) {
+            assertTrue(queue.offer(picture(seq)))
+        }
+        val previousGen = emitted.toList()
+        emitted.clear()
+
+        queue.discard()
+
+        // New generation still takes a full 64-frame burst with leading config and rejects the 65th.
+        assertTrue(queue.offer(picture(201, withConfig = true)))
+        for (seq in 202..264) {
+            assertTrue(queue.offer(picture(seq)), "Frame $seq should fit in new generation")
+        }
+        assertEquals(65, emitted.size)
+        assertFalse(queue.offer(picture(265)))
+
+        // Late completions from the retired generation do not free capacity in the new generation.
+        previousGen.forEach {
+            assertNull(it.packet)
+            assertFalse(it.current!!.invoke())
+            it.processed()
+        }
+        assertFalse(queue.offer(picture(265)))
+
+        // Consuming one frame from the new generation frees exactly one slot.
+        emitted[1].processed()
+        assertTrue(queue.offer(picture(265)))
+        assertFalse(queue.offer(picture(266)))
+    }
+
+    @Test
     fun `byte limit still counts config and frame packets together`() {
         val lock = Any()
         val emitted = mutableListOf<Video>()
