@@ -2886,8 +2886,8 @@ export function startRemoteHost(
       }
       case 'remote-host:seen':
         if (typeof message.sessionId === 'string') {
-          const { sessionId } = message
-          withServing(({ notifications }) => notifications?.seen(sessionId))
+          const { sessionId, inboxItemId } = message
+          withServing(({ notifications }) => notifications?.seen(sessionId, inboxItemId))
         }
         break
       case 'remote-host:presence':

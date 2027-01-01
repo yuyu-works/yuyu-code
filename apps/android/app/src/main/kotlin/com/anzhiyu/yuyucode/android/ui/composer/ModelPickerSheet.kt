@@ -219,6 +219,10 @@ internal fun shouldDismissPendingModelRepick(
     modelOption: ConfigOption?,
 ): Boolean = chosen && modelOption?.pending != null
 
+/** The switches the model menu shows. Without a model source only the permission switch still applies. */
+internal fun modelMenuSwitches(options: List<ConfigOption>, noModelSources: Boolean): List<ConfigOption> =
+    options.switches().filter { !noModelSources || it.category == ConfigOption.Category.MODE }
+
 private val FloatingMenuCardShape = RoundedCornerShape(20.dp)
 private val FloatingMenuRowShape = RoundedCornerShape(12.dp)
 private val FloatingMenuEnterSpring = spring<Float>(
@@ -768,7 +772,7 @@ fun ModelPickerSheet(
                         val modelLocked = !isOnline || (modelOption?.idleOnly == true && running)
                         val effectiveEffortOption = if (noModelSources) null else effortOption
                         val effectiveModelConfigSelects = if (noModelSources) emptyList() else modelConfigSelects
-                        val effectiveSwitchOptions = if (noModelSources) emptyList() else switchOptions
+                        val effectiveSwitchOptions = modelMenuSwitches(options, noModelSources)
                         val effortDial = remember(effectiveEffortOption) { effectiveEffortOption?.let { dialStops(it) } }
                         val effortStops = effortDial?.stops.orEmpty()
                         val hasMainModels = if (useGroupedMenu) {

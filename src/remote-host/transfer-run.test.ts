@@ -5,6 +5,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import {
   appendFile,
+  chmod,
   mkdir,
   mkdtemp,
   readdir,
@@ -734,6 +735,47 @@ describe('a transfer whose connection is lost', () => {
     expect(Number(last?.offset)).toBeGreaterThan(0)
     expect(await parts(env.local)).toEqual([])
   })
+
+  it.each(['missing', 'unreadable', 'offline'] as const)(
+    'reports the cause before reopening a saved upload: %s',
+    async (cause) => {
+      if (cause === 'unreadable' && (process.platform === 'win32' || process.getuid?.() === 0))
+        return
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'yuyu-transfer-'))
+      cleanups.push(() => rm(dir, { recursive: true, force: true }))
+      const localPath = path.join(dir, 'note.txt')
+      await writeFile(localPath, 'hello')
+      const open = vi.fn(async () => {
+        throw Object.assign(new Error('Offline'), { code: 'unavailable' })
+      })
+      const items: RemoteTransferItem[] = []
+      const jobs = new TransferJobs({
+        open,
+        readyRelay: async () => {},
+        routeOf: () => null,
+        changed: (item) => items.push(item),
+        log: () => {},
+      })
+      const start = () =>
+        jobs.start({
+          type: 'remote-host:file-transfer-start',
+          hostId: 'pc',
+          transferId: 'saved',
+          op: { kind: 'push-file', localPath, name: 'note.txt' },
+        })
+      await start()
+      expect(items.at(-1)?.failure).toBe('unreachable')
+      open.mockClear()
+      items.length = 0
+      if (cause === 'missing') await rm(localPath)
+      if (cause === 'unreadable') await chmod(localPath, 0)
+      await start()
+      const failures = { missing: 'not_found', unreadable: 'no_access', offline: 'unreachable' }
+      expect(items.at(-1)).toMatchObject({ state: 'error', failure: failures[cause] })
+      expect(open).toHaveBeenCalledTimes(cause === 'offline' ? 1 : 0)
+      expect(items.some((item) => item.phase === 'reconnecting')).toBe(false)
+    },
+  )
 
   it('uploads the rest of the file over the next one, saving it once', async () => {
     const env = await setup({ direct: { bytesPerSec: 2_000 * KB } })

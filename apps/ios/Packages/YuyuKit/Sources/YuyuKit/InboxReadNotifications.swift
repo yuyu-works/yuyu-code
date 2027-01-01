@@ -30,13 +30,18 @@ public struct InboxReadNotifications: Equatable, Sendable {
     return deliveredAt <= cutoff
   }
 
-  /// A withdrawal carries a tag but no message ID. Only a unique match is unambiguous on cold wake.
+  /// Numbered withdrawals select one message. Older computers identify a notification by tag.
   public static func withdrawnIdentifiers(
-    tag: String, signingId: String, delivered: [(identifier: String, notice: PushNotice?)], known: Self?
+    tag: String, signingId: String, delivered: [(identifier: String, notice: PushNotice?)], known: Self?,
+    inboxItemId: String? = nil
   ) -> [String] {
     let matches = delivered.filter { entry in
       guard let notice = entry.notice else { return entry.identifier == tag }
       return notice.host == signingId && (entry.identifier == tag || notice.tag == tag)
+    }
+    if let inboxItemId {
+      return matches.filter { $0.notice?.inboxItemId == inboxItemId && $0.notice?.keepsAnswerFeedback != true }
+        .map(\.identifier)
     }
     if matches.count == 1, let only = matches.first, only.notice?.keepsAnswerFeedback != true {
       return [only.identifier]

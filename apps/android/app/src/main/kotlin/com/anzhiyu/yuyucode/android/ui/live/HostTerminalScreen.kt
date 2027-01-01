@@ -161,7 +161,8 @@ internal class ComputerTerminals(
     @Composable
     fun Empty(name: String, create: () -> Unit) {
         when {
-            !listed || failed -> TerminalMessage(t("Couldn't open terminal"), action = t("Retry"), onAction = retry)
+            !listed -> TerminalMessage(t("Couldn’t read the terminal list"), action = t("Retry"), onAction = retry)
+            failed -> TerminalMessage(t("Couldn't open terminal"), action = t("Retry"), onAction = retry)
             !loaded || creating -> TerminalMessage(t("Loading…"))
             folder == null -> TerminalMessage(
                 t("No terminal is open."),

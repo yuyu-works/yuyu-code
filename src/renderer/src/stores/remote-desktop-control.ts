@@ -12,7 +12,7 @@ import {
 import type { RemoteDesktopSessionSnapshot } from './remote-desktop-sessions'
 import { useScreenWindowsStore } from './screen-window-list'
 
-const GRANT_WAIT_MS = 5000
+export const GRANT_WAIT_MS = 5000
 
 type Snapshot = RemoteDesktopSessionSnapshot
 type Reason = 'desktop' | 'open' | 'temporary' | 'pane-watch' | 'pane-control' | 'demoted'
@@ -20,6 +20,12 @@ type PaneAction = {
   task: string
   askId?: number
   sentAt?: number
+  pending?: {
+    source: 'pane' | 'dock'
+    epoch: number
+    viewerId: Snapshot['viewerId']
+    reply: Promise<void>
+  }
   state: 'done' | 'awaiting-release' | 'pending' | 'ready' | 'checking' | 'sent' | 'granted'
 }
 
@@ -420,11 +426,24 @@ export function createViewerControl(
     if (!hostId) return host('computer.takeOver', { sessionId })
     const entry = getEntry(hostId, '')
     const { access, sink, connectEpoch } = entry
-    const { activeController, watchOnly, choiceAt } = entry.snapshot
-    const action: PaneAction = { task: taskKey(sessionId, turn), state: 'pending' }
+    const { activeController, watchOnly, choiceAt, viewerId } = entry.snapshot
+    const task = taskKey(sessionId, turn)
+    const pending = access.action?.task === task ? access.action.pending : undefined
+    // The pane may replace another viewer. It cannot settle for a request from the dock.
+    if (
+      pending &&
+      (pending.source === source || pending.source === 'pane') &&
+      pending.epoch === connectEpoch &&
+      pending.viewerId === viewerId
+    )
+      return pending.reply
+    const action: PaneAction = { task, state: 'pending' }
     access.action = action
     try {
-      await host('computer.takeOver', { sessionId })
+      const reply = host('computer.takeOver', { sessionId })
+      action.pending = { source, epoch: connectEpoch, viewerId, reply }
+      await reply
+      action.pending = undefined
       if (access.action !== action) return
       const current = currentSession()
       const now = entry.snapshot.activeController?.viewerId

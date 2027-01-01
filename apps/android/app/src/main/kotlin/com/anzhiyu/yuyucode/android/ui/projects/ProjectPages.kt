@@ -408,6 +408,8 @@ fun ProjectPageScreen(
         hostState.agents,
         hostState.agentOptions,
         hostState.defaultAgentId,
+        hostState.defaultAgentUnset,
+        hostState.lastUsedAgentId,
         hostState.disabledAgentIds,
         hostState.providers,
         hostState.agentProviders,

@@ -270,6 +270,7 @@ function brandTable(source) {
     ],
     ['The computer hasn’t replied. The link didn’t open.', '电脑还没回话，链接没打开'],
     ['The connection changed. Try again.', '连接已变化，请重试。'],
+    ['The file changed during download. Try again.', '文件在下载时被改动，请重试。'],
     [
       'This removes all imported history on %@ for this agent and other instances sharing its logs, then reads the logs again. Entries missing from the logs cannot be recovered.',
       '将清除 %@ 上这个智能体和共用这份日志的其他实例在所有日期的已导入记录，再重新读取日志。原始日志中已不存在的记录无法恢复。',
@@ -842,6 +843,7 @@ function brandTable(source) {
       '本 %@ 优先使用官方中继，不可用时自动切换至备用路线。',
     ],
     // Cross-platform Chinese wording aligned with ios-strings.json.
+    ['Only the first %lld of %lld items are shown.', '只显示前 %lld 项，共 %lld 项。'],
     ['As kettu:%@', '作为 yuyu:%@'],
     [
       "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
@@ -1457,6 +1459,10 @@ function brandTable(source) {
     ['Run started', '已触发运行'],
     ['Could not start run', '启动运行失败'],
     ['%@ (copy)', '%@（副本）'],
+    [
+      'The original Bot was deleted, so the agent you choose here will run the copy.',
+      '原来的 Bot 已删除，副本由这里选的智能体来跑。',
+    ],
     ['The change wasn’t saved.', '修改未保存。'],
     ['Current value on the computer', '电脑上的当前内容'],
     ['Ask %@ to fix it', '让 %@ 修复'],

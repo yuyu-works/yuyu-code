@@ -2196,6 +2196,54 @@ describe('RoutinesManager', () => {
     expect(third.updatedAt).toBeGreaterThan(second.updatedAt)
   })
 
+  it('never ends a run before it started when the clock goes back', async () => {
+    const h = setup()
+    const sessionId = await h.running()
+    const { id, startedAt } = h.shown.get(ID)!.activeRun!
+    expect(startedAt).toBe(NOW)
+    h.setNow(NOW - 60_000)
+    h.manager.hooks.turnEnded(sessionId, ENDED)
+    await settle()
+    const ended = { id, status: 'succeeded', startedAt: NOW, endedAt: NOW }
+    expect(h.store.runs.get(id)).toMatchObject(ended)
+    expect(h.runEvents.at(-1)).toMatchObject(ended)
+
+    // A clock that goes on keeps the time the run really ended.
+    const forward = setup()
+    const next = await forward.running()
+    forward.setNow(NOW + 60_000)
+    forward.manager.hooks.turnEnded(next, ENDED)
+    await settle()
+    expect(forward.runEvents.at(-1)).toMatchObject({ startedAt: NOW, endedAt: NOW + 60_000 })
+  })
+
+  it('keeps an interrupted run from ending before it started', async () => {
+    const h = setup()
+    await h.running()
+    const run = { ...h.shown.get(ID)!.activeRun! }
+    h.setNow(NOW - 60_000)
+    await h.manager.shutdown()
+    const ended = { id: run.id, status: 'interrupted', startedAt: NOW, endedAt: NOW }
+    expect(h.store.runs.get(run.id)).toMatchObject(ended)
+    expect(h.runEvents.at(-1)).toMatchObject(ended)
+
+    // Runs the last host left working, one of them never started.
+    const reopened = setup({ now: NOW - 60_000 })
+    const waiting: RoutineRun = { ...run, id: 'run-waiting', status: 'queued', startedAt: null }
+    const routine = reopened.store.routine.bind(reopened.store)
+    vi.spyOn(reopened.store, 'routine').mockImplementation(async (name, params) =>
+      name === 'active' ? ([run, waiting] as never) : routine(name, params as never),
+    )
+    await reopened.manager.load()
+    await settle()
+    expect(reopened.store.runs.get(run.id)).toMatchObject(ended)
+    expect(reopened.store.runs.get(waiting.id)).toMatchObject({
+      status: 'interrupted',
+      startedAt: null,
+      endedAt: NOW - 60_000,
+    })
+  })
+
   it('runs a due one-off at once when a refresh replaces its timer (#8760)', async () => {
     const dueAt = NOW + 60_000
     const onceRoutine: Routine = {

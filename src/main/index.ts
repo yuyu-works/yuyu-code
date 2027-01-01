@@ -1941,9 +1941,9 @@ async function start(): Promise<void> {
     onSound: (scenario) => playScenarioSound(scenario, settings.get()),
     onWaiting: (sessions) => remoteHost.setWaiting(sessions),
     onLiveActivity: (activity) => remoteHost.setLiveActivity(activity),
-    onSeen: (sessionId) => {
+    onSeen: (sessionId, inboxItemId) => {
       closeReminder(sessionId)
-      remoteHost.seen(sessionId)
+      remoteHost.seen(sessionId, inboxItemId)
     },
     onBadge: (count) => setBadgeCount(count),
     onBusy: (counts) => tray.setBusy(counts),

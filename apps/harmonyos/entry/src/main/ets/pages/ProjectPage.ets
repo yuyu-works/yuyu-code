@@ -437,7 +437,7 @@ export struct ProjectPage {
   }
 
   private defaultAgent(): LiveAgent | undefined {
-    return this.store.defaultStartAgentForHost(this.hostId);
+    return this.store.newSessionStartAgent(this.hostId);
   }
 
   private currentSort(): SessionSort {

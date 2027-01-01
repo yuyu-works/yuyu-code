@@ -1910,6 +1910,16 @@ describe('createValidators', () => {
     rejects(() => posix['paths.places']({ path: '/mnt/data' }))
   })
 
+  it('preserves the selected folder in fs.mkdir without requiring it from older clients', () => {
+    const create = posix['fs.mkdir']
+    expect(create({ path: '/tmp/new' })).toEqual({ path: '/tmp/new' })
+    expect(create({ path: '/tmp/new', parent: '/tmp' })).toEqual({
+      path: '/tmp/new',
+      parent: '/tmp',
+    })
+    rejects(() => create({ path: '/tmp/new', parent: 'relative' }))
+  })
+
   it('validates paths.mkdir parent path and single folder name on POSIX and Windows', () => {
     expect(posix['paths.mkdir']({ parent: '/Users/me', name: 'new-app' })).toEqual({
       parent: '/Users/me',

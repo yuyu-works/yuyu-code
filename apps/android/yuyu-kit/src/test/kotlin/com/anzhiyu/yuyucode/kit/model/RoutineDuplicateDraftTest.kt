@@ -311,6 +311,7 @@ class RoutineDuplicateDraftTest {
     private fun submitCopy(
         draft: RoutineDraft,
         selection: RoutineAgentSelection = RoutineAgentSelection(draft.agentId, draft.options),
+        botGone: Boolean = false,
     ) = RoutineDraft.resolveForNewRoutineSubmit(
         stagedDraft = draft,
         stagedHostId = "h1",
@@ -324,7 +325,28 @@ class RoutineDuplicateDraftTest {
         scope = draft.scope,
         timeLimitMinutes = draft.timeLimitMinutes,
         agentChanged = selection.agentChanged,
+        botGone = botGone,
     )
+
+    @Test
+    fun deletedBotCopyUsesFormAgentAndKeepsReadRoots() {
+        val draft = followDraft.copy(readRoots = listOf("/docs"), reportPolicy = "on_error")
+        assertFalse(RoutineDraft.copyFollowsBot(draft, "h1", "h1", false, botGone = true))
+        val unchanged = submitCopy(draft, botGone = false).toJson()
+        assertEquals("bot-1", unchanged["botId"]?.jsonPrimitive?.content)
+        assertEquals(true, unchanged["inheritBotAgent"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("on_error", unchanged["reportPolicy"]?.jsonPrimitive?.content)
+
+        val initial = RoutineAgentSelection(draft.agentId, draft.options)
+        for (selection in listOf(initial, initial.onPickerResult("claude-code", followingBot = false))) {
+            val json = submitCopy(draft, selection, botGone = true).toJson()
+            assertEquals(selection.agentId, json["agentId"]?.jsonPrimitive?.content)
+            assertEquals(JsonArray(listOf(JsonPrimitive("/docs"))), json["readRoots"])
+            assertNull(json["botId"])
+            assertNull(json["inheritBotAgent"])
+            assertNull(json["reportPolicy"])
+        }
+    }
 
     @Test
     fun `renaming a copy keeps inheritance without loading the Bot`() {

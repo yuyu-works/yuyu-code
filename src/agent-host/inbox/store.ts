@@ -127,6 +127,7 @@ export interface ResolveAgentInboxOptions {
   excludeAutoReports?: boolean
   preserveAutoArchiveSummaries?: boolean
   excludeUnansweredItems?: boolean
+  excludeOpenAsks?: boolean
   excludeTurnId?: string
   label?: string
   outcome?: string
@@ -1598,6 +1599,7 @@ export class AgentInboxStore {
         continue
       }
       if (options.excludeUnansweredItems && unansweredAgentInboxSubItems(item).length > 0) continue
+      if (options.excludeOpenAsks && item.kind === 'report' && !isPlainReport(item)) continue
       if (options.excludeTurnId !== undefined && item.turnId === options.excludeTurnId) continue
       item.status = 'done'
       item.unread = false

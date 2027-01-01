@@ -43,6 +43,17 @@ class RoutineIntervalTest {
     }
 
     @Test
+    fun steppingHoursSkipsTheSpringGapInEitherDirection() {
+        val zone = ZoneId.of("America/New_York")
+        val before = Schedule.Every(90, ms("2026-03-08T06:15:00Z"))
+        val after = Schedule.Every(90, ms("2026-03-08T07:15:00Z"))
+        assertEquals(before, after.withStartClock(zone, 2, 15))
+        assertEquals(after, before.withStartClock(zone, 2, 15))
+        assertEquals(LocalTime.of(3, 15), after.startIn(zone).toLocalTime())
+        assertEquals(after.from, after.copy(minutes = 120).from)
+    }
+
+    @Test
     fun editingAnOverlappingClockKeepsTheLaterOffset() {
         val interval = Schedule.Every(60, ms("2026-11-01T06:10:00Z"))
         val edited = interval.withStartClock(ZoneId.of("America/New_York"), 1, 15)

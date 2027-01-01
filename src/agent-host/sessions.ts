@@ -1195,8 +1195,8 @@ import {
   isPersistentHarnessAlwaysOption,
 } from './sessions/config-values'
 import {
-  sameSummaryValue,
-  snapshotSummaryForDiff,
+  type CachedSummary,
+  updateSummary,
   sameStillRunning,
   mergePiSubagentUsage,
 } from './sessions/summary-diff'
@@ -1716,7 +1716,7 @@ export class SessionManager {
   private readonly keptWorktrees = new Map<string, WorktreeKeptRepository[]>()
   private readonly remoteRetryable = new Set<string>()
   private readonly checkingRemoteRetry = new Set<string>()
-  private readonly lastSummaries = new Map<string, SessionSummary>()
+  private readonly lastSummaries = new Map<string, CachedSummary>()
   /** Reports on their way to each session, until they are queued there or given up. */
   private readonly reportsOwed = new Map<string, number>()
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
@@ -2670,6 +2670,9 @@ export class SessionManager {
       unloadSoon: (child) => this.scheduleSubagentUnload(child, 0),
       unloadLater: (child) => this.scheduleSubagentUnload(child),
       stopSubagent: (child) => void this.convergeStoppedSubagent(child),
+      cancelRequests: (child) => {
+        if (this.waitingCountOf(child) > 0) this.clearPermissions(child, 'cancelled')
+      },
       blocking: (live) => this.blockingWaitingCount(live),
       reconcileRequests: (live) => void this.reconcileSettledPermissions(live),
       dropLive: (live, unload) => this.dropLive(live, unload ? { unload } : undefined),
@@ -4778,7 +4781,7 @@ export class SessionManager {
     this.homeGrant.invalidateIfChanged(sessionId)
     const summary = this.summary(sessionId)
     if (live) live.stillShown = summary.stillRunning ?? null
-    const prev = this.lastSummaries.get(sessionId)
+    const prev = this.lastSummaries.get(sessionId)?.summary
     if (
       summary.origin === 'bot_work' &&
       summary.bot?.homeHostId &&
@@ -4787,9 +4790,8 @@ export class SessionManager {
           (summary.status === 'auth_required' || summary.status === 'failed')))
     )
       this.checkRemoteRetry(sessionId)
-    if (!prev || !sameSummaryValue(prev, summary)) {
+    if (updateSummary(this.lastSummaries, summary, this, this.deps.events)) {
       if (live) this.flushPatches(live)
-      this.lastSummaries.set(sessionId, snapshotSummaryForDiff(summary))
       this.pluginSessions.changed(prev, summary)
       this.updateBusy(sessionId)
       if (live?.prepared) {
@@ -8871,7 +8873,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) this.refreshRelease(live)
     if (
-      this.lastSummaries.get(sessionId)?.canRetryBotWorkWithAgent &&
+      this.lastSummaries.get(sessionId)?.summary.canRetryBotWorkWithAgent &&
       this.deps.botWorkSuperseded?.(sessionId)
     )
       this.touch(sessionId)
@@ -10746,6 +10748,12 @@ export class SessionManager {
   isMarkedUnread(sessionId: string): boolean {
     const record = this.records.get(sessionId)
     return record !== undefined && this.markedUnread(record)
+  }
+
+  isSessionUnread(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    return !!record && !this.isArchived(record) && this.isUnread(record, live)
   }
 
   /** Returns whether a local session currently has an active turn running. */
@@ -42777,6 +42785,7 @@ export class SessionManager {
       let clearedAnyInterrupted = false
       const clearedDirtyIds: string[] = []
       for (const item of all) {
+        this.replays.discardUnclaimed(item)
         this.atLimit.dropContinue(item.id)
         this.dropFromUpdateAutoResumeQueue(item.id)
         this.releaseUpdateAutoResumeSlot(item.id)
@@ -49007,6 +49016,8 @@ export class SessionManager {
   /** Forgets a deleted session, with the live one a read or a send brought back meanwhile. */
   private forgetDeleted(sessionId: string, deferActivityRefresh = false): void {
     const live = this.live.get(sessionId)
+    const record = live?.record ?? this.records.get(sessionId)
+    if (record) this.replays.discardUnclaimed(record)
     if (live) this.dropLive(live)
     this.forget(sessionId, false, deferActivityRefresh)
   }
@@ -49068,13 +49079,13 @@ export class SessionManager {
   async removeAll(): Promise<void> {
     await Promise.allSettled([...this.reviving.values(), ...this.releasing.values()])
     await Promise.all([...this.live.values()].map((l) => this.dropPrepared(l)))
-    const live = [...this.live.values()]
-    const ownSent = this.ownSentRefsOf([...this.records.values(), ...live.map((l) => l.record)])
+    const live = [...this.live.values()].map((l) => l.record)
+    const ownSent = this.ownSentRefsOf([...this.records.values(), ...live])
+    const children = live.filter((record) => record.origin === 'subagent')
     await this.closeAll(
-      live.filter((l) => l.record.origin !== 'subagent').map((l) => l.record),
+      [...children, ...live.filter((record) => record.origin !== 'subagent')],
       false,
     )
-    for (const item of live) if (this.live.has(item.id)) this.dropLive(item)
     const ids = new Set([...this.records.keys(), ...this.lastSummaries.keys()])
     for (const id of ids) this.forget(id, false, true)
     if (ids.size > 0) this.deps.projects.refreshActivity?.()
@@ -49137,7 +49148,10 @@ export class SessionManager {
       .filter((record): record is SessionRecord => record !== undefined)
     if (records.length === 0) return
     await this.closeAll(records, true)
-    for (const record of records) this.atLimit.dropContinue(record.id)
+    for (const record of records) {
+      this.replays.discardUnclaimed(record)
+      this.atLimit.dropContinue(record.id)
+    }
     this.deps.events.ended(records.map((record) => record.id))
   }
 

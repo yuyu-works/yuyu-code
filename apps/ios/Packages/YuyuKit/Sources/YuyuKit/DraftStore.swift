@@ -49,6 +49,25 @@ public struct SessionDraft: Codable, Hashable, Sendable {
 
   public typealias Switch = Held.Switch
 
+  /// The explicit choices for a Bot's first message. Only the phone needs the option ID.
+  public struct FirstStart: Codable, Hashable, Sendable {
+    public let agentId: String
+    public var model: String?
+    public var effort: String?
+    public var mode: String?
+    public var modeOptionId: String?
+
+    public init(agentId: String, model: String? = nil, effort: String? = nil) {
+      self.agentId = agentId
+      self.model = model
+      self.effort = effort
+    }
+
+    public var chatStart: BotChatStart {
+      BotChatStart(agentId: agentId, model: model, effort: effort, mode: mode)
+    }
+  }
+
   /// A message the computer has not answered: one written while it was being reached again, which
   /// goes once it is back, or one on its way.
   public struct Held: Codable, Hashable, Sendable {
@@ -117,6 +136,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   /// The host's opaque workspace hash. Never store the account profile with the text.
   public var newSessionAccountID: String?
   public var newSessionProvider: SessionProviderArg?
+  public var firstStart: FirstStart?
   /// The send of this draft that got no answer, kept as long as the draft holds something.
   public var pending: PendingSend?
   /// The shares whose text is already in the draft.
@@ -130,9 +150,29 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     let items: [Item]
     let surfaces: [Surface]
     let appliedShares: [UUID]?
+    let firstStart: FirstStart?
+
+    init(send: PendingSend, draft: SessionDraft) {
+      self.send = send
+      text = draft.text
+      items = draft.items
+      surfaces = draft.surfaces
+      appliedShares = draft.appliedShares
+      firstStart = draft.firstStart
+    }
+
+    init(from decoder: any Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      send = try container.decode(PendingSend.self, forKey: .send)
+      text = try container.decode(String.self, forKey: .text)
+      items = try container.decode([Item].self, forKey: .items)
+      surfaces = try container.decode([Surface].self, forKey: .surfaces)
+      appliedShares = try container.decodeIfPresent([UUID].self, forKey: .appliedShares)
+      firstStart = try? container.decode(FirstStart.self, forKey: .firstStart)
+    }
 
     var draft: SessionDraft {
-      SessionDraft(text: text, items: items, surfaces: surfaces, appliedShares: appliedShares)
+      SessionDraft(text: text, items: items, surfaces: surfaces, appliedShares: appliedShares, firstStart: firstStart)
     }
   }
 
@@ -153,7 +193,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
 
   public init(
     text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = [], pending: PendingSend? = nil,
-    appliedShares: [UUID]? = nil, sending: [Held] = [], sharedFiles: [SharedFile] = []
+    appliedShares: [UUID]? = nil, sending: [Held] = [], sharedFiles: [SharedFile] = [], firstStart: FirstStart? = nil
   ) {
     self.text = text
     self.items = items
@@ -161,6 +201,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     self.held = held
     self.sending = sending
     self.sharedFiles = sharedFiles
+    self.firstStart = firstStart
     self.pending = pending
     self.appliedShares = appliedShares?.isEmpty == true ? nil : appliedShares
   }
@@ -174,6 +215,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     newSessionAgent = try container.decodeIfPresent(String.self, forKey: .newSessionAgent)
     newSessionAccountID = try? container.decode(String.self, forKey: .newSessionAccountID)
     newSessionProvider = try container.decodeIfPresent(SessionProviderArg.self, forKey: .newSessionProvider)
+    firstStart = try? container.decode(FirstStart.self, forKey: .firstStart)
     held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
     pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
     appliedShares = try container.decodeIfPresent([UUID].self, forKey: .appliedShares)
@@ -259,12 +301,34 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     return firstSends?.starts(with: waiting) == true
   }
 
+  private var hasEditorContent: Bool {
+    !text.isEmpty || !items.isEmpty || !sharedFiles.isEmpty || !surfaces.isEmpty
+  }
+
+  /// A pick and an edit in separate windows can arrive in either order. Compare the
+  /// entire outgoing snapshot even when ignoring the editor's model selection.
+  fileprivate func mergeFirstEdit(_ edit: inout SessionDraft?, replacing original: SessionDraft) -> Bool {
+    var base = original
+    base.firstStart = firstStart
+    if base == self {
+      if edit?.hasEditorContent == true, edit?.firstStart == original.firstStart { edit?.firstStart = firstStart }
+      return true
+    }
+    base.firstStart = edit?.firstStart
+    guard edit == base, base.firstStart != original.firstStart, pending == original.pending,
+      firstSends == original.firstSends, hasEditorContent
+    else { return false }
+    edit = self
+    edit?.firstStart = base.firstStart
+    return true
+  }
+
   public func sendingFirst(_ send: PendingSend) -> SessionDraft {
     let waiting = send.awaitingReply
     var next = SessionDraft(text: "", held: held, pending: waiting, sending: sending)
     var sends = firstSends ?? []
     if sends.last?.send != waiting {
-      sends.append(FirstSend(send: waiting, text: text, items: items, surfaces: surfaces, appliedShares: appliedShares))
+      sends.append(FirstSend(send: waiting, draft: self))
     }
     next.firstSends = sends
     return next
@@ -297,6 +361,7 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     firstSends = sends.isEmpty ? nil : sends
     pending = sends.last?.send
     if rejected {
+      firstStart = firstStart ?? first.firstStart
       putBack(text: first.text, items: first.items, pending: nil)
       surfaces = first.surfaces + surfaces.filter { next in !first.surfaces.contains { $0.token == next.token } }
       if let shares = first.appliedShares {
@@ -1057,6 +1122,7 @@ public final class DraftStore: Sendable {
       {
         return .refused
       }
+      var kept = draft
       if let original {
         if original.isEmpty, state.voiceEditors[file]?.scoped == true {
           // A failed first dictation can leave a private editor but no file. A new Bot
@@ -1077,10 +1143,11 @@ public final class DraftStore: Sendable {
             if current == nil { current = SessionDraft(text: "") }
             current?.text = failed.text
           }
-          guard current == (original.isEmpty ? nil : original) else { return .refused }
+          if current != (original.isEmpty ? nil : original) {
+            guard current?.mergeFirstEdit(&kept, replacing: original) == true else { return .refused }
+          }
         }
       }
-      var kept = draft
       if moving || removing {
         state.voiceEditors[file] = nil
       } else if !editVoice(&kept, in: file, host: hostId, state: &state) {

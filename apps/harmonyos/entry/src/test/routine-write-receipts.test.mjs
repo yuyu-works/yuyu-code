@@ -3,6 +3,30 @@ import test from 'node:test';
 import { parseRoutine } from '../main/ets/state/RoutineProtocol.ts';
 import { openApp } from './app-store.mjs';
 
+test('direct copies drop Bot fields only after the current list confirms deletion', async () => {
+  for (const loaded of [false, true]) {
+    const { store, answers, calls } = openApp();
+    const source = parseRoutine({
+      id: 'original', name: 'Daily', prompt: 'Review', agentId: 'codex', botId: 'ops',
+      inheritBotAgent: true, reportPolicy: 'never', readRoots: ['/docs'],
+    }, 'h1');
+    if (loaded) {
+      store.refreshHostBotMeta = async () => {};
+      answers['bots.list'] = { botList: { bots: [], requests: [], channels: [] } };
+      await store.refreshBots('h1');
+    }
+    assert.equal(store.hasCurrentBotList('h1'), loaded);
+    answers['routines.create'] = { routineChanged: { ...source, id: 'copy', enabled: false } };
+    await store.duplicateRoutine('h1', source, 'copy');
+    const { params } = calls.find(call => call.method === 'routines.create');
+    assert.equal(params.botId, loaded ? undefined : 'ops');
+    assert.equal(params.inheritBotAgent, loaded ? undefined : true);
+    assert.equal(params.reportPolicy, loaded ? undefined : 'never');
+    assert.deepEqual(params.readRoots, ['/docs']);
+    assert.equal(params.enabled, false);
+  }
+});
+
 test('both layouts require a confirmed off copy and never repeat creation', async () => {
   for (const layout of [false, true]) {
     for (const enabled of [undefined, false, true]) {

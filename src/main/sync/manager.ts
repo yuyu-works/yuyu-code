@@ -55,9 +55,9 @@ import {
   type MarketKeyValues,
   type PluginVersionCheck,
 } from '../market-keys'
-import { keepSkillChoiceOpen, refreshSkillChoice, settleSkillChange } from './skill-writes'
+import * as skillWrites from './skill-writes'
 import { readJsonFile, UnreadFileError } from '../json-file'
-import { additionsSince, type CommandAdditions, type CommandUndo } from './command-rollback'
+import { additionsSince, type CommandUndo, type CommandWrites } from './command-rollback'
 import { t } from '../i18n'
 import {
   folderScope,
@@ -292,7 +292,7 @@ const HOST_SCOPES: Partial<
 
 /** 应用到本机的增量变更批次（经脱敏、合并与可执行门禁过滤）。 */
 export interface SyncApplyBatch {
-  commandWrites?: CommandAdditions
+  commandWrites?: CommandWrites
   undoCommands?: CommandUndo
   settings: Record<string, unknown>
   upserts: Array<{
@@ -689,7 +689,7 @@ interface PersistedConflictCopy extends SyncConflictCopy {
 
 export interface PersistedSyncState {
   /** Local receipts for commands added by a particular snapshot's sync. */
-  commandAdditions?: Record<string, CommandAdditions>
+  commandAdditions?: CommandWrites['earlier']
   version: 1
   vaultGeneration: number
   cursor: number
@@ -2236,7 +2236,7 @@ export class ConfigSyncManager {
       if (pair && local.gaps.has(pair.provider.domain, pair.provider.itemId)) {
         throw new Error('This item cannot be read on this computer right now')
       }
-      if (strategy === 'remote' && refreshSkillChoice(conflict, local, this.now)) {
+      if (strategy === 'remote' && skillWrites.refreshSkillChoice(conflict, local, this.now)) {
         delete conflict.pendingChoice
         await this.saveState()
         return this.publicConflictCopy(conflict)
@@ -2503,19 +2503,16 @@ export class ConfigSyncManager {
               ),
             })
           : undefined
+      const beforeChoice = conflict.localChecksum
+      const readLocal = () => this.readLocal(this.state)
       if (
         domain === 'skills' &&
         local.exported.skills[itemId]?.kind === 'custom' &&
-        (await keepSkillChoiceOpen(
-          conflict,
-          batch,
-          applyResult,
-          () => this.readLocal(this.state),
-          this.now,
-        ))
+        (await skillWrites.keepSkillChoiceOpen(conflict, batch, applyResult, readLocal, this.now))
       ) {
         delete conflict.pendingChoice
         await this.saveState()
+        skillWrites.assertSkillSaved(conflict, beforeChoice)
         return this.publicConflictCopy(conflict)
       }
       if (batch.expectedPluginSecrets && (batch.upserts.length || batch.deletes.length)) {
@@ -2610,8 +2607,8 @@ export class ConfigSyncManager {
     if (!this.enabledDomains.has('commands-roles')) {
       return this.applyIncoming(round, first, incoming)
     }
-    const additions: CommandAdditions = {}
-    incoming.batch.commandWrites = additions
+    const additions: CommandWrites['added'] = {}
+    incoming.batch.commandWrites = { added: additions, earlier: round.state.commandAdditions }
     const latest = await this.applyIncoming(round, first, incoming)
     for (const id of Object.keys(additions)) {
       if (Object.hasOwn(first.exported['commands-roles'], id)) delete additions[id]
@@ -4499,7 +4496,7 @@ export class ConfigSyncManager {
       }
       const entry = state.items[itemKey(domain, itemId)]
       if (!entry) continue
-      const action = settleSkillChange(entry, before, after)
+      const action = skillWrites.settleSkillChange(entry, before, after)
       if (action === 'retry') round.rerun ||= 'folder'
       if (action === 'conflict')
         this.keepConcurrentChange(round, entry, exportedItem(after.exported, domain, itemId))
@@ -5500,6 +5497,7 @@ export class ConfigSyncManager {
         seen.add(itemId)
         this.reconcileItem(round, local, domain, itemId, value, includeUnknown)
       }
+      if (domain === 'skills' && includeUnknown) skillWrites.clearRemovedSkills(state, local)
       for (const [key, entry] of Object.entries(state.items)) {
         const { itemId } = entry.record
         if (entry.record.domain !== domain || seen.has(itemId) || entry.record.deleted) continue

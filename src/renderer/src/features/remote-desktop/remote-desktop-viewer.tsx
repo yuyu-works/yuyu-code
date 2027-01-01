@@ -294,6 +294,7 @@ export function RemoteDesktopViewer({
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
+  const shortcutFocus = useRef(false)
   const hudWrapRef = useRef<HTMLDivElement | null>(null)
   const composingRef = useRef(false)
   const hasDrawnLiveFrameRef = useRef(false)
@@ -668,6 +669,11 @@ export function RemoteDesktopViewer({
 
   // Full screen, there is nothing of this app's to use a shortcut on but the bar.
   const capturing = captureShortcuts || (fullscreen.active && mode === 'control')
+  const confirmingPrivacy = !!confirmCover && confirmCover === privacy && !privacyControl?.disabled
+  const localOverlay = hudOpen || confirmingPrivacy || !!consent
+  useLayoutEffect(() => {
+    if (localOverlay) blur()
+  }, [localOverlay, blur])
   const confirmation = useFileConfirmation(imeRef)
   const inStage = useCallback(
     (target: EventTarget | null) => {
@@ -680,6 +686,7 @@ export function RemoteDesktopViewer({
     hostId,
     // Without its permission the host takes no input, whether or not the banner was dismissed.
     capturing &&
+      !localOverlay &&
       (wakesOnInput || (hasFirstFrame && !hasBlankOverlay && notice?.code !== 'permission_lost')),
     phase,
     mode,
@@ -692,7 +699,7 @@ export function RemoteDesktopViewer({
       const down = event.type === 'keydown'
       const onBar = confirmation.contains(event.target as Node)
       if (!onBar && event.target !== imeRef.current && event.target !== stageRef.current) return
-      if (confirmation.local(event)) return
+      if (localOverlay || confirmation.local(event)) return
       if (
         down &&
         composingRef.current &&
@@ -723,7 +730,7 @@ export function RemoteDesktopViewer({
         event.stopPropagation()
       }
     },
-    [capturing, confirmation, hostId, resetImeSink, wakesOnInput, notice],
+    [capturing, confirmation, hostId, localOverlay, resetImeSink, wakesOnInput, notice],
   )
 
   const handleStageBlur = useCallback(
@@ -745,16 +752,23 @@ export function RemoteDesktopViewer({
   )
 
   const handleTogglePrivacy = (): void => {
-    blur()
     if (!privacy || privacyControl?.disabled) return
-    if (privacy.state === 'on') toggleRemoteDesktopPrivacy(hostId)
-    else setConfirmCover(privacy)
+    if (privacy.state === 'on') {
+      blur()
+      toggleRemoteDesktopPrivacy(hostId)
+    } else setConfirmCover(privacy)
   }
 
   const handleToggleCaptureShortcuts = useCallback(() => {
     blur()
     setCaptureShortcuts((v) => !v)
   }, [blur])
+
+  const shortcutFinalFocus = () => {
+    if (!shortcutFocus.current) return true
+    shortcutFocus.current = false
+    return imeRef.current
+  }
 
   const syncCompositionBox = useCallback((hasText: boolean) => {
     imeRef.current?.toggleAttribute(
@@ -961,8 +975,8 @@ export function RemoteDesktopViewer({
     folded.includes('readOnly') ||
     folded.includes('sound') ||
     folded.includes('privacy')
-  const anyMenuOpen = hudOpen || displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
-  const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
+  const menuOpen = displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
+  const barHidden = fullscreen.active && !fullscreen.barShown && !hudOpen && !menuOpen
   const moving = useRef(false)
   const latestMove = useRef({ sessionKey, move })
   useLayoutEffect(() => {
@@ -1052,7 +1066,6 @@ export function RemoteDesktopViewer({
     reconnecting ||
     (phase === 'live' && !hasFirstFrame && !session?.resumingPreview && !hasBlankOverlay)
 
-  const confirmingPrivacy = !!confirmCover && confirmCover === privacy && !privacyControl?.disabled
   const showReadOnlyTag = mode === 'view' && phase === 'live' && hasFirstFrame && !hasBlankOverlay
 
   // While control is full screen the toggle edits the preference for when it ends.
@@ -1270,7 +1283,10 @@ export function RemoteDesktopViewer({
                     aria-pressed={captureShortcuts}
                     aria-label={captureTooltip}
                     disabled={phase !== 'live' || mode !== 'control'}
-                    onClick={handleToggleCaptureShortcuts}
+                    onClick={(event) => {
+                      handleToggleCaptureShortcuts()
+                      if (!captureShortcuts && event.detail !== 0) focusInputSink()
+                    }}
                   />
                 }
               >
@@ -1347,7 +1363,7 @@ export function RemoteDesktopViewer({
               >
                 <Icon icon={MoreHorizontalIcon} size={17} stroke={1.7} />
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <DropdownMenuContent align="end" finalFocus={shortcutFinalFocus}>
                 {folded.includes('display') && displays.length > 1 && (
                   <>
                     <DropdownMenuGroup>
@@ -1396,7 +1412,13 @@ export function RemoteDesktopViewer({
                         checked={captureShortcuts}
                         disabled={phase !== 'live' || mode !== 'control'}
                         title={captureTooltip}
-                        onCheckedChange={handleToggleCaptureShortcuts}
+                        onCheckedChange={(checked, { event }) => {
+                          handleToggleCaptureShortcuts()
+                          if (checked && event instanceof MouseEvent && event.detail !== 0) {
+                            shortcutFocus.current = true
+                            setMoreOpen(false)
+                          }
+                        }}
                       >
                         <Icon icon={CommandIcon} size={15} />
                         {captureLabel}
@@ -1716,7 +1738,7 @@ export function RemoteDesktopViewer({
               canvas={canvasRef}
               watching={mode === 'view'}
               visible={showReadOnlyTag}
-              blocked={anyMenuOpen || confirmingPrivacy || !!consent}
+              blocked={menuOpen || localOverlay}
               unavailable={!!otherController || notice?.code === 'permission_lost'}
               switching={switching}
               onControl={handleToggleReadOnly}

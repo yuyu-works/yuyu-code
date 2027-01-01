@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A computer's folders, one level a page from its home folder: going back is going up, quick
 /// shortcuts jump straight to Home, Volumes/Drives, and Root, Git repositories are marked, and the
@@ -317,29 +317,23 @@ private struct HostFolderPage: View {
         .textInputAutocapitalization(.never)
       Button("Cancel", role: .cancel) {}
       Button("Create") { createNewFolder() }
-        .disabled(!isValidNewFolderName(newFolderName))
+        .disabled(!HostFolderPath.isValidNewFolderName(newFolderName))
     } message: {
       Text("Creates a folder in \(shortPath(shown)) on \(host.displayName).")
     }
   }
 
-  private func isValidNewFolderName(_ raw: String) -> Bool {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, trimmed != ".", trimmed != ".." else { return false }
-    return !trimmed.contains("/") && !trimmed.contains("\\") && !trimmed.contains("\0")
-  }
-
   private func createNewFolder() {
     guard let parentPath = completion?.folder else { return }
     let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard isValidNewFolderName(trimmed) else { return }
+    guard HostFolderPath.isValidNewFolderName(trimmed) else { return }
     let createdPath = HostFolderPath.join(parentPath, trimmed)
     creatingBusy = true
     failure = nil
     Task {
       defer { creatingBusy = false }
       do {
-        try await host.client.fsMkdir(path: createdPath)
+        try await host.client.fsMkdir(path: createdPath, parent: parentPath)
         picked = createdPath
         attempt += 1
       } catch {

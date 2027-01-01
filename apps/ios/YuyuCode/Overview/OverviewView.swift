@@ -58,8 +58,7 @@ struct OverviewBottomAccessory: View {
 
   private var segmentedSwitch: some View {
     let store = app.overviewStore
-    let waitingCount = store.waitingEntries(in: app).count + (app.teamInstancesEnabled ? app.teams.waiting.count : 0)
-    let unreadCount = app.agentInbox.unreadOpenMessagesCount
+    let badge = store.inboxBadge(in: app)
 
     return HStack(spacing: 0) {
       segmentButton(
@@ -75,8 +74,8 @@ struct OverviewBottomAccessory: View {
       segmentButton(
         title: String(localized: "Inbox"),
         selected: store.side == .inbox,
-        badgeCount: waitingCount > 0 ? waitingCount : unreadCount,
-        waiting: waitingCount > 0
+        badgeCount: badge.count,
+        waiting: badge.isWaiting
       ) {
         withAnimation(.snappy(duration: 0.28)) {
           store.side = .inbox

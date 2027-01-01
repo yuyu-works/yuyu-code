@@ -1727,7 +1727,7 @@ class HostModel(
             }
         },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
-        gone = { sessionId -> app?.onRequestGone(this, sessionId) },
+        gone = { sessionId, requestId -> app?.onRequestGone(this, sessionId, requestId) },
         currentHost = { _state.value },
         agentInbox = { app?.agentInbox },
         genUiDrafts = { genUiDrafts },
@@ -2620,9 +2620,11 @@ class HostModel(
                     is HostEventMessage.AgentRemoved -> listOf(ListDomain.AGENTS, ListDomain.OPTIONS)
                     is HostEventMessage.AgentOptionsUpdated -> listOf(ListDomain.OPTIONS)
                     is HostEventMessage.ProjectsChanged -> listOf(ListDomain.PROJECTS)
-                    is HostEventMessage.TaskChanged,
-                    is HostEventMessage.TaskRemoved,
-                    -> listOf(ListDomain.TASKS)
+                    is HostEventMessage.TaskChanged -> listOf(ListDomain.TASKS)
+                    is HostEventMessage.TaskRemoved -> {
+                        applyTaskRemoval(parsed.taskId)
+                        return@collect
+                    }
                     is HostEventMessage.BotChanged,
                     is HostEventMessage.BotRemoved,
                     is HostEventMessage.BotPersonalChanged,
@@ -2718,13 +2720,7 @@ class HostModel(
                                 }
                                 else -> Unit
                             }
-                            for (domain in affectedDomains) {
-                                domainEventRevisions[domain.ordinal] += 1L
-                                val buffer = activeEventBuffer
-                                if (buffer != null && domain in buffer.trackedDomains) {
-                                    buffer.eventsByDomain.getOrPut(domain) { mutableListOf() }.add(effectiveEvent)
-                                }
-                            }
+                            for (domain in affectedDomains) recordListEventLocked(domain, effectiveEvent)
                         }
                     }
                     val preparedBefore = hostCache.prepared?.id
@@ -2737,21 +2733,8 @@ class HostModel(
                         ?.let { hostCache.tasks[it.task.id] }
                     val oldSummary = (effectiveEvent as? HostEventMessage.SessionSummaryUpdated)
                         ?.let { hostCache.summaries[it.summary.id] }
-                    val removedTaskSessions = (effectiveEvent as? HostEventMessage.TaskRemoved)?.let { event ->
-                        buildSet {
-                            hostCache.summaries.values
-                                .filter { it.task?.taskId == event.taskId }
-                                .forEach { add(it.id) }
-                            hostCache.tasks[event.taskId]?.steps.orEmpty()
-                                .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
-                                .forEach(::add)
-                            pendingTaskDeleteSessions.filterKeys { it.first == event.taskId }
-                                .values.forEach { addAll(it) }
-                        }
-                    }.orEmpty()
                     hostCache.apply(effectiveEvent)
                     syncCacheGuardSnapshot()
-                    if (removedTaskSessions.isNotEmpty()) forgetDeletedSessionPictures(removedTaskSessions)
                     if (effectiveEvent is HostEventMessage.SessionSummaryUpdated) {
                         oldSummary?.let { readAhead?.changed(it, effectiveEvent.summary) }
                         if (isSessionArchived(hostCache.summaries, effectiveEvent.summary.id)) readAhead?.tidy()
@@ -2811,16 +2794,6 @@ class HostModel(
                     app?.stoppedWorkflowBanners?.onTaskChanged(id, parsed.task)
                     app?.notifications?.tasks?.onTaskChanged(id, parsed.task)
                 }
-                if (parsed is HostEventMessage.TaskRemoved) {
-                    readAhead?.update()
-                    app?.requests?.evictTask(id, parsed.taskId)
-                    app?.taskScreenState?.removeTask(TaskRef(id, parsed.taskId))
-                    app?.stoppedWorkflowBanners?.onTaskRemoved(id, parsed.taskId)
-                    app?.notifications?.tasks?.onTaskRemoved(id, parsed.taskId)
-                    taskSessionsLoadedKeys.remove(parsed.taskId)
-                    workflowNotes.remove(parsed.taskId)
-                    saveDraft(WorkflowNote.key(parsed.taskId), SessionDraft())
-                }
                 if (parsed is HostEventMessage.SessionSummaryUpdated) {
                     val updatedSummary = parsed.summary
                     if (updatedSummary.origin == SessionOrigin.TASK ||
@@ -2869,9 +2842,7 @@ class HostModel(
                     readAhead?.update()
                     app?.notifications?.cancelForSession(id, parsed.sessionId)
                 }
-                sessionModels.values.toList().forEach { model ->
-                    runCatching { model.handleHostEvent(parsed) }
-                }
+                notifySessionModels(parsed)
                 if (parsed is HostEventMessage.Other) {
                     if (parsed.type == "devices.restarted") {
                         deviceListWatcher.onDevicesRestarted()
@@ -2914,6 +2885,46 @@ class HostModel(
                 }
             }
         }
+    }
+
+    private fun notifySessionModels(event: HostEventMessage) {
+        sessionModels.values.toList().forEach { model ->
+            runCatching { model.handleHostEvent(event) }
+        }
+    }
+
+    private fun recordListEventLocked(domain: ListDomain, event: HostEventMessage) {
+        domainEventRevisions[domain.ordinal] += 1L
+        val buffer = activeEventBuffer
+        if (buffer != null && domain in buffer.trackedDomains) {
+            buffer.eventsByDomain.getOrPut(domain) { mutableListOf() }.add(event)
+        }
+    }
+
+    /** The removal receipt can reach us before the matching task.removed event. */
+    internal fun applyTaskRemoval(taskId: String) {
+        if (isOnline) lastLiveSignalAtMs = nowMs()
+        val event = HostEventMessage.TaskRemoved(taskId)
+        synchronized(listRevisionLock) { recordListEventLocked(ListDomain.TASKS, event) }
+        val steps = buildSet {
+            addAll(taskStepSessionIds(taskId))
+            pendingTaskDeleteSessions.filterKeys { it.first == taskId }.values.forEach { addAll(it) }
+        }
+        hostCache.apply(event)
+        syncCacheGuardSnapshot()
+        forgetDeletedSessionPictures(steps)
+        publishCache()
+        persistLists()
+        readAhead?.update()
+        app?.requests?.evictTask(id, taskId)
+        app?.taskScreenState?.removeTask(TaskRef(id, taskId))
+        app?.stoppedWorkflowBanners?.onTaskRemoved(id, taskId)
+        app?.notifications?.tasks?.onTaskRemoved(id, taskId)
+        taskSessionsLoadedKeys.remove(taskId)
+        workflowNotes.remove(taskId)
+        saveDraft(WorkflowNote.key(taskId), SessionDraft())
+        notifySessionModels(event)
+        runCatching { app?.syncWidgetsAndLiveNotifications() }
     }
 
     private fun persistLists() {
@@ -4238,7 +4249,7 @@ class HostModel(
             }
             if (request == null) {
                 onAccepted()
-                app?.onRequestGone(this@HostModel, sessionId)
+                app?.onRequestGone(this@HostModel, sessionId, requestId)
                 return@launch
             }
             val hasContext = when (request) {

@@ -264,11 +264,15 @@ export async function installServer(
         tone: 'success',
       })
     } else if (stored && !options?.silentToast) {
+      const name = serverTitle(scope, entry)
       agentItemReady(
         scope,
-        serverTitle(scope, entry),
+        name,
         agents,
-        () => void uninstallServer(scope, server.id, { quiet: true }).catch(() => {}),
+        () =>
+          void uninstallServer(scope, server.id, { quiet: true }).catch((e: unknown) =>
+            warn(t('toast.changeFailed', { name, error: errorMessage(e) })),
+          ),
         // Nothing of a remote one was installed here.
         server.spec.type === 'http',
       )
@@ -405,17 +409,24 @@ async function restoreServer(
 ): Promise<void> {
   const name = serverTitle(scope, server)
   const failed = (error: string) => t('get.uninstall.restoreFailed', { name, error })
-  if (Date.now() >= expiresAt) {
-    warn(failed(t('get.uninstall.undoExpired')))
-    return
-  }
   const revision = mcpProjectRevision(server)
   const changed = (required: boolean) => {
     const current = keptServers(scope).find((s) => s.id === server.id)
     return current ? mcpProjectRevision(current) !== revision : required
   }
-  if (changed(retry)) return warn(failed(t('get.uninstall.serverChanged')))
+  const refused = () =>
+    Date.now() >= expiresAt
+      ? t('get.uninstall.undoExpired')
+      : changed(retry)
+        ? t('get.uninstall.serverChanged')
+        : null
+  const before = refused()
+  if (before) return warn(failed(before))
   try {
+    await giveBack()
+    // Another window may have added it again meanwhile, or the time to undo may be over.
+    const after = refused()
+    if (after) return warn(failed(after))
     const mcpEdit = { put: [server] }
     const { update } = scope.useSettingsStore.getState()
     await update({ marketplace: { mcpEdit, mcpUndo: true } }).catch((e: unknown) => {
@@ -423,7 +434,6 @@ async function restoreServer(
       return editServers(scope, mcpEdit)
     })
     if (changed(true)) return warn(failed(t('get.uninstall.serverChanged')))
-    await giveBack()
     toast(t('market.get.back', { name }), undefined, { tone: 'success' })
   } catch (e) {
     const message = errorMessage(e)
@@ -489,11 +499,15 @@ export async function installSkill(
         if (!had) await removeSkill(scope, entry.id, { quiet: true })
       })
     } else if (!options?.silentToast) {
+      const name = skillName(scope, entry)
       agentItemReady(
         scope,
-        skillName(scope, entry),
+        name,
         agents,
-        () => void removeSkill(scope, entry.id, { quiet: true }).catch(() => {}),
+        () =>
+          void removeSkill(scope, entry.id, { quiet: true }).catch((e: unknown) =>
+            warn(t('toast.changeFailed', { name, error: errorMessage(e) })),
+          ),
       )
     }
     return true
@@ -719,8 +733,12 @@ async function restoreSkill(
   giveBack: () => Promise<void>,
 ): Promise<void> {
   try {
-    await bringBackSkill(scope, skill)
     await giveBack()
+    // Another window may have added it again meanwhile.
+    if (keptSkills(scope).some((s) => s.id === skill.id)) {
+      throw new Error(t('get.uninstall.skillChanged'))
+    }
+    await bringBackSkill(scope, skill)
     const name = skillName(scope, skill)
     toast(t('market.get.back', { name }), undefined, { tone: 'success' })
   } catch (e) {

@@ -204,6 +204,9 @@ internal data class HostRoutinesSnapshot(
 internal fun HostUiState.isRoutineHostOnline(): Boolean =
     linkVisual == HostLinkVisual.Online
 
+internal fun HostUiState.routineBotGone(sourceHostId: String?, botId: String?): Boolean =
+    id == sourceHostId && hasSyncedBots && !botId.isNullOrBlank() && bot(botId) == null
+
 internal data class RoutinesHostSummary(
     val onlineKey: String,
     val totalRoutines: Int,
@@ -2824,19 +2827,28 @@ fun NewRoutineScreen(
     var selectedHostId by remember { mutableStateOf(defaultHost?.id) }
     // Never silently retarget a failed submission if its computer disappears.
     val selectedHost = if (selectedHostId == null) defaultHost else hosts.firstOrNull { it.id == selectedHostId }
-    val hState = selectedHost?.let { host ->
+    // Keep project and agent reconciliation on the submitted list until the request settles.
+    var submittingState by remember { mutableStateOf<HostUiState?>(null) }
+    val creating by remember { derivedStateOf { submittingState != null } }
+    val liveState = selectedHost?.let { host ->
         key(host.id, host.state) { host.state.collectAsState().value }
     }
-    val selectedHostOnline = hState?.isRoutineHostOnline() == true
+    val hState = submittingState ?: liveState
+    val selectedHostOnline = liveState?.isRoutineHostOnline() == true
 
     var name by remember { mutableStateOf(stagedDraft?.name ?: "") }
     var prompt by remember { mutableStateOf(stagedDraft?.prompt ?: "") }
-    var projectPath by remember { mutableStateOf(stagedDraft?.projectPath) }
-    var selection by remember {
+    val (projectPath, selectProject) = rememberRoutineProject(hState, stagedHostId, stagedDraft?.projectPath)
+    val initialSelection = remember {
         val initialAgent = stagedDraft?.agentId
             ?: selectedHost?.state?.value?.agents?.menuAgents()?.firstOrNull()?.id
             ?: "claude-code"
-        mutableStateOf(RoutineAgentSelection(initialAgent, stagedDraft?.options.orEmpty()))
+        RoutineAgentSelection(initialAgent, stagedDraft?.options.orEmpty())
+    }
+    var selection by remember {
+        mutableStateOf(
+            if (stagedHostId == selectedHost?.id) initialSelection else initialSelection.copy(options = emptyList()),
+        )
     }
     val agentId = selection.agentId
     var schedule by remember { mutableStateOf(stagedDraft?.schedule ?: Schedule.STANDARD) }
@@ -2844,12 +2856,14 @@ fun NewRoutineScreen(
     var timeLimit by remember { mutableIntStateOf(stagedDraft?.timeLimitMinutes ?: 60) }
     var scopeChanged by remember { mutableStateOf(false) }
 
-    val followingBot = RoutineDraft.copyFollowsBot(stagedDraft, stagedHostId, selectedHost?.id, selection.agentChanged)
+    val botGone = hState?.routineBotGone(stagedHostId, stagedDraft?.botId) == true
+    val followingBot = RoutineDraft.copyFollowsBot(
+        stagedDraft, stagedHostId, selectedHost?.id, selection.agentChanged, botGone,
+    )
 
     var showHostPicker by remember { mutableStateOf(false) }
     var showProjectPicker by remember { mutableStateOf(false) }
     var showAgentPicker by remember { mutableStateOf(false) }
-    var creating by remember { mutableStateOf(false) }
     var submitError by remember { mutableStateOf<String?>(null) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis().toDouble()) }
 
@@ -2860,17 +2874,8 @@ fun NewRoutineScreen(
         }
     }
 
-    // 切换主机后若原项目或 Agent 不存在，则平滑校正
-    LaunchedEffect(selectedHost?.id, hState?.agents?.size) {
-        if (creating || selectedHost == null) return@LaunchedEffect
-        val agents = hState?.agents?.menuAgents().orEmpty()
-        if (!followingBot && agents.isNotEmpty() && agents.none { it.id == selection.agentId }) {
-            selection = selection.copy(agentId = agents.first().id, options = emptyList())
-        }
-        val projects = hState?.projects.orEmpty()
-        if (projectPath != null && projects.none { it.path == projectPath }) {
-            projectPath = null
-        }
+    val agentState = reconcileRoutineAgent(hState, selection, followingBot, stagedHostId, initialSelection) {
+        selection = it
     }
 
     var hostTimeZone by remember(selectedHost?.id) { mutableStateOf<String?>(null) }
@@ -2891,6 +2896,7 @@ fun NewRoutineScreen(
     }
     val canSubmit = selectedHost != null &&
         selectedHostOnline &&
+        agentState.ready &&
         name.trim().isNotEmpty() &&
         prompt.trim().isNotEmpty() &&
         scheduleProblem == null &&
@@ -2913,9 +2919,10 @@ fun NewRoutineScreen(
             timeLimitMinutes = timeLimit,
             agentChanged = selection.agentChanged,
             scopeChanged = scopeChanged,
+            botGone = botGone,
         )
         selectedHostId = host.id
-        creating = true
+        submittingState = hState ?: return
         submitError = null
         scope.launch {
             val created = try {
@@ -2926,7 +2933,7 @@ fun NewRoutineScreen(
                 submitError = err.message ?: tr(isZh, "Failed to create routine", "创建定时任务失败")
                 return@launch
             } finally {
-                creating = false
+                submittingState = null
             }
             app.showToast(tr(isZh, "Routine created", "定时任务已创建"))
             onBack()
@@ -3077,6 +3084,20 @@ fun NewRoutineScreen(
                         },
                         onClick = { if (!creating) showAgentPicker = true },
                     )
+                    if (botGone) {
+                        Text(
+                            text = YuyuStrings.t("The original Bot was deleted, so the agent you choose here will run the copy."),
+                            style = YuyuType.facts,
+                            color = colors.ink2,
+                        )
+                    }
+                    if (agentState.showUnavailable) {
+                        Text(
+                            text = YuyuStrings.t("No available agent on this computer"),
+                            style = YuyuType.facts,
+                            color = colors.ink2,
+                        )
+                    }
 
                     // Model and reasoning-effort selectors (hiding effort for models in noLevels)
                     if (!followingBot) {
@@ -3281,7 +3302,7 @@ fun NewRoutineScreen(
             isZh = isZh,
             onSelect = { path ->
                 if (creating) return@ProjectPickerSheet
-                projectPath = path
+                selectProject(path)
                 showProjectPicker = false
             },
             onDismiss = { showProjectPicker = false },

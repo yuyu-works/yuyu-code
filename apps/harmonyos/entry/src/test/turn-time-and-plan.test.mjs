@@ -148,7 +148,9 @@ test('a session that is read tells the clock too', async () => {
 // computer, five behind, and right.
 const DIFFERENCES = [300_000, -300_000, 0];
 
-test('a request in a session has the time the computer gave it', async () => {
+test('a request in a session has the time the computer gave it', async t => {
+  // Both clock samples must describe the same instant at the exact second boundary.
+  t.mock.timers.enable({ apis: ['Date'], now: AT });
   for (const ahead of DIFFERENCES) {
     const { store, hosts } = phone({ h1: -ahead });
     await hosts.h1.client.call(hosts.h1.client.wire.snapshotSession('s1'));

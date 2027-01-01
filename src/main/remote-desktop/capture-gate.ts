@@ -1,6 +1,7 @@
 import type {
   RemoteDesktopPluginToHostControl,
   RemoteDesktopVideoPacket,
+  RemoteDesktopViewerToHostControl as Control,
 } from '@shared/remote-desktop'
 import { matchesConfig, VideoPackets } from '../../remote-host/rd-media/picture'
 import type { ViewerRecord } from './host-viewer'
@@ -8,6 +9,17 @@ import type { ViewerRecord } from './host-viewer'
 type Resume = Extract<RemoteDesktopPluginToHostControl, { type: 'capture.resumed' }>
 type Candidate = { packet: RemoteDesktopVideoPacket; bytes: Uint8Array }
 type Output = (packet: RemoteDesktopVideoPacket, bytes: Uint8Array) => void
+
+const MAX_WAIT_MS = 1_000
+const MAX_INPUTS = 256
+type Handover = {
+  queue: Control[]
+  send: (message: Control) => Promise<void>
+  release: () => void
+  releasesOnly?: boolean
+  deadline?: number
+  timer?: ReturnType<typeof setTimeout>
+}
 
 // The helper writes a pause before starting a new source. The first complete picture and
 // its resume message can reach different callbacks first. Keep at most one restart pair.
@@ -24,6 +36,7 @@ export class CaptureGate {
   private readonly sent = new Set<number>()
   private acknowledged = false
   private paired = false
+  private handover?: Handover
 
   constructor(
     private readonly viewer: ViewerRecord,
@@ -46,11 +59,93 @@ export class CaptureGate {
   }
 
   resetInput(): void {
+    this.discardInput()
     this.viewer.dataLaneVideo?.delivery?.cancelMediaRetry()
     this.paired = false
     this.sent.clear()
     this.acknowledged = false
+  }
+
+  discardInput(): void {
     this.viewer.dataLaneControl?.input.discardPending()
+    this.cancelHandover()
+  }
+
+  takeControl(send: Handover['send'], release: () => void): void {
+    this.resetInput()
+    if (this.live && !this.locked() && !this.viewer.paused && this.viewer.caller.kind !== 'agent')
+      this.handover = { queue: [], send, release }
+  }
+
+  private cancelHandover(expired?: Handover): void {
+    const handover = this.handover
+    if (!handover || (expired && expired !== handover)) return
+    this.handover = undefined
+    clearTimeout(handover.timer)
+    handover.queue.length = 0
+    // The current send can still be waiting on the clipboard or a plugin write.
+    if ((expired || this.acknowledged) && !this.viewer.closing && this.viewer.mode === 'control')
+      handover.release()
+  }
+
+  defer(message: Control): boolean {
+    const handover = this.handover
+    if (!handover || this.viewer.noPicture?.asleep) return false
+    if (message.type === 'clipboard.target') {
+      // The contents travel separately and cannot be replayed with the queued input.
+      if (!this.acknowledged) handover.releasesOnly = true
+      return false
+    }
+    if (
+      message.type !== 'input' &&
+      message.type !== 'input.releaseAll' &&
+      message.type !== 'clipboard'
+    )
+      return false
+    if (!this.acknowledged && handover.releasesOnly && message.type !== 'input.releaseAll') {
+      if (message.type === 'clipboard') return true
+      const { event } = message
+      if (
+        !('action' in event && event.action === 'up') &&
+        !(event.kind === 'zoom' && event.phase === 'end')
+      )
+        return true
+    }
+    if (
+      !this.acknowledged &&
+      handover.deadline === undefined &&
+      (message.type !== 'clipboard' || message.paste)
+    ) {
+      handover.deadline = performance.now() + MAX_WAIT_MS
+      handover.timer = setTimeout(() => this.cancelHandover(handover), MAX_WAIT_MS)
+    }
+    const { queue } = handover
+    const move = (item?: Control) =>
+      item?.type === 'input' &&
+      (item.event.kind === 'mouseMove' ||
+        (!this.acknowledged && item.event.kind === 'mouseMoveRel'))
+    if (move(message) && move(queue.at(-1))) queue.pop()
+    if (
+      queue.length >= MAX_INPUTS ||
+      (handover.deadline !== undefined && performance.now() >= handover.deadline)
+    )
+      this.cancelHandover(handover)
+    else queue.push(message)
+    return true
+  }
+
+  private async flush(handover: Handover): Promise<void> {
+    // Input arriving during a paste still belongs behind everything already received.
+    while (this.handover === handover && handover.queue.length) {
+      // A write can finish after the deadline but before the timer gets a turn.
+      if (handover.deadline !== undefined && performance.now() >= handover.deadline)
+        return this.cancelHandover(handover)
+      await handover.send(handover.queue.shift()!).catch(() => this.cancelHandover(handover))
+    }
+    if (this.handover === handover) {
+      clearTimeout(handover.timer)
+      this.handover = undefined
+    }
   }
 
   // Clear the sender and every cache that can independently start a new decoding chain.
@@ -173,7 +268,9 @@ export class CaptureGate {
 
   ack(seq: number): void {
     if (!this.live || !this.sent.has(seq)) return
+    const first = !this.acknowledged
     this.acknowledged = true
     this.viewer.dataLaneVideo?.delivery?.cancelMediaRetry()
+    if (first && this.handover) void this.flush(this.handover)
   }
 }

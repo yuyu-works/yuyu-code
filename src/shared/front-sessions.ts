@@ -193,11 +193,13 @@ export class FrontBotTracker {
   private seq = 0
 
   sync(input: FrontBotSyncInput): boolean {
-    const key = frontBotKey(input.hostId, input.botId, input.chatSessionId)
+    // A blank chat must withdraw the previous one. Omitting the session would show the default.
+    const botId = input.chatSessionId === null ? null : input.botId
+    const key = frontBotKey(input.hostId, botId, input.chatSessionId)
     const staleHosts = [...this.shownHosts].filter(
-      (hostId) => input.botId === null || hostId !== input.hostId,
+      (hostId) => botId === null || hostId !== input.hostId,
     )
-    const hasUnread = input.unread === true
+    const hasUnread = botId !== null && input.unread === true
     const shouldSend =
       input.force === true ||
       hasUnread ||
@@ -205,28 +207,21 @@ export class FrontBotTracker {
       (key !== this.acknowledgedKey && key !== this.inFlightKey)
     if (!shouldSend) return false
 
-    if (input.botId !== null) {
-      input.onClearUnread?.()
-    }
+    if (botId !== null) input.onClearUnread?.()
 
     const seq = ++this.seq
     this.acknowledgedKey = null
     this.inFlightKey = key
     for (const hostId of staleHosts) this.shownHosts.delete(hostId)
-    if (input.botId !== null) this.shownHosts.add(input.hostId)
+    if (botId !== null) this.shownHosts.add(input.hostId)
 
     const clearTasks = staleHosts.map((hostId) => ({
       hostId,
       promise: input.send(hostId, { botId: null }),
     }))
     const mainPromise =
-      input.botId !== null
-        ? input.send(
-            input.hostId,
-            input.chatSessionId !== null
-              ? { botId: input.botId, chatSessionId: input.chatSessionId }
-              : { botId: input.botId },
-          )
+      botId !== null
+        ? input.send(input.hostId, { botId, chatSessionId: input.chatSessionId })
         : clearTasks.length === 0
           ? input.send(null, { botId: null })
           : null

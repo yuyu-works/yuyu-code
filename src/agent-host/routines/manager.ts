@@ -103,6 +103,7 @@ import {
 } from './delete'
 import {
   asSynced,
+  endedRun,
   isDone,
   isWorking,
   messageOf,
@@ -467,7 +468,7 @@ export class RoutinesManager {
     const active = await this.call('active', undefined).catch(() => [])
     const now = this.now()
     for (const run of active) {
-      this.persist({ ...run, status: 'interrupted', endedAt: now, seen: false })
+      this.persist({ ...endedRun(run, 'interrupted', now), seen: false })
     }
   }
 
@@ -1197,13 +1198,12 @@ export class RoutinesManager {
     } catch (error) {
       live.ended = true
       // Shutdown writes its own interrupted record. Otherwise leave this run for the next sync.
-      if (!this.stopped)
-        this.publishRunState({ ...live.run, status: 'interrupted', endedAt: this.now() })
+      if (!this.stopped) this.publishRunState(endedRun(live.run, 'interrupted', this.now()))
       throw error
     } finally {
       this.stopClock(live)
     }
-    const run: RoutineRun = { ...live.run, status: 'cancelled', endedAt: this.now() }
+    const run = endedRun(live.run, 'cancelled', this.now())
     this.persist(run)
     this.emit(run)
     await live.botRecordPromise
@@ -1291,11 +1291,8 @@ export class RoutinesManager {
     // Deleting a routine discards its run instead of delivering the normal turn-ended callback.
     if (next || !previous.botId) return
     for (const { run } of direct) {
-      await this.deps.bots?.notifyRunEnded(previous.botId, previous, {
-        ...run,
-        status: 'cancelled',
-        endedAt: this.now(),
-      })
+      const ended = endedRun(run, 'cancelled', this.now())
+      await this.deps.bots?.notifyRunEnded(previous.botId, previous, ended)
     }
   }
 
@@ -1939,12 +1936,7 @@ export class RoutinesManager {
       live.abort?.abort()
       live.releaseBotStartLock?.()
       this.stopClock(live)
-      const next: RoutineRun = {
-        ...live.run,
-        status: 'interrupted',
-        endedAt: this.now(),
-        seen: false,
-      }
+      const next = { ...endedRun(live.run, 'interrupted', this.now()), seen: false }
       this.persist(next)
       this.emit(next)
     }
@@ -2350,10 +2342,8 @@ export class RoutinesManager {
     live.releaseBotStartLock?.()
     this.stopClock(live)
     const run: RoutineRun = {
-      ...live.run,
-      status,
+      ...endedRun(live.run, status, this.now()),
       reason: result.reason !== undefined ? result.reason : live.run.reason,
-      endedAt: this.now(),
       stopReason: result.stopReason ?? null,
       error: result.error ?? null,
       output: cutOutput(result.output ?? null),

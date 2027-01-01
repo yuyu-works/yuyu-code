@@ -39,6 +39,7 @@ import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
 import { CANCELLED_TOOL_STATUS_META } from './plain-commands'
 import { ambiguousMappedPath } from '../mapped-paths'
+import { nameOpenCodeModes } from '../opencode/mode-names'
 import { extractMutationInputPaths } from '../patch-paths'
 import { normalizeLocalPath } from '../paths'
 import { parseAutoReview } from './agy-auto-review'
@@ -849,6 +850,7 @@ function mapConfigOption(option: acp.SessionConfigOption): ConfigOption | null {
 export function mapConfig(
   options: readonly acp.SessionConfigOption[] | null | undefined,
   modes: acp.SessionModeState | null | undefined,
+  agentId?: AgentId,
 ): ConfigOption[] {
   const mapped = (options ?? []).map(mapConfigOption).filter((o): o is ConfigOption => o !== null)
   if (modes && modes.availableModes.length > 0 && !mapped.some((o) => o.category === 'mode')) {
@@ -865,7 +867,7 @@ export function mapConfig(
       })),
     })
   }
-  return withoutDuplicateMode(mapped)
+  return nameOpenCodeModes(withoutDuplicateMode(mapped), agentId)
 }
 
 /** Whether an ACP command carries skill metadata or matches a discovered skill name. */
@@ -1317,14 +1319,14 @@ export function mapSessionUpdate(
         changes: { commands: mapCommands(update.availableCommands, skills, stackable) },
       })
       break
-    case 'config_option_update':
+    case 'config_option_update': {
+      const next = mapConfig(update.configOptions, null, ctx.thread.session.agentId)
       out.patches.push({
         op: 'session.update',
-        changes: {
-          config: mergeConfig(ctx.thread.session.config, mapConfig(update.configOptions, null)),
-        },
+        changes: { config: mergeConfig(ctx.thread.session.config, next) },
       })
       break
+    }
     case 'current_mode_update': {
       const config = ctx.thread.session.config
       const target =

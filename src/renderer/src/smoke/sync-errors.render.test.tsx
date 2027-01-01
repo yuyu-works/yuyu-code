@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   OFFICIAL_SYNC_BACKEND_ID,
   OWN_RELAY_SYNC_BACKEND_ID,
+  syncErrorText,
   type ConfigSyncBackendOption,
   type ConfigSyncState,
 } from '@shared/config-sync'
@@ -534,6 +535,45 @@ describe('Settings › Sync action error placement', () => {
         '无法确认能安全还原，已保留 release-flow。',
     )
   })
+
+  it.each([
+    [
+      'zh-CN',
+      '采用远端',
+      '这个技能没能写到这台电脑，冲突还留着。检查磁盘和文件夹权限后再选一次。',
+      '稍后会自动再试',
+    ],
+    [
+      'en',
+      'Use remote',
+      'This computer couldn’t save the skill. The conflict is still open. Check disk space and folder permissions, then choose a version again.',
+      'It will be tried again',
+    ],
+  ] as const)(
+    'distinguishes a failed skill choice from automatic retries in %s',
+    async (locale, label, manual, automatic) => {
+      await applyLanguage(locale)
+      const state = makeSyncState({ status: 'error', errorCode: 'write_failed', lastSyncAt: null })
+      state.conflicts = [{ ...state.conflicts[0]!, domain: 'skills', itemId: 'custom:notes' }]
+      const api = installFakeConfigSync(
+        state,
+        syncErrorText('sync_skill_save_failed', 'The skill could not be saved here'),
+      )
+      useConfigSyncStore.setState({ state, loaded: true })
+      const view = render(<SyncPage />, guard.rootOptions)
+      await settle()
+      expect(view.container.textContent).toContain(automatic)
+      act(() => useSyncDialogStore.getState().openConflict())
+      await settle()
+      const remote = () =>
+        queryProtectedOverlayLayers('[role="dialog"] button').find((b) => b.textContent === label)
+      fireEvent.click(remote()!)
+      await settle()
+      expect(api.resolveConflict).toHaveBeenCalledWith({ id: 'conflict-1', strategy: 'remote' })
+      expect(dialogAlert()?.textContent).toBe(manual)
+      expect(remote()?.hasAttribute('disabled')).toBe(false)
+    },
+  )
 
   it('never leaks a prior switch error into gate, key, or conflict/snapshot dialogs', async () => {
     const state = makeSyncState()

@@ -31,6 +31,7 @@ import type { AgentStartOptions } from '../state/BotProtocol';
 import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { stringsFor } from '../theme/Strings';
 import {
   formatTimeLimitMinutes,
   routineCopy,
@@ -142,9 +143,11 @@ export struct RoutineWhereRows {
   @Prop allowHostChange: boolean = false;
   @Prop projectPath: string | null = null;
   @Prop agentId: string = '';
+  @Prop noAgents: boolean = false;
   @Prop options: RoutineOption[] = [];
   @Prop botName: string = '';
   @Prop botId: string = '';
+  @Prop botGone: boolean = false;
   @Prop @Watch('onDisabledChanged') disabled: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -459,7 +462,7 @@ export struct RoutineWhereRows {
         Text(routineCopy(this.lang).fieldAgent)
           .fontSize(14)
           .fontColor(this.palette.ink);
-        Text(this.botName || this.store.agentDisplayName(this.hostId, this.agentId))
+        Text(this.noAgents ? '' : this.botName || this.store.agentDisplayName(this.hostId, this.agentId))
           .fontSize(14)
           .fontColor(this.palette.ink2)
           .layoutWeight(1)
@@ -475,6 +478,13 @@ export struct RoutineWhereRows {
       .width('100%')
       .padding({ left: 14, right: 14, top: 12, bottom: 12 })
       .onClick((): void => this.togglePicker('agent'));
+
+      if (this.noAgents || this.botGone) {
+        Text(this.noAgents ? stringsFor(this.lang).noAgents : yuyuRoutineText(this.lang).deletedBotCopy)
+          .fontSize(13)
+          .fontColor(this.palette.ink2)
+          .padding({ left: 14, right: 14, bottom: 10 });
+      }
 
       if (this.expandedPicker === 'agent') {
         Column({ space: 2 }) {
@@ -506,7 +516,7 @@ export struct RoutineWhereRows {
       }
 
       // Model row (when agent exposes model choices)
-      if (this.botName.length === 0 && this.modelConfig() !== undefined) {
+      if (!this.noAgents && this.botName.length === 0 && this.modelConfig() !== undefined) {
         Divider().color(this.palette.lineSubtle).margin({ left: 40 });
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'sliders', iconSize: 16, tint: this.palette.ink3 });
@@ -536,7 +546,7 @@ export struct RoutineWhereRows {
       }
 
       // Effort row (automatically hidden when active model is in noLevels!)
-      if (this.botName.length === 0 && this.effortConfig() !== undefined) {
+      if (!this.noAgents && this.botName.length === 0 && this.effortConfig() !== undefined) {
         Divider().color(this.palette.lineSubtle).margin({ left: 40 });
         Row({ space: 10 }) {
           YuyuIcon({ icon: 'brain', iconSize: 16, tint: this.palette.ink3 });

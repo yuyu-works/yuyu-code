@@ -23887,6 +23887,17 @@
         }
       }
     },
+    "Waiting for the Bot’s daily limit to reset": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待 Bot 每日额度重置"
+          }
+        }
+      }
+    },
     "Plan use at %@, paused": {
       "extractionState": "manual",
       "localizations": {

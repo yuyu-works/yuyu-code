@@ -26,6 +26,7 @@ struct RemoteDesktopView: View {
   @State private var hint: Hint?
   @State private var orientationToken = UUID()
   @State private var rotationRefused = false
+  @State private var explainsPermission = false
 
   /// A word on why a button did nothing, which goes by itself.
   private struct Hint: Equatable {
@@ -93,6 +94,12 @@ struct RemoteDesktopView: View {
     .onChange(of: stream.canKeepKeyboard) { if !stream.canKeepKeyboard { typing = false } }
     .onChange(of: stream.controllerName) { _, name in
       if name != nil { explain() }
+    }
+    .onChange(of: saysPermissionLost) { if !saysPermissionLost { explainsPermission = false } }
+    .alert("Permissions", isPresented: $explainsPermission) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(verbatim: RemoteDesktopNoticeCode.permissionLost.pictureMessage(hasControl: false) ?? "")
     }
     .task(id: hint) {
       guard hint != nil else { return }
@@ -166,7 +173,7 @@ struct RemoteDesktopView: View {
         countsClicks: stream.countsClicks,
         hasStickyModifiers: stream.stickyModifiers.hasActiveModifiers,
         showsMouseKeys: showsMouseKeys,
-        pointerEnabled: stream.pointerLive && !showsState && !panelOpen && !dictating,
+        pointerEnabled: stream.pointerLive && !showsState && !panelOpen && !dictating && !explainsPermission,
         pointerControls: .init(
           layout: layout.covers, safe: .init(top: safe.top, left: safe.left, bottom: safe.bottom, right: safe.right),
           toolbar: showsToolbar ? layout.toolbar : nil, floating: layout.form == .roomy),
@@ -387,7 +394,8 @@ struct RemoteDesktopView: View {
       {
         notice(
           Text(verbatim: text), icon: .alert, tint: Self.warning,
-          onDismiss: stream.canDismissNotice ? { stream.dismissNotice(sent.id) } : nil
+          onDismiss: stream.canDismissNotice ? { stream.dismissNotice(sent.id) } : nil,
+          onTap: sent.code == .permissionLost ? { explainsPermission = true } : nil
         )
         .transition(.move(edge: .top).combined(with: .opacity))
       }
@@ -415,19 +423,36 @@ struct RemoteDesktopView: View {
 
   private static let warning = Color(red: 0.96, green: 0.72, blue: 0.22)
 
-  private func notice(_ text: Text, icon: ImageResource, tint: Color, onDismiss: (() -> Void)? = nil) -> some View {
+  /// The banner about a permission is up, which has no room for where to turn it on.
+  private var saysPermissionLost: Bool {
+    stream.notice?.code == .permissionLost && stream.pictureNotice.banner != nil
+  }
+
+  private func notice(
+    _ text: Text, icon: ImageResource, tint: Color, onDismiss: (() -> Void)? = nil, onTap: (() -> Void)? = nil
+  ) -> some View {
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+    let words =
+      text
+      .font(.desktop(13, .medium))
+      .foregroundStyle(.white.opacity(0.95))
+      .multilineTextAlignment(.leading)
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.vertical, 9)
     return HStack(spacing: 10) {
       Image(icon: icon)
         .font(Typography.icon(15, .semibold))
         .foregroundStyle(tint)
 
-      text
-        .font(.desktop(13, .medium))
-        .foregroundStyle(.white.opacity(0.95))
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 9)
+      if let onTap {
+        Button(action: onTap) {
+          words.frame(minHeight: RemoteDesktopLayout.touch).contentShape(Rectangle())
+        }
+        .buttonStyle(RemoteDesktopPressStyle())
+      } else {
+        words
+      }
 
       if let onDismiss {
         Button(action: onDismiss) {

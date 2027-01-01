@@ -347,6 +347,17 @@ internal fun InboxView(
         }
     }
     val selected = (requests + allMessages).firstOrNull { it.key == selectedKey }
+    // A link can name a request that is over by now. Its session shows what became of it.
+    val readSessions by app.requests.answerSessions.collectAsState()
+    val ended = remember(initial, requested, selected, states, snapshot, readSessions) {
+        val host = hostId?.let(app::hostById)
+        initial && requested == null && selected == null && host != null && !sessionId.isNullOrBlank() &&
+            parentId?.startsWith("request:") == true &&
+            app.requests.hasEnded(host, sessionId, parentId.substringAfter(':'))
+    }
+    LaunchedEffect(ended) {
+        if (ended && hostId != null && sessionId != null) app.openExternalSession(hostId, sessionId)
+    }
     // Once an answer hides its request, return to the list without opening an unrelated
     // action. A stale external link stays on its missing-item page until dismissed.
     var opened by remember(selectedKey) { mutableStateOf<AnswerableItem?>(null) }

@@ -3273,13 +3273,16 @@ class DeviceSession {
         await opened?.handle.close()
         return reply({ type: 'response', id, result: { kind: 'not_found' } })
       }
-      const { handle, size, mtimeMs, ctimeMs } = opened
+      const { handle, info } = opened
+      const { size, mtimeMs, ctimeMs } = info
       if (range.offset > size) {
         await handle.close()
         return fail({ code: 'invalid_params', message: 'offset is past the end of the file' })
       }
       const length = Math.min(range.length ?? size, size - range.offset)
-      const { stream, finished } = this.downloads.open(fileSource(handle, range.offset, length))
+      const { stream, finished } = this.downloads.open(
+        fileSource(handle, range.offset, length, real, info),
+      )
       streaming = true
       void finished.then(() => this.mediaReads--)
       const changedSinceAuthorize =
@@ -3404,7 +3407,7 @@ class DeviceSession {
       const ownedHandle = handle
       handle = null
       const { stream, finished } = this.downloads.open(
-        fileSource(ownedHandle, range.offset, length),
+        fileSource(ownedHandle, range.offset, length, targetPath, statInfo),
       )
       streaming = true
       void finished.then(() => this.fileReads--)
@@ -3413,6 +3416,7 @@ class DeviceSession {
         name: path.basename(resolved),
         size: statInfo.size,
         mtimeMs: statInfo.mtimeMs,
+        fileId: `${statInfo.dev}:${statInfo.ino}`,
         offset: range.offset,
         length,
         bytes: { $stream: stream, size: length },

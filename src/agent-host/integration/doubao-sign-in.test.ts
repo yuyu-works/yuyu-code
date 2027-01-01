@@ -356,9 +356,11 @@ it.each(['en', 'zh-CN'] as const)(
     const { connection } = await connectionTo(cli)
     setLocale(locale)
     try {
-      await expect(connection.loadSession('old', '/repo', { quiet: true })).rejects.toThrow(
-        locale === 'en' ? /open.*elsewhere|open in another/i : /别处|其他地方|另一个/,
-      )
+      for (const quiet of [false, true]) {
+        await expect(connection.loadSession('old', '/repo', { quiet })).rejects.toThrow(
+          locale === 'en' ? /open.*elsewhere|open in another/i : /别处|其他地方|另一个/,
+        )
+      }
     } finally {
       connection.close()
       setLocale('en')
@@ -454,6 +456,55 @@ it.each(['reload', 'continue with history', 'missing on retry', 'default refused
     await answered(window, id, 'following turn')
     expect(cli.prompts.map((p) => p.mode)).toEqual(['default', 'default'])
     expect(window.entries(id).filter((e) => e.kind === 'notice')).toHaveLength(1)
+  },
+)
+
+it.each(['reopen', 'archive', 'archive while loading'] as const)(
+  'closes a Doubao import before its replay finishes, then %s',
+  async (action) => {
+    const { cli, host, window } = await start(true)
+    const acpSessionId = 'from-cli'
+    cli.kept.add(acpSessionId)
+    cli.listed = { sessionId: acpSessionId, cwd: host.project }
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    cli.onLoad = async (_, replay) => {
+      replay('before close')
+      started.resolve()
+      await finish.promise
+      replay('after close')
+    }
+    const { id } = await window.request('sessions.import', {
+      agentId: 'doubao',
+      acpSessionId,
+      projectPath: host.project,
+    })
+    try {
+      const first = window.open(id).catch(() => {})
+      await started.promise
+      await window.request('sessions.close', { sessionId: id })
+      await first
+      const connection = host.host.agents.runtime('doubao')!.connection
+      if (action === 'archive while loading')
+        await window.request('sessions.archive', { sessionId: id })
+      finish.resolve()
+      await vi.waitFor(() => expect(connection.keptOpen?.has(acpSessionId)).toBe(true))
+      cli.onLoad = undefined
+      if (action === 'archive') await window.request('sessions.archive', { sessionId: id })
+      if (action !== 'reopen') {
+        await expect(connection.loadSession(acpSessionId, host.project)).rejects.toThrow(
+          /elsewhere|another/i,
+        )
+        return
+      }
+      await window.open(id)
+      expect(window.thread(id).session.error).toBeNull()
+      const text = window.entries(id).flatMap((e) => (e.kind === 'agent' ? [e.markdown] : []))
+      expect(text.join('')).toBe('before closeafter close')
+      expect(cli.processes.flatMap((p) => p.loaded)).toEqual([acpSessionId])
+    } finally {
+      finish.resolve()
+    }
   },
 )
 

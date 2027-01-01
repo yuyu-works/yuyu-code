@@ -3240,6 +3240,9 @@
     "noGroup": "未找到该项目分组"
   },
   "paths": {
+    "windowsNameChars": "“{{name}}”中有 Windows 文件夹名不允许的字符。",
+    "windowsNameEnding": "Windows 文件夹名不能以句点或空格结尾。",
+    "singleFolderName": "请只输入一个文件夹名，不能含有斜杠或反斜杠，也不能只用空格和点。",
     "alreadyExists": "这里已经存在名为“{{name}}”的文件夹或文件",
     "permissionDenied": "无法在 {{path}} 中创建文件夹：没有权限",
     "parentNotFound": "上级文件夹不存在：{{path}}",

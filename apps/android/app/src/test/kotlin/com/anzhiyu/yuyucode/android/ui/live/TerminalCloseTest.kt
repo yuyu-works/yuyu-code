@@ -120,6 +120,22 @@ class TerminalCloseTest {
     }
 
     @Test
+    fun failedKillStillFindsTheTerminalWhenItsProjectCannotBeResolved() = runTest {
+        channel.fail("terminals.kill", "forbidden")
+        channel.handle("terminals.list") { params ->
+            // The host returns an empty project list after a directory move or a lookup timeout.
+            YuyuJson.parseToJsonElement(
+                if ("projectPath" in params) "[]" else """[{"id":"other"},{"id":"t","projectPath":"/work"}]""",
+            )
+        }
+
+        assertFalse(close())
+        assertTrue(channel.recorded.last().params.isEmpty())
+        assertEquals(listOf(term), tabs.terminals)
+        assertTrue(tabs.stale.isEmpty())
+    }
+
+    @Test
     fun failedKillChecksWhetherTheRemoteStillHasThisTerminal() = runTest {
         channel.fail("terminals.kill", "forbidden")
         for (response in listOf("""[{"id":"t"}]""", "null", "{}", "[{}]", """[{"id":1}]""")) {
@@ -129,6 +145,8 @@ class TerminalCloseTest {
         }
         channel.fail("terminals.list", "offline")
         assertFalse(close())
+        assertEquals(listOf(term), tabs.terminals)
+        assertTrue(tabs.stale.isEmpty())
         assertTrue(errors.isNotEmpty())
         channel.respondJson("terminals.list", """[{"id":"other"}]""")
         assertTrue(close())

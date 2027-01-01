@@ -1600,6 +1600,11 @@ final class HostModel: Identifiable {
     HomeBoard.refreshNow()
   }
 
+  /// A worktree receipt can confirm deletion before the task event reaches this device.
+  func applyTaskRemoval(_ taskId: String) {
+    handle(.event(["type": "task.removed", "taskId": .string(taskId)]))
+  }
+
   /// Archives a workflow task optimistically (clearing any pin) and rolls back on failure.
   func archiveTask(_ id: String, failed: @escaping () -> Void = {}) {
     let at = Date.now.timeIntervalSince1970 * 1000

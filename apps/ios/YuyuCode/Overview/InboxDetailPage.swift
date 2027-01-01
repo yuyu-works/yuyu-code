@@ -21,6 +21,7 @@ struct InboxDetailPage: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var current: InboxDetailRoute
   @State private var loadingRoute: InboxDetailRoute?
+  @State private var pendingSource: (owner: PairingAccount, store: KnownHostStore, host: HostModel)?
   @State private var isPageVisible = false
   @State private var readTracker = InboxDetailReadTracker()
 
@@ -61,7 +62,7 @@ struct InboxDetailPage: View {
     Group {
       if let detail = resolvedDetail {
         senderPage(detail: detail).id(detail.draftKey)
-      } else if loadingRoute == current {
+      } else if loadingRoute == current || pendingDestination == current {
         ProgressView()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -74,6 +75,7 @@ struct InboxDetailPage: View {
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(.hidden, for: .tabBar)
     .onAppear {
+      rememberPendingSource()
       isPageVisible = true
       syncAutoRead()
     }
@@ -87,22 +89,62 @@ struct InboxDetailPage: View {
     .onChange(of: autoReadTrigger) { _, _ in
       syncAutoRead()
     }
+    .onChange(of: pendingDestination, initial: true) { _, destination in
+      resolvePending(destination)
+    }
     .task(id: missingLoadKey) {
-      guard let route = missingLoadKey, case .message(let hostId, _, _, _) = route,
-        let host = app.pairedBotHomeHost(hostId)
-      else { return }
+      guard let route = missingLoadKey, let host = missingHost else { return }
       loadingRoute = route
       defer { if loadingRoute == route { loadingRoute = nil } }
-      await app.agentInbox.refresh(hosts: [host])
+      guard await app.agentInbox.refreshForDetail(on: host) == .failed,
+        !Task.isCancelled, current == route, pendingDestination == route, pendingSource?.host === host
+      else { return }
+      resolvePending(nil)
+    }
+  }
+
+  private func rememberPendingSource() {
+    guard pendingSource == nil, case .pendingSummary(let id, _) = current,
+      let host = app.pairedBotHomeHost(id)
+    else { return }
+    pendingSource = (app.account.pairingAccount, app.knownHosts, host)
+  }
+
+  private func resolvePending(_ destination: InboxDetailRoute?) {
+    guard case .pendingSummary(let hostId, let notice) = current, destination != current,
+      isPageVisible, app.paths[.home]?.last == .inboxDetail(current), let source = pendingSource,
+      app.knownHosts === source.store, app.account.pairingAccount === source.owner, source.owner.isCurrent,
+      app.pairedBotHomeHost(hostId) === source.host,
+      NotificationsModel.shared.host(signedAs: notice.host) === source.host
+    else { return }
+    if let destination {
+      app.replaceTop(.inboxDetail(destination))
+    } else if let session = notice.sessionId {
+      app.openExternalSession(
+        hostId: hostId, sessionId: session, regular: app.usesSplitSelection, revealRequestId: notice.requestId)
+    }
+  }
+
+  private var pendingDestination: InboxDetailRoute? {
+    guard case .pendingSummary(let id, let notice) = current else { return nil }
+    guard isPageVisible, let source = pendingSource else { return current }
+    let destination = notice.inboxRoute(on: id, in: app.agentInbox.state)
+    return destination == current && source.host.isOffline ? nil : destination
+  }
+
+  private var missingHost: HostModel? {
+    switch current {
+    case .pendingSummary(let id, _):
+      isPageVisible && pendingDestination == current && app.pairedBotHomeHost(id) === pendingSource?.host
+        ? pendingSource?.host : nil
+    case .message(let id, _, _, _): app.pairedBotHomeHost(id)
+    case .sender: nil
     }
   }
 
   /// Cold-launch notifications can precede the first inbox list or the host reconnecting.
   private var missingLoadKey: InboxDetailRoute? {
-    guard case .message(let hostId, _, _, _) = current, resolvedThread == nil,
-      app.pairedBotHomeHost(hostId)?.state.isConnected == true
-    else { return nil }
-    return current
+    resolvedThread == nil && missingHost?.state.isConnected == true ? current : nil
   }
 
   // MARK: - Lifecycle
@@ -110,8 +152,10 @@ struct InboxDetailPage: View {
   private func selectRoute(_ route: InboxDetailRoute) {
     if current != route {
       readTracker.reset()
+      pendingSource = nil
     }
     current = route
+    rememberPendingSource()
     syncAutoRead()
   }
 

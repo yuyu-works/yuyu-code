@@ -91,6 +91,7 @@ import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
 import com.anzhiyu.yuyucode.android.ui.common.LocalAnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
 import com.anzhiyu.yuyucode.android.ui.common.entersByItself
+import com.anzhiyu.yuyucode.android.ui.common.rememberImeVisibleState
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
 import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
@@ -100,8 +101,11 @@ import com.anzhiyu.yuyucode.android.ui.requests.PermissionRequestDetails
 import com.anzhiyu.yuyucode.android.ui.requests.RequestFolds
 import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
+import com.anzhiyu.yuyucode.android.ui.requests.cardContent
+import com.anzhiyu.yuyucode.android.ui.requests.cardVersion
 import com.anzhiyu.yuyucode.android.ui.requests.formatCompactRelativeMs
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
+import com.anzhiyu.yuyucode.android.ui.requests.rememberCardScrollState
 import com.anzhiyu.yuyucode.android.ui.session.rememberLinkedText
 import com.anzhiyu.yuyucode.android.ui.tasks.checkTaskAnswer
 import com.anzhiyu.yuyucode.kit.client.retryStep
@@ -448,6 +452,16 @@ internal fun OverviewDecisionStage(
         app.openOverviewLink(url, item.host.id) { pendingExternalUrl = it }
     }
 
+    val writing by rememberImeVisibleState()
+    val scroll = rememberCardScrollState(
+        version = when (item) {
+            is OverviewReviewItem.Blocking -> item.entry.cardVersion(requestSnapshot)
+            is OverviewReviewItem.BotWorktreeDelivery -> item.request.delivery?.cardContent()
+            is OverviewReviewItem.InboxMessage -> item.item.cardContent()
+        },
+        writing = writing,
+    )
+
     val folds = remember(item.key) { RequestFolds() }
     RequestFoldsScope(folds) {
     Column(
@@ -474,7 +488,7 @@ internal fun OverviewDecisionStage(
                 .weight(1f)
                 .fillMaxWidth()
                 .dropsPausedTaps()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

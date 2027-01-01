@@ -306,6 +306,32 @@ class WaitingRequestReadsTest {
     }
 
     @Test
+    fun `a request has ended only once its computer says so`() {
+        val computer = Computer(1)
+        computer.asks("first", "second")
+        check(computer) { store, recompose ->
+            val host = computer.host
+            assertFalse(store.hasEnded(host, session.id, "second"))
+            computer.become(ConnectionState.Online)
+            recompose()
+            assertFalse(store.hasEnded(host, session.id, "second"))
+
+            // Another device answers the second one.
+            computer.asks("first")
+            computer.says(store, 0)
+            computer.says(store, 1)
+            recompose()
+            assertTrue(store.hasEnded(host, session.id, "second"))
+            assertFalse(store.hasEnded(host, session.id, "first"))
+
+            computer.become(ConnectionState.Reconnecting)
+            recompose()
+            assertFalse(store.hasEnded(host, session.id, "second"))
+            assertTrue(computer.channel.recorded.none { it.method == "permissions.respond" })
+        }
+    }
+
+    @Test
     fun `a request replaced by another is read again although nothing else changed`() {
         val computer = Computer(1)
         computer.asks("first")

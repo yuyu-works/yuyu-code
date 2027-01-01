@@ -3125,7 +3125,7 @@ export class AcpConnection implements AgentConnection {
     modes: Parameters<typeof mapConfig>[1],
     meta?: Record<string, unknown> | null,
   ): ConfigOption[] {
-    const mapped = mapConfig(options, modes)
+    const mapped = mapConfig(options, modes, this.hooks.agentId)
     applySessionModelsMeta(mapped, meta)
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)

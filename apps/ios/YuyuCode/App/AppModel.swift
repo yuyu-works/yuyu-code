@@ -1505,6 +1505,7 @@ final class AppModel {
         if status != .signingIn && id != accountId {
           for host in allHosts {
             host.isolateHeldShares(for: id)
+            agentInbox.clearPendingReads(hostId: host.id)
             if host.belongsElsewhere(signedIn: id) { agentInbox.removeHost(host.id) }
           }
           // What was queued while signed out waits for a computer this iPhone keeps after signing in.

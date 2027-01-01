@@ -2,6 +2,7 @@ import type { FileProgress, PageFileCall } from '@shared/remote-desktop-files'
 import type {
   RemoteDesktopViewerInbound,
   RemoteDesktopViewerToHostControl,
+  SystemKeyEvent,
 } from '@shared/remote-desktop'
 import { clipFrame, imageInfo } from '@shared/remote-desktop-clip'
 import type { ClipWrite } from '@shared/remote-desktop-clip-lane'
@@ -2570,6 +2571,89 @@ it.each([
     restore()
   }
 })
+
+it.each(['toolbar', 'More menu'])(
+  'focuses the screen only when a pointer enables shortcut capture from the %s',
+  async (location) => {
+    mount()
+    const toggle = document.querySelector<HTMLButtonElement>('.k-rd-bar-shortcuts')!
+    const stage = document.querySelector('.k-rd-stage')!
+    const control =
+      location === 'toolbar'
+        ? toggle
+        : within(await narrow()).getByRole('menuitemcheckbox', { name: 'Capture shortcuts' })
+    act(() => control.focus())
+    fireEvent.click(control, { detail: 0 })
+    await settle()
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(document.activeElement).toBe(control)
+
+    fireEvent.click(control, { detail: 1 })
+    await settle()
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(document.activeElement).toBe(control)
+
+    fireEvent.click(control, { detail: 1 })
+    await settle()
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    const focused = document.activeElement
+    const target = focused?.getAttribute('role') ?? focused?.tagName
+    expect(stage.contains(focused), `Focus is on ${target}`).toBe(true)
+    expect(focused).toBe(stage.querySelector('.k-rd-ime-sink'))
+    expect(screen.queryByRole('menu')).toBeNull()
+  },
+)
+
+it.each(['Stream diagnostics', 'Privacy screen'])(
+  'keeps system and ordinary keys local while %s is open in full screen',
+  (name) => {
+    flags.privacy = true
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+    const release = vi.spyOn(sessions, 'releaseRemoteDesktopInputs')
+    const stop = vi.fn()
+    const capture = vi.fn<(listener: (event: SystemKeyEvent) => void) => () => void>(() => stop)
+    const api = window.kettu.remoteDesktop
+    Object.assign(window.kettu, { remoteDesktop: { ...api, systemKeys: { capture } } })
+    const { restore } = fullscreenViewer()
+    try {
+      patch({ privacy: uncovered })
+      fireEvent(document, new Event('fullscreenchange'))
+      const stage = document.querySelector('.k-rd-stage')!
+      const press = () => fireEvent.keyDown(stage, { key: 'a', code: 'KeyA' })
+      const tab = {
+        type: 'key',
+        action: 'down',
+        code: 'Tab',
+        repeat: false,
+        metaKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+      } as const
+      const receive = capture.mock.lastCall![0]
+      press()
+      expect(send).toHaveBeenCalledOnce()
+      send.mockClear()
+      release.mockClear()
+      fireEvent.click(button(name))
+      receive(tab)
+      press()
+      expect(send).not.toHaveBeenCalled()
+      expect(stop).toHaveBeenCalledOnce()
+      expect(release).toHaveBeenCalledWith('studio')
+      if (name === 'Privacy screen') fireEvent.click(button('Cancel'))
+      else fireEvent.keyDown(stage, { key: 'Escape', code: 'Escape' })
+      expect(send).not.toHaveBeenCalled()
+      capture.mock.lastCall![0](tab)
+      press()
+      expect(send.mock.calls.map((call) => call[2].code)).toEqual(['Tab', 'KeyA'])
+    } finally {
+      restore()
+      Object.assign(window.kettu, { remoteDesktop: api })
+    }
+  },
+)
 
 it('lets the full-screen toolbar choose shortcut capture for after exit', () => {
   const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)

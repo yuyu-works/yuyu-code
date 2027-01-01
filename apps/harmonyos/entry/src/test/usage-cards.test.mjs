@@ -141,6 +141,38 @@ test('gallery supports the requested sizes and scheduled local redraws', () => {
 });
 
 
+test('an empty widget reading needs explicit availability before replacing the last total', async () => {
+  const { feed, read, update, ask } = cards();
+  const empty = { ...summary, days: [] };
+  await feed.readUsage(['Usage'], false, async (_, method) => method === 'usage.status'
+    ? { fromComputer: false, logs: [], unavailable: true } : empty, now - 2700000);
+  update();
+  assert.equal(read('Usage').spend, undefined);
+  await feed.readUsage(['Usage'], false, ask, now - 1800000);
+  update();
+  assert.equal(read('Usage').spend.days[13], 50);
+  for (const unavailable of [true, undefined, false]) {
+    await feed.readUsage(['Usage'], false, async (_, method) => method === 'usage.status'
+      ? { fromComputer: false, logs: [], unavailable } : empty, unavailable === true ? now - 900000 : now);
+    update();
+    assert.equal(read('Usage').spend.days[13], unavailable === false ? 0 : 50);
+  }
+});
+
+test('empty page results leave the card free to check availability itself', async () => {
+  const { feed, read, update, ask } = cards();
+  await feed.readUsage(['Usage'], false, ask, now - 900000);
+  const dayStarts = Array.from({ length: 15 }, (_, i) => day + (i - 13) * 86400000);
+  const empty = { ...summary, days: [] };
+  feed.pageRead('h', 'usage.summary', { scope: 'computer', dayStarts }, now)(empty);
+  update();
+  assert.equal(read('Usage').spend.days[13], 50);
+  await feed.readUsage(['Usage'], false, async (_, method) => method === 'usage.status'
+    ? { fromComputer: false, logs: [], unavailable: false } : empty, now);
+  update();
+  assert.equal(read('Usage').spend.days[13], 0);
+});
+
 test('the open page supplies daily totals, ignores hourly and filtered replies and supersedes a slow widget', async () => {
   const { feed, read, update } = cards();
   const gate = Promise.withResolvers();

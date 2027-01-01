@@ -170,7 +170,7 @@ private fun DocumentPreview(app: AppModel, host: HostModel, doc: Document, close
         }.onFailure {
             when (it) {
                 is TooLarge -> size = it.size
-                is RemoteFileChangedException -> error = "The file changed on the computer"
+                is RemoteFileChangedException -> error = "The file changed during download. Try again."
                 else -> error = when ((it as? HostRpcException)?.code) {
                     "not_found" -> "File not found on the host."
                     "forbidden" -> "Access denied"

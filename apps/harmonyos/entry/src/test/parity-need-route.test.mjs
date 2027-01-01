@@ -111,7 +111,8 @@ function mount(t, data = {}, props = {}) {
     isHostConnected: id => store.hosts.some(h => h.id === id && h.online),
     onHostConnectionChange: watch(connections), onHostEvent: watch(events),
     agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [report('Cached report')]),
-    agentInboxRevision: 1, pendingAsksBySession: {}, overviewResolvedRecords: [], overviewDeferredAt: {},
+    agentInboxRevision: 1, agentInboxChanged() { this.agentInboxRevision++; },
+    pendingAsksBySession: {}, overviewResolvedRecords: [], overviewDeferredAt: {},
     bots: [], botSessions: [], botRequests: [], sessions: [], tasks: [], routines: [],
     globalNeedItems: () => [], pendingBotDeliveries: () => [], refreshPendingAsks() {},
     openAgentInboxItems: () => kit.selectOpenAgentInboxItems(store.agentInboxState, Date.now(), null),
@@ -342,6 +343,7 @@ test('a new message invalidates actions from the previous sender row even at the
 });
 
 test('sender read follows foreground and leaves a new message unread while the original is open', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1800000000000 });
   const writes = [];
   const { page, store } = mount(t, {
     hosts: [host('a')], markInboxThread: async (thread, unread) => { writes.push([thread.latest.id, unread]); return true; },
@@ -355,12 +357,15 @@ test('sender read follows foreground and leaves a new message unread while the o
   page.sync();
   page.sync();
   assert.deepEqual(writes, [['m', false]]);
-  await page.threadAction(store.inboxThreads()[0], 'unread');
+  const shown = store.inboxThreads()[0];
+  t.mock.timers.tick(1000);
+  await page.threadAction(shown, 'unread');
   page.sync();
   assert.deepEqual(writes, [['m', false], ['m', true]]);
   store.agentInboxState = kit.applyAgentInboxEvent(store.agentInboxState, 'a',
     { item: { ...report('Newer'), createdAt: 3, id: 'after' } });
   page.sync();
+  await page.threadAction(shown, 'read');
   assert.deepEqual(writes, [['m', false], ['m', true]]);
 });
 

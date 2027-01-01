@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { encodeSyncItemId } from '@shared/config-sync'
+import { encodeSyncItemId, isConflictNoticeGroup } from '@shared/config-sync'
 import type { HostSyncSnapshot, SyncUnavailableItem } from '@shared/config-sync-bridge'
 import type { Platform } from '@shared/platform'
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
@@ -520,6 +520,61 @@ describe('custom skills sync read error isolation (#12438)', () => {
     expect(await readFile(main, 'utf8')).toBe(initial)
   })
 
+  it.each(['pre-write check', 'read after a failed write'])(
+    'reports a failed remote skill choice and allows a retry (%s)',
+    async (failure) => {
+      const { a, folder, own } = await incomingNotes()
+      const itemId = `custom:${own.id}`
+      const notes = join(folder, 'notes.md')
+      await writeFile(notes, 'local draft')
+      await a.manager.sync()
+      const [conflict] = await a.manager.listConflicts()
+      expect(conflict).toMatchObject({ itemId })
+
+      const service = a.skills as unknown as {
+        readCustomSkillFiles(dir: string): Promise<unknown>
+        moveFolders(): Promise<void>
+      }
+      const apply = a.adapter.applyRemoteChanges.bind(a.adapter)
+      let failedRead = false
+      // Let the manager read the current version before failing the actual folder replacement.
+      vi.spyOn(a.adapter, 'applyRemoteChanges').mockImplementationOnce(async (...args) => {
+        const checking = failure === 'pre-write check'
+        const reason = checking ? 'EPERM' : 'ENOSPC'
+        if (checking) {
+          vi.spyOn(service, 'readCustomSkillFiles').mockRejectedValueOnce(errnoError(reason))
+        } else {
+          vi.spyOn(service, 'moveFolders').mockRejectedValueOnce(errnoError(reason))
+        }
+        const result = await apply(...args)
+        expect(result.upserts).toMatchObject([{ itemId, status: 'failed', reason }])
+        if (!checking) {
+          a.setSkillFsOps({
+            readFile: async (path) => {
+              if (path !== notes) return readFile(path)
+              failedRead = true
+              throw errnoError('EPERM')
+            },
+          })
+        }
+        return result
+      })
+
+      await expect(a.manager.resolveConflict(conflict!.id, 'remote')).rejects.toMatchObject({
+        code: 'write_failed',
+        message: expect.stringMatching(/\[sync_skill_save_failed\]$/),
+      })
+      expect(failedRead).toBe(failure === 'read after a failed write')
+      expect(await a.manager.listConflicts()).toEqual([conflict])
+      expect(await readFile(notes, 'utf8')).toBe('local draft')
+
+      a.setSkillFsOps(undefined)
+      expect((await a.manager.resolveConflict(conflict!.id, 'remote')).resolved).toBe(true)
+      expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+      expect(await a.manager.listConflicts()).toEqual([])
+    },
+  )
+
   it('ignores a queued skill choice made before the latest save', async () => {
     const { a, restartA, settle, folder, own } = await incomingNotes()
     const main = join(folder, 'SKILL.md')
@@ -968,6 +1023,81 @@ describe('custom skills sync read error isolation (#12438)', () => {
     },
   )
 
+  it.each(['peer first', 'local first', 'local EPERM'])(
+    'clears a custom skill conflict only after both computers uninstall it (%s)',
+    async (order) => {
+      const { a, b, folder, peerFolder, own, vault } = await incomingNotes()
+      const notes = join(folder, 'notes.md')
+      const itemId = `custom:${own.id}`
+      const uninstall = async (device: SyncDevice, dir: string) => {
+        device.settings.update({ marketplace: { skills: [] } })
+        await device.settings.flush()
+        await rm(dir, { recursive: true, force: true })
+        expect((await device.manager.sync()).status).toBe('ok')
+      }
+
+      if (order === 'local first') {
+        // Uninstall before pulling the peer's edit so the conflict holds a local tombstone.
+        await uninstall(a, folder)
+      } else {
+        await writeFile(notes, 'local draft')
+        expect((await a.manager.sync()).status).toBe('ok')
+      }
+      const [conflict] = await a.manager.listConflicts()
+      expect(conflict).toMatchObject({ itemId })
+      if (order === 'local first') expect(conflict!.localChecksum).toBe('deleted')
+
+      await uninstall(b, peerFolder)
+      const removed = vaultEntry(vault, 'skills', itemId)
+      expect(removed?.deleted).toBe(true)
+      const notice = [...vault.store.values()].find((entry) =>
+        isConflictNoticeGroup(entry.domain, entry.itemId),
+      )
+      expect(notice?.deleted).toBe(false)
+      const revision = vault.revision
+      if (order !== 'local first') {
+        expect((await a.manager.sync()).status).toBe('ok')
+        const held = await a.manager.listConflicts()
+        expect(held).toMatchObject([{ id: conflict!.id, remoteChecksum: 'deleted' }])
+        if (order === 'local EPERM') {
+          a.setSkillFsOps({
+            readFile: async (path) => {
+              if (path === notes) throw errnoError('EPERM')
+              return readFile(path)
+            },
+          })
+          expect((await a.readHostSnapshot()).unavailableScopes).toContain('skills.custom')
+          expect((await a.manager.sync()).status).toBe('ok')
+          expect(await a.manager.listConflicts()).toEqual(held)
+          expect(await readFile(notes, 'utf8')).toBe('local draft')
+          return
+        }
+        await uninstall(a, folder)
+      }
+
+      for (let round = 0; round < 3; round++) {
+        expect((await a.manager.sync()).status).toBe('ok')
+        expect((await b.manager.sync()).status).toBe('ok')
+        if (round === 0) continue
+        for (const device of [a, b]) {
+          expect(await device.manager.listConflicts()).toEqual([])
+          expect(device.settings.get().marketplace.skills).toEqual([])
+        }
+        for (const dir of [folder, peerFolder]) {
+          expect(await fileExists(join(dir, 'SKILL.md'))).toBe(false)
+          expect(await fileExists(join(dir, 'notes.md'))).toBe(false)
+        }
+        // Only the peer notice is withdrawn. The deleted skill must stay untouched.
+        expect(vaultEntry(vault, 'skills', itemId)).toEqual(removed)
+        expect(vault.store.get(notice!.itemId)).toMatchObject({
+          deleted: true,
+          revision: revision + 1,
+        })
+        expect(vault.revision).toBe(revision + 1)
+      }
+    },
+  )
+
   it('shields custom skills on EPERM without tombstones and still syncs genuine skill deletion', async () => {
     const { a, b, settle } = await makePair()
     const skillA = await seedCustomSkill(a)
@@ -1025,7 +1155,7 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
     const deploy = join(b.commandsDir, 'deploy.md')
     expect(await readFile(ship, 'utf8')).toBe('ship')
     expect(await readFile(deploy, 'utf8')).toBe('deploy')
-    return { b, id: backupCreated!.id, ship, deploy }
+    return { a, b, id: backupCreated!.id, ship, deploy }
   }
 
   const undoShip = {
@@ -1160,6 +1290,33 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
       await b.manager.rollback(ids[from === 'first' ? 0 : 1]!)
       expect(await fileExists(join(b.commandsDir, 'ship.md'))).toBe(from === 'second')
       expect(await fileExists(join(b.commandsDir, 'deploy.md'))).toBe(false)
+    },
+  )
+
+  it.each(['sync', 'user'] as const)(
+    'undoes an added command that a later sync updated, unless edited here (%s)',
+    async (by) => {
+      const { a, b, id, ship, deploy } = await firstCommands()
+      if (by === 'user') {
+        await writeFile(ship, 'my edit')
+        expect((await b.manager.sync()).status).toBe('ok')
+        expect((await a.manager.sync()).status).toBe('ok')
+      }
+      await writeFile(join(a.commandsDir, 'ship.md'), 'ship v2')
+      expect((await a.manager.sync()).status).toBe('ok')
+      expect((await b.manager.sync()).status).toBe('ok')
+      expect(await readFile(ship, 'utf8')).toBe('ship v2')
+      if (by === 'sync') {
+        await b.manager.rollback(id)
+        expect(await fileExists(ship)).toBe(false)
+      } else {
+        await expect(b.manager.rollback(id)).rejects.toMatchObject({
+          status: 'partial',
+          failed: [{ ...undoShip, reason: 'local_change' }],
+        })
+        expect(await readFile(ship, 'utf8')).toBe('ship v2')
+      }
+      expect(await fileExists(deploy)).toBe(false)
     },
   )
 

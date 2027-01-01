@@ -4267,6 +4267,7 @@
       "inputsNotSaved": "The server list was updated, but changes to its inputs could not be saved.",
       "undoExpired": "Undo has expired. Check the server and enter any missing inputs again.",
       "serverChanged": "The server changed or was removed. Check its current settings.",
+      "skillChanged": "The skill was added again. Check its current settings.",
       "botLoses": "“{{name}}” loses it",
       "twoBotsLose": "“{{name}}” and “{{other}}” lose it",
       "botsLose_one": "{{count}} Bot loses it",

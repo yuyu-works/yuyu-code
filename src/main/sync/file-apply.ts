@@ -1,13 +1,13 @@
 // Applies synced command/role markdown files and workflow YAML files with whole-batch collision
 // guards and per-item error isolation.
 
-import { lstat, mkdir, readdir, rm } from 'node:fs/promises'
+import { mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { decodeSyncItemId } from '@shared/config-sync'
 import { syncErrorKind } from './cloud-backend'
 import { writeForSync } from './synced-files'
 import type { SyncApplyBatch, SyncApplyItemOutcome } from './manager'
-import { moveCommand, recordCommand } from './command-rollback'
+import { moveCommand, writeCommand } from './command-rollback'
 import type { PortableCommandRoleItem, PortableWorkflowItem } from './provider'
 
 const FILE_MODE = 0o600
@@ -354,12 +354,9 @@ export async function applySyncFileOps(ops: PendingSyncFileOps): Promise<boolean
     },
     writeFiles: async (stem, { content }) => {
       const path = join(ops.commandsDir, `${stem}.md`)
-      const isNew = await lstat(path).then(
-        () => false,
-        (error: unknown) => syncErrorKind(error) === 'ENOENT',
-      )
-      await writeForSync(path, content, FILE_MODE)
-      if (ops.commandWrites) await recordCommand(ops.commandWrites, path, stem, content, isNew)
+      const write = () => writeForSync(path, content, FILE_MODE)
+      if (ops.commandWrites) await writeCommand(ops.commandWrites, path, stem, content, write)
+      else await write()
     },
     upsertOutcomes: ops.upsertOutcomes,
     deleteOutcomes: ops.deleteOutcomes,

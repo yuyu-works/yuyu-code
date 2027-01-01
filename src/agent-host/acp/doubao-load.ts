@@ -8,9 +8,16 @@ import { DoubaoModeRefused, unavailableMode } from './doubao-mode'
 
 export class DoubaoLoads {
   private readonly open = new Map<string, SessionSetup>()
+  // Doubao keeps the session open even if the window stopped waiting. Keep at most one history.
+  private unclaimed?: { id: string; updates: SessionUpdate[] }
   private readonly pending = new Map<
     string,
-    { result: Promise<SessionSetup>; stop: AbortController; replay?: SessionUpdate[] }
+    {
+      result: Promise<SessionSetup>
+      stop: AbortController
+      readers: (AbortSignal | undefined)[]
+      replay?: SessionUpdate[] | null
+    }
   >()
 
   constructor(private readonly deliver: (id: string, update: SessionUpdate) => void) {}
@@ -18,8 +25,9 @@ export class DoubaoLoads {
   // A replacement target needs the whole replay, including the part before cancellation.
   buffer(id: string, update: SessionUpdate) {
     const replay = this.pending.get(id)?.replay
-    if (!replay) return false
-    replay.push(update)
+    if (replay === undefined) return false
+    // An archived replay still arriving from the process has no destination.
+    replay?.push(update)
     return true
   }
 
@@ -31,7 +39,14 @@ export class DoubaoLoads {
     if (!this.pending.has(id)) this.open.set(id, { config })
   }
 
+  discardReplay(id: string) {
+    if (this.unclaimed?.id === id) this.unclaimed = undefined
+    const pending = this.pending.get(id)
+    if (pending?.replay) pending.replay = null
+  }
+
   forget(id: string) {
+    this.discardReplay(id)
     this.pending.get(id)?.stop.abort(new AgentRequestError('closed', t('session.closing')))
     this.pending.delete(id)
     this.open.delete(id)
@@ -39,6 +54,7 @@ export class DoubaoLoads {
 
   clear() {
     for (const id of this.pending.keys()) this.forget(id)
+    this.unclaimed = undefined
     this.open.clear()
   }
 
@@ -53,23 +69,37 @@ export class DoubaoLoads {
     let pending = this.pending.get(id)
     if (!pending) {
       const stop = new AbortController()
-      const replay: SessionUpdate[] | undefined = !options.quiet && options.signal ? [] : undefined
+      const held = !options.quiet && this.unclaimed?.id === id ? this.unclaimed : undefined
+      const existing = held && this.open.get(id)
+      if (held) this.unclaimed = undefined
+      // Claim through the same pending load so two opens share one delivery.
+      const replay =
+        held && existing ? held.updates : !options.quiet && options.signal ? [] : undefined
+      const readers: (AbortSignal | undefined)[] = []
       const result = raceAbort(
-        this.reopen(id, saved, options.initialMode, run, setMode, stop.signal),
+        existing
+          ? Promise.resolve(existing)
+          : this.reopen(id, saved, options.initialMode, run, setMode, stop.signal),
         stop.signal,
       )
         .then((setup) => {
           stop.signal.throwIfAborted()
-          if (replay) for (const update of replay) this.deliver(id, update)
+          const updates = this.pending.get(id)?.replay
+          if (updates) {
+            if (readers.some((signal) => !signal?.aborted)) {
+              for (const update of updates) this.deliver(id, update)
+            } else this.unclaimed = { id, updates }
+          }
           this.open.set(id, setup)
           return setup
         })
         .finally(() => {
           if (this.pending.get(id)?.stop === stop) this.pending.delete(id)
         })
-      pending = { result, stop, replay }
+      pending = { result, stop, replay, readers }
       this.pending.set(id, pending)
     }
+    if (!options.quiet && pending.replay) pending.readers.push(options.signal)
     let setup: SessionSetup
     try {
       setup = await raceAbort(pending.result, options.signal)

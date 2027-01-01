@@ -184,7 +184,7 @@ export struct YuyuUsageRoute {
   private async read(id: string, method: string, params: Object | null, epoch: number): Promise<Object | null> {
     const generation = this.connections.get(id);
     const valid = (): boolean => this.current(id, epoch) && generation === this.connections.get(id) &&
-      (method === 'usage.total' || !this.selected || this.selected === id);
+      (method === 'usage.total' || method === 'usage.status' || !this.selected || this.selected === id);
     // The connection can wait for a transport slot after the confirmation has been checked.
     const write = method === 'usage.clearRecord' || method === 'usage.reimport' || method === 'agents.spendReset';
     const permit = this.permitWrite;

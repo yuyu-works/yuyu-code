@@ -68,6 +68,7 @@ class HostRemoteFilesTest {
         mtimeMs: Double? = 1_734_192_837_123.5,
         kind: String? = "granted",
         reportedSize: Long = fullBytes.size.toLong(),
+        fileId: String? = null,
     ): JsonObject {
         val start = offset.toInt().coerceIn(0, fullBytes.size)
         val end = (start + length).coerceIn(start, fullBytes.size)
@@ -76,6 +77,7 @@ class HostRemoteFilesTest {
             if (kind != null) put("kind", kind)
             put("name", name)
             put("size", reportedSize)
+            if (fileId != null) put("fileId", fileId)
             if (mimeType != null) put("mimeType", mimeType)
             put("offset", offset)
             put("length", slice.size)
@@ -158,6 +160,15 @@ class HostRemoteFilesTest {
         assertEquals("/", legacyResult.effectiveSeparator)
         assertEquals(1, legacyResult.roots.size)
         assertEquals("home", legacyResult.roots[0].stableId)
+
+        val full = YuyuJson.decodeFromString<HostFsListDirResult>("""{"path":"/home","entries":[]}""")
+        assertFalse(full.truncated)
+        assertNull(full.total)
+        val partial = YuyuJson.decodeFromString<HostFsListDirResult>(
+            """{"path":"/home","entries":[{"name":"a","path":"/home/a"}],"truncated":true,"total":2100}""",
+        )
+        assertTrue(partial.truncated)
+        assertEquals(2100, partial.total)
 
         val symlinkDir = YuyuJson.decodeFromString<HostFsEntry>(
             """{"name":"link","path":"/tmp/link","kind":"symlink","targetKind":"dir","size":0,"mtimeMs":1000}""",
@@ -435,11 +446,77 @@ class HostRemoteFilesTest {
     }
 
     @Test
+    fun `stream conflicts discard the partial file`(@TempDir tempDir: Path) = runTest {
+        for (cancel in listOf(false, true)) {
+            val root = tempDir.resolve(cancel.toString()).toFile()
+            val client = HostClient(RecordingHostChannel { _, params ->
+                val offset = params.long("offset")!!
+                if (cancel && offset == 4L) throw HostRpcException("conflict", "File changed")
+                fileReadResponse("log", "abcde".toByteArray(), offset, params.int("length")!!)
+            })
+            val result = runCatching { client.downloadFileToDir(root, "/log", chunkSize = 2) }
+            if (cancel) {
+                assertTrue(result.exceptionOrNull() is RemoteFileChangedException)
+                assertFalse(root.walkTopDown().any { it.isFile })
+            } else {
+                assertEquals("abcde", result.getOrThrow().first.readText())
+            }
+        }
+    }
+
+    @Test
+    fun `a same-size middle edit fails without reading either sample`(@TempDir tempDir: Path) = runTest {
+        val received = 160 * 1024
+        val original = ByteArray(received + 1)
+        val edited = original.copyOf().apply { this[80 * 1024] = 1 }
+        val offsets = mutableListOf<Long>()
+        val client = HostClient(RecordingHostChannel { _, params ->
+            val first = offsets.isEmpty()
+            val offset = params.long("offset")!!
+            offsets.add(offset)
+            fileReadResponse("data", if (first) original else edited, offset, params.int("length")!!,
+                mtimeMs = if (first) 100.0 else 200.0)
+        })
+        val root = tempDir.toFile()
+        val failure = runCatching { client.downloadFileToDir(root, "/data", chunkSize = received) }
+        assertTrue(failure.exceptionOrNull() is RemoteFileChangedException)
+        assertEquals(listOf(0L, received.toLong()), offsets)
+        assertFalse(root.walkTopDown().any { it.isFile })
+    }
+
+    @Test
+    fun `a longer rewrite with unchanged time fails on old and new hosts`(@TempDir tempDir: Path) = runTest {
+        for (hasId in listOf(false, true)) {
+            val root = tempDir.resolve(hasId.toString()).toFile()
+            val offsets = mutableListOf<Long>()
+            val client = HostClient(RecordingHostChannel { _, params ->
+                val offset = params.long("offset")!!
+                val bytes = (if (offsets.isEmpty()) "abcdef" else "ABCDEFG").toByteArray()
+                offsets.add(offset)
+                val length = params.int("length")!!
+                if (hasId) fileReadResponse("sent.txt", bytes, offset, length, mtimeMs = 100.0, fileId = "original")
+                else fileReadResponse("sent.txt", bytes, offset, length, mtimeMs = 100.0)
+            })
+            suspend fun download() = client.downloadFileToDir(root, "/sent.txt", chunkSize = 2, hostId = "host")
+            assertTrue(runCatching { download() }.exceptionOrNull() is RemoteFileChangedException)
+            assertEquals(listOf(0L, 2L, 0L), offsets)
+            assertFalse(root.walkTopDown().any { it.isFile })
+            assertEquals("ABCDEFG", download().first.readText())
+            assertEquals(0L, offsets[3])
+        }
+    }
+
+    @Test
     fun `a change between chunks aborts the export and retry starts at zero`(@TempDir tempDir: Path) = runTest {
-        for (sameSize in listOf(true, false)) {
-            val root = tempDir.resolve(if (sameSize) "mtime" else "size").toFile()
+        for (mode in listOf("mtime", "replace", "rewrite", "append", "legacyAppend", "touch")) {
+            val root = tempDir.resolve(mode).toFile()
             val old = "abcdef".toByteArray()
-            val updated = (if (sameSize) "ABCDEF" else "ABCDEFG").toByteArray()
+            val updated = when (mode) {
+                "append", "legacyAppend" -> "abcdefg".toByteArray()
+                "touch" -> old
+                "mtime" -> "ABCDEF".toByteArray()
+                else -> "ABCDEFG".toByteArray()
+            }
             val offsets = mutableListOf<Long>()
             val channel = RecordingHostChannel { _, params ->
                 val offset = params.long("offset")!!
@@ -450,19 +527,30 @@ class HostRemoteFilesTest {
                     fullBytes = if (firstRead) old else updated,
                     offset = offset,
                     length = params.int("length")!!,
-                    mtimeMs = if (firstRead || !sameSize) 100.0 else 200.0,
+                    mtimeMs = if (firstRead) 100.0 else 200.0,
+                    fileId = when {
+                        mode.startsWith("legacy") -> null
+                        mode == "replace" && !firstRead -> "replacement"
+                        else -> "original"
+                    },
                 )
             }
             val client = HostClient(channel)
-            val hostId = if (sameSize) null else "host"
+            val hostId = if (mode == "mtime") null else "host"
             suspend fun download() = client.downloadFileToDir(root, "/sent.txt", chunkSize = 2, hostId = hostId)
-            val failure = runCatching { download() }.exceptionOrNull()
-            assertTrue(failure is RemoteFileChangedException)
-            assertEquals(listOf(0L, 2L), offsets)
+            if (mode in listOf("append", "legacyAppend")) {
+                assertArrayEquals(old, download().first.readBytes())
+                assertEquals(listOf(0L, 2L, 0L, 4L), offsets)
+                continue
+            }
+            assertTrue(runCatching { download() }.exceptionOrNull() is RemoteFileChangedException)
+            val probes = if (mode == "rewrite") listOf(0L) else emptyList()
+            assertEquals(listOf(0L, 2L) + probes, offsets)
             assertFalse(root.walkTopDown().any { it.isFile })
             if (hostId == null) assertTrue(root.listFiles().orEmpty().isEmpty())
+            val retry = offsets.size
             assertArrayEquals(updated, download().first.readBytes())
-            assertEquals(0L, offsets[2])
+            assertEquals(0L, offsets[retry])
         }
     }
 

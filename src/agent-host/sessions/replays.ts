@@ -118,6 +118,7 @@ export interface ReplaysHost {
   unloadLater(child: Live): void
   /** Settles a subagent whose agent is gone. */
   stopSubagent(child: Live): void
+  cancelRequests(child: Live): void
   /** How many requests hold up the session's work. */
   blocking(live: Live): number
   /** Withdraws the requests whose calls the thread shows as over. */
@@ -144,6 +145,13 @@ export class Replays {
   private fromAgent = false
 
   constructor(private readonly host: ReplaysHost) {}
+
+  discardUnclaimed(record: SessionRecord): void {
+    for (const { agentId, acpSessionId } of [record, ...(record.earlier ?? [])]) {
+      if (!acpSessionId || harnessOf(agentId) !== 'doubao') continue
+      this.host.deps.agents.runtime(agentId)?.connection.keptOpen?.discardReplay?.(acpSessionId)
+    }
+  }
 
   /** A replay begins: `signal` aborts once it is to stop, and `end` says that it is over. */
   begin(live: Live): { signal: AbortSignal; end: () => void } {
@@ -235,7 +243,7 @@ export class Replays {
       const before = this.remember(live)
       let loading: Promise<SessionSetup> | undefined
       try {
-        this.prepare(live, connection, harnessOf(live.record.agentId) === 'codex')
+        this.prepare(live, connection)
         loading = run(signal)
         const setup = await raceAbort(loading, signal)
         // A detached OMP fallback did not complete a live replay, so its thread is not checked.
@@ -322,7 +330,7 @@ export class Replays {
   }
 
   /** Resets the parent's thread and every known subagent below it for a replay. */
-  prepare(live: Live, connection: AgentConnection, codexLoad = false): void {
+  prepare(live: Live, connection: AgentConnection): void {
     const { host } = this
     host.endBackground(live)
     live.replaying = true
@@ -346,7 +354,7 @@ export class Replays {
       if (!isAgy) {
         setActivityAside(child)
         // Another window may still show a stored snapshot when this temporary child is dropped.
-        if (codexLoad && !existing && child.saved) own.pendingReset = true
+        if (!existing && child.saved) own.pendingReset = true
         else host.emit(child, [{ op: 'thread.reset' }])
       }
       this.own.set(child, own)
@@ -440,7 +448,8 @@ export class Replays {
       return
     }
     if (child) {
-      if (known && !known.live && child.saved && harnessOf(child.record.agentId) === 'codex') {
+      host.cancelRequests(child)
+      if (known && !known.live && child.saved && !host.harnessIsAgy(child)) {
         // Drop the queued fragments. A sequence gap asks viewers of the prefix for a snapshot.
         const delivered =
           !this.own.get(child)?.pendingReset &&
@@ -547,10 +556,10 @@ export class Replays {
     for (const record of children) {
       const child = host.live.get(record.id)
       if (!child) continue
+      const known = before?.subagents.get(child.id)
       // A parent can finish even when reading a child failed. Check before restoring local
       // entries, which could otherwise make an empty replay look like a replacement history.
       if (before && whole && !isAgy && child.mentioned && child.thread.order.length === 0) {
-        const known = before.subagents.get(child.id)
         if (known && (!known.live || known.live.entries.length > 0)) {
           this.abandonSubagent(child.id, before, unload)
           continue
@@ -579,7 +588,8 @@ export class Replays {
         continue
       }
       if (whole && !isAgy) host.missing.add(child.id)
-      host.dropLive(child, unload && host.records.has(child.id))
+      host.cancelRequests(child)
+      host.dropLive(child, unload && known?.live === null && host.records.has(child.id))
       if (host.records.has(child.id)) host.touch(child.id)
       else host.forget(child.id)
     }

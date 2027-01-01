@@ -341,8 +341,12 @@ export struct McpServerPage {
       return;
     }
     this.displayServer(found);
-    if (found) void this.refreshKeys();
-    else this.forgetKeys();
+    if (!found) {
+      this.forgetKeys();
+      return;
+    }
+    void this.refreshKeys();
+    if (this.tab === 'calls') void this.loadCalls();
   }
 
   private async refreshSavedServer(): Promise<void> {
@@ -561,15 +565,17 @@ export struct McpServerPage {
         this.store.fetchMcpHeldKeys(this.hostId).catch((): Record<string, string[]> | null => null),
       ]);
       if (!this.runtimeCurrent(generation)) return;
-      if (previous !== this.server || this.saving || settingsRevision !== this.settingsRevision) return;
-      const servers = results[0];
-      if (!servers) {
-        this.loadFailed = true;
-        return;
-      }
-      const found = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId) ?? null;
-      this.displayServer(found);
-      if (found && this.tab === 'calls') void this.loadCalls();
+      const changed = previous !== this.server || this.saving || settingsRevision !== this.settingsRevision;
+      if (!changed) {
+        const servers = results[0];
+        if (!servers) {
+          this.loadFailed = true;
+          return;
+        }
+        const found = servers.find((s: McpLibraryServer): boolean => s.id === this.serverId) ?? null;
+        this.displayServer(found);
+        if (found && this.tab === 'calls') void this.loadCalls();
+      } else if (!this.server) return;
       // A check or sign-in event can arrive while the initial reads are in flight.
       if (this.check === previousCheck) {
         this.check = results[1][this.serverId];
