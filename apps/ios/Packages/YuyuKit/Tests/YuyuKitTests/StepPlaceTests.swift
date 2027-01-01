@@ -561,7 +561,8 @@ import Testing
     #expect(
       needParts.contains(
         "app.open(SessionRef(hostId: target.id, sessionId: sessionId), regular: app.usesSplitSelection)"))
-    #expect(needParts.contains("app.showComputerNotPaired()"))
+    #expect(needParts.contains("failure = AppModel.computerNotPairedMessage"))
+    #expect(!needParts.contains("app.showComputerNotPaired()"))
   }
 
   @Test func remoteStepMatchBelongsOnlyToItsSessionAndHost() {
