@@ -75,7 +75,8 @@ struct RemoteDesktopShortcutEditor: View {
     .preferredColorScheme(.dark)
     .presentationBackground(Color(white: 0.11))
     .presentationCornerRadius(26)
-    .presentationDragIndicator(.visible)
+    .presentationDragIndicator(editor.isComposing ? .hidden : .visible)
+    .interactiveDismissDisabled(editor.isComposing)
     .presentationDetents([.fraction(0.92), .large])
     .presentationCompactAdaptation(.sheet)
   }
@@ -302,6 +303,7 @@ struct RemoteDesktopShortcutEditor: View {
             .init(value: .functionKeys, name: Text("Function keys", tableName: "Yuyu")),
             .init(value: .other, name: Text("Other")),
           ])
+        .onChange(of: editor.tab) { _, _ in focus = nil }
 
         keyPicker
 

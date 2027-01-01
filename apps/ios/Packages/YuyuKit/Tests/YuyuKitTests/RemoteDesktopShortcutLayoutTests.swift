@@ -25,18 +25,16 @@ import Testing
     for (size, safe) in Self.allScreens {
       for cutout in [false, true] {
         for latency in [false, true] {
-          for mouse in [false, true] {
-            let base = Layout(
-              size: size, safe: safe, video: CGSize(width: 1920, height: 1080),
-              cutoutOnRight: cutout, showsLatency: latency, showsMouseKeys: mouse)
-            let empty = Layout(
-              size: size, safe: safe, video: CGSize(width: 1920, height: 1080),
-              cutoutOnRight: cutout, showsLatency: latency, hasShortcuts: false, showsMouseKeys: mouse)
-            #expect(empty == base)
-            #expect(empty.shortcuts == nil)
-            #expect(!empty.shortcutsCoversPicture(in: .init()))
-            #expect(empty.free.maxY == (empty.form == .sideways ? size.height - safe.bottom : empty.toolbar.minY))
-          }
+          let base = Layout(
+            size: size, safe: safe, video: CGSize(width: 1920, height: 1080),
+            cutoutOnRight: cutout, showsLatency: latency)
+          let empty = Layout(
+            size: size, safe: safe, video: CGSize(width: 1920, height: 1080),
+            cutoutOnRight: cutout, showsLatency: latency, hasShortcuts: false)
+          #expect(empty == base)
+          #expect(empty.shortcuts == nil)
+          #expect(!empty.shortcutsCoversPicture(in: .init()))
+          #expect(empty.free.maxY == (empty.form == .sideways ? size.height - safe.bottom : empty.toolbar.minY))
         }
       }
     }
@@ -228,5 +226,70 @@ import Testing
       #expect(!strip.intersects(Layout.area(around: layout.middleKey)))
       #expect(!strip.intersects(layout.wheelHit))
     }
+  }
+
+  @Test func compactLandscapeKeycapsFitInside58Points() {
+    typealias Cap = RemoteDesktopShortcutCapLayout
+    let width: CGFloat = 58
+    let spacing: CGFloat = 1.5
+    let baseIcon: CGFloat = 15
+
+    // 1. ⇧⌘Space: splits into two lines (modifiers above, Space below) with no shrinking needed.
+    let shiftCmdSpace = Cap.mac(
+      modifierWidths: [15, 15], mainWidth: 38, spacing: spacing, availableWidth: width, iconSize: baseIcon)
+    #expect(shiftCmdSpace == .init(twoLines: true, iconSize: 15, mainScale: 1))
+
+    // 2. ⌥⌘Esc: fits on one line at standard size, splits cleanly to two lines at larger text.
+    let optCmdEsc = Cap.mac(
+      modifierWidths: [15, 15], mainWidth: 22, spacing: spacing, availableWidth: width, iconSize: baseIcon)
+    #expect(optCmdEsc == .init(twoLines: false, iconSize: 15, mainScale: 1))
+    let optCmdEscLarge = Cap.mac(
+      modifierWidths: [15, 15], mainWidth: 28, spacing: spacing, availableWidth: width, iconSize: baseIcon)
+    #expect(optCmdEscLarge == .init(twoLines: true, iconSize: 15, mainScale: 1))
+
+    // 3. ⌃⌥⇧⌘K: four icons shrink to fit 58pt (staying >= 11), K sits cleanly on row 2.
+    let fourModK = Cap.mac(
+      modifierWidths: [15, 15, 15, 15], mainWidth: 9, spacing: spacing, availableWidth: width, iconSize: baseIcon)
+    #expect(fourModK.twoLines && fourModK.iconSize >= 11 && fourModK.iconSize < 15 && fourModK.mainScale == 1)
+    let fourModRowWidth = 60 * (fourModK.iconSize / baseIcon) + 3 * spacing
+    #expect(fourModRowWidth <= width + 0.001)
+    let flooredIcons = Cap.mac(
+      modifierWidths: [22, 22, 22, 22], mainWidth: 9, spacing: spacing, availableWidth: width, iconSize: baseIcon)
+    #expect(flooredIcons.twoLines && flooredIcons.iconSize == 11)
+
+    // 4. ⌘PageDown: two lines, PageDown scales down within >= 0.75 to fit inside 58pt.
+    let cmdPageDown = Cap.mac(
+      modifierWidths: [15], mainWidth: 64, spacing: spacing, availableWidth: width, iconSize: baseIcon)
+    #expect(cmdPageDown.twoLines && cmdPageDown.iconSize == 15)
+    #expect(cmdPageDown.mainScale >= 0.75 && cmdPageDown.mainScale < 1)
+    #expect(64 * cmdPageDown.mainScale <= width + 0.001)
+    let flooredMain = Cap.mac(
+      modifierWidths: [15], mainWidth: 100, spacing: spacing, availableWidth: width, iconSize: baseIcon)
+    #expect(flooredMain.twoLines && flooredMain.mainScale == 0.75)
+
+    // 5. Ctrl+Shift+Backspace: breaks after Shift+ into "Ctrl+Shift+" / "Backspace" and scales to fit 58pt.
+    let winBackspaceKey = RemoteDesktopShortcut.Key(code: "Backspace", modifiers: [.ctrl, .shift])
+    let winBackspaceSegs = Cap.windowsSegments(for: winBackspaceKey, space: "Space")
+    #expect(winBackspaceSegs == ["Ctrl+", "Shift+", "Backspace"])
+    let winBackspaceWidths: [CGFloat] = [31, 37, 66]
+    let winBackspace = Cap.windows(segmentWidths: winBackspaceWidths, availableWidth: width)
+    #expect(winBackspace.breakAt == 2 && winBackspace.scale >= 0.6 && winBackspace.scale < 1)
+    #expect(winBackspaceSegs[..<2].joined() == "Ctrl+Shift+" && winBackspaceSegs[2...].joined() == "Backspace")
+    #expect((31 + 37) * winBackspace.scale <= width + 0.001 && 66 * winBackspace.scale <= width + 0.001)
+
+    // 6. Win+Ctrl+Alt+Shift+F12: picks the narrowest split ("Win+Ctrl+" / "Alt+Shift+F12") and scales to fit 58pt.
+    let winFourModKey = RemoteDesktopShortcut.Key(code: "F12", modifiers: [.meta, .ctrl, .alt, .shift])
+    let winFourModSegs = Cap.windowsSegments(for: winFourModKey, space: "Space")
+    #expect(winFourModSegs == ["Win+", "Ctrl+", "Alt+", "Shift+", "F12"])
+    let winFourModWidths: [CGFloat] = [31, 31, 25, 37, 21]
+    let winFourMod = Cap.windows(segmentWidths: winFourModWidths, availableWidth: width)
+    #expect(winFourMod.breakAt == 2 && winFourMod.scale >= 0.6 && winFourMod.scale < 1)
+    #expect(winFourModSegs[..<2].joined() == "Win+Ctrl+" && winFourModSegs[2...].joined() == "Alt+Shift+F12")
+    #expect((31 + 31) * winFourMod.scale <= width + 0.001 && (25 + 37 + 21) * winFourMod.scale <= width + 0.001)
+
+    // Short single-line chord and bare Win stay on one line at full scale; huge chords clamp at 0.6.
+    #expect(Cap.windows(segmentWidths: [31, 10], availableWidth: width) == .init(breakAt: nil, scale: 1))
+    #expect(Cap.windowsSegments(for: .init(code: "MetaLeft"), space: "Space") == ["Win"])
+    #expect(Cap.windows(segmentWidths: [80, 120], availableWidth: width) == .init(breakAt: 1, scale: 0.6))
   }
 }

@@ -174,7 +174,7 @@ struct RemoteDesktopView: View {
       showsLatency: showsLatency, hasShortcuts: !stream.shortcuts.handItems.isEmpty,
       shortcutHeight: max(
         RemoteDesktopLayout.shortcutRowHeight, Font.desktopSpace(RemoteDesktopLayout.shortcutRowHeight)),
-      showsMouseKeys: showsMouseKeys, panelOpen: panelOpen, eligible: eligible)
+      panelOpen: panelOpen, eligible: eligible)
   }
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
@@ -348,7 +348,7 @@ struct RemoteDesktopView: View {
       if RemoteDesktopGallery.has("panel") {
         panelOpen = true
       }
-      let needsLandscape = RemoteDesktopGallery.has("landscape")
+      let needsLandscape = RemoteDesktopGallery.has("landscape") || RemoteDesktopGallery.has("landscape-long")
       let needsEditor = RemoteDesktopGallery.hasEditorState
       guard needsLandscape || needsEditor else { return }
       // Let fullScreenCover finish presenting before opening a sheet or requesting rotation.

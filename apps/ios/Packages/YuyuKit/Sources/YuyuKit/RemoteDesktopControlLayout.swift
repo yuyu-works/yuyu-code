@@ -65,7 +65,6 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
     showsLatency: Bool,
     hasShortcuts: Bool = false,
     shortcutHeight: CGFloat = 44,
-    showsMouseKeys: Bool = true,
     panelOpen: Bool = false,
     eligible: Bool = true
   ) {
@@ -261,5 +260,102 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
       videoSize: .init(width: video.width, height: video.height),
       containerSize: .init(width: size.width, height: size.height))
     return CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
+  }
+}
+
+
+/// Pure layout solver for compact unnamed keycaps in the 64pt landscape shortcut column.
+public enum RemoteDesktopShortcutCapLayout {
+  public struct MacPlan: Equatable, Sendable {
+    public let twoLines: Bool
+    public let iconSize: CGFloat
+    public let mainScale: CGFloat
+
+    public init(twoLines: Bool, iconSize: CGFloat, mainScale: CGFloat) {
+      self.twoLines = twoLines
+      self.iconSize = iconSize
+      self.mainScale = mainScale
+    }
+  }
+
+  public struct WindowsPlan: Equatable, Sendable {
+    /// Index of the first segment on the second line, or `nil` when everything stays on one line.
+    public let breakAt: Int?
+    public let scale: CGFloat
+
+    public init(breakAt: Int?, scale: CGFloat) {
+      self.breakAt = breakAt
+      self.scale = scale
+    }
+  }
+
+  /// Mac: try one row (modifier icons + main key); if it overflows, place modifiers on top and
+  /// main key below, shrinking modifier icons (down to `minIconSize`) and main key (down to `minMainScale`).
+  public static func mac(
+    modifierWidths: [CGFloat],
+    mainWidth: CGFloat,
+    spacing: CGFloat = 1.5,
+    availableWidth: CGFloat,
+    iconSize: CGFloat,
+    minIconSize: CGFloat = 11,
+    minMainScale: CGFloat = 0.75
+  ) -> MacPlan {
+    let limit = max(0, availableWidth)
+    let clampedMainScale =
+      mainWidth <= limit || mainWidth <= 0 ? 1 : max(minMainScale, min(1, limit / mainWidth))
+    guard !modifierWidths.isEmpty else {
+      return MacPlan(twoLines: false, iconSize: iconSize, mainScale: clampedMainScale)
+    }
+    let modsSum = modifierWidths.reduce(0, +)
+    let modGaps = spacing * CGFloat(max(0, modifierWidths.count - 1))
+    let modsRow = modsSum + modGaps
+    if modsRow + spacing + mainWidth <= limit {
+      return MacPlan(twoLines: false, iconSize: iconSize, mainScale: 1)
+    }
+    let fittedIconSize: CGFloat
+    if modsRow <= limit || modsSum <= 0 || iconSize <= 0 {
+      fittedIconSize = iconSize
+    } else {
+      let target = iconSize * max(0, limit - modGaps) / modsSum
+      fittedIconSize = max(minIconSize, min(iconSize, target))
+    }
+    return MacPlan(twoLines: true, iconSize: fittedIconSize, mainScale: clampedMainScale)
+  }
+
+  /// Splits a Windows chord into segments keeping each `+` attached to the preceding modifier.
+  public static func windowsSegments(for key: RemoteDesktopShortcut.Key, space: String) -> [String] {
+    if key.code == "MetaLeft" { return [RemoteDesktopModifier.meta.shortcutSymbol(isMac: false)] }
+    let main = RemoteDesktopShortcut.Key(code: key.code).symbol(isMac: false, space: space)
+    guard !key.modifiers.isEmpty else { return [main] }
+    return key.modifiers.map { $0.shortcutSymbol(isMac: false) + "+" } + [main]
+  }
+
+  /// Windows: try one line; if it overflows, break after a `+` to minimize the wider of the two
+  /// lines, then scale down to `minScale` at most.
+  public static func windows(
+    segmentWidths: [CGFloat],
+    availableWidth: CGFloat,
+    minScale: CGFloat = 0.6
+  ) -> WindowsPlan {
+    guard !segmentWidths.isEmpty else { return WindowsPlan(breakAt: nil, scale: 1) }
+    let limit = max(0, availableWidth)
+    let total = segmentWidths.reduce(0, +)
+    if total <= limit || segmentWidths.count <= 1 {
+      let scale = total <= limit || total <= 0 ? 1 : max(minScale, min(1, limit / total))
+      return WindowsPlan(breakAt: nil, scale: scale)
+    }
+    var bestBreak = 1
+    var bestMax = CGFloat.greatestFiniteMagnitude
+    var left: CGFloat = 0
+    for split in 1..<segmentWidths.count {
+      left += segmentWidths[split - 1]
+      let widest = max(left, total - left)
+      if widest < bestMax {
+        bestMax = widest
+        bestBreak = split
+      }
+    }
+    let scale = bestMax <= limit || bestMax <= 0 ? 1 : max(minScale, min(1, limit / bestMax))
+    return WindowsPlan(breakAt: bestBreak, scale: scale)
   }
 }

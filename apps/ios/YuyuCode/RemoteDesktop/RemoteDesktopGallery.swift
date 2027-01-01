@@ -29,7 +29,32 @@
 
     /// Sample stored shortcuts for staging gallery screenshots (`-KettuRemoteState shortcuts`).
     static func shortcuts(isMac: Bool) -> [RemoteDesktopShortcut] {
-      guard has("shortcuts") || has("shortcuts12") || has("add-duplicate") || has("edit") else { return [] }
+      guard
+        has("shortcuts") || has("shortcuts12") || has("landscape-long") || has("add-duplicate") || has("edit")
+      else { return [] }
+      if has("landscape-long") {
+        if isMac {
+          return [
+            RemoteDesktopShortcut.custom(
+              id: "u-00000001", name: nil, key: .init(code: "Space", modifiers: [.shift, .meta]), hand: true),
+            RemoteDesktopShortcut.custom(
+              id: "u-00000002", name: nil, key: .init(code: "Escape", modifiers: [.alt, .meta]), hand: true),
+            RemoteDesktopShortcut.custom(
+              id: "u-00000003", name: nil, key: .init(code: "KeyK", modifiers: [.ctrl, .alt, .shift, .meta]),
+              hand: true),
+            RemoteDesktopShortcut.custom(
+              id: "u-00000004", name: nil, key: .init(code: "PageDown", modifiers: [.meta]), hand: true),
+          ].compactMap { $0 }
+        }
+        return [
+          RemoteDesktopShortcut.custom(
+            id: "u-00000001", name: nil, key: .init(code: "Backspace", modifiers: [.ctrl, .shift]), hand: true,
+            isMac: false),
+          RemoteDesktopShortcut.custom(
+            id: "u-00000002", name: nil, key: .init(code: "F12", modifiers: [.meta, .ctrl, .alt, .shift]),
+            hand: true, isMac: false),
+        ].compactMap { $0 }
+      }
       if has("shortcuts12") {
         let presets = RemoteDesktopShortcut.presets(isMac: isMac).prefix(10).compactMap {
           RemoteDesktopShortcut.preset($0.id, isMac: isMac, hand: true)

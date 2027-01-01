@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import YuyuKit
 
 extension RemoteDesktopShortcut {
@@ -63,31 +64,116 @@ struct ShortcutKeyCapsView: View {
   let fontSize: CGFloat
   let iconSize: CGFloat
   var compact = false
+  var compactWidth: CGFloat = 58
+
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
     if isMac {
-      HStack(spacing: compact ? 1.5 : 3) {
-        ForEach(key.modifiers, id: \.self) { mod in
-          Image(icon: mod.macIcon)
-            .font(.system(size: iconSize, weight: .medium))
-            .accessibilityHidden(true)
+      macBody
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: key.symbol(isMac: true, space: RemoteDesktopText.string("Space"))))
+    } else {
+      windowsBody
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: key.symbol(isMac: false, space: RemoteDesktopText.string("Space"))))
+    }
+  }
+
+  @ViewBuilder private var macBody: some View {
+    let mainFace = key.visualMainFace(isMac: true)
+    if compact {
+      let uiFont = compactFont
+      let mainWidth = ceil((mainFace as NSString).size(withAttributes: [.font: uiFont]).width)
+      let modWidths = key.modifiers.map { macIconWidth($0) }
+      let plan = RemoteDesktopShortcutCapLayout.mac(
+        modifierWidths: modWidths, mainWidth: mainWidth, spacing: 1.5,
+        availableWidth: max(1, compactWidth - 1), iconSize: iconSize)
+      let mainFont = Font(uiFont.withSize(uiFont.pointSize * plan.mainScale))
+      if plan.twoLines {
+        VStack(spacing: 2) {
+          macIcons(size: plan.iconSize, spacing: 1.5)
+          Text(verbatim: mainFace)
+            .font(mainFont)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        Text(verbatim: key.visualMainFace(isMac: true))
+      } else {
+        HStack(spacing: 1.5) {
+          macIcons(size: plan.iconSize, spacing: 1.5)
+          Text(verbatim: mainFace)
+            .font(mainFont)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    } else {
+      HStack(spacing: 3) {
+        macIcons(size: iconSize, spacing: 3)
+        Text(verbatim: mainFace)
           .font(.desktop(fontSize, .medium))
           .lineLimit(1)
-          .minimumScaleFactor(compact ? 0.75 : 1)
-          .fixedSize(horizontal: !compact, vertical: true)
+          .fixedSize(horizontal: true, vertical: true)
       }
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(Text(verbatim: key.symbol(isMac: true, space: RemoteDesktopText.string("Space"))))
+    }
+  }
+
+  @ViewBuilder private func macIcons(size: CGFloat, spacing: CGFloat) -> some View {
+    if !key.modifiers.isEmpty {
+      HStack(spacing: spacing) {
+        ForEach(key.modifiers, id: \.self) { mod in
+          Image(icon: mod.macIcon)
+            .font(.system(size: size, weight: .medium))
+            .accessibilityHidden(true)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private var windowsBody: some View {
+    let space = RemoteDesktopText.string("Space")
+    if compact {
+      let uiFont = compactFont
+      let segments = RemoteDesktopShortcutCapLayout.windowsSegments(for: key, space: space)
+      let widths = segments.map { ceil(($0 as NSString).size(withAttributes: [.font: uiFont]).width) }
+      let plan = RemoteDesktopShortcutCapLayout.windows(
+        segmentWidths: widths, availableWidth: max(1, compactWidth - 1))
+      let scaledFont = Font(uiFont.withSize(uiFont.pointSize * plan.scale))
+      if let split = plan.breakAt {
+        VStack(spacing: 1) {
+          Text(verbatim: segments[..<split].joined())
+          Text(verbatim: segments[split...].joined())
+        }
+        .font(scaledFont)
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+      } else {
+        Text(verbatim: segments.joined())
+          .font(scaledFont)
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+      }
     } else {
-      Text(verbatim: key.symbol(isMac: false, space: RemoteDesktopText.string("Space")))
+      Text(verbatim: key.symbol(isMac: false, space: space))
         .font(.desktop(fontSize, .medium))
         .multilineTextAlignment(.center)
-        .lineLimit(compact ? 2 : 1)
-        .minimumScaleFactor(compact ? 0.75 : 1)
-        .fixedSize(horizontal: !compact, vertical: true)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: true)
     }
+  }
+
+  private var compactFont: UIFont {
+    Typography.system(fontSize, .medium, like: .caption1, largest: 1.3, at: dynamicTypeSize)
+  }
+
+  private func macIconWidth(_ mod: RemoteDesktopModifier) -> CGFloat {
+    let config = UIImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
+    if let name = ImageResource.iconNames[mod.macIcon],
+      let image = UIImage(named: name, in: nil, with: config)
+    {
+      return ceil(image.size.width)
+    }
+    return iconSize
   }
 }
 
@@ -98,6 +184,7 @@ struct ShortcutItemFace: View {
   let fontSize: CGFloat
   let iconSize: CGFloat
   var multiline = false
+  var compactWidth: CGFloat = 58
 
   var body: some View {
     if let title = item.title(mac: isMac) {
@@ -114,7 +201,8 @@ struct ShortcutItemFace: View {
       }
     } else {
       ShortcutKeyCapsView(
-        key: item.key(isMac: isMac), isMac: isMac, fontSize: fontSize, iconSize: iconSize, compact: multiline)
+        key: item.key(isMac: isMac), isMac: isMac, fontSize: fontSize, iconSize: iconSize,
+        compact: multiline, compactWidth: compactWidth)
     }
   }
 }
@@ -192,8 +280,11 @@ struct RemoteDesktopShortcutBar: View {
 
   @ViewBuilder private func capFace(_ item: RemoteDesktopShortcut, mac: Bool) -> some View {
     if sideways {
-      ShortcutItemFace(item: item, isMac: mac, fontSize: 12.5, iconSize: 15, multiline: true)
-        .padding(.horizontal, 3)
+      ShortcutItemFace(
+        item: item, isMac: mac, fontSize: 12.5, iconSize: 15, multiline: true,
+        compactWidth: max(0, bounds.width - 6)
+      )
+      .padding(.horizontal, 3)
         .padding(.vertical, 4)
         .frame(width: bounds.width)
         .frame(minHeight: 44)
