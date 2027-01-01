@@ -19,7 +19,7 @@ import {
 /** What the viewer has to say about it: a text too long, or one a browser lets nobody write yet. */
 export type ClipboardNotice =
   | FileNotice
-  | { kind: 'long' | 'large' | 'stored' | 'imageUnavailable' }
+  | { kind: 'long' | 'large' | 'stored' | 'imageUnavailable' | 'sharingOff' }
   | { kind: 'blocked'; text: string }
   | { kind: 'imageBlocked'; retry(): Promise<void> }
   | { kind: 'progress'; percent: number; cancel(): void }

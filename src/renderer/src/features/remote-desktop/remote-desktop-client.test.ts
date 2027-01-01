@@ -33,6 +33,7 @@ import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { formatRemoteDesktopRequestError, formatRemoteDesktopViewerError } from './viewer-error'
 import {
   attachRemoteDesktopViewer,
+  canDropRemoteDesktopFiles,
   changeRemoteDesktopQuality,
   attachRemoteDesktopWheel,
   connectRemoteDesktopSession,
@@ -3555,6 +3556,34 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     clipboard: true,
     capabilities: ['clipboard.image'],
   }
+
+  it.each(['image', 'drop', 'text'])(
+    'handles %s at the viewer when clipboard sharing is off for this connection',
+    async (kind) => {
+      const clipboard = { read: vi.fn(), write: vi.fn(), files: vi.fn() }
+      vi.stubGlobal('window', { kettu: { remoteDesktop: { clipboard } } })
+      const t = await paintedSession()
+      t.control({ ...imageSharing, clipboard: false })
+      const before = t.fake.sent.length
+      if (kind === 'text') pasteIntoRemoteDesktop('pointer', 'hello')
+      else {
+        const drop = kind === 'drop'
+        if (drop) expect(canDropRemoteDesktopFiles('pointer')).toBe(true)
+        const file = new File(['item'], 'item', { type: drop ? 'text/plain' : 'image/png' })
+        pasteIntoRemoteDesktop('pointer', '', [file], drop)
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      if (kind === 'text') {
+        expect(t.inputs()).toEqual([{ kind: 'text', text: 'hello' }])
+        expect(t.snapshot().clipboardNotice).toBeNull()
+      } else {
+        expect(t.snapshot().clipboardNotice).toEqual({ kind: 'sharingOff' })
+        expect(t.fake.sent.slice(before)).toEqual([])
+      }
+      expect(clipboard.read).not.toHaveBeenCalled()
+      expect(clipboard.files).not.toHaveBeenCalled()
+    },
+  )
 
   async function fileSession() {
     const selection: FileSelection = {
