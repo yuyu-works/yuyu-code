@@ -21,6 +21,7 @@ import {
   AgentInboxAnswer,
   HomeMessageDraft,
   AgentInboxItem,
+  AgentInboxSender,
   AgentInboxStoreState,
   InboxSenderThread,
   inboxSenderThreads,
@@ -883,7 +884,7 @@ import {
   writeOfflineShares,
 } from './OfflineShareStore';
 import {
-  boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, firstBotDelivery, isFirstBotSend, sharedMessage, withRefs,
+  boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, draftHasContent, firstBotDelivery, isFirstBotSend, sharedMessage, withRefs,
   workflowNoteOnServer,
 } from './ComposerDrafts';
 import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft, SharedSessionSend } from './ComposerDrafts';
