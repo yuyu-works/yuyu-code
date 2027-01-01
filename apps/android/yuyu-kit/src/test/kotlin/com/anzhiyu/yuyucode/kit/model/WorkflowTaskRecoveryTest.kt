@@ -1,6 +1,13 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -12,6 +19,7 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.WorkflowContinueOutcome
+import com.anzhiyu.yuyucode.kit.client.WorkflowStepActionTimeoutException
 import com.anzhiyu.yuyucode.kit.client.WorkflowStepActions
 import com.anzhiyu.yuyucode.kit.client.cancelTask
 import com.anzhiyu.yuyucode.kit.client.continueInterruptedWorkflow
@@ -500,7 +508,7 @@ class WorkflowTaskRecoveryTest {
         val held = json.replace("\"sessionId\":", "\"heldByUser\":\"stopped\",\"sessionId\":")
         val ref = SessionTaskRef("task-1", "backend", "r2")
         val view = HostClient(FixtureChannel().respondJson("tasks.get", held)).task("task-1")
-        val shown = resolveWorkflowStepBar(view.summary, "home", "sess-backend-r2", ref, view)!!
+        val shown = resolveWorkflowStepBar(view.summary, "home", "home", "sess-backend-r2", ref, view)!!
         assertEquals(WorkflowStepTrayKind.HELD_STOPPED, shown.tray.kind)
         val actions = WorkflowStepActions()
         val channel = FixtureChannel().respondJson("tasks.get", held).respondJson("tasks.retry", json)
@@ -537,6 +545,313 @@ class WorkflowTaskRecoveryTest {
         channel.respondJson("tasks.cancel", taskViewJson("cancelled", "stopped"))
         actions.send(client, shown, true, { true }, { error("stop does not resume") }, client::cancelTask)
         assertEquals("tasks.cancel", channel.lastRequest?.method)
+    }
+
+    @Test
+    fun workflowStepActionsTimesOutAtFifteenSecondsExcludingVerifyAndPropagatesCancel() = runTest {
+        val json = taskViewJson("running", "working")
+        val held = json.replace("\"sessionId\":", "\"heldByUser\":\"stopped\",\"sessionId\":")
+        val ref = SessionTaskRef("task-1", "backend", "r2")
+        val view = HostClient(FixtureChannel().respondJson("tasks.get", held)).task("task-1")
+        val shown = resolveWorkflowStepBar(view.summary, "home", "home", "sess-backend-r2", ref, view)!!
+        val actions = WorkflowStepActions()
+
+        // Combined tasks.get + tasks.retry exceeding 15s times out, clears busy, and does not auto-retry.
+        val slowRetry = FixtureChannel()
+            .handle("tasks.get") {
+                delay(10_000)
+                YuyuJson.parseToJsonElement(held)
+            }
+            .handle("tasks.retry") {
+                delay(6_000)
+                YuyuJson.parseToJsonElement(json)
+            }
+        val retryTimeout = runCatching {
+            actions.send(HostClient(slowRetry), shown, false, { true }, { true }, { null })
+        }.exceptionOrNull()
+        assertTrue(retryTimeout is WorkflowStepActionTimeoutException)
+        assertFalse(retryTimeout is CancellationException)
+        assertFalse(actions.busy.value)
+        assertEquals(listOf("tasks.get", "tasks.retry"), slowRetry.recorded.map { it.method })
+
+        // Combined tasks.get + stopWorkflow exceeding 15s also times out and clears busy.
+        val slowStop = FixtureChannel().handle("tasks.get") {
+            delay(10_000)
+            YuyuJson.parseToJsonElement(held)
+        }
+        val stopTimeout = runCatching {
+            actions.send(HostClient(slowStop), shown, true, { true }, { error("stop does not verify") }) {
+                delay(6_000)
+                view
+            }
+        }.exceptionOrNull()
+        assertTrue(stopTimeout is WorkflowStepActionTimeoutException)
+        assertFalse(actions.busy.value)
+
+        // Spending 20s in verify() does not eat into the 15s RPC budget.
+        val afterVerify = FixtureChannel()
+            .handle("tasks.get") {
+                delay(7_000)
+                YuyuJson.parseToJsonElement(held)
+            }
+            .handle("tasks.retry") {
+                delay(7_000)
+                YuyuJson.parseToJsonElement(json)
+            }
+        val resumed = actions.send(
+            HostClient(afterVerify),
+            shown,
+            false,
+            { true },
+            verify = {
+                delay(20_000)
+                true
+            },
+            stopWorkflow = { null },
+        )
+        assertNotNull(resumed)
+        assertFalse(actions.busy.value)
+        assertEquals(listOf("tasks.get", "tasks.retry"), afterVerify.recorded.map { it.method })
+
+        // Nothing to do within 15s returns null rather than throwing timeout.
+        val aborted = FixtureChannel().handle("tasks.get") {
+            delay(1_000)
+            YuyuJson.parseToJsonElement(held)
+        }
+        assertNull(
+            actions.send(HostClient(aborted), shown, false, { aborted.recorded.isEmpty() }, { true }, { null }),
+        )
+        assertFalse(actions.busy.value)
+
+        // Closing the screen cancels the caller coroutine and propagates CancellationException.
+        val started = CompletableDeferred<Unit>()
+        val hanging = FixtureChannel().handle("tasks.get") {
+            started.complete(Unit)
+            CompletableDeferred<JsonElement?>().await()
+        }
+        var caught: Throwable? = null
+        val job = launch {
+            try {
+                actions.send(HostClient(hanging), shown, false, { true }, { true }, { null })
+            } catch (t: Throwable) {
+                caught = t
+                throw t
+            }
+        }
+        started.await()
+        assertTrue(actions.busy.value)
+        job.cancelAndJoin()
+        assertTrue(caught is CancellationException)
+        assertFalse(caught is TimeoutCancellationException)
+        assertFalse(caught is WorkflowStepActionTimeoutException)
+        assertFalse(actions.busy.value)
+    }
+
+    @Test
+    fun remoteStepPromptRecognizesTaskAndWorkerHostsAndRejectsOtherHostsOrStaleRounds() {
+        val remoteStep = TaskStepSummary(
+            id = "backend",
+            name = "Backend API",
+            state = StepState.WAITING,
+            rounds = 2,
+            agentId = "codex",
+            sessionId = "sess-b-r2",
+            hostId = "host-b",
+            heldByUser = HeldByUser.TALKING,
+            roundSessions = listOf(
+                StepRoundSessionRef(roundId = "r1", n = 1, sessionId = "sess-b-r1", agentId = "codex", hostId = "host-b"),
+                StepRoundSessionRef(roundId = "r2", n = 2, sessionId = "sess-b-r2", agentId = "codex", hostId = "host-b"),
+            ),
+            startedAt = 2_100.0,
+        )
+        val task = sampleSummary(steps = listOf(remoteStep))
+        val round = RoundView(
+            id = "r2",
+            stepId = "backend",
+            n = 2,
+            state = RoundState.WORKING,
+            sessionId = "sess-b-r2",
+            hostId = "host-b",
+            heldByUser = HeldByUser.TALKING,
+        )
+        val view = sampleView(task, rounds = listOf(round))
+
+        fun prompt(
+            summary: TaskSummary = task,
+            detail: TaskView? = null,
+            taskHostId: String = "host-a",
+            sessionHostId: String = "host-b",
+            sessionId: String = "sess-b-r2",
+            online: Boolean = true,
+            running: Boolean = false,
+            dismissed: Boolean = false,
+        ) = resolveWorkflowStepPrompt(
+            summary = summary,
+            view = detail,
+            taskHostId = taskHostId,
+            sessionHostId = sessionHostId,
+            sessionId = sessionId,
+            ref = null,
+            isOnline = online,
+            isTurnRunning = running,
+            stoppedDismissed = dismissed,
+            hostVersion = "0.2.19",
+        )
+
+        val bar = prompt() as WorkflowStepBar
+        assertEquals("host-b", bar.hostId)
+        assertEquals("host-a", bar.taskHostId)
+        assertEquals("sess-b-r2", bar.sessionId)
+        assertEquals("r2", bar.roundId)
+        assertEquals(WorkflowStepTrayKind.HELD_TALKING, bar.tray.kind)
+        assertTrue(bar.matches(view))
+        assertFalse(bar.sameTarget(bar.copy(taskHostId = "host-x")))
+        assertFalse(bar.matches(sampleView(task, rounds = listOf(round.copy(hostId = null)))))
+        assertFalse(bar.matches(sampleView(task, rounds = listOf(round.copy(hostId = "host-c")))))
+
+        // Same session ID on a third computer (host-c) never matches.
+        assertNull(prompt(sessionHostId = "host-c"))
+        assertNull(prompt(detail = view, sessionHostId = "host-c"))
+
+        // Previous round session after the step moved on never matches.
+        assertNull(prompt(sessionId = "sess-b-r1"))
+        assertNull(prompt(detail = view, sessionId = "sess-b-r1"))
+
+        // Archived or finished workflows never show a bar.
+        assertNull(prompt(summary = task.copy(archivedAt = 4_000.0)))
+        assertNull(prompt(summary = task.copy(status = TaskStatus.DONE)))
+
+        // Cancelled task on host-a yields the stopped recovery card on host-b.
+        val cancelled = task.copy(status = TaskStatus.CANCELLED)
+        val stoppedView = sampleView(cancelled, rounds = listOf(round.copy(state = RoundState.STOPPED, heldByUser = null)))
+        val card = prompt(summary = cancelled, detail = stoppedView) as WorkflowTaskInterruption
+        assertEquals(WorkflowInterruptionKind.CANCELLED, card.kind)
+        assertEquals("host-b", card.stepHostId)
+        assertEquals("sess-b-r2", card.stepSessionId)
+        assertEquals(WorkflowContinueAction.RETRIGGER_STEP, card.continueAction)
+    }
+
+    @Test
+    fun remoteStepTaskPrefersRunningThenNewestUpdatedAtAndChecksLatestRound() {
+        fun remoteTask(
+            id: String,
+            status: TaskStatus = TaskStatus.RUNNING,
+            updatedAt: Double = 3_000.0,
+            archivedAt: Double? = null,
+            stepHostId: String? = "host-b",
+            stepSessionId: String = "sess-b",
+            rounds: Int = 2,
+            roundSessions: List<StepRoundSessionRef>? = listOf(
+                StepRoundSessionRef(roundId = "r1", n = 1, sessionId = "sess-old", hostId = "host-b"),
+                StepRoundSessionRef(roundId = "r2", n = 2, sessionId = stepSessionId, hostId = stepHostId),
+            ),
+        ): TaskSummary = sampleSummary(
+            status = status,
+            archivedAt = archivedAt,
+            steps = listOf(
+                TaskStepSummary(
+                    id = "backend",
+                    name = "Backend API",
+                    state = StepState.WAITING,
+                    rounds = rounds,
+                    sessionId = stepSessionId,
+                    hostId = stepHostId,
+                    roundSessions = roundSessions,
+                ),
+            ),
+        ).copy(id = id, updatedAt = updatedAt)
+
+        // Excludes archived, finished, local (null hostId), other worker host, and non-latest round.
+        assertNull(remoteStepTask(listOf(remoteTask("arch", archivedAt = 5_000.0)), "host-b", "sess-b"))
+        assertNull(remoteStepTask(listOf(remoteTask("done", status = TaskStatus.DONE)), "host-b", "sess-b"))
+        assertNull(remoteStepTask(listOf(remoteTask("dropped", status = TaskStatus.DROPPED)), "host-b", "sess-b"))
+        assertNull(remoteStepTask(listOf(remoteTask("local", stepHostId = null)), "host-b", "sess-b"))
+        assertNull(remoteStepTask(listOf(remoteTask("other-worker", stepHostId = "host-c")), "host-b", "sess-b"))
+        assertNull(remoteStepTask(listOf(remoteTask("old-round")), "host-b", "sess-old"))
+        assertNull(
+            remoteStepTask(
+                listOf(
+                    remoteTask(
+                        id = "stale-rounds",
+                        rounds = 3,
+                        roundSessions = listOf(
+                            StepRoundSessionRef(roundId = "r2", n = 2, sessionId = "sess-b", hostId = "host-b"),
+                        ),
+                    ),
+                ),
+                "host-b",
+                "sess-b",
+            ),
+        )
+        assertNull(
+            remoteStepTask(
+                listOf(
+                    remoteTask(
+                        id = "moved-latest",
+                        rounds = 2,
+                        roundSessions = listOf(
+                            StepRoundSessionRef(roundId = "r1", n = 1, sessionId = "sess-b", hostId = "host-b"),
+                            StepRoundSessionRef(roundId = "r2", n = 2, sessionId = "sess-b-next", hostId = "host-b"),
+                        ),
+                    ),
+                ),
+                "host-b",
+                "sess-b",
+            ),
+        )
+
+        // Without roundSessions, matching step hostId + sessionId succeeds.
+        val noRoundSessions = remoteTask("no-rs", roundSessions = null)
+        assertEquals("no-rs", remoteStepTask(listOf(noRoundSessions), "host-b", "sess-b")?.id)
+
+        // Running beats newer cancelled; among equal status, newest updatedAt wins.
+        val newerCancelled = remoteTask("cancelled-new", status = TaskStatus.CANCELLED, updatedAt = 9_000.0)
+        val olderRunning = remoteTask("running-old", status = TaskStatus.RUNNING, updatedAt = 2_000.0)
+        val newerRunning = remoteTask("running-new", status = TaskStatus.RUNNING, updatedAt = 5_000.0)
+        val olderCancelled = remoteTask("cancelled-old", status = TaskStatus.CANCELLED, updatedAt = 4_000.0)
+        assertEquals("running-old", remoteStepTask(listOf(newerCancelled, olderRunning), "host-b", "sess-b")?.id)
+        assertEquals("running-new", remoteStepTask(listOf(olderRunning, newerRunning, newerCancelled), "host-b", "sess-b")?.id)
+        assertEquals("cancelled-new", remoteStepTask(listOf(olderCancelled, newerCancelled), "host-b", "sess-b")?.id)
+    }
+
+    @Test
+    fun summaryOnlyStepNamesPreferShownNameAndFallBackToId() {
+        fun taskWith(name: String, displayName: String?, state: StepState, held: HeldByUser?, error: Boolean) =
+            sampleSummary(
+                status = TaskStatus.RUNNING,
+                error = error,
+                steps = listOf(
+                    TaskStepSummary(
+                        id = "review",
+                        name = name,
+                        displayName = displayName,
+                        state = state,
+                        heldByUser = held,
+                        rounds = 1,
+                        sessionId = "sess-review",
+                    ),
+                ),
+            )
+
+        val held = taskWith("raw_review", "Code review", StepState.WAITING, HeldByUser.TALKING, error = false)
+        assertEquals(
+            "Code review",
+            resolveWorkflowStepTrayState(held, "sess-review", view = null)?.stepName,
+        )
+        assertEquals("Code review", resolveActiveWorkflowStepName(held, view = null))
+
+        val heldBlank = taskWith("", "   ", StepState.WAITING, HeldByUser.TALKING, error = false)
+        assertEquals(
+            "review",
+            resolveWorkflowStepTrayState(heldBlank, "sess-review", view = null)?.stepName,
+        )
+        assertEquals("review", resolveActiveWorkflowStepName(heldBlank, view = null))
+
+        val failed = taskWith("raw_review", "Code review", StepState.ERROR, held = null, error = true)
+        assertEquals("Code review", resolveWorkflowTaskInterruption(failed, view = null)?.stepName)
+
+        val failedBlank = taskWith("", "   ", StepState.ERROR, held = null, error = true)
+        assertEquals("review", resolveWorkflowTaskInterruption(failedBlank, view = null)?.stepName)
     }
 
     @Test

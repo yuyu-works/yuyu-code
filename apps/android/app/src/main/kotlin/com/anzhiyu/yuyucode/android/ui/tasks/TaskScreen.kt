@@ -112,6 +112,7 @@ import com.anzhiyu.yuyucode.android.ui.session.WorkflowContinueResult
 import com.anzhiyu.yuyucode.android.ui.session.executeWorkflowContinue
 import com.anzhiyu.yuyucode.android.ui.workbench.rememberChangedFilesCount
 import com.anzhiyu.yuyucode.android.ui.workflow.LostSource
+import com.anzhiyu.yuyucode.android.ui.workflow.CheckWorkflowNote
 import com.anzhiyu.yuyucode.android.ui.workflow.NoteBar
 import com.anzhiyu.yuyucode.android.ui.workflow.OutputOpener
 import com.anzhiyu.yuyucode.android.ui.workflow.SourceLack
@@ -145,6 +146,7 @@ import com.anzhiyu.yuyucode.android.ui.workflow.stepRows
 import com.anzhiyu.yuyucode.android.ui.workflow.tellsSession
 import com.anzhiyu.yuyucode.android.ui.workflow.workflowLocale
 import com.anzhiyu.yuyucode.kit.client.PendingSend
+import com.anzhiyu.yuyucode.kit.client.WorkflowNote
 import com.anzhiyu.yuyucode.kit.client.addTaskNote
 import com.anzhiyu.yuyucode.kit.client.answerStep
 import com.anzhiyu.yuyucode.kit.client.artifactComments
@@ -347,7 +349,7 @@ fun TaskScreen(
         }
     }
     LaunchedEffect(note, typed.text) { draft = note.state.value.text }
-    LaunchedEffect(note, online, typed.unsure?.requestId, typed.sending) { if (online) note.check(host.client) }
+    CheckWorkflowNote(app, host, note)
     val leaving by rememberUpdatedState({ if (!gone && !deleted) store.savePlace(taskRef, scroll.value, unfolded) })
     DisposableEffect(taskRef) { onDispose { leaving() } }
     val dragged by scroll.interactionSource.collectIsDraggedAsState()
@@ -641,26 +643,39 @@ fun TaskScreen(
 
     fun tell() = perform {
         var fresh: TaskView? = null
+        val targetHostId = target?.hostId?.takeIf { it != host.id }
         try {
             val went = note.send(
-                host.client,
+                clientFor = { id ->
+                    if (id == null || id == host.id) host.client else app.hostById(id)?.client
+                },
                 find = {
                     // The step may have ended since the page was drawn; what was written for it goes to no other unasked.
                     if (target != null) {
                         fresh = host.client.task(task.id)
                         if (fresh?.let(::tellsSession) != target) throw StepOver()
+                        if (targetHostId != null && app.hostById(targetHostId) == null) {
+                            throw IllegalStateException(YuyuStrings.t("Target computer is not paired on this device."))
+                        }
+                        WorkflowNote.Target(target.sessionId, targetHostId)
+                    } else {
+                        WorkflowNote.Target(task.id)
                     }
-                    target ?: task.id
                 },
-            ) { words, requestId ->
+            ) { client, words, requestId ->
                 if (target == null) {
-                    fresh = host.client.addTaskNote(task.id, words, requestId)
+                    fresh = client.addTaskNote(task.id, words, requestId)
                 } else {
-                    host.client.queue(target, listOf(UserContent.Text(words)), requestId = requestId)
+                    client.queue(target.sessionId, listOf(UserContent.Text(words)), requestId = requestId)
                 }
             }
+            val expected = if (target != null) {
+                WorkflowNote.Target(target.sessionId, targetHostId)
+            } else {
+                WorkflowNote.Target(task.id)
+            }
             // In the cards, where the step shows what it was told.
-            if (went == (target ?: task.id)) {
+            if (went == expected) {
                 mode = TaskViewMode.Timeline
                 unfolded = step?.id
             }
@@ -668,7 +683,8 @@ fun TaskScreen(
             app.showToast(YuyuStrings.t("That step is over, so this was not sent."))
         } catch (error: Exception) {
             if (error is CancellationException || !PendingSend.mayHaveArrived(error)) throw error
-            actionError = host.unsureWords
+            val recipient = (note.state.value.unsure?.hostId ?: targetHostId)?.let(app::hostById) ?: host
+            actionError = recipient.unsureWords
         }
         fresh
     }
