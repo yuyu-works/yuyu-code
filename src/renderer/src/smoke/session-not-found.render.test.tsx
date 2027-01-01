@@ -3,8 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotDispatchEntry } from '@renderer/features/session/entries/bot-dispatch-entry'
 import { SessionView } from '@renderer/features/session/session-view'
+import { openStepSession } from '@renderer/features/tasks/model'
 import { allPanes } from '@renderer/features/split/layout'
 import {
+  followComputerIds,
+  sessionHost,
   followPairedRemoteHosts,
   followRemoteHosts,
   forgetHostSessions,
@@ -89,6 +92,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   followPairedRemoteHosts(() => false)
+  followComputerIds({ hostOfDevice: () => null, isSelf: () => null })
   followRemoteHosts(() => true)
   forgetHostSessions(HOST_A)
   forgetHostSessions(HOST_B)
@@ -98,6 +102,22 @@ afterEach(() => {
 })
 
 describe('SessionView missing and unknown-host recovery (#11158)', () => {
+  it.each([true, null])(
+    'opens a remote workflow step running here without learning a remote host (self=%s)',
+    (self) => {
+      followRemoteHosts((id) => id === HOST_A)
+      followComputerIds({ hostOfDevice: () => null, isSelf: () => self })
+      const id = 'step-here-' + String(self)
+      openStepSession(id, onHost(HOST_A, '/task'), 'self-host', '/step')
+      expect(allPanes(useViewStore.getState().layout)[0]?.view).toEqual({
+        kind: 'session',
+        sessionId: id,
+        projectPath: '/step',
+      })
+      expect(sessionHost(id)).toBeNull()
+    },
+  )
+
   it('shows a clear alert with Retry instead of a blank screen on not_found and never blocks immediate retry', async () => {
     const scopedId = `kettu-host:${HOST_A}:missing-sess-1`
     render(
