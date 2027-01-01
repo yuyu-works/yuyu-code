@@ -11,6 +11,10 @@ export function useStopping(key: string): boolean {
   return stopping((keys) => keys.has(key))
 }
 
+export function useStoppingKeys(): ReadonlySet<string> {
+  return stopping((keys) => keys)
+}
+
 /** A row, its menu and its detail pane all refer to the same in-flight stop. */
 export async function stopOverviewItem(item: OverviewWorkItem): Promise<boolean> {
   if (stopping.getState().has(item.key)) return false

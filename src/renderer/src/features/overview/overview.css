@@ -1138,12 +1138,12 @@
   color: var(--on-fill);
 }
 
-.k-ov-main[data-pick] .k-ov-row[aria-pressed='true']:has(+ .k-ov-row[aria-pressed='true']) {
+.k-ov-main[data-pick] .k-ov-row[data-pick-next] {
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
 }
 
-.k-ov-main[data-pick] .k-ov-row[aria-pressed='true'] + .k-ov-row[aria-pressed='true'] {
+.k-ov-main[data-pick] .k-ov-row[data-pick-prev] {
   margin-top: 0;
   border-top-left-radius: 0;
   border-top-right-radius: 0;

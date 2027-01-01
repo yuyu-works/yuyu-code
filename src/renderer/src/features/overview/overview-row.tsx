@@ -2,9 +2,9 @@
 // - Single-line row for sessions, Bot work, and routines
 // - Two-line row with horizontal flowchart strip for workflows
 // - Expandable subsessions list underneath parent session rows
-// - Hover / focus-within actions + More dropdown wired to real app actions & confirmations
+// - Lazy More dropdown mounted on hover, keyboard focus, context menu, or click
 
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useRef, useState } from 'react'
 import {
   Alert02Icon,
   Archive03Icon,
@@ -50,7 +50,6 @@ import { useHostLabel } from '@renderer/features/sidebar/host-label'
 import { runPinSession, runPinTask, useHasHostLayer } from '@renderer/features/sidebar/pin-actions'
 import { PinMenuEntry } from '@renderer/features/sidebar/pin-menu'
 import { UnreadMenuItem } from '@renderer/features/sidebar/unread-menu-item'
-import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { archiveTask, updateTask } from '@renderer/features/tasks/actions'
 import { TaskTitleField } from '@renderer/features/tasks/task-menu'
 import { errorMessage, taskHost } from '@renderer/lib/host'
@@ -60,25 +59,28 @@ import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/proj
 import { isMarkedUnread, resumeInterruptedSession, sessionTitle } from '@renderer/stores/sessions'
 import { openTaskOn } from '@renderer/stores/task-absence'
 import { openNewSubSession, openRoutine, openSession } from '@renderer/stores/view'
-import { useHostName } from '@renderer/stores/window-host'
 import { OverviewFlowGraph, ProgressPie, SegmentedFlowRing } from './overview-flow-graph'
-import { stopOverviewItem, useStopping } from './overview-round'
+import { stopOverviewItem } from './overview-round'
 import { overviewRowStatusLine, type OverviewWorkItem } from './overview-model'
 
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
 const DAY_MS = 24 * HOUR_MS
 
-function formatOverviewRowTime(
+export type OverviewRowTranslator = ReturnType<typeof useTranslation<'overview'>>['t']
+
+export interface OverviewRowTimeLabels {
+  justNow: string
+  minutes: (count: number) => string
+  hours: (count: number) => string
+}
+
+export function formatOverviewRowTime(
   at: number,
   locale: string,
   now: number,
   preferClock: boolean,
-  labels: {
-    justNow: string
-    minutes: (count: number) => string
-    hours: (count: number) => string
-  },
+  labels: OverviewRowTimeLabels,
 ): string {
   if (!Number.isFinite(at) || at <= 0) return ''
   const diff = now - at
@@ -158,12 +160,13 @@ function RowLeadIcon({
   item,
   pickMode,
   picked,
+  runningLabel,
 }: {
   item: OverviewWorkItem
   pickMode: boolean
   picked: boolean
+  runningLabel: string
 }) {
-  const { t } = useTranslation('overview')
   if (pickMode) {
     return (
       <span className="k-ov-box" data-on={picked ? '' : undefined} aria-hidden="true">
@@ -208,7 +211,7 @@ function RowLeadIcon({
     return <Icon icon={Alert02Icon} size={16} stroke={1.85} />
   }
   return (
-    <span className="inline-flex" role="img" aria-label={t('overview.status.running')}>
+    <span className="inline-flex" role="img" aria-label={runningLabel}>
       <Icon icon={PlayIcon} size={15} stroke={1.9} />
     </span>
   )
@@ -239,18 +242,26 @@ function RoutineAction({ routine }: { routine: RoutineView }) {
 
 function RowMoreMenu({
   item,
+  open,
+  stopping,
+  autoFocusTrigger,
   onOpenFull,
-  renameMenu,
+  onStartRename,
   onRequestStop,
   onRequestDelete,
   onOpenChange,
+  onTriggerFocused,
 }: {
   item: OverviewWorkItem
+  open: boolean
+  stopping: boolean
+  autoFocusTrigger: boolean
   onOpenFull: () => void
-  renameMenu: ReturnType<typeof useRenaming>['menu']
+  onStartRename: () => void
   onRequestStop: (item: OverviewWorkItem) => void
   onRequestDelete: (item: OverviewWorkItem) => void
   onOpenChange: (open: boolean) => void
+  onTriggerFocused: () => void
 }) {
   const { t } = useTranslation(['overview', 'sidebar', 'tasks', 'routines'])
   const hasHostLayer = useHasHostLayer()
@@ -258,6 +269,14 @@ function RowMoreMenu({
   const hostLabel = useHostLabel(hostId)
   const away = isAway(useOtherHost(hostId)?.connection ?? null)
   const supportsSidebarPins = useProjectsStore((s) => hostSupportsSidebarPins(s.noProjects, hostId))
+  const fromMenuRef = useRef(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  useLayoutEffect(() => {
+    if (!autoFocusTrigger) return
+    onTriggerFocused()
+    triggerRef.current?.focus()
+  }, [autoFocusTrigger, onTriggerFocused])
 
   const task: TaskSummary | null = item.activityTask?.task ?? null
   const session: SessionSummary | null =
@@ -284,7 +303,6 @@ function RowMoreMenu({
           })
         : null
 
-  const stopping = useStopping(item.key)
   const handleStopDirect = async () => {
     if (item.kind === 'flow') {
       onRequestStop(item)
@@ -317,12 +335,19 @@ function RowMoreMenu({
 
   return (
     <DropdownMenu
+      open={open}
       onOpenChange={onOpenChange}
-      onOpenChangeComplete={renameMenu.onOpenChangeComplete}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen && fromMenuRef.current) {
+          fromMenuRef.current = false
+          onStartRename()
+        }
+      }}
     >
       <DropdownMenuTrigger
         render={
           <button
+            ref={triggerRef}
             type="button"
             className="k-ov-act"
             data-ic=""
@@ -336,7 +361,7 @@ function RowMoreMenu({
       <DropdownMenuContent
         align="end"
         sideOffset={4}
-        finalFocus={renameMenu.finalFocus}
+        finalFocus={() => !fromMenuRef.current}
         onClick={(e) => e.stopPropagation()}
       >
         <DropdownMenuGroup>
@@ -383,7 +408,11 @@ function RowMoreMenu({
 
           {(task ||
             (session && session.origin !== 'bot_main' && session.origin !== 'bot_work')) && (
-            <DropdownMenuItem onClick={renameMenu.onRename}>
+            <DropdownMenuItem
+              onClick={() => {
+                fromMenuRef.current = true
+              }}
+            >
               <MenuGlyph icon={PencilEdit02Icon} />
               {t('sidebar:row.rename')}
             </DropdownMenuItem>
@@ -444,12 +473,18 @@ export const OverviewRow = memo(function OverviewRow({
   selectedStepId,
   pickMode,
   picked,
+  pickPrev,
+  pickNext,
   subsExpanded,
   paneOpen,
   narrow,
   showHost,
+  pcLabel,
   expandedFlowMode,
-  now,
+  flowStripWidth,
+  stopping,
+  t,
+  timeText,
   onSelect,
   onSelectStep,
   onTogglePick,
@@ -462,12 +497,18 @@ export const OverviewRow = memo(function OverviewRow({
   selectedStepId: string | null
   pickMode: boolean
   picked: boolean
+  pickPrev: boolean
+  pickNext: boolean
   subsExpanded: boolean
   paneOpen: boolean
   narrow: boolean
   showHost: boolean
+  pcLabel: string | null
   expandedFlowMode: boolean
-  now: number
+  flowStripWidth?: number
+  stopping: boolean
+  t: OverviewRowTranslator
+  timeText: string
   onSelect: (item: OverviewWorkItem) => void
   onSelectStep: (item: OverviewWorkItem, stepId: string) => void
   onTogglePick: (key: string) => void
@@ -475,27 +516,28 @@ export const OverviewRow = memo(function OverviewRow({
   onRequestStop: (item: OverviewWorkItem) => void
   onRequestDelete: (item: OverviewWorkItem) => void
 }) {
-  const { t, i18n } = useTranslation('overview')
-  const hostName = useHostName()
+  const [menuMounted, setMenuMounted] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const rowRef = useRef<HTMLDivElement>(null)
-  const rename = useRenaming(() => rowRef.current)
+  const [renaming, setRenaming] = useState(false)
   const [continuing, setContinuing] = useState(false)
-  const stripRef = useRef<HTMLDivElement>(null)
-  const [stripWidth, setStripWidth] = useState(() => (narrow ? 560 : paneOpen ? 488 : 850))
+  const rowRef = useRef<HTMLDivElement>(null)
+  const focusTriggerOnMountRef = useRef(false)
 
-  useEffect(() => {
-    const el = stripRef.current
-    if (!el || typeof ResizeObserver === 'undefined') return
-    const update = () => {
-      const w = Math.floor(el.clientWidth)
-      if (w > 120) setStripWidth(w)
+  const armMenu = () => {
+    if (!menuMounted) setMenuMounted(true)
+  }
+
+  const openMenuNow = () => {
+    if (!menuMounted) setMenuMounted(true)
+    setMenuOpen(true)
+  }
+
+  const finishRename = (restoreFocus: boolean) => {
+    setRenaming(false)
+    if (restoreFocus) {
+      rowRef.current?.focus()
     }
-    update()
-    const obs = new ResizeObserver(update)
-    obs.observe(el)
-    return () => obs.disconnect()
-  }, [item.kind])
+  }
 
   const openFullTarget = () => {
     if (item.kind === 'flow') {
@@ -516,7 +558,7 @@ export const OverviewRow = memo(function OverviewRow({
   }
 
   const handleRowActivate = () => {
-    if (rename.renaming) return
+    if (renaming) return
     if (pickMode) {
       onTogglePick(item.key)
       return
@@ -524,7 +566,6 @@ export const OverviewRow = memo(function OverviewRow({
     onSelect(item)
   }
 
-  const stopping = useStopping(item.key)
   const handleQuickStop = async (e: React.MouseEvent) => {
     e.stopPropagation()
     if (item.kind === 'flow') {
@@ -562,15 +603,11 @@ export const OverviewRow = memo(function OverviewRow({
   }
 
   const statusLine = overviewRowStatusLine(item, t)
-  const timeText = formatOverviewRowTime(item.updatedAt, i18n.language, now, item.kind === 'time', {
-    justNow: t('overview.time.justNow'),
-    minutes: (count) => t('overview.time.minutes', { count }),
-    hours: (count) => t('overview.time.hours', { count }),
-  })
-  const pcLabel = showHost ? hostName(item.hostId) : null
   const isFlow = item.kind === 'flow' && item.activityTask !== undefined
   const task = item.activityTask?.task
   const session = item.activitySession?.node.summary ?? item.idleNode?.summary
+  const stripWidth =
+    flowStripWidth && flowStripWidth > 120 ? flowStripWidth : narrow ? 560 : paneOpen ? 488 : 850
 
   const stepCountText =
     !isFlow && item.stepProgress ? `${item.stepProgress.done}/${item.stepProgress.total}` : ''
@@ -582,13 +619,18 @@ export const OverviewRow = memo(function OverviewRow({
   const lineContent = (
     <>
       <span className="k-ov-lead" data-s={item.state}>
-        <RowLeadIcon item={item} pickMode={pickMode} picked={picked} />
+        <RowLeadIcon
+          item={item}
+          pickMode={pickMode}
+          picked={picked}
+          runningLabel={t('overview.status.running')}
+        />
       </span>
 
-      {rename.renaming && task ? (
-        <TaskTitleField task={task} onDone={rename.finish} className="k-ov-rename" />
-      ) : rename.renaming && session ? (
-        <SessionInlineRename summary={session} onDone={rename.finish} />
+      {renaming && task ? (
+        <TaskTitleField task={task} onDone={finishRename} className="k-ov-rename" />
+      ) : renaming && session ? (
+        <SessionInlineRename summary={session} onDone={finishRename} />
       ) : (
         <b className="k-ov-title" dir="auto" title={item.title}>
           {item.unread && <i className="k-ov-dot" aria-label={t('inbox.status.unread')} />}
@@ -688,14 +730,56 @@ export const OverviewRow = memo(function OverviewRow({
                 {t('overview.actions.archive')}
               </button>
             )}
-            <RowMoreMenu
-              item={item}
-              onOpenFull={openFullTarget}
-              renameMenu={rename.menu}
-              onRequestStop={onRequestStop}
-              onRequestDelete={onRequestDelete}
-              onOpenChange={setMenuOpen}
-            />
+            {menuMounted ? (
+              <RowMoreMenu
+                item={item}
+                open={menuOpen}
+                stopping={stopping}
+                autoFocusTrigger={focusTriggerOnMountRef.current}
+                onOpenFull={openFullTarget}
+                onStartRename={() => setRenaming(true)}
+                onRequestStop={onRequestStop}
+                onRequestDelete={onRequestDelete}
+                onOpenChange={setMenuOpen}
+                onTriggerFocused={() => {
+                  focusTriggerOnMountRef.current = false
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className="k-ov-act"
+                data-ic=""
+                data-slot="dropdown-menu-trigger"
+                aria-label={t('overview.actions.more')}
+                aria-haspopup="menu"
+                aria-expanded="false"
+                onPointerEnter={armMenu}
+                onFocus={(e) => {
+                  e.stopPropagation()
+                  focusTriggerOnMountRef.current = true
+                  armMenu()
+                }}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  openMenuNow()
+                }}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === 'Enter' ||
+                    e.key === ' ' ||
+                    e.key === 'ArrowDown' ||
+                    e.key === 'ArrowUp'
+                  ) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    openMenuNow()
+                  }
+                }}
+              >
+                <Icon icon={MoreHorizontalIcon} size={17} stroke={2.4} />
+              </button>
+            )}
           </span>
         )}
       </span>
@@ -712,11 +796,23 @@ export const OverviewRow = memo(function OverviewRow({
         data-overview-row={item.key}
         data-flow={isFlow ? '' : undefined}
         data-menu={menuOpen ? '' : undefined}
+        data-pick-prev={pickPrev ? '' : undefined}
+        data-pick-next={pickNext ? '' : undefined}
         aria-current={selected ? 'true' : undefined}
         aria-pressed={pickMode ? picked : undefined}
+        onPointerEnter={!pickMode && !menuMounted ? armMenu : undefined}
+        onFocus={!pickMode && !menuMounted ? armMenu : undefined}
+        onContextMenu={
+          !pickMode && !renaming
+            ? (e) => {
+                e.preventDefault()
+                openMenuNow()
+              }
+            : undefined
+        }
         onClick={handleRowActivate}
         onKeyDown={(e) => {
-          if (rename.renaming) return
+          if (renaming) return
           if (e.target !== e.currentTarget) return
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
@@ -727,7 +823,7 @@ export const OverviewRow = memo(function OverviewRow({
         {isFlow && task ? (
           <>
             <div className="k-ov-l1">{lineContent}</div>
-            <div ref={stripRef} className="k-ov-strip">
+            <div className="k-ov-strip">
               <OverviewFlowGraph
                 steps={task.steps}
                 edges={task.edges}
