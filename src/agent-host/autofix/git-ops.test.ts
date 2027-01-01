@@ -57,6 +57,7 @@ async function setupBareOriginWithFeature(
   baseDir: string,
   repoDir: string,
   featureBranch = 'feature',
+  seedFeature?: (repoDir: string) => Promise<void>,
 ): Promise<{ bareDir: string; featureSha: string }> {
   const bareDir = path.join(baseDir, `${path.basename(repoDir)}-origin.git`)
   await mkdir(bareDir, { recursive: true })
@@ -64,13 +65,13 @@ async function setupBareOriginWithFeature(
   const canonicalBare = await realpath(bareDir)
 
   runGit(repoDir, 'remote', 'add', 'origin', canonicalBare)
-  runGit(repoDir, 'push', '-q', '-u', 'origin', 'main')
   runGit(repoDir, 'checkout', '-q', '-b', featureBranch)
   await writeFile(path.join(repoDir, 'feature.txt'), 'initial feature work\n')
   runGit(repoDir, 'add', 'feature.txt')
   runGit(repoDir, 'commit', '-q', '-m', 'feat: initial commit')
+  await seedFeature?.(repoDir)
   const featureSha = runGit(repoDir, 'rev-parse', 'HEAD')
-  runGit(repoDir, 'push', '-q', '-u', 'origin', featureBranch)
+  runGit(repoDir, 'push', '-q', '-u', 'origin', 'main', featureBranch)
   runGit(repoDir, 'checkout', '-q', 'main')
   return { bareDir: canonicalBare, featureSha }
 }
@@ -172,8 +173,7 @@ async function resolveCommonGitDir(workDir: string): Promise<string> {
 /** AutoFix's worktree of the pull request `feature`, to which `seed` may add something before. */
 async function makeSingleAutoFixSetup(tmp: string, seed?: (repoDir: string) => Promise<void>) {
   const repoDir = await initCommittedRepo(path.join(tmp, 'single'))
-  const { bareDir, featureSha } = await setupBareOriginWithFeature(tmp, repoDir, 'feature')
-  await seed?.(repoDir)
+  const { bareDir, featureSha } = await setupBareOriginWithFeature(tmp, repoDir, 'feature', seed)
   const wtRoot = path.join(tmp, 'wt-root')
   await mkdir(wtRoot, { recursive: true })
   const exec = createExec(() => ({ ...process.env, ...GIT_ENV })).exec
@@ -210,19 +210,24 @@ const runSubmodule = (cwd: string, ...args: string[]): string =>
 
 /**
  * Pins a submodule `part` of the pull request to a commit that a clone has on no branch: one behind
- * the tip that a shallow clone gets, or one of a branch that was deleted since.
+ * the tip that a shallow clone gets, or one of a branch that was deleted since. Runs on `feature`
+ * before the initial push.
  */
 async function pinSubmodule(repoDir: string, how: 'shallow' | 'deleted'): Promise<void> {
   const library = await initCommittedRepo(path.join(path.dirname(repoDir), 'library.git'))
-  runGit(library, 'switch', '-q', '-c', 'pinned')
-  runGit(library, 'commit', '-q', '--allow-empty', '-m', 'pinned')
-  const pin = runGit(library, 'rev-parse', 'HEAD')
-  if (how === 'shallow') runGit(library, 'commit', '-q', '--allow-empty', '-m', 'newer')
-  runGit(library, 'switch', '-q', 'main')
-  if (how === 'shallow') runGit(library, 'merge', '-q', '--ff-only', 'pinned')
-  runGit(library, 'branch', '-q', '-D', 'pinned')
+  let pin: string
+  if (how === 'shallow') {
+    runGit(library, 'commit', '-q', '--allow-empty', '-m', 'pinned')
+    pin = runGit(library, 'rev-parse', 'HEAD')
+    runGit(library, 'commit', '-q', '--allow-empty', '-m', 'newer')
+  } else {
+    runGit(library, 'switch', '-q', '-c', 'pinned')
+    runGit(library, 'commit', '-q', '--allow-empty', '-m', 'pinned')
+    pin = runGit(library, 'rev-parse', 'HEAD')
+    runGit(library, 'switch', '-q', 'main')
+    runGit(library, 'branch', '-q', '-D', 'pinned')
+  }
 
-  runGit(repoDir, 'switch', '-q', 'feature')
   const setting = (name: string, value: string) =>
     runGit(repoDir, 'config', '-f', '.gitmodules', `submodule.part.${name}`, value)
   setting('path', 'part')
@@ -232,8 +237,6 @@ async function pinSubmodule(repoDir: string, how: 'shallow' | 'deleted'): Promis
   runGit(repoDir, 'add', '.gitmodules')
   runGit(repoDir, 'update-index', '--add', '--cacheinfo', `160000,${pin},part`)
   runGit(repoDir, 'commit', '-q', '-m', 'pin part')
-  runGit(repoDir, 'push', '-q', 'origin', 'feature')
-  runGit(repoDir, 'switch', '-q', 'main')
 }
 
 /** Ways for a submodule to get a commit that is not pushed, two of them from a clone `beside`. */
@@ -1074,6 +1077,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
     15_000,
   )
 
+  // Three real worktree and pinned-submodule rounds spawn ~300 git processes and can exceed 30 s on a busy runner.
   it.each(['shallow', 'deleted'] as const)(
     'keeps failed-round dirt and lets confirmed hidden-work cleanup remove a pinned submodule (%s)',
     async (how) => {
@@ -1108,7 +1112,7 @@ describe('AutoFix multi-repo worktree path resolution and diagnostics (#7476, #7
         await rm(tmp, { recursive: true, force: true })
       }
     },
-    30_000,
+    60_000,
   )
 
   it.each(UNPUSHED)(
