@@ -12396,6 +12396,79 @@ describe('Codex subagent requests on reopen', () => {
     },
   )
 
+  it.each(['close', 'archive', 'delete', 'idle release'])(
+    'shows one grandchild approval during a model switch and declines after %s',
+    async (action) => {
+      const provider = { providerId: 'magpie', protocol: 'responses' as const, model: 'a' }
+      const read = Promise.withResolvers<StoredThread | null>()
+      const f = await fixture({
+        provider,
+        threads: {
+          load: () => read.promise,
+          write: async () => {},
+          putOrigin: async () => {},
+          remove: async () => {},
+        },
+        timings: action === 'idle release' ? { releaseHiddenMs: 1, releaseShownMs: 1 } : {},
+      })
+      const { sessions, id, root, server, announce, notices, replies, served, host, connection } = f
+      const sid = await startWorker(f)
+      announce('nested', 'worker')
+      const nested = () => sessions.list().find((s) => s.parentId === sid)
+      await vi.waitFor(() => expect(nested()?.status).toBe('running'))
+      const childId = nested()!.id
+      const finishNested = () =>
+        server.notify('turn/completed', {
+          threadId: 'nested',
+          turn: codexTurn('nested', 'completed'),
+        })
+      finishNested()
+      await vi.waitFor(() => expect(host.live.has(childId)).toBe(false))
+      expect((await sessions.setProvider(id, { ...provider, model: 'b' })).pending).toBe(true)
+      server.notify('turn/started', { threadId: root, turn: codexTurn('turn-1') })
+      server.notify('turn/completed', { threadId: root, turn: codexTurn('turn-1', 'completed') })
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('closed'))
+      expect(sessions.summary(sid).status).toBe('running')
+
+      announce('nested', 'worker')
+      const req = server.request(method, ask('nested'))
+      await f.unknown()
+      const waiting = served.has(req.id)
+      read.resolve(null)
+      expect(waiting).toBe(true)
+      await vi.waitFor(() => expect(notices).toHaveLength(1))
+      expect((await sessions.requests(childId)).entries).toMatchObject([
+        { permission: { requestId: notices[0] } },
+      ])
+      await sessions.respond(childId, notices[0]!, { optionId: 'allow_once' })
+      expect(await req.answer).toEqual({ decision: 'accept' })
+      expect(replies.filter((id) => id === req.id)).toHaveLength(1)
+
+      if (action === 'idle release') {
+        await sessions.prompt(id, [{ type: 'text', text: 'continue' }])
+        await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+        sessions.watch(sid, 'viewer')
+        finishNested()
+        finish(server)
+        server.notify('turn/started', { threadId: root, turn: codexTurn('turn-2') })
+        server.notify('turn/completed', { threadId: root, turn: codexTurn('turn-2', 'completed') })
+        await vi.waitFor(() => expect(host.live.has(id)).toBe(false))
+      } else if (action === 'archive') await sessions.archive(id)
+      else if (action === 'delete') await sessions.delete(id)
+      else await sessions.close(id)
+      expect(host.live.has(sid)).toBe(false)
+      expect(host.live.has(childId)).toBe(false)
+      const late = server.request(method, ask('nested', 'later'))
+      await f.unknown()
+      expect(served.size).toBe(0)
+      expect(await late.answer).toEqual({ decision: 'decline' })
+      expect(replies.filter((id) => id === late.id)).toHaveLength(1)
+      expect(connection['waiting'].size).toBe(0)
+      expect(connection['pending'].has('nested')).toBe(false)
+      expect(notices).toHaveLength(1)
+    },
+  )
+
   it.each(['delete', 'archive', 'idle release'])(
     'declines late child requests after parent teardown: %s',
     async (action) => {

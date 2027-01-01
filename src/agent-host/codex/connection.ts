@@ -4641,7 +4641,9 @@ export class CodexConnection implements AgentConnection {
     const owner = this.targets.get(root)
     const parentKey = this.queuedParents.get(key) ?? this.parents.get(key) ?? ''
     const closing = () => owner?.isClosing?.() || this.targets.get(parentKey)?.isClosing?.()
-    if (closing() || (!this.targets.has(key) && this.unregistered.has(root))) return refusal(method)
+    if (closing()) return refusal(method)
+    if (!this.targets.has(key) && !this.targets.has(parentKey) && this.unregistered.has(root))
+      return refusal(method)
     return new Promise((resolve) => {
       let timer: NodeJS.Timeout | undefined
       const stop = (): void => finish()
