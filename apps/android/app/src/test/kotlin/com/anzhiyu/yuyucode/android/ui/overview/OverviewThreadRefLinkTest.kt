@@ -57,7 +57,7 @@ class OverviewThreadRefLinkTest {
         agentId = "codex",
         projectPath = "/work",
         title = title,
-        status = SessionStatus.IDLE,
+        status = SessionStatus.READY,
         permissionCount = 0,
         attention = SessionAttention.NONE,
         createdAt = 1.0,

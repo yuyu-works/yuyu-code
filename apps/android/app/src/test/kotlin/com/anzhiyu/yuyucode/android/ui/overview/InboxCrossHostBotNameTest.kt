@@ -54,7 +54,7 @@ class InboxCrossHostBotNameTest {
         agentId = "codex",
         projectPath = "/work",
         title = "Dispatched job",
-        status = SessionStatus.IDLE,
+        status = SessionStatus.READY,
         permissionCount = 0,
         attention = SessionAttention.NONE,
         createdAt = 1.0,
