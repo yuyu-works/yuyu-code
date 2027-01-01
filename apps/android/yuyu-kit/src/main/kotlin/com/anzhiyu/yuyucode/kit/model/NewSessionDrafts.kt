@@ -254,7 +254,8 @@ class NewSessionDraftStore(
     private fun write() {
         val kept = synchronized(lock) {
             scheduled = false
-            if (isStopped || !changed || !load(writing = true)) return
+            if (isStopped || (!changed && pendingClaim == null && removedHosts.isEmpty())) return
+            if (!load(writing = changed) || !changed) return
             changed = false
             drafts.filterNot { it.isEmpty }
         }

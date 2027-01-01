@@ -21,6 +21,53 @@ class NewSessionDraftStoreTest {
     private val app = NewSessionPlace("mac", "/app")
     private val site = NewSessionPlace("mac", "/site")
 
+    private fun retryOnFlush(block: (NewSessionDraftStore) -> Unit): NewSessionDraftStore {
+        val index = folder.resolve("drafts.json")
+        val saved = folder.resolve("original")
+        assertTrue(index.renameTo(saved))
+        assertTrue(index.mkdir())
+        val current = store()
+        block(current)
+        current.flushNow()
+        assertTrue(index.delete())
+        index.writeText("{")
+        current.flushNow()
+        assertEquals("{", index.readText())
+        assertTrue(index.delete())
+        assertTrue(saved.renameTo(index))
+        current.flushNow()
+        return store()
+    }
+
+    @Test
+    @DisplayName("keep new-session drafts per account")
+    fun keepNewSessionDraftsPerAccount1() {
+        val original = store()
+        original.write("paired", "document", app)
+        original.write("local", "text", null)
+        original.flushNow()
+        val cold = retryOnFlush { it.claim("second", mapOf("mac" to "first")) }
+        assertEquals("document", cold.read("paired", "first")?.text)
+        assertEquals("text", cold.read("local", "second")?.text)
+        assertNull(cold.latest())
+    }
+
+    @Test
+    @DisplayName("keep new-session drafts per account")
+    fun keepNewSessionDraftsPerAccount2() {
+        val original = store()
+        val files = listOf(NewSessionDraftFile(Attachment("f", "image", "a.png"), "/a.png"))
+        val documents = listOf(NewSessionDraftDocument("note", "Notes"))
+        original.edit("a", "first") { it.copy(text = "one", place = app, files = files, documents = documents) }
+        original.edit("b", "second") { it.copy(text = "two", place = site) }
+        original.write("other", "other", NewSessionPlace("other"))
+        original.flushNow()
+        val cold = retryOnFlush { it.removeHost("mac") }
+        assertEquals(NewSessionDraft("a", text = "one", files = files, ownerId = "first"), cold.read("a", "first"))
+        assertEquals(NewSessionDraft("b", text = "two", ownerId = "second"), cold.read("b", "second"))
+        assertEquals("other", cold.read("other")?.place?.hostId)
+    }
+
     @Test
     fun `New-session drafts are kept separately for each account`() {
         val copy = folder.resolve("files/photo/a.png")
