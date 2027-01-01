@@ -1218,7 +1218,8 @@ private fun NewSessionEditor(
     val branchError = remember(worktreeBranchActive, customFullBranch) {
         if (worktreeBranchActive && customFullBranch != null) BranchName.problem(customFullBranch) else null
     }
-    val noAgent = selectedHost != null && isOnline && usableAgents.isEmpty() && form.composeKind == ComposeKind.Session
+    val hasNoUsableAgent = selectedHost != null && isOnline && usableAgents.isEmpty()
+    val noAgent = hasNoUsableAgent && form.composeKind == ComposeKind.Session
     val readyToSend = selectedHost?.isOnline == true && !attachmentsState.isBusy &&
         !form.submitting &&
         isOnline &&
@@ -1357,7 +1358,7 @@ private fun NewSessionEditor(
                     onlineHosts = onlineHosts,
                     isOnline = isOnline,
                     returnToSend = ui.returnToSend,
-                    noAgent = noAgent,
+                    noAgent = hasNoUsableAgent,
                     readyToSend = readyToSend,
                     pillsState = pillsState,
                     modeNeedsChoice = isOnline && preparedState.optionsSettled && form.modeNeedsChoice(pillsState.mode),
@@ -2048,38 +2049,51 @@ private fun NewSessionBodyList(
                         )
                     }
                 }
-            } else if (form.effectiveProjectPath == null) {
-                item(key = "wf_need_project") {
-                    Text(
-                        text = YuyuStrings.t("Choose a project above to run a workflow."),
-                        style = YuyuType.facts,
-                        color = colors.ink3,
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                    )
-                }
             } else {
-                item(key = "workflow_section") {
-                    WorkflowTaskConfigSection(
-                        host = selectedHost,
-                        hostUi = selectedHostState,
-                        workflows = form.workflowList,
-                        loading = form.loadingWorkflows,
-                        selectedWorkflowId = form.selectedWorkflowId,
-                        onSelectWorkflow = { form.selectedWorkflowId = it },
-                        agents = usableAgents,
-                        pinsExpanded = form.stepPinsExpanded,
-                        onTogglePins = { form.stepPinsExpanded = !form.stepPinsExpanded },
-                        stepPins = form.stepPins,
-                        onNavigateMarketplace = {
-                            onNavigate(
-                                AppRoute.Marketplace(
-                                    selectedHost.id,
-                                    MarketTabKind.Discover,
-                                    initialFilter = "workflows",
-                                ),
-                            )
-                        },
-                    )
+                if (form.effectiveProjectPath == null) {
+                    item(key = "wf_need_project") {
+                        Text(
+                            text = YuyuStrings.t("Choose a project above to run a workflow."),
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                } else {
+                    item(key = "workflow_section") {
+                        WorkflowTaskConfigSection(
+                            host = selectedHost,
+                            hostUi = selectedHostState,
+                            workflows = form.workflowList,
+                            loading = form.loadingWorkflows,
+                            selectedWorkflowId = form.selectedWorkflowId,
+                            onSelectWorkflow = { form.selectedWorkflowId = it },
+                            agents = usableAgents,
+                            pinsExpanded = form.stepPinsExpanded,
+                            onTogglePins = { form.stepPinsExpanded = !form.stepPinsExpanded },
+                            stepPins = form.stepPins,
+                            onNavigateMarketplace = {
+                                onNavigate(
+                                    AppRoute.Marketplace(
+                                        selectedHost.id,
+                                        MarketTabKind.Discover,
+                                        initialFilter = "workflows",
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                }
+                val switchNote = form.agentSwitchNote
+                if (!switchNote.isNullOrBlank()) {
+                    item(key = "wf_agent_switch_note") {
+                        Text(
+                            text = switchNote,
+                            style = YuyuType.facts.copy(fontSize = 12.5.sp),
+                            color = colors.ink3,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
                 }
             }
 
@@ -2536,7 +2550,7 @@ private fun NewSessionComposerBar(
                         },
                         model = { compact ->
                             when {
-                                (form.composeKind == ComposeKind.Session && form.agentNeedsChoice) ||
+                                form.agentNeedsChoice ||
                                     (selectedHostState?.settingsReadFailed == true && !form.agentUserSelected &&
                                         form.startAgent(selectedHostState) == null) -> {
                                     Text(
@@ -2549,7 +2563,7 @@ private fun NewSessionComposerBar(
                                             .padding(horizontal = 8.dp, vertical = 6.dp),
                                     )
                                 }
-                                form.composeKind == ComposeKind.Session && noAgent -> {
+                                noAgent -> {
                                     Text(
                                         text = YuyuStrings.t("No agent"),
                                         style = YuyuType.buttonSmall,
@@ -2782,8 +2796,8 @@ private fun NewSessionModalSheets(
                     hostState = selectedHostState,
                     selectedAgentId = form.startAgent(selectedHostState),
                     agentNeedsChoice = form.agentNeedsChoice,
-                    roles = form.hostRoles,
-                    activeRoleRef = form.activeRole?.ref,
+                    roles = if (form.composeKind == ComposeKind.Session) form.hostRoles else emptyList(),
+                    activeRoleRef = if (form.composeKind == ComposeKind.Session) form.activeRole?.ref else null,
                     onSelectAgent = { form.selectAgent(it) },
                     onSelectRole = {
                         if (!form.agentNeedsChoice && (!form.agentUserSelected || form.startAgent(selectedHostState) != null)) {
