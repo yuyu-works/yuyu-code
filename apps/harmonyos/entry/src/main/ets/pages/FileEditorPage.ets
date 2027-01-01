@@ -51,6 +51,7 @@ import { DiffBlock } from '../components/DiffBlock';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { HostMarkdownText } from '../components/ArtifactLinkHosts';
 import { TurnDots } from '../components/TurnDots';
+import { minTouchRegion } from '../theme/TouchRegion';
 import { projectFilesText } from '../yuyu/YuyuProjectToolsText';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow, BackStep } from '../components/BackStep';
@@ -1085,6 +1086,8 @@ export struct FilePreviewPage {
   @State private exportPercent: number = -1;
   @State private exportBusy: boolean = false;
   @State private exportError: string = '';
+  private exportAction: 'share' | 'save' = 'save';
+  private exportOwner: () => boolean = (): boolean => false;
 
   aboutToAppear(): void {
     this.draft = fileDrafts(this.store).scope(this.hostId, this.projectPath).open(this.relativePath);
@@ -1198,10 +1201,13 @@ export struct FilePreviewPage {
     const path = this.relativePath;
     const exporter = this.exporter ?? new HostFileExport();
     this.exporter = exporter;
-    const current = (): boolean => this.exporter === exporter && draft.current() && this.hostId === host &&
-      this.projectPath === project && this.relativePath === path && this.content === content;
+    const sameFile = (): boolean => this.exporter === exporter && draft.current() && this.hostId === host &&
+      this.projectPath === project && this.relativePath === path;
+    const current = (): boolean => sameFile() && this.content === content;
     this.exportBusy = true;
     this.exportError = '';
+    this.exportAction = action;
+    this.exportOwner = sameFile;
     try {
       const guard = this.store.hostWriteGuard(host);
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -1224,6 +1230,15 @@ export struct FilePreviewPage {
         this.exportPercent = -1;
       }
     }
+  }
+
+  // The preview may have read the changed file again since, so only the file has to be the same.
+  private canRetryExport(): boolean {
+    return this.exportError === 'fileChanged' && this.store.hostOnline(this.hostId) && this.canExport() && this.exportOwner();
+  }
+
+  private retryExport(): void {
+    if (this.canRetryExport()) void this.exportFile(this.exportAction);
   }
 
   private localDrafts(): FileDraftItem[] {
@@ -1572,8 +1587,16 @@ export struct FilePreviewPage {
                 .backgroundColor(this.palette.controlTint).onClick((): void => this.exporter?.cancel());
             }.width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
           } else if (this.exportError) {
-            Text(fileExportError(this.language, this.exportError))
-              .fontColor(this.palette.dangerStrong).fontSize(14).width('100%').padding(12);
+            Row({ space: 12 }) {
+              Text(fileExportError(this.language, this.exportError))
+                .fontColor(this.palette.dangerStrong).fontSize(14).layoutWeight(1);
+              if (this.canRetryExport()) {
+                Button(projectFilesText(this.language).retry).constraintSize({ minHeight: 36 })
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 }).responseRegion(minTouchRegion(36))
+                  .fontSize(14).fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+                  .onClick((): void => this.retryExport());
+              }
+            }.width('100%').padding(12);
           }
           if (this.changedOnHost) {
             Text(projectFilesText(this.language).changedOnHost).fontSize(12.5).fontColor(this.palette.warning);
