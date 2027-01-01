@@ -468,7 +468,7 @@ export struct YuyuOverviewDetailPage {
             this.Label(() => overviewStatus(this.item, this.w()) + ' · ' + formatRelativeTimestamp(this.item.updatedAt, this.language));
             if (this.item.request) {
               this.ButtonLabel(() => this.w().review + ' · ' + this.item.request!.title,
-                () => this.onOpenRequest(this.item.hostId, this.item.request!.id));
+                () => this.onOpenRequest(this.item.request!.hostId, this.item.request!.id));
             } else if (this.item.handOff) {
               this.ButtonLabel(() => this.w().review + ' · ' + this.item.handOff!.title,
                 () => this.onOpenInbox(this.item.hostId, this.item.handOff!.id));
