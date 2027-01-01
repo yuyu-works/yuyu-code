@@ -337,6 +337,29 @@ import Testing
     #expect(screen.send(.buttons([], at: 2.7)) == [up])
   }
 
+  /// UIKit can go on counting after the timeout, or start again at one.
+  @Test(arguments: [1, 2], [true, false])
+  func twoShortClicksAfterATimedOutPressMakeALegacyDoubleClick(timedOut: Int, startsAgain: Bool) {
+    var screen = Screen(countsClicks: false)
+    var time = 1.0
+    let up = Event.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5)
+    let double = Event.mouseButton(button: .left, action: .doubleClick, x: 0.5, y: 0.5)
+    func press(_ taps: Int, for held: TimeInterval = 0.05) -> [Event] {
+      let down = screen.send(.buttons([.left], taps: taps, at: time))
+      #expect(down == [.mouseButton(button: .left, action: .down, x: 0.5, y: 0.5)])
+      let release = screen.send(.buttons([], at: time + held))
+      time += held + 0.05
+      return release
+    }
+    // The first two pairs are ordinary double clicks, with a single one between them.
+    #expect([1, 2, 3, 4].map { press($0) } == [[up], [up, double], [up], [up, double]])
+    time += 2
+    if timedOut == 2 { #expect(press(1) == [up]) }
+    #expect(press(timedOut, for: RemoteDesktopTrackpadTouch.tapTime + 0.1) == [up])
+    let next = startsAgain ? 1 : timedOut + 1
+    #expect((next..<next + 4).map { press($0) } == [[up], [up, double], [up], [up, double]])
+  }
+
   @Test func legacyMacAddsDoubleClickOnlyAfterAnEvenUndraggedRelease() {
     let down = Event.mouseButton(button: .left, action: .down, x: 0.5, y: 0.5)
     let up = Event.mouseButton(button: .left, action: .up, x: 0.5, y: 0.5)
