@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -73,6 +74,21 @@ class RemoteDesktopShortcutMakerTest {
 
     private fun externalKeyDown(keyCode: Int, metaState: Int = 0): KeyEvent =
         externalKeyEvent(KeyEvent.ACTION_DOWN, keyCode, metaState)
+
+    private fun assertNotClipped(label: String, layout: TextLayoutResult) {
+        val bottom = layout.getLineBottom(layout.lineCount - 1)
+        assertTrue(
+            "$label clipped vertically: height=${layout.size.height} bottom=$bottom",
+            layout.size.height + 1 >= bottom,
+        )
+        for (line in 0 until layout.lineCount) {
+            val lineWidth = layout.getLineRight(line) - layout.getLineLeft(line)
+            assertTrue(
+                "$label line $line clipped horizontally: lineWidth=$lineWidth width=${layout.size.width}",
+                lineWidth <= layout.size.width + 1,
+            )
+        }
+    }
 
     @Test
     fun tappingModifiersAndThreeTabsBuildsCombosAutoNamesAndRespectsManualEdits() {
@@ -679,7 +695,7 @@ class RemoteDesktopShortcutMakerTest {
 
             val ctrlShiftK = layouts.single { it.layoutInput.text.text.replace("\n", "") == "Ctrl+Shift+K" }
             assertTrue("Ctrl+Shift+K lines=${ctrlShiftK.lineCount}", ctrlShiftK.lineCount in 1..2)
-            assertFalse("Ctrl+Shift+K overflowed", ctrlShiftK.hasVisualOverflow)
+            assertNotClipped("Ctrl+Shift+K", ctrlShiftK)
             assertTrue("Ctrl+Shift+K width=${ctrlShiftK.size.width}", ctrlShiftK.size.width <= 58)
             for (line in 0 until ctrlShiftK.lineCount) {
                 assertFalse("Ctrl+Shift+K line $line ellipsized", ctrlShiftK.isLineEllipsized(line))
@@ -687,7 +703,7 @@ class RemoteDesktopShortcutMakerTest {
 
             val ctrlAltShiftK = layouts.single { it.layoutInput.text.text.replace("\n", "") == "Ctrl+Alt+Shift+K" }
             assertTrue("Ctrl+Alt+Shift+K lines=${ctrlAltShiftK.lineCount}", ctrlAltShiftK.lineCount in 1..2)
-            assertFalse("Ctrl+Alt+Shift+K overflowed", ctrlAltShiftK.hasVisualOverflow)
+            assertNotClipped("Ctrl+Alt+Shift+K", ctrlAltShiftK)
             assertTrue("Ctrl+Alt+Shift+K width=${ctrlAltShiftK.size.width}", ctrlAltShiftK.size.width <= 58)
             assertTrue(
                 "Ctrl+Alt+Shift+K fontSize=${ctrlAltShiftK.layoutInput.style.fontSize.value}",
@@ -697,6 +713,7 @@ class RemoteDesktopShortcutMakerTest {
             val macEsc = layouts.single { it.layoutInput.text.text == "Esc" }
             assertTrue("Mac Esc row width=$macEscRowWidth", macEscRowWidth in 1..58)
             assertEquals(1, macEsc.lineCount)
+            assertNotClipped("Mac Esc", macEsc)
             assertFalse("Mac Esc ellipsized", macEsc.isLineEllipsized(0))
             assertTrue(
                 "Mac Esc fontSize=${macEsc.layoutInput.style.fontSize.value}",
@@ -705,7 +722,7 @@ class RemoteDesktopShortcutMakerTest {
 
             val capture = layouts.single { it.layoutInput.text.text == "Capture a selection" }
             assertTrue("Capture lines=${capture.lineCount}", capture.lineCount <= 3)
-            assertFalse("Capture overflowed", capture.hasVisualOverflow)
+            assertNotClipped("Capture a selection", capture)
             for (line in 0 until capture.lineCount) {
                 assertFalse("Capture line $line ellipsized", capture.isLineEllipsized(line))
             }
@@ -790,6 +807,7 @@ class RemoteDesktopShortcutMakerTest {
             assertTrue("Mac 4-mod width=$macFourWidth", macFourWidth in 1..58)
             val macK = layouts.single { it.layoutInput.text.text == "K" }
             assertEquals(1, macK.lineCount)
+            assertNotClipped("Mac K", macK)
             assertFalse("Mac K ellipsized", macK.isLineEllipsized(0))
             assertTrue(
                 "Mac K fontSize=${macK.layoutInput.style.fontSize.value}",
@@ -802,6 +820,7 @@ class RemoteDesktopShortcutMakerTest {
             assertTrue("Mac stacked width=$macStackedWidth", macStackedWidth in 1..58)
             val macSpace = layouts.single { it.layoutInput.text.text == YuyuStrings.t("Space") }
             assertEquals(1, macSpace.lineCount)
+            assertNotClipped("Mac Space", macSpace)
             assertFalse("Mac Space ellipsized", macSpace.isLineEllipsized(0))
             assertTrue(
                 "Mac Space fontSize=${macSpace.layoutInput.style.fontSize.value}",
