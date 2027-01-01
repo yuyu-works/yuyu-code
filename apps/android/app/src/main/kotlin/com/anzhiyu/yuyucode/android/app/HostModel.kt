@@ -3624,6 +3624,7 @@ class HostModel(
                     changed = delta.changed,
                     removed = delta.removed,
                     clearPreparedOnFull = !keepPrepared,
+                    unread = delta.unread,
                 )
                 if (!delta.full && delta.removed.isNotEmpty()) {
                     var shownChanged = false
@@ -3664,7 +3665,7 @@ class HostModel(
                 }
             }
             is SessionsFetchResult.Legacy -> {
-                hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared)
+                hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared, unread = result.data.unread)
                 replayConcurrentSessionEvents(
                     concurrentEvents = concurrentEvents,
                     deltaRev = null,
