@@ -17381,6 +17381,117 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it.each(['default', 'picked', 'picked all', 'copy', 'late event'] as const)(
+      'keeps a disabled skill on same-version reinstall without offering removal (%s)',
+      async (mode) => {
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const { installSkill } = await import('@renderer/features/marketplace/actions')
+        const fresh: typeof notesSkill = {
+          ...notesSkill,
+          id: 'github:example/notes',
+          source: 'github',
+          origin: 'https://github.com/example/notes',
+          version: 'abc123',
+          on: true,
+          agents: 'all',
+        }
+        const kept: typeof notesSkill = {
+          ...fresh,
+          description: 'Before reinstall',
+          on: false,
+          agents: ['codex'],
+          projects: { mode: 'only', paths: ['/work'] },
+        }
+        const remote = mode === 'late event'
+        const scope = { ...LOCAL_SCOPE, hostId: remote ? 'other' : null }
+        const settings = scope.useSettingsStore.getState().settings
+        const marketplace = { ...settings.marketplace, skills: [kept] }
+        const update = vi.fn().mockResolvedValue(undefined)
+        scope.useSettingsStore.setState({
+          settings: remote ? settings : { ...settings, marketplace },
+          update,
+        })
+        if (remote) {
+          Object.assign(window.kettu, { hosts: { request: async () => ({ marketplace }) } })
+        }
+        hostMock.mockResolvedValue(fresh)
+        const picked = mode === 'picked' || mode === 'picked all'
+        const agents: typeof kept.agents =
+          mode === 'picked' || mode === 'copy' ? ['claude-code'] : 'all'
+        const installed = await installSkill(
+          scope,
+          { kind: 'github', url: kept.origin },
+          agents,
+          kept.origin,
+          { agentsPicked: picked },
+        )
+        expect(installed).toBe(true)
+        const entry = {
+          ...kept,
+          description: fresh.description,
+          agents: picked ? agents : kept.agents,
+        }
+        expect.soft(update).toHaveBeenCalledExactlyOnceWith({
+          marketplace: { skillsEdit: { put: [entry] } },
+        })
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const notice = toastMock.mock.calls[0]![2]
+        expect(notice.tone).toBe('success')
+        expect(notice.secondaryAction).toBeUndefined()
+      },
+    )
+
+    it.each([false, true])(
+      'offers to turn on a reinstalled skill only when it is off (on: %s)',
+      async (on) => {
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const { applyListEdit } = await import('@shared/settings')
+        const { applyLanguage, i18n } = await import('@renderer/lib/i18n')
+        const { installSkill, keptSkills } = await import('@renderer/features/marketplace/actions')
+        const { readyWho } = await import('@renderer/features/marketplace/ready')
+        await applyLanguage('zh-CN')
+        const t = i18n.getFixedT(null, 'marketplace')
+        const kept: typeof notesSkill = {
+          ...notesSkill,
+          id: 'github:example/notes',
+          source: 'github',
+          origin: 'https://github.com/example/notes',
+          version: 'abc123',
+          projects: { mode: 'only', paths: ['/work'] },
+          on,
+        }
+        const { useSettingsStore } = LOCAL_SCOPE
+        const { settings } = useSettingsStore.getState()
+        useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...settings.marketplace, skills: [kept] } },
+          async update({ marketplace }) {
+            const skills = applyListEdit(keptSkills(LOCAL_SCOPE), marketplace!.skillsEdit!)
+            useSettingsStore.setState({
+              settings: { ...settings, marketplace: { ...settings.marketplace, skills } },
+            })
+          },
+        })
+        hostMock.mockResolvedValueOnce({ ...kept, projects: undefined, agents: 'all', on: true })
+        const source = { kind: 'github' as const, url: kept.origin }
+        expect(await installSkill(LOCAL_SCOPE, source, 'all', kept.origin)).toBe(true)
+        expect(keptSkills(LOCAL_SCOPE)).toEqual([kept])
+        expect(toastMock).toHaveBeenCalledTimes(1)
+        const [title, action, notice] = toastMock.mock.calls[0]!
+        expect(title).toBe(t('market.get.installed', { name: kept.displayName }))
+        expect(notice.secondaryAction).toBeUndefined()
+        if (on) {
+          expect(notice.description).toBe(readyWho(null, kept.agents))
+          expect(action.label).toBe(t('market.get.tryIt'))
+          return
+        }
+        expect.soft(notice.description).toBe('已停用')
+        expect(action.label).toBe('启用')
+        action.onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(keptSkills(LOCAL_SCOPE)).toEqual([{ ...kept, on: true }])
+      },
+    )
+
     async function botWithTool(
       item: import('@shared/bot-tools').BotToolItem,
       writes: string[],
@@ -17415,7 +17526,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       return () => useBotsStore.getState().byId[bot.id]!
     }
 
-    it.each(['restored', 'fails', 'added again'] as const)(
+    it.each(['restored', 'fails', 'added again', 'already back'] as const)(
       'restores a disabled Bot skill without changing its agents (%s)',
       async (outcome) => {
         const fail = outcome === 'fails'
@@ -17458,8 +17569,20 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await removeSkill(LOCAL_SCOPE, notesSkill.id)
         expect(keptSkills(LOCAL_SCOPE)).toEqual([])
         expect(bot().ownTools).toEqual([])
+        if (outcome === 'already back') {
+          await useSettingsStore
+            .getState()
+            .update({ marketplace: { skillsEdit: { put: [notesSkill] } } })
+        }
         toastMock.mock.calls[0]![1].onClick()
         await vi.advanceTimersByTimeAsync(0)
+        if (outcome === 'already back') {
+          expect.soft(writes).toEqual([])
+          expect.soft(bot().ownTools).toEqual([])
+          expect(keptSkills(LOCAL_SCOPE)).toEqual([notesSkill])
+          expect(toastMock.mock.calls[1]![2].tone).toBe('warning')
+          return
+        }
         expect.soft(bot().ownTools).toEqual([item])
         if (outcome === 'added again') {
           expect(writes).toEqual(['bot'])

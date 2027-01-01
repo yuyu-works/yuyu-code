@@ -9,6 +9,38 @@ class PhoneReportComputerTest {
     private fun chosen(vararg online: Pair<String, Int>, picked: String? = null, filter: String? = null) =
         reportComputer(online.toList(), picked, filter) { it.first }
 
+    private fun logs(vararg online: String, picked: String?, attach: Boolean = true) =
+        reportLogComputer(online.toList(), picked, attach) { it }
+
+    @Test
+    fun `turning on logs keeps the computer shown at the time`() {
+        val picked = chosen("a" to 1, "b" to 1, filter = "b")?.first
+        assertEquals("b", logs("a", "b", picked = picked))
+    }
+
+    @Test
+    fun `an offline pick never switches the upload to another online computer`() {
+        assertNull(logs("a", picked = "b"))
+        assertNull(logs("a", picked = null))
+    }
+
+    @Test
+    fun `there is no upload target when every computer is offline`() {
+        assertNull(logs(picked = "b"))
+    }
+
+    @Test
+    fun `turning off logs ignores even an online pick`() {
+        assertNull(logs("a", "b", picked = "b", attach = false))
+    }
+
+    @Test
+    fun `a new pick survives the previous computer coming back`() {
+        assertNull(logs("a", picked = "b"))
+        assertEquals("a", logs("a", picked = "a"))
+        assertEquals("a", logs("b", "a", picked = "a"))
+    }
+
     @Test
     fun `the picked computer stays through status updates and comes back after it was offline`() {
         assertEquals("b" to 1, chosen("a" to 1, "b" to 1, picked = "b"))
