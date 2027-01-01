@@ -799,6 +799,7 @@ final class HostModel: Identifiable {
     genUiDrafts.removeSessions(sessionIds, hostId: id)
     for sessionId in sessionIds {
       discardWorkflowNote("overview/session/\(sessionId)")
+      discardWorkflowNote("sub-session/\(sessionId)")
       if let draft = drafts?.draft(sessionId, on: id) { client.pictures.removed(draft: draft) }
       drafts?.remove(sessionId, on: id)
     }

@@ -145,4 +145,17 @@ struct AppActionBoundaryTests {
     let scope = try source("Usage/UsageModel", from: "let scopeChanged =", to: "if (switched || scopeChanged)")
     #expect(scope.contains(#"Set(self.hosts.map(\.id)) != Set(hosts.map(\.id))"#))
   }
+
+  @Test func newSubSessionPersistsTextPerParentAndClearsOnlyWhenUnchanged() throws {
+    let header = try source("Session/NewSubSessionPage", from: "struct NewSubSessionPage:", to: "var body: some View")
+    #expect(!header.contains("@State private var prompt"))
+    #expect(header.contains(#"host.workflowNote("sub-session/\(parentId)")"#))
+    let composer = try source("Session/NewSubSessionPage", from: "private var composer:", to: "controls")
+    #expect(composer.contains("Binding(get: { note.text }, set: { note.text = $0 })"))
+    let start = try source("Session/NewSubSessionPage", from: "private func start()", to: "catch {")
+    #expect(start.contains("let sentRaw = note.text"))
+    #expect(start.contains(#"if note.text == sentRaw { note.text = "" }"#))
+    let discard = try source("App/HostModel", from: "private func discardDrafts(", to: "/// The file's unsaved edits")
+    #expect(discard.contains(#"discardWorkflowNote("sub-session/\(sessionId)")"#))
+  }
 }
