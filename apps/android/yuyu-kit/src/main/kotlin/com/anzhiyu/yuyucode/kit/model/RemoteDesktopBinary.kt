@@ -1533,6 +1533,7 @@ class RemoteDesktopBinarySession internal constructor(
         stream: MuxStream, routeKind: RemoteDesktopRouteKind, waiting: Job, clipboard: Boolean,
     ) {
         val decoder = RemoteDesktopControlDecoder()
+        var cursorImages = false
         for (event in stream.events) {
             if (isClosed) return
             when (event) {
@@ -1555,7 +1556,16 @@ class RemoteDesktopBinarySession internal constructor(
                     }
                     stream.consume(event.data.size)
                     for (json in messages) {
-                        val msg = RemoteDesktopHostToViewerControl.fromJson(json) ?: continue
+                        if (!cursorImages && json.str("type") == "cursor.image") continue
+                        val parsed = RemoteDesktopHostToViewerControl.fromJson(json) ?: continue
+                        val msg = if (!cursorImages &&
+                            parsed is RemoteDesktopHostToViewerControl.CursorState &&
+                            parsed.cursor.image != null
+                        ) {
+                            parsed.copy(cursor = parsed.cursor.copy(image = null))
+                        } else {
+                            parsed
+                        }
                         val event = RemoteDesktopBinaryInbound.Control(msg, viewerId)
                         if (msg is RemoteDesktopHostToViewerControl.SessionClosed) return closeWithEvent(event)
                         synchronized(lock) {
@@ -1563,6 +1573,7 @@ class RemoteDesktopBinarySession internal constructor(
                             if (media?.receive(json, msg) == false) return@synchronized
                             if (media?.retiredVideo == true) refreshVideoLocked()
                             if (msg is RemoteDesktopHostToViewerControl.SessionReady && msg.viewerId == viewerId) {
+                                cursorImages = REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY in msg.capabilities
                                 audioAllowed = "audio.listen" in msg.capabilities
                                 imagesAllowed = clipboard && msg.clipboard && json["clipboard"] == JsonPrimitive(true) &&
                                     "clipboard.image" in msg.capabilities
@@ -1730,6 +1741,7 @@ class RemoteDesktopBinarySession internal constructor(
             params.mapPrimaryModifier?.let { map["mapPrimaryModifier"] = JsonPrimitive(it) }
             params.localCursor?.let { map["localCursor"] = JsonPrimitive(it) }
             if (params.clipboard) map["clipboard"] = JsonPrimitive(true)
+            map["cursorImages"] = JsonPrimitive(true)
             return JsonObject(map)
         }
 
