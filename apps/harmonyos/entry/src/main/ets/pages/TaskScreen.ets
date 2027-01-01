@@ -2,10 +2,11 @@
 // cards or as a chart, and over them what waits for the user or a line to the step at work.
 
 import {
-  actionableTaskNeeds, taskRetryIdentity, archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, stepNoteSent, workflowLocaleName,
+  actionableTaskNeeds, taskRetryIdentity, archivedRoot, currentWorkflowStep, phoneStepPick, saveStepNote, stepNoteKey, stepNoteSent, stepSessionHost, stepSessionKey, workflowLocaleName,
   workflowNoteSession, workflowSourceId, workflowStepDisplayName, DockPlace, effectiveSessionPinScope,
 } from '@yuyu/kit';
 import type {
+  HostSummary,
   RoundView,
   SessionSummary,
   StepPick,
@@ -24,7 +25,7 @@ import type { TaskUpdatePatch } from '../state/LiveSessions';
 import { mayHaveArrived } from '../state/PendingSend';
 import { WorkflowStepOver } from '../state/WorkflowNote';
 import type { WorkflowNote } from '../state/WorkflowNote';
-import { taskReadFailed } from '../yuyu/YuyuWorkflowText';
+import { targetComputerNotPairedText, taskReadFailed } from '../yuyu/YuyuWorkflowText';
 import { taskWorktreeQuestion } from '../state/WorktreeQuestions';
 import { BarSize, Motion } from '../theme/Metrics';
 import type { ThemePalette } from '../theme/Palette';
@@ -573,9 +574,18 @@ export struct TaskScreen {
   }
 
   private openSession(id: string): void {
-    const full = id.startsWith(this.hostId + '/') ? id : this.hostId + '/' + id;
-    if (full === this.sourceId()) this.goAcross();
-    else this.onOpenSession(full);
+    if (id.length === 0) return;
+    const full = stepSessionKey(this.hostId, id);
+    if (full === this.sourceId()) {
+      this.goAcross();
+      return;
+    }
+    const targetHost = stepSessionHost(this.hostId, full);
+    if (!this.store.hosts.some((host: HostSummary): boolean => host.id === targetHost)) {
+      this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+      return;
+    }
+    this.onOpenSession(full);
   }
 
   private openDocument(artifactId: string, version: number, title: string, reviewRoundId: string = ''): void {

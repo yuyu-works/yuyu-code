@@ -7,7 +7,7 @@ import { buildSessionsSnapshotParams } from './SwarmProtocol';
 import { withRoutineRuns } from './RoutineProtocol';
 import {
   activeWorkflow, canStopWorkflowImmediately, retargetPendingShareAfterSend, sameShareImportSnapshot,
-  clearAllGenUiDrafts, clearGenUiDraftsForHost, clearGenUiDraftsForSession, workflowNoteSession,
+  clearAllGenUiDrafts, clearGenUiDraftsForHost, clearGenUiDraftsForSession, stepSessionHost, stepSessionKey, workflowNoteSession,
 } from '@yuyu/kit';
 import type { ShareImportSnapshot, TaskExtendLimit } from '@yuyu/kit';
 import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
@@ -3019,7 +3019,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     // The sessions of a task's steps are read one task at a time.
     const listed = this.findSession(place.sessionId) !== undefined;
     if (!listed && this.tasks.some((task: TaskSummary): boolean => task.steps.some((step: TaskStepSummary): boolean =>
-      `${task.hostId}/${step.sessionId ?? ''}` === place.sessionId))) return false;
+      step.sessionId !== undefined && step.sessionId.length > 0 &&
+      stepSessionKey(task.hostId, step.sessionId) === place.sessionId))) return false;
     if (!items.some((item: NeedItem): boolean => item.sessionId === place.sessionId)) return true;
     const asks = this.pendingAsksBySession[place.sessionId];
     return asks !== undefined && !asks.loading && asks.failure === undefined;
@@ -3194,7 +3195,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     for (const task of this.tasks) {
       if (task.archivedAt !== undefined) archivedTasks.add(task.hostId + '/' + task.id);
       for (const step of task.steps ?? []) {
-        for (const sid of taskStepSessions(step)) bySession.set(task.hostId + '/' + sid, task.id);
+        for (const sid of taskStepSessions(step)) {
+          if (!sid.includes('/')) bySession.set(task.hostId + '/' + sid, task.id);
+        }
       }
     }
     const now = Date.now();
@@ -5482,14 +5485,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!session || session.origin !== 'task' || session.task !== undefined) return;
     const task = tasks.find((t: TaskSummary): boolean => t.hostId === session.hostId && t.archivedAt === undefined &&
       t.steps.some((step: TaskStepSummary): boolean => step.sessionId !== undefined &&
-        t.hostId + '/' + step.sessionId === session.id));
+        step.sessionId.length > 0 && stepSessionKey(t.hostId, step.sessionId) === session.id));
     if (task) void this.loadTaskSessions(task.hostId, task.id);
   }
 
   private hasMissingTaskSessions(hostId: string, task: TaskSummary): boolean {
     for (let i = 0; i < task.steps.length; i++) {
       const sid = task.steps[i].sessionId;
-      if (sid !== undefined && sid.length > 0 && this.findSession(`${hostId}/${sid}`) === undefined) {
+      if (sid !== undefined && sid.length > 0 && !sid.includes('/') && this.findSession(`${hostId}/${sid}`) === undefined) {
         return true;
       }
     }

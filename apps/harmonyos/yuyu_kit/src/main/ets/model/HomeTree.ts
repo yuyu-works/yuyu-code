@@ -3,7 +3,7 @@
 import type { Project, SessionSummary } from './DomainModels';
 import type { PinScope } from './PinModels';
 import type { TaskStepSummary, TaskSummary } from './WorkflowModels';
-import { hasActiveTaskError, hasOwnBlockingTaskNeed, startedTaskSteps, taskStepSessions } from './WorkflowModels';
+import { hasActiveTaskError, hasOwnBlockingTaskNeed, startedTaskSteps, stepSessionKey, taskStepSessions } from './WorkflowModels';
 import { WorkflowSources } from './WorkflowReturn';
 
 export type HomeGroupKind = 'needs_you' | 'running' | 'recent';
@@ -72,11 +72,6 @@ function rawSessionId(session: SessionSummary): string {
 function rawParentId(session: SessionSummary): string | undefined {
   if (session.parentId === undefined || session.parentId.length === 0) return undefined;
   return stripHostPrefix(session.hostId, session.parentId);
-}
-
-function fullSessionId(hostId: string, rawId: string): string {
-  const prefix = hostId + '/';
-  return rawId.startsWith(prefix) ? rawId : prefix + rawId;
 }
 
 function sessionWaits(s: SessionSummary): boolean {
@@ -325,7 +320,7 @@ function makeStepChild(
   const waits = (session !== undefined && sessionWaits(session)) || subagents.some(sessionWaits);
   const running = (step.state === 'running' && step.heldByUser === undefined) || subagents.some(sessionWorking);
   const sid = step.sessionId !== undefined && step.sessionId.length > 0
-    ? fullSessionId(hostId, step.sessionId)
+    ? stepSessionKey(hostId, step.sessionId)
     : undefined;
   return {
     kind: 'step',

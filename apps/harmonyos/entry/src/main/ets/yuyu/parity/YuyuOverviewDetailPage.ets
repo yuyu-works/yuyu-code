@@ -1,7 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
-import { OverviewBucket, overviewDocumentExcerpt, rawSessionIdOf } from '@yuyu/kit';
+import { OverviewBucket, overviewDocumentExcerpt, stepSessionHost, stepSessionKey } from '@yuyu/kit';
 import type {
-  ArtifactSummary, HandedDocument, PlanStep, RoundView, SessionOutputArtifact, SessionOutputs, SessionSummary,
+  ArtifactSummary, HandedDocument, HostSummary, PlanStep, RoundView, SessionOutputArtifact, SessionOutputs, SessionSummary,
   TaskDeliverable, TaskStepSummary, TaskViewSummary,
 } from '@yuyu/kit';
 import { PinPlaceSheet } from '../../components/PinPlaceSheet';
@@ -22,6 +22,7 @@ import type { OverviewAction } from './YuyuOverviewActions';
 import { YuyuOverviewFlowViews } from './YuyuOverviewFlowViews';
 import { overviewBotTarget, overviewStatus, overviewStepName, overviewStepState } from './YuyuOverviewStore';
 import type { OverviewWorkItem } from './YuyuOverviewStore';
+import { targetComputerNotPairedText } from '../YuyuWorkflowText';
 import { overviewCount, overviewWords } from './YuyuOverviewText';
 import { routineAgentLabel } from './YuyuRoutineCardParts';
 import type { OverviewWords } from './YuyuOverviewText';
@@ -231,7 +232,13 @@ export struct YuyuOverviewDetailPage {
 
   private openSession(id: string): void {
     if (!id) return;
-    this.onOpenSession(this.item.hostId + '/' + rawSessionIdOf(id));
+    const full = stepSessionKey(this.item.hostId, id);
+    const targetHost = stepSessionHost(this.item.hostId, full);
+    if (targetHost !== this.item.hostId && !this.store.hosts.some((host: HostSummary): boolean => host.id === targetHost)) {
+      this.store.showToast(targetComputerNotPairedText(this.language), '', undefined, 'alert');
+      return;
+    }
+    this.onOpenSession(full);
   }
 
   private openDocument(doc: HandedDocument): void {

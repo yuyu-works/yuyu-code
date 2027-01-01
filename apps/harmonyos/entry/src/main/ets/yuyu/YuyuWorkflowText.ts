@@ -119,6 +119,12 @@ export function workflowsReadFailed(language: string): string {
   return language.startsWith('zh') ? '未能读取工作流' : "Couldn't load workflows";
 }
 
+export function targetComputerNotPairedText(language: string): string {
+  return language.toLowerCase().startsWith('zh')
+    ? '目标电脑尚未与此设备配对。'
+    : 'Target computer is not paired on this device.';
+}
+
 export function workflowUsage(language: string, count: number, enabled: boolean): string {
   const zh = language.startsWith('zh');
   if (!enabled) return zh ? '已关闭' : 'Off';

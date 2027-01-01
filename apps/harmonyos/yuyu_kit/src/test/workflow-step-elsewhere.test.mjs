@@ -196,3 +196,144 @@ test('resolveStepHeldByUser and workflowNoteSession distinguish remote steps sha
   }, 'mac', 'Studio Mac');
   assert.equal(workflowNoteSession(localOnly), undefined);
 });
+
+import { buildHomeGroups } from '../main/ets/model/HomeTree.ts';
+import { workflowPastRounds, workflowStepSession } from '../../../entry/src/main/ets/yuyu/YuyuWorkflowPage.ts';
+import { homeNested } from '../../../entry/src/main/ets/yuyu/parity/YuyuHomeModel.ts';
+
+test('HomeTree keeps local sessions with the same bare id visible and qualifies remote step rows', () => {
+  const sameBareLocal = {
+    id: 'mac/s1',
+    hostId: 'mac',
+    hostName: 'Studio Mac',
+    title: 'My own chat on Mac',
+    origin: 'user',
+    agentId: 'codex',
+    agentName: 'Codex',
+    projectPath: '/repo/app',
+    projectName: 'app',
+    status: 'idle',
+    phase: 'idle',
+    pendingRequestCount: 0,
+    unread: false,
+    createdAt: 50,
+    updatedAt: 150,
+  };
+  const localChildOfStep = {
+    id: 'mac/sub-1',
+    hostId: 'mac',
+    hostName: 'Studio Mac',
+    title: 'Sub of local step',
+    origin: 'user',
+    parentId: 'mac/s2',
+    agentId: 'codex',
+    agentName: 'Codex',
+    projectPath: '/repo/app',
+    projectName: 'app',
+    status: 'idle',
+    phase: 'idle',
+    pendingRequestCount: 0,
+    unread: false,
+    createdAt: 110,
+    updatedAt: 120,
+  };
+  const task = parseTaskSummary({
+    id: 'task-home',
+    projectPath: '/repo/app',
+    title: 'Deploy everywhere',
+    workflowId: 'wf-1',
+    workflowName: 'Ship',
+    status: 'running',
+    running: true,
+    createdAt: 100,
+    updatedAt: 200,
+    steps: [
+      {
+        id: 'local-step',
+        name: 'Prepare',
+        state: 'done',
+        rounds: 1,
+        sessionId: 's2',
+        startedAt: 101,
+        roundSessions: [{ roundId: 'r1', n: 1, sessionId: 's2' }],
+      },
+      {
+        id: 'remote-step',
+        name: 'Compile on Linux',
+        state: 'running',
+        rounds: 1,
+        sessionId: 's1',
+        hostId: 'linux',
+        startedAt: 105,
+        roundSessions: [{ roundId: 'r2', n: 1, sessionId: 's1', hostId: 'linux' }],
+      },
+    ],
+  }, 'mac', 'Studio Mac');
+
+  const groups = buildHomeGroups([sameBareLocal, localChildOfStep], [task], [], 'mac');
+  const allNodes = groups.needsYou.concat(groups.running, groups.recent);
+
+  // Local session mac/s1 must NOT be hidden by remote step linux/s1.
+  assert.ok(allNodes.some(n => n.kind === 'session' && n.id === 'mac/s1'));
+  // Local child of local step s2 IS nested under the task, not top-level.
+  assert.equal(allNodes.some(n => n.kind === 'session' && n.id === 'mac/sub-1'), false);
+
+  const taskNode = allNodes.find(n => n.kind === 'task' && n.task?.id === 'task-home');
+  assert.ok(taskNode);
+  const remoteChild = taskNode.children.find(c => c.kind === 'step' && c.step?.id === 'remote-step');
+  const localChild = taskNode.children.find(c => c.kind === 'step' && c.step?.id === 'local-step');
+  assert.equal(remoteChild?.sessionId, 'linux/s1');
+  assert.equal(remoteChild?.session, undefined);
+  assert.equal(localChild?.sessionId, 'mac/s2');
+
+  // homeNested (YuyuHomeModel stepRow) keeps remote step sessionIds intact even without a HomeChild.
+  const nestedWithChild = homeNested({ key: 't', node: taskNode, kind: 'task', title: task.title, hostId: 'mac', running: true, waiting: false });
+  assert.equal(nestedWithChild.find(r => r.key === 'step:remote-step')?.sessionId, 'linux/s1');
+  assert.equal(nestedWithChild.find(r => r.key === 'step:local-step')?.sessionId, 'mac/s2');
+
+  const nestedFallback = homeNested({
+    key: 't-fallback',
+    node: { ...taskNode, children: [] },
+    kind: 'task',
+    title: task.title,
+    hostId: 'mac',
+    running: true,
+    waiting: false,
+  });
+  assert.equal(nestedFallback.find(r => r.key === 'step:remote-step')?.sessionId, 'linux/s1');
+  assert.equal(nestedFallback.find(r => r.key === 'step:local-step')?.sessionId, 'mac/s2');
+});
+
+test('workflowStepSession and workflowPastRounds keep remote host prefixes across current and prior rounds', () => {
+  const view = parseTaskView({
+    id: 'task-page',
+    projectPath: '/repo/app',
+    title: 'Ship',
+    workflowId: 'wf-1',
+    workflowName: 'Ship',
+    status: 'running',
+    running: true,
+    createdAt: 100,
+    updatedAt: 200,
+    from: { sessionId: 's1' },
+    steps: [
+      { id: 'build', name: 'Build', state: 'running', rounds: 2, sessionId: 's1', hostId: 'linux' },
+      { id: 'local', name: 'Local', state: 'done', rounds: 1, sessionId: 's2' },
+      { id: 'empty', name: 'Empty', state: 'waiting', rounds: 0 },
+    ],
+    rounds: [
+      { id: 'r1', stepId: 'build', n: 1, state: 'done', sessionId: 'r-old', hostId: 'linux', queuedAt: 101, startedAt: 101, endedAt: 110, asking: false },
+      { id: 'r2', stepId: 'build', n: 2, state: 'working', sessionId: 's1', hostId: 'linux', queuedAt: 120, startedAt: 120, asking: false },
+      { id: 'r3', stepId: 'local', n: 1, state: 'done', sessionId: 's2', queuedAt: 130, asking: false },
+    ],
+    needs: [],
+  }, 'mac', 'Studio Mac');
+
+  assert.equal(workflowStepSession(view.summary, view, 'build'), 'linux/s1');
+  assert.equal(workflowStepSession(view.summary, view, 'local'), 'mac/s2');
+  assert.equal(workflowStepSession(view.summary, view, 'empty'), '');
+
+  const past = workflowPastRounds(view.summary, view, 'build', 'en');
+  assert.equal(past.length, 1);
+  assert.equal(past[0].sessionId, 'linux/r-old');
+});
