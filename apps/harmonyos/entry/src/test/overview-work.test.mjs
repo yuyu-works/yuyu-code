@@ -6,13 +6,15 @@ import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/
 import * as words from '../main/ets/yuyu/parity/YuyuOverviewText.ts';
 import { WorkflowNote, workflowNoteId } from '../main/ets/state/WorkflowNote.ts';
 import { sentMessage } from '../main/ets/state/PendingSend.ts';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 
 function fixture() {
   const actions = [];
   const toasts = [];
   const opened = [];
   const scope = {
-    ...kit, ...words, workflowNoteId, sentMessage,
+    ...kit, ...words, workflowNoteId, sentMessage, HostCallError, HostRequestNotStarted, isUnsentHostRequest, targetComputerNotPairedText,
     buildUnifiedReviewItems: store => store.needs.map(needItem => ({ needItem })),
     teamOverviewRows: () => [],
     securityLock: { isLocked: false, lockCount: 0, snapshot: () => ({ locked: false }) },
@@ -681,5 +683,52 @@ test('remote step and step-subagent requests on host B roll up to the owning tas
     const owner = kit.overviewWaitingKey('a', 'task', 't3');
     assert.equal(parents.get(kit.overviewWaitingKey('b', 'session', 's-remote')), owner);
     assert.equal(parents.get(kit.overviewWaitingKey('b', 'session', 'sub-1')), owner);
+  }
+});
+
+
+test('overview detail send distinguishes unpaired host, offline host, generic failure, and preserves pendingReply precedence', async () => {
+  for (const lang of ['en', 'zh-CN']) {
+    const w = words.overviewWords(lang);
+    const cases = [
+      { id: 't-unpaired-' + lang, err: new HostRequestNotStarted(targetComputerNotPairedText(lang)), expected: targetComputerNotPairedText(lang), pending: false },
+      { id: 't-offline-not-started-' + lang, err: new HostRequestNotStarted('offline'), expected: w.offline, pending: false },
+      { id: 't-offline-err-' + lang, err: new Error('offline'), expected: w.offline, pending: false },
+      { id: 't-offline-host-' + lang, err: new Error('Host is offline'), expected: w.offline, pending: false },
+      { id: 't-offline-rpc-' + lang, err: new HostCallError('host_offline', 'Computer offline'), expected: w.offline, pending: false },
+      { id: 't-generic-' + lang, err: new Error('boom'), expected: w.failed, pending: false },
+      { id: 't-pending-' + lang, err: new HostRequestNotStarted('offline'), expected: w.pendingReply, pending: true },
+    ];
+    for (const c of cases) {
+      const { store, view, toasts, scope } = fixture();
+      let unanswered = undefined;
+      const note = {
+        text: () => 'Please continue',
+        isSending: () => false,
+        unanswered: () => unanswered,
+        confirm: async () => {},
+        write: () => {},
+      };
+      store.workflowNote = () => note;
+      store.taskWriteGuard = () => () => true;
+      store.loadTaskView = async () => {};
+      store.taskViewFor = () => undefined;
+      store.tasks = [{
+        id: c.id, hostId: 'a', hostName: 'Mac', title: 'Deploy', workflowName: 'Deploy',
+        projectPath: '/repo', projectName: 'repo', status: 'running', running: true, needsYou: false,
+        unread: false, createdAt: 100, updatedAt: 500,
+        steps: [{ id: 'ship', name: 'Ship', state: 'running', rounds: 1, startedAt: 105, sessionId: 'b/s-remote' }],
+      }];
+      store.sendWorkflowNote = async () => {
+        if (c.pending) unanswered = { requestId: 'req-1' };
+        throw c.err;
+      };
+      const item = view().active.find(row => row.task?.id === c.id);
+      assert.ok(item, c.id);
+      const page = open(scope.YuyuOverviewDetailPage, { store, item, palette: {}, language: lang });
+      await page.send();
+      assert.equal(toasts.length, 1, c.id);
+      assert.equal(toasts[0][0], c.expected, c.id);
+    }
   }
 });
