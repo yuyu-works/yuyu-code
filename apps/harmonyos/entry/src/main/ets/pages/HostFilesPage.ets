@@ -49,6 +49,10 @@ function fileSize(size: number): string {
   return (size / 1048576).toFixed(1) + ' MB';
 }
 
+interface ErrorWithCode {
+  code?: string;
+}
+
 @Component
 export struct HostFilesPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
@@ -105,6 +109,10 @@ export struct HostFilesPage {
     this.draftRevision = this.store.fileDraftRevision;
     this.reviewOpen = false;
     this.reviewItems = [];
+    this.closeExports();
+    this.localError = '';
+    this.reading = false;
+    this.naming = false;
     this.files?.close();
     this.editing = false;
     this.selected = null;
@@ -225,7 +233,8 @@ export struct HostFilesPage {
   private async download(entry: HostFsEntry | null, action: HostFileAction | 'archive'): Promise<void> {
     const files = this.files;
     if (!files || files.busy || this.reading || !files.listed || !this.store.hostOnline(this.hostId)) return;
-    if (entry && (!files.entries.includes(entry) || !entry.readable || directory(entry) !== (action === 'archive'))) return;
+    if (entry && (!files.entries.includes(entry) || !entry.readable || directory(entry) !== (action === 'archive') ||
+      (action !== 'archive' && entry.targetKind === 'broken'))) return;
     const path = files.path;
     const exporter = this.exporter ?? new HostFileExport();
     this.exporter = exporter;
@@ -245,16 +254,22 @@ export struct HostFilesPage {
         const guard = this.store.hostWriteGuard(this.hostId);
         error = await exporter.run(context, entry.name, action, (): boolean => current() && guard(), progress,
           (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => files.download(entry, sink, task));
-        if (current() && (files.error === 'fileChanged' || files.error === 'timeout' ||
+        if (current() && !error && (files.error === 'fileChanged' || files.error === 'timeout' ||
           files.error === 'incomplete' || files.error === 'busy' || files.error === 'offline')) {
           this.retryAction = (): void => {
             if (current() && this.store.hostOnline(this.hostId)) void this.download(entry, action);
           };
         }
       }
-      if (current()) this.localError = error;
+      if (current()) {
+        if (error) this.retryAction = undefined;
+        this.localError = error;
+      }
     } catch {
-      if (current()) this.localError = 'offline';
+      if (current()) {
+        this.retryAction = undefined;
+        this.localError = 'offline';
+      }
     } finally {
       if (current()) {
         this.progressValue = -1;
@@ -280,13 +295,17 @@ export struct HostFilesPage {
     } catch (error) {
       if (files === this.files && files.entries.includes(entry)) {
         const msg = (error as Error).message;
+        const code = (error as ErrorWithCode).code;
         this.localError = msg;
-        if (msg !== 'readOnly' && msg !== 'forbidden' && msg !== 'not_found') {
+        if (msg !== 'readOnly' && msg !== 'forbidden' && msg !== 'not_found' &&
+          code !== 'forbidden' && code !== 'not_found') {
           this.retryAction = (): void => {
             if (files === this.files && files.entries.includes(entry) && this.store.hostOnline(this.hostId)) {
               void this.edit(entry);
             }
           };
+        } else {
+          this.retryAction = undefined;
         }
         this.reviewDraft(entry);
       }
@@ -373,6 +392,8 @@ export struct HostFilesPage {
   private submitName(): void {
     if (!this.naming || !this.canSubmitName()) return;
     this.naming = false;
+    this.localError = '';
+    this.retryAction = undefined;
     void this.model().name(this.selected, this.draft,
       (action: FileQuestion, path: string, reason?: string, items?: FileDraftItem[]): Promise<boolean> =>
         this.confirm(action, path, reason, items));
@@ -511,9 +532,14 @@ export struct HostFilesPage {
                 Text(fileSize(entry.size)).fontSize(12).fontColor(this.palette.ink3);
               }
             }.height(52).layoutWeight(1).onClick((): void => {
-              if (!entry.readable) this.localError = 'forbidden';
-              else if (directory(entry)) void this.model().list(entry.path);
-              else void this.download(entry, 'preview');
+              if (!entry.readable) {
+                this.localError = 'forbidden';
+                this.retryAction = undefined;
+              } else if (directory(entry)) {
+                void this.model().list(entry.path);
+              } else {
+                void this.download(entry, 'preview');
+              }
             });
             Row() { YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink2 }); }
               .width(44).height(52).justifyContent(FlexAlign.Center)

@@ -1383,3 +1383,121 @@ test('FilesPage and FilePreviewPage disable Retry buttons while offline', async 
     page.aboutToDisappear();
   }
 });
+
+
+test('tapping an unreadable host file after a failed download shows only forbidden with no Retry', async () => {
+  const pending = [];
+  let failOpen = false;
+  const fileIo = {
+    OpenMode: { CREATE: 1, WRITE_ONLY: 2 },
+    mkdir: async () => { if (failOpen) throw new Error('disk full'); },
+    open: async () => ({ fd: 3 }),
+    write: async (_, data) => data.byteLength,
+    fsync: async () => {},
+    close: async () => {},
+    stat: async () => ({ size: 0 }),
+    unlink: async () => {},
+    rmdir: async () => {},
+  };
+  const client = new HostSessions('mac', 'Mac', async (raw, upload, response, guard, mode, gate, chunk) => {
+    const { id, method } = JSON.parse(raw);
+    if (method === 'file.read') {
+      pending.push({ id, method, guard, mode, chunk });
+      return;
+    }
+    const result = method === 'fs.roots'
+      ? { home: '/p', sep: '/', roots: [] }
+      : {
+          path: '/p',
+          entries: [
+            { path: '/p/a.bin', name: 'a.bin', kind: 'file', size: 5, readable: true },
+            { path: '/p/secret.bin', name: 'secret.bin', kind: 'file', size: 5, readable: false },
+          ],
+        };
+    client.receive({ type: 'response', id, result });
+  }, () => {});
+  const store = {
+    requireHostClient: () => client,
+    hostConnectionGeneration: () => 1,
+    hostOnline: () => true,
+    onHostConnectionChange: () => () => {},
+    hostById: () => ({ platform: 'darwin' }),
+    projectsForHost: () => [],
+    hostWriteGuard: () => () => true,
+    textSizeIndex: 2,
+    fileDraftRevision: 1,
+  };
+  const platform = {
+    fileIo,
+    util: { generateRandomUUID: () => 'id' },
+    shareLocalDeliverables: async () => true,
+    saveLocalDeliverables: async () => true,
+    openLocalDeliverable: async () => {},
+  };
+  const { HostFilesPage } = load('pages/HostFilesPage.ets', {
+    ...kit, ...state, ...drafts, friendlyErrorWords, fileExportError, hostFilesCopy,
+    ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
+    ...load('state/HostFileTransfer.ets', { ...kit, ...state, ...platform, hostFilesCopy }),
+    scaledFont: n => n,
+    LazyForEach(source, draw) {
+      for (let i = 0; i < source.totalCount(); i++) draw(source.getData(i));
+    },
+  });
+  const page = open(HostFilesPage, {
+    hostId: 'mac', store, palette: {}, strings: { language: 'en' },
+    getUIContext: () => ({ getHostContext: () => ({ tempDir: '/temp' }) }),
+  });
+  await settle();
+
+  // 1. Download a.bin fails with timeout -> shows timeout error and Retry button.
+  controls(page).find(c => c.label.includes('a.bin')).press();
+  await settle();
+  assert.equal(pending.length, 1);
+  client.receive({ type: 'error', id: pending[0].id, error: { code: 'timeout', message: 'timeout' } });
+  await settle();
+  assert.equal(page.errorText(), fileExportError('en', 'timeout'));
+  assert.ok(retryButton(page), 'failed download must show Retry');
+
+  // 2. Tap unreadable secret.bin -> shows only forbidden, no Retry button.
+  controls(page).find(c => c.label.includes('secret.bin')).press();
+  await settle();
+  assert.equal(page.errorText(), hostFilesCopy('en').hostForbidden);
+  assert.ok(textOn(page).includes(hostFilesCopy('en').hostForbidden));
+  assert.equal(retryButton(page), undefined, 'forbidden error must not keep prior download Retry');
+  page.strings = { language: 'zh-CN' };
+  assert.ok(textOn(page).includes(hostFilesCopy('zh-CN').hostForbidden));
+  assert.equal(controls(page).find(b => b.label === '重试'), undefined);
+  page.strings = { language: 'en' };
+
+  // 3. A subsequent pre-download failure (localWrite) must not inherit stale files.error into Retry.
+  failOpen = true;
+  await page.download(page.files.entries[0], 'preview');
+  await settle();
+  assert.equal(page.errorText(), fileExportError('en', 'localWrite'));
+  assert.equal(retryButton(page), undefined, 'localWrite must not inherit stale timeout Retry');
+
+  // 4. download() catch fallback clears retryAction and shows offline without Retry.
+  failOpen = false;
+  const second = page.download(page.files.entries[0], 'preview');
+  await settle();
+  assert.equal(pending.length, 2);
+  client.receive({ type: 'error', id: pending[1].id, error: { code: 'timeout', message: 'timeout' } });
+  await second;
+  assert.ok(retryButton(page));
+  const savedUiContext = page.getUIContext;
+  page.getUIContext = () => { throw new Error('no context'); };
+  await page.download(page.files.entries[0], 'preview');
+  page.getUIContext = savedUiContext;
+  assert.equal(page.errorText(), load('theme/HostAdminStrings.ets').hostAdminStrings('en').hostOfflineNotice);
+  assert.equal(retryButton(page), undefined, 'download catch must not keep Retry');
+
+  // 5. draftOwnerChanged() -> openHost() clears localError and retryAction immediately.
+  page.localError = 'forbidden';
+  page.retryAction = () => {};
+  store.fileDraftRevision = 2;
+  page.draftOwnerChanged();
+  assert.equal(page.localError, '');
+  assert.equal(page.retryAction, undefined);
+
+  page.aboutToDisappear();
+});
