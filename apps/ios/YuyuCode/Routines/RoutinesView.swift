@@ -372,6 +372,7 @@ final class RoutinesStore {
   /// Each routine's latest runs as read, newest first, by host and routine.
   private(set) var runs: [String: RunPage] = [:]
   @ObservationIgnored private var runReads: [String: RoutineHistory.Reads] = [:]
+  @ObservationIgnored private var duplicating: Set<String> = []
 
   /// A routine's runs, newest first: what its list says until they are read.
   func history(_ hostId: String, _ routine: Routine) -> [RoutineRun] {
@@ -537,9 +538,12 @@ final class RoutinesStore {
   /// Makes a copy of a routine, off, so it runs nothing until it is turned on.
   func duplicate(_ host: HostModel, _ routine: Routine) {
     let hostId = host.id
+    let key = "\(hostId)/\(routine.id)"
+    guard duplicating.insert(key).inserted else { return }
     let client = host.client
     let generation = host.welcomeGeneration
     Task {
+      defer { duplicating.remove(key) }
       do {
         let result = try await client.duplicateRoutine(
           routine, name: Routine.duplicatedName(from: routine.name) { String(localized: "\($0) copy") },
