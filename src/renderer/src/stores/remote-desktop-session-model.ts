@@ -105,6 +105,7 @@ export interface RemoteDesktopCanvasSink {
     'attach' | 'receive'
   > & {
     output?(capabilities: string[] | undefined): void
+    moved?(): void
   }
   canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
   interactive?: boolean

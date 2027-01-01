@@ -868,7 +868,7 @@ export interface SystemKeys {
 /** Renderer bridge exposed as `window.kettu.remoteDesktop`. */
 export interface RemoteDesktopApi {
   // Null reads either local preference. Only the window that owns the screen can write it.
-  soundPreference?(hostId: string, value: boolean | null): Promise<boolean | null>
+  soundPreference?(hostId: string, value: boolean | null, mute?: true): Promise<boolean | null>
   qualityPreference?(
     hostId: string,
     value: RemoteDesktopQuality | null,

@@ -57,12 +57,16 @@ function createPlayer(fail: (code: AudioFailure) => void): Player {
   }
 }
 
+type MuteNotice = 'local' | 'unsupported' | 'denied'
+
 interface Status {
   on: boolean
   pending?: true
   reconnecting?: true
   error?: AudioFailure
   mute?: MuteStatus
+  canMute?: true | undefined
+  muteNotice?: { reason: MuteNotice } | undefined
 }
 
 // Shared across replacement canvases using the same viewer port. Local to this renderer.
@@ -77,6 +81,14 @@ export class ViewerSound {
   private retry?: ReturnType<typeof setTimeout> | undefined
   private supported = false
   private canMute = false
+  private refused = false
+  private controlling = false
+  /** The request the host has not answered yet. */
+  private asked: boolean | undefined
+  /** The saved choice, or undefined until it has been read. */
+  private muteWanted: boolean | undefined
+  /** Each start of listening or control may repeat the saved choice once. */
+  private muteDue = false
   private wanted = false
   private retried = false
   private readonly key: string
@@ -85,7 +97,11 @@ export class ViewerSound {
     private readonly id: string,
     private readonly play = createPlayer,
     private readonly web = false,
-    private readonly preference?: (id: string, value: boolean | null) => Promise<boolean | null>,
+    private readonly preference?: (
+      id: string,
+      value: boolean | null,
+      mute?: true,
+    ) => Promise<boolean | null>,
   ) {
     this.key = 'rd.sound.' + id
     if (preference) this.status = { on: false, pending: true }
@@ -98,7 +114,8 @@ export class ViewerSound {
     }
   }
   private update(status: Status) {
-    this.status = status
+    const canMute = (this.canMute && status.on && !status.reconnecting) || undefined
+    this.status = { ...status, canMute }
     for (const fn of this.listeners) fn()
   }
 
@@ -106,7 +123,8 @@ export class ViewerSound {
     if (this.handle === handle) return
     this.release()
     this.handle = handle
-    this.canMute = false
+    this.canMute = this.refused = false
+    this.asked = this.muteWanted = undefined
     this.retried = false
     // A clean audio end silences only this session. Re-read the choice for each new viewer.
     this.wanted = false
@@ -131,14 +149,89 @@ export class ViewerSound {
     this.start()
   }
   output(capabilities: string[] | undefined) {
-    this.canMute =
+    const canMute =
+      !this.refused &&
       Array.isArray(capabilities) &&
       capabilities.includes(AUDIO_MUTE) &&
       capabilities.includes('audio.listen')
-    if (!this.canMute && this.status.mute) this.update({ on: this.status.on })
+    if (canMute === this.canMute) return
+    this.canMute = canMute
+    if (canMute && this.muteWanted === undefined) void this.readMute()
+    const { mute, ...rest } = this.status
+    this.update(canMute && mute ? { ...rest, mute } : rest)
   }
-  mute(on: boolean) {
-    if (this.canMute && this.player) this.handle?.send({ type: AUDIO_MUTE, on })
+  private async readMute() {
+    const { handle } = this
+    let saved: boolean | null = false
+    try {
+      if (this.preference) saved = await this.preference(this.id, null, true)
+      else saved = !!this.id && localStorage.getItem('rd.mute.' + this.id) === '1'
+    } catch {
+      /* storage is optional */
+    }
+    if (this.handle !== handle || this.muteWanted !== undefined) return
+    this.muteWanted = saved === true
+    if (this.status.mute) this.answered(this.status.mute)
+  }
+  private saveMute(on: boolean) {
+    this.muteWanted = on
+    try {
+      if (this.preference) void this.preference(this.id, on, true).catch(() => {})
+      else localStorage.setItem('rd.mute.' + this.id, on ? '1' : '0')
+    } catch {
+      /* storage is optional */
+    }
+  }
+  /** Mutes the remote computer's own speakers. This device keeps playing. */
+  mute = (on: boolean) => {
+    if (!this.canMute || !this.player || this.asked !== undefined) return
+    this.saveMute(on)
+    this.ask(on)
+  }
+  private ask(on: boolean) {
+    this.asked = on
+    this.handle?.send({ type: AUDIO_MUTE, on })
+  }
+  control(on: boolean) {
+    if (this.controlling === on) return
+    this.controlling = on
+    this.asked = undefined
+    this.muteDue = on
+    this.repeatMute()
+  }
+  /** The picture and its sound are on another route, where nothing has been asked yet. */
+  moved() {
+    this.asked = undefined
+    this.muteDue = true
+  }
+  /** The host tells a new listener its state. A request before that could come too early. */
+  private repeatMute() {
+    const { mute } = this.status
+    if (!mute || !this.muteDue) return
+    if (mute.requested) this.muteDue = false
+    else if (this.canMute && this.controlling && this.muteWanted && this.asked === undefined) {
+      this.muteDue = false
+      this.ask(true)
+    }
+  }
+  private answered({ state, requested, denied }: MuteStatus) {
+    let reason: MuteNotice | undefined
+    if (denied) reason = 'denied'
+    else if (!requested && (state === 'local' || state === 'unsupported')) {
+      if (this.muteWanted) reason = state
+      this.asked = undefined
+      if (state === 'unsupported') {
+        this.refused = true
+        this.canMute = false
+      } else if (this.muteWanted) this.saveMute(false)
+    }
+    if (denied || requested === this.asked) this.asked = undefined
+    if (reason) this.update({ ...this.status, muteNotice: { reason } })
+    else if (this.refused) this.update(this.status)
+    if (!denied) this.repeatMute()
+  }
+  dismissMuteNotice = () => {
+    if (this.status.muteNotice) this.update({ ...this.status, muteNotice: undefined })
   }
   available(supported: boolean) {
     if (this.supported === supported) return
@@ -180,6 +273,8 @@ export class ViewerSound {
         if (this.player === player) this.failed(code)
       })
       this.player = player
+      this.asked = undefined
+      this.muteDue = true
       this.requestId = ++nextRequest
       handle.listen(true, this.requestId)
     } catch {
@@ -193,8 +288,9 @@ export class ViewerSound {
       | MuteStatus,
   ) {
     if (message.type === 'audio.mute.state') {
-      if (this.canMute && this.player && isMuteStatus(message))
-        this.update({ ...this.status, mute: message })
+      if (!this.canMute || !this.player || !isMuteStatus(message)) return
+      this.update({ ...this.status, mute: message })
+      if (this.muteWanted !== undefined) this.answered(message)
       return
     }
     if (!this.player || (message.requestId !== undefined && message.requestId !== this.requestId))

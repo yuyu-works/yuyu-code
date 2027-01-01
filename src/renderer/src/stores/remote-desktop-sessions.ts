@@ -1295,6 +1295,7 @@ function openViewer(entry: ManagedSession, epoch: number, options?: ConnectionOp
             const keepLive = entry.snapshot.attached || entry.pendingIntent
             const moved = entry.snapshot.phase === 'live' || entry.snapshot.phase === 'paused'
             if (moved && viewerId && viewerId !== entry.comeback.params().replaces) {
+              entry.sink?.audio?.moved?.()
               entry.access.handBack?.cancel()
               entry.access.cancelRequest()
               if (waitingForPicture(entry) && !entry.snapshot.locked && !pictureSuspended(entry))
