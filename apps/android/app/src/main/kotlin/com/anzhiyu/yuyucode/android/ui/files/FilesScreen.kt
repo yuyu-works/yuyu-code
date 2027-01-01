@@ -173,12 +173,19 @@ import java.util.Locale
 // (1:1 parity with hi-fi `g6-workbench` & iOS PR #222 FilesPage / FilePreview)
 // ============================================================================
 
-private fun downloadError(error: Throwable): String =
-    if (error is RemoteFileChangedException) YuyuStrings.t("The file changed during download. Try again.")
-    else error.message ?: YuyuStrings.t("Download failed")
+private fun downloadError(error: Throwable, computer: String): String = when (error) {
+    is RemoteFileChangedException -> YuyuStrings.t("The file changed during download. Try again.")
+    is HostRpcException -> failureWords(error, computer)
+    else -> error.message ?: YuyuStrings.t("Download failed")
+}
 
-/** Says why [download] failed. A file that changed meanwhile can be tried again while [current] holds. */
+/** Whether the same download may go through later: the file changed meanwhile, or the computer was lost. */
+private fun canDownloadAgain(error: Throwable): Boolean = error is RemoteFileChangedException ||
+    (error is HostRpcException && error.code in setOf("offline", "host_offline", "host_restarted", "timeout"))
+
+/** Says why [download] from [computer] failed, and offers it again where that helps while [current] holds. */
 internal suspend fun runFileDownload(
+    computer: String,
     toast: (message: String, retry: (() -> Unit)?) -> Unit,
     current: () -> Boolean,
     retry: () -> Unit,
@@ -186,7 +193,7 @@ internal suspend fun runFileDownload(
 ) {
     runCatching { download() }.onFailure { error ->
         val again: () -> Unit = { if (current()) retry() }
-        toast(downloadError(error), again.takeIf { error is RemoteFileChangedException })
+        toast(downloadError(error, computer), again.takeIf { canDownloadAgain(error) })
     }
 }
 
@@ -387,7 +394,7 @@ fun FilesPanelScreen(
     fun shareItem(target: PendingFileTarget) {
         scope.launch {
             archivingZip = true
-            runFileDownload(app::downloadToast, ::onThisPage, { shareItem(target) }) {
+            runFileDownload(host.state.value.name, app::downloadToast, ::onThisPage, { shareItem(target) }) {
                 if (target.isFolder) {
                     val zipName = "${FilePath.name(target.path)}.zip"
                     val zip = host.client.archiveFiles(
@@ -410,11 +417,27 @@ fun FilesPanelScreen(
         }
     }
 
+    fun shareProject() {
+        if (archivingZip) return
+        scope.launch {
+            archivingZip = true
+            runFileDownload(host.state.value.name, app::downloadToast, ::onThisPage, { shareProject() }) {
+                val zip = host.client.archiveFiles(
+                    paths = listOf("."),
+                    projectPath = projectPath,
+                    filename = "$projectName.zip",
+                )
+                shareArchiveBytes(context, zip.filename, zip.bytes)
+            }
+            archivingZip = false
+        }
+    }
+
     fun installApkItem(target: PendingFileTarget) {
         if (target.isFolder || archivingZip) return
         scope.launch {
             archivingZip = true
-            runFileDownload(app::downloadToast, ::onThisPage, { installApkItem(target) }) {
+            runFileDownload(host.state.value.name, app::downloadToast, ::onThisPage, { installApkItem(target) }) {
                 val (file, name, mime) = host.client.downloadFileToDir(
                     cacheRoot = context.serverCacheDir,
                     path = target.path,
@@ -480,20 +503,7 @@ fun FilesPanelScreen(
                 enabled = !archivingZip,
                 onClick = {
                     moreMenuOpen = false
-                    scope.launch {
-                        archivingZip = true
-                        runCatching {
-                            val zip = host.client.archiveFiles(
-                                paths = listOf("."),
-                                projectPath = projectPath,
-                                filename = "$projectName.zip",
-                            )
-                            shareArchiveBytes(context, zip.filename, zip.bytes)
-                        }.onFailure { err ->
-                            app.showToast(err.message ?: YuyuStrings.t("Download failed"))
-                        }
-                        archivingZip = false
-                    }
+                    shareProject()
                 },
             )
             DropdownMenuItem(
@@ -1540,7 +1550,7 @@ fun FileViewerScreen(
         }
         scope.launch {
             downloadingFile = true
-            runFileDownload(app::downloadToast, ::onThisPage, { shareExistingOrDownloadFile(preferOpen) }) {
+            runFileDownload(host.state.value.name, app::downloadToast, ::onThisPage, { shareExistingOrDownloadFile(preferOpen) }) {
                 val (file, _, mime) = host.client.downloadFileToDir(
                     cacheRoot = context.serverCacheDir,
                     path = effectiveFilePath,
@@ -1602,7 +1612,7 @@ fun FileViewerScreen(
                     }
                 }
             }.onFailure { err ->
-                val message = downloadError(err)
+                val message = downloadError(err, host.state.value.name)
                 apkError = message
                 app.showToast(message)
             }
