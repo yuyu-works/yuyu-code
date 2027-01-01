@@ -213,9 +213,13 @@ struct MarkdownText: View {
               .font(
                 serifTitle && level == 1
                   ? .system(.title3, design: .serif, weight: .semibold)
-                  : level <= 2 ? .headline : .subheadline.weight(.semibold))
+                  : tallAt.map {
+                    .system(size: CGFloat(TallText.headingSize(level: level, bodySize: $0)), weight: .semibold)
+                  }
+                    ?? (level <= 2 ? .headline : .subheadline.weight(.semibold)))
           }
         }
+        .accessibilityAddTraits(.isHeader)
       case .listItem(let marker, let depth, let task, let continued):
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           if let task {

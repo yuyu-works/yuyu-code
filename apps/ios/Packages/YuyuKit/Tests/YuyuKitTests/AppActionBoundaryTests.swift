@@ -181,4 +181,10 @@ struct AppActionBoundaryTests {
     #expect(body.contains("tallAt: contextBodySize"))
     #expect(!body.contains("tallAt: 17"))
   }
+
+  @Test func markdownHeadingsUseTallAtSizeAndHeaderTrait() throws {
+    let heading = try source("Session/MarkdownText", from: "case .heading(let level):", to: "case .listItem(")
+    #expect(heading.contains("TallText.headingSize(level: level, bodySize: $0)"))
+    #expect(heading.contains(".accessibilityAddTraits(.isHeader)"))
+  }
 }
