@@ -1779,7 +1779,7 @@ struct DesktopStage {
       Column().height('100%').width('100%').backgroundColor('#66000000')
         .onClick((): void => { if (this.editorActive(step)) this.closeShortcuts(); });
       DesktopShortcutSheet({
-        os: this.shortcutOS, language: this.language, items: this.shortcutItems, palette: this.palette,
+        os: this.shortcutOS, language: this.language, items: this.shortcutItems, palette: this.dark,
         bottom: this.bottom, sheetHeight: this.areaHeight - this.top, status: this.shortcutStatus,
         onRetry: (): void => {
           if (this.editorActive(step) && this.shortcutStatus === 'failed') this.shortcutSettings?.start();

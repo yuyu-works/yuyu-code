@@ -6,7 +6,6 @@ import { all, controls, load, mountedComponent, open, textOn } from '../../../yu
 const rdStrings = load('yuyu/RemoteDesktopStrings.ets');
 const words = load('yuyu/DesktopShortcutStrings.ets', { ...kit, ...rdStrings });
 const paletteMod = load('theme/Palette.ets', { ...kit });
-const LIGHT = paletteMod.LIGHT_PALETTE;
 const DARK = paletteMod.DARK_PALETTE;
 
 function fixture(props = {}) {
@@ -222,7 +221,7 @@ test('external keyboard records shortcuts directly unless Name input is focused'
   }]);
 });
 
-test('50-row cap disables Add and shows localized limit copy in light and dark palettes', () => {
+test('50-row cap disables Add and shows localized limit copy on the always-dark sheet', () => {
   const needed = kit.MAX_SHORTCUTS - kit.presetIdsFor('mac').length;
   const full = Array.from({ length: needed }, (_, i) => ({
     id: 'u-' + String(i).padStart(8, '0'),
@@ -230,14 +229,14 @@ test('50-row cap disables Add and shows localized limit copy in light and dark p
     key: { code: 'F' + ((i % 24) + 1), modifiers: i < 24 ? ['ctrl'] : ['alt', 'ctrl'] },
     hand: i < 3,
   }));
-  for (const [language, palette, limitCopy] of [
-    ['zh-CN', LIGHT, '最多 50 个'],
-    ['en', DARK, '50 at most'],
+  for (const [language, limitCopy] of [
+    ['zh-CN', '最多 50 个'],
+    ['en', '50 at most'],
   ]) {
-    const { sheet, disabled } = fixture({ language, palette, os: 'mac', items: full });
+    const { sheet, disabled } = fixture({ language, palette: DARK, os: 'mac', items: full });
     assert.ok(textOn(sheet).includes(limitCopy));
     assert.ok(disabled(limitCopy));
-    assert.equal(all(sheet, 'Column')[0].backgroundColor[0], palette.tray);
+    assert.equal(all(sheet, 'Column')[0].backgroundColor[0], DARK.tray);
   }
 });
 

@@ -59,7 +59,7 @@ function desktop(kept = {}, firstFrame = true, system = {}) {
     relayRegions: { async refreshDesktopNodes() {} },
     ...parts, ...prefs, ...system, ...load('yuyu/RemoteDesktopStrings.ets'), ...load('theme/SessionStrings.ets'),
     DesktopChoices, DesktopViewState, desktopKeyModifiers,
-    emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: () => ({}),
+    emptySecuritySnapshot: () => ({ locked: false }), resolveProtectedPalette: system.resolveProtectedPalette ?? (() => ({})),
     TransitionEffect: { translate: () => ({ animation() {} }) },
     RemoteDesktopVideoController: class {
       close() { this.closed = true; }
@@ -2571,7 +2571,10 @@ test('the same editor keeps a named chord through focus and surface changes and 
   const { DesktopShortcutSheet } = load('components/DesktopShortcutSheet.ets', {
     ...shared, DesktopShortcutEditor,
   });
-  const f = desktop({}, true, { DesktopShortcutSheet });
+  const f = desktop({}, true, {
+    DesktopShortcutSheet,
+    resolveProtectedPalette: paletteMod.resolveProtectedPalette,
+  });
   const stage = f.stage;
   stage.palette = paletteMod.LIGHT_PALETTE;
   stage.language = 'zh-CN';
@@ -2581,7 +2584,8 @@ test('the same editor keeps a named chord through focus and surface changes and 
   f.see().controls.onPanel();
   f.see().panel.onManageShortcuts();
   const step = stage.shortcutStep;
-  assert.ok(all(stage, 'Column').some(c => c.backgroundColor?.[0] === paletteMod.LIGHT_PALETTE.tray));
+  assert.ok(all(stage, 'Column').some(c => c.backgroundColor?.[0] === paletteMod.DARK_PALETTE.tray));
+  assert.ok(!all(stage, 'Column').some(c => c.backgroundColor?.[0] === paletteMod.LIGHT_PALETTE.tray));
   press('加一个');
   tagged('Column', 'Command').onClick[0]();
   tagged('Column', 'Shift').onClick[0]();
