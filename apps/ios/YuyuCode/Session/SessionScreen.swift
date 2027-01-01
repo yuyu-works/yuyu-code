@@ -435,9 +435,9 @@ struct SessionScreen: View {
     let bot = botRef.flatMap { homeHost?.bot($0.botId) }
     let botName = bot?.name ?? botRef?.botName ?? String(localized: "Bot")
     let openChat: (() -> Void)? =
-      if let ref = botRef, let homeHost {
+      if let bot, let homeHost {
         {
-          let target = BotRef(hostId: homeHost.id, botId: ref.botId)
+          let target = BotRef(hostId: homeHost.id, botId: bot.id)
           if hasBackButton, app.isDirectlyBelowCurrent(.bot(target)) {
             dismiss()
           } else {

@@ -304,4 +304,16 @@ struct AppActionBoundaryTests {
     #expect(card.contains("live?.sessionId ?? entry.job.sessionId"))
     #expect(card.contains("targetHostId: live?.targetHostId ?? entry.job.targetHostId"))
   }
+
+  @Test func missingBotDisablesHeaderPillAndOpensNeedSessionDirectly() throws {
+    let pill = try source(
+      "Session/SessionScreen", from: "private var botWorkHeaderPillView:", to: "private var alsoOpenPillView:")
+    #expect(pill.contains("if let bot, let homeHost {"))
+    #expect(!pill.contains("if let ref = botRef, let homeHost {"))
+
+    let needOpen = try source(
+      "Requests/NeedItem", from: "func open(in app: AppModel, regular: Bool)", to: "extension NeedItem: Equatable")
+    #expect(
+      needOpen.contains("if let bot = bot(in: app), bot.bot != nil, app.pairedBotHomeHost(bot.ref.hostId) != nil"))
+  }
 }
