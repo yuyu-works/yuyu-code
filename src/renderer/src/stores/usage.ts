@@ -187,6 +187,8 @@ interface UsageStore {
   today: number | null
   /** Today's estimated cost, an amount per currency; none until read, or without a price. */
   todayCosts: readonly Amount[]
+  /** Computers contributing an earlier reading to the sidebar. */
+  todayCached: { hostId: string | null; readAt: number }[]
   /** Active view on the Usage page, remembered across visits. */
   view: UsageViewMode
   /** Active account badge when filtering usage from a plan-quota card. */
@@ -225,6 +227,7 @@ export const useUsageStore = create<UsageStore>()(() => ({
   status: null,
   today: null,
   todayCosts: [],
+  todayCached: [],
   view: readUsageView(),
   accountChip: null,
   awaitedWindow: null,
@@ -1450,9 +1453,7 @@ const todayReads = new UsageRefresh((hostId, kind) => {
   if (!reachable(hostId) || !sidebarUsageHosts().includes(hostId)) return
   const today = dayOf(Date.now())
   void readToday(hostId, today, kind).then((current) => {
-    if (!current) return
-    const hosts = sidebarUsageHosts()
-    showToday(hosts, hosts.filter(reachable), today)
+    if (current) showToday()
   })
 })
 
@@ -1482,21 +1483,20 @@ export async function loadUsageStatus(): Promise<void> {
 }
 
 /** Each host's figures for the sidebar as last read, by the host's id, '' for this computer. */
-const keptToday = new Map<string, { day: number; total: UsageTotal }>()
+const keptToday = new Map<
+  string,
+  { day: number; total: UsageTotal; readAt: number; failed?: boolean }
+>()
 let todayRequest = 0
 
-/**
- * Today's tokens and estimated cost across the agents of the window's hosts, as the sidebar shows
- * them: every host that answers added up, or the one chosen as it was last read while it is away.
- */
+/** Refresh online computers, then include every selected computer last read today. */
 export async function loadToday(): Promise<void> {
   const id = ++todayRequest
   todayReads.clear()
   const today = dayOf(Date.now())
-  const hosts = sidebarUsageHosts()
-  const reached = hosts.filter(reachable)
+  const reached = sidebarUsageHosts().filter(reachable)
   await Promise.all(reached.map((hostId) => readToday(hostId, today, 'manual')))
-  if (id === todayRequest) showToday(hosts, reached, today)
+  if (id === todayRequest) showToday()
 }
 
 /** Reads a host's figure for today; on failure what was last read today stands in. */
@@ -1513,23 +1513,28 @@ async function readToday(
     // What was last read today stands in until the host answers.
   }
   if (!done()) return false
-  if (total) keptToday.set(hostId ?? '', { day: today, total })
+  const key = hostId ?? ''
+  if (total) keptToday.set(key, { day: today, total, readAt: Date.now() })
+  else {
+    const kept = keptToday.get(key)
+    if (kept) kept.failed = true
+  }
   return true
 }
 
-function showToday(
-  hosts: readonly (string | null)[],
-  reached: readonly (string | null)[],
-  today: number,
-): void {
-  const read = hosts.flatMap((hostId) => {
+function showToday(): void {
+  const today = dayOf(Date.now())
+  const todayCached: UsageStore['todayCached'] = []
+  const read = sidebarUsageHosts().flatMap((hostId) => {
     const kept = keptToday.get(hostId ?? '')
-    const counts = reached.includes(hostId) || hosts.length === 1
-    return counts && kept?.day === today ? [kept.total] : []
+    if (kept?.day !== today) return []
+    if (kept.failed || !reachable(hostId)) todayCached.push({ hostId, readAt: kept.readAt })
+    return [kept.total]
   })
   useUsageStore.setState({
     today: read.length > 0 ? read.reduce((sum, total) => sum + total.total, 0) : null,
     todayCosts: costsOf(read),
+    todayCached,
   })
 }
 

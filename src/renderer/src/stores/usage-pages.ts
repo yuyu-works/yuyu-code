@@ -1,5 +1,6 @@
 // An entry owns the host replies and the merged page, never a separate copy per metric.
 import type { UsageSummary } from '@shared/usage'
+import { mergeSummaries } from '@shared/usage-merge'
 import { comparison, rangeOf } from '@renderer/features/usage/model'
 import type { UsageFilters, UsagePage } from './usage'
 import { useUsageCurrency } from './usage-currency'
@@ -101,6 +102,25 @@ export function unchanged(a: UsagePage, b: UsagePage): boolean {
   )
 }
 
+// Keep the original replies (and their receipt order), never a total that includes a removed host.
+function retained(page: UsagePage, keep: (host: Host) => boolean): UsagePage | null {
+  const select = (map: ReadonlyMap<Host, UsageSummary>) =>
+    new Map([...map].filter(([host]) => keep(host)))
+  const summaries = select(page.byHost.summaries)
+  if (!summaries.size) return null
+  const hours = select(page.byHost.hours)
+  const sameTime = select(page.byHost.sameTime)
+  return {
+    ...page,
+    byHost: { summaries, hours, sameTime },
+    summary: mergeSummaries([...summaries.values()]),
+    used: Object.fromEntries([...summaries].map(([id, answer]) => [id ?? '', answer.agents])),
+    hours: page.hours && { ...page.hours, summary: mergeSummaries([...hours.values()]) },
+    sameTime: sameTime.size === summaries.size ? mergeSummaries([...sameTime.values()]) : null,
+    missing: page.missing.filter(keep),
+  }
+}
+
 export class UsagePages {
   private entries = new Map<
     string,
@@ -112,10 +132,26 @@ export class UsagePages {
 
   clear(host?: Host): void {
     this.idleFull = false
-    for (const [key, { page, before }] of this.entries) {
-      if (host === undefined || page.byHost.summaries.has(host) || before.has(host))
-        this.entries.delete(key)
+    if (host === undefined) return this.entries.clear()
+    for (const [key, entry] of this.entries) {
+      const { page, before } = entry
+      if (!page.byHost.summaries.has(host) && !before.has(host) && !page.missing.includes(host))
+        continue
+      let current = retained(page, (id) => id !== host)
+      const prior = new Map<Host, UsagePage>()
+      let bytes = textBytes(key) + (current ? weight(current) : 0)
+      // A prior page may also contain superseded replies. Keep only its owners in this entry.
+      for (const old of new Set(before.values())) {
+        const kept = retained(old, (id) => id !== host && before.get(id) === old)
+        if (!kept) continue
+        bytes += weight(kept)
+        if (!current) current = kept
+        else for (const id of kept.byHost.summaries.keys()) prior.set(id, kept)
+      }
+      if (!current || bytes > MAX_BYTES) this.entries.delete(key)
+      else this.entries.set(key, { ...entry, page: current, before: prior, bytes, stale: true })
     }
+    this.trim()
   }
 
   // A write invalidates the combined result, but other computers may now be offline.

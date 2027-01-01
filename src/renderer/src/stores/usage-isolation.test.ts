@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UsagePages } from './usage-pages'
 import type { HostEvent, HostParams } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
+import { ONLINE_HOSTS_FILTER, resolveShownHostIds } from '@shared/host-workspaces'
 import type { TrayPanelApi } from '@shared/tray'
 import type { TokenParts, UsageSummary } from '@shared/usage'
 
@@ -62,12 +63,15 @@ vi.mock('./hosts', () => ({
       ? []
       : [{ id: 'second', connection: { state: second ? 'offline' : 'online' } }]),
   ],
-  shownHosts: (hosts: { id: string }[], filter: string | null) =>
-    filter === 'this'
-      ? [null]
-      : hosts.some((h) => h.id === filter)
-        ? [filter]
-        : [null, ...hosts.map((h) => h.id)],
+  shownHosts: (hosts: { id: string; connection: { state: string } }[], filter: string | null) =>
+    resolveShownHostIds({
+      orderedAll: [null, ...hosts.map((h) => h.id)],
+      onlineRemoteIds: new Set(
+        hosts.filter((h) => h.connection.state === 'online').map((h) => h.id),
+      ),
+      filter: filter === 'this' ? 'this-computer' : filter,
+      workspaces: [],
+    }),
   useHostsStore: {
     getState: () => ({ status: away }),
     subscribe: (listener: (state: Connection, previous: Connection) => void) => {
@@ -1198,6 +1202,77 @@ describe('usage changes across computers', () => {
     },
   )
 
+  it('keeps offline details when a different computer leaves and rejoins', async () => {
+    record(null, 10)
+    record('remote', 71)
+    used.set('second', [
+      { at: Date.now() - 25 * HOUR, agentId: 'codex', tokens: 5 },
+      { at: Date.now(), agentId: 'codex', tokens: 11 },
+    ])
+    setOffline(false, false)
+    setUsageFilters({ range: { kind: '1' } })
+    const check = async (remote: number | undefined, missing: string[]) => {
+      await vi.advanceTimersByTimeAsync(0)
+      const { tile, page } = useUsageStore.getState()
+      const total = 21 + (remote ?? 0)
+      expect(tile?.todayTokens).toBe(total)
+      expect(page?.summary.models[0]?.input).toBe(total)
+      expect(page?.byHost.summaries.get('remote')?.models[0]?.input).toBe(remote)
+      expect(page?.byHost.summaries.get('second')?.models[0]?.input).toBe(11)
+      expect(page?.hours?.summary.days[0]?.input).toBe(total)
+      expect(page?.sameTime?.days[0]?.input).toBe(5)
+      expect(page?.missing).toEqual(missing)
+    }
+    await check(71, [])
+    setOffline(false, true)
+    await check(71, ['second'])
+    setOffline(true, true, 'absent')
+    await check(undefined, ['second'])
+    setOffline(true, true)
+    await check(undefined, ['remote', 'second'])
+    record('remote', 89)
+    setOffline(false, true)
+    await check(89, ['second'])
+  })
+
+  it.each(['remove', 'online', 'midnight'])(
+    'counts offline tokens and costs in the sidebar until excluded (%s)',
+    async (change) => {
+      const normal = hostAt.getMockImplementation()!
+      hostAt.mockImplementation((...args) => {
+        if (args[1] !== 'usage.total') return normal(...args)
+        const total = args[0] === null ? 10 : 11
+        return Promise.resolve({ ...parts(total), total, cost: total / 2, byAgent: {} })
+      })
+      const check = (total: number) => {
+        expect(useUsageStore.getState()).toMatchObject({
+          today: total,
+          todayCosts: [{ currency: 'USD', amount: total / 2 }],
+        })
+      }
+      await loadToday()
+      check(21)
+      const readAt = Date.now()
+      hostAt.mockClear()
+      await vi.advanceTimersByTimeAsync(1000)
+      setOffline(true)
+      await vi.advanceTimersByTimeAsync(0)
+      check(21)
+      expect(useUsageStore.getState().todayCached).toEqual([{ hostId: 'remote', readAt }])
+      if (change === 'remove') setOffline(true, undefined, 'absent')
+      if (change === 'online') sidebar.hostFilter = ONLINE_HOSTS_FILTER
+      if (change === 'midnight') vi.setSystemTime(Date.now() + 24 * HOUR)
+      await loadToday()
+      check(10)
+      expect(useUsageStore.getState().todayCached).toEqual([])
+      if (change === 'online') sidebar.hostFilter = null
+      if (change === 'remove') setOffline(true)
+      await loadToday()
+      check(change === 'online' ? 21 : 10)
+      expect(reads('usage.total')).not.toContain('remote')
+    },
+  )
+
   it('keeps the selected sidebar and the other offline breakdown when a peer stops', async () => {
     sidebar.hostFilter = 'remote'
     record(null, 10)
@@ -2044,6 +2119,26 @@ describe('usage changes across computers', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(useUsageStore.getState().page?.missing).toEqual(['remote', 'second'])
     expect(detailTotal()).toBe(92)
+  })
+
+  it('keeps earlier answers when the only responder on a partial page is removed', () => {
+    const { filters, page } = useUsageStore.getState()
+    const cache = new UsagePages()
+    const full = page!
+    const remote = full.byHost.summaries.get('remote')!
+    cache.noteAnswers(full, [null, 'remote'])
+    cache.put('both', full)
+    const summaries = new Map(full.byHost.summaries)
+    summaries.delete('remote')
+    cache.put('both', { ...full, byHost: { ...full.byHost, summaries }, missing: ['remote'] })
+    cache.clear(null)
+    expect(cache.get('both', filters, 1)).toBeNull()
+    const last = cache.lastFor('remote', filters, full.today, full.firstDay, null)
+    expect(last?.byHost.summaries.get('remote')).toBe(remote)
+    expect(last?.byHost.summaries.has(null)).toBe(false)
+    expect(cache.lastFor(null, filters, full.today, full.firstDay, null)).toBeNull()
+    cache.clear('remote')
+    expect(cache.lastFor('remote', filters, full.today, full.firstDay, null)).toBeNull()
   })
 
   it('keeps offline details through idle cleanup only within the cache budget', () => {
