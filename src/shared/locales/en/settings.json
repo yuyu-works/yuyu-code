@@ -7015,11 +7015,12 @@
         "kind": {
           "automatic": "Before an automatic sync",
           "manual": "Before a sync you started",
+          "rollback": "Before restore",
           "approval": "Before approved items were installed"
         },
         "close": "Close",
         "confirmRestoreTitle": "Restore this local snapshot?",
-        "confirmRestoreDesc": "Reverts this computer to its state in “{{kind}}” and overwrites current local changes. With automatic sync on, restored content may sync to other computers.",
+        "confirmRestoreDesc": "Restoring “{{kind}}” will overwrite local changes on this computer. Your current content will be saved first so you can recover it from the “Before restore” snapshot. With automatic sync on, restored content may sync to other computers.",
         "confirmRestoreAction": "Restore"
       }
     },

@@ -2803,9 +2803,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     context?: SyncRestoreContext,
   ): Promise<void> {
     const { restoreDomains, effectiveOptional } = rollbackDomains(context)
-    const currentExported = exportPortableWorkspace(await this.readLocalInput(), {
-      optionalDomains: effectiveOptional,
-    })
+    const currentExported =
+      context?.current ??
+      exportPortableWorkspace(await this.readLocalInput(), { optionalDomains: effectiveOptional })
     // What the snapshot could not read then was on this computer all the same.
     const gapsNow = new SyncGaps(currentExported)
     const gaps = [gapsNow, SyncGaps.fromSnapshot(snapshotState)]

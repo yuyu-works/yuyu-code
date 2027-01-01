@@ -786,6 +786,7 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
    * the latest where something was replaced stay however many additions follow.
    */
   async createBackup(params: {
+    restoringId?: string
     reason: string
     domains: ConfigSyncDomain[]
     optionalDomains?: SyncOptionalDomains
@@ -832,7 +833,13 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
       [true, false].flatMap((automatic) =>
         items.filter((item) => Boolean(item.automatic) === automatic).slice(0, limit),
       )
-    const latest = latestOf(updated)
+    // Reserve both sides of a restore before applying either limit, without reordering the index.
+    const target = existing.find((item) => item.id === params.restoringId)
+    const pair = target ? [snapshot, target] : []
+    const ranked = target ? [...pair, ...existing.filter((item) => item !== target)] : updated
+    const latest = target
+      ? [...new Set([...pair, ...latestOf(ranked)])].slice(0, SYNC_MAX_ALL_BACKUPS)
+      : latestOf(updated)
     // The latest of each kind come first: those of deletions, then those of replacements share what
     // is left of the limit.
     const ofDeletions = updated.filter(
