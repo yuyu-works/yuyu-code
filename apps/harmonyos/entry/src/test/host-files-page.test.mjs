@@ -434,8 +434,14 @@ function transfers() {
       ops.push('share:' + files[0].name);
       return store.sharing?.promise ?? !store.fail;
     },
-    saveLocalDeliverables: async (_, files) => {
+    saveLocalDeliverables: async (_, files, current) => {
       if (store.fail) throw new Error('write');
+      if (store.saving) {
+        const wait = store.saving;
+        store.saving = undefined;
+        await wait.promise;
+        if (current && !current()) return false;
+      }
       ops.push('save:' + files[0].name);
       return true;
     },
@@ -1085,5 +1091,78 @@ test('project ZIP action requires a current online folder and cancels when leavi
   page.aboutToDisappear();
   await settle();
   assert.deepEqual(f.cancelled, [f.pending[0].id]);
+  assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
+});
+
+test('auto-refresh with unchanged text (with or without version) does not interrupt an active save', async () => {
+  for (const version of ['v1', undefined]) {
+    const f = transfers();
+    f.store.readProjectFile = async (_, __, path) => ({ path, kind: 'text', text: 'hello', size: 5, version });
+    const page = f.preview();
+    await settle();
+    const download = page.exportFile('save');
+    await settle();
+    f.reply();
+    await settle();
+    // Quiet auto-refresh arrives mid-save with identical content -> must not disturb the save.
+    await page.reload(() => true, true);
+    f.reply();
+    await download;
+    assert.equal(page.exportError, '');
+    assert.ok(f.ops.includes('save:file.bin'));
+    page.aboutToDisappear();
+  }
+});
+
+test('auto-refresh with changed text during save stops cleanly, explains fileChanged, and allows Retry', async () => {
+  for (const phase of ['downloading', 'picker']) {
+    const f = transfers();
+    let currentContent = { path: 'sub/file.bin', kind: 'text', text: 'v1', size: 2, version: 'v1' };
+    f.store.readProjectFile = async () => ({ ...currentContent });
+    const page = f.preview();
+    await settle();
+    const pickerGate = phase === 'picker' ? Promise.withResolvers() : undefined;
+    if (pickerGate) f.store.saving = pickerGate;
+    const download = page.exportFile('save');
+    await settle();
+    f.reply();
+    await settle();
+    if (phase === 'picker') {
+      f.reply();
+      await settle();
+    }
+    // File changes on the computer and auto-refresh updates preview content mid-save.
+    currentContent = { path: 'sub/file.bin', kind: 'text', text: 'v2-updated', size: 10, version: 'v2' };
+    await page.reload(() => true, true);
+    if (phase === 'picker') pickerGate.resolve();
+    else f.reply();
+    await download;
+    assert.equal(page.exportError, 'fileChanged');
+    assert.ok(textOn(page).includes(fileExportError('en', 'fileChanged')));
+    assert.ok(!f.ops.includes('save:file.bin'));
+    const retry = retryButton(page);
+    assert.ok(retry, `Retry button must appear for phase=${phase}`);
+    retry.press();
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    f.reply({ mtimeMs: 2 });
+    await settle();
+    assert.equal(page.exportError, '');
+    assert.ok(f.ops.includes('save:file.bin'));
+    page.aboutToDisappear();
+  }
+});
+
+test('leaving preview page during an active text save stops quietly with no error message', async () => {
+  const f = transfers();
+  f.store.readProjectFile = async (_, __, path) => ({ path, kind: 'text', text: 'hello', size: 5, version: 'v1' });
+  const page = f.preview();
+  await settle();
+  const download = page.exportFile('save');
+  await settle();
+  page.aboutToDisappear();
+  await download;
+  assert.equal(page.exportError, '');
   assert.deepEqual(f.ops, ['close', 'unlink', 'rmdir']);
 });
