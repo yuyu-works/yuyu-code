@@ -1108,7 +1108,7 @@ final class HostModel: Identifiable {
       officialOrigins: officialOrigins)
   }
 
-  /// Short direct-only unreachable hint for Home notices; nil in every other state.
+  /// Short direct-only unreachable hint for Home notices and compact status lines; nil in every other state.
   var directOnlyUnreachableShortHint: String? {
     guard isDirectOnlyUnreachable else { return nil }
     if UIDevice.current.userInterfaceIdiom == .pad {
@@ -1117,7 +1117,7 @@ final class HostModel: Identifiable {
     return String(localized: "Its relay is off, so your phone needs to be on the same Wi-Fi.", table: "Yuyu")
   }
 
-  /// Long direct-only unreachable hint for the computer's status and connection pages; nil otherwise.
+  /// Long direct-only unreachable hint for the computer, connection, and relay pages; nil otherwise.
   var directOnlyUnreachableLongHint: String? {
     guard isDirectOnlyUnreachable else { return nil }
     if UIDevice.current.userInterfaceIdiom == .pad {
@@ -1141,7 +1141,7 @@ final class HostModel: Identifiable {
         let usesOfficial = usesKettuRelay && (app?.account.isSignedIn ?? true) && (app?.account.relayOn ?? true)
         return relay.notice(ownRelay: ownRelayOrigin, usesKettu: usesOfficial)
       }
-      return directOnlyUnreachableLongHint ?? String(localized: "Can't reach this computer")
+      return directOnlyUnreachableShortHint ?? String(localized: "Can't reach this computer")
     }
     return nil
   }

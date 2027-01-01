@@ -492,7 +492,7 @@ struct ConnectionView: View {
       if officialPaused {
         return (String(localized: "Official relay off (direct only)"), Text("Paused"), .neutral)
       }
-      return (host.notice, Text("Offline"), .neutral)
+      return (host.directOnlyUnreachableLongHint ?? host.notice, Text("Offline"), .neutral)
     }
   }
 

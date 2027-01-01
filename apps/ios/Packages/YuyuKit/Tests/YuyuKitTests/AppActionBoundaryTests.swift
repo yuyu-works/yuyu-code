@@ -375,13 +375,13 @@ struct AppActionBoundaryTests {
     #expect(homeFiltered.contains("subtitle: filtered.directOnlyUnreachableShortHint.map { Text(verbatim: $0) }"))
   }
 
-  @Test func computerPagesAndHostNoticeUseDirectOnlyLongHintWithLocalizedCopy() throws {
+  @Test func computerAndRelayPagesUseDirectOnlyLongHintWhileNoticeStaysShort() throws {
     let model = try source(
       "App/HostModel", from: "var isDirectOnlyUnreachable: Bool {", to: "var ownRelayName: String? {")
     #expect(model.contains("HostRelay.isDirectOnlyUnreachable("))
     #expect(model.contains("hasKnownRecord: hasKnownHostRecord"))
     #expect(model.contains("UIDevice.current.userInterfaceIdiom == .pad"))
-    #expect(model.contains("directOnlyUnreachableLongHint ?? String(localized: \"Can't reach this computer\")"))
+    #expect(model.contains("directOnlyUnreachableShortHint ?? String(localized: \"Can't reach this computer\")"))
 
     let awayCard = try source(
       "Hosts/ComputerPage", from: "private struct ComputerAwayCard: View {", to: "var offlineWords: String {")
@@ -390,6 +390,12 @@ struct AppActionBoundaryTests {
     let connectionPage = try source(
       "Network/ConnectionPage", from: "private var route: some View {", to: "private func fact(")
     #expect(connectionPage.contains("if let hint = host.directOnlyUnreachableLongHint {"))
+
+    let relaySummary = try source(
+      "Settings/RelayView", from: "private func hostRouteSummary(", to: "private func sees(")
+    #expect(
+      relaySummary.contains(
+        "return (host.directOnlyUnreachableLongHint ?? host.notice, Text(\"Offline\"), .neutral)"))
 
     let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
