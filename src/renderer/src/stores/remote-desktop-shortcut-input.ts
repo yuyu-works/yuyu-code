@@ -19,7 +19,7 @@ export function createShortcutSender(
 ) {
   return (hostId: string | null, key: ShortcutKey, os: ShortcutOS): void => {
     const entry = controlled(hostId)
-    if (!entry?.snapshot.shortcutFrame || entry.snapshot.heldFrame) return
+    if (!entry?.snapshot.shortcutFrame || entry.snapshot.heldFrame || entry.snapshot.locked) return
     const literal = needsLiteralControl(os, key)
     if (literal && !entry.snapshot.capabilities.includes('input.literal')) return
     entry.wheel?.finish()

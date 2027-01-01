@@ -14,7 +14,7 @@ import {
   MAX_SHORTCUT_NAME,
   MAX_SHORTCUTS,
   newShortcutId,
-  SHORTCUT_IDS,
+  shortcutPresets,
   shortcutSymbol,
   type RemoteDesktopShortcut,
   type ShortcutKey,
@@ -268,7 +268,7 @@ export function ShortcutEditor({
     setForm(emptyShortcut)
   const { os, items = [], update, local, saving } = settings
   if (!os) return null
-  const available = SHORTCUT_IDS.filter((id) => !items.some((item) => item.id === id))
+  const available = shortcutPresets(os).filter((id) => !items.some((item) => item.id === id))
   const full = items.length >= MAX_SHORTCUTS
   const canAdd = !!settings.items && !full && !saving
   const move = (from: number, to: number) => {
@@ -381,7 +381,7 @@ export function ShortcutEditor({
                         variant="secondary"
                         title={symbol}
                         disabled={!canAdd}
-                        onClick={() => update({ kind: 'add', item: { id } })}
+                        onClick={() => update({ kind: 'add', item: { id, hand: true } })}
                       >
                         {name}
                       </Button>

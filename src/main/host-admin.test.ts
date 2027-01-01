@@ -564,6 +564,7 @@ describe('host-admin-remote', () => {
       storage?: AdminStorage | null
       platform?: 'darwin' | 'win32' | 'linux'
       remoteDesktopSupported?: boolean
+      canChangeSettings?: (id: string) => boolean
       sshVault?: SshVault | null
       marketKeys?: Partial<import('./host-admin').HostAdminDeps['marketKeys']>
       themes?: {
@@ -707,6 +708,7 @@ describe('host-admin-remote', () => {
       remotePair: options.remotePair,
       allowWebRemoteAdmin: options.allowWebRemoteAdmin,
       remoteDesktopSupported: options.remoteDesktopSupported,
+      canChangeSettings: options.canChangeSettings,
       send: (event, deviceId) => {
         events.push({ event, deviceId })
       },
@@ -2109,8 +2111,11 @@ describe('host-admin-remote', () => {
       const update = (device: string, shortcuts: unknown) =>
         admin.answer(device, 'settings.update', { patch: { remoteDesktop: { shortcuts } } })
       expect(await read(OTHER_ID)).toMatchObject({ result: { remoteDesktop: { shortcuts: {} } } })
-      const mac = [{ id: 'undo' }, { id: 'copy' }]
-      const windows = [{ id: 'forceQuit' }]
+      const mac = [
+        { id: 'undo', off: true },
+        { id: 'copy', hand: true },
+      ]
+      const windows = [{ id: 'startMenu', hand: true }]
       await Promise.all([update(OTHER_ID, { mac }), update(ANDROID_ID, { windows })])
       expect(await read(HARMONY_ID)).toMatchObject({
         result: { remoteDesktop: { shortcuts: { mac, windows } } },
@@ -2144,10 +2149,27 @@ describe('host-admin-remote', () => {
       })
     })
 
+    it('rejects foreign and view-only devices on shortcut and ordinary settings writes', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings, {}, { canChangeSettings: (id) => id !== OTHER_ID })
+      const before = structuredClone(settings.get())
+      for (const device of [OTHER_ID, 'c'.repeat(32)]) {
+        for (const remoteDesktop of [
+          { shortcuts: { mac: [{ id: 'copy', hand: true }] } },
+          { defaultQuality: 'smooth' },
+        ]) {
+          expect(
+            await admin.answer(device, 'settings.update', { patch: { remoteDesktop } }),
+          ).toHaveProperty('error.code', 'forbidden')
+        }
+      }
+      expect(settings.get()).toEqual(before)
+    })
+
     it('accepts only a shortcut edit in a remote shortcut patch', async () => {
       const settings = await SettingsStore.load(dir)
       const { admin } = createAdmin(settings)
-      const shortcuts = { mac: [{ id: 'save' }] }
+      const shortcuts = { mac: [{ id: 'save', hand: true }] }
       const before = structuredClone(settings.get().remoteDesktop)
       for (const patch of [
         { remoteDesktop: { shortcuts, enabled: true } },

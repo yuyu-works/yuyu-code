@@ -1,7 +1,6 @@
 import type { TFunction } from 'i18next'
 import {
   shortcutKey,
-  shortcutLabelKey,
   shortcutSymbol,
   type RemoteDesktopShortcut,
   type ShortcutOS,
@@ -13,6 +12,6 @@ export function shortcutText(
 ) {
   const key = shortcutKey(item, os)
   const symbol = shortcutSymbol(key, os, t('shortcuts.space'))
-  const name = item.key ? item.name : t(`shortcuts.${shortcutLabelKey(item.id, os)}`)
+  const name = item.key ? item.name : t(`shortcuts.${item.id}`)
   return { name, key, symbol }
 }

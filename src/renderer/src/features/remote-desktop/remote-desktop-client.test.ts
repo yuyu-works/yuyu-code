@@ -1,3 +1,5 @@
+import shortcutVectors from '@shared/remote/rd-shortcut-vectors.json'
+import type { ShortcutKey } from '@shared/remote-desktop-shortcuts'
 import { PlaybackQueue } from './audio-buffer'
 import { ViewerSound } from './viewer-sound'
 import { deviceClipboard, pasteOnDevice } from '@renderer/stores/remote-desktop-clipboard'
@@ -2757,6 +2759,28 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     t.control({ type: 'notice', code: 'permission_lost', message: '' })
     send()
     expect(t.inputs()).toHaveLength(12)
+    disconnectRemoteDesktopSession('pointer')
+  })
+
+  it('sends each menu chord exactly once and rejects clicks on a locked picture', async () => {
+    const t = await paintedSession()
+    t.ready(['input.literal'])
+    for (const sample of shortcutVectors.cases) {
+      const os = sample.os === 'mac' ? 'mac' : 'windows'
+      const key = sample.key as ShortcutKey
+      sendRemoteDesktopShortcut('pointer', key, os)
+      await flushMicrotasks()
+      const literal = os === 'mac' && key.modifiers.includes('ctrl')
+      expect(t.inputs(), sample.nameEn).toEqual(
+        sample.events.map((e) => (literal ? { ...e, literal: true } : e)),
+      )
+      t.fake.sent.length = 0
+    }
+    t.control({ type: 'notice', code: 'screen_locked', afterSeq: 1, message: '' })
+    t.frame(2)
+    await flushMicrotasks()
+    sendRemoteDesktopShortcut('pointer', { code: 'KeyW', modifiers: ['meta'] }, 'mac')
+    expect(t.inputs()).toEqual([])
     disconnectRemoteDesktopSession('pointer')
   })
 

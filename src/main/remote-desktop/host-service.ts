@@ -498,6 +498,17 @@ export class RemoteDesktopHostService {
     this.windowGates.clear()
   }
 
+  isWatchingOnly(deviceId: string): boolean {
+    let watching = false
+    for (const viewer of this.viewers.values()) {
+      if (viewer.caller.deviceId !== deviceId || viewer.caller.kind === 'agent' || viewer.closing)
+        continue
+      if (viewer.mode === 'control') return false
+      watching = true
+    }
+    return watching
+  }
+
   /** Returns the current host status snapshot (safe to expose to local UI and paired owner devices). */
   getStatus(): RemoteDesktopHostStatus {
     const settings = this.deps.getSettings()

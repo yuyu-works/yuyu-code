@@ -309,9 +309,9 @@ it('only reads and edits shortcuts for the computer bound to the calling screen'
     routeKind: 'direct',
   })
   const handle = vi.fn()
-  const call = vi
-    .fn()
-    .mockResolvedValue({ remoteDesktop: { shortcuts: { mac: [{ id: 'save' }] }, enabled: true } })
+  const call = vi.fn().mockResolvedValue({
+    remoteDesktop: { shortcuts: { mac: [{ id: 'save', hand: true }] }, enabled: true },
+  })
   registerScreenWindowIpc(
     handle,
     vi.fn(),
@@ -335,11 +335,11 @@ it('only reads and edits shortcuts for the computer bound to the calling screen'
   })
   await expect(api.screen.shortcutAccount()).resolves.toBe('account-a')
   expect(() => identity({ event: { sender: {} } })).toThrow()
-  await expect(api.screen.shortcuts()).resolves.toEqual({ mac: [{ id: 'save' }] })
+  await expect(api.screen.shortcuts()).resolves.toEqual({ mac: [{ id: 'save', hand: true }] })
   expect(call).toHaveBeenCalledWith('studio', 'settings.get', undefined)
-  await api.screen.shortcuts([{ id: 'save' }])
+  await api.screen.shortcuts([{ id: 'save', hand: true }])
   expect(call).toHaveBeenLastCalledWith('studio', 'settings.update', {
-    patch: { remoteDesktop: { shortcuts: { mac: [{ id: 'save' }] } } },
+    patch: { remoteDesktop: { shortcuts: { mac: [{ id: 'save', hand: true }] } } },
   })
   await expect(ipc({ event: { sender: {} } }, [])).rejects.toThrow()
   await expect(ipc({ event: { sender } }, { enabled: true, hostId: 'elsewhere' })).rejects.toThrow()
