@@ -8,6 +8,7 @@ import { controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/t
 import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
 import * as limits from '../main/ets/state/UsageLimitsModel.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
+import * as tileModel from '../main/ets/yuyu/parity/UsageTileModel.ts';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuUsageText.ts';
@@ -848,5 +849,171 @@ test('new and legacy New API copies show one quota card and never add the old am
     assert.match(textOn(page), /Balance.*\$30.00/);
     assert.doesNotMatch(textOn(page), /\$12.00|\$42.00/);
     assert.equal(store.hostProvidersByHost.b[0].balance.scope, undefined);
+  }
+});
+
+
+test('usageBoard spark carries 30 ordered daily totals ending at today, and stays empty for windows or zero usage', async () => {
+  let state;
+  const feed = new UsageFeed(async (_id, method, params) => {
+    if (method === 'usage.status') return { fromComputer: false, unavailable: false, logs: [], recordSince: now };
+    if (method !== 'usage.summary') return null;
+    const todayIndex = params.dayStarts.indexOf(params.from);
+    return {
+      days: [
+        { day: todayIndex - 29, agentId: 'codex', input: 10 },
+        { day: todayIndex - 2, agentId: 'codex', input: 25 },
+        { day: todayIndex, agentId: 'codex', input: 40 },
+      ],
+      models: [{ day: todayIndex, agentId: 'codex', model: 'example', input: 40 }],
+      projects: [], agents: ['codex'], pricesAsOf: '', sources: {}, first: params.from, clock: [],
+    };
+  }, value => { state = value; }, undefined, () => now);
+  try {
+    feed.open([a]);
+    await new Promise(resolve => setImmediate(resolve));
+  } finally {
+    feed.close();
+  }
+  const board = model.usageBoard(input([a], state, 'ready'), '', '', now);
+  assert.equal(board.spark.length, 30);
+  assert.equal(board.spark[0], 10);
+  assert.equal(board.spark[1], 0);
+  assert.equal(board.spark[27], 25);
+  assert.equal(board.spark[28], 0);
+  assert.equal(board.spark[29], board.today);
+  assert.equal(board.spark[29], 40);
+  assert.equal(board.spark.reduce((s, n) => s + n, 0), board.month);
+
+  // Zero usage -> empty spark
+  const emptyBoard = model.usageBoard(input([a], await reading([a], '', true), 'empty'), '', '', now);
+  assert.deepEqual(emptyBoard.spark, []);
+
+  // Reading / failed -> empty spark
+  assert.deepEqual(model.usageBoard(input([a], null, 'reading'), '', '', now).spark, []);
+  assert.deepEqual(model.usageBoard(input([a], await reading([a], a.id), 'failed'), '', '', now).spark, []);
+
+  // PlanCalendar window -> empty spark
+  const focus = { account: 'sub', places: [], window: { window: 'seven_day', resetsAt: now + 3600000 } };
+  const calendar = model.usageCalendar(state.page.calendar, focus);
+  let winUsage;
+  const winFeed = new UsageFeed(async (_, method) => {
+    if (method !== 'usage.summary') return null;
+    return {
+      days: [{ day: 0, agentId: 'codex', input: 120 }],
+      models: [], projects: [], agents: ['codex'], pricesAsOf: '', sources: {}, clock: [],
+    };
+  }, value => { winUsage = value; }, () => calendar, () => now);
+  try {
+    winFeed.open([a]);
+    await new Promise(resolve => setImmediate(resolve));
+  } finally {
+    winFeed.close();
+  }
+  const winBoard = model.usageBoard(input([a], winUsage, 'ready'), '', '', now);
+  assert.equal(winBoard.windowTotal, 120);
+  assert.deepEqual(winBoard.spark, []);
+});
+
+
+test('usageSparkBars scales 30 daily bars with minimum height 3, 0.78 fill width and today highlight', () => {
+  assert.deepEqual(tileModel.usageSparkBars([], 134), []);
+  assert.deepEqual(tileModel.usageSparkBars(new Array(30).fill(0), 134), []);
+  const values = new Array(30).fill(0);
+  values[0] = 50;
+  values[15] = 100;
+  values[29] = 1;
+  const bars = tileModel.usageSparkBars(values, 150, 34);
+  assert.equal(bars.length, 30);
+  assert.equal(bars[0].width, 5 * 0.78);
+  assert.equal(bars[0].height, 17);
+  assert.equal(bars[1].height, 3);
+  assert.equal(bars[1].y, 31);
+  assert.equal(bars[15].height, 34);
+  assert.equal(bars[15].y, 0);
+  assert.equal(bars[29].height, 3);
+  assert.equal(bars[29].today, true);
+  assert.equal(bars.filter(bar => bar.today).length, 1);
+});
+
+test('usageTileRingPlan fits counts, screen widths and text sizes without overflowing tile content width', () => {
+  const counts = [0, 1, 2, 3, 4, 15, 1000];
+  const widths = [320, 360, 390, 430, 760];
+  for (const width of widths) {
+    for (let step = 0; step <= 6; step++) {
+      const inner = tileModel.usageTileInnerWidth(width, step);
+      for (const count of counts) {
+        const plan = tileModel.usageTileRingPlan(count, inner, step);
+        assert.equal(plan.visible + plan.more, count, `sum mismatch w=${width} step=${step} n=${count}`);
+        assert.ok(plan.width <= inner, `overflow w=${width} step=${step} n=${count}: ${plan.width} > ${inner}`);
+        if (count === 0) {
+          assert.equal(plan.visible, 0);
+          assert.equal(plan.more, 0);
+        } else {
+          assert.ok(plan.visible >= 1);
+          assert.ok(plan.more === 0 || plan.more >= 2);
+        }
+      }
+    }
+  }
+  // 360vp default font fits 3 rings + "+12" for 15 accounts.
+  const at360 = tileModel.usageTileRingPlan(15, tileModel.usageTileInnerWidth(360, 2), 2);
+  assert.equal(at360.visible, 3);
+  assert.equal(at360.more, 12);
+  // Narrower 320vp or larger font step=3 reduces visible rings and updates remainder.
+  const at320 = tileModel.usageTileRingPlan(15, tileModel.usageTileInnerWidth(320, 2), 2);
+  assert.equal(at320.visible, 2);
+  assert.equal(at320.more, 13);
+  const at360Step3 = tileModel.usageTileRingPlan(15, tileModel.usageTileInnerWidth(360, 3), 3);
+  assert.equal(at360Step3.visible, 2);
+  assert.equal(at360Step3.more, 13);
+  // Stacked large text at 360vp step=5 uses full row width.
+  const at360Step5 = tileModel.usageTileRingPlan(15, tileModel.usageTileInnerWidth(360, 5), 5);
+  assert.equal(at360Step5.visible, 5);
+  assert.equal(at360Step5.more, 10);
+  // Wide 760vp uses the 8-slot tier (7 rings + "+8").
+  const at760 = tileModel.usageTileRingPlan(15, tileModel.usageTileInnerWidth(760, 2), 2);
+  assert.equal(at760.visible, 7);
+  assert.equal(at760.more, 8);
+});
+
+test('usageTileRing helpers format stopped, login, reading, unread, used and remaining states', () => {
+  const base = fakeAccounts(5);
+  base[0].limits = [{ ...plan, usedPercent: 35 }];
+  base[1].subscription = { renews: false, stoppedAt: now };
+  base[2].loginRequired = true;
+  base[3].state = 'reading';
+  base[3].limits = [];
+  base[4].state = 'failed';
+  base[4].limits = [];
+
+  for (const left of [false, true]) {
+    const board = new quota.QuotaBoard(base, now, 'en', left);
+    const items = base.map(card => board.items.get(card.key));
+
+    assert.equal(tileModel.usageTileRingArcs(items[0]).length, 1);
+    assert.equal(tileModel.usageTileRingLabel(items[0], 'en'), left ? '65%' : '35%');
+    assert.equal(tileModel.usageTileRingLabel(items[0], 'zh-CN'), left ? '65%' : '35%');
+    assert.equal(tileModel.usageTileRingTone(items[0]), 'normal');
+
+    assert.equal(tileModel.usageTileRingArcs(items[1]).length, 0);
+    assert.equal(tileModel.usageTileRingEmpty(items[1]), true);
+    assert.equal(tileModel.usageTileRingLabel(items[1], 'en'), 'Ended');
+    assert.equal(tileModel.usageTileRingLabel(items[1], 'zh-CN'), '停了');
+    assert.equal(tileModel.usageTileRingTone(items[1]), 'stopped');
+
+    assert.equal(tileModel.usageTileRingArcs(items[2]).length, 0);
+    assert.equal(tileModel.usageTileRingEmpty(items[2]), true);
+    assert.equal(tileModel.usageTileRingLabel(items[2], 'en'), 'Sign in');
+    assert.equal(tileModel.usageTileRingLabel(items[2], 'zh-CN'), '登录');
+    assert.equal(tileModel.usageTileRingTone(items[2]), 'login');
+
+    assert.equal(tileModel.usageTileRingArcs(items[3]).length, 0);
+    assert.equal(tileModel.usageTileRingEmpty(items[3]), false);
+    assert.equal(tileModel.usageTileRingLabel(items[3], 'en'), '…');
+
+    assert.equal(tileModel.usageTileRingArcs(items[4]).length, 0);
+    assert.equal(tileModel.usageTileRingEmpty(items[4]), true);
+    assert.equal(tileModel.usageTileRingLabel(items[4], 'en'), '–');
   }
 });
