@@ -17503,6 +17503,97 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(scope.useMarketplaceStore.getState().recentSkillUpdates).toEqual([recent])
     })
 
+    it.each([
+      ['read', false, 1],
+      ['write', false, 1],
+      ['read', true, 1],
+      ['write', true, 1],
+      ['expired', false, 2],
+    ] as const)(
+      'retries saving the downloaded skill after a failed %s (kept: %s)',
+      async (failure, kept, downloads) => {
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const { installSkill } = await import('@renderer/features/marketplace/actions')
+        const scope = { ...LOCAL_SCOPE, hostId: 'other' }
+        const { id, origin } = githubNotes
+        const current: typeof githubNotes = {
+          ...githubNotes,
+          projects: { mode: 'only', paths: ['/work'] },
+        }
+        const get = vi.fn().mockResolvedValue({ marketplace: { skills: kept ? [current] : [] } })
+        Object.assign(window.kettu, { hosts: { request: get } })
+        const update = vi.fn().mockResolvedValue(undefined)
+        scope.useSettingsStore.setState({ update })
+        const onError = vi.fn()
+        const add = vi
+          .fn()
+          .mockResolvedValueOnce(githubNotes)
+          .mockResolvedValue({ ...githubNotes, version: '2' })
+        hostMock.mockImplementation(async (method) => {
+          if (method === 'market.addSkill') return add()
+          if (method === 'market.skillUsage')
+            return { usage: {}, trackedSince: 0, recentUpdates: [] }
+          throw Error(method)
+        })
+        const failed = failure === 'read' ? get : update
+        failed.mockRejectedValueOnce(new Error('offline'))
+        const source = { kind: 'github' as const, url: origin }
+        expect(await installSkill(scope, source, 'all', id, { onError })).toBe(false)
+        expect(onError).toHaveBeenCalledWith('offline')
+        expect(scope.useMarketplaceStore.getState().busy).toEqual([])
+        if (failure === 'expired' || kept) vi.setSystemTime(Date.now() + 9 * 60_000 + 1)
+        toastMock.mock.calls[0]![1].onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(add).toHaveBeenCalledTimes(downloads)
+        expect(scope.useMarketplaceStore.getState().busy).toEqual([])
+        const entry = kept ? current : { ...githubNotes, agents: 'all', on: true }
+        expect(update).toHaveBeenLastCalledWith({
+          marketplace: {
+            skillsEdit: {
+              put: [{ ...entry, version: downloads === 2 ? '2' : githubNotes.version }],
+            },
+          },
+        })
+        expect(toastMock.mock.calls.at(-1)![2].tone).toBe('success')
+      },
+    )
+
+    it.each(['github', 'kettu'] as const)(
+      'retries saving a %s skill update without downloading again',
+      async (source) => {
+        const { LOCAL_SCOPE: scope } = await import('./host-scope')
+        const { updateManagedSkill } = await import('@renderer/features/marketplace/actions')
+        const kept = {
+          ...githubNotes,
+          source,
+          id: source === 'github' ? githubNotes.id : 'kettu:abcdefghij',
+        }
+        const fresh = { ...kept, version: '2', on: true, agents: 'all' }
+        const { settings } = scope.useSettingsStore.getState()
+        const update = vi
+          .fn()
+          .mockRejectedValueOnce(new Error('offline'))
+          .mockResolvedValue(undefined)
+        scope.useSettingsStore.setState({
+          settings: { ...settings, marketplace: { ...settings.marketplace, skills: [kept] } },
+          update,
+        })
+        hostMock.mockImplementation(async (method) => (method === 'market.addSkill' ? fresh : {}))
+        expect(await updateManagedSkill(scope, kept)).toBe('failed')
+        expect(scope.useMarketplaceStore.getState().busy).toEqual([])
+        toastMock.mock.calls[0]![1].onClick()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(hostMock.mock.calls.filter(([method]) => method === 'market.addSkill')).toHaveLength(
+          1,
+        )
+        expect(update).toHaveBeenCalledTimes(2)
+        expect(update).toHaveBeenLastCalledWith({
+          marketplace: { skillsEdit: { put: [{ ...kept, version: '2' }] } },
+        })
+        expect(scope.useMarketplaceStore.getState().busy).toEqual([])
+      },
+    )
+
     it.each(['default', 'picked', 'picked all', 'copy', 'late event'] as const)(
       'keeps a disabled skill on same-version reinstall without offering removal (%s)',
       async (mode) => {
