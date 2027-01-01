@@ -637,6 +637,15 @@ export async function rollBackSkill(
   if (market.getState().busy.includes(busy)) return false
   setBusy(market, busy, true)
   try {
+    if (updatedAt !== undefined) {
+      // Older hosts ignore updatedAt, so recheck the confirmed copy before requesting rollback.
+      await market.getState().loadSkillUsage()
+      const current = market.getState().recentSkillUpdates.find((entry) => entry.id === id)
+      if (current?.updatedAt !== updatedAt) {
+        warn(t('updatesPage.earlierCopyGone'))
+        return false
+      }
+    }
     const restored = await scope.request(
       'market.rollBackSkill',
       updatedAt === undefined ? { id } : { id, updatedAt },

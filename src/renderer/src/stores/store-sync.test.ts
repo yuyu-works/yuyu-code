@@ -17419,6 +17419,48 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
 
+    it.each(['changed', 'gone', 'same', 'unavailable', 'no timestamp'])(
+      'checks the confirmed skill backup before asking an older host to roll back (%s)',
+      async (mode) => {
+        const { LOCAL_SCOPE: scope } = await import('./host-scope')
+        const { rollBackSkill } = await import('@renderer/features/marketplace/actions')
+        const { i18n } = await import('@renderer/lib/i18n')
+        const { id, name, version } = githubNotes
+        const market = scope.useMarketplaceStore
+        const updatedAt = Date.now()
+        const shown = { id, name, fromVersion: '1', toVersion: version, updatedAt }
+        market.setState({ recentSkillUpdates: [shown] })
+        const current = mode === 'changed' ? { ...shown, updatedAt: updatedAt + 1 } : shown
+        hostMock.mockImplementation(async (method) => {
+          if (method === 'market.skillUsage') {
+            if (mode === 'unavailable') throw Error('offline')
+            return { trackedSince: 0, usage: {}, recentUpdates: mode === 'gone' ? [] : [current] }
+          }
+          if (method === 'market.checkSkillUpdates') return { updates: [] }
+          if (method === 'market.rollBackSkill') return githubNotes
+          throw Error(method)
+        })
+        const stamp = mode === 'no timestamp' ? undefined : updatedAt
+        const restored = await rollBackSkill(scope, id, name, stamp)
+        const requests = hostMock.mock.calls.filter(([method]) => method === 'market.rollBackSkill')
+        expect(market.getState().busy).toEqual([])
+        if (mode === 'changed' || mode === 'gone') {
+          expect(requests).toHaveLength(0)
+          expect(restored).toBe(false)
+          expect(toastMock.mock.calls[0]![0]).toBe(
+            i18n.t('marketplace:updatesPage.earlierCopyGone'),
+          )
+        } else {
+          expect(restored).toBe(true)
+          expect(requests).toEqual([
+            ['market.rollBackSkill', stamp === undefined ? { id } : { id, updatedAt }],
+          ])
+          const reads = hostMock.mock.calls.filter(([method]) => method === 'market.skillUsage')
+          expect(reads).toHaveLength(stamp === undefined ? 1 : 2)
+        }
+      },
+    )
+
     it.each(['1.10.0-rc.1', 'a'.repeat(40), 'not_found'])(
       'refreshes the skill rollback after confirmation (%s)',
       async (version) => {
@@ -17438,11 +17480,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         }
         market.setState({ recentSkillUpdates: [update] })
         const missing = version === 'not_found'
+        let current = [update]
         hostMock.mockImplementation(async (method) => {
           if (method === 'market.skillUsage')
-            return { trackedSince: 0, usage: {}, recentUpdates: [] }
+            return { trackedSince: 0, usage: {}, recentUpdates: current }
           if (method === 'market.checkSkillUpdates') return { updates: [] }
           if (method !== 'market.rollBackSkill') throw Error(method)
+          current = []
           if (missing) throw Object.assign(new Error('gone'), { code: 'not_found' })
           return { ...githubNotes, version }
         })
