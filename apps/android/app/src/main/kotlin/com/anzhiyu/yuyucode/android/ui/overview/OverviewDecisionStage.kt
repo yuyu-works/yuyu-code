@@ -109,6 +109,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
 import com.anzhiyu.yuyucode.android.ui.requests.rememberCardScrollState
 import com.anzhiyu.yuyucode.android.ui.session.rememberLinkedText
 import com.anzhiyu.yuyucode.android.ui.tasks.checkTaskAnswer
+import com.anzhiyu.yuyucode.android.ui.workflow.conversationRoute
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
@@ -380,7 +381,7 @@ internal fun OverviewDecisionStage(
     }
 
     val langVersion = LocalLanguageVersion.current
-    val openSourceLabelAndAction: Pair<String, () -> Unit> = remember(
+    val openSourceLabelAndAction: Pair<String, () -> Unit>? = remember(
         item, allHostStates, requestSnapshot, langVersion, deliveryHost,
     ) {
         when (item) {
@@ -414,20 +415,18 @@ internal fun OverviewDecisionStage(
                 }
             }
             is OverviewReviewItem.InboxMessage -> {
-                val msg = item.item
-                val msgTaskId = msg.taskId
-                val msgBotId = msg.botId
-                val route = when {
-                    !msgTaskId.isNullOrBlank() -> AppRoute.Task(TaskRef(item.host.id, msgTaskId))
-                    msg.sessionId.isNotBlank() -> AppRoute.Session(SessionRef(item.host.id, msg.sessionId))
-                    !msgBotId.isNullOrBlank() -> AppRoute.BotPage(item.host.id, msgBotId)
-                    else -> null
+                resolveInboxMessageSourceAction(item) { host, session ->
+                    app.conversationRoute(host, session)
+                }?.let { (label, action) ->
+                    label to {
+                        when (action) {
+                            is OverviewSourceAction.Navigate -> onNavigate(action.route)
+                            OverviewSourceAction.UnpairedTarget ->
+                                app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+                            OverviewSourceAction.None -> Unit
+                        }
+                    }
                 }
-                val label = when {
-                    !msgTaskId.isNullOrBlank() -> YuyuStrings.t("Open task")
-                    else -> YuyuStrings.t("Open session")
-                }
-                label to { route?.let(onNavigate) }
             }
         }
     }
@@ -499,11 +498,11 @@ internal fun OverviewDecisionStage(
             embeddedInSplit = embeddedInSplit,
             currentIndex = currentIndex,
             totalCount = totalCount,
-            openSourceLabel = openSourceLabelAndAction.first,
+            openSourceLabel = openSourceLabelAndAction?.first,
             onBack = onBack,
             onPrev = { onStep(-1) },
             onNext = { onStep(1) },
-            onOpenSource = openSourceLabelAndAction.second,
+            onOpenSource = openSourceLabelAndAction?.second,
         )
 
         // Single flat scrollable reading surface
@@ -538,7 +537,7 @@ internal fun OverviewDecisionStage(
                     isBusy = { busy },
                     onBusyChange = { busy = it },
                     onError = { inlineError = it },
-                    onOpenSource = openSourceLabelAndAction.second,
+                    onOpenSource = openSourceLabelAndAction?.second ?: {},
                     onOpenLink = ::openLink,
                     onNavigate = onNavigate,
                     onResolved = { label, undoSid ->
@@ -588,7 +587,7 @@ internal fun OverviewDecisionStage(
             if (item is OverviewReviewItem.InboxMessage && thread != null) {
                 InboxDetailPage(
                     app, item, thread, tracker, onSelectMessage, ::openLink,
-                    openSourceLabelAndAction.second, onShowToast, nowMs,
+                    openSourceLabelAndAction?.second, onShowToast, nowMs,
                 )
             }
 
@@ -623,7 +622,7 @@ internal fun OverviewDecisionStage(
                 when (req) {
                     is ThreadRequest.Permission -> PermissionStickyDock(
                         request = req,
-                        onOpenSession = openSourceLabelAndAction.second,
+                        onOpenSession = openSourceLabelAndAction?.second ?: {},
                         connected = connected,
                         busy = busy,
                         note = draft.text,
@@ -853,13 +852,15 @@ internal fun OverviewDecisionStage(
                                         if (totalCount > 1) onStep(1) else if (!embeddedInSplit) onBack()
                                     },
                                 )
-                                YuyuButton(
-                                    text = openSourceLabelAndAction.first,
-                                    icon = YuyuIcon.External,
-                                    style = YuyuButtonStyle.Subtle,
-                                    compact = true,
-                                    onClick = openSourceLabelAndAction.second,
-                                )
+                                if (openSourceLabelAndAction != null) {
+                                    YuyuButton(
+                                        text = openSourceLabelAndAction.first,
+                                        icon = YuyuIcon.External,
+                                        style = YuyuButtonStyle.Subtle,
+                                        compact = true,
+                                        onClick = openSourceLabelAndAction.second,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1061,11 +1062,11 @@ private fun StageTopBar(
     embeddedInSplit: Boolean,
     currentIndex: Int,
     totalCount: Int,
-    openSourceLabel: String,
+    openSourceLabel: String?,
     onBack: () -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
-    onOpenSource: () -> Unit,
+    onOpenSource: (() -> Unit)?,
 ) {
     val colors = Palette.colors
     val canStep = totalCount > 1
@@ -1111,23 +1112,25 @@ private fun StageTopBar(
                 )
             }
             Spacer(Modifier.weight(1f))
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.subtle)
-                    .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onOpenSource)
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = openSourceLabel,
-                    style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                YuyuIconView(icon = YuyuIcon.External, size = 12.dp, tint = colors.ink2)
+            if (openSourceLabel != null && onOpenSource != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.subtle)
+                        .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenSource)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = openSourceLabel,
+                        style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    YuyuIconView(icon = YuyuIcon.External, size = 12.dp, tint = colors.ink2)
+                }
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)

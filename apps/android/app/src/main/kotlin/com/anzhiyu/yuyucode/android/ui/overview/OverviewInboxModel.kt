@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
 import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
@@ -1018,6 +1019,32 @@ internal fun resolveDeliverySourceAction(
         return YuyuStrings.t("Open session") to action
     }
     return YuyuStrings.t("Open Bot") to OverviewSourceAction.Navigate(AppRoute.BotPage(item.host.id, req.botId))
+}
+
+internal fun resolveInboxMessageSourceAction(
+    item: OverviewReviewItem.InboxMessage,
+    conversationRoute: (HostModel, SessionSummary) -> AppRoute,
+): Pair<String, OverviewSourceAction>? {
+    val msg = item.item
+    val msgTaskId = msg.taskId?.takeIf { it.isNotBlank() }
+    if (msgTaskId != null) {
+        return YuyuStrings.t("Open task") to OverviewSourceAction.Navigate(AppRoute.Task(TaskRef(item.host.id, msgTaskId)))
+    }
+    if (msg.sessionId.isNotBlank()) {
+        val session = item.hostState.session(msg.sessionId)
+        val route = if (session != null) {
+            conversationRoute(item.host, session)
+        } else {
+            AppRoute.Session(SessionRef(item.host.id, msg.sessionId))
+        }
+        val label = if (route is AppRoute.BotChat) YuyuStrings.t("Open Bot") else YuyuStrings.t("Open session")
+        return label to OverviewSourceAction.Navigate(route)
+    }
+    val msgBotId = msg.botId?.takeIf { it.isNotBlank() }
+    if (msgBotId != null && item.hostState.bot(msgBotId) != null) {
+        return YuyuStrings.t("Open Bot") to OverviewSourceAction.Navigate(AppRoute.BotPage(item.host.id, msgBotId))
+    }
+    return null
 }
 
 internal data class OverviewContextSubject(
