@@ -118,6 +118,7 @@ export interface ReplaysHost {
   unloadLater(child: Live): void
   /** Settles a subagent whose agent is gone. */
   stopSubagent(child: Live): void
+  cancelRequests(child: Live): void
   /** How many requests hold up the session's work. */
   blocking(live: Live): number
   /** Withdraws the requests whose calls the thread shows as over. */
@@ -447,6 +448,7 @@ export class Replays {
       return
     }
     if (child) {
+      host.cancelRequests(child)
       if (known && !known.live && child.saved && !host.harnessIsAgy(child)) {
         // Drop the queued fragments. A sequence gap asks viewers of the prefix for a snapshot.
         const delivered =
@@ -586,6 +588,7 @@ export class Replays {
         continue
       }
       if (whole && !isAgy) host.missing.add(child.id)
+      host.cancelRequests(child)
       host.dropLive(child, unload && known?.live === null && host.records.has(child.id))
       if (host.records.has(child.id)) host.touch(child.id)
       else host.forget(child.id)

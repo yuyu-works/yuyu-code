@@ -2670,6 +2670,9 @@ export class SessionManager {
       unloadSoon: (child) => this.scheduleSubagentUnload(child, 0),
       unloadLater: (child) => this.scheduleSubagentUnload(child),
       stopSubagent: (child) => void this.convergeStoppedSubagent(child),
+      cancelRequests: (child) => {
+        if (this.waitingCountOf(child) > 0) this.clearPermissions(child, 'cancelled')
+      },
       blocking: (live) => this.blockingWaitingCount(live),
       reconcileRequests: (live) => void this.reconcileSettledPermissions(live),
       dropLive: (live, unload) => this.dropLive(live, unload ? { unload } : undefined),
