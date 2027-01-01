@@ -30,6 +30,7 @@ import { homeAll, homeChildren, homeOther, homeRound, homeRunning, homeSent, hom
 
 interface HomeRow {
   key: string;
+  renderKey?: string;
   block: HomeBlock;
   heading?: HomeHeadingData;
   line?: HomeLine;
@@ -49,13 +50,19 @@ interface HomeItemArg {
 
 class HomeRows implements IDataSource {
   private rows: HomeRow[] = [];
+  private keys: string[] = [];
+  private byRowKey: Map<string, HomeRow> = new Map();
   private listeners: Set<DataChangeListener> = new Set();
 
   indexOf(key: string): number {
     return this.rows.findIndex((row: HomeRow): boolean => row.key === key);
   }
 
-  replace(rows: HomeRow[]): void {
+  byKey(key: string): HomeRow | undefined {
+    return this.byRowKey.get(key);
+  }
+
+  replace(rows: HomeRow[], keys: string[]): void {
     const leads = new Map<string, number>();
     for (const old of this.rows) {
       if (old.stack || old.shorten) leads.set(old.block.key, old.lead ?? 0);
@@ -63,7 +70,33 @@ class HomeRows implements IDataSource {
     for (const row of rows) {
       if (row.stack) row.arrive = (leads.get(row.block.key) ?? 0) - (row.lead ?? 0);
     }
+    const previous = this.rows;
+    const previousKeys = this.keys;
     this.rows = rows;
+    this.keys = keys;
+    const indexByKey = new Map<string, HomeRow>();
+    for (const row of rows) indexByKey.set(row.key, row);
+    this.byRowKey = indexByKey;
+    if (previous.length === rows.length) {
+      let sameOrder = true;
+      const changed: number[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        if (previous[i].key !== rows[i].key) {
+          sameOrder = false;
+          break;
+        }
+        if (previousKeys[i] !== keys[i]) changed.push(i);
+      }
+      if (sameOrder) {
+        if (changed.length === 0) return;
+        if (changed.length < rows.length || rows.length === 1) {
+          for (const index of changed) {
+            this.listeners.forEach((listener: DataChangeListener): void => listener.onDataChange(index));
+          }
+          return;
+        }
+      }
+    }
     this.listeners.forEach((listener: DataChangeListener): void => listener.onDataReloaded());
   }
 
@@ -143,6 +176,7 @@ export struct YuyuHomePage {
   private expanded: Set<string> = new Set<string>();
   private modes: Map<string, HomeMode> = new Map();
   private lastOrder: Map<string, string[]> = new Map();
+  private rowsBySection: Map<string, HomeRows> = new Map();
 
   resetModes(): void {
     this.modes.clear();
@@ -356,8 +390,10 @@ export struct YuyuHomePage {
   }
 
   private openChild(row: HomeRow, child: HomeNested): void {
-    if (child.member && row.line?.session) this.onOpenSwarm(row.line.session.id, child.member);
-    else if (child.sessionId) this.onOpenSession(row.block.host.id, child.sessionId);
+    const live = this.currentRow(row);
+    const target = live.children?.find((item: HomeNested): boolean => item.key === child.key) ?? child;
+    if (target.member && live.line?.session) this.onOpenSwarm(live.line.session.id, target.member);
+    else if (target.sessionId) this.onOpenSession(live.block.host.id, target.sessionId);
   }
 
   private childStatus(child: HomeNested): string {
@@ -438,35 +474,89 @@ export struct YuyuHomePage {
     return rows;
   }
 
+  private computeRowKey(row: HomeRow): string {
+    return row.key + JSON.stringify([
+      row.heading, row.card, row.actions, row.card?.expanded ? row.children : undefined, row.mode, row.shorten,
+      row.block.drilldown, row.block.reading, row.block.host.connection, row.block.project?.project?.path,
+      row.stack?.kind, row.line?.hostId, row.line?.bot?.id, row.line?.chat?.id, row.line?.batch,
+      row.line?.dispatchedBy?.hostId, row.line?.dispatchedBy?.id, row.line?.session?.id, row.line?.node?.task?.id,
+    ]);
+  }
+
   private rowKey(row: HomeRow): string {
-    return row.key + JSON.stringify([row.heading, row.card, row.actions, row.card?.expanded ? row.children : undefined, row.mode, row.shorten, row.block.reading, row.block.host.connection,
-      row.line?.session?.id, row.line?.node?.task?.id]);
+    return row.renderKey ?? this.computeRowKey(row);
+  }
+
+  private laneFor(sectionKey: string): HomeLane | undefined {
+    return this.lanes.find((lane: HomeLane): boolean => lane.section.key === sectionKey);
+  }
+
+  private sectionFor(sectionKey: string): HomeSection | undefined {
+    return this.laneFor(sectionKey)?.section;
+  }
+
+  private laneHeading(sectionKey: string): HomeHeadingData | undefined {
+    return this.laneFor(sectionKey)?.heading;
+  }
+
+  private isHostHeading(sectionKey: string): boolean {
+    return this.laneHeading(sectionKey)?.kind === 'host';
+  }
+
+  private currentRow(row: HomeRow): HomeRow {
+    for (const lane of this.lanes) {
+      const live = lane.rows.byKey(row.key);
+      if (live) return live;
+    }
+    return row;
   }
 
   update(): void {
     this.view = homeView(this.input);
     const lanes: HomeLane[] = [];
     const next = new Map<string, string[]>();
+    const activeSections = new Set<string>();
     for (const section of this.view.sections) {
+      activeSections.add(section.key);
       for (const block of section.blocks) {
         const orderKey = block.key + '/' + (block.project?.project?.sessionSort ?? 'activity');
         retainHomeOrder(block, this.lastOrder.get(orderKey) ?? []);
         next.set(orderKey, block.lines.map((line: HomeLine): string => line.key));
       }
       const heading = this.sectionTitle(section);
-      const key = JSON.stringify([section.key, heading, section.state, section.hidden, section.host?.signal,
-        section.host?.connectionReason, section.reading, this.language]);
-      const existing = this.lanes.find((lane: HomeLane): boolean => lane.key === key);
-      const rows = existing?.rows ?? new HomeRows();
-      rows.replace(this.rows(section));
+      // Keep group identity stable across count, status, and connection updates so rows are not torn down.
+      const key = JSON.stringify([section.key, heading !== undefined, heading?.kind ?? '', this.language]);
+      let rows = this.rowsBySection.get(section.key);
+      if (!rows) {
+        rows = new HomeRows();
+        this.rowsBySection.set(section.key, rows);
+      }
+      const nextRows = this.rows(section);
+      const nextKeys = nextRows.map((row: HomeRow): string => {
+        const rowKey = this.computeRowKey(row);
+        row.renderKey = rowKey;
+        return rowKey;
+      });
+      rows.replace(nextRows, nextKeys);
       lanes.push({ key, section, heading, rows });
     }
+    this.rowsBySection.forEach((rows: HomeRows, sectionKey: string): void => {
+      if (!activeSections.has(sectionKey) && rows.totalCount() > 0) rows.replace([], []);
+    });
     this.lastOrder = next;
     this.lanes = lanes;
   }
 
-  private headerTap(section: HomeSection): void {
+  private headerTap(sectionKey: string): void {
+    const section = this.sectionFor(sectionKey);
+    if (!section) return;
     this.setMode(section.key, this.saved(section.key) === 'closed' ? 'full' : 'closed');
+  }
+
+  private addInSection(sectionKey: string): void {
+    const section = this.sectionFor(sectionKey);
+    if (!section) return;
+    this.onNewSession(section.host?.id ?? '', null);
   }
 
   private headingTap(block: HomeBlock, mode: HomeMode): void {
@@ -623,7 +713,9 @@ export struct YuyuHomePage {
       homeCan(source.block.host, source.block.reading, method))) this.onReorder(change);
   }
 
-  private sectionMenu(section: HomeSection): void {
+  private sectionMenu(sectionKey: string): void {
+    const section = this.sectionFor(sectionKey);
+    if (!section) return;
     if (!section.host) {
       this.onDisplayOptions();
       return;
@@ -633,7 +725,8 @@ export struct YuyuHomePage {
   }
 
   private rowMenu(row: HomeRow): void {
-    this.showMenu('row-' + row.key, homeTarget(row.block, row.line), row.actions ?? []);
+    const live = this.currentRow(row);
+    this.showMenu('row-' + live.key, homeTarget(live.block, live.line), live.actions ?? []);
   }
 
   private swipeActions(row: HomeRow, start: boolean): HomeAction[] {
@@ -650,7 +743,12 @@ export struct YuyuHomePage {
     const item: SwipeActionItem = { builder: (): void => { this.SwipeButtons(row, start); } };
     if (archive) {
       item.actionAreaDistance = 86;
-      item.onAction = (): void => this.act(homeTarget(row.block, row.line), archive);
+      item.onAction = (): void => {
+        const live = this.currentRow(row);
+        const liveArchive = this.swipeActions(live, start)
+          .find((a: HomeAction): boolean => a === 'archive' || a === 'archiveAll');
+        if (liveArchive) this.act(homeTarget(live.block, live.line), liveArchive);
+      };
     }
     return item;
   }
@@ -680,7 +778,10 @@ export struct YuyuHomePage {
         }.width(62).constraintSize({ minHeight: 56 }).justifyContent(FlexAlign.Center)
           .borderRadius(28).backgroundColor(this.swipeTint(action, true))
           .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.labelFor(action))
-          .onClick((): void => this.act(homeTarget(row.block, row.line), action));
+          .onClick((): void => {
+            const live = this.currentRow(row);
+            if (this.swipeActions(live, start).includes(action)) this.act(homeTarget(live.block, live.line), action);
+          });
       }, (action: HomeAction): string => action)
     }.padding({ left: start ? 12 : 0, right: start ? 0 : 12 });
   }
@@ -690,18 +791,18 @@ export struct YuyuHomePage {
   }
 
   @Builder
-  private Header(lane: HomeLane) {
-    if (lane.heading) {
+  private Header(sectionKey: string) {
+    if (this.laneHeading(sectionKey) !== undefined) {
       Row() {
-        YuyuHomeHeading({ data: lane.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
-          clearBackground: this.clearBackground && lane.heading.kind !== 'host',
+        YuyuHomeHeading({ data: this.laneHeading(sectionKey)!, palette: this.palette, textSizeIndex: this.textSizeIndex,
+          clearBackground: this.clearBackground && !this.isHostHeading(sectionKey),
           isDark: this.isDark, reduceMotion: this.reduced(),
-          onTap: (): void => this.headerTap(lane.section), onLongPress: (): void => this.sectionMenu(lane.section),
-          onAdd: (): void => this.onNewSession(lane.section.host?.id ?? '', null) }).id('section-' + lane.section.key);
+          onTap: (): void => this.headerTap(sectionKey), onLongPress: (): void => this.sectionMenu(sectionKey),
+          onAdd: (): void => this.addInSection(sectionKey) }).id('section-' + sectionKey);
       }.width('100%')
-        .padding({ left: 12, right: 12, top: lane.heading.kind === 'host' ? 1 : 0 })
-        .margin({ top: lane.heading.kind === 'host' ? -1 : 0 })
-        .backgroundColor(lane.heading.kind === 'host' ? this.palette.desk : this.rowBackground());
+        .padding({ left: 12, right: 12, top: this.isHostHeading(sectionKey) ? 1 : 0 })
+        .margin({ top: this.isHostHeading(sectionKey) ? -1 : 0 })
+        .backgroundColor(this.isHostHeading(sectionKey) ? this.palette.desk : this.rowBackground());
     }
   }
 
@@ -762,24 +863,32 @@ export struct YuyuHomePage {
     if ($$.row.heading) {
       YuyuHomeHeading({ data: $$.row.heading, palette: this.palette, textSizeIndex: this.textSizeIndex,
         clearBackground: this.clearBackground, isDark: this.isDark, reduceMotion: this.reduced(),
-        language: this.language, onRecord: (): void => this.showRecord($$.row.block.key),
+        language: this.language, onRecord: (): void => this.showRecord(this.currentRow($$.row).block.key),
         onReadMoved: (): void => { this.recordSince = 0; },
-        onTap: (): void => this.headingTap($$.row.block, $$.row.mode ?? 'closed'),
+        onTap: (): void => {
+          const live = this.currentRow($$.row);
+          this.headingTap(live.block, live.mode ?? 'closed');
+        },
         onLongPress: (): void => this.rowMenu($$.row),
-        onAdd: (): void => this.add($$.row.block) });
+        onAdd: (): void => this.add(this.currentRow($$.row).block) });
     } else if ($$.row.shorten) {
       YuyuHomeShorten({ label: $$.row.shorten, shortened: $$.row.mode === 'short',
-        palette: this.palette, textSizeIndex: this.textSizeIndex, onTap: (): void => this.toggle($$.row) });
+        palette: this.palette, textSizeIndex: this.textSizeIndex,
+        onTap: (): void => this.toggle(this.currentRow($$.row)) });
     } else if ($$.row.card && $$.row.stack) {
       YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
         language: this.language, isDark: this.isDark, reduceMotion: this.reduced(),
-        onTap: (): void => this.openStack($$.row), onToggle: (): void => this.toggle($$.row) });
+        onTap: (): void => this.openStack(this.currentRow($$.row)),
+        onToggle: (): void => this.toggle(this.currentRow($$.row)) });
     } else if ($$.row.card && $$.row.line) {
       YuyuHomeCard({ data: $$.row.card, palette: this.palette, textSizeIndex: this.textSizeIndex,
         language: this.language, isDark: this.isDark, reduceMotion: this.reduced(),
-        onLongPress: (): void => this.rowMenu($$.row), onTag: (): void => this.showChildren($$.row),
+        onLongPress: (): void => this.rowMenu($$.row), onTag: (): void => this.showChildren(this.currentRow($$.row)),
         childrenContent: (): void => { this.Children({ row: $$.row }); },
-        onTap: (): void => { if ($$.row.line) this.openLine($$.row.block, $$.row.line); } });
+        onTap: (): void => {
+          const live = this.currentRow($$.row);
+          if (live.line) this.openLine(live.block, live.line);
+        } });
     }
   }
 
@@ -845,35 +954,61 @@ export struct YuyuHomePage {
     return this.input.isPhone === true ? w.unreachableDirectPhone : w.unreachableDirectDevice;
   }
 
+  private noticeFor(sectionKey: string): string {
+    const section = this.sectionFor(sectionKey);
+    return section ? this.notice(section) : '';
+  }
+
+  private noticeDetailFor(sectionKey: string): string {
+    const section = this.sectionFor(sectionKey);
+    return section ? this.noticeDetail(section) : '';
+  }
+
+  private noticeHasRetry(sectionKey: string): boolean {
+    const section = this.sectionFor(sectionKey);
+    return !!section && (section.state === 'failed' || section.host?.signal === 'unreachable');
+  }
+
+  private noticeEnabled(sectionKey: string): boolean {
+    const section = this.sectionFor(sectionKey);
+    return !!section && (this.needsUpdate(section) || section.state === 'failed' ||
+      section.state === 'offline' || section.hidden > 0);
+  }
+
   private retry(section: HomeSection): void {
     if (this.needsUpdate(section)) this.onOpenUpdates(section.host?.id ?? '');
     else if (section.state === 'failed' || section.state === 'offline') this.onRetry(section.host?.id ?? '');
     else this.onDisplayOptions();
   }
 
+  private retryFor(sectionKey: string): void {
+    const section = this.sectionFor(sectionKey);
+    if (section) this.retry(section);
+  }
+
   @Builder
-  private Notice(section: HomeSection) {
+  private Notice(sectionKey: string) {
     Row({ space: 12 }) {
       Column({ space: 4 }) {
-        Text(this.notice(section)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink2);
-        if (this.noticeDetail(section).length > 0) {
-          Text(this.noticeDetail(section))
+        Text(this.noticeFor(sectionKey)).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink2);
+        if (this.noticeDetailFor(sectionKey).length > 0) {
+          Text(this.noticeDetailFor(sectionKey))
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(this.palette.ink3)
             .wordBreak(WordBreak.BREAK_WORD);
         }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-      if (section.state === 'failed' || section.host?.signal === 'unreachable') {
+      if (this.noticeHasRetry(sectionKey)) {
         Text(homeWords(this.language).retry).fontColor(this.palette.control)
           .fontSize(scaledFont(15, this.textSizeIndex))
           .flexShrink(0);
       }
     }.padding({ left: 16, right: 16, top: 10, bottom: 10 }).constraintSize({ minHeight: 48 })
       .width('100%').backgroundColor(this.palette.card).borderRadius(18)
-      .enabled(this.needsUpdate(section) || section.state === 'failed' || section.state === 'offline' || section.hidden > 0)
-      .accessibilityText(this.noticeDetail(section).length > 0
-        ? this.notice(section) + ' ' + this.noticeDetail(section) : this.notice(section))
-      .onClick((): void => this.retry(section));
+      .enabled(this.noticeEnabled(sectionKey))
+      .accessibilityText(this.noticeDetailFor(sectionKey).length > 0
+        ? this.noticeFor(sectionKey) + ' ' + this.noticeDetailFor(sectionKey) : this.noticeFor(sectionKey))
+      .onClick((): void => this.retryFor(sectionKey));
   }
 
   build() {
@@ -906,10 +1041,10 @@ export struct YuyuHomePage {
             }.padding({ left: 12, right: 12 }).backgroundColor(this.rowBackground());
           }
           ForEach(this.lanes, (lane: HomeLane) => {
-            ListItemGroup({ header: this.Header(lane) }) {
-              if (this.notice(lane.section)) {
+            ListItemGroup({ header: this.Header(lane.section.key) }) {
+              if (this.noticeFor(lane.section.key)) {
                 ListItem() {
-                  this.Notice(lane.section);
+                  this.Notice(lane.section.key);
                 }.padding({ left: 12, right: 12, bottom: 8 }).backgroundColor(this.rowBackground());
               }
               LazyForEach(lane.rows, (row: HomeRow) => {
@@ -928,7 +1063,10 @@ export struct YuyuHomePage {
                   .swipeAction({ start: this.swipe(row, true), end: this.swipe(row, false) });
               }, (row: HomeRow): string => this.rowKey(row))
                 .onMove(this.input.style === 'drilldown' && (this.input.sort ?? 'custom') === 'custom' ?
-                  (from: number, to: number): void => this.move(lane, from, to) : undefined)
+                  (from: number, to: number): void => {
+                    const live = this.laneFor(lane.section.key);
+                    if (live) this.move(live, from, to);
+                  } : undefined)
             }
           }, (lane: HomeLane): string => lane.key)
         }.id('home-list').sticky(StickyStyle.Header).cachedCount(4).layoutWeight(1).width('100%')
