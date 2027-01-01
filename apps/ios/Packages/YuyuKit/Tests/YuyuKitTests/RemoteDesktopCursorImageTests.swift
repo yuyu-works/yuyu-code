@@ -55,7 +55,9 @@ enum CursorSample {
       "type": "cursor.state", "x": 0.2, "y": 0.6, "visible": true, "shape": "ibeam", "image": .string(id),
     ]
     let json = JSONValue.object(fields.merging(changes: changes))
-    guard case .cursorState(let state)? = RemoteDesktopHostToViewerControl(json: json) else { throw CancellationError() }
+    guard case .cursorState(let state)? = RemoteDesktopHostToViewerControl(json: json) else {
+      throw CancellationError()
+    }
     return state
   }
 

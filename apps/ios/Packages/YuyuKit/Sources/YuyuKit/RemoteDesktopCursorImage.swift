@@ -74,7 +74,8 @@ public struct RemoteDesktopCursorImage: Hashable, Sendable {
 
   @concurrent fileprivate func decode() async -> Picture? {
     guard !Task.isCancelled, let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-      let bitmap = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+      let bitmap = CGImageSourceCreateImageAtIndex(
+        source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
       CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
     else { return nil }
     return Picture(bitmap: bitmap, size: size, hotspot: hotspot)

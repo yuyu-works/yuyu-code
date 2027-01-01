@@ -562,8 +562,10 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
       guard let x = obj["x"]?.numberValue, let y = obj["y"]?.numberValue else { return nil }
       let visible = obj["visible"]?.boolValue ?? true
       let shape = obj["shape"]?.stringValue.flatMap(RemoteDesktopCursorState.Shape.init(rawValue:)) ?? .arrow
-      self = .cursorState(.init(x: x, y: y, visible: visible, shape: shape,
-        image: RemoteDesktopCursorImage.identifier(obj["image"])))
+      self = .cursorState(
+        .init(
+          x: x, y: y, visible: visible, shape: shape,
+          image: RemoteDesktopCursorImage.identifier(obj["image"])))
 
     case "mode.changed":
       guard let viewerId = obj["viewerId"]?.stringValue,
