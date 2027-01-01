@@ -4,28 +4,34 @@
     "build": "2555",
     "date": "2027-01-02",
     "en": [
-      "In Remote Desktop, open Controls and turn on Sound to hear the computer’s audio on your iPhone or iPad (the computer needs 0.2.20)",
-      "Remote Desktop lets you copy and paste images between your iPhone or iPad and your computer (the computer needs 0.2.20)",
+      "Tap Open session in the Inbox to go straight to the session, even if it’s running on another computer",
+      "In Remote Desktop, tap Controls and turn on Sound to hear the computer’s audio on your iPhone or iPad (the computer needs 0.2.20)",
+      "In Remote Desktop, copy and paste images between your iPhone or iPad and your computer (the computer needs 0.2.20)",
       "On iPad, use a mouse or trackpad to move the pointer, right-click and scroll in Remote Desktop",
-      "When you stop a workflow step or message it, it waits for you to choose Keep going or Stop workflow (the computer needs 0.2.20)",
-      "In Overview, you can select several low-risk permission requests and tap Allow once or Deny",
-      "An invite link lets you join a team before you’ve added a computer",
-      "You can join a team on your phone, see shared skills and prompts, and approve new devices",
-      "Usage now has separate tabs for statistics and plan quota",
-      "When you have lots of accounts, a grid shows which ones are running low on quota",
-      "Every model provider now shows its own logo when you add one"
+      "Plan quota cards show weekly usage on the outer ring and 5-hour usage on the inner ring. Stopped subscriptions and accounts that need you to sign in again come first",
+      "If you have lots of accounts, a grid shows which ones are running low on quota. You can search and filter the list",
+      "The Usage statistics tab has the same layout, with a new font that makes numbers easier to read",
+      "When you stop a workflow step or send it a message, it waits for you to choose Keep going or Stop workflow (the computer needs 0.2.20)",
+      "In Overview, select several low-risk permission requests and tap Allow once or Deny",
+      "Join a team on your phone, view shared skills and prompts, and approve new devices. You can join from an invite link before you add a computer",
+      "When you come back to a new sub-session, what you started typing is still there",
+      "The list of model providers now shows icons. If you use the app in Chinese, you’ll see Chinese names where available",
+      "The app takes up about a third less space."
     ],
     "zh": [
+      "收件箱里点「打开会话」，会直接打开那个会话，在另一台电脑上跑的也能打开",
       "在远程桌面里点「操作」，打开「声音」后就能在 iPhone 或 iPad 上听到电脑的声音（电脑要 0.2.20）",
       "在远程桌面里，iPhone 或 iPad 可以和电脑互相复制粘贴图片（电脑要 0.2.20）",
       "iPad 接上鼠标或触控板，就能在远程桌面里移动指针、点右键和滚动",
+      "套餐额度换成圆环卡，外圈是一周，里圈是 5 小时；停用的和要重新登录的账号排在最前面",
+      "账号多时，套餐额度会排成格子，一眼看出哪些快用完了，还能搜索和筛选",
+      "用量统计还是原来的排法，数字换了一种更清楚的字体",
       "在工作流里停下某一步或给它发消息后，这一步会等你选「接着做」或「停止工作流」（电脑要 0.2.20）",
       "在「总览」里选中多条低风险的授权请求，就能一起「允许一次」或「拒绝」",
-      "还没添加电脑，也能用邀请链接加入团队",
-      "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备",
-      "新版用量页把「用量统计」和「套餐额度」分成了两个标签页",
-      "账号多时，看一眼格子图就知道哪些账号的额度快用完了",
-      "添加模型服务商时，每家都显示自己的图标和中文名"
+      "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备；还没添加电脑，也能用邀请链接加入",
+      "新建子会话时写了一半的文字，离开再回来还在",
+      "添加模型服务商时，列表里会显示图标，并优先使用中文名",
+      "安装后占用的空间少了约三分之一"
     ]
   },
   {

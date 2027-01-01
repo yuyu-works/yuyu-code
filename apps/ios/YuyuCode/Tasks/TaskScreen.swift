@@ -126,7 +126,9 @@ struct TaskScreen: View {
       TaskPanelPage(panel: item, model: model, session: stepSession)
     }
     .navigationDestination(item: $stepOpened) { opened in
-      SessionScreen(model: host.session(opened.id)).environment(\.taskBelow, model.taskId)
+      if let target = opened.hostId == host.id ? host : app.host(opened.hostId) {
+        SessionScreen(model: target.session(opened.id)).environment(\.taskBelow, model.taskId)
+      }
     }
     .sheet(item: $openedFile) { DeliveredFileSheet(host: host, path: $0.id) }
     .drawer(item: $picking) { target in pickSheet(target) }
@@ -172,7 +174,7 @@ struct TaskScreen: View {
     }
     .alert(
       "Something went wrong",
-      isPresented: Binding(get: { model.actionError != nil }, set: { _ in model.actionError = nil })
+      isPresented: Binding(get: { !model.removed && model.actionError != nil }, set: { _ in model.actionError = nil })
     ) {
       Button("OK", role: .cancel) {}
     } message: {
@@ -187,8 +189,10 @@ struct TaskScreen: View {
       openSession: { id in
         if id == sourceId, let session = source.session {
           app.returnToSource(session, on: host)
+        } else if let target = app.stepHost(for: id, in: model.view, summary: model.summary, from: host) {
+          stepOpened = StepOpened(hostId: target.id, id: id)
         } else {
-          stepOpened = StepOpened(id: id)
+          app.showComputerNotPaired()
         }
       },
       openDocument: { app.openDocument(of: taskRef, roundId: $0, toReview: model.view?.waitsForReview($0) == true) },
@@ -204,7 +208,10 @@ struct TaskScreen: View {
     let need = model.view.map(TaskDock.needs)?.first {
       if case .review(_, let id) = $0 { id == roundId } else { false }
     }
-    guard let need else { return }
+    guard let need else {
+      Task { await model.stepChanged() }
+      return
+    }
     withAnimation(.snappy(duration: 0.3)) {
       dockNeed = TaskDockWords.key(need)
       docked = true
@@ -482,6 +489,7 @@ struct TaskScreen: View {
   // MARK: The picker
 
   private struct StepOpened: Identifiable, Hashable {
+    let hostId: String
     let id: String
   }
 
@@ -629,8 +637,9 @@ struct TaskScreen: View {
   /// worktree through it.
   private var stepSession: SessionModel? {
     guard let view = model.view else { return nil }
-    let live = view.rounds.last { $0.sessionId != nil && $0.state != .done && $0.state != .stopped }
-    let id = (live ?? view.rounds.last { $0.sessionId != nil })?.sessionId
+    let local = view.rounds.filter { $0.sessionId != nil && $0.hostId == nil }
+    let live = local.last { $0.state != .done && $0.state != .stopped }
+    let id = (live ?? local.last)?.sessionId
     return id.map(host.session)
   }
 

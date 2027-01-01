@@ -1,6 +1,7 @@
 {
   "YuyuCode/Resources/Localizable.xcstrings": {
     "%@ is locked": "%@ 已锁屏",
+    "This step has changed": "这一步已经变了",
     "Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.": "未能收回智能体的终端权限，请到运行终端的那台电脑上收回。",
     "Last read %@": "上次读取 %@",
     "Offline · Last read %@": "已离线 · 上次读取 %@",
@@ -465,7 +466,10 @@
     "Choose an enabled agent to run workflow steps.": "请选择一个已启用的智能体来执行工作流步骤。",
     "No agent on %@ can do steps.": "%@ 上没有能做步骤的智能体。",
     "No enabled agent available": "没有可用的智能体",
-    "Turn on or add an agent to let Auto pick it.": "启用或添加一个智能体，自动才会选到它。"
+    "Turn on or add an agent to let Auto pick it.": "启用或添加一个智能体，自动才会选到它。",
+    "Folder name cannot contain < > : \" / \\ | ? * on Windows.": "Windows 下文件夹名称不能包含 < > : \" / \\ | ? *。",
+    "Folder name cannot end with a period or space on Windows.": "Windows 下文件夹名称不能以句点或空格结尾。",
+    "That folder name is reserved on Windows.": "该名称为 Windows 保留名称。"
   },
   "YuyuWidgets/Localizable.xcstrings": {
     "Kettu": "鱼鱼 Code",

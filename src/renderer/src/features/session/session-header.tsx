@@ -74,7 +74,7 @@ import {
   useSessionsStore,
 } from '@renderer/stores/sessions'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
-import { useBotsStore } from '@renderer/stores/bots'
+import { botMissing, useBotsStore } from '@renderer/stores/bots'
 import { openBot, openRoutine } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
@@ -107,6 +107,7 @@ function BotCrumb({ summary }: { summary: SessionSummary }) {
       hosts ? otherHosts(useHostsStore.getState()).some((h) => h.id === id) : false,
   })
   const bot = useBotsStore((s) => s.byId[targetBotId])
+  const missing = useBotsStore((s) => botMissing(s, targetBotId))
   const name = bot?.name ?? ref.botName ?? ''
   return (
     <>
@@ -114,8 +115,9 @@ function BotCrumb({ summary }: { summary: SessionSummary }) {
         variant="quiet"
         size="compact"
         className="ks-crumb min-w-16 shrink-1000 justify-start gap-1.5 px-1.5"
-        aria-label={t('page.back', { name })}
-        title={t('page.back', { name })}
+        aria-label={missing ? name : t('page.back', { name })}
+        title={missing ? name : t('page.back', { name })}
+        disabled={missing}
         onClick={() => openBot(targetBotId)}
       >
         {bot && (

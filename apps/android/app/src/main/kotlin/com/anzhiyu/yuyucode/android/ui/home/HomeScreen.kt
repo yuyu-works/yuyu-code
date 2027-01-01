@@ -384,6 +384,7 @@ fun HomeScreen(
                 pairedDeviceHostIds = st.pairedDeviceHostIds,
                 closingReason = st.closingReason,
                 wasRemoved = h.isDeviceForgotten,
+                hasSyncedBots = st.hasSyncedBots,
             )
         }
         HomeNeedsYouAggregator.aggregate(

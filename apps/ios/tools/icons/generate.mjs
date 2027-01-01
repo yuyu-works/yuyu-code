@@ -1,5 +1,5 @@
 // Writes the app's icons, the desktop's Hugeicons set, as custom SF Symbols in
-// YuyuCode/Theme/Icons.xcassets, one symbolset per name in tools/icons/icons.json, their names for
+// the YuyuCode/Theme catalogs, one symbolset per name in tools/icons/icons.json, their names for
 // `Image(icon:)` and the debug gallery's list of them.
 //
 //   node tools/icons/generate.mjs <Kettu checkout>
@@ -10,6 +10,7 @@
 // to icons.json. To add an icon, add "name": "HugeiconsExportName" to icons.json and run it again;
 // "name": { "icon": "HugeiconsExportName", "fill": true } draws it filled in.
 import { execFileSync } from 'node:child_process'
+import { extensions, iconNames } from './extensions.mjs'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -74,14 +75,22 @@ writeFileSync(
   `// Written by tools/icons/generate.mjs; do not edit.\n#if DEBUG\n  import SwiftUI\n\n  enum KitGalleryIcons {\n    static let all: [(String, ImageResource)] = [\n${names.map((n) => `      ("${n}", .${camel(n)}),`).join('\n')}\n    ]\n  }\n#endif\n`,
 )
 
-// The names behind each icon's ImageResource, so `Image(icon:)` can draw it as a decorative image.
-writeFileSync(
-  join(root, 'YuyuCode/Theme/IconNames.swift'),
-  `// Written by tools/icons/generate.mjs; do not edit.\nimport SwiftUI\n\nextension ImageResource {\n  static let iconNames: [ImageResource: String] = [\n${names.map((n) => `    .${camel(n)}: "${n}",`).join('\n')}\n  ]\n}\n`,
-)
+// Xcode generates ImageResource members only for the catalogs linked to each target.
+for (const [target, selected] of Object.entries(iconNames(names))) {
+  writeFileSync(
+    join(root, target, 'IconNames.swift'),
+    `// Written by tools/icons/generate.mjs; do not edit.\nimport SwiftUI\n\nextension ImageResource {\n  static let iconNames: [ImageResource: String] = [\n${selected.map((n) => `    .${camel(n)}: "${n}",`).join('\n')}\n  ]\n}\n`,
+  )
+}
 
 const tmp = join(mkdtempSync(join(tmpdir(), 'kettu-icons-')), 'icons.json')
-writeFileSync(tmp, JSON.stringify(icons))
-execFileSync('swift', [join(here, 'symbols.swift'), tmp, join(root, 'YuyuCode/Theme/Icons.xcassets')], {
-  stdio: 'inherit',
-})
+const shared = new Set(Object.values(extensions).flat())
+for (const [catalog, selected] of Object.entries({
+  ...extensions,
+  Icons: names.filter((n) => !shared.has(n)),
+})) {
+  writeFileSync(tmp, JSON.stringify(Object.fromEntries(selected.map((n) => [n, icons[n]]))))
+  execFileSync('swift', [join(here, 'symbols.swift'), tmp, join(root, `YuyuCode/Theme/${catalog}.xcassets`)], {
+    stdio: 'inherit',
+  })
+}

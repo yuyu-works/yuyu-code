@@ -20869,7 +20869,10 @@ describe('Codex missing speed option and child sub-session auto-start (#3399)', 
     value,
   })
 
-  function makeCodexRuntime(initialConfig: (call: number) => ConfigOption[]) {
+  function makeCodexRuntime(
+    initialConfig: (call: number) => ConfigOption[],
+    beforeOpen?: () => Promise<void>,
+  ) {
     let seq = 0
     const configs = new Map<string, ConfigOption[]>()
     const prompted: string[] = []
@@ -20881,6 +20884,7 @@ describe('Codex missing speed option and child sub-session auto-start (#3399)', 
       unregister: () => {},
       reopen: () => {},
       newSession: async () => {
+        if (beforeOpen) await beforeOpen()
         const sessionId = `codex-${++seq}`
         const config = initialConfig(seq).map((item) => ({ ...item }))
         configs.set(sessionId, config)
@@ -20923,6 +20927,75 @@ describe('Codex missing speed option and child sub-session auto-start (#3399)', 
     }
     return { agents, prompted, setCalls, configs }
   }
+
+  it('discards a Codex Bot draft and a regular opening draft on a routing change', async () => {
+    const pending = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const fake = makeCodexRuntime(
+      () => [modeOption(), modelOption('gpt-6-luna'), effortOption()],
+      async () => {
+        if (fake.configs.size !== 1) return
+        pending.resolve()
+        await gate.promise
+      },
+    )
+    const settings = { codexMcpOnDemand: true }
+    const { sessions } = manager({}, { agents: fake.agents, settings })
+    await sessions.load()
+    const bot: Bot = {
+      id: 'stdio-bot',
+      name: 'Demo',
+      handle: 'demo',
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'codex',
+      model: null,
+      effort: null,
+      grants: [],
+      limits: DEFAULT_BOT_LIMITS,
+      paused: false,
+      mainSessionId: null,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const workspaceDir = path.join(dir, 'stdio-bot')
+    const params = { bot, workspaceDir, workspaceScoped: false }
+    const warm = await sessions.prepareBotMainSession(params, 'window')
+    const opening = sessions.prepare({ agentId: 'codex', projectPath: workspaceDir }, 'window')
+    await pending.promise
+    settings.codexMcpOnDemand = false
+    sessions.discardPrepared('codexMcpOnDemand')
+    gate.resolve()
+    await expect(opening).rejects.toMatchObject({ code: 'not_found' })
+    const next = await sessions.prepareBotMainSession(params, 'window')
+    expect(next.id).not.toBe(warm.id)
+    sessions.shutdown()
+  })
+
+  it.each([true, false])(
+    'rejects a prepared Codex thread after switching stdio routing from %s',
+    async (initial) => {
+      const repo = path.join(dir, 'stdio-switch')
+      await mkdir(repo, { recursive: true })
+      const settings = { codexMcpOnDemand: initial }
+      const fake = makeCodexRuntime(() => [modeOption(), modelOption('gpt-6-luna'), effortOption()])
+      const { sessions } = manager({}, { agents: fake.agents, settings })
+      await sessions.load()
+      const params = { agentId: 'codex' as const, projectPath: repo }
+      const warm = await sessions.prepare(params, 'window')
+      settings.codexMcpOnDemand = !initial
+      const opened = await sessions.create(
+        {
+          ...params,
+          ...(initial ? { preparedId: warm.id } : {}),
+          prompt: [{ type: 'text', text: 'Start' }],
+        },
+        'window',
+      )
+      expect(opened.id).not.toBe(warm.id)
+      await vi.waitFor(() => expect(fake.prompted).toEqual(['codex-2']))
+    },
+  )
 
   it('auto-starts a Codex child sub-session without holding when remembered service-tier is unavailable', async () => {
     const repo = path.join(dir, 'repo-3399-child')

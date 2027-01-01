@@ -180,6 +180,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LinkTapDecision
 import com.anzhiyu.yuyucode.android.ui.common.rememberChatMediaOpener
 import com.anzhiyu.yuyucode.android.ui.common.LocalYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.common.collectSessionProjectRoots
+import com.anzhiyu.yuyucode.android.app.canOpenBotOnHost
 import com.anzhiyu.yuyucode.android.app.resolveBotHomeHostId
 import com.anzhiyu.yuyucode.kit.model.isPairedBotHomeHost
 import com.anzhiyu.yuyucode.android.ui.common.collectKeyedHostStates
@@ -1476,6 +1477,7 @@ fun SessionScreen(
         val owningBot = remember(botHomeState?.bots, botSessionRef?.botId) {
             botSessionRef?.botId?.let { bid -> botHomeState?.bot(bid) }
         }
+        val canOpenOwningBot = pairedBotHomeHost != null && botHomeState.canOpenBotOnHost(botSessionRef?.botId)
         val matchingBotWorkRequest = remember(
             botHomeState?.botRequests,
             host.id,
@@ -1518,7 +1520,7 @@ fun SessionScreen(
                     .fillMaxWidth()
                     .background(colors.subtle)
                     .then(
-                        if (pairedBotHomeHost != null) {
+                        if (canOpenOwningBot) {
                             Modifier.clickable { onNavigate(AppRoute.BotPage(botHomeHostId, botSessionRef.botId)) }
                         } else {
                             Modifier
@@ -1544,7 +1546,7 @@ fun SessionScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (pairedBotHomeHost != null) {
+                if (canOpenOwningBot) {
                     YuyuIconView(icon = YuyuIcon.ChevronRight, size = 13.dp, tint = colors.faint)
                 }
             }
@@ -1791,7 +1793,7 @@ fun SessionScreen(
                                                 .onFailure { app.showToast(it.message ?: YuyuStrings.t("Undo failed")) }
                                         }
                                     },
-                                    onOpenBotMemory = if (pairedBotHomeHost != null) {
+                                    onOpenBotMemory = if (canOpenOwningBot) {
                                         botSessionRef?.let { ref ->
                                             {
                                                 onNavigate(
@@ -2965,7 +2967,7 @@ fun SessionScreen(
                                     bot = owningBot,
                                     homeHostId = botHomeHostId,
                                     homeHost = pairedBotHomeHost,
-                                    canOpenBotMainChat = pairedBotHomeHost != null,
+                                    canOpenBotMainChat = canOpenOwningBot,
                                     host = host,
                                     pendingTitle = requestHeadline(firstRestricted, hostState.name),
                                     pendingCount = botWorkFallbackRequests.size,
@@ -3009,6 +3011,7 @@ fun SessionScreen(
                                     bot = owningBot,
                                     homeHostId = botHomeHostId,
                                     homeHost = pairedBotHomeHost,
+                                    canOpenBotChat = canOpenOwningBot,
                                     host = host,
                                     isRunning = sessionState.isRunning,
                                     isOnline = isOnline,

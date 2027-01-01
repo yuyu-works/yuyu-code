@@ -262,6 +262,7 @@ internal suspend fun sendTaskScreenNote(
 ): TaskView? {
     var fresh: TaskView? = null
     val targetHostId = target?.hostId?.takeIf { it != host.id }
+    val sentMessage = PendingSend.message(listOf(UserContent.Text(note.state.value.text.trim())))
     try {
         val went = note.send(
             clientFor = { id ->
@@ -298,7 +299,7 @@ internal suspend fun sendTaskScreenNote(
         onStepOver()
     } catch (error: Exception) {
         if (error is CancellationException || !PendingSend.mayHaveArrived(error)) throw error
-        val unsure = note.state.value.unsure ?: throw error
+        val unsure = note.state.value.unsure?.takeIf { it.message == sentMessage } ?: throw error
         onUnsureError((unsure.hostId?.let(hostById) ?: host).unsureWords)
     }
     return fresh

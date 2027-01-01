@@ -16,13 +16,22 @@ import com.anzhiyu.yuyucode.android.ui.workflow.stepSession
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.NeedItem
+import com.anzhiyu.yuyucode.android.app.TaskQuestionSessionLookup
+import com.anzhiyu.yuyucode.android.app.isUnpairedTaskQuestionReply
+import com.anzhiyu.yuyucode.android.app.resolveStepSessionRoute
+import com.anzhiyu.yuyucode.android.app.resolveTaskQuestionSession
 import com.anzhiyu.yuyucode.android.app.resolveTaskQuestionSessionTarget
 import com.anzhiyu.yuyucode.android.ui.home.HomeChild
 import com.anzhiyu.yuyucode.android.ui.home.HomeNeedsYouAggregator
 import com.anzhiyu.yuyucode.android.ui.home.HomeNeedsYouHostData
 import com.anzhiyu.yuyucode.android.ui.requests.taskNeedSummaryLine
 import com.anzhiyu.yuyucode.android.ui.session.parseStepCheckCardModel
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import kotlinx.coroutines.Dispatchers
 import com.anzhiyu.yuyucode.kit.model.Pace
 import com.anzhiyu.yuyucode.kit.model.RoundState
 import com.anzhiyu.yuyucode.kit.model.RoundView
@@ -190,6 +199,78 @@ class WorkflowStepQuestionUiTest {
             ),
         )
         assertEquals(AppRoute.Task(TaskRef("host-a", "task-q1")), legacyItems.single().destination)
+    }
+
+    @Test
+    fun `resolveTaskQuestionSession distinguishes unpaired remote host from absent question`() {
+        val remoteTask = sampleTaskSummary(question = "Pick option A or B?", stepHostId = "host-b")
+        val remoteView = sampleTaskView(question = "Pick option A or B?", stepHostId = "host-b")
+        val legacyTask = sampleTaskSummary(question = null, stepHostId = "host-b")
+        val legacyView = sampleTaskView(question = null, stepHostId = "host-b")
+
+        assertEquals(
+            TaskQuestionSessionLookup.Ready(SessionRef("host-b", "sess-step-1")),
+            resolveTaskQuestionSession("host-a", remoteTask, remoteView, setOf("host-a", "host-b")),
+        )
+        assertEquals(
+            TaskQuestionSessionLookup.UnpairedHost("host-b", "sess-step-1"),
+            resolveTaskQuestionSession("host-a", remoteTask, remoteView, setOf("host-a")),
+        )
+        assertEquals(
+            TaskQuestionSessionLookup.UnpairedHost("host-b", "sess-step-1"),
+            resolveTaskQuestionSession("host-a", remoteTask, view = null, knownHostIds = setOf("host-a")),
+        )
+        assertEquals(
+            TaskQuestionSessionLookup.None,
+            resolveTaskQuestionSession("host-a", legacyTask, legacyView, setOf("host-a")),
+        )
+        assertEquals(
+            TaskQuestionSessionLookup.None,
+            resolveTaskQuestionSession("host-a", legacyTask, view = null, knownHostIds = setOf("host-a")),
+        )
+
+        val hostA = HostModel(
+            knownHost = KnownHost(name = "Home", publicKey = ByteArray(32) { 0x11 }),
+            channel = FixtureChannel(),
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val stateA = HostUiState(id = hostA.id, name = "Home")
+            val stateB = HostUiState(id = "host-b", name = "Worker")
+            val needAsking = NeedItem(
+                host = hostA,
+                hostState = stateA,
+                node = null,
+                kind = NeedItem.Kind.Task(remoteTask),
+                parentTitle = null,
+                askedAt = 1.0,
+            )
+            assertTrue(needAsking.isUnpairedTaskQuestionReply(mapOf(hostA.id to stateA), remoteView))
+            assertFalse(needAsking.isUnpairedTaskQuestionReply(mapOf(hostA.id to stateA, "host-b" to stateB), remoteView))
+
+            val needLegacy = needAsking.copy(kind = NeedItem.Kind.Task(legacyTask))
+            assertFalse(needLegacy.isUnpairedTaskQuestionReply(mapOf(hostA.id to stateA), legacyView))
+        } finally {
+            hostA.stop()
+        }
+    }
+
+    @Test
+    fun `resolveStepSessionRoute returns null only for unpaired remote step hosts`() {
+        assertEquals(
+            AppRoute.Session(SessionRef("host-a", "s-1")),
+            resolveStepSessionRoute("host-a", null, "s-1") { false },
+        )
+        assertEquals(
+            AppRoute.Session(SessionRef("host-a", "s-1")),
+            resolveStepSessionRoute("host-a", "host-a", "s-1") { false },
+        )
+        assertEquals(
+            AppRoute.Session(SessionRef("host-b", "s-1")),
+            resolveStepSessionRoute("host-a", "host-b", "s-1") { it == "host-b" },
+        )
+        assertNull(resolveStepSessionRoute("host-a", "host-b", "s-1") { false })
     }
 
     @Test

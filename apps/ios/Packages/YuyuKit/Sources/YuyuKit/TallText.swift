@@ -4,6 +4,12 @@ import Foundation
 /// picture, and one taller than the GPU's 16,384 pixels comes out blank, as a message of 5,000
 /// characters on one line does.
 public enum TallText {
+  /// Heading point size when body text is drawn at `bodySize`: H1/H2 sit 2 pt above body,
+  /// and deeper headings match body so they never shrink below prose.
+  public static func headingSize(level: Int, bodySize: Double) -> Double {
+    level <= 2 ? bodySize + 2 : bodySize
+  }
+
   /// The tallest a part may get, in points: 7,500 pixels at three to a point, which leaves room for
   /// letters wider than they are counted.
   private static let tallest = 2_500.0
