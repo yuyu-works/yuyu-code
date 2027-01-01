@@ -15,6 +15,7 @@ export * from './yuyu/HostMessage';
 export * from './yuyu/AskedAccess';
 export * from './yuyu/ReleaseNotesData';
 export * from './yuyu/StepNotes';
+export * from './yuyu/BotWorkSpend';
 export * from './crypto/BaseEncoding';
 export * from './crypto/Primitives';
 export * from './crypto/Noise';
