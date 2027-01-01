@@ -4539,3 +4539,69 @@ it('ellipsizes the small window hint at minimum width', () => {
   expect(style.overflow).toBe('hidden')
   expect(style.display).toBe('block')
 })
+
+it.each(['additional', 'peer'] as const)(
+  'tells the user audio is in another window while waiting for handover (%s)',
+  async (kind) => {
+    const kettu = window.kettu
+    const choice = Promise.withResolvers<boolean>()
+    const soundPreference = vi.fn((_id: string, value: boolean | null) =>
+      value === null ? choice.promise : Promise.resolve(value),
+    )
+    vi.stubGlobal(
+      'AudioDecoder',
+      class {
+        static async isConfigSupported() {
+          return { supported: true }
+        }
+      },
+    )
+    vi.stubGlobal('Worker', class {})
+    vi.stubGlobal('AudioWorkletNode', class {})
+    vi.stubGlobal('AudioContext', class {})
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (target, key) =>
+          key === 'remoteDesktop' ? { soundPreference } : Reflect.get(target, key),
+      }),
+    })
+    try {
+      mount(
+        {
+          mode: 'view',
+          ownLane: true,
+          capabilities: ['audio.listen'],
+          ...(kind === 'peer' ? { displayPeers: ['first-win'] } : {}),
+        },
+        kind === 'additional' ? { attach: { additional: true } } : undefined,
+      )
+      await settle()
+      expect(screen.queryByRole('button', { name: 'Reading audio settings' })).toBeNull()
+      const waiting = button('Audio is in another window')
+      expect(waiting.hasAttribute('disabled')).toBe(true)
+      const menu = within(await narrow())
+      expect(
+        menu.getByRole('menuitemcheckbox', { name: 'Audio is in another window' }),
+      ).toBeTruthy()
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+      await settle()
+      const sink = vi.mocked(sessions.attachRemoteDesktopViewer).mock.lastCall![2]
+      act(() =>
+        sink.audio!.attach({
+          listen: vi.fn(),
+          close: vi.fn(),
+          send: vi.fn(),
+          onMessage: () => () => {},
+        }),
+      )
+      await act(async () => {
+        choice.resolve(false)
+      })
+      expect(button('Listen to the remote computer').hasAttribute('disabled')).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
+      vi.unstubAllGlobals()
+    }
+  },
+)

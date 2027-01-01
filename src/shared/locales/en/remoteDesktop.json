@@ -105,6 +105,7 @@
     "listen": "Listen to the remote computer",
     "stopListening": "Stop listening",
     "readingAudio": "Reading audio settings",
+    "audioInOtherWindow": "Audio is in another window",
     "reconnectingAudio": "Reconnecting audio",
     "audio_unsupported": "Audio isn’t available on the remote computer.",
     "audio_denied": "The remote computer didn’t allow audio capture.",

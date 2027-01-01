@@ -101,7 +101,11 @@ export interface RemoteDesktopSessionSnapshot {
 
 export interface RemoteDesktopCanvasSink {
   /** A floating viewer can share its decoded frames with one mounted computer pane. */
-  small?: { mirror?: RemoteDesktopCanvasSink; setPaneActive(active: boolean): void }
+  small?: {
+    mirror?: RemoteDesktopCanvasSink
+    mirrorPainted?(): void
+    setPaneActive(active: boolean): void
+  }
   audio?: Pick<
     import('../features/remote-desktop/viewer-sound').ViewerSound,
     'attach' | 'receive'
@@ -149,6 +153,7 @@ export interface ManagedSession {
   jpeg: RemoteDesktopVideoPacket | null
   lastKeyframeReqAt: number
   retryPicture?: ReturnType<typeof setTimeout>
+  mirrorRetry?: ReturnType<typeof setTimeout>
   sleep: DisplaySleep
   lockedAt: number
   afterSeq?: number

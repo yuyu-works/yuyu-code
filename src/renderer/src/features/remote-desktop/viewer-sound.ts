@@ -69,6 +69,14 @@ interface Status {
   muteNotice?: { reason: MuteNotice } | undefined
 }
 
+export function audioStatusKey(
+  status: Pick<Status, 'pending' | 'reconnecting'>,
+  otherWindow: boolean,
+) {
+  if (status.pending) return otherWindow ? 'viewer.audioInOtherWindow' : 'viewer.readingAudio'
+  return status.reconnecting ? 'viewer.reconnectingAudio' : null
+}
+
 // Shared across replacement canvases using the same viewer port. Local to this renderer.
 let nextRequest = 0
 
