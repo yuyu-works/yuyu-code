@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import com.anzhiyu.yuyucode.kit.remote.ClosingReason as HostClosingReason
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
@@ -14,14 +15,14 @@ class SessionBoardWorkTest {
         connecting: Boolean = false,
         awaitingRound: Boolean? = null,
         restarting: Boolean = false,
-        closed: Boolean = false,
+        closing: HostClosingReason? = null,
         sessionsPending: Boolean = false,
         matches: Boolean = true,
         threadLive: Boolean = true,
         tasks: List<BackgroundTask> = listOf(task),
     ) = sessionBoardWork(
         "p", emptyList(), tasks, online,
-        connecting = connecting, awaitingRound = awaitingRound, restarting = restarting, closed = closed,
+        connecting = connecting, awaitingRound = awaitingRound, restarting = restarting, closing = closing,
         sessionsPending = sessionsPending, sessionMatches = matches, threadLive = threadLive,
     )
 
@@ -46,9 +47,12 @@ class SessionBoardWorkTest {
         assertEquals(BoardStatus.LOST, board().status)
         assertEquals(BoardStatus.LOST, board(awaitingRound = false).status)
         assertEquals(BoardStatus.CONNECTING, board(awaitingRound = true).status)
-        assertEquals(BoardStatus.LOST, board(awaitingRound = true, closed = true).status)
+        assertEquals(BoardStatus.LOST, board(awaitingRound = true, closing = HostClosingReason.STOPPING).status)
         assertEquals(BoardStatus.LOST, board(connecting = true, awaitingRound = false).status)
-        assertEquals(BoardStatus.CONNECTING, board(restarting = true, awaitingRound = false, closed = true).status)
+        for (reason in HostClosingReason.entries.filterNot { it.reconnects }) {
+            assertEquals(BoardStatus.LOST, board(connecting = true, restarting = true, closing = reason).status)
+        }
+        assertEquals(BoardStatus.CONNECTING, board(restarting = true, awaitingRound = false, closing = HostClosingReason.STOPPING).status)
     }
 
     @Test

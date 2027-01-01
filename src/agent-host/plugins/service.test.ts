@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
 import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
 import type { MarketSkill } from '@shared/marketplace'
+import { communityUpdateVersion } from '@shared/marketplace-updates'
 import type { PluginRecall } from '@shared/plugin-recalls'
 import {
   PLUGIN_STATUS_CHARS,
@@ -19,6 +20,7 @@ import { heldKeys } from '@shared/yuyu/mcp-key-targets'
 import { applyListEdit } from '@shared/settings'
 import { usableWorkflow } from '@shared/workflow'
 import { MarketSkillsService, skillFolder, skillsCatalogFile } from '../marketplace/skills'
+import { MarketCommunityService } from '../marketplace/community'
 import { checkFolder } from '../marketplace/publish-check'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../workflow/library'
 import { claudePluginFiles } from './claude-plugin-fixture'
@@ -882,6 +884,43 @@ describe('installing a plugin', () => {
 })
 
 describe('updating a plugin', () => {
+  it('includes a standalone installed plugin in mobile update standings', async () => {
+    const h = await host()
+    const files = packageFiles()
+    h.market.files = {
+      'plugin.json': files['plugin.json']!,
+      'sh.kettu/commands/ship.md': files['sh.kettu/commands/ship.md']!,
+    }
+    const plan = await h.plugins.inspect(fromMarket)
+    const { id } = await h.plugins.install(plan.token)
+    expect(h.settings).toEqual({ skills: [], servers: [] })
+    const read = await h.plugins.list()
+    expect(read).toHaveLength(1)
+    expect(read[0]!.source).toEqual(fromMarket)
+    const call = vi.fn(async () => ({
+      [LISTING]: { state: 'listed', current: '1.1.0', versions: ['1.0.0', '1.1.0'] },
+    }))
+    const community = new MarketCommunityService({
+      userDataPath: root,
+      account: () => null,
+      log: () => {},
+      kept: () => [],
+      plugins: () => h.plugins.list(),
+      call: call as never,
+      installWorkflow: vi.fn(),
+    })
+    const { standings } = await community.installed(true)
+    expect(call).toHaveBeenCalledWith({ kind: 'standings', ids: [LISTING] })
+    const candidates = read.filter(
+      ({ held, source, contents }) =>
+        !held &&
+        source.kind === 'kettu' &&
+        communityUpdateVersion(standings[source.id], contents.version),
+    )
+    expect(candidates.map((plugin) => plugin.id)).toEqual([id])
+    expect(candidates).toHaveLength(1)
+  })
+
   async function installed(entry: Record<string, unknown> = {}) {
     const h = await host()
     h.market.files = packageFiles({}, entry)

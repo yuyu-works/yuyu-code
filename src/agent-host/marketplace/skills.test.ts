@@ -536,7 +536,7 @@ describe('MarketSkillsService GitHub ref, subfolder, and HEAD updates (#6000, #6
       if (url === 'https://codeload.github.com/example/solo/tar.gz/release') {
         return new Response(
           gzTar(
-            [{ name: 'solo-release/SKILL.md', data: SKILL_MD('solo', 'Release.') }],
+            [{ name: 'solo-release/SKILL.md', data: SKILL_MD('solo', branchCommit) }],
             branchCommit,
           ),
         )
@@ -569,12 +569,18 @@ describe('MarketSkillsService GitHub ref, subfolder, and HEAD updates (#6000, #6
     })
 
     branchCommit = COMMIT_B
+    const files = () => branchService.skillFiles({ id: released.id, kind: 'installed' })
+    const before = await files()
+    expect((await branchService.reloadSkill(released.id)).version).toBe(COMMIT_A)
+    expect(await files()).toEqual(before)
     const updatedBranch = await branchService.add({
       kind: 'github',
       url: githubSkillUpdateUrl(released),
     })
     expect(updatedBranch.origin).toBe('https://github.com/example/solo/tree/release')
     expect(updatedBranch.version).toBe(COMMIT_B)
+    expect((await files()).skillMd).toContain(COMMIT_B)
+    expect(before.skillMd).toContain(COMMIT_A)
     expect(branchFetches).toEqual([
       'https://codeload.github.com/example/solo/tar.gz/release',
       'https://api.github.com/repos/example/solo/commits/release',

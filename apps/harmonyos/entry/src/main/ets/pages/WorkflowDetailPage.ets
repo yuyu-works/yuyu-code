@@ -156,6 +156,7 @@ export struct WorkflowDetailPage {
   onStoreChanged(): void {
     this.checkRemoveTarget();
     this.reconcileBrokenFile();
+    this.syncEnabled();
     if (this.showFileModal && this.modalMode === 'version' && !this.loadingFile && !this.approving) {
       const livePending = this.store.workflowFor(this.hostId, this.workflowId)?.pending;
       if (livePending !== undefined && this.expectedPendingHash.length > 0 && livePending.hash !== this.expectedPendingHash) {
@@ -164,6 +165,16 @@ export struct WorkflowDetailPage {
         void this.loadFile(true);
       }
     }
+  }
+
+  private syncEnabled(): void {
+    const file = this.wfFile;
+    if (file === undefined || this.loadingFile || this.togglingEnabled ||
+      !this.store.workflowsLoadedByHost[this.hostId]) return;
+    const live = this.store.workflowFor(this.hostId, this.workflowId);
+    if (live === undefined || live.file !== file.entry.file || live.hash !== file.entry.hash ||
+      (live.enabled !== false) === (file.entry.enabled !== false)) return;
+    this.wfFile = withWorkflowEnabled(file, live.enabled !== false);
   }
 
   private entry(): WorkflowEntry | undefined {
@@ -898,7 +909,7 @@ export struct WorkflowDetailPage {
     this.errorText = '';
     try {
       await this.store.setWorkflowEnabled(target.hostId, target.id, nextOn);
-      // A replacement file already supplies the switch value through entry().
+      // A replacement gets its switch value from its own list entry.
       if (current() && this.wfFile !== undefined) {
         this.wfFile = withWorkflowEnabled(this.wfFile, nextOn);
       }
@@ -1349,7 +1360,8 @@ export struct WorkflowDetailPage {
             .backgroundColor(this.hostOnline() ? this.palette.control : this.palette.disabled)
             .enabled(this.hostOnline() && !this.approving)
             .onClick((): void => { void this.handleApprove(); });
-          } else if (this.onStartTask !== undefined && this.entry()!.problems.length === 0 && !workflowAwaitsApproval(this.entry()!)) {
+          } else if (this.onStartTask !== undefined && !isBrokenWorkflowEntry(this.entry()!) &&
+            this.entry()!.problems.length === 0 && !workflowAwaitsApproval(this.entry()!)) {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 6 }) {
                 YuyuIcon({ icon: 'play', iconSize: 14, tint: this.hostOnline() ? this.palette.onFill : '#FFFFFF' });

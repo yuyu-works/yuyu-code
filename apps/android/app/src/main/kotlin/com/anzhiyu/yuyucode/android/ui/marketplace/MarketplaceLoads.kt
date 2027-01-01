@@ -20,6 +20,7 @@ import com.anzhiyu.yuyucode.kit.client.mcpTerminal
 import com.anzhiyu.yuyucode.kit.client.mcpToolChanges
 import com.anzhiyu.yuyucode.kit.client.ownPlugins
 import com.anzhiyu.yuyucode.kit.client.plugins
+import com.anzhiyu.yuyucode.kit.client.setPluginEnabled
 import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
@@ -98,6 +99,18 @@ private fun MarketplaceUiSnapshot.withPluginList(
     return copy(installedPlugins = next, appliedPluginRead = read, pluginEdits = edits)
 }
 
+internal suspend fun MarketplaceStateHolder.togglePlugin(
+    host: HostModel,
+    routes: MarketRouteCache,
+    id: String,
+    on: Boolean,
+) {
+    val reply = host.client.setPluginEnabled(id, on)
+    updatePlugins(routes) { plugins ->
+        plugins.map { if (it.id == reply.id && it.updatedAt <= reply.updatedAt) reply else it }
+    }
+}
+
 internal suspend fun MarketplaceStateHolder.loadChangedPlugins(host: HostModel, routes: MarketRouteCache) {
     val read = beginPluginRead()
     val plugins = runCatchingActive { host.client.plugins() }.getOrNull() ?: return
@@ -145,7 +158,7 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
             builtInSkills = nextBuiltInSkills,
             skillUpdates = nextSkillUpdates,
             communityInstalledState = nextCommunityInstalled,
-            installedDirty = settingsChanged && cur.installedDirty,
+            installedDirty = cur.installedDirty && (settingsChanged || nextPlugins == null),
             lastLoadedConnectionEpoch = host.state.value.connectionEpoch,
         )
     }
@@ -245,7 +258,7 @@ internal suspend fun MarketplaceStateHolder.loadAll(
                     communityQueryEpoch = cur.communityQueryEpoch + 1L,
                     hasLoadedOnce = true,
                     loading = false,
-                    installedDirty = settingsChanged && cur.installedDirty,
+                    installedDirty = cur.installedDirty && (settingsChanged || nextPlugins == null),
                     catalogDirty = false,
                     lastLoadedConnectionEpoch = host.state.value.connectionEpoch,
                     // Without the page, the list is still the one an earlier category returned.

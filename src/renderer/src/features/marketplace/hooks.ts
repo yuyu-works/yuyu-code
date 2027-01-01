@@ -1,5 +1,5 @@
 import { unsetInput } from '@shared/left-out-values'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   mcpFingerprint,
@@ -9,6 +9,7 @@ import {
   type McpSpec,
 } from '@shared/marketplace'
 import type { McpServerInsight, McpToolChanges } from '@shared/mcp-insight'
+import type { HostParams, HostResult } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { agentName, menuAgents } from '@renderer/stores/agents'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
@@ -363,12 +364,40 @@ export function useMcpState(server: MarketServer) {
 
 const INSIGHT_MS = 5_000
 
+type PollMethod = 'market.mcpInsight' | 'market.mcpInstances' | 'market.mcpLogs' | 'market.mcpCalls'
+const pendingReads = new Map<string, Promise<unknown>>()
+
+/** Subscribers to the same server query share the read until it settles. */
+export function useMcpRead() {
+  const { hostId, forBot, request } = useHostScope()
+  const bot = forBot?.id
+  return useCallback(
+    <M extends PollMethod>(method: M, params: HostParams<M>, query?: string) => {
+      const key = JSON.stringify([hostId, bot, method, query ?? params])
+      const pending = pendingReads.get(key)
+      if (pending) return pending as Promise<HostResult<M>>
+      const read = request(method, params).finally(() => pendingReads.delete(key))
+      pendingReads.set(key, read)
+      return read
+    },
+    [hostId, bot, request],
+  )
+}
+
 /** Runs `read` on an interval only while the page is visible, refreshing immediately on return. */
-export function startVisiblePoll(read: () => void, intervalMs: number): () => void {
+export function startVisiblePoll(read: () => Promise<unknown>, intervalMs: number): () => void {
+  let waiting = false
+  const tick = () => {
+    if (waiting) return
+    waiting = true
+    void read().finally(() => {
+      waiting = false
+    })
+  }
   let timer: ReturnType<typeof setInterval> | null = null
   const start = () => {
     if (timer !== null) return
-    timer = setInterval(read, intervalMs)
+    timer = setInterval(tick, intervalMs)
   }
   const stop = () => {
     if (timer === null) return
@@ -376,14 +405,14 @@ export function startVisiblePoll(read: () => void, intervalMs: number): () => vo
     timer = null
   }
   if (!isPageHidden()) {
-    read()
+    tick()
     start()
   }
   const unsubscribe = subscribePageVisibility((hidden) => {
     if (hidden) {
       stop()
     } else {
-      read()
+      tick()
       start()
     }
   })
@@ -395,7 +424,8 @@ export function startVisiblePoll(read: () => void, intervalMs: number): () => vo
 
 /** The server's insight from its host, read again while the page shows it and when it changes. */
 export function useMcpInsight(server: MarketServer): McpServerInsight | null {
-  const { request, useMarketplaceStore } = useHostScope()
+  const { useMarketplaceStore } = useHostScope()
+  const request = useMcpRead()
   const [insight, setInsight] = useState<McpServerInsight | null>(null)
   const lastJsonRef = useRef<string | undefined>(undefined)
   const toolChanges = useMarketplaceStore((s) => s.mcpToolChanges[server.id])
@@ -409,7 +439,7 @@ export function useMcpInsight(server: MarketServer): McpServerInsight | null {
   useEffect(() => {
     let live = true
     const read = () => {
-      void request('market.mcpInsight', { serverId: server.id })
+      return request('market.mcpInsight', { serverId: server.id })
         .then((found) => {
           if (!live) return
           const next = found[0] ?? null

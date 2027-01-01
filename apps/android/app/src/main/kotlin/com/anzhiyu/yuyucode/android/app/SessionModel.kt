@@ -351,6 +351,7 @@ data class SessionUiState(
     val thread: ThreadState? = null,
     /** True while [thread] is backed by a live watched host snapshot (false after close or cache-only load). */
     val isThreadLive: Boolean = false,
+    val snapshotReadFailed: Boolean = false,
     /** 每次对话线程状态发生变化递增的修订号，用于原地更新补丁时驱动状态流发射。 */
     val threadRevision: Long = thread?.revision ?: 0L,
     /** 当前帧凝固的不可变对话条目快照。 */
@@ -1390,6 +1391,7 @@ class SessionModel(
             canKeepHistory = false
             if (resyncThrough == null) resyncThrough = 0
         }
+        _state.update { if (it.snapshotReadFailed) it.copy(snapshotReadFailed = false) else it }
         val requestedSeq = resyncThrough
         retryJob?.cancel()
         retryJob = null
@@ -1554,8 +1556,14 @@ class SessionModel(
                     hasLiveThread = false
                     _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
                     retrySnapshot()
-                } else if (clearError) {
-                    _state.update { it.copy(loading = false, error = failureWords(err, host.state.value.name)) }
+                } else {
+                    _state.update {
+                        it.copy(
+                            snapshotReadFailed = !it.isThreadLive,
+                            loading = !clearError && it.loading,
+                            error = if (clearError) failureWords(err, host.state.value.name) else it.error,
+                        )
+                    }
                 }
             }
         }

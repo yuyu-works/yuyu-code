@@ -576,6 +576,19 @@ private struct McpLogBox: View {
 
 // MARK: Settings
 
+struct McpCommandDraft {
+  let base: McpSpec
+  let text: String
+
+  func receiving(_ spec: McpSpec) -> Self? {
+    text == spec.commandLine || base.running(text) == spec ? nil : self
+  }
+
+  func needsReview(_ spec: McpSpec) -> Bool { base != spec }
+  func checked(_ spec: McpSpec) -> Self { Self(base: spec, text: text) }
+  func specToSave(_ spec: McpSpec) -> McpSpec? { needsReview(spec) ? nil : spec.running(text) }
+}
+
 /// Settings: the command or address, its keys and values, its sign-in, how Kettu runs it, and
 /// removing it.
 struct McpSettingsTab: View {
@@ -583,7 +596,8 @@ struct McpSettingsTab: View {
   let server: MarketServer
   @Binding var sheet: MarketSheet?
   let remove: () -> Void
-  @State private var text = ""
+  @State private var draft: McpCommandDraft?
+  private var text: String { draft?.text ?? initial }
   @State private var saving = false
   @State private var signingIn = false
 
@@ -594,15 +608,26 @@ struct McpSettingsTab: View {
     let remote = server.spec.isRemote
     Section {
       if remote {
+        if let draft {
+          Text("This request changed. Review it and confirm again.", tableName: "Yuyu")
+          Text(verbatim: draft.text).textSelection(.enabled)
+        }
         Text(verbatim: initial).font(Typography.mono(14, relativeTo: .subheadline, weight: .medium)).kerning(-0.28)
           .foregroundStyle(Palette.ink)
           .textSelection(.enabled)
       } else {
-        TextField(text: $text, axis: .vertical) { Text("Command") }
+        TextField(text: Binding(
+          get: { text },
+          set: { draft = $0 == initial ? nil : McpCommandDraft(base: draft?.base ?? server.spec, text: $0) }
+        ), axis: .vertical) { Text("Command") }
           .font(Typography.mono(14, relativeTo: .subheadline, weight: .medium)).kerning(-0.28)
           .autocorrectionDisabled()
           .textInputAutocapitalization(.never)
-        if text != initial {
+        if let draft, draft.needsReview(server.spec) {
+          Text("This request changed. Review it and confirm again.", tableName: "Yuyu")
+          Text(verbatim: initial).textSelection(.enabled)
+          Button { self.draft = draft.checked(server.spec) } label: { Text("Checked", tableName: "Yuyu") }
+        } else if text != initial {
           Button {
             Task { await save() }
           } label: {
@@ -618,8 +643,7 @@ struct McpSettingsTab: View {
         if !remote { Text("Kettu starts it on \(host.displayName) in your login shell, in each session’s folder.") }
       }
     }
-    .onAppear { text = initial }
-    .onChange(of: initial) { text = initial }
+    .onChange(of: server.spec) { draft = draft?.receiving(server.spec) }
     values
     if remote { signIn }
     run
@@ -630,7 +654,7 @@ struct McpSettingsTab: View {
   }
 
   private func save() async {
-    guard let spec = server.spec.running(text) else { return }
+    guard let spec = draft?.specToSave(server.spec) else { return }
     saving = true
     await model.changeServer(server.id) { $0.spec = spec }
     saving = false

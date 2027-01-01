@@ -1447,6 +1447,7 @@ async function start(): Promise<void> {
     },
     log: createLogger('market-keys'),
   })
+  settings.bindMarketKeys(marketKeys)
   const sshSecrets = await SshSecretsStore.load({
     file: sshSecretsFile(userDataPath),
     cipher: identityCipher,
@@ -3693,7 +3694,7 @@ async function start(): Promise<void> {
     void dialog.showMessageBox({ type: 'warning', message: t('settings.newerFile') })
   }
   warnAboutSettings()
-  settings.onChange((next, changed, uninstalled) => {
+  settings.onChange((next, changed) => {
     warnAboutSettings()
     const transition = networkGate.observeChange(next)
 
@@ -3743,7 +3744,6 @@ async function start(): Promise<void> {
     ) {
       agentHost.pushSettings(buildHostSettings(next))
     }
-    if (changed.has('marketplace')) marketKeys.prune(uninstalled)
     if (changed.has('remote')) {
       if (!next.remote.enabled) remoteDesktop.revokeComputerLive('remote_disabled')
       if (orderedEnabledOwnRelays(next.remote).length > 0) {

@@ -38,7 +38,8 @@ import { isRealCommandInput, unshownRawParams } from '@renderer/features/session
 import { isCommandEcho } from '@renderer/features/session/entries/shell'
 import {
   dismissStaleRequest,
-  fetchSessionRequests,
+  fetchMemberRequests,
+  refreshSessionRequests,
   isDismissed,
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
@@ -48,7 +49,7 @@ import {
   respondToPermission,
   toolLabel,
 } from '@renderer/features/session/entries/helpers'
-import { errorMessage } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { toolTitle } from '@renderer/lib/host-words'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -343,12 +344,7 @@ export function useSwarmApprovals(
   // Fetch `sessions.requests` for waiting member sessions that aren't cached yet at the current version.
   useEffect(() => {
     for (let i = 0; i < waitingBindings.length; i++) {
-      const binding = waitingBindings[i]!
-      const bucket = useInboxRequestsStore.getState().bySession[binding.sessionId]
-      const version = versions[i] ?? 0
-      const signature = `swarm:${binding.permissionCount}:${version}`
-      if (bucket?.signature === signature) continue
-      fetchSessionRequests(binding.sessionId, signature, signature, version)
+      fetchMemberRequests(waitingBindings[i]!.summary, versions[i] ?? 0)
     }
   }, [waitingBindings, versions])
 
@@ -499,7 +495,8 @@ export async function answerSwarmApproval(
     )
   } catch (caught: unknown) {
     if (answeredBy(caught) === undefined) {
-      toast(errorMessage(caught), undefined, { tone: 'warning' })
+      if (errorCode(caught) === 'not_found') refreshSessionRequests(approval.sessionId)
+      else toast(errorMessage(caught), undefined, { tone: 'warning' })
       return
     }
   }

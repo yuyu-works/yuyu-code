@@ -199,8 +199,8 @@ final class MarketplaceModel {
   var space: MarketSpace = .discover
   /// Discover type filter pill.
   var discoverFilter: DiscoverFilter = .all
-  /// Cached `SKILL.md` and file lists read from the host, keyed by skill id or path.
-  var skillFilesCache: [String: SkillFilesResult] = [:]
+  /// Group reads by skill so an update drops every cached kind and path for that skill.
+  var skillFilesCache: [String: [String: SkillFilesResult]] = [:]
   /// Upstream skill update statuses checked on this host, keyed by installed skill id.
   private(set) var skillUpdates: [String: SkillUpdateInfo] = [:]
 
@@ -564,10 +564,10 @@ final class MarketplaceModel {
 
   /// Reads a skill's `SKILL.md` and file list from the host, caching successful reads.
   func loadSkillFiles(id: String, kind: String? = nil, path: String? = nil) async -> SkillFilesResult? {
-    let cacheKey = "\(kind ?? ""):\(id):\(path ?? "")"
-    if let cached = skillFilesCache[cacheKey] { return cached }
+    let cacheKey = "\(kind ?? ""):\(path ?? "")"
+    if let cached = skillFilesCache[id]?[cacheKey] { return cached }
     guard let read = try? await host.client.skillFiles(id: id, kind: kind, path: path) else { return nil }
-    skillFilesCache[cacheKey] = read
+    skillFilesCache[id, default: [:]][cacheKey] = read
     return read
   }
 
@@ -717,12 +717,26 @@ final class MarketplaceModel {
           guard !busy.contains(key), !busy.contains("check:skill:\(skill.id)") else { continue }
           busy.insert(key)
           do {
-            let reloaded = try await host.client.reloadSkill(skill.id)
-            guard batch.current else { throw CancellationError() }
+            let before = try? await host.client.skillFiles(id: skill.id, kind: "installed")
+            guard batch.current, keptSkill(skill.id) == skill else { throw CancellationError() }
+            let reloaded: MarketSkill
+            switch skill.source {
+            case "catalog": reloaded = try await host.client.addSkill(.catalog(id: skill.id))
+            case "github": reloaded = try await host.client.addSkill(.github(url: skill.origin))
+            default: reloaded = try await host.client.reloadSkill(skill.id)
+            }
+            guard batch.current, reloaded.id == skill.id else { throw CancellationError() }
+            var changed = reloaded.version != nil && reloaded.version != skill.version
+            if !changed, let before {
+              let after = try await host.client.skillFiles(id: skill.id, kind: "installed")
+              guard batch.current else { throw CancellationError() }
+              changed = before.skillMd != after.skillMd || before.files != after.files
+            }
             // The initial upstream check can still be holding up settings notifications.
             try await editSkillsByID(batch: batch, refreshSettings: true) { skills in
-              guard reloaded.id == skill.id, let current = skills.first(where: { $0.id == skill.id }),
-                current.source == skill.source, current.origin == skill.origin, current.version == skill.version
+              guard let current = skills.first(where: { $0.id == skill.id }),
+                current.source == skill.source, current.origin == skill.origin,
+                current.version == skill.version || current.version == reloaded.version
               else { return [] }
               var updated = reloaded
               updated.on = current.on
@@ -731,7 +745,8 @@ final class MarketplaceModel {
               updated.displayName = current.displayName
               return [updated]
             }
-            outcomes.append(.updated)
+            skillFilesCache[skill.id] = nil
+            outcomes.append(changed ? .updated : .noUpdate)
           } catch {
             outcomes.append(.failed)
           }

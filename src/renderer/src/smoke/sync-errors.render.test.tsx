@@ -460,6 +460,50 @@ describe('Settings › Sync action error placement', () => {
     ).toBe('saveConfig failed: disk full')
   })
 
+  it('shows why each backup kept commands even after the restore warning closes', async () => {
+    const state = makeSyncState({
+      snapshotRetries: [
+        {
+          snapshotId: 'snap-1',
+          token: 'attempt',
+          count: 5,
+          kept: [
+            { reason: 'local_change', names: ['ship', 'one', 'two'], total: 4 },
+            { reason: 'unknown', names: ['publish'], total: 1 },
+          ],
+        },
+      ],
+    })
+    installFakeConfigSync(state)
+    useConfigSyncStore.setState({ state, loaded: true })
+    render(<SyncPage />, guard.rootOptions)
+    act(() => useSyncDialogStore.getState().openConflict())
+    await settle()
+    const text = () => queryProtectedOverlayLayers('[role="dialog"]')[0]?.textContent
+    expect(text()).toContain(
+      'You made changes, so we kept ship, one, two (4 commands in all). ' +
+        'We couldn’t confirm safe removal, so we kept publish.',
+    )
+    act(() =>
+      useConfigSyncStore.setState({
+        actionError: 'Snapshot restore incomplete [sync_rollback_partial]',
+        actionErrorFor: 'snapshot:retry:snap-1',
+      }),
+    )
+    expect(dialogAlert()?.textContent).toContain('5 items could not be restored')
+    expect(dialogAlert()?.textContent).toContain('ship')
+    expect(dialogAlert()?.textContent).not.toContain('disk space')
+    act(() => useSyncDialogStore.getState().close())
+    await settle()
+    await act(async () => applyLanguage('zh-CN'))
+    act(() => useSyncDialogStore.getState().openConflict())
+    await settle()
+    expect(text()).toContain(
+      '有 5 项没还原。你改过这些命令，已保留 ship、one、two 等 4 个命令。' +
+        '这次没法确认能否移除，已保留 publish。',
+    )
+  })
+
   it('never leaks a prior switch error into gate, key, or conflict/snapshot dialogs', async () => {
     const state = makeSyncState()
     installFakeConfigSync(state)

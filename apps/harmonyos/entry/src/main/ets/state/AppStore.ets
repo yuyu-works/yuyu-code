@@ -395,6 +395,8 @@ import {
   decodeBase64Url,
   encodeBase64Url,
   rawSessionIdOf,
+  reconnectsAfter,
+  DEFAULT_RESTART_TIMEOUT_MS,
   sessionBoardStatus,
   sessionBoardWork,
   BackgroundTask,
@@ -425,6 +427,7 @@ import {
   McpImportChoice,
   McpInstanceInfo,
   McpLibraryServer,
+  McpSpecHeaderOrEnv,
   McpMarketConnection,
   McpOpenConnectResult,
   McpServerInsight,
@@ -520,6 +523,7 @@ import {
   WorktreeSavedCommits,
   CommunityListingDetail,
   CommunityWorkflowDetail,
+  DiscoverMcpInputField,
   InspectedPluginPlan,
   KeptMarketSkill,
   MarketplaceInstalledRawSources,
@@ -541,6 +545,7 @@ import {
   parseCommunityListingDetail,
   parseCommunityWorkflowDetail,
   parseInspectedPluginPlan,
+  parseDiscoverMcpInputs,
   orderedContents,
   parseKeptMarketSkill,
   parseKeptMarketSkillsFromSettings,
@@ -776,6 +781,7 @@ import {
   buildMcpConnectParams,
   buildMcpEditPutParams,
   buildMcpEditRemoveParams,
+  buildMcpRestoreParams,
   buildMcpImportChoicesParams,
   buildMcpLoginIdParams,
   buildMcpNoticeParams,
@@ -15917,6 +15923,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     // Routine runs can be watched without making the rest of their session editable.
     const thread = this.threads[id];
     const host = this.hosts.find((row: HostSummary): boolean => row.id === hostId);
+    void this.hostUpdatesRevision;
     const tracker = this.hostUpdateTrackersByHost[hostId];
     const status = sessionBoardStatus({
       signal: this.signal(host),
@@ -15924,6 +15931,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       missed: this.boardMissedHosts.includes(hostId),
       restarting: tracker !== undefined && trackerIsRestarting(tracker) && !trackerIsRestartTimedOut(tracker),
       closed: this.boardClosed(host?.connectionReason),
+      refused: host?.connectionReason !== undefined && !reconnectsAfter(host.connectionReason),
       summaryMatches: summary?.hostId === hostId,
       hasClient: this.clients.has(hostId),
       listReady: this.sessionCardListReady(hostId) && !this.failedListHosts.includes(hostId),
@@ -17080,16 +17088,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.boardListTimer = setTimeout((): void => {
       this.boardListTimer = -1;
       if (this.foreground && this.activeSessionId?.startsWith(id + '/') && this.clients.get(id) === client) {
-        this.retryCardList(id);
+        this.retryCardList(id, true);
       }
     }, delay);
   }
 
-  retryCardList(id: string): void {
+  retryCardList(id: string, automatic: boolean = false): void {
     const client = this.clients.get(id);
     if (client && this.failedListHosts.includes(id) && this.hostOnline(id) &&
       (this.listRequests.get(id) ?? 0) === 0) {
-      void this.loadHostList(id, client, this.activeSessionId?.startsWith(id + '/') === true);
+      const onBoard = this.activeSessionId?.startsWith(id + '/') === true;
+      if (onBoard && !automatic) this.resetBoardListRetry();
+      void this.loadHostList(id, client, onBoard);
     }
   }
 
@@ -18455,12 +18465,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const liveLink = this.connections.get(host.id);
     const nextConnGen = liveLink?.connectionGeneration ?? 0;
     this.subscriptionInbox?.welcome(host.id, nextConnGen, resumed);
-    const nextGitGen = liveLink?.welcomeGeneration ?? nextConnGen;
+    const welcomeGeneration = liveLink?.welcomeGeneration ?? nextConnGen;
     const previous = this.gitWatchConnections.get(host.id);
-    const restoreGit = !previous || previous.link !== liveLink || previous.generation !== nextGitGen;
-    if (restoreGit) {
+    const newWelcome = !previous || previous.link !== liveLink || previous.generation !== welcomeGeneration;
+    if (newWelcome) {
       this.disconnectGitWatches(host.id);
-      if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: nextGitGen });
+      if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: welcomeGeneration });
     }
     if (!resumed) this.appIssues = recordDropKey(this.appIssues, host.id);
     const wasOnline = this.hostOnline(host.id);
@@ -18496,7 +18506,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.boardMissedHosts.includes(host.id)) this.boardMissedHosts = this.boardMissedHosts.filter(id => id !== host.id);
     this.showHost(host, 'connected');
     if (!wasOnline) this.refreshPendingAsks();
-    if (restoreGit) {
+    if (newWelcome) {
       const prefix = host.id + '\n';
       this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
         if (!key.startsWith(prefix)) return;
@@ -18565,7 +18575,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const needsListLoad = !resumed || this.archivesToCheck(host.id).length > 0 || (!wasOnline && !this.listRequests.has(host.id)) ||
       (client.wire.needsSessionsSync === true && (this.listRequests.get(host.id) ?? 0) === 0);
     if (needsListLoad) {
-      void this.loadHostList(host.id, client);
+      if (newWelcome || !wasOnline || !resumed) void this.loadHostList(host.id, client);
     } else if (resumed && this.listRequests.get(host.id) === 0) {
       ahead?.synced();
     }
@@ -20264,10 +20274,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       connection === this.hostConnectionGeneration(hostId);
   }
 
+  private setHostUpdateTracker(hostId: string, next: HostUpdateTrackerState): void {
+    const previous = this.hostUpdateTrackersByHost[hostId]?.restartSession?.startedAt;
+    this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+    const start = next.restartSession?.startedAt;
+    if (start === undefined || start === previous) return;
+    const remaining = start + DEFAULT_RESTART_TIMEOUT_MS - Date.now();
+    if (remaining <= 0) return;
+    setTimeout((): void => {
+      if (this.hostUpdateTrackersByHost[hostId]?.restartSession?.startedAt === start) this.hostUpdatesRevision++;
+    }, remaining);
+  }
+
   private applyHostUpdateStatus(hostId: string, status: HostUpdateStatus): void {
     const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
     const next = trackerApplyStatus(prev, status, Date.now());
-    this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+    this.setHostUpdateTracker(hostId, next);
     this.hostUpdateSupportedByHost = recordSet(this.hostUpdateSupportedByHost, hostId, true);
     if (this.hostUpdateErrorByHost[hostId] !== undefined) {
       this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
@@ -20328,7 +20350,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const prev = this.hostUpdateTrackersByHost[hostId];
     if (prev === undefined) return;
     const next = trackerConnectionChanged(prev, false, Date.now());
-    this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+    this.setHostUpdateTracker(hostId, next);
     this.hostUpdatesRevision++;
   }
 
@@ -20341,7 +20363,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!current()) return;
       const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
       const next = trackerReconcileAfterReconnect(prev, version, res.updateStatus, Date.now());
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+      this.setHostUpdateTracker(hostId, next);
       this.hostUpdateSupportedByHost = recordSet(this.hostUpdateSupportedByHost, hostId, true);
       this.hostUpdatesRevision++;
     } catch (err) {
@@ -20349,7 +20371,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const prev = this.hostUpdateTrackersByHost[hostId];
       if (prev !== undefined) {
         const next = trackerReconcileAfterReconnect(prev, version, undefined, Date.now());
-        this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+        this.setHostUpdateTracker(hostId, next);
         this.hostUpdatesRevision++;
       }
       if (err instanceof HostCallError && err.code === 'unknown_method') {
@@ -20460,13 +20482,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     try {
       const client = this.requireHostClient(hostId);
       const prev = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerBeginAction(prev, pending));
+      this.setHostUpdateTracker(hostId, trackerBeginAction(prev, pending));
       this.hostUpdatesRevision++;
       const canSend = (): boolean => active() && (!current || current());
       const res = await client.call(request(client), undefined, canSend, 'noReplay');
       if (!active()) return;
       const cur = this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker();
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId,
+      this.setHostUpdateTracker(hostId,
         trackerFinishAction(cur, res.updateStatus, expectedRestart, Date.now()));
       this.hostUpdatesRevision++;
       if (batch && this.fleetInBatchHosts.get(hostId) === batch) {
@@ -20500,7 +20522,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         }
       }
       const next = trackerFailAction(this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker());
-      this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
+      this.setHostUpdateTracker(hostId, next);
       this.hostUpdatesRevision++;
       if (current && !current()) return;
       // A computer that restarts as asked may drop the connection before it answers.
@@ -20634,7 +20656,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (completed) {
         const cur = this.hostUpdateTrackersByHost[hostId];
         if (!notice || cur?.completedUpdate !== notice) return;
-        this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, trackerDismissCompleted(cur));
+        this.setHostUpdateTracker(hostId, trackerDismissCompleted(cur));
         this.hostUpdatesRevision++;
       }
       if (!current()) return;
@@ -22593,25 +22615,69 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const servers = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
     if (!current()) return;
     if (!servers || this.isAppLocked()) throw new Error(copy.restoreFailed);
-    const found = servers.find((s: McpLibraryServer): boolean => s.id === change.id)?.raw ?? null;
+    const row = servers.find((s: McpLibraryServer): boolean => s.id === change.id);
+    const found = row?.raw ?? null;
     // A lost reply can mean either write (installation or restoration) already took effect.
     if (this.finishIfRestored(change, found)) return;
-    const ours = change.verified ? orderedContents(found) === orderedContents(change.written)
-      : found !== null && matchesMcpInstall(found, change.written);
-    if (!ours) {
+    if (change.previous === null) return;
+    const revision = change.writtenRevision;
+    const changed = orderedContents(found) !== orderedContents(change.written) ||
+      (revision !== undefined && row?.serverRevision !== undefined && row.serverRevision !== revision);
+    // The computer holds a replacement for conditional restore only when the raw spec changes.
+    const beforeSpec = (change.previous as Record<string, Object>)['spec'];
+    const afterSpec = (change.written as Record<string, Object>)['spec'];
+    let params: Object;
+    if (!changed && change.verified && row && row.serverRevision === revision &&
+      beforeSpec && afterSpec && orderedContents(beforeSpec) === orderedContents(afterSpec)) {
+      params = buildRawMcpEditPutParams([change.previous]);
+    } else if (!changed && revision && row?.serverRevision) {
+      params = buildMcpRestoreParams(change.previous, revision);
+    } else {
       this.finishMcpInstall(change);
-      this.showToast(copy.restoreChanged, '', undefined, 'alert');
+      this.showToast(changed ? copy.restoreChanged : copy.restoreUnverified, '', undefined, 'alert');
       return;
     }
-    if (change.previous === null) return;
-    const reply = await this.editDiscoverServer(change.hostId, change.id, found, change.previous,
-      (): boolean => current() && !this.isAppLocked());
+    try {
+      await this.requestHost(change.hostId, 'settings.update', params, undefined,
+        (): boolean => current() && !this.isAppLocked(), 'noReplay');
+    } catch (err) {
+      if (!(err instanceof HostCallError) || (!this.mcpWriteNotApplied(err as Error) && err.code !== 'conflict')) {
+        throw err as Error;
+      }
+      if (!current()) return;
+      this.finishMcpInstall(change);
+      this.showToast(copy.restoreUnverified, '', undefined, 'alert');
+      return;
+    }
     if (!current()) return;
     if (this.isAppLocked()) throw new Error(copy.restoreFailed);
-    const restored = mcpInstallServers(reply ?? await this.requestHost(change.hostId, 'settings.get'));
+    const restored = mcpInstallServers(await this.requestHost(change.hostId, 'settings.get'));
     if (!current()) return;
     const server = restored?.find((s: McpLibraryServer): boolean => s.id === change.id)?.raw ?? null;
     if (!restored || this.isAppLocked() || !this.finishIfRestored(change, server)) throw new Error(copy.restoreFailed);
+  }
+
+  private async checkLegacyMcpInputs(hostId: string, server: McpLibraryServer, spec: Object,
+    current: () => boolean): Promise<void> {
+    const kept = parseDiscoverMcpInputs(spec).map((field: DiscoverMcpInputField): string => field.name);
+    const fields = server.spec.type === 'stdio' ? server.spec.env : server.spec.headers;
+    const removed = fields.filter((field: McpSpecHeaderOrEnv): boolean => field.input && !kept.includes(field.name));
+    if (removed.length === 0) return;
+    const check = (names: string[]): void => {
+      if (removed.some((field: McpSpecHeaderOrEnv): boolean => names.includes(field.name))) {
+        throw new Error(marketControls(this.effectiveAppLanguage()).replaceOnComputer);
+      }
+    };
+    const saved = await this.fetchMcpKeys(hostId);
+    if (!current()) return;
+    check(saved[server.id] ?? []);
+    try {
+      const held = await this.fetchMcpHeldKeys(hostId);
+      if (current()) check(held[server.id] ?? []);
+    } catch (err) {
+      if (err instanceof HostCallError && (err.code === 'unknown_method' || err.code === 'method_not_found')) return;
+      throw err as Error;
+    }
   }
 
   async installDiscoverMcpServer(
@@ -22645,9 +22711,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (orderedContents(same?.raw ?? null) !== reviewed) throw new Error(error);
     } else if (same) {
       if (!await confirm(same) || !current()) return null;
+      if (!same.serverRevision && !id.startsWith('local-mcpb:')) {
+        await this.checkLegacyMcpInputs(hostId, same, specRaw, current);
+        if (!current()) return null;
+      }
       const latest = mcpInstallServers(await this.requestHost(hostId, 'settings.get'));
       const found = latest?.find((s: McpLibraryServer): boolean => s.id === id);
-      if (!same.raw || JSON.stringify(found?.raw) !== JSON.stringify(same.raw)) throw new Error(error);
+      if (!same.raw || same.serverRevision !== found?.serverRevision ||
+        JSON.stringify(found?.raw) !== JSON.stringify(same.raw)) throw new Error(error);
     }
     if (!current()) return null;
     const previous = same?.raw ?? null;
@@ -22664,9 +22735,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!this.hasMcpInstall(change)) throw new Error(error);
     // A settings.changed event can leave only the acknowledgement in the update reply.
     const settings = updated ?? await this.requestHost(hostId, 'settings.get');
-    const written = mcpInstallServers(settings)?.find((s: McpLibraryServer): boolean => s.id === id)?.raw;
-    if (!this.hasMcpInstall(change) || !written || !matchesMcpInstall(written, entry)) throw new Error(error);
-    change.written = written;
+    const written = mcpInstallServers(settings)?.find((s: McpLibraryServer): boolean => s.id === id);
+    if (!this.hasMcpInstall(change) || !written?.raw || !matchesMcpInstall(written.raw, entry)) throw new Error(error);
+    change.written = written.raw;
+    change.writtenRevision = written.serverRevision;
     change.verified = true;
     return change;
   }

@@ -791,6 +791,9 @@ function openMarketplaceBrokenWorkflow(options = {}) {
   store.showToast = (message) => { toasts.push(message); };
 
   client.call = async (req, _, current, mode) => {
+    if (req.method === 'workflows.add') {
+      return client.wire.receive({ type: 'response', id: req.id, result: initialRaw });
+    }
     if (req.method === 'workflows.read') {
       reads.push({ req, current, mode });
       if (reads.length === 2) options.onVerify?.();
@@ -854,6 +857,35 @@ function openMarketplaceBrokenWorkflow(options = {}) {
     setNextReadError: error => { nextReadError = error; },
   };
 }
+
+test('an approved workflow without content or diagnostics shows one explanation and no task or removal action', async () => {
+  const app = openMarketplaceBrokenWorkflow({
+    hostVersion: '0.2.20', initialRaw: brokenWorkflowRaw({ problems: [], approval: 'approved' }),
+  });
+  app.page.onStartTask = () => assert.fail('an unreadable workflow cannot start a task');
+  // An add receipt can cache this entry even though the stricter file read rejects it.
+  await app.store.addWorkflowFile('h1', 'draft.yaml', 'broken: [');
+  const checkActions = () => {
+    const shown = textOn(app.page);
+    assert.equal(shown.match(/couldn’t be read/g)?.length, 1, shown);
+    assert.doesNotMatch(shown, /Start task/);
+    assert.equal(app.buttons('Remove').length, 0);
+  };
+  checkActions();
+  await app.page.loadFile();
+  checkActions();
+});
+
+test('an approved readable workflow still starts a task from its detail page', async () => {
+  const app = openMarketplaceBrokenWorkflow({ initialRaw: validWorkflowRaw() });
+  const started = [];
+  app.page.onStartTask = (host, id) => started.push([host, id]);
+  await app.page.loadFile();
+  const start = controls(app.page).find(c => c.label.includes('Start task'));
+  assert.ok(start);
+  start.press();
+  assert.deepEqual(started, [['h1', 'draft']]);
+});
 
 test('entering a broken workflow from the Marketplace on an older computer hides removal and blocks dispatch', async () => {
   for (const version of ['0.2.17', '0.2.18-rc.1', undefined, '']) {
@@ -1167,7 +1199,7 @@ function switchWorkflowOff(page) {
   toggle.onChange[0](false);
 }
 
-test('a late toggle cannot restore a removed file when the surviving detail arrives before the list', async () => {
+async function toggleWhileLoadingSurvivingCopy() {
   const app = await removeFromDetail(app => {
     leaveForeground(app);
     return { remaining: true };
@@ -1186,6 +1218,11 @@ test('a late toggle cannot restore a removed file when the surviving detail arri
   await release('workflows.read');
   assert.equal(app.page.wfFile.entry.file, good.file);
   assert.equal(app.page.togglingEnabled, true);
+  return { app, good, release };
+}
+
+test('a late toggle cannot restore a removed file when the surviving detail arrives before the list', async () => {
+  const { app, good, release } = await toggleWhileLoadingSurvivingCopy();
   await release('workflows.setEnabled');
   assert.equal(app.page.togglingEnabled, false);
   const afterToggle = app.page.entry();
@@ -1203,6 +1240,62 @@ test('a late toggle cannot restore a removed file when the surviving detail arri
   assert.equal(app.reads.length, 3);
   assert.deepEqual(app.removes.map(item => item.req.method), ['workflows.removeBroken']);
   assert.equal(app.backed(), 0);
+});
+
+test('the surviving workflow takes the switch from the list after a late toggle', async () => {
+  const { app, good, release } = await toggleWhileLoadingSurvivingCopy();
+  const expected = structuredClone(app.page.wfFile);
+  assert.equal(expected.entry.hash, good.hash);
+  assert.equal(expected.text, 'name: Draft');
+  app.setNextReadRaw({ ...good, enabled: false });
+  await release('workflows.setEnabled');
+  assert.equal(app.page.wfFile.entry.enabled, true);
+  await release('workflows.list');
+  assert.equal(app.store.workflowFor('h1', 'draft').enabled, false);
+  expected.entry.enabled = false;
+  assert.deepEqual(app.page.wfFile, expected);
+  assert.deepEqual(app.removes.map(item => item.req.method), ['workflows.removeBroken']);
+  assert.equal(app.backed(), 0);
+});
+
+test('an external switch change applies only to the matching file and hash', async () => {
+  const good = validWorkflowRaw({ enabled: true });
+  const app = openMarketplaceBrokenWorkflow({ initialRaw: good });
+  app.setNextReadRaw(good, 'name: Draft');
+  await app.page.loadFile();
+  const expected = structuredClone(app.page.wfFile);
+  for (const [change, expectedEnabled] of [
+    [{ hash: 'other' }, true], [{ file: '/repo/workflows/draft.yaml' }, true], [{}, false],
+  ]) {
+    app.setNextReadRaw({ ...good, enabled: false, edited: true, ...change });
+    await app.store.refreshWorkflows('h1');
+    app.page.onStoreChanged();
+    assert.equal(app.store.workflowFor('h1', 'draft').enabled, false);
+    expected.entry.enabled = expectedEnabled;
+    assert.deepEqual(app.page.wfFile, expected);
+  }
+  assert.equal(app.reads.length, 1);
+});
+
+test('a pending list refresh cannot bounce a freshly disabled workflow back on', async () => {
+  const good = validWorkflowRaw({ enabled: true });
+  const app = openMarketplaceBrokenWorkflow({ initialRaw: good });
+  app.setNextReadRaw(good, 'name: Draft');
+  await app.page.loadFile();
+  await app.store.refreshWorkflows('h1');
+  app.page.onStoreChanged();
+  assert.equal(app.store.workflowsLoadedByHost.h1, true);
+  const { release } = holdWorkflowReplies(app, ['workflows.setEnabled', 'workflows.list']);
+  switchWorkflowOff(app.page);
+  await release('workflows.setEnabled');
+  assert.ok(!app.store.workflowsLoadedByHost.h1);
+  assert.equal(app.store.workflowFor('h1', 'draft').enabled, true);
+  assert.equal(app.page.wfFile.entry.enabled, false);
+  app.setNextReadRaw({ ...good, enabled: false });
+  await release('workflows.list');
+  assert.equal(app.store.workflowsLoadedByHost.h1, true);
+  assert.equal(app.store.workflowFor('h1', 'draft').enabled, false);
+  assert.equal(app.page.wfFile.entry.enabled, false);
 });
 
 test('a late toggle updates only enabled on the current revision of the same file', async () => {

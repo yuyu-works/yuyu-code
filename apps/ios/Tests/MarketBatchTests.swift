@@ -13,14 +13,33 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
 }
 
 @Suite struct MarketBatches {
-  @Test(arguments: ["plugins.checkUpdates", "market.reloadSkill", "market.addSkill", "settings.get", "settings.update"])
+  @Test func changedServerKeepsTheCommandDraftButRequiresReview() throws {
+    let opened = McpSpec(json: ["type": "stdio", "command": "old"])
+    let latest = McpSpec(json: ["type": "stdio", "command": "other", "cwd": "/new"])
+    let draft = McpCommandDraft(base: opened, text: "local --run")
+    let pending = try #require(draft.receiving(latest))
+    #expect(pending.text == "local --run")
+    #expect(pending.needsReview(latest))
+    #expect(pending.specToSave(latest) == nil)
+    let checked = pending.checked(latest)
+    #expect(!checked.needsReview(latest))
+    let saved = try #require(checked.specToSave(latest))
+    #expect(saved.commandLine == "local --run")
+    #expect(saved.json["cwd"] == "/new")
+  }
+
+  @Test(arguments: [
+    "plugins.checkUpdates", "market.skillFiles", "market.reloadSkill", "market.addSkill", "settings.get", "settings.update",
+  ])
   func accountChangesWhileWaiting(_ method: String) async throws {
     let host = HostModel("First")
     let model = host.model
     if method == "plugins.checkUpdates" {
       model.kettuPlugins.keep(try installed().decode())
     } else {
-      try model.installSkill(method == "market.addSkill" ? "kettu:abcdefghij" : "ordinary")
+      try model.installSkill(
+        method == "market.addSkill" ? "kettu:abcdefghij" : "ordinary",
+        source: method == "market.reloadSkill" ? "local" : "catalog")
     }
     host.channel.pause = method
     let fleet = MarketFleet([host])
@@ -56,7 +75,7 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     #expect(model.toast == nil && model.busy.isEmpty)
   }
 
-  @Test(arguments: ["plugins.checkUpdates", "market.reloadSkill"])
+  @Test(arguments: ["plugins.checkUpdates", "market.skillFiles"])
   func installedShelfExpiresWhenReopened(_ method: String) async throws {
     let host = HostModel("First")
     let other = HostModel("Second")
@@ -84,6 +103,19 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     #expect(other.channel.sent.isEmpty)
     #expect(model.toast == nil && model.busy.isEmpty)
     #expect(host.channel.saved == nil)
+  }
+
+  @Test func latePluginSwitchKeepsTheNewerList() async throws {
+    let host = HostModel("First")
+    let plugins = host.model.kettuPlugins
+    var reply: InstalledYuyuPlugin = try installed(extra: ["enabled": false, "updatedAt": 10]).decode()
+    host.channel.plugins = [installed(extra: ["enabled": true, "updatedAt": 11])]
+    await plugins.load()
+    plugins.keep(reply)
+    #expect(plugins.plugin(reply.id)?.enabled == true)
+    reply.updatedAt = 12
+    plugins.keep(reply)
+    #expect(plugins.plugin(reply.id)?.enabled == false)
   }
 
   @Test(arguments: ["list", "keep", "drop"])
@@ -172,6 +204,28 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
   }
 
   @Test(arguments: [false, true])
+  func ordinarySkillWithSameVersionCountsOnlyChangedFiles(_ changed: Bool) async throws {
+    let host = HostModel("First")
+    try host.model.installSkill("one", source: "github")
+    host.channel.changeFiles = changed
+    let before = await host.model.loadSkillFiles(id: "one", kind: "installed")
+    #expect(before?.skillMd == "old")
+    let fleet = MarketFleet([host])
+    MarketFleet.UpdatePage().updateAll(fleet)
+    try await waitFor { !fleet.updating }
+    let after = await host.model.loadSkillFiles(id: "one", kind: "installed")
+    #expect(after?.skillMd == (changed ? "new" : "old"))
+    if changed {
+      let done = MarketUpdateBatchSummary(updated: 1, needsConfirmation: 0, failed: 0)
+      #expect(host.model.toast?.text == "First · \(host.model.updateAllMessage(for: done))")
+    } else {
+      #expect(host.model.toast == nil)
+    }
+    #expect(host.channel.sent.contains("market.addSkill"))
+    #expect(!host.channel.sent.contains("market.reloadSkill"))
+  }
+
+  @Test(arguments: [false, true])
   func subscribedSkillWaitsForFreshSettingsBeforeSaving(readFails: Bool) async throws {
     let host = HostModel("First")
     let model = host.model
@@ -195,8 +249,8 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     MarketFleet.UpdatePage().updateAll(fleet)
     try await waitFor { !fleet.updating }
     #expect(model.busy.isEmpty)
-    let requests = host.channel.sent.filter { ["settings.get", "market.reloadSkill", "settings.update"].contains($0) }
-    let reads = ["settings.get", "market.reloadSkill", "settings.get"]
+    let requests = host.channel.sent.filter { ["settings.get", "market.addSkill", "settings.update"].contains($0) }
+    let reads = ["settings.get", "market.addSkill", "settings.get"]
     #expect(requests == (readFails ? reads : reads + ["settings.update"]))
     if readFails {
       #expect(host.channel.saved == nil)
@@ -290,7 +344,7 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     defer { ThemeStore.shared.installed = [] }
     let fleet = MarketFleet([a, b])
     #expect(fleet.updates.count == 3)
-    b.channel.pause = "market.reloadSkill"
+    b.channel.pause = "market.addSkill"
     MarketFleet.UpdatePage().updateAll(fleet)
     try await waitFor { b.channel.waiting != nil && a.channel.themeInstalls == 1 }
     #expect(a.model.toast == nil)
@@ -362,6 +416,7 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
   var sent: [String] = []
   var skill: JSONValue = .null
   var saved: JSONValue?
+  var changeFiles = false
   var failReload = false
   var failSettingsRead = false
   var safeUpdate = true
@@ -415,11 +470,14 @@ private func waitFor(_ condition: () -> Bool, at location: SourceLocation = #_so
     case "settings.update":
       if case .array(let put)? = params["patch"]?["marketplace"]?["skillsEdit"]?["put"] { saved = put.first }
       return ["marketplace": ["mcp": [], "skills": [saved ?? .null]]]
+    case "market.skillFiles":
+      let text = changeFiles && sent.contains("market.addSkill") ? "new" : "old"
+      return ["name": "same", "description": "", "skillMd": .string(text), "files": []]
     case "market.addSkill", "market.reloadSkill":
       if failReload { throw HostRequestError(code: "internal", message: "Offline") }
       if skill["source"] == "github" { return skill }
       var next = try #require(skill.objectValue)
-      if method == "market.reloadSkill" { next["id"] = params["id"] }
+      if params["source"]?["kind"] == "catalog" { next["id"] = params["source"]?["id"] }
       next["displayName"] = nil
       next["projects"] = nil
       next["version"] = "2"
@@ -455,6 +513,7 @@ final class MarketplaceModel {
   var toast: MarketToast?
   var kept: MarketSettings?
   var skillUpdates: [String: SkillUpdateInfo] = [:]
+  var skillFilesCache: [String: [String: SkillFilesResult]] = [:]
   var accountRevision = 0
   let canEditMarketplace = true
   var isFollowingKept = false

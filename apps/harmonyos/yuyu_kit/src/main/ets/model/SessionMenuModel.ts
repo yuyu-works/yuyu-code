@@ -390,6 +390,7 @@ export interface BoardSource {
   missed: boolean;
   restarting: boolean;
   closed: boolean;
+  refused: boolean;
   summaryMatches: boolean;
   hasClient: boolean;
   listReady: boolean;
@@ -402,6 +403,7 @@ export function sessionBoardStatus(source: BoardSource): BoardStatus {
     return source.summaryMatches && source.hasClient && source.listReady && source.sessionReady && source.threadMatches
       ? 'live' : 'updating';
   }
+  if (source.refused) return 'lost';
   if (source.restarting) return 'connecting';
   if (source.closed || source.missed) return 'lost';
   return source.signal === 'connecting' || source.signal === 'reconnecting' || source.dialing ? 'connecting' : 'lost';

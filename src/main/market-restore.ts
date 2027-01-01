@@ -22,13 +22,17 @@ export function restoreId(patch: Patch): string | undefined {
 }
 
 /** Bind a restore to one put. A whole-list replacement must never supply its own baseline. */
-export function checkedRestore(patch: Patch, expected: unknown): Patch | string {
-  if (expected === undefined) return patch
+export function checkedRestore(patch: Patch, expected: unknown, undo?: unknown): Patch | string {
+  if (expected === undefined && undo === undefined) return patch
+  if (patch.mcp || patch.mcpEdit?.put?.length !== 1 || patch.mcpEdit.remove) {
+    return 'Restoring an MCP server requires exactly one server to put'
+  }
+  if (undo !== undefined) {
+    if (undo !== true || expected !== undefined) return 'Invalid MCP undo request'
+    return { ...patch, mcpUndo: true }
+  }
   if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) {
     return '"marketplace.mcpExpectedRevision" must be a server revision'
-  }
-  if (patch.mcp || patch.mcpEdit?.put?.length !== 1 || patch.mcpEdit.remove) {
-    return '"marketplace.mcpExpectedRevision" requires exactly one server to put'
   }
   return { ...patch, mcpExpectedRevision: expected }
 }

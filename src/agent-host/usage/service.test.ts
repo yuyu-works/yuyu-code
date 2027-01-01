@@ -46,6 +46,49 @@ function makeRow(
   }
 }
 
+it('distinguishes an unavailable usage store from an empty one', async () => {
+  const home = tempDir()
+  const options = {
+    readers: [],
+    fromComputer: true,
+    platform: process.platform,
+    home,
+    env: async () => ({}),
+    isScratch: () => false,
+    log: () => {},
+    changed: () => {},
+    status: () => {},
+  }
+  const read = (manager: UsageManager) =>
+    manager.summary([0, 86_400_000], 0, 86_400_000, 'computer')
+  const missing = new UsageManager({ ...options, store: null })
+  try {
+    expect(await read(missing)).toMatchObject({ unavailable: true, days: [] })
+  } finally {
+    await missing.close()
+  }
+  const store = new UsageStore({
+    file: path.join(home, 'usage.db'),
+    createWorker: (file) => inUsageWorker(file, []),
+    log: () => {},
+    onChanged: () => {},
+    onProgress: () => {},
+    onStatus: () => {},
+  })
+  const manager = new UsageManager({ ...options, store })
+  try {
+    await store.ready
+    manager.storeStatus('unavailable')
+    expect(await read(manager)).toMatchObject({ unavailable: true, days: [] })
+    manager.storeStatus('ok')
+    const empty = await read(manager)
+    expect(empty.days).toEqual([])
+    expect(empty.unavailable).toBeUndefined()
+  } finally {
+    await manager.close()
+  }
+})
+
 describe('usage log scan error handling (#7697)', () => {
   it('returns found: null instead of found: true when reader.scan throws', async () => {
     const root = tempDir()
