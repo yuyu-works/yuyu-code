@@ -2517,6 +2517,28 @@ final class AppModel {
     }
   }
 
+  /// Opens a Bot work session on its executing computer, or alerts when that computer is unpaired.
+  func openBotWorkSession(
+    _ sessionId: String?,
+    targetHostId: String?,
+    fallbackHost: HostModel,
+    regular: Bool = false
+  ) {
+    switch BotWorkSessionTarget.resolve(
+      sessionId: sessionId,
+      targetHostId: targetHostId,
+      fallbackHostId: fallbackHost.id,
+      isPaired: { host($0) != nil })
+    {
+    case .open(let hostId, let id):
+      open(SessionRef(hostId: hostId, sessionId: id), regular: regular)
+    case .computerNotPaired:
+      showComputerNotPaired()
+    case nil:
+      break
+    }
+  }
+
   /// Resolves whether a Bot sender's Inbox row or "Full session" opens a Bot page or its session.
   func inboxBotTarget(for thread: InboxSenderThread) -> InboxBotTarget {
     let host = host(thread.hostId)

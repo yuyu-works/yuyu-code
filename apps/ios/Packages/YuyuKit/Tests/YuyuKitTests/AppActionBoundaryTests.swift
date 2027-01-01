@@ -291,4 +291,17 @@ struct AppActionBoundaryTests {
     #expect(detailSession.contains("SessionActorLabel.resolve("))
     #expect(detailSession.contains("app.resolveBot(for: $0, fallbackHost: host)?.bot.name"))
   }
+
+  @Test func triggerCardNotifiesWhenTargetComputerIsUnpaired() throws {
+    let opener = try source("App/AppModel", from: "func openBotWorkSession(", to: "func inboxBotTarget(")
+    #expect(opener.contains("BotWorkSessionTarget.resolve("))
+    #expect(opener.contains("case .computerNotPaired:"))
+    #expect(opener.contains("showComputerNotPaired()"))
+
+    let card = try source(
+      "Bots/BotThreadCardsV2", from: "if let asked = display.asked {", to: "if status == .running {")
+    #expect(card.contains("app.openBotWorkSession("))
+    #expect(card.contains("live?.sessionId ?? entry.job.sessionId"))
+    #expect(card.contains("targetHostId: live?.targetHostId ?? entry.job.targetHostId"))
+  }
 }

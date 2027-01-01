@@ -187,15 +187,11 @@ struct BotNoticeCard: View {
       }
 
       Button {
-        let sid = live?.sessionId ?? entry.job.sessionId
-        if let sid {
-          let targetHost =
-            (live?.targetHostId ?? entry.job.targetHostId).flatMap { app.host($0) }
-            ?? ((live?.targetHostId ?? entry.job.targetHostId) == nil ? model.host : nil)
-          if let targetHost {
-            app.open(SessionRef(hostId: targetHost.id, sessionId: sid), regular: splitCanDockColumns)
-          }
-        }
+        app.openBotWorkSession(
+          live?.sessionId ?? entry.job.sessionId,
+          targetHostId: live?.targetHostId ?? entry.job.targetHostId,
+          fallbackHost: model.host,
+          regular: splitCanDockColumns)
       } label: {
         HStack(spacing: 8) {
           if status == .running {
