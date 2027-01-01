@@ -4412,3 +4412,288 @@ it.each(['chat', 'hub', 'unsaved', 'same-page', 'small-window'] as const)(
     }
   },
 )
+
+function openSmallWindowHarness() {
+  windowBridge()
+  const child = new TestWindow() as unknown as Window & typeof globalThis
+  vi.spyOn(window, 'open').mockReturnValue(child)
+  vi.spyOn(child, 'close').mockImplementation(() => {})
+  const childDraw = vi.fn()
+  const t = mountPane(
+    'you',
+    undefined,
+    <TooltipProvider>
+      <SmallWindowPage />
+    </TooltipProvider>,
+  )
+  t.getContext.mockReturnValue({
+    drawImage: t.drawImage,
+    clearRect: t.clearRect,
+    isContextLost: () => false,
+  } as never)
+  vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    return (
+      this.ownerDocument === child.document
+        ? { drawImage: childDraw }
+        : { drawImage: t.drawImage, clearRect: t.clearRect, isContextLost: () => false }
+    ) as never
+  })
+  return { t, child }
+}
+
+it('wakes a sleeping remote display from the side pane while a small window is open', async () => {
+  const { t, child } = openSmallWindowHarness()
+  const inputs = () =>
+    t.send.mock.calls.flatMap(([m]) => (m.type === 'input' ? [m.event.kind] : []))
+  const clickCanvas = (canvas: HTMLCanvasElement) => {
+    canvas.setPointerCapture = vi.fn()
+    canvas.releasePointerCapture = vi.fn()
+    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 20, clientY: 15 }
+    fireEvent.pointerDown(canvas, point)
+    fireEvent.mouseDown(canvas, { ...point, detail: 1 })
+    fireEvent.pointerUp(canvas, point)
+  }
+  try {
+    act(() =>
+      useViewStore.setState({
+        main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+      }),
+    )
+    t.ready('control', myself)
+    await t.live()
+    await shrinkViewer(t.view.container)
+    await t.live()
+
+    t.change('view', agentHolder)
+    t.setControl('agent')
+    t.view.rerender(pane)
+    await takePane(t)
+    t.change('control', myself)
+
+    // Side pane opens while unpainted and awake: must stay non-interactive.
+    const mirror = t.canvas()
+    expect(mirror.className).not.toContain('kp-cwin--interactive')
+    t.send.mockClear()
+    clickCanvas(mirror)
+    expect(inputs()).toEqual([])
+
+    // Paint the mirror, then put the remote display to sleep: side pane must stay interactive to wake.
+    await t.live(0, undefined, 2)
+    expect(mirror.className).toContain('kp-cwin--interactive')
+    act(() => {
+      t.emit({
+        type: 'control',
+        message: { type: 'notice', code: 'display_asleep', message: '' },
+      })
+    })
+    expect(t.view.getByText(/Move the mouse/)).toBeTruthy()
+    expect(mirror.className).toContain('kp-cwin--interactive')
+    t.send.mockClear()
+    clickCanvas(mirror)
+    expect(inputs()).toEqual(['mouseButton'])
+  } finally {
+    act(() => {
+      child.dispatchEvent(new Event('pagehide'))
+    })
+  }
+})
+
+it.each(['paints after unlock', 'retries up to three times after unlock'] as const)(
+  'pauses side-pane mirror keyframe retries while an old host is locked and resumes on unlock (%s)',
+  async (scenario) => {
+    const { t, child } = openSmallWindowHarness()
+    try {
+      act(() =>
+        useViewStore.setState({
+          main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+        }),
+      )
+      t.ready('control', myself)
+      await t.live()
+      await shrinkViewer(t.view.container)
+      await t.live()
+
+      vi.useFakeTimers()
+      const keyframes = () =>
+        t.send.mock.calls.filter(([m]) => m.type === 'video.requestKeyframe').length
+
+      act(() => {
+        t.emit({
+          type: 'control',
+          message: { type: 'notice', code: 'screen_locked', message: '' },
+        })
+      })
+      expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+        locked: 'dark',
+        hasFirstFrame: true,
+      })
+
+      t.send.mockClear()
+      t.view.rerender(pane)
+      expect(keyframes()).toBe(0)
+      act(() => vi.advanceTimersByTime(5000))
+      expect(keyframes()).toBe(0)
+
+      act(() => {
+        t.emit({
+          type: 'control',
+          message: { type: 'notice', code: 'screen_unlocked', message: '' },
+        })
+      })
+      expect(keyframes()).toBe(1)
+      expect(t.view.getByText('Waiting for first video frame…')).toBeTruthy()
+
+      if (scenario === 'paints after unlock') {
+        await t.live(0, undefined, 2)
+        expect(t.view.queryByText('Waiting for first video frame…')).toBeNull()
+        act(() => vi.advanceTimersByTime(5000))
+        expect(keyframes()).toBe(1)
+      } else {
+        act(() => vi.advanceTimersByTime(1000))
+        expect(keyframes()).toBe(2)
+        act(() => vi.advanceTimersByTime(1000))
+        expect(keyframes()).toBe(3)
+        act(() => vi.advanceTimersByTime(15000))
+        expect(keyframes()).toBe(3)
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('live')
+        expect(t.view.getByText('Waiting for first video frame…')).toBeTruthy()
+      }
+    } finally {
+      vi.useRealTimers()
+      act(() => {
+        child.dispatchEvent(new Event('pagehide'))
+      })
+    }
+  },
+)
+
+it('stops side-pane mirror keyframe retries when the host locks half a second after opening', async () => {
+  const { t, child } = openSmallWindowHarness()
+  try {
+    act(() =>
+      useViewStore.setState({
+        main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+      }),
+    )
+    t.ready('control', myself)
+    await t.live()
+    await shrinkViewer(t.view.container)
+    await t.live()
+
+    vi.useFakeTimers()
+    const keyframes = () =>
+      t.send.mock.calls.filter(([m]) => m.type === 'video.requestKeyframe').length
+
+    t.send.mockClear()
+    t.view.rerender(pane)
+    expect(keyframes()).toBe(1)
+
+    act(() => vi.advanceTimersByTime(500))
+    act(() => {
+      t.emit({
+        type: 'control',
+        message: { type: 'notice', code: 'screen_locked', message: '' },
+      })
+    })
+    act(() => vi.advanceTimersByTime(5000))
+    expect(keyframes()).toBe(1)
+
+    act(() => {
+      t.emit({
+        type: 'control',
+        message: { type: 'notice', code: 'screen_unlocked', message: '' },
+      })
+    })
+    expect(keyframes()).toBe(2)
+    await t.live(0, undefined, 2)
+    act(() => vi.advanceTimersByTime(5000))
+    expect(keyframes()).toBe(2)
+  } finally {
+    vi.useRealTimers()
+    act(() => {
+      child.dispatchEvent(new Event('pagehide'))
+    })
+  }
+})
+
+it.each(['pictured lock', 'dark lock'] as const)(
+  'does not send extra keyframes when a numbered host locks and unlocks while a side-pane mirror is open (%s)',
+  async (scenario) => {
+    const { t, child } = openSmallWindowHarness()
+    try {
+      act(() =>
+        useViewStore.setState({
+          main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+        }),
+      )
+      t.ready('control', myself)
+      await t.live()
+      await shrinkViewer(t.view.container)
+      await t.live(0, undefined, 2)
+
+      vi.useFakeTimers()
+      const keyframes = () =>
+        t.send.mock.calls.filter(([m]) => m.type === 'video.requestKeyframe').length
+
+      if (scenario === 'pictured lock') {
+        t.view.rerender(pane)
+        await t.live(0, undefined, 3)
+        act(() => {
+          t.emit({
+            type: 'control',
+            message: { type: 'notice', code: 'screen_locked', message: '', afterSeq: 3 },
+          })
+        })
+        await t.live(0, undefined, 4)
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+          locked: 'pictured',
+          hasFirstFrame: true,
+        })
+        t.send.mockClear()
+        act(() => {
+          t.emit({
+            type: 'control',
+            message: { type: 'notice', code: 'screen_unlocked', message: '' },
+          })
+        })
+        expect(keyframes()).toBe(0)
+      } else {
+        act(() => {
+          t.emit({
+            type: 'control',
+            message: { type: 'notice', code: 'screen_locked', message: '', afterSeq: 2 },
+          })
+        })
+        expect(useRemoteDesktopSessionsStore.getState().byKey.host).toMatchObject({
+          locked: 'dark',
+          hasFirstFrame: false,
+        })
+        t.send.mockClear()
+        t.view.rerender(pane)
+        expect(keyframes()).toBe(0)
+        act(() => vi.advanceTimersByTime(5000))
+        expect(keyframes()).toBe(0)
+
+        t.send.mockClear()
+        act(() => {
+          t.emit({
+            type: 'control',
+            message: { type: 'notice', code: 'screen_unlocked', message: '' },
+          })
+        })
+        // Only recoverDisplay requests once; resumeMirror must not double-request.
+        expect(keyframes()).toBe(1)
+        await t.live(0, undefined, 3)
+        act(() => vi.advanceTimersByTime(5000))
+        expect(keyframes()).toBe(1)
+      }
+    } finally {
+      vi.useRealTimers()
+      act(() => {
+        child.dispatchEvent(new Event('pagehide'))
+      })
+    }
+  },
+)

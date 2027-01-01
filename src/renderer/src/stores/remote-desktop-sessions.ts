@@ -1,7 +1,7 @@
 // Viewer transports and decoders outlive the canvas. Detached sessions pause until idle expiry.
 
 import { inputCanvas, setCanvasInteractive, syncNativeCursor } from './remote-desktop-canvas'
-import { attachMirrorSink, clearMirrorRetry, detachMirrorSink } from './remote-desktop-mirror'
+import * as mirror from './remote-desktop-mirror'
 import { isPageHidden } from '@renderer/lib/page-hidden'
 import { createViewerControl, ViewerAccess, latestChoice } from './remote-desktop-control'
 import {
@@ -517,7 +517,11 @@ function applyNotice(entry: ManagedSession, event: Omit<ViewerNotice, 'type'>): 
   }
   if (code === 'screen_unlocked') {
     if (entry.snapshot.locked && entry.keyTracker.size) releaseEntryInputs(entry)
-    if (!asleep && entry.snapshot.hasFirstFrame) return commitSnapshot(entry, { locked: null })
+    if (!asleep && entry.snapshot.hasFirstFrame) {
+      commitSnapshot(entry, { locked: null })
+      mirror.resumeMirror(entry, requestFreshKeyframe)
+      return
+    }
     if (!asleep && awaitingUnlockPicture(entry)) return
     if (asleep) entry.sleep.clear()
     clearWatchdogs(entry)
@@ -780,7 +784,7 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   clearPing(entry)
   clearConnectTimer(entry)
   clearWatchdogs(entry)
-  clearMirrorRetry(entry)
+  mirror.clearMirrorRetry(entry)
   clearIdleTimer(entry)
   entry.endOpening?.()
   entry.cancelReturn?.()
@@ -1415,13 +1419,13 @@ export function attachRemoteDesktopViewer(
 ): void {
   const entry = getOrCreateEntry(hostId, hostName)
   if (entry.sink?.small && options?.initialMode && !options.handover)
-    return attachMirrorSink(entry, sink, requestFreshKeyframe)
+    return mirror.attachMirrorSink(entry, sink, requestFreshKeyframe)
   const small = sink.small || entry.sink?.small
   const wasHidden = entry.documentHidden
   entry.documentHidden = isPageHidden()
   const changed = entry.sink !== sink
   if (changed) {
-    clearMirrorRetry(entry)
+    mirror.clearMirrorRetry(entry)
     if (entry.sink) releaseEntryInputs(entry)
     if (sink.audio !== entry.sink?.audio) entry.sink?.audio?.attach(null)
     entry.access.cancelRequest()
@@ -1546,9 +1550,9 @@ export function detachRemoteDesktopViewer(
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
-  if (expectedSink && detachMirrorSink(entry, expectedSink, releaseEntryInputs)) return
+  if (expectedSink && mirror.detachMirrorSink(entry, expectedSink, releaseEntryInputs)) return
   if (expectedSink && entry.sink !== expectedSink) return
-  clearMirrorRetry(entry)
+  mirror.clearMirrorRetry(entry)
   const lastFrameDataUrl = thumbnail(entry, thumbnailDataUrl)
   entry.pendingIntent = false
   entry.sink?.audio?.attach(null)

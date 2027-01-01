@@ -300,7 +300,7 @@ function RemoteScreenWatch({
   const askId = control.kind === 'asks' ? control.ask.id : undefined
   const asleep = session?.phase === 'live' && session.notice?.code === 'display_asleep'
   const interactive =
-    (!small || paintedMirror === small) &&
+    (!small || paintedMirror === small || asleep) &&
     !readOnly &&
     (control.kind === 'you' || control.kind === 'asks') &&
     session?.phase === 'live' &&

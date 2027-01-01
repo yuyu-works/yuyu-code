@@ -22,7 +22,13 @@ export function attachMirrorSink(
   let requests = 0
   let ticks = 0
   const ask = () => {
-    if (entry.snapshot.phase !== 'live' || entry.documentHidden || pictureSuspended(entry)) return
+    if (
+      entry.snapshot.phase !== 'live' ||
+      entry.documentHidden ||
+      pictureSuspended(entry) ||
+      entry.snapshot.locked === 'dark'
+    )
+      return
     requests += 1
     requestKeyframe(entry, true)
   }
@@ -33,7 +39,7 @@ export function attachMirrorSink(
   }
   const tick = () => {
     entry.mirrorRetry = undefined
-    if (painted || entry.sink?.small?.mirror !== sink) return
+    if (painted || entry.sink?.small?.mirror !== sink || entry.snapshot.locked === 'dark') return
     ticks += 1
     ask()
     if (!painted && requests < MIRROR_MAX_REQUESTS && ticks < MIRROR_MAX_REQUESTS) {
@@ -41,9 +47,17 @@ export function attachMirrorSink(
     }
   }
   ask()
-  if (requests < MIRROR_MAX_REQUESTS) {
+  if (!painted && entry.snapshot.locked !== 'dark' && requests < MIRROR_MAX_REQUESTS) {
     entry.mirrorRetry = setTimeout(tick, MIRROR_RETRY_MS)
   }
+}
+
+export function resumeMirror(
+  entry: ManagedSession,
+  requestKeyframe: (entry: ManagedSession, force?: boolean) => void,
+): void {
+  const small = entry.sink?.small
+  if (small?.mirror && small.mirrorPainted) attachMirrorSink(entry, small.mirror, requestKeyframe)
 }
 
 export function detachMirrorSink(
