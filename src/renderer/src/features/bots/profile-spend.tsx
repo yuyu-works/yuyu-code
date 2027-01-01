@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { sumSpend, type BotSpend, type SessionSpend } from '@shared/bot-spend'
+import type { HostStatus } from '@shared/remote/hosts'
 import { BOT_WORK_SPEND_FEATURE } from '@shared/remote/protocol'
 import { addDays, dayOf } from '@renderer/features/usage/model'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
@@ -12,9 +13,44 @@ import {
   subscribePageVisibility,
   subscribeWindowBlurred,
 } from '@renderer/lib/page-visibility'
-import { useHostWelcomes } from '@renderer/stores/hosts'
+import { isWeb } from '@renderer/lib/platform'
+import { useHostsStore, useHostWelcomes } from '@renderer/stores/hosts'
 
 const REFRESH_MS = 60_000
+
+// Only the Bot's home computer sees the connections used for the spend query.
+// Missing hosts are labels, so a match must be unambiguous.
+function missingReason(names: string[], hosts: readonly HostStatus[] | null | undefined) {
+  if (!hosts) return 'unknown'
+  const seen = new Set<string>()
+  let offline = 0
+  for (const name of names) {
+    const matches = hosts.filter((h) => h.name === name || h.displayName === name || h.id === name)
+    if (matches.length !== 1) return 'unknown'
+    const { id, connection } = matches[0]!
+    if (seen.has(id)) return 'unknown'
+    seen.add(id)
+    if (connection.state !== 'online') offline++
+    else if (connection.features?.includes(BOT_WORK_SPEND_FEATURE)) return 'unknown'
+  }
+  if (!offline) return 'outdated'
+  return offline === names.length ? 'offline' : 'mixed'
+}
+
+function MissingSpend({ names, home }: { names: string[]; home: string | null }) {
+  const { t } = useTranslation('bots')
+  const reason = useHostsStore((s) =>
+    missingReason(names, home === null && !isWeb ? s.status?.hosts : null),
+  )
+  const values = { host: names[0]!, count: names.length }
+  return (
+    <small>
+      {names.length === 1 && reason !== 'mixed'
+        ? t(`profile.spendMissing.one.${reason}`, values)
+        : t(`profile.spendMissing.many.${reason}`, values)}
+    </small>
+  )
+}
 
 export function BotProfileSpend({ botId }: { botId: string }) {
   const home = botHost(botId)
@@ -24,7 +60,6 @@ export function BotProfileSpend({ botId }: { botId: string }) {
 
 function Today({ botId, home }: { botId: string; home: string | null }) {
   const { t } = useTranslation(['bots', 'usage'])
-  const unit = useTokenUnit()
   const ref = useRef<HTMLDivElement>(null)
   const [spend, setSpend] = useState<BotSpend | null>()
   useEffect(() => {
@@ -70,6 +105,17 @@ function Today({ botId, home }: { botId: string; home: string | null }) {
     }
   }, [home, botId])
 
+  return (
+    <div ref={ref} className="kbp-id__spend" title={t('usage:nav.costEstimate')}>
+      {spend === null && t('profile.spendUnavailable')}
+      {spend && <BotSpendSummary spend={spend} home={home} />}
+    </div>
+  )
+}
+
+export function BotSpendSummary({ spend, home }: { spend: BotSpend; home: string | null }) {
+  const { t } = useTranslation(['bots', 'usage'])
+  const unit = useTokenUnit()
   function amount(part: SessionSpend) {
     const money = costs(
       Object.entries(part.costs).map(([currency, amount]) => ({ currency, amount })),
@@ -80,24 +126,23 @@ function Today({ botId, home }: { botId: string; home: string | null }) {
       .join(' + ')
   }
   const lines: string[] = []
-  if (spend === null) lines.push(t('profile.spendUnavailable'))
-  if (spend) {
-    const total = amount(sumSpend([spend.chat, spend.work]))
-    const chat = amount(spend.chat)
-    const work = amount(spend.work)
-    if (total) lines.push(t('profile.spendToday', { amount: total }))
-    if (chat) lines.push(t('profile.spendChat', { amount: chat }))
-    if (work) lines.push(t('profile.spendWork', { amount: work }))
-    for (const host of spend.missingHosts) lines.push(t('profile.spendMissing', { host }))
-  }
+
+  const total = amount(sumSpend([spend.chat, spend.work]))
+  const chat = amount(spend.chat)
+  const work = amount(spend.work)
+  if (total) lines.push(t('profile.spendToday', { amount: total }))
+  if (chat) lines.push(t('profile.spendChat', { amount: chat }))
+  if (work) lines.push(t('profile.spendWork', { amount: work }))
+
   return (
-    <div ref={ref} className="kbp-id__spend" title={t('usage:nav.costEstimate')}>
+    <>
       {lines.map((line, index) => (
         <span key={index}>
           {index > 0 && ' · '}
           {line}
         </span>
       ))}
-    </div>
+      {spend.missingHosts.length > 0 && <MissingSpend names={spend.missingHosts} home={home} />}
+    </>
   )
 }

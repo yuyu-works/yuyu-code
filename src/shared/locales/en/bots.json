@@ -1622,7 +1622,19 @@
     "spendToday": "Today {{amount}}",
     "spendChat": "Chats {{amount}}",
     "spendWork": "Delegated work {{amount}}",
-    "spendMissing": "Excludes {{host}}",
+    "spendMissing": {
+      "one": {
+        "offline": "{{host}} isn’t connected, so its spend isn’t included",
+        "outdated": "{{host}} needs an update, so its spend isn’t included",
+        "unknown": "Spend on {{host}} isn’t included"
+      },
+      "many": {
+        "offline": "{{count}} computers, including {{host}}, aren’t connected, so their spend isn’t included",
+        "outdated": "{{count}} computers, including {{host}}, need an update, so their spend isn’t included",
+        "mixed": "{{count}} computers, including {{host}}, aren’t connected or need an update, so their spend isn’t included",
+        "unknown": "Spend on {{count}} computers, including {{host}}, isn’t included"
+      }
+    },
     "spendUnavailable": "Today’s usage is unavailable",
     "workingOn": "Working on {{count}}",
     "working": "Working",

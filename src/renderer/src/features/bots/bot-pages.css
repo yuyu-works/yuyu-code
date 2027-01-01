@@ -3624,6 +3624,13 @@ button.kbs-crumb:hover {
   max-width: 100%;
   white-space: pre-wrap;
 }
+.kbp-id__spend small {
+  display: block;
+  font-size: var(--text-caption);
+}
+.kbp-id__spend span + small {
+  margin-top: 3px;
+}
 .kbp-id__role {
   display: -webkit-box;
   max-width: calc(300px * var(--ui-scale));
