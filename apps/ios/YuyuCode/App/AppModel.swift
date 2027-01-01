@@ -142,6 +142,7 @@ final class AppModel {
     @ObservationIgnored let voiceInputs = NSHashTable<VoiceInputController>.weakObjects()
     @ObservationIgnored let outgoingDrafts = NSMapTable<NSURL, DraftStore>.strongToWeakObjects()
     var interruptedVoiceRevision = 0
+    var newSessionOwner = DraftStore.NewSessionOwner(nil)
     @ObservationIgnored var draftStore: DraftStore
     @ObservationIgnored var followAccountTask: Task<Void, Never>?
     @ObservationIgnored var policyExpiry: Task<Void, Never>?
@@ -492,6 +493,8 @@ final class AppModel {
   }
   /// The first window keeps the existing on-disk draft. Concurrent windows use separate slots.
   var newSessionDraftSlot: Int { navigationTarget._newSessionDraftSlot }
+  var newSessionOwner: DraftStore.NewSessionOwner { core.newSessionOwner }
+  @ObservationIgnored var newSessionEditor: (id: UUID, save: () -> Void)?
 
   var hasOpenNewSessionInAnyWindow: Bool {
     core.allModels.contains { window in
@@ -1311,6 +1314,7 @@ final class AppModel {
     }
     let previousHosts = allHosts
     let previousCache = deviceCache
+    if !discardingCurrent { saveNewSessionEditors() }
     let previousDrafts = draftStore
     if !discardingCurrent { outgoingDrafts.setObject(previousDrafts, forKey: previousDrafts.folder as NSURL) }
     shared = nil
@@ -1469,6 +1473,20 @@ final class AppModel {
     }
   }
 
+  private func saveNewSessionEditors() {
+    for window in core.allModels {
+      window.newSessionEditor?.save()
+      window.newSessionEditor = nil
+    }
+  }
+
+  func claimNewSessionDrafts() {
+    guard newSessionOwner.id != nil, newSessionOwner.id == account.status.account?.profile.id else { return }
+    let editing = core.allModels.compactMap { $0.newSessionEditor == nil ? nil : $0.newSessionDraftSlot }
+    _ = draftStore.selectNewSessionOwner(
+      account.status, replacing: newSessionOwner, hosts: knownHosts, excluding: Set(editing))
+  }
+
   /// Reads the account at launch once the app is in front, and once signed in tries every host
   /// again at once, the relay now within reach.
   private func followAccount() {
@@ -1478,12 +1496,25 @@ final class AppModel {
     followAccountTask?.cancel()
     let statuses = account.statuses()
     let initialAccountId = account.signedInId.value
+    core.newSessionOwner = DraftStore.NewSessionOwner(initialAccountId)
+    claimNewSessionDrafts()
     followAccountTask = Task { [weak self] in
       var signedIn: Bool?
       var accountId = initialAccountId
       for await status in statuses {
         guard let self, !Task.isCancelled else { return }
         let id = status.account?.profile.id
+        if status != .signingIn, id == account.signedInId.value, id != newSessionOwner.id {
+          let store = draftStore
+          saveNewSessionEditors()
+          if newSessionOwner.id == nil {
+            await store.flushAndWait()
+          } else {
+            store.flush()
+          }
+          guard !Task.isCancelled, store === draftStore else { return }
+          core.newSessionOwner = store.selectNewSessionOwner(status, replacing: newSessionOwner, hosts: knownHosts)
+        }
         if status != .signingIn, id != accountId {
           overviewStore.discardPendingAnswers()
           overview.clear()
@@ -1775,6 +1806,7 @@ final class AppModel {
   /// the app is in front, should the notice of the unlock have been missed.
   private func readAgain() {
     readKnownHosts()
+    claimNewSessionDrafts()
     #if DEBUG
       if WelcomeGallery.isOn { return }
     #endif
@@ -2640,6 +2672,8 @@ final class AppModel {
       return
     }
     if case .newSession? = paths[stack]?.last { paths[stack]?.removeLast() }
+    var target = target
+    target.owner = newSessionOwner
     open(.newSession(target))
   }
 
