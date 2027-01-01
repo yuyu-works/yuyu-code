@@ -587,6 +587,48 @@ describe('BotManager & BotTools', () => {
     expect(lists()).toHaveLength(2)
   })
 
+  it('records the dispatching chat or the chosen worker on each request', async () => {
+    const bot = await manager.create({ name: 'Ops', handle: 'ops', agentId: 'codex' })
+    const active = { agentId: 'claude-code' as const, model: 'sonnet', effort: 'high' }
+    sessions.bridge.workState = (id) =>
+      id === 'chat'
+        ? {
+            ...active,
+            status: 'ready',
+            workPending: false,
+            error: null,
+            lastTurnEndedAt: null,
+            permissionCount: 0,
+          }
+        : null
+    const params = {
+      botId: bot.id,
+      targetHostId: null,
+      workspace: true as const,
+      projectPath: '',
+      source: { kind: 'main' as const, sessionId: 'chat' },
+      title: 'One',
+      prompt: 'Report',
+    }
+    expect(await manager.dispatch(params)).toMatchObject(active)
+    const work = { agentId: 'codex' as const, model: 'fast', effort: 'low' }
+    await manager.update(bot.id, { work })
+    expect(await manager.mainContextPreamble(bot.id)).toContain('fast')
+    expect(await manager.dispatch({ ...params, title: 'Two', prompt: 'Second' })).toMatchObject(
+      work,
+    )
+    const other = await manager.dispatch({
+      ...params,
+      title: 'Three',
+      prompt: 'Third',
+      agentId: 'opencode',
+    })
+    expect(other.agentId).toBe('opencode')
+    expect(other.model).toBeNull()
+    expect(other.effort).toBeFalsy()
+    expect((await manager.update(bot.id, { work: null })).work).toBeUndefined()
+  })
+
   it('keeps the paired host when projects change during the first dispatch check (#2323)', async () => {
     const hostId = 'host-linux'
     const bot = await manager.create({

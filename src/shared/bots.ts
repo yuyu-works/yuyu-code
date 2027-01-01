@@ -7,7 +7,7 @@ import type { SessionSummary } from './agent-host'
 import { isProvisionalLimitWait } from './at-limit'
 import type { MemoryAction } from './memory'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
-import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
+import { harnessOf, isAgentId, isExternalAgent, isFullAccessMode, type AgentId } from './agents'
 import type { SheetResults } from './artifact-sheet'
 import type { ArtifactExportFormat } from './artifact-types'
 import {
@@ -2345,13 +2345,21 @@ export function normalizeBotChats(
   })
 }
 
-/** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
 export interface BotWorkModel {
   agentId: AgentId
   model: string | null
   effort: string | null
 }
 
+export function isBotWorkModel(value: unknown): value is BotWorkModel {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  const option = (s: unknown) =>
+    s === null || (typeof s === 'string' && !!s.trim() && s.length <= 200)
+  return isAgentId(o.agentId) && !isExternalAgent(o.agentId) && option(o.model) && option(o.effort)
+}
+
+/** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
 export interface Bot extends BotToolFields, BotTemplateFields {
   id: string
   name: string
