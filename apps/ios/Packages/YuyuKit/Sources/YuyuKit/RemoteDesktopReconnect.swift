@@ -45,6 +45,11 @@ public struct RemoteDesktopScene: Sendable {
     return true
   }
 
+  /// Dictated words wait for an overlay or a reconnect to pass, but not once control went elsewhere.
+  public func lostControl(unlocked: Bool, claim: RemoteDesktopControlClaim) -> Bool {
+    canResume(unlocked: unlocked) && claim.mode == .view
+  }
+
   public func input(
     unlocked: Bool, controlsSession: Bool, rendered: Bool, switching: Bool
   ) -> (hasControl: Bool, canKeepKeyboard: Bool) {

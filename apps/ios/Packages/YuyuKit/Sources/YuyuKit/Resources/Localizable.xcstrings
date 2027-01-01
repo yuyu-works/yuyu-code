@@ -1578,6 +1578,76 @@
           }
         }
       }
+    },
+    "The display is asleep. Tap Wake to continue.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示器睡着了，点「唤醒」就能接着看。"
+          }
+        }
+      }
+    },
+    "The display is asleep. The picture returns when it wakes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示器睡着了，要等那台电脑亮屏。"
+          }
+        }
+      }
+    },
+    "No display is on at that computer. Connect one or open the lid, and the picture will appear.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。"
+          }
+        }
+      }
+    },
+    "That computer hasn’t allowed Screen Recording or Accessibility. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那台电脑没有给录屏或辅助功能权限。请在它的系统设置里，为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），再重试。"
+          }
+        }
+      }
+    },
+    "Screen Recording or control permission was revoked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录屏或控制权限已被收回"
+          }
+        }
+      }
+    },
+    "That computer can’t capture its screen right now. Retrying automatically.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "那台电脑暂时抓不到画面，正在自动重试。"
+          }
+        }
+      }
+    },
+    "Enable Remote Desktop locally on that computer first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在那台电脑上启用远程桌面。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

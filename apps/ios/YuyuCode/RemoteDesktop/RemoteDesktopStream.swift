@@ -68,6 +68,7 @@ final class RemoteDesktopStream {
     let code: RemoteDesktopNoticeCode
     let rawCode: String
     let message: String
+    var afterSeq: Int?
     /// Said by this app, in `message`, rather than by the computer.
     var isOwn = false
     var isReturnFailure = false
@@ -124,7 +125,8 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var requiresManualRetry = false
   private(set) var viewerId: String?
   private(set) var mode: RemoteDesktopMode = .view
-  private(set) var quality: RemoteDesktopQuality = .auto
+  private var qualityChoice: RemoteDesktopQualityChoice?
+  var quality: RemoteDesktopQuality? { qualityChoice?.value }
   private(set) var codec: RemoteDesktopCodec = .h264
   var displays: [RemoteDesktopDisplay] { displaySwitch.displays }
   var canSwitchDisplay: Bool { displaySwitch.canSwitchDisplay }
@@ -151,7 +153,8 @@ final class RemoteDesktopStream {
   private(set) var localIdrPerMin: Int = 0
   private(set) var localDroppedFrames: Int = 0
   private(set) var connectionState: ConnectionState
-  private(set) var notice: Notice?
+  private var notices = RemoteDesktopNotices<Notice>()
+  var notice: Notice? { notices.visible }
   private(set) var privacy = RemoteDesktopPrivacy()
   private(set) var sound: RemoteDesktopAudioListener?
   @ObservationIgnored private let soundOwner = MediaAudioPlaybackOwner.remoteDesktop(UUID())
@@ -216,7 +219,7 @@ final class RemoteDesktopStream {
   /// This phone's viewers. The computer may hold one in control until it notices that it is gone.
   @ObservationIgnored private var ownViewerIds: Set<String> = []
   /// What the next picture asks for.
-  @ObservationIgnored private var claim = RemoteDesktopControlClaim()
+  private var claim = RemoteDesktopControlClaim()
   /// Whether the computer was told which viewer the one that is open takes the place of.
   @ObservationIgnored private var isReplacing = false
   /// What was so when the user, or the computer coming online, had the picture opened.
@@ -255,6 +258,7 @@ final class RemoteDesktopStream {
     clipboard = RemoteDesktopViewerClipboard(board: DesktopPasteboard())
     clipboard.onNotice = { [weak self] in self?.clipboardNotice($0) }
     clipboard.typeWhileLocked = { [weak self] in self?.enqueueInput(.text($0)) }
+    clipboard.pictureCovered = { [weak self] in self?.displaySwitch.coveredUntilPicture ?? true }
   }
 
   isolated deinit {
@@ -309,25 +313,41 @@ final class RemoteDesktopStream {
   }
 
   private var hasControl: Bool { inputAccess.hasControl }
-  var hasCurrentPicture: Bool { !displaySwitch.needsPicture }
-  var canControl: Bool { hasControl && hasCurrentPicture }
-  var waitingWithControl: Bool { hasControl && displaySwitch.needsPicture }
+  var hasCurrentPicture: Bool { displaySwitch.showsPicture }
+  var canControl: Bool { hasControl && !displaySwitch.needsPicture }
+  var lostControl: Bool { scene.lostControl(unlocked: unlocked, claim: claim) }
+  var waitingWithControl: Bool {
+    hasControl && displaySwitch.needsPicture && (activeController == nil || activeController?.viewerId == viewerId)
+  }
+
+  var pictureNotice: (card: RemoteDesktopNoticeCode?, banner: String?) {
+    displaySwitch.pictureNotice(notices.current?.code)
+  }
+
+  var showsWake: Bool { waitingWithControl && pictureNotice.card == .displayAsleep }
+  var offersWakeRetry: Bool { displaySwitch.offersWakeRetry }
 
   var canWake: Bool {
-    displaySwitch.canWake(hasControl: hasControl, foreground: foreground)
+    displaySwitch.canWake(hasControl: waitingWithControl, foreground: foreground)
   }
 
   /// A real pointer movement or the explicit Wake button can wake a confirmed display before its first frame.
   func sendWake(motion: RemoteDesktopViewport.Point? = nil) {
-    guard let viewerId, let event = displaySwitch.wake(hasControl: hasControl, foreground: foreground, motion: motion)
+    guard canWake, let viewerId,
+      let event = displaySwitch.wake(hasControl: waitingWithControl, foreground: foreground, motion: motion)
     else { return }
+    let token = displayGeneration
+    if let due = displaySwitch.nextWakeAt {
+      firstFrameWatchdog.retryWake(at: due) { [weak self] in
+        if self?.viewerId == viewerId { self?.displaySwitch.allowWakeRetry(at: due) }
+      }
+    }
     if let binarySession {
       binarySession.send(.input(event))
     } else {
-      let token = displayGeneration
       Task { [weak self] in
         guard let self, self.viewerId == viewerId, self.displaySwitch.wakeGeneration == token,
-          self.hasControl, self.foreground
+          self.waitingWithControl, self.foreground
         else { return }
         try? await self.client.input(viewerId: viewerId, event: event)
       }
@@ -448,7 +468,11 @@ final class RemoteDesktopStream {
         page, account: account.signedInId.value, owner: account.pairingAccount, pairing: host, host: host.id)
       displaySwitch.shown = saved?.display
       position = saved?.position ?? .init()
-      quality = saved?.quality ?? .auto
+      qualityChoice = .init(instance: account.scope.instanceKey, account: account.signedInId.value, host: host.id) {
+        [weak host, id = host.id, weak owner = account.pairingAccount] in
+        guard let host, let app = host.app, !host.wasRemoved, host.id == id, app.host(id) === host else { return false }
+        return owner?.isCurrent == true && app.account.pairingAccount === owner
+      }
     }
     let messages = host.remoteDesktopMessages()
     messagesTask = Task { [weak self] in
@@ -508,7 +532,7 @@ final class RemoteDesktopStream {
   func stop() {
     stopScrollGlide()
     guard started || viewerId != nil || binarySession != nil else { return }
-    Self.recent.leave(page, screen: displaySwitch, position: position, quality: quality)
+    Self.recent.leave(page, screen: displaySwitch, position: position)
     started = false
     stopSound()
     privacy.end()
@@ -697,7 +721,7 @@ final class RemoteDesktopStream {
         self.mode = result.mode
         self.activeController = result.activeController
       } catch {
-        self.notice = Notice(
+        self.notices.current = Notice(
           code: .unknown,
           rawCode: "takeover_failed",
           message: error.localizedDescription,
@@ -773,29 +797,24 @@ final class RemoteDesktopStream {
         {
           self.pictureSize = CGSize(width: previous.width, height: previous.height)
         }
-        self.notice = Notice(
+        self.notices.current = Notice(
           code: .unknown, rawCode: "display_failed", message: error.localizedDescription, isOwn: true)
         self.requestKeyframeRecovery()
       }
     }
   }
 
-  /// Updates the stream quality preset (`smooth`, `auto`, `crisp`, `native`).
-  func setQuality(_ next: RemoteDesktopQuality) {
-    guard quality != next else { return }
-    quality = next
-    if let session = binarySession {
-      session.send(.sessionSetQuality(next))
-      return
-    }
-    guard let currentViewerId = viewerId else { return }
+  func setQuality(_ next: RemoteDesktopQuality?) {
+    guard let next, started, canResume, !phase.isEnded, qualityChoice?.select(next) == true else { return }
+    if let binarySession { return binarySession.send(.sessionSetQuality(next)) }
+    sendLegacyQuality(next)
+  }
+
+  private func sendLegacyQuality(_ next: RemoteDesktopQuality) {
+    guard let viewerId else { return }
     Task { [weak self] in
-      guard let self else { return }
-      if let confirmed = try? await self.client.setQuality(viewerId: currentViewerId, quality: next),
-        self.viewerId == currentViewerId
-      {
-        self.quality = confirmed
-      }
+      guard let self, self.viewerId == viewerId else { return }
+      await self.qualityChoice?.send(next, to: self.client, viewerId: viewerId)
     }
   }
 
@@ -841,12 +860,15 @@ final class RemoteDesktopStream {
     session.send(.sessionSetPrivacy(on: on))
   }
 
-  func dismissNotice() {
-    notice = nil
+  var canDismissNotice: Bool { notice.map { displaySwitch.canDismissNotice($0.code) } ?? false }
+
+  func dismissNotice(_ id: UUID) {
+    guard canDismissNotice else { return }
+    notices.dismiss(id)
   }
 
   private func sayTextIsTooLong() {
-    notice = Notice(
+    notices.current = Notice(
       code: .unknown, rawCode: "clipboard_long",
       message: String(localized: "The text you copied is too long to carry over. The limit is a million characters."),
       isOwn: true)
@@ -890,24 +912,23 @@ final class RemoteDesktopStream {
   }
 
   /// Shows what the host says, or takes away what is over.
-  private func take(_ code: RemoteDesktopNoticeCode, _ rawCode: String, _ message: String) {
-    switch code.effect(on: notice?.code, message: message) {
-    case .show: notice = Notice(code: code, rawCode: rawCode, message: message)
+  private func take(_ code: RemoteDesktopNoticeCode, _ rawCode: String, _ message: String, afterSeq: Int?) {
+    switch code.effect(on: notices.current?.code, message: message) {
+    case .show: notices.current = Notice(code: code, rawCode: rawCode, message: message, afterSeq: afterSeq)
     case .showBriefly:
       if notice?.isOwn == true { return }
       showBriefly(Notice(code: code, rawCode: rawCode, message: message))
-    case .clear: notice = nil
+    case .clear: notices.current = nil
     case .keep: break
     }
   }
 
   private func showBriefly(_ brief: Notice) {
-    notice = brief
+    notices.brief = brief
     briefNoticeTask?.cancel()
     briefNoticeTask = Task { [weak self] in
       try? await Task.sleep(for: RemoteDesktopNoticeCode.unknownStays)
-      guard !Task.isCancelled, let self, self.notice?.id == brief.id else { return }
-      self.notice = nil
+      if !Task.isCancelled { self?.notices.dismiss(brief.id) }
     }
   }
 
@@ -1320,7 +1341,7 @@ final class RemoteDesktopStream {
     guard let currentNode, !currentNode.sameRoute(as: target) else {
       app.setPreferredRelay(choice)
       if routeKind == .lanDirect || routeKind == .direct || routeKind == .p2p {
-        notice = Notice(
+        notices.current = Notice(
           code: .unknown, rawCode: "direct",
           message: RemoteDesktopText.string("Connected directly. No node is needed."), isOwn: true)
       }
@@ -1337,7 +1358,7 @@ final class RemoteDesktopStream {
   /// Keep watching the old route until the user agrees. Only a picture commits the new preference.
   private func switchNode(to target: RDNode, preference: RelayPreference?) {
     guard nodeSwitchTask == nil, nodeChange == nil, started, sceneActive, !isAskingHost else { return }
-    if notice?.isReturnFailure == true { notice = nil }
+    if notices.current?.isReturnFailure == true { notices.current = nil }
     guard terms == currentTerms, let app = host.app, let remote = host.remote,
       availableNodes.contains(where: { $0.sameRoute(as: target) }),
       phase.isEnded || binarySession != nil,
@@ -1368,7 +1389,7 @@ final class RemoteDesktopStream {
   }
 
   private func switchFailed(timedOut: Bool = false) {
-    notice = Notice(
+    notices.current = Notice(
       code: .unknown, rawCode: timedOut ? "approval_timeout" : "node_unavailable",
       message: timedOut
         ? RemoteDesktopText.string("Relay node approval timed out")
@@ -1458,7 +1479,8 @@ final class RemoteDesktopStream {
       hasRenderedFrame = false
       usingJpegFallback = false
       fallbackImage = nil
-      notice = nil
+      notices = .init()
+      displaySwitch.forgetPermission()
       agentOperator = nil
       resetCursorForDisplayChange()
     }
@@ -1467,7 +1489,6 @@ final class RemoteDesktopStream {
     clearNumbers()
 
     let desiredMode = claim.mode
-    let desiredQuality = quality
     let desiredDisplay = displaySwitch.preferred(in: host.currentDesktopDisplays)
 
     // Prefer the binary Data Lane (`rd/control` + `rd/video`) with strict `.noCommunity` QoS policy.
@@ -1477,7 +1498,7 @@ final class RemoteDesktopStream {
         mode: desiredMode,
         takeOver: false,
         replaces: claim.replaces,
-        quality: desiredQuality,
+        quality: quality,
         codec: .h264,
         displayIndex: desiredDisplay,
         mapPrimaryModifier: false,
@@ -1609,7 +1630,7 @@ final class RemoteDesktopStream {
     ):
       let update = displaySwitch.receive(
         control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros(),
-        legacyVideo: binarySession?.legacyVideo == true)
+        legacyVideo: binarySession?.legacyVideo == true, onViewerReplacement: resetPictureRequests)
       if mode == .control && readyMode == .view && !update.releaseInput { releaseInput() }
       applyDisplaysUpdate(update, readyViewer: readyViewerId)
       if let readyMode { mode = readyMode }
@@ -1660,16 +1681,16 @@ final class RemoteDesktopStream {
       privacyTask?.cancel()
       privacy.changed(state, removable: removable)
 
-    case .notice(let code, let rawCode, let message, _):
+    case .notice(let code, let rawCode, let message, let afterSeq):
       let update = displaySwitch.receive(control, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplayNotice(update)
-      switch code.effect(on: notice?.code, message: message) {
+      switch code.effect(on: notices.current?.code, message: message) {
       case .clear:
-        take(code, rawCode, message)
+        take(code, rawCode, message, afterSeq: afterSeq)
       case .show, .showBriefly:
         toldNotices.insert(rawCode)
-        if repeatedNotices.remove(rawCode) == nil || code == .screenLocked {
-          take(code, rawCode, message)
+        if !code.isRepeat(rawCode, of: &repeatedNotices) {
+          take(code, rawCode, message, afterSeq: afterSeq)
         }
       case .keep:
         break
@@ -1812,7 +1833,6 @@ final class RemoteDesktopStream {
     openBuffer.reset()
 
     let desiredMode = claim.mode
-    let desiredQuality = quality
     let desiredDisplay = displaySwitch.preferred(in: host.currentDesktopDisplays)
     let replaces = host.features.contains(desktopReplacesFeature) ? claim.replaces : nil
 
@@ -1823,6 +1843,7 @@ final class RemoteDesktopStream {
       guard self.scene.open(.legacy(routeKind), generation: gen, unlocked: self.unlocked,
         legacyDisplay: self.displaySwitch) else { return }
       do {
+        let desiredQuality = self.quality
         let result = try await self.client.open(
           mode: desiredMode,
           takeOver: false,
@@ -1839,12 +1860,13 @@ final class RemoteDesktopStream {
           Task.detached(priority: .utility) { try? await client.close(viewerId: orphan) }
           return
         }
-        self.viewerId = result.viewerId
         self.ownViewerIds.insert(result.viewerId)
         self.mode = result.mode
         let update = self.displaySwitch.open(
-          result, foreground: self.sceneActive && !self.pausedByScene, atUs: Self.monotonicMicros())
-        self.applyDisplaysUpdate(update)
+          result, foreground: self.sceneActive && !self.pausedByScene, atUs: Self.monotonicMicros(),
+          onViewerReplacement: self.resetPictureRequests)
+        self.applyDisplaysUpdate(update, readyViewer: result.viewerId)
+        if let next = self.quality, next != desiredQuality { self.sendLegacyQuality(next) }
         self.codec = result.codec
         self.hardwareEncoded = result.hardwareEncoder
         self.activeController = result.activeController
@@ -1971,11 +1993,11 @@ final class RemoteDesktopStream {
       claim.granted(nextMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
       if nextMode == .control { touchLocked = false }
 
-    case .notice(let eventViewerId, let code, let rawCode, let message, _):
+    case .notice(let eventViewerId, let code, let rawCode, let message, let afterSeq):
       guard eventViewerId == viewerId else { return }
       let update = displaySwitch.receive(event, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplayNotice(update)
-      take(code, rawCode, message)
+      take(code, rawCode, message, afterSeq: afterSeq)
 
     case .stats(let eventViewerId, let stats):
       guard eventViewerId == viewerId else { return }
@@ -2158,7 +2180,7 @@ final class RemoteDesktopStream {
 
   /// The first picture of a stream takes the place of what was on screen.
   private func pictureCame() {
-    if notice?.code.endsWithPicture == true { notice = nil }
+    if notices.current?.code.endsWithPicture == true { notices.current = nil }
     guard displaySwitch.needsPicture else { return }
     let first = !displaySwitch.gotPicture
     let fit = displaySwitch.fitGeneration
@@ -2256,11 +2278,12 @@ final class RemoteDesktopStream {
   }
 
   private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int, recovered: Bool = false) {
-    guard sceneActive, !pausedByScene, firstFrameWatchdog.prepareToArm(for: displaySwitch, recovered: recovered)
+    guard sceneActive, !pausedByScene,
+      firstFrameWatchdog.prepareToArm(
+        for: displaySwitch, viewerId: targetViewerId, generation: gen, recovered: recovered)
     else { return }
     firstFrameWatchdog.arm(
-      viewerId: targetViewerId,
-      generation: gen,
+      viewerId: targetViewerId, generation: gen,
       isStillValid: { [weak self] in
         guard let self else { return false }
         return self.generation == gen && self.viewerId == targetViewerId
@@ -2488,17 +2511,38 @@ final class RemoteDesktopStream {
     if let viewerId { scheduleFirstFrameWatchdog(for: viewerId, generation: generation) }
   }
 
-  private func clearDisplayPicture(keepingFormat: Bool = false) {
+  private func resetPictureRequests() {
     firstFrameWatchdog.close()
+    recovery.reset()
+  }
+
+  private func clearDisplayPicture(keepingFormat: Bool = false) {
+    resetPictureRequests()
     fallbackImage = nil
     usingJpegFallback = false
     pendingJpegDecodes = 0
-    recovery.reset()
     gate.lost()
     if keepingFormat { decoder.discardPicture() } else { decoder.reset(clearPicture: true) }
   }
 
   private func applyDisplayNotice(_ update: RemoteDesktopDisplaySwitch.Change) {
+    if displaySwitch.unavailable == .permissionLost { firstFrameWatchdog.close() }
+    if update.releaseInput && displaySwitch.unavailable == .captureFailed {
+      releaseInput()
+      firstFrameWatchdog.close()
+      pendingJpegDecodes = 0
+      return
+    }
+    if update.checksPermission {
+      releaseInput()
+      clipboard.lostFocus(discardingPastes: true)
+      gate.lost()
+      pendingJpegDecodes = 0
+      flushBinaryReceiveAcks()
+      if let viewerId { scheduleFirstFrameWatchdog(for: viewerId, generation: generation) }
+      requestKeyframeRecovery(retryAfter: .zero)
+      return
+    }
     if update.coverPicture {
       onCoverPicture?()
       clearDisplayPicture(keepingFormat: true)
@@ -2509,7 +2553,11 @@ final class RemoteDesktopStream {
   }
 
   private func applyDisplaysUpdate(_ update: RemoteDesktopDisplaySwitch.Change, readyViewer: String? = nil) {
-    if let readyViewer { viewerId = readyViewer }
+    if let readyViewer {
+      if RemoteDesktopNoticeCode.viewerReady(readyViewer, previous: viewerId, showing: notices.current?.code,
+        repeated: &repeatedNotices) == .clear { notices.current = nil }
+      viewerId = readyViewer
+    }
     // Correcting a restored display already clears input and the old picture in selectDisplay.
     let selecting = viewerId != nil && update.select != nil
     if update.releaseInput && !selecting { resetDisplayInput() }
@@ -2522,7 +2570,9 @@ final class RemoteDesktopStream {
       flushBinaryReceiveAcks()
     }
     if update.recovered {
-      if notice?.code == .displayAsleep || notice?.code == .noActiveDisplay { dismissNotice() }
+      if RemoteDesktopNoticeCode.displayReady.effect(on: notices.current?.code, message: "") == .clear {
+        notices.current = nil
+      }
       recovery.reset()
     }
     if let active = activeDisplay, active.width > 0, active.height > 0 {

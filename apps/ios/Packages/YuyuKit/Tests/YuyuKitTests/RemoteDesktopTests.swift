@@ -423,6 +423,63 @@ private final class RemoteDesktopStubChannel: HostChannel {
     }
   }
 
+  @Test(arguments: [RemoteDesktopNoticeCode.screenLocked, .uipiBlocked], [true, false])
+  func soundWarningOnlyRevealsNoticesStillInEffect(_ code: RemoteDesktopNoticeCode, cleared: Bool) {
+    struct Message: Identifiable {
+      let id = UUID()
+      let code: RemoteDesktopNoticeCode
+    }
+    var notices = RemoteDesktopNotices<Message>()
+    let warning = Message(code: code)
+    notices.current = warning
+    let sound = Message(code: .unknown)
+    notices.brief = sound
+    #expect(notices.visible?.id == sound.id)
+    if cleared {
+      let end: RemoteDesktopNoticeCode = code == .screenLocked ? .screenUnlocked : .uipiCleared
+      if end.effect(on: notices.current?.code, message: "") == .clear { notices.current = nil }
+    }
+    notices.dismiss(sound.id)
+    #expect(notices.visible?.id == (cleared ? nil : warning.id))
+    let next = Message(code: .permissionLost)
+    notices.current = next
+    notices.dismiss(sound.id)
+    #expect(notices.visible?.id == next.id)
+  }
+
+  @Test func blankUnknownNoticeDoesNotReplaceCaptureFailure() throws {
+    let known = try #require(RemoteDesktopNoticeCode(rawValue: "capture_failed"))
+    let wire = try #require(RemoteDesktopHostToViewerControl(json: [
+      "type": "notice", "code": "future_display_code", "message": "",
+    ]))
+    let rpc = try RemoteDesktopEvent(json: [
+      "type": "remoteDesktop.notice", "viewerId": "v", "code": "future_display_code", "message": "",
+    ])
+    guard case .notice(let code, _, let message, _) = wire, case .notice(_, let other, _, let text, _) = rpc else {
+      Issue.record("Expected both notice transports")
+      return
+    }
+    #expect(code == .unknown && other == .unknown && known.effect(on: nil, message: "") == .show)
+    #expect(code.effect(on: known, message: message) == .keep && other.effect(on: nil, message: text) == .keep)
+    #expect(code.pictureMessage(hasControl: true) == nil && !code.offersRetry)
+  }
+
+  @Test func openingAndLosingPermissionExplainTheSameRetry() throws {
+    let error = HostRequestError.from(hostError: [
+      "code": "forbidden", "message": "Permissions missing",
+      "data": ["reason": "rd_permissions_missing", "errorReason": "permissions_missing"],
+    ], fallbackMessage: "")
+    let lost = RemoteDesktopNoticeCode.permissionLost
+    let text = try #require(lost.pictureMessage(hasControl: false))
+    // macOS 27 and 27.3 each call Accessibility something else, and a phone cannot tell which one runs.
+    let names = [
+      ["System Settings", "系统设置"], ["Accessibility", "辅助功能"], ["Screen & System Audio Recording", "录屏与系统录音"],
+      ["Device Control and Data Access", "设备控制和数据访问"], ["System & App Protection Override", "系统与App保护覆盖"],
+    ]
+    for name in names { #expect(name.contains(where: text.contains)) }
+    #expect(error.errorDescription == text && lost.offersRetry && lost.staysAfterEnd)
+  }
+
   @Test func decodesCursorDisplaysModeNoticeClosedAndStatusEvents() throws {
     let cursor = try RemoteDesktopEvent(json: [
       "type": "remoteDesktop.cursor", "viewerId": "v-1", "x": 0.25, "y": 0.75, "visible": true, "shape": "ibeam",

@@ -179,6 +179,69 @@ private final class LinkedMuxTransport: StreamMuxTransport {
 // MARK: - Binary Remote Desktop Framing & Immediate Ack Tests
 
 @Suite struct RemoteDesktopBinaryProtocolTests {
+  @MainActor @Test func firstOpenLeavesQualityToTheComputer() async throws {
+    let suite = "desktop-quality-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func choice(_ host: String) -> RemoteDesktopQualityChoice {
+      .init(instance: "official", account: "me", host: host, defaults: defaults)
+    }
+    let recorder = CallRecorder(["remoteDesktop.open": ["viewerId": "legacy"]])
+    let client = RemoteDesktopClient(channel: recorder)
+    for (target, auto) in [("A", false), ("B", false), ("A", true), ("B", false)] {
+      let expected: JSONValue? = auto ? .string("auto") : .none
+      let quality = choice(target)
+      let desk = try RDMediaDesktop(params: .init(quality: quality.value), expensive: true)
+      defer { desk.close() }
+      try await desk.ready()
+      let control = try #require(desk.control?.meta)
+      #expect(control["quality"] == expected)
+      #expect(desk.video?.meta?["maxBitrateBps"] == 4_000_000)
+      #expect(desk.channels == ["rd/control", "rd/video"])
+      #expect(!desk.messages.contains { $0["type"] == "session.setQuality" })
+
+      _ = try await client.open(quality: quality.value)
+      #expect(recorder.last?.params["quality"] == expected)
+      if target == "A", expected == nil {
+        for _ in 0..<2 {
+          if quality.select(.auto) { desk.session.send(.sessionSetQuality(.auto)) }
+        }
+        try await waitForMedia { desk.messages.contains { $0["type"] == "session.setQuality" } }
+        #expect(desk.messages.filter { $0["type"] == "session.setQuality" }.map { $0["quality"] } == ["auto"])
+        #expect(desk.channels == ["rd/control", "rd/video"])
+      }
+    }
+    #expect(recorder.requests.map(\.method) == Array(repeating: "remoteDesktop.open", count: 4))
+  }
+
+  @MainActor @Test func lateLegacyQualityReplyCannotReplaceANewerTap() async throws {
+    actor Host: HostChannel {
+      var sent: [String] = []
+      var pending: CheckedContinuation<JSONValue, Never>?
+      nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        #expect(method == "remoteDesktop.setQuality")
+        let value = try #require(params["quality"]?.stringValue)
+        sent.append(value)
+        if value == "crisp" { return await withCheckedContinuation { pending = $0 } }
+        return ["quality": "auto"]
+      }
+      func finish() { pending?.resume(returning: ["quality": "crisp"]) }
+    }
+    let host = Host()
+    let client = RemoteDesktopClient(channel: host)
+    let choice = RemoteDesktopQualityChoice(instance: "official", account: "me", host: "A", defaults: nil)
+    #expect(choice.select(.crisp))
+    let first = Task { await choice.send(.crisp, to: client, viewerId: "one") }
+    try await waitFor { await host.sent == ["crisp"] }
+    #expect(choice.select(.auto))
+    await choice.send(.auto, to: client, viewerId: "one")
+    await host.finish()
+    await first.value
+    #expect(choice.value == .auto)
+    #expect(await host.sent == ["crisp", "auto"])
+  }
+
   @Test func encodesAndDecodes24ByteBigEndianVideoHeaderAndSplitChunks() throws {
     let payload = Data([0x00, 0x00, 0x00, 0x04, 0x65, 0x88, 0x84, 0x21])
     let packet = RemoteDesktopVideoPacket(

@@ -456,6 +456,29 @@ import Testing
     #expect(screen.send(.buttons([])).count == 1)
   }
 
+  @Test(arguments: [true, false], [Pointer.Button.left, .right])
+  func dragMotionKeepsScrollingUntilRelease(discrete: Bool, button: Pointer.Button) {
+    var screen = Screen()
+    let clicks = button == .left ? 1 : nil
+    let moved = Point(x: 201, y: 100)
+    let more = Pointer.Action.scroll(dx: 0, dy: 8, discrete: discrete, began: false)
+    #expect(
+      screen.send(.buttons([button], taps: 1)) == [
+        .mouseButton(button: button, action: .down, x: 0.5, y: 0.5, clicks: clicks)
+      ])
+    #expect(
+      screen.send(.scroll(dx: 0, dy: 8, discrete: discrete, began: true)) == [
+        .wheel(deltaX: 0, deltaY: -16, x: 0.5, y: 0.5)
+      ])
+    #expect(screen.send(.buttons([button]), at: moved) == [.mouseMove(x: 0.5025, y: 0.5)])
+    #expect(screen.send(more, at: moved) == [.wheel(deltaX: 0, deltaY: -16, x: 0.5025, y: 0.5)])
+    #expect(
+      screen.send(.buttons([]), at: moved) == [
+        .mouseButton(button: button, action: .up, x: 0.5025, y: 0.5, clicks: clicks)
+      ])
+    #expect(screen.send(more, at: moved).isEmpty)
+  }
+
   @Test func queuedWheelStepsStayWithinTheHostLimit() {
     var screen = Screen()
     var queue = RemoteDesktopInputQueue()
@@ -610,6 +633,24 @@ import Testing
     screen.context.keyboardTop = nil
     screen.redraw(cursor)
     #expect(screen.context.lift == 0)
+  }
+
+  @Test func steeringByFingerAboveTheKeyboardMovesTheLowerEdge() throws {
+    var screen = Screen()
+    screen.context.container = .init(width: 1024, height: 768)
+    screen.context.video = .init(width: 1920, height: 1080)
+    _ = screen.send(.hover, at: .init(x: 500, y: 640))
+    screen.context.keyboardTop = 400
+    screen.redraw(.init(x: 0.5, y: 0.5))
+    let mouse = try #require(screen.context.region)
+    #expect(screen.context.lift == 272 && mouse.y + mouse.height == 400)
+    // The view hides the system pointer again only where this region differs from the last one.
+    screen.pointer.fingerMoved()
+    screen.redraw(.init(x: 0.5, y: 1), layout: true)
+    let finger = try #require(screen.context.region)
+    #expect(screen.context.lift == 280 && finger != mouse && finger.y + finger.height == 392)
+    #expect(screen.context.target(at: .init(x: 500, y: 392))?.y == 1)
+    #expect(screen.context.target(at: .init(x: 500, y: 396)) == nil)
   }
 
   @Test func keyboardEdgePanKeepsTheRowFor21FramesAndReachesTheBottom() throws {

@@ -1,5 +1,6 @@
 {
   "YuyuCode/Resources/Localizable.xcstrings": {
+    "%@ is locked": "%@ 已锁屏",
     "Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.": "未能收回智能体的终端权限，请到运行终端的那台电脑上收回。",
     "Last read %@": "上次读取 %@",
     "Offline · Last read %@": "已离线 · 上次读取 %@",
@@ -480,6 +481,13 @@
     "Loading": "正在加载"
   },
   "Packages/YuyuKit/Sources/YuyuKit/Resources/Localizable.xcstrings": {
+    "The display is asleep. Tap Wake to continue.": "显示器睡着了，点「唤醒」就能接着看。",
+    "The display is asleep. The picture returns when it wakes.": "显示器睡着了，要等那台电脑亮屏。",
+    "No display is on at that computer. Connect one or open the lid, and the picture will appear.": "那台电脑没有亮着的显示器。接上显示器或打开盖子，画面会自动出现。",
+    "That computer hasn’t allowed Screen Recording or Accessibility. In its System Settings, allow Yuyu Code under Screen & System Audio Recording and Accessibility (macOS 27: Device Control and Data Access; 27.3 and later: System & App Protection Override), then retry.": "那台电脑没有给录屏或辅助功能权限。请在它的系统设置里，为鱼鱼 Code 打开录屏与系统录音和辅助功能（macOS 27 叫设备控制和数据访问，27.3 起叫系统与App保护覆盖），再重试。",
+    "Screen Recording or control permission was revoked": "录屏或控制权限已被收回",
+    "That computer can’t capture its screen right now. Retrying automatically.": "那台电脑暂时抓不到画面，正在自动重试。",
+    "Enable Remote Desktop locally on that computer first.": "请先在那台电脑上启用远程桌面。",
     "Studio PC": "书房台式机",
     "Fix the midnight streak reset": "修复零点后连续天数归零",
     "Add a weekly habit grid": "给习惯列表加周视图",
