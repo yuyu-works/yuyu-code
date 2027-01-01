@@ -613,6 +613,36 @@ describe('createDeepLinkNavigationCoordinator', () => {
       { kind: 'failed', reason: 'host_unpaired', notify: true },
     ])
 
+    // Stopped due to version mismatch reports host_unavailable instead of host_offline
+    for (const reason of ['update_client', 'update_host'] as const) {
+      const envUpdate = createHarness({
+        remoteHosts: [{ id: HOST_A, connection: { state: 'stopped', reason } }],
+      })
+      envUpdate.coordinator.submit({
+        kind: 'open-session',
+        sessionId: 'rs1',
+        hostId: HOST_A,
+        fromDeepLink: true,
+      })
+      expect(envUpdate.resolutions).toEqual([
+        { kind: 'failed', reason: 'host_unavailable', notify: true },
+      ])
+    }
+
+    // Other stopped reasons keep reporting host_offline
+    const envOtherStop = createHarness({
+      remoteHosts: [{ id: HOST_A, connection: { state: 'stopped', reason: 'other_account' } }],
+    })
+    envOtherStop.coordinator.submit({
+      kind: 'open-session',
+      sessionId: 'rs1',
+      hostId: HOST_A,
+      fromDeepLink: true,
+    })
+    expect(envOtherStop.resolutions).toEqual([
+      { kind: 'failed', reason: 'host_offline', notify: true },
+    ])
+
     // Online host whose list sync failed
     const envFailed = createHarness({
       remoteHosts: [{ id: HOST_A, connection: { state: 'online' } }],

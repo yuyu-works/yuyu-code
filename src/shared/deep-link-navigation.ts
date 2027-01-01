@@ -6,7 +6,7 @@
 import type { Project, SessionSummary } from './agent-host'
 import type { ArtifactPlace } from './artifact-links'
 import type { BotRequest } from './bots'
-import type { HostConnection } from './remote/hosts'
+import type { HostConnection, HostStop } from './remote/hosts'
 import {
   pickProjectNavigationSession,
   resolveExistingSessionTargetMatch,
@@ -68,7 +68,7 @@ export type DeepLinkNavigationCommand =
 export interface DeepLinkRemoteHostInfo {
   id: string
   removed?: boolean
-  connection: Pick<HostConnection, 'state'>
+  connection: Pick<HostConnection, 'state'> & { reason?: HostStop }
 }
 
 export type DeepLinkSessionLike = Pick<
@@ -199,6 +199,12 @@ function classifyRemoteHostState<
   }
   const host = snapshot.remoteHosts.find((entry) => entry.id === hostId)
   if (!host || host.removed) return 'host_unpaired'
+  if (
+    host.connection.state === 'stopped' &&
+    (host.connection.reason === 'update_client' || host.connection.reason === 'update_host')
+  ) {
+    return 'host_unavailable'
+  }
   if (host.connection.state === 'stopped' || host.connection.state === 'offline')
     return 'host_offline'
   if (host.connection.state === 'connecting') {
