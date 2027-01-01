@@ -188,11 +188,15 @@ export class SyncGaps {
     return gaps
   }
 
-  /** A missing skill folder can be rebuilt. Oversized files exist only on this device. */
   blocksRestore(domain: CollectionDomain, itemId: string): boolean {
-    if (domain === 'commands-roles') return this.has(domain, itemId)
-    if (domain !== 'skills') return false
-    return this.items.get(`${domain}\0${itemId}`)?.reason === 'too_large'
+    if (domain === 'commands-roles' || domain === 'workflows') return this.has(domain, itemId)
+    if (domain === 'skills' && itemId.startsWith('custom:')) return this.has(domain, itemId)
+    if (domain === 'optional' || domain === 'hosts-network') {
+      return (
+        /^(model-provider|ssh-credential|ssh-bookmark):/.test(itemId) && this.has(domain, itemId)
+      )
+    }
+    return false
   }
 
   has(domain: CollectionDomain, itemId: string): boolean {

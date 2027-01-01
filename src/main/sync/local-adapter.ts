@@ -75,6 +75,7 @@ import type { ThemeStore } from '../themes'
 import { folderScope, optionalDomainKeyOf, SyncGaps } from './availability'
 import { canCopyConflictValue } from './conflict-copy'
 import { planCommandUndo } from './command-rollback'
+import { readForRollback, skippedDeletes } from './rollback-backup'
 import { rollbackDomains } from './rollback-keys'
 import { canonicalJson, computeSyncChecksum } from './merge'
 import { matchesSecretSource } from './plugin-ids'
@@ -109,7 +110,6 @@ import {
 } from './market-apply'
 import {
   CLIENT_PREFS_KEYS,
-  exportPortableWorkspace,
   isAddedAgentEnv,
   isClearedSetting,
   memoryItemId,
@@ -418,7 +418,11 @@ export async function readWorkflowsDir(
     const stem = name.replace(/\.(?:ya?ml|md)$/, '')
     const lowerStem = stem.toLowerCase()
     if (pluginWorkflowIds.has(stem) || pluginWorkflowIds.has(lowerStem)) continue
-    if (seenStems.has(lowerStem)) continue
+    if (seenStems.has(lowerStem)) {
+      const first = entries.find((entry) => entry.id.toLowerCase() === lowerStem)
+      if (first) first.hasSiblings = true
+      continue
+    }
     if (wanted && !wanted.has(stem)) continue
     try {
       const content = await readListedFile(join(dir, name), fs)
@@ -2803,9 +2807,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     context?: SyncRestoreContext,
   ): Promise<void> {
     const { restoreDomains, effectiveOptional } = rollbackDomains(context)
-    const currentExported =
-      context?.current ??
-      exportPortableWorkspace(await this.readLocalInput(), { optionalDomains: effectiveOptional })
+    const currentExported = context?.current ?? (await readForRollback(this, effectiveOptional))
     // What the snapshot could not read then was on this computer all the same.
     const gapsNow = new SyncGaps(currentExported)
     const gaps = [gapsNow, SyncGaps.fromSnapshot(snapshotState)]
@@ -2836,7 +2838,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       settings[key] = { ...modes, ...Object.fromEntries(since.map((id) => [id, null])) }
     }
     const batch: SyncApplyBatch = { settings, upserts: [], deletes: [] }
-    const unread: SyncApplyItemOutcome[] = []
+    const unread = retries ? [] : skippedDeletes(gapsNow, snapshotState, restoreDomains)
     const blocked: SyncApplyItemOutcome[] = []
 
     for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {

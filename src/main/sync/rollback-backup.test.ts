@@ -6,6 +6,7 @@ import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { FakeSyncGateway } from './fake-gateway'
 import { SyncBackupStore } from './merge'
 import { exportPortableWorkspace, type ExportedSyncItems } from './provider'
+import { host as testHost } from './test-hosts'
 import { device, manager, removeDevices, service } from './test-devices'
 
 afterEach(removeDevices)
@@ -135,3 +136,118 @@ it.each([1, 2, SYNC_MAX_ALL_BACKUPS])(
     expect(await backups.readBackup(snapshots[0]!.id)).not.toBeNull()
   },
 )
+
+it.each(['once', 'twice'])('rechecks saved content after it changes %s', async (change) => {
+  const { local, gateway, save, reviewer, backups } = await workspace()
+  const target = await save('pre-approval-apply')
+  const sync = manager(local, gateway, 'a')
+  const create = SyncBackupStore.prototype.createBackup
+  let writes = 0
+  const spy = vi.spyOn(SyncBackupStore.prototype, 'createBackup')
+  spy.mockImplementation(async function (this: SyncBackupStore, params) {
+    const result = await create.call(this, params)
+    writes++
+    if (writes === 1 || change === 'twice') {
+      await local.write('ship', 'new command ' + writes)
+      await writeFile(reviewer, 'new role ' + writes)
+    }
+    return result
+  })
+  try {
+    const restore = sync.rollback(target.id)
+    if (change === 'twice') await expect(restore).rejects.toThrow(/sync_snapshot_save_failed/)
+    else await restore
+    expect(writes).toBe(2)
+  } finally {
+    spy.mockRestore()
+  }
+  if (change === 'once') {
+    expect(await local.read('ship')).toBe('original')
+    await sync.rollback((await backups.listBackups())[0]!.id)
+  }
+  const saved = change === 'once' ? 1 : 2
+  expect(await local.read('ship')).toBe('new command ' + saved)
+  expect(await readFile(reviewer, 'utf8')).toBe('new role ' + saved)
+})
+
+it('uses the last read after retiring the previous attempt', async () => {
+  const { local, gateway, save, backups } = await workspace()
+  await local.write('ship', 'original')
+  const target = await save('pre-conflict-apply')
+  const sync = manager(local, gateway, 'a')
+  await sync.rollback(target.id, { beforeRestore: () => local.write('ship', 'late') })
+  expect(await local.read('ship')).toBe('original')
+  await sync.rollback((await backups.listBackups())[0]!.id)
+  expect(await local.read('ship')).toBe('late')
+})
+
+it.each(['too large', 'unreadable', 'multiple extensions'])(
+  'lists workflows it cannot save (%s) and leaves them in place',
+  async (issue) => {
+    let blocked = false
+    const local = await device({
+      syncDirFs: {
+        readFile: async (file) => {
+          if (blocked && file.endsWith('flow.yaml')) throw new Error('busy')
+          return readFile(file, 'utf8')
+        },
+      },
+    })
+    const dir = join(local.dir, 'workflows')
+    await mkdir(dir)
+    const file = join(dir, 'flow.yaml')
+    await writeFile(file, 'name: old')
+    const backups = new SyncBackupStore<ExportedSyncItems>(join(local.dir, 'sync/acc/backups'))
+    const { id } = await backups.createBackup({
+      reason: 'pre-conflict-apply',
+      domains: ['workflows'],
+      itemCount: 1,
+      state: exportPortableWorkspace(await local.adapter.readLocalInput()),
+    })
+    const content = issue === 'too large' ? 'x'.repeat(262159) : 'name: new'
+    await writeFile(file, content)
+    blocked = issue === 'unreadable'
+    const sibling = join(dir, 'flow.md')
+    if (issue === 'multiple extensions') await writeFile(sibling, 'keep')
+    await writeFile(join(dir, 'other.yaml'), 'name: other')
+    const host = service(local, new FakeSyncGateway(), { id: 'acc' })
+    try {
+      await expect(host.restoreSnapshot(id)).rejects.toThrow(/sync_rollback_partial/)
+      const pending = (await host.getState()).snapshotRetries![0]!
+      expect(pending.kept).toMatchObject([{ names: ['flow'] }])
+      await expect(host.retrySnapshot(id, pending.token)).rejects.toThrow(/sync_rollback_failed/)
+      expect(await readFile(file, 'utf8')).toBe(content)
+      if (issue === 'multiple extensions') expect(await readFile(sibling, 'utf8')).toBe('keep')
+      expect(await readdir(dir)).not.toContain('other.yaml')
+    } finally {
+      host.stop()
+    }
+  },
+)
+
+it('preserves a provider with an independent local key on restore', async () => {
+  const a = await testHost(new FakeSyncGateway(), 'a')
+  const dir = join(a.device.dir, 'sync/acc/backups')
+  const backups = new SyncBackupStore<ExportedSyncItems>(dir)
+  const target = await backups.createBackup({
+    reason: 'pre-approval-apply',
+    domains: ['optional'],
+    optionalDomains: { ...DEFAULT_SYNC_OPTIONAL_DOMAINS, modelProviders: true },
+    itemCount: 0,
+    state: exportPortableWorkspace(await a.adapter.readLocalInput()),
+  })
+  const { id } = await a.providers().create({
+    name: 'Private',
+    endpoints: { chat: 'https://private.example/v1' },
+    models: [],
+  })
+  const key = 'synthetic-only-provider-key'
+  await a.providers().setKey(id, key)
+  await expect(a.sync.rollback(target.id)).rejects.toMatchObject({
+    failed: [{ itemId: 'model-provider:' + id }],
+  })
+  expect(a.providers().get(id)).toBeDefined()
+  expect(a.keys.contentsForHost().providerKeys?.[id]).toBe(key)
+  const [copy] = await backups.listBackups()
+  expect(await readFile(join(dir, copy!.id + '.json'), 'utf8')).not.toContain(key)
+})

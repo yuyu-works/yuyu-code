@@ -2633,14 +2633,8 @@ export class ConfigSyncManager {
         this.checkLive()
         const optionalDomains = snapshot.optionalDomains ?? { ...this.optionalDomains }
         const { adapter } = this.options
-        const current = options?.retryItems
-          ? undefined
-          : await saveForRollback(this.backupStore, adapter, snapshot, optionalDomains, this.now())
-        await options?.beforeRestore?.()
-        this.checkLive()
         try {
-          const result = await adapter.restoreBackupState(snapshotState, {
-            current,
+          const context: SyncRestoreContext = {
             domains: snapshot.domains,
             ...(snapshot.reason === 'pre-sync-apply' && {
               undoCommands: {
@@ -2651,7 +2645,12 @@ export class ConfigSyncManager {
             }),
             optionalDomains,
             ...(options?.retryItems !== undefined ? { retryItems: options.retryItems } : {}),
-          })
+          }
+          const { state, now } = this
+          const data = { snapshot, snapshotState, context, options, state, now }
+          context.current = await saveForRollback(this.backupStore, adapter, data)
+          this.checkLive()
+          const result = await adapter.restoreBackupState(snapshotState, context)
           assertSyncRollbackSucceeded(result, { snapshot })
         } catch (error) {
           if (error instanceof SyncRollbackError && !error.snapshot) {

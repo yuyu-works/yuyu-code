@@ -24,6 +24,15 @@ function summary({ snapshotId, token, items }: PendingRetry) {
     })
     return names.length ? [{ reason, names: names.slice(0, 3), total: names.length }] : []
   })
+  const skipped = items.flatMap(({ domain, itemId }) => {
+    if (domain === 'workflows' && /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(itemId)) return [itemId]
+    if (!['skills', 'optional', 'hosts-network'].includes(domain)) return []
+    return /^(?:custom|model-provider|ssh-bookmark|ssh-credential):[a-zA-Z0-9._:-]+$/.test(itemId)
+      ? [itemId]
+      : []
+  })
+  if (skipped.length)
+    kept.push({ reason: 'unknown', names: skipped.slice(0, 3), total: skipped.length })
   return { snapshotId, token, count: items.length, ...(kept.length && { kept }) }
 }
 

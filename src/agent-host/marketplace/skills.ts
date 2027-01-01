@@ -668,8 +668,9 @@ export class MarketSkillsService {
 
     for (const skill of customSkills) {
       const dir = this.managedSkillDir(skill)
+      let omittedFiles = 0
       const read = Array.isArray(unavailable)
-        ? await this.readCustomSkillFiles(dir)
+        ? await this.readCustomSkillFiles(dir, () => omittedFiles++)
         : await readCustomSkillFilesForSync(dir, unavailable)
       if (!read) continue
       if (typeof read === 'string') {
@@ -679,6 +680,7 @@ export class MarketSkillsService {
             itemId: `custom:${skill.id}`,
             title: skill.name,
             reason: read,
+            omittedFiles: omittedFiles + 1,
           })
         }
         continue
@@ -690,6 +692,7 @@ export class MarketSkillsService {
         agents: skill.agents === 'all' ? 'all' : [...skill.agents],
         on: Boolean(skill.on),
         files: read,
+        ...(omittedFiles && { omittedFiles }),
       })
     }
 
@@ -699,6 +702,7 @@ export class MarketSkillsService {
   /** The text files of a skill, or why they cannot all be read. */
   private async readCustomSkillFiles(
     dir: string,
+    omitted?: () => void,
   ): Promise<HostSyncCustomSkillFile[] | SyncUnavailableReason> {
     const rootInfo = await lstat(dir).catch(() => null)
     if (!rootInfo) return 'read_failed'
@@ -715,7 +719,10 @@ export class MarketSkillsService {
       const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => null)
       if (!entries) return 'read_failed'
       for (const entry of entries) {
-        if (isIgnoredSkillEntry(entry)) continue
+        if (isIgnoredSkillEntry(entry)) {
+          omitted?.()
+          continue
+        }
         const full = path.join(currentDir, entry.name)
         const info = await lstat(full).catch(() => null)
         if (!info) return 'read_failed'
@@ -726,16 +733,24 @@ export class MarketSkillsService {
           continue
         }
         // Links are never followed, so what they point at never leaves this computer.
-        if (!info.isFile() || isSyncBinaryFile(entry.name, EMPTY)) continue
+        if (!info.isFile() || isSyncBinaryFile(entry.name, EMPTY)) {
+          omitted?.()
+          continue
+        }
         if (info.size > SYNC_CUSTOM_SKILL_MAX_FILE_BYTES) return 'too_large'
         const safeRel = validateSyncSkillRelativePath(relativePath)
         if (!safeRel) return 'invalid'
         const buf = await readFile(full).catch(() => null)
         if (!buf) return 'read_failed'
-        if (isSyncBinaryFile(safeRel, buf)) continue
+        if (isSyncBinaryFile(safeRel, buf)) {
+          omitted?.()
+          continue
+        }
         totalBytes += buf.byteLength
         if (totalBytes > SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES) return 'too_large'
-        files.push({ relativePath: safeRel, content: buf.toString('utf8') })
+        const content = buf.toString('utf8')
+        if (content.includes('\ufffd') && !buf.equals(Buffer.from(content))) omitted?.()
+        files.push({ relativePath: safeRel, content })
       }
       return null
     }
