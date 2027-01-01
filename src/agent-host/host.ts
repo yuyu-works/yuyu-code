@@ -4338,6 +4338,7 @@ export class AgentHost {
       },
       mcp: {
         bridged: () => this.mcpBridge !== null,
+        revokeCodexStdio: (sessionId) => this.mcpRouter.codexStdio.forget(sessionId),
         codexStdio: (sessionId) => {
           const port = this.artifactService.listeningPort
           return this.mcpBridge && port
@@ -4509,9 +4510,9 @@ export class AgentHost {
             ]),
           )
         },
-        detached: (sessionId, stays) => {
+        detached: (sessionId, stays, keepSubagents) => {
           this.mcpProblems.detached(sessionId)
-          this.mcpRouter.codexStdio.forget(sessionId)
+          this.mcpRouter.codexStdio.forget(sessionId, keepSubagents)
           if (stays) this.artifactService.rest(sessionId)
           else this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
@@ -7120,7 +7121,10 @@ export class AgentHost {
       this.computer?.settingsChanged()
     }
     if ((previous.replyCards ?? 'auto') !== (next.replyCards ?? 'auto')) {
-      this.sessions.replyCardsChanged()
+      this.sessions.discardPrepared('replyCards')
+    }
+    if ((previous.codexMcpOnDemand !== false) !== (next.codexMcpOnDemand !== false)) {
+      this.sessions.discardPrepared('codexMcpOnDemand')
     }
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()

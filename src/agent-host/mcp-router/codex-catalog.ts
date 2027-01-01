@@ -1,6 +1,6 @@
 import { Answers, MAX_ANSWER_BYTES } from './answers'
 import type { Instance } from './engine'
-import { isListMethod, type ListMethod } from './jsonrpc'
+import type { ListMethod } from './jsonrpc'
 import { MAX_MCP_LIST_PAGES } from './pagination'
 
 type Page = Record<string, unknown>
@@ -20,22 +20,38 @@ export class CodexCatalog extends Answers {
   /** Discovery belongs to one connection, even if another one has the same catalog key. */
   discovery(key: string, cached: boolean) {
     let used = false
-    const incomplete = new Set<ListMethod>()
-    const collect = this.collector(key, () => {
-      cached = true
-      incomplete.delete('tools/list')
-    })
+    // A forwarded request owns its collector. Only successful non-final pages wait here.
+    // Cursors can repeat across independent enumerations, including on the same method.
+    const pending: {
+      method: ListMethod
+      cursor: string
+      collect?: ReturnType<CodexCatalog['collector']>
+    }[] = []
     return {
       cached: () => cached,
       canStop: () =>
-        !used && cached && !incomplete.size && !!this.get(key, key)?.lists['tools/list'],
-      request(method: string) {
-        if (isListMethod(method)) incomplete.add(method)
-        else used = true
+        !used && cached && !pending.length && !!this.get(key, key)?.lists['tools/list'],
+      reset: () => {
+        pending.length = 0
       },
-      listed(method: ListMethod, cursor: unknown, page: Page) {
-        if (method === 'tools/list') collect(cursor, page)
-        else if (!page.nextCursor) incomplete.delete(method)
+      markUsed: () => {
+        used = true
+      },
+      list: (method: ListMethod, cursor?: unknown) => {
+        const index = pending.findIndex((page) => page.method === method && page.cursor === cursor)
+        const previous = index < 0 ? undefined : pending.splice(index, 1)[0]
+        const collect =
+          method === 'tools/list' && cursor === undefined
+            ? this.collector(key, () => {
+                cached = true
+              })
+            : previous?.collect
+        return (page: Page) => {
+          collect?.(cursor, page)
+          if (typeof page.nextCursor === 'string' && page.nextCursor) {
+            pending.push({ method, cursor: page.nextCursor, collect })
+          }
+        }
       },
     }
   }

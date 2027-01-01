@@ -20,6 +20,7 @@ export interface StdioAccess {
 }
 
 interface Grant {
+  detached?: boolean
   session: string
   name: string
   key: string
@@ -32,6 +33,7 @@ const DAY = 86400000
 // in host memory only, separate from the library, its logs and its call history.
 export class CodexStdio {
   private readonly answers: CodexCatalog
+  private readonly scopes = new Map<string, symbol>()
   private readonly grants = new Map<string, Grant>()
   private readonly links = new Map<Link, Grant>()
   private readonly refreshing = new Map<string, Instance>()
@@ -47,11 +49,14 @@ export class CodexStdio {
   }
 
   access(session: string, bridge: string, port: number): StdioAccess {
+    const scope = this.scopes.get(session) ?? Symbol()
+    if (!this.closed) this.scopes.set(session, scope)
     return {
       bridge,
       origin: `http://127.0.0.1:${port}`,
       register: (name, program) => {
-        if (this.closed) return null
+        // A discarded draft may still be awaiting config/read or the bridge check.
+        if (this.scopes.get(session) !== scope) return null
         const key = createHash('sha256')
           .update(JSON.stringify([name, program]))
           .digest('hex')
@@ -63,14 +68,19 @@ export class CodexStdio {
   }
 
   upgrade(auth: string | undefined, socket: Duplex, head: Buffer): boolean {
-    const grant = auth && this.grants.get(auth)
+    if (!auth) return false
+    const grant = this.grants.get(auth)
     if (!grant || this.closed) return false
     const { key } = grant
     const cached = this.answers.get(key, key)?.lists['tools/list']
     const instance = this.instance(grant, !!cached)
     const down = new LineTransport(socket)
     // Codex 0.180 shares a 2026-07-28 connection even with native subagents.
-    const link = new Link(instance, down, (closed) => this.links.delete(closed), {
+    const disconnected = (closed: Link) => {
+      this.links.delete(closed)
+      if (grant.detached && ![...this.links.values()].includes(grant)) this.grants.delete(auth)
+    }
+    const link = new Link(instance, down, disconnected, {
       privateStdio: true,
       serverOff: () => false,
       toolOff: () => false,
@@ -171,10 +181,17 @@ export class CodexStdio {
     }
   }
 
-  forget(session: string): void {
+  forget(session: string, keepSubagents = false): void {
+    this.scopes.delete(session)
+    // Native children inherit their parent's grant. Codex drops the parent's own
+    // socket on unsubscribe. Retire the grant with the last surviving child socket.
+    const retained = keepSubagents ? new Set(this.links.values()) : null
     for (const [token, grant] of this.grants) {
-      if (grant.session === session) this.grants.delete(token)
+      if (grant.session !== session) continue
+      if (retained?.has(grant)) grant.detached = true
+      else this.grants.delete(token)
     }
+    if (keepSubagents) return
     for (const [link, grant] of this.links) {
       if (grant.session === session) link.close()
     }
@@ -182,6 +199,7 @@ export class CodexStdio {
 
   async close(): Promise<void> {
     this.closed = true
+    this.scopes.clear()
     this.grants.clear()
     for (const link of this.links.keys()) link.close()
     await Promise.all([...this.refreshing.values()].map((probe) => probe.stop('removed')))

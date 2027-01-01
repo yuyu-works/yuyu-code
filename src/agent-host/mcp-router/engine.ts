@@ -136,8 +136,9 @@ export interface InstanceOptions {
   mask?(text: string): string
   /** A private discovery process can retire only until a client uses its state. */
   discovery?: {
-    request(method: string): void
-    listed(method: ListMethod, cursor: unknown, page: Record<string, unknown>): void
+    markUsed(): void
+    list(method: ListMethod, cursor?: unknown): (page: Record<string, unknown>) => void
+    reset(): void
     canStop(): boolean
   }
   /** The server listed tools: a list's first page, or a later one, for `link`. */
@@ -159,6 +160,7 @@ interface Forwarded {
   params: Record<string, unknown> | undefined
   /** The request was for a list's first page, whose answer is kept. */
   keeps: boolean
+  listed?: (page: Record<string, unknown>) => void
   /** The instance-scoped progress token active for the current upstream attempt. */
   progressToken?: string
 }
@@ -794,7 +796,10 @@ export class Instance {
 
   /** A link's request, sent on with an id of the instance's own. */
   async forward(link: Link, request: Request): Promise<void> {
-    this.options.discovery?.request(request.method)
+    const { discovery } = this.options
+    const { method } = request
+    const list = isListMethod(method)
+    const listed = list ? discovery?.list(method, request.params?.cursor) : undefined
     try {
       await this.ensure(link)
     } catch (error) {
@@ -806,13 +811,15 @@ export class Instance {
       link.reply(errorResponse(request.id, SERVER_UNAVAILABLE, this.stopReason))
       return
     }
-    const keeps = isListMethod(request.method) && request.params?.cursor === undefined
+    if (!list) discovery?.markUsed()
+    const keeps = list && request.params?.cursor === undefined
     if (request.method === 'tools/call') this.lastCallAt = Date.now()
     this.sendForwarded({
       link,
       id: request.id,
       method: request.method,
       params: request.params,
+      listed,
       keeps,
     })
   }
@@ -870,7 +877,7 @@ export class Instance {
       return
     }
     if (this.sharing === 'folder' || this.sharing === 'all') return
-    this.options.discovery?.request(notification.method)
+    this.options.discovery?.markUsed()
     this.send(notification)
   }
 
@@ -947,9 +954,7 @@ export class Instance {
       this.options.listed?.(result.tools, forwarded.params?.cursor === undefined, link)
     }
     const { discovery } = this.options
-    if (result && discovery && isListMethod(forwarded.method)) {
-      discovery.listed(forwarded.method, forwarded.params?.cursor, result)
-    }
+    if (result) forwarded.listed?.(result)
     if (
       result &&
       forwarded.keeps &&
@@ -1127,6 +1132,7 @@ export class Instance {
       forwarded.link.reply(errorResponse(forwarded.id, SERVER_UNAVAILABLE, reason))
     }
     this.forwarded.clear()
+    this.options.discovery?.reset()
     this.tokens.clear()
   }
 

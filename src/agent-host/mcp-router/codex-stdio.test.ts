@@ -51,6 +51,20 @@ function connect(router: CodexStdio, auth: string) {
   expect(router.upgrade(auth, socket, Buffer.alloc(0))).toBe(true)
   return {
     changed: () => changed,
+    disconnect: () => socket.push(null),
+    closed: () => socket.writableEnded,
+    cancelLast() {
+      socket.push(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'notifications/cancelled',
+          params: { requestId: next - 1 },
+        }) + '\n',
+      )
+    },
+    send(method: string, params = {}) {
+      socket.push(JSON.stringify({ jsonrpc: '2.0', id: next++, method, params }) + '\n')
+    },
     answer() {
       socket.push(
         JSON.stringify({ jsonrpc: '2.0', id: question, result: { action: 'decline' } }) + '\n',
@@ -161,6 +175,12 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   if (!method) return record('answered')
   if (id == null) return
   if (method === 'initialize') {
+    if (fs.existsSync('slow')) {
+      record('starting')
+      const finish = () => fs.existsSync('slow') ? setTimeout(finish, 10) :
+        send({id,result:{capabilities:{tools:{}},protocolVersion:'2025-11-25',serverInfo:{name:'private',version:'1'}}})
+      return finish()
+    }
     return send({id, result:{ capabilities:{tools:{}}, protocolVersion:'2025-11-25',
       serverInfo:{ name:'private', version:'1' } }})
   }
@@ -171,10 +191,13 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
     return send({id,result:{tools:[]}})
   }
   if (method === 'resources/list') {
+    if(fs.existsSync('unsupported')) return send({id,error:{code:-32601,message:'unsupported'}})
+    if(params.more) return send({id,result:{resources:[],nextCursor:'same'}})
     record('waiting')
     const finish = () => fs.existsSync('wait') ? setTimeout(finish, 10) : send({id,result:{resources:[]}})
     return finish()
   }
+  if (fs.existsSync('track')) record('call')
   send({id,result:{content:[{type:'text',text:String(++calls)}]}})
 })
 `
@@ -201,6 +224,7 @@ async function withDiscovery(
     await client.ask('initialize')
     await run(client, dir, () => readFile(path.join(dir, 'events'), 'utf8'))
   } finally {
+    await rm(path.join(dir, 'slow'), { force: true })
     await rm(path.join(dir, 'hold'), { force: true })
     await rm(path.join(dir, 'wait'), { force: true })
     await router.close()
@@ -284,4 +308,126 @@ it('does not retire a failed list, an unanswered server request or an in-flight 
     expect(await resources).toEqual({ resources: [] })
     await vi.waitFor(async () => expect(await events()).toContain('end'), { timeout: 2500 })
   })
+})
+
+it('retains native child access only across a temporary parent detach', async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'codex-children-'))
+  const router = new CodexStdio({ platform: process.platform as Platform })
+  const access = router.access('root', 'bridge', 1)
+  const program = {
+    command: process.execPath,
+    args: ['-e', server],
+    env: {},
+    cwd,
+    startMs: 5000,
+    account: 'a',
+  }
+  const auth = 'Bearer ' + access.register('state', program)
+  const unused = 'Bearer ' + access.register('unused', program)
+  try {
+    await writeFile(path.join(cwd, 'description'), 'test')
+    const parent = connect(router, auth)
+    const child = connect(router, auth)
+    for (const client of [parent, child]) {
+      await client.ask('initialize')
+      expect(await client.ask('tools/call')).toMatchObject({ content: [{ text: '1' }] })
+    }
+    router.forget('root', true)
+    expect(router.upgrade(unused, new Duplex(), Buffer.alloc(0))).toBe(false)
+    expect(child.closed()).toBe(false)
+    parent.disconnect()
+    expect(await child.ask('tools/call')).toMatchObject({ content: [{ text: '2' }] })
+    const reconnected = connect(router, auth)
+    router.forget('root')
+    expect(router.upgrade(auth, new Duplex(), Buffer.alloc(0))).toBe(false)
+    await vi.waitFor(() => expect([child.closed(), reconnected.closed()]).toEqual([true, true]))
+  } finally {
+    await router.close()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+it('retires after unsupported resource enumeration', async () => {
+  await withDiscovery(async (client, dir, events) => {
+    await writeFile(path.join(dir, 'unsupported'), '')
+    await client.ask('tools/list')
+    expect(await client.ask('resources/list')).toMatchObject({ code: -32601 })
+    await vi.waitFor(async () => expect(await events()).toContain('end'), { timeout: 2500 })
+  })
+})
+
+it('tracks concurrent lists even when their next cursors match', async () => {
+  await withDiscovery(async (client, dir, events) => {
+    await client.ask('tools/list')
+    await Promise.all([
+      client.ask('resources/list', { more: true }),
+      client.ask('resources/list', { more: true }),
+    ])
+    await client.ask('resources/list', { cursor: 'same' })
+    await quiet()
+    expect(await events()).not.toContain('end')
+    await writeFile(path.join(dir, 'wait'), '')
+    client.send('resources/list', { cursor: 'same' })
+    await vi.waitFor(async () => expect(await events()).toContain('waiting\nwaiting'))
+    client.cancelLast()
+    await vi.waitFor(async () => expect(await events()).toContain('stopping'), { timeout: 2500 })
+    await rm(path.join(dir, 'wait'))
+  })
+})
+
+it('retires when the first call is cancelled during startup', async () => {
+  await withDiscovery(async (client, dir, events) => {
+    await client.ask('tools/list')
+    await vi.waitFor(async () => expect(await events()).toContain('end'), { timeout: 2500 })
+    await writeFile(path.join(dir, 'slow'), '')
+    await writeFile(path.join(dir, 'track'), '')
+    client.send('tools/call', { name: 'echo' })
+    await vi.waitFor(async () => expect(await events()).toContain('starting'))
+    client.cancelLast()
+    await rm(path.join(dir, 'slow'))
+    await vi.waitFor(
+      async () =>
+        expect(await events()).toBe('start\nstopping\nend\nstart\nstarting\nstopping\nend\n'),
+      { timeout: 2500 },
+    )
+  })
+})
+
+it('refuses late registration from a discarded draft even after reattach', async () => {
+  const router = new CodexStdio({ platform: process.platform as Platform })
+  const old = router.access('draft', 'bridge', 1)
+  const program = {
+    command: process.execPath,
+    args: [],
+    env: {},
+    cwd: process.cwd(),
+    startMs: 5000,
+    account: 'a',
+  }
+  try {
+    router.forget('draft')
+    const fresh = router.access('draft', 'bridge', 1)
+    expect(old.register('state', program) === null).toBe(true)
+    expect(fresh.register('state', program)).toBeTruthy()
+  } finally {
+    await router.close()
+  }
+})
+
+it('isolates concurrent tool collectors and never replays a failed continuation', () => {
+  const catalog = new CodexCatalog(Date.now)
+  catalog.opened('s', 's', 'legacy', {})
+  const state = catalog.discovery('s', false)
+  const a = state.list('tools/list')
+  const b = state.list('tools/list')
+  a({ tools: [{ name: 'a' }], nextCursor: 'a2' })
+  b({ tools: [{ name: 'b' }], nextCursor: 'b2' })
+  state.list('tools/list', 'b2')
+  expect(catalog.get('s', 's')?.lists['tools/list']).toBeUndefined()
+  expect(state.canStop()).toBe(false)
+  state.list('tools/list', 'a2')({ tools: [{ name: 'last' }] })
+  expect(catalog.get('s', 's')?.lists['tools/list']).toEqual({
+    tools: [{ name: 'a' }, { name: 'last' }],
+  })
+  expect(state.canStop()).toBe(true)
 })

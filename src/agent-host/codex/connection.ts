@@ -1323,7 +1323,7 @@ export class CodexConnection implements AgentConnection {
       (options.projectServers?.length ?? 0) > 0 ||
       options.disableNativeComputerUse ||
       options.leaveOwnOut
-    const readMcp = needsMcp || toolFreeHelper(options) || !!options.codexStdio
+    const readMcp = needsMcp || toolFreeHelper(options) || !!options.codexStdio?.()
     if (!readMcp && !managed && options.hidden !== undefined) return { mcp: null, response: null }
     // Speed and skipping unused tools are optional. A slow isolation read must still disable local servers and plugins.
     const response = await this.readConfigForSession(cwd, !needsMcp)
@@ -1448,7 +1448,7 @@ export class CodexConnection implements AgentConnection {
       effective.projectServers = [...(options.projectServers ?? []), ...localCommands(mcp)]
     }
     const built = sessionConfig(cwd, effective, folders, mcp)
-    await routeCodexStdio(built, configResponse, mcp, this.launch, cwd, options.codexStdio)
+    await routeCodexStdio(built, configResponse, mcp, this.launch, cwd, options.codexStdio?.())
     const meta = {
       configuredReasoningSummary: configuredSummary !== null,
       defaultModeRequestUserInput: built.defaultModeRequestUserInput,
@@ -2924,6 +2924,10 @@ export class CodexConnection implements AgentConnection {
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  hasNativeSubagents(sessionId: string): boolean {
+    return this.descendantsOf(sessionId).some((id) => this.settledParents.has(id))
   }
 
   async closeSession(sessionId: string, options?: { keepSubagents?: boolean }): Promise<void> {

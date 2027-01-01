@@ -316,7 +316,8 @@ export interface SessionMcp {
   ): McpServer[]
   /** Whether this build has the bridge that takes an agent without MCP over HTTP there. */
   bridged?(): boolean
-  codexStdio?(sessionId: string): SessionOptions['codexStdio']
+  codexStdio?(sessionId: string): import('../mcp-router/codex-stdio').StdioAccess | undefined
+  revokeCodexStdio?(sessionId: string): void
   /**
    * Resolves the session's upfront direct MCP tool names (e.g. for Pi deferred-exposure sync
    * with `#4435` empty-memory deferring). Optional for tests and non-deferred hosts.
@@ -358,7 +359,7 @@ export interface SessionMcp {
    * The session left memory or its agent: its token ends. One that `stays` may open again, so for
    * an agent whose process keeps it open the token only reaches nothing until then.
    */
-  detached(sessionId: string, stays?: boolean): void
+  detached(sessionId: string, stays?: boolean, keepSubagents?: boolean): void
   /**
    * Whether the session's current Kettu HTTP MCP grant has received at least one authenticated
    * request from its agent; `null` when the session has no active own-server grant.
