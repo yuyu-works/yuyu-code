@@ -40,6 +40,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
   let fallbackImage: UIImage?
   let usingJpegFallback: Bool
   let cursor: RemoteDesktopCursorState
+  let cursorPicture: RemoteDesktopCursorImage.Picture?
   let cursorIncluded: Bool
   let localCursorEnabled: Bool
   let canControl: Bool
@@ -73,6 +74,7 @@ struct RemoteDesktopCanvasView: UIViewRepresentable {
       fallbackImage: fallbackImage,
       usingJpegFallback: usingJpegFallback,
       cursor: cursor,
+      cursorPicture: cursorPicture,
       cursorIncluded: cursorIncluded,
       localCursorEnabled: localCursorEnabled,
       canControl: canControl,
@@ -104,6 +106,7 @@ final class RemoteDesktopCanvasUIView: UIView {
   private var videoSize = CGSize(width: 1920, height: 1080)
   private var hasPicture = false
   private var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
+  private var cursorPicture: RemoteDesktopCursorImage.Picture?
   private var cursorIncluded = true
   private var localCursorEnabled = true
   private var canControl = false
@@ -248,6 +251,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     fallbackImage: UIImage?,
     usingJpegFallback: Bool,
     cursor: RemoteDesktopCursorState,
+    cursorPicture: RemoteDesktopCursorImage.Picture?,
     cursorIncluded: Bool,
     localCursorEnabled: Bool,
     canControl: Bool,
@@ -310,6 +314,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     fallbackImageView.isHidden = !(usingJpegFallback && fallbackImage != nil)
     if !hasPicture { confirmInstalledJPEG() }
     self.cursor = cursor
+    self.cursorPicture = cursorPicture
     self.cursorIncluded = cursorIncluded
     self.localCursorEnabled = localCursorEnabled
     self.pointerSpeed = pointerSpeed
@@ -407,12 +412,14 @@ final class RemoteDesktopCanvasUIView: UIView {
   private func updateCursorOverlay(layout: Bool = false) {
     if keyboardTop != nil { liftForKeyboard(layout: layout) }
     let videoBounds = videoContainer.bounds
-    guard hasPicture, videoBounds.width > 0, videoBounds.height > 0,
+    guard hasPicture, stream.hasCurrentPicture, videoBounds.width > 0, videoBounds.height > 0,
+      !stream.cursorImages.enabled || (cursor.visible && !cursorIncluded),
       let cursor = stream.pointer.overlay(
         for: self.cursor, included: cursorIncluded, in: pointerContext, localCursorEnabled: localCursorEnabled,
         touchSteering: touchMode == .trackpad || showsMouseKeys)
     else {
       cursorPin.isHidden = true
+      cursorPin.clearImage()
       return
     }
     cursorPin.isHidden = false
@@ -423,6 +430,7 @@ final class RemoteDesktopCanvasUIView: UIView {
     )
     cursorPin.configure(
       shape: cursor.shape,
+      picture: cursorPicture,
       dragging: isTrackpadDragging || stream.holdsMouseKey,
       modifiersActive: hasStickyModifiers,
       readOnly: !canControl,
@@ -953,6 +961,7 @@ private final class RemoteDesktopSurfaceGesture: UIGestureRecognizer {
 /// Crisp high-contrast local cursor overlay rendered at the projected trackpad hotspot so pointer
 /// movement has zero perceived network latency even over cellular relays.
 private final class RemoteDesktopCursorOverlayView: UIView {
+  private let pictureLayer = CALayer()
   private let edgeLayer = CAShapeLayer()
   private let inkLayer = CAShapeLayer()
   private let ringLayer = CAShapeLayer()
@@ -978,27 +987,48 @@ private final class RemoteDesktopCursorOverlayView: UIView {
       shape.lineCap = .round
       layer.addSublayer(shape)
     }
+    layer.addSublayer(pictureLayer)
     draw(pointer)
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  func clearImage() {
+    pictureLayer.contents = nil
+  }
+
   func configure(
     shape: RemoteDesktopCursorState.Shape,
+    picture: RemoteDesktopCursorImage.Picture?,
     dragging: Bool,
     modifiersActive: Bool,
     readOnly: Bool,
     scale: Double
   ) {
     let factor = RemoteDesktopCursorMetrics.clamp(scale)
-    if currentShape != shape || currentScale != factor {
+    let changed = currentShape != shape || currentScale != factor
+    if changed {
       currentShape = shape
       currentScale = factor
       pointer = RemoteDesktopPointer(shape)
       draw(pointer)
     }
-    alpha = readOnly ? 0.55 : 1.0
+    if changed || edgeLayer.isHidden != (picture != nil) || (pictureLayer.contents as AnyObject?) !== picture?.bitmap {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      edgeLayer.isHidden = picture != nil
+      inkLayer.isHidden = picture != nil
+      pictureLayer.contents = picture?.bitmap
+      if let picture {
+        pictureLayer.frame = CGRect(
+          x: pointer.hotspot.x * factor - picture.hotspot.x,
+          y: pointer.hotspot.y * factor - picture.hotspot.y,
+          width: picture.size.width, height: picture.size.height)
+      }
+      CATransaction.commit()
+    }
+    alpha = readOnly && picture == nil ? 0.55 : 1.0
     if dragging || modifiersActive {
       ringLayer.isHidden = false
       let ringColor = dragging ? UIColor(Palette.switchOn) : UIColor(Palette.paneYou)

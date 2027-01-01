@@ -507,12 +507,14 @@ public struct RemoteDesktopCursorState: Codable, Hashable, Sendable {
   public var y: Double
   public var visible: Bool
   public var shape: Shape
+  public var image: String?
 
-  public init(x: Double, y: Double, visible: Bool = true, shape: Shape = .arrow) {
+  public init(x: Double, y: Double, visible: Bool = true, shape: Shape = .arrow, image: String? = nil) {
     self.x = Self.clampUnit(x)
     self.y = Self.clampUnit(y)
     self.visible = visible
     self.shape = shape
+    self.image = image
   }
 
   public init(from decoder: any Decoder) throws {
@@ -521,6 +523,7 @@ public struct RemoteDesktopCursorState: Codable, Hashable, Sendable {
     y = Self.clampUnit(try container.decodeIfPresent(Double.self, forKey: .y) ?? 0.5)
     visible = try container.decodeIfPresent(Bool.self, forKey: .visible) ?? true
     shape = try container.decodeIfPresent(Shape.self, forKey: .shape) ?? .arrow
+    image = RemoteDesktopCursorImage.identifier(try? container.decode(JSONValue.self, forKey: .image))
   }
 
   /// Whether the phone draws the pointer over the picture. `steering` is true where a finger moves it
@@ -1538,10 +1541,12 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
       return .applied
     }
 
+    // Appearance is current even when a predicted position wins over a delayed echo.
+    cursor.shape = remote.shape
+    cursor.visible = remote.visible
+    cursor.image = remote.image
     // Never pull the cursor backwards while a finger is actively dragging on the trackpad.
     if isInteracting {
-      cursor.shape = remote.shape
-      cursor.visible = remote.visible
       pendingRemoteReconciliation = nil
       return .suppressed
     }
@@ -1552,8 +1557,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     if let lastInput = lastLocalInputTime, now.isFinite {
       let elapsed = now - lastInput
       if elapsed >= 0 && elapsed < holdOff {
-        cursor.shape = remote.shape
-        cursor.visible = remote.visible
         if distToLocal <= Self.convergenceTolerance {
           // The pointer may only have passed here on its way out and back, with later echoes of that way
           // still to come. A click that does not wait must not go to one of those, so keep settling.
@@ -1573,8 +1576,6 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     // Ignore shape-only or quantization echoes near the already-converged local cursor.
     let hostMoved = previousHostPos.map { hypot(remote.x - $0.x, remote.y - $0.y) } ?? .infinity
     if distToLocal <= Self.convergenceTolerance && hostMoved <= Self.convergenceTolerance {
-      cursor.shape = remote.shape
-      cursor.visible = remote.visible
       return .suppressed
     }
 

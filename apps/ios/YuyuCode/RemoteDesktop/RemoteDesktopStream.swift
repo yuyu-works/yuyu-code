@@ -134,6 +134,7 @@ final class RemoteDesktopStream {
   private(set) var activeController: RemoteDesktopControllerInfo?
   private(set) var agentOperator: RemoteDesktopAgentOperator?
   private(set) var cursor = RemoteDesktopCursorState(x: 0.5, y: 0.5, visible: true, shape: .arrow)
+  let cursorImages = RemoteDesktopCursorImages()
   private(set) var cursorIncluded = true
   private(set) var localCursorEnabled = RemoteDesktopPointerPreference.current()
   private(set) var hardwareEncoded = false
@@ -1638,6 +1639,7 @@ final class RemoteDesktopStream {
       hardwareEncoded = readyHardware
       activeController = controller
       agentOperator = operatorInfo
+      cursorImages.ready(readyViewerId, capabilities: capabilities)
       countsClicks = capabilities.countsClicks
       privacyTask?.cancel()
       privacy.ready(capabilities)
@@ -1665,6 +1667,9 @@ final class RemoteDesktopStream {
         control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros(),
         legacyVideo: binarySession?.legacyVideo == true)
       applyDisplaysUpdate(update)
+
+    case .cursorImage(let image):
+      cursorImages.add(image)
 
     case .cursorState(let nextCursor):
       handleHostCursorState(nextCursor)
@@ -2370,6 +2375,7 @@ final class RemoteDesktopStream {
   }
 
   private func closeBinarySession() {
+    cursorImages.reset()
     clipboard.bind(nil)
     sound?.update(session: nil)
     claim.left(binarySession?.viewerToReplace)
@@ -2590,14 +2596,8 @@ final class RemoteDesktopStream {
 
   private func handleHostCursorState(_ nextCursor: RemoteDesktopCursorState) {
     let outcome = cursorSync.receiveHostCursor(
-      nextCursor,
-      at: Self.monotonicSeconds(),
-      rttMs: displayRttMs,
-      canControl: canControl
-    )
-    if cursor != cursorSync.cursor {
-      cursor = cursorSync.cursor
-    }
+      nextCursor, at: Self.monotonicSeconds(), rttMs: displayRttMs, canControl: canControl)
+    if cursor != cursorSync.cursor { cursor = cursorSync.cursor }
     switch outcome {
     case .applied, .suppressed:
       cursorReconcileTask?.cancel()
@@ -2629,9 +2629,7 @@ final class RemoteDesktopStream {
     cursorReconcileTask = nil
     cursorSync.resetForDisplayChange()
     pointer.fingers.endRow()
-    if cursor != cursorSync.cursor {
-      cursor = cursorSync.cursor
-    }
+    if cursor != cursorSync.cursor { cursor = cursorSync.cursor }
   }
 
   private func releaseLocalCursorControl() {

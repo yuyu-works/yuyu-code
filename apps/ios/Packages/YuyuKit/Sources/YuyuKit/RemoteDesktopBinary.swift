@@ -390,6 +390,7 @@ public struct RemoteDesktopControlDecoder: Sendable {
       guard let decoded = try? JSONValue(parsing: body), case .object = decoded else {
         throw RemoteDesktopBinaryError.invalidControlJSON
       }
+      if length > RemoteDesktopCursorImage.limit && decoded["type"] == "cursor.image" { continue }
       messages.append(decoded)
     }
 
@@ -489,6 +490,7 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
   )
   case displaysChanged(displays: [RemoteDesktopDisplay], activeDisplayIndex: Int)
   case cursorState(RemoteDesktopCursorState)
+  case cursorImage(RemoteDesktopCursorImage)
   case modeChanged(viewerId: String, mode: RemoteDesktopMode, activeController: RemoteDesktopControllerInfo?)
   case privacyChanged(RemoteDesktopPrivacy.State, removable: Bool)
   case notice(code: RemoteDesktopNoticeCode, rawCode: String, message: String, afterSeq: Int? = nil)
@@ -552,11 +554,16 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
       let activeDisplayIndex = obj["activeDisplayIndex"]?.intValue ?? 0
       self = .displaysChanged(displays: displays, activeDisplayIndex: activeDisplayIndex)
 
+    case "cursor.image":
+      guard let image = RemoteDesktopCursorImage(obj) else { return nil }
+      self = .cursorImage(image)
+
     case "cursor.state":
       guard let x = obj["x"]?.numberValue, let y = obj["y"]?.numberValue else { return nil }
       let visible = obj["visible"]?.boolValue ?? true
       let shape = obj["shape"]?.stringValue.flatMap(RemoteDesktopCursorState.Shape.init(rawValue:)) ?? .arrow
-      self = .cursorState(RemoteDesktopCursorState(x: x, y: y, visible: visible, shape: shape))
+      self = .cursorState(.init(x: x, y: y, visible: visible, shape: shape,
+        image: RemoteDesktopCursorImage.identifier(obj["image"])))
 
     case "mode.changed":
       guard let viewerId = obj["viewerId"]?.stringValue,
@@ -1657,6 +1664,7 @@ public final class RemoteDesktopBinarySession: Sendable {
 
   private func readControlLoop(_ stream: MuxStream, of path: RDViewerDial.Path, media: RDMediaSession?) async {
     var decoder = RemoteDesktopControlDecoder()
+    var cursorImages = false
     for await event in stream.events {
       if isClosed { return }
       switch event {
@@ -1664,8 +1672,10 @@ public final class RemoteDesktopBinarySession: Sendable {
         stream.consume(chunk.count)
         guard let messages = try? decoder.push(chunk) else { continue }
         for json in messages {
+          if !cursorImages && json["type"] == "cursor.image" { continue }
           guard let msg = RemoteDesktopHostToViewerControl(json: json) else { continue }
           if case .sessionReady(let id, let mode, _, _, _, _, _, _, _, _, let shares, let capabilities) = msg {
+            cursorImages = id == path.viewerId && capabilities.names.contains("cursor.image")
             state.withLock { state in
               guard state.viewer?.path.viewerId == path.viewerId else { return }
               state.viewer?.images = id == path.viewerId && shares && capabilities.names.contains("clipboard.image")
@@ -1867,6 +1877,7 @@ public final class RemoteDesktopBinarySession: Sendable {
       "viewerId": .string(viewerId),
       "mode": .string(params.mode.rawValue),
       "mapPrimaryModifier": .bool(params.mapPrimaryModifier),
+      "cursorImages": true,
     ]
     if params.takeOver { meta["takeOver"] = .bool(true) }
     if let replaces = params.replaces { meta["replaces"] = .string(replaces) }

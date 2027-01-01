@@ -167,6 +167,7 @@ struct RemoteDesktopView: View {
         fallbackImage: stream.fallbackImage,
         usingJpegFallback: stream.usingJpegFallback,
         cursor: stream.cursor,
+        cursorPicture: stream.cursorImages.picture(for: stream.cursor),
         cursorIncluded: stream.cursorIncluded,
         localCursorEnabled: stream.localCursorEnabled,
         canControl: stream.canControl,
