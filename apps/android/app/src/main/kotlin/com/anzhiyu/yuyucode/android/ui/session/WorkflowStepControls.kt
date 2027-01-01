@@ -49,7 +49,7 @@ internal fun WorkflowStepControls(
         ) return false
         val task = computer.tasks.singleOrNull { it.id == tray.taskId } ?: return false
         val ref = thread.summary?.task ?: host.sessionSummary(shown.sessionId)?.task
-        val now = resolveWorkflowStepBar(task, host.id, shown.sessionId, ref, currentView(), isTurnRunning = thread.isRunning)
+        val now = resolveWorkflowStepBar(task, host.id, shown.hostId, shown.sessionId, ref, currentView(), isTurnRunning = thread.isRunning)
             ?: return false
         return shown.sameTarget(now) && now.tray.originSessionId == tray.originSessionId
     }

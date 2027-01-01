@@ -500,7 +500,7 @@ class WorkflowTaskRecoveryTest {
         val held = json.replace("\"sessionId\":", "\"heldByUser\":\"stopped\",\"sessionId\":")
         val ref = SessionTaskRef("task-1", "backend", "r2")
         val view = HostClient(FixtureChannel().respondJson("tasks.get", held)).task("task-1")
-        val shown = resolveWorkflowStepBar(view.summary, "home", "sess-backend-r2", ref, view)!!
+        val shown = resolveWorkflowStepBar(view.summary, "home", "home", "sess-backend-r2", ref, view)!!
         assertEquals(WorkflowStepTrayKind.HELD_STOPPED, shown.tray.kind)
         val actions = WorkflowStepActions()
         val channel = FixtureChannel().respondJson("tasks.get", held).respondJson("tasks.retry", json)
@@ -537,6 +537,173 @@ class WorkflowTaskRecoveryTest {
         channel.respondJson("tasks.cancel", taskViewJson("cancelled", "stopped"))
         actions.send(client, shown, true, { true }, { error("stop does not resume") }, client::cancelTask)
         assertEquals("tasks.cancel", channel.lastRequest?.method)
+    }
+
+    @Test
+    fun remoteStepPromptRecognizesTaskAndWorkerHostsAndRejectsOtherHostsOrStaleRounds() {
+        val remoteStep = TaskStepSummary(
+            id = "backend",
+            name = "Backend API",
+            state = StepState.WAITING,
+            rounds = 2,
+            agentId = "codex",
+            sessionId = "sess-b-r2",
+            hostId = "host-b",
+            heldByUser = HeldByUser.TALKING,
+            roundSessions = listOf(
+                StepRoundSessionRef(roundId = "r1", n = 1, sessionId = "sess-b-r1", agentId = "codex", hostId = "host-b"),
+                StepRoundSessionRef(roundId = "r2", n = 2, sessionId = "sess-b-r2", agentId = "codex", hostId = "host-b"),
+            ),
+            startedAt = 2_100.0,
+        )
+        val task = sampleSummary(steps = listOf(remoteStep))
+        val round = RoundView(
+            id = "r2",
+            stepId = "backend",
+            n = 2,
+            state = RoundState.WORKING,
+            sessionId = "sess-b-r2",
+            hostId = "host-b",
+            heldByUser = HeldByUser.TALKING,
+        )
+        val view = sampleView(task, rounds = listOf(round))
+
+        fun prompt(
+            summary: TaskSummary = task,
+            detail: TaskView? = null,
+            taskHostId: String = "host-a",
+            sessionHostId: String = "host-b",
+            sessionId: String = "sess-b-r2",
+            online: Boolean = true,
+            running: Boolean = false,
+            dismissed: Boolean = false,
+        ) = resolveWorkflowStepPrompt(
+            summary = summary,
+            view = detail,
+            taskHostId = taskHostId,
+            sessionHostId = sessionHostId,
+            sessionId = sessionId,
+            ref = null,
+            isOnline = online,
+            isTurnRunning = running,
+            stoppedDismissed = dismissed,
+            hostVersion = "0.2.19",
+        )
+
+        val bar = prompt() as WorkflowStepBar
+        assertEquals("host-b", bar.hostId)
+        assertEquals("host-a", bar.taskHostId)
+        assertEquals("sess-b-r2", bar.sessionId)
+        assertEquals("r2", bar.roundId)
+        assertEquals(WorkflowStepTrayKind.HELD_TALKING, bar.tray.kind)
+        assertTrue(bar.matches(view))
+        assertFalse(bar.sameTarget(bar.copy(taskHostId = "host-x")))
+        assertFalse(bar.matches(sampleView(task, rounds = listOf(round.copy(hostId = null)))))
+        assertFalse(bar.matches(sampleView(task, rounds = listOf(round.copy(hostId = "host-c")))))
+
+        // Same session ID on a third computer (host-c) never matches.
+        assertNull(prompt(sessionHostId = "host-c"))
+        assertNull(prompt(detail = view, sessionHostId = "host-c"))
+
+        // Previous round session after the step moved on never matches.
+        assertNull(prompt(sessionId = "sess-b-r1"))
+        assertNull(prompt(detail = view, sessionId = "sess-b-r1"))
+
+        // Archived or finished workflows never show a bar.
+        assertNull(prompt(summary = task.copy(archivedAt = 4_000.0)))
+        assertNull(prompt(summary = task.copy(status = TaskStatus.DONE)))
+
+        // Cancelled task on host-a yields the stopped recovery card on host-b.
+        val cancelled = task.copy(status = TaskStatus.CANCELLED)
+        val stoppedView = sampleView(cancelled, rounds = listOf(round.copy(state = RoundState.STOPPED, heldByUser = null)))
+        val card = prompt(summary = cancelled, detail = stoppedView) as WorkflowTaskInterruption
+        assertEquals(WorkflowInterruptionKind.CANCELLED, card.kind)
+        assertEquals("host-b", card.stepHostId)
+        assertEquals("sess-b-r2", card.stepSessionId)
+        assertEquals(WorkflowContinueAction.RETRIGGER_STEP, card.continueAction)
+    }
+
+    @Test
+    fun remoteStepTaskPrefersRunningThenNewestUpdatedAtAndChecksLatestRound() {
+        fun remoteTask(
+            id: String,
+            status: TaskStatus = TaskStatus.RUNNING,
+            updatedAt: Double = 3_000.0,
+            archivedAt: Double? = null,
+            stepHostId: String? = "host-b",
+            stepSessionId: String = "sess-b",
+            rounds: Int = 2,
+            roundSessions: List<StepRoundSessionRef>? = listOf(
+                StepRoundSessionRef(roundId = "r1", n = 1, sessionId = "sess-old", hostId = "host-b"),
+                StepRoundSessionRef(roundId = "r2", n = 2, sessionId = stepSessionId, hostId = stepHostId),
+            ),
+        ): TaskSummary = sampleSummary(
+            status = status,
+            archivedAt = archivedAt,
+            steps = listOf(
+                TaskStepSummary(
+                    id = "backend",
+                    name = "Backend API",
+                    state = StepState.WAITING,
+                    rounds = rounds,
+                    sessionId = stepSessionId,
+                    hostId = stepHostId,
+                    roundSessions = roundSessions,
+                ),
+            ),
+        ).copy(id = id, updatedAt = updatedAt)
+
+        // Excludes archived, finished, local (null hostId), other worker host, and non-latest round.
+        assertNull(remoteStepTask(listOf(remoteTask("arch", archivedAt = 5_000.0)), "host-b", "sess-b"))
+        assertNull(remoteStepTask(listOf(remoteTask("done", status = TaskStatus.DONE)), "host-b", "sess-b"))
+        assertNull(remoteStepTask(listOf(remoteTask("dropped", status = TaskStatus.DROPPED)), "host-b", "sess-b"))
+        assertNull(remoteStepTask(listOf(remoteTask("local", stepHostId = null)), "host-b", "sess-b"))
+        assertNull(remoteStepTask(listOf(remoteTask("other-worker", stepHostId = "host-c")), "host-b", "sess-b"))
+        assertNull(remoteStepTask(listOf(remoteTask("old-round")), "host-b", "sess-old"))
+        assertNull(
+            remoteStepTask(
+                listOf(
+                    remoteTask(
+                        id = "stale-rounds",
+                        rounds = 3,
+                        roundSessions = listOf(
+                            StepRoundSessionRef(roundId = "r2", n = 2, sessionId = "sess-b", hostId = "host-b"),
+                        ),
+                    ),
+                ),
+                "host-b",
+                "sess-b",
+            ),
+        )
+        assertNull(
+            remoteStepTask(
+                listOf(
+                    remoteTask(
+                        id = "moved-latest",
+                        rounds = 2,
+                        roundSessions = listOf(
+                            StepRoundSessionRef(roundId = "r1", n = 1, sessionId = "sess-b", hostId = "host-b"),
+                            StepRoundSessionRef(roundId = "r2", n = 2, sessionId = "sess-b-next", hostId = "host-b"),
+                        ),
+                    ),
+                ),
+                "host-b",
+                "sess-b",
+            ),
+        )
+
+        // Without roundSessions, matching step hostId + sessionId succeeds.
+        val noRoundSessions = remoteTask("no-rs", roundSessions = null)
+        assertEquals("no-rs", remoteStepTask(listOf(noRoundSessions), "host-b", "sess-b")?.id)
+
+        // Running beats newer cancelled; among equal status, newest updatedAt wins.
+        val newerCancelled = remoteTask("cancelled-new", status = TaskStatus.CANCELLED, updatedAt = 9_000.0)
+        val olderRunning = remoteTask("running-old", status = TaskStatus.RUNNING, updatedAt = 2_000.0)
+        val newerRunning = remoteTask("running-new", status = TaskStatus.RUNNING, updatedAt = 5_000.0)
+        val olderCancelled = remoteTask("cancelled-old", status = TaskStatus.CANCELLED, updatedAt = 4_000.0)
+        assertEquals("running-old", remoteStepTask(listOf(newerCancelled, olderRunning), "host-b", "sess-b")?.id)
+        assertEquals("running-new", remoteStepTask(listOf(olderRunning, newerRunning, newerCancelled), "host-b", "sess-b")?.id)
+        assertEquals("cancelled-new", remoteStepTask(listOf(olderCancelled, newerCancelled), "host-b", "sess-b")?.id)
     }
 
     @Test
