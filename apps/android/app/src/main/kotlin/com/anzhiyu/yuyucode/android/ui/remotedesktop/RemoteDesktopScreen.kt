@@ -1163,23 +1163,51 @@ private fun Banners(
             )
         }
 
-        val notice = session.bannerMessage
-        if (notice != null) AmberBanner(
-            icon = YuyuIcon.Alert,
-            text = notice,
-            onDismiss = onDismissNotice.takeUnless { session.noticeCode == "screen_locked" && session.coverPicture },
-        )
+        NoticeBanner(session, onDismissNotice)
     }
 }
 
+/** The computer's notice. A missing permission's is short here, so it opens what the card says. */
 @Composable
-private fun AmberBanner(icon: YuyuIcon, text: String, onDismiss: (() -> Unit)? = null) {
+internal fun NoticeBanner(session: RemoteDesktopSessionUiState, onDismiss: () -> Unit) {
+    val notice = session.bannerMessage ?: return
+    val opens = session.noticeCode == "permission_lost"
+    var open by remember(opens) { mutableStateOf(false) }
+    AmberBanner(
+        icon = YuyuIcon.Alert,
+        text = notice,
+        onClick = if (opens) ({ open = true }) else null,
+        onDismiss = onDismiss.takeUnless { session.noticeCode == "screen_locked" && session.coverPicture },
+    )
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        text = {
+            Text(
+                text = RemoteDesktopFailure.PermissionsMissing.localizedMessage(),
+                style = YuyuType.body,
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { open = false }) { Text(YuyuStrings.t("OK"), color = Palette.colors.control) }
+        },
+    )
+}
+
+@Composable
+private fun AmberBanner(
+    icon: YuyuIcon,
+    text: String,
+    onClick: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(AmberBannerBg)
             .border(0.75.dp, AmberBannerBorder, RoundedCornerShape(14.dp))
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
