@@ -115,8 +115,13 @@ struct HomeNodeRow: View {
           .dustAnchor(key: DustKey.task(hostId: host.id, taskId: task.id), background: Palette.app)
       }
     }
-    .homeCardInsets()
+    .homeCardInsets(bottom: 0)
     .homeListRow()
+
+    // Reserve the card gap outside the swipe cell so iOS centers swipe actions and their hit areas on the card.
+    Color.clear.frame(height: 8)
+      .allowsHitTesting(false).selectionDisabled().accessibilityHidden(true)
+      .homeListRow()
   }
 
   @ViewBuilder private var label: some View {
@@ -163,10 +168,12 @@ struct HomeNodeRow: View {
     return VStack(spacing: 0) {
       HomeCardLabel(
         mark: node.cardMark(in: app), title: muted ? Text("\(name) \(Image(icon: .bellOff))") : name,
-        detail: status.line(replacing: childStatus, context: [
-          pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
-          computer.map { Text(verbatim: $0) },
-        ]), end: status.end, unread: expanded ? status.unread : node.core.hasUnread,
+        detail: status.line(
+          replacing: childStatus,
+          context: [
+            pinned ? (node.scratch ? Text("No project") : Text(verbatim: host.projectName(node.projectPath))) : nil,
+            computer.map { Text(verbatim: $0) },
+          ]), end: status.end, unread: expanded ? status.unread : node.core.hasUnread,
         tag: tag,
         open: { app.open(SessionRef(hostId: host.id, sessionId: summary.id), regular: regular) }
       )
