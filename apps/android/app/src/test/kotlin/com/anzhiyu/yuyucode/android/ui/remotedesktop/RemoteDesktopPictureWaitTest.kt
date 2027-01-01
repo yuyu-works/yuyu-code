@@ -710,7 +710,44 @@ class RemoteDesktopPictureWaitTest {
         }
     }
 
-    private enum class AfterPermission { NOTHING, LOCK, EMPTY_LIST, SLEEP }
+    @Test
+    fun aPermissionReportOnALockPictureStillAsksForANewerCapture() = runTest {
+        live { h, session ->
+            notify(h, "screen_locked", afterSeq = 0L)
+            renderVideo(session)
+            val state = h.controller.uiState
+            assertTrue(state.value.hostWait.locked)
+            assertTrue(state.value.hasCurrentPicture)
+            val before = session.requests()
+            notify(h, "permission_lost")
+            assertFalse(state.value.canControl)
+            assertEquals(before + 1, session.requests())
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 3u)
+            assertTrue(state.value.canControl)
+            assertTrue(state.value.hostWait.locked)
+        }
+    }
+
+    @Test
+    fun aNewCaptureAfterAClockRestartOrDroppedFramesRestoresControl() = runTest {
+        for (restarted in listOf(true, false)) live { h, session ->
+            val state = h.controller.uiState
+            sendVideoPacket(session, RemoteDesktopFrameKind.CONFIG, 1u)
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 2u, capturedUs = 60_000_000L)
+            advanceTimeBy(500)
+            notify(h, "permission_lost")
+            sendVideoPacket(session, RemoteDesktopFrameKind.DELTA, 3u, capturedUs = 60_480_000L)
+            assertFalse(state.value.canControl)
+            advanceTimeBy(1_500)
+            runCurrent()
+            assertEquals(2, session.requests())
+            sendVideoPacket(session, RemoteDesktopFrameKind.KEY, 12u, capturedUs = if (restarted) 1L else 62_000_000L)
+            assertTrue(state.value.canControl)
+            assertFalse(state.value.permissionLost)
+        }
+    }
+
+    private enum class AfterPermission { NOTHING, LOCK, EMPTY_LIST, SLEEP, MISSING, CAPTURE }
 
     @Test
     fun aMissingPermissionStaysTheReasonThroughLocksAndMissingDisplaysWithRetryAtHand() = runTest {
@@ -732,6 +769,8 @@ class RemoteDesktopPictureWaitTest {
                 AfterPermission.LOCK -> notify(h, "screen_locked", afterSeq = boundary)
                 AfterPermission.EMPTY_LIST -> list(false)
                 AfterPermission.SLEEP -> notify(h, "display_asleep")
+                AfterPermission.MISSING -> notify(h, "no_active_display")
+                AfterPermission.CAPTURE -> notify(h, "capture_failed")
             }
             if (next != AfterPermission.NOTHING) {
                 // These waits have no end of their own, so the card stays.
@@ -742,16 +781,14 @@ class RemoteDesktopPictureWaitTest {
                 assertTrue(state.value.showPictureRetry)
                 assertNull(state.value.lockPictureHint)
                 assertFalse(state.value.canWake(false))
-                assertEquals(
-                    if (next == AfterPermission.SLEEP) "display_asleep" else "permission_lost",
-                    state.value.pictureNotice,
-                )
+                assertEquals("permission_lost", state.value.pictureNotice, next.name)
+                if (state.value.hostWait.display != null) assertNull(state.value.bannerMessage)
             }
             when (next) {
                 AfterPermission.NOTHING -> Unit
                 AfterPermission.LOCK -> notify(h, "screen_unlocked")
                 AfterPermission.EMPTY_LIST -> list(true)
-                AfterPermission.SLEEP -> notify(h, "display_ready")
+                AfterPermission.SLEEP, AfterPermission.MISSING, AfterPermission.CAPTURE -> notify(h, "display_ready")
             }
             advanceTimeBy(14_999)
             runCurrent()

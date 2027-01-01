@@ -250,10 +250,12 @@ internal data class RemoteDesktopSessionUiState(
         get() = phase is Phase.Live && !hasCurrentPicture
 
     val pictureNotice: String?
-        get() = hostWait.display ?: "permission_lost".takeIf { waitingForPicture && permissionLost }
+        get() = if (waitingForPicture && permissionLost) "permission_lost" else hostWait.display
 
     val bannerMessage: String?
-        get() = noticeMessage?.takeIf { it.isNotBlank() && isActiveSession && noticeCode != pictureNotice }?.let {
+        get() = noticeMessage?.takeIf {
+            it.isNotBlank() && isActiveSession && noticeCode != pictureNotice && noticeCode != hostWait.display
+        }?.let {
             // The banner is over the picture. Where to turn the permission on is for the card to say.
             if (noticeCode == "permission_lost") YuyuStrings.t("Screen recording or control permission was revoked") else it
         }
@@ -267,7 +269,7 @@ internal data class RemoteDesktopSessionUiState(
         get() = waitingForPicture && (noticeCode != "screen_locked" || pictureNotice != null)
 
     val showPictureRetry: Boolean
-        get() = showPictureCard && (pictureNotice != "display_asleep" || wake.showRetry || permissionLost)
+        get() = showPictureCard && (pictureNotice != "display_asleep" || wake.showRetry)
 
     val waitingForLockPicture: Boolean
         get() = waitingForPicture && hostWait.locked && hostWait.display == null && activeDisplayIndex >= 0
