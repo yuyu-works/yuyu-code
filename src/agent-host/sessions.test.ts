@@ -12187,6 +12187,7 @@ describe('Codex subagent requests on reopen', () => {
     const { sessions } = manager(
       {},
       {
+        dataDir: await mkdtemp(path.join(dir, 'codex-')),
         threads: options.threads,
         timings: { unloadSubagentMs: 1, ...options.timings },
         agents: {
@@ -12832,6 +12833,41 @@ describe('Codex subagent requests on reopen', () => {
       expect(replies.filter((id) => id === first.id)).toHaveLength(when === 'withdraw' ? 0 : 1)
       expect(served.size).toBe(0)
       expect(notices).toEqual([])
+    },
+  )
+
+  it.each([
+    ['threads', 32],
+    ['updates', 2_000],
+  ] as const)(
+    'uses the last queue slot for a child approval and declines overflow immediately (%s)',
+    async (kind, limit) => {
+      for (const full of [false, true]) {
+        const f = await unloaded()
+        const { server, notices, served, replies } = f
+        f.announce('worker')
+        await vi.waitFor(() => expect(f.load).toHaveBeenCalledTimes(1))
+        for (let i = 0; i < (full ? limit : limit - 1); i++) {
+          const threadId = kind === 'threads' ? `other-${i}` : 'worker'
+          server.notify('thread/name/updated', { threadId, threadName: null })
+        }
+        const req = server.request(method, ask('worker'))
+        await f.unknown()
+        const waiting = served.has(req.id)
+        f.read.resolve(stored)
+        expect(waiting).toBe(!full)
+        expect(notices).toEqual([])
+        if (full) expect(await req.answer).toEqual({ decision: 'decline' })
+        await vi.waitFor(() => expect(f.order()).toContain('u:old'))
+        if (!full) {
+          await vi.waitFor(() => expect(notices).toHaveLength(1))
+          await f.sessions.respond(f.sid, notices[0]!, { optionId: 'allow_once' })
+          expect(await req.answer).toEqual({ decision: 'accept' })
+        }
+        expect(notices).toHaveLength(full ? 0 : 1)
+        expect(replies.filter((id) => id === req.id)).toHaveLength(1)
+        expect(served.size).toBe(0)
+      }
     },
   )
 

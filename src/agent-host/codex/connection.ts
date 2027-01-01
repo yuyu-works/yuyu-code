@@ -3680,11 +3680,11 @@ export class CodexConnection implements AgentConnection {
     else this.hooks.ignored(threadId, `notification ${method}`)
   }
 
-  private enqueuePending(threadId: string, item: PendingItem): void {
-    if (this.isClosed) return
+  private enqueuePending(threadId: string, item: PendingItem): boolean {
+    if (this.isClosed) return false
     if (this.unregistered.has(threadId)) {
       this.hooks.ignored(threadId, 'update for a session Kettu closed')
-      return
+      return false
     }
     const now = Date.now()
     for (const [id, entry] of this.pending) {
@@ -3697,12 +3697,14 @@ export class CodexConnection implements AgentConnection {
     if (!entry) {
       if (this.pending.size >= PENDING_THREADS) {
         this.hooks.ignored(threadId, 'update for an unknown session')
-        return
+        return false
       }
       entry = { at: now, items: [] }
       this.pending.set(threadId, entry)
     }
-    if (entry.items.length < PENDING_UPDATES) entry.items.push(item)
+    if (entry.items.length >= PENDING_UPDATES) return false
+    entry.items.push(item)
+    return true
   }
 
   private deliver(threadId: string, delivery: Delivery): void {
@@ -4659,8 +4661,9 @@ export class CodexConnection implements AgentConnection {
         if (parentKey && this.parents.get(key) !== parentKey) return stop()
         if (this.targets.get(root) !== owner || this.topOf(key) !== root) return stop()
         if (!target && !timer && parent?.readingSubagent?.(key)) {
+          if (!this.enqueuePending(key, run)) return stop()
           timer = setTimeout(stop, 2500)
-          return this.enqueuePending(key, run)
+          return
         }
         if (target && parentKey && (timer || held)) {
           const { origin, parentId, acpSessionId } = target.context().thread.session
