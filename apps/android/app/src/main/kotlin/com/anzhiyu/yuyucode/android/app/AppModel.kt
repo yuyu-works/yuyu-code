@@ -124,6 +124,7 @@ import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
 import com.anzhiyu.yuyucode.android.widget.WidgetSessionsSnapshot
 import com.anzhiyu.yuyucode.android.widget.WidgetSnapshotStore
 import com.anzhiyu.yuyucode.android.widget.buildWidgetPlanHostInput
+import com.anzhiyu.yuyucode.android.ui.bots.BotRenameStore
 import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
 import com.anzhiyu.yuyucode.android.ui.newsession.AndroidNewSessionAttachmentStorage
 import com.anzhiyu.yuyucode.android.ui.session.ThreadMediaCache
@@ -422,6 +423,7 @@ class AppModel(val context: Context) {
         isHostOnline = { hostId -> hostModels[hostId]?.isOnline == true },
         saveState = { key, state -> saveGenUiDraftState(key, state) },
     )
+    internal val botRename = BotRenameStore()
     private val prefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
         .also(ReadingStore::bind)
     internal val newSessionWorkspaces = NewSessionWorkspaces(
@@ -1924,6 +1926,7 @@ class AppModel(val context: Context) {
         } else {
             previousScope.clearRoutineDrafts()
             genUiDrafts.clearAll()
+            botRename.clearAll()
         }
         notifications.retainTypedAnswers(emptySet())
         previousScope.account.endVoice()
@@ -2088,6 +2091,7 @@ class AppModel(val context: Context) {
                 genUiDrafts.removeHost(id)
             }
             hostModels.remove(id)?.let {
+                botRename.clearHost(it)
                 it.stopSavingCache()
                 it.stop()
             }
@@ -3500,11 +3504,13 @@ class AppModel(val context: Context) {
         subscriptionAlerts?.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
         genUiDrafts.removeHost(hostId)
+        hostModels[hostId]?.let(botRename::clearHost)
     }
 
     /** Clears pending shares targeting a deleted or migrated Bot. */
     fun onHostBotRemoved(hostId: String, botId: String) {
         pendingBotShareDispatcher.removeBot(hostId, botId)
+        hostModels[hostId]?.let { botRename.clearBot(it, botId) }
     }
 
     /** Prunes pending shares for Bots no longer present after a full Bot sync. */
@@ -4551,6 +4557,7 @@ class AppModel(val context: Context) {
         clearLiveUpdateStateForHost(hostId)
         notifications.removeHost(hostId)
         hostModels.remove(hostId)?.let {
+            botRename.clearHost(it)
             it.stopSavingCache()
             it.stopSavingDrafts()
             it.stop()
