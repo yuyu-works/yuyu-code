@@ -27,7 +27,7 @@ export struct WorkflowStopDialog {
   @State private found: string = '';
   @State private stopping: boolean = false;
   private gone: boolean = false;
-  canStop?: () => boolean;
+  canStop?: (view?: TaskViewSummary) => boolean;
   onClose: () => void = () => {};
   /** Back to the conversation. Asked from there, closing this is all it takes. */
   onReturn: (sourceId: string) => void = () => {};
@@ -87,10 +87,16 @@ export struct WorkflowStopDialog {
     }
     this.stopping = true;
     try {
+      const allowed = this.canStop ? await this.store.checkStepHold(task.hostId, task.id, this.canStop) : undefined;
+      if (this.gone) return;
+      if (allowed && !allowed()) {
+        this.onClose();
+        return;
+      }
       await this.store.cancelTask(task.hostId, task.id, (): boolean => {
         const current = this.task();
         return !this.gone && this.stopping && current !== undefined && current.hostId === task.hostId &&
-          current.id === task.id && activeWorkflow(current) && this.canStop?.() !== false;
+          current.id === task.id && activeWorkflow(current) && allowed?.() !== false;
       });
     } catch (e) {
       this.stopping = false;

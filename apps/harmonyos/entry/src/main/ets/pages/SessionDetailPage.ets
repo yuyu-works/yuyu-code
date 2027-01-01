@@ -51,6 +51,7 @@ import type {
   SwitchAgentStartOptions,
   TaskSummary,
   TaskStepSummary,
+  TaskViewSummary,
   ThreadEntry,
   WorktreeGoneBarState,
   ThreadRefTarget,
@@ -406,7 +407,7 @@ export struct SessionDetailPage {
   /** The workflow the user is asked about before it stops. */
   @State private stopTaskId: string = '';
   @State private stepBusy: boolean = false;
-  private stepStopGuard?: () => boolean;
+  private stepStopGuard?: (view?: TaskViewSummary) => boolean;
   @State compareDecision: DecisionEntry | null = null;
   @State compareInitialOptionId: string = '';
   @State continueCancelledLocally: boolean = false;
@@ -2077,10 +2078,10 @@ export struct SessionDetailPage {
   }
 
   /** Bind the buttons to the displayed round, even when a retry reuses its session. */
-  private heldStep(): HeldStep | undefined {
+  private heldStep(fresh?: TaskViewSummary): HeldStep | undefined {
     const session = this.store.activeSummary;
     const ref = session?.task;
-    if (!session || !ref || session.id !== this.sessionId || !session.hostId ||
+    if (!session || !ref || session.archivedAt !== undefined || session.id !== this.sessionId || !session.hostId ||
       this.store.activeThread.sessionId !== this.sessionId || this.pendingDockRequests().length > 0) return undefined;
     const hostId = session.hostId;
     const prefix = hostId + '/';
@@ -2088,7 +2089,7 @@ export struct SessionDetailPage {
     const taskId = ref.taskId.startsWith(prefix) ? ref.taskId.substring(prefix.length) : ref.taskId;
     if (!taskId || taskId.includes('/')) return undefined;
     const listed = this.store.tasks.find((t: TaskSummary): boolean => t.hostId === hostId && t.id === taskId);
-    const cached = this.store.taskViewFor(hostId, taskId);
+    const cached = fresh ?? this.store.taskViewFor(hostId, taskId);
     // The list can advance before the details of the new round arrive.
     const view = cached && cached.summary.hostId === hostId && cached.summary.id === taskId &&
       (!listed || cached.summary.updatedAt >= listed.updatedAt) ? cached : undefined;
@@ -2098,40 +2099,48 @@ export struct SessionDetailPage {
     if (!step) return undefined;
     const round = latestWorkflowRound(view, step.id) ?? latestStepRound(step.id, view);
     const rawSession = this.sessionId.substring(prefix.length);
-    if (task.status === 'running' && (
-      (step.sessionId && step.sessionId !== rawSession && step.sessionId !== this.sessionId) ||
-      (round?.sessionId && round.sessionId !== rawSession && round.sessionId !== this.sessionId) ||
-      (ref.roundId && round && round.id !== ref.roundId))) return undefined;
+    const matches = (id?: string): boolean => id === rawSession || id === this.sessionId;
+    if (fresh && (!view || !round || !matches(step.sessionId) || !round.heldByUser)) return undefined;
+    if (task.status === 'running') {
+      if (step.sessionId && !matches(step.sessionId)) return undefined;
+      if (round && (!matches(round.sessionId) || (round.state !== 'working' && round.state !== 'picking'))) return undefined;
+      // A send-back can reuse the session while its reference still names the first round.
+      if (round && ref.roundId && ref.roundId !== round.id && !view?.rounds.some(r =>
+        r.id === ref.roundId && r.stepId === step.id && matches(r.sessionId) && r.n < round.n)) return undefined;
+    }
+    const roundId = round?.id ?? ref.roundId;
     const source = workflowSourceId(task);
     const status = this.store.activeThread.status ?? session.status;
     const bar = resolveStepHoldBarState({
       taskStatus: task.status,
-      heldByUser: resolveStepHeldByUser(task, view, this.sessionId, step.id, ref.roundId),
+      heldByUser: resolveStepHeldByUser(task, view, this.sessionId, step.id, roundId),
       isSessionRunning: status === 'running' || status === 'awaiting_permission' || status === 'starting',
       stepName: workflowStepName(view, step, this.strings.language),
       canReturnToOrigin: source !== undefined,
     });
     if (!bar) return undefined;
-    const key = JSON.stringify([this.sessionId, taskId, task.createdAt, step.id, ref.roundId || round?.id,
+    const key = JSON.stringify([this.sessionId, taskId, task.createdAt, step.id, roundId,
       step.rounds, step.roundStartedAt, bar.kind, source, this.store.workflowOwner(), accountSession.sessionGeneration]);
     return { key, hostId, taskId, stepId: step.id, bar, source };
   }
 
-  private stepCurrent(step: HeldStep): boolean {
+  private stepCurrent(step: HeldStep, view?: TaskViewSummary): boolean {
     return !this.closed && !securityLock.isLocked && this.store.activeSessionId === this.sessionId &&
-      this.store.hostOnline(step.hostId) && this.heldStep()?.key === step.key;
+      this.store.hostOnline(step.hostId) && this.heldStep(view)?.key === step.key;
   }
 
   private async actOnStep(step: HeldStep, stop: boolean): Promise<void> {
     if (this.stepBusy || this.stopTaskId || !this.stepCurrent(step)) return;
     if (stop && step.bar.kind === 'talking') {
-      this.stepStopGuard = (): boolean => this.stepCurrent(step);
+      this.stepStopGuard = (view?: TaskViewSummary): boolean => this.stepCurrent(step, view);
       this.stopTaskId = step.taskId;
       return;
     }
     this.stepBusy = true;
-    const current = (): boolean => this.stepBusy && this.stepCurrent(step);
     try {
+      const current = await this.store.checkStepHold(step.hostId, step.taskId,
+        (view?: TaskViewSummary): boolean => this.stepBusy && this.stepCurrent(step, view));
+      if (!current()) return;
       if (stop) await this.store.cancelTask(step.hostId, step.taskId, current);
       else await this.store.retryTaskStep(step.hostId, step.taskId, step.stepId, undefined, current);
     } catch (e) {

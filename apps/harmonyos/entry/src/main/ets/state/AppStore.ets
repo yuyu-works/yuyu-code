@@ -5859,6 +5859,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     throw new Error('Missing task view');
   }
 
+  // HostSessions publishes the read before this resumes. Keep its connection guard through the queued write.
+  async checkStepHold(hostId: string, taskId: string,
+    current: (view?: TaskViewSummary) => boolean): Promise<() => boolean> {
+    const client = this.requireHostClient(hostId);
+    const mine = this.hostWriteGuard(hostId);
+    const allowed = (): boolean => mine() && current();
+    const view = (await client.call(client.wire.getTask(taskId), undefined, allowed, 'noReplay')).taskView;
+    if (!view) throw new Error('Missing task view');
+    return mine() && current(view) ? allowed : (): boolean => false;
+  }
+
   async retryTaskStep(hostId: string, taskId: string, stepId: string, note?: string,
     canSend?: () => boolean): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
