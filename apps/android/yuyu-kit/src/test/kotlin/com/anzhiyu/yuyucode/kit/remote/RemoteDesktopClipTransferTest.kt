@@ -374,6 +374,7 @@ class RemoteDesktopClipTransferTest {
         }
         for (code in listOf("KeyC", "KeyX")) {
             for (modifier in listOf(RemoteDesktopModifier.CTRL, RemoteDesktopModifier.META)) {
+                macHost = modifier == RemoteDesktopModifier.META
                 phone.stamp++
                 share.noteInput(RemoteDesktopInputEvent.Key(code, modifiers = listOf(modifier)))
                 assertFalse(share.paste(physical = true))
