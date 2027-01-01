@@ -665,19 +665,21 @@ describe('what the owner did to a viewer whose line broke', () => {
     const { service, bridge, rpc } = setupOwner()
     onTestFinished(() => service.dispose())
     bridge.state.capabilities = ['audio.listen']
-    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: [] })
+    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: ['input.literal'] })
     bridge.state.capabilities = ['audio.capture']
-    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: ['audio.listen'] })
+    expect(await rpc({ mode: 'view' })).toMatchObject({
+      capabilities: ['audio.listen', 'input.literal'],
+    })
   })
 
   it('output mute requires both capabilities in open', async () => {
     const { service, bridge, rpc } = setupOwner()
     onTestFinished(() => service.dispose())
     bridge.state.capabilities = ['audio.mute']
-    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: [] })
+    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: ['input.literal'] })
     bridge.state.capabilities = ['audio.capture', 'audio.mute']
     expect(await rpc({ mode: 'view' })).toMatchObject({
-      capabilities: ['audio.listen', 'audio.mute'],
+      capabilities: ['audio.listen', 'audio.mute', 'input.literal'],
     })
   })
 
@@ -2108,7 +2110,9 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     const h = await muteHost()
     const owner = await h.viewer('speaker')
     const reader = await h.viewer('reader', 'view')
-    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen', 'audio.mute'] })
+    expect(owner.ready).toMatchObject({
+      capabilities: ['audio.listen', 'audio.mute', 'input.literal'],
+    })
     owner.request(true)
     expect(owner.states().at(-1)).toMatchObject({ denied: true, requested: false })
     await reader.listen()
@@ -2204,7 +2208,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
   it('output mute is not advertised or sent to an older helper', async () => {
     const h = await muteHost(['audio.capture'])
     const owner = await h.viewer('old')
-    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen'] })
+    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen', 'input.literal'] })
     await owner.listen()
     owner.request(true)
     expect(owner.states().at(-1)).toMatchObject({ state: 'unsupported', requested: false })

@@ -2559,7 +2559,7 @@ it('releases the keyboard when the second display disappears with its menu open'
   typeOnScreen()
   expect(keyboard).toHaveBeenCalledTimes(2)
   keyboard.mockClear()
-  fireEvent.keyDown(button('Display'), { key: 'ArrowDown' })
+  fireEvent.keyDown(button('Display 1'), { key: 'ArrowDown' })
   await settle()
   expect(screen.getByRole('menu')).toBeTruthy()
   patch({ displays: displays.slice(0, 1) })
