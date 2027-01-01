@@ -17,7 +17,7 @@ import { scaledFont } from '../../theme/Typography';
 import { partsWords } from '../YuyuParityText';
 import { personalAgentCopy } from '../YuyuPersonalAgentText';
 import { homeWaitingCount } from '../YuyuWaitingText';
-import { botAbout, botAboutFacts, botAboutToday, formatBotSpendLine } from './YuyuBotAboutModel';
+import { botAbout, botAboutFacts, botAboutToday, formatBotSpendLine, formatBotSpendMissingLine } from './YuyuBotAboutModel';
 import type {
   BotAbout, BotAboutFacts, BotAboutGroup, BotAboutPanel, BotAboutRead, BotAboutRow, BotSpend,
 } from './YuyuBotAboutModel';
@@ -281,6 +281,10 @@ export struct YuyuBotAboutPage {
     return this.spend !== undefined ? formatBotSpendLine(this.spend, this.language) : '';
   }
 
+  private spendMissingLine(): string {
+    return this.spend !== undefined ? formatBotSpendMissingLine(this.spend, this.language) : '';
+  }
+
   @Builder
   private Header() {
     Column({ space: BarSize.gap }) {
@@ -310,10 +314,20 @@ export struct YuyuBotAboutPage {
         Text(botRoleFirstSentence(this.profile.bot!)).textAlign(TextAlign.Center)
           .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3);
       }
-      if (this.spendLine().length > 0) {
-        Text(this.spendLine()).textAlign(TextAlign.Center)
-          .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3)
-          .width('100%');
+      if (this.spendLine().length > 0 || this.spendMissingLine().length > 0) {
+        Column({ space: 3 }) {
+          if (this.spendLine().length > 0) {
+            Text(this.spendLine()).textAlign(TextAlign.Center)
+              .fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink3)
+              .width('100%');
+          }
+          if (this.spendMissingLine().length > 0) {
+            Text(this.spendMissingLine()).textAlign(TextAlign.Center)
+              .fontSize(scaledFont(TypeSize.small, this.textSizeIndex)).fontColor(this.palette.ink3)
+              .width('100%');
+          }
+        }
+        .width('100%');
       }
       if (this.profile.bot!.pausedCalls?.length) {
         Row() {

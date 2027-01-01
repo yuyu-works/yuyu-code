@@ -6,7 +6,7 @@ import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/
 import { openApp } from './app-store.mjs';
 import * as botProtocol from '../main/ets/state/BotProtocol.ts';
 import { encodeHostSettingsPatch, parseHostSettings } from '../main/ets/state/HostAdminProtocol.ts';
-import { formatBotSpendLine, todayBotSpendRange } from '../main/ets/state/BotSpendFormat.ts';
+import { formatBotSpendLine, formatBotSpendMissingLine, todayBotSpendRange } from '../main/ets/state/BotSpendFormat.ts';
 import { UsageCalendar } from '../main/ets/state/UsageCalendar.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as choiceMenu from '../main/ets/state/ChoiceMenuModel.ts';
@@ -504,7 +504,7 @@ test('bots.spend decoding, today range, multi-currency, unpriced tokens, empty h
   });
   assert.equal(formatBotSpendLine(mixed, 'en'), 'Today $1.50 + 1.2K tokens · Chat $1.50 + 1.2K tokens');
 
-  // Unused today with no missing hosts -> empty string (hide entire row).
+  // Unused today with no missing hosts -> empty strings (hide entire block).
   const empty = botProtocol.parseBotSpend({
     chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
     work: { costs: {}, tokens: 0, unpricedTokens: 0 },
@@ -512,25 +512,59 @@ test('bots.spend decoding, today range, multi-currency, unpriced tokens, empty h
   });
   assert.equal(formatBotSpendLine(empty, 'zh-CN'), '');
   assert.equal(formatBotSpendLine(empty, 'en'), '');
+  assert.equal(formatBotSpendMissingLine(empty, 'zh-CN'), '');
+  assert.equal(formatBotSpendMissingLine(empty, 'en'), '');
 
-  // Missing hosts with zero reported spend -> shown, NEVER treated as 0.
-  const missingOnly = botProtocol.parseBotSpend({
-    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
-    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
-    missingHosts: ['Studio Mac', 'Build Linux'],
-  });
-  assert.equal(formatBotSpendLine(missingOnly, 'zh-CN'), '今天 · 没算 Studio Mac、Build Linux');
-  assert.equal(formatBotSpendLine(missingOnly, 'en'), 'Today · Excluding Studio Mac, Build Linux');
-  assert.doesNotMatch(formatBotSpendLine(missingOnly, 'zh-CN'), /0/);
-
-  // Missing hosts alongside spend.
-  const spendWithMissing = botProtocol.parseBotSpend({
+  // Single missing host alongside spend -> amount line has no missing text; note goes on a separate line.
+  const spendWithOneMissing = botProtocol.parseBotSpend({
     chat: { costs: { USD: 8.1 }, tokens: 1000, unpricedTokens: 0 },
     work: { costs: {}, tokens: 0, unpricedTokens: 0 },
     missingHosts: ['Studio Mac'],
   });
-  assert.equal(formatBotSpendLine(spendWithMissing, 'zh-CN'), '今天 $8.10 · 对话 $8.10 · 没算 Studio Mac');
-  assert.equal(formatBotSpendLine(spendWithMissing, 'en'), 'Today $8.10 · Chat $8.10 · Excluding Studio Mac');
+  assert.equal(formatBotSpendLine(spendWithOneMissing, 'zh-CN'), '今天 $8.10 · 对话 $8.10');
+  assert.equal(formatBotSpendLine(spendWithOneMissing, 'en'), 'Today $8.10 · Chat $8.10');
+  assert.equal(formatBotSpendMissingLine(spendWithOneMissing, 'zh-CN'), 'Studio Mac 那边花的没算进来');
+  assert.equal(formatBotSpendMissingLine(spendWithOneMissing, 'en'), 'Spend on Studio Mac isn\u2019t included');
+
+  // Multiple missing hosts alongside spend -> first computer name plus total count.
+  const spendWithManyMissing = botProtocol.parseBotSpend({
+    chat: { costs: { USD: 8.1 }, tokens: 1000, unpricedTokens: 0 },
+    work: { costs: { USD: 4.2 }, tokens: 500, unpricedTokens: 0 },
+    missingHosts: ['Studio Mac', 'Build Linux', 'Mini'],
+  });
+  assert.equal(formatBotSpendLine(spendWithManyMissing, 'zh-CN'), '今天 $12.30 · 对话 $8.10 · 派出去的活 $4.20');
+  assert.equal(formatBotSpendLine(spendWithManyMissing, 'en'), 'Today $12.30 · Chat $8.10 · Work $4.20');
+  assert.equal(formatBotSpendMissingLine(spendWithManyMissing, 'zh-CN'), 'Studio Mac 等 3 台电脑那边花的没算进来');
+  assert.equal(
+    formatBotSpendMissingLine(spendWithManyMissing, 'en'),
+    'Spend on 3 computers, including Studio Mac, isn\u2019t included',
+  );
+
+  // Missing hosts only (no amounts) -> amount line stays empty; only the missing note is shown, NEVER 0.
+  const missingOnlyOne = botProtocol.parseBotSpend({
+    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: ['Studio Mac'],
+  });
+  assert.equal(formatBotSpendLine(missingOnlyOne, 'zh-CN'), '');
+  assert.equal(formatBotSpendLine(missingOnlyOne, 'en'), '');
+  assert.equal(formatBotSpendMissingLine(missingOnlyOne, 'zh-CN'), 'Studio Mac 那边花的没算进来');
+  assert.equal(formatBotSpendMissingLine(missingOnlyOne, 'en'), 'Spend on Studio Mac isn\u2019t included');
+  assert.doesNotMatch(formatBotSpendMissingLine(missingOnlyOne, 'zh-CN'), /0/);
+
+  const missingOnlyMany = botProtocol.parseBotSpend({
+    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: ['Studio Mac', 'Build Linux'],
+  });
+  assert.equal(formatBotSpendLine(missingOnlyMany, 'zh-CN'), '');
+  assert.equal(formatBotSpendLine(missingOnlyMany, 'en'), '');
+  assert.equal(formatBotSpendMissingLine(missingOnlyMany, 'zh-CN'), 'Studio Mac 等 2 台电脑那边花的没算进来');
+  assert.equal(
+    formatBotSpendMissingLine(missingOnlyMany, 'en'),
+    'Spend on 2 computers, including Studio Mac, isn\u2019t included',
+  );
+  assert.doesNotMatch(formatBotSpendMissingLine(missingOnlyMany, 'zh-CN'), /0/);
 });
 
 test('BotSpendPoller enforces feature gate, 1-minute cadence, failure retention, target isolation and stop on close', async () => {
@@ -773,14 +807,71 @@ test('YuyuBotAboutRoute and YuyuBotAboutPage gate bots.spend on capability, isol
     palette: LIGHT_PALETTE,
     language: 'zh-CN',
   });
-  assert.ok(textOn(aboutPage).includes('今天 $12.30 · 对话 $8.10 · 派出去的活 $4.20 · 没算 Build Mac'));
-  const spendNode = textNodes(aboutPage).find((n) => n.text.includes('今天 $12.30'));
-  assert.ok(spendNode);
+  // Single missing host + spend: two separate wrapping lines (amount line + smaller secondary note).
+  const zhNodes = textNodes(aboutPage);
+  const spendNode = zhNodes.find((n) => n.text === '今天 $12.30 · 对话 $8.10 · 派出去的活 $4.20');
+  const missingNode = zhNodes.find((n) => n.text === 'Build Mac 那边花的没算进来');
+  assert.ok(spendNode, textOn(aboutPage));
+  assert.ok(missingNode, textOn(aboutPage));
   assert.equal(spendNode.set.maxLines, undefined);
   assert.equal(spendNode.set.textOverflow, undefined);
+  assert.equal(missingNode.set.maxLines, undefined);
+  assert.equal(missingNode.set.textOverflow, undefined);
+  assert.equal(missingNode.set.fontColor[0], LIGHT_PALETTE.ink3);
+  assert.ok(missingNode.set.fontSize[0] < spendNode.set.fontSize[0]);
 
   aboutPage.language = 'en';
-  assert.ok(textOn(aboutPage).includes('Today $12.30 · Chat $8.10 · Work $4.20 · Excluding Build Mac'));
+  const enNodes = textNodes(aboutPage);
+  assert.ok(enNodes.some((n) => n.text === 'Today $12.30 · Chat $8.10 · Work $4.20'), textOn(aboutPage));
+  assert.ok(enNodes.some((n) => n.text === 'Spend on Build Mac isn\u2019t included'), textOn(aboutPage));
+
+  // Multiple missing hosts + spend.
+  aboutPage.spend = botProtocol.parseBotSpend({
+    chat: { costs: { USD: 8.1 }, tokens: 12000, unpricedTokens: 0 },
+    work: { costs: { USD: 4.2 }, tokens: 6000, unpricedTokens: 0 },
+    missingHosts: ['Build Mac', 'Office PC'],
+  });
+  aboutPage.language = 'zh-CN';
+  assert.ok(textNodes(aboutPage).some((n) => n.text === 'Build Mac 等 2 台电脑那边花的没算进来'), textOn(aboutPage));
+  aboutPage.language = 'en';
+  assert.ok(
+    textNodes(aboutPage).some((n) => n.text === 'Spend on 2 computers, including Build Mac, isn\u2019t included'),
+    textOn(aboutPage),
+  );
+
+  // Missing hosts only (no amounts): only the small note renders directly under role, with no amount line.
+  aboutPage.spend = botProtocol.parseBotSpend({
+    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: ['Build Mac'],
+  });
+  aboutPage.language = 'zh-CN';
+  assert.equal(aboutPage.spendLine(), '');
+  const zhMissingTexts = textNodes(aboutPage).map((n) => n.text);
+  assert.equal(zhMissingTexts[zhMissingTexts.indexOf('Plan routes.') + 1], 'Build Mac 那边花的没算进来');
+  assert.equal(zhMissingTexts.some((t) => t.includes('今天 $') || t.includes('对话 ')), false);
+
+  aboutPage.language = 'en';
+  assert.equal(aboutPage.spendLine(), '');
+  const enMissingTexts = textNodes(aboutPage).map((n) => n.text);
+  assert.equal(enMissingTexts[enMissingTexts.indexOf('Plan routes.') + 1], 'Spend on Build Mac isn\u2019t included');
+  assert.equal(enMissingTexts.some((t) => t.includes('Today $') || t.includes('Chat ')), false);
+
+  aboutPage.spend = botProtocol.parseBotSpend({
+    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: ['Build Mac', 'Office PC'],
+  });
+  aboutPage.language = 'zh-CN';
+  assert.equal(aboutPage.spendLine(), '');
+  const zhManyMissingOnly = textNodes(aboutPage).map((n) => n.text);
+  assert.equal(zhManyMissingOnly[zhManyMissingOnly.indexOf('Plan routes.') + 1], 'Build Mac 等 2 台电脑那边花的没算进来');
+  aboutPage.language = 'en';
+  const enManyMissingOnly = textNodes(aboutPage).map((n) => n.text);
+  assert.equal(
+    enManyMissingOnly[enManyMissingOnly.indexOf('Plan routes.') + 1],
+    'Spend on 2 computers, including Build Mac, isn\u2019t included',
+  );
 
   // Switching back to old host immediately clears spend.
   route.hostId = 'old';
@@ -801,6 +892,7 @@ test('BotPage and BotAVProfileHeader show daily spend under header without trunc
     prioritizeBotChats: (list) => list,
     formatBotCount,
     formatBotSpendLine,
+    formatBotSpendMissingLine,
     todayBotSpendRange,
     yuyuUiCopy,
     scaledFont: (n) => n,
@@ -880,10 +972,48 @@ test('BotPage and BotAVProfileHeader show daily spend under header without trunc
   assert.equal(spendCalls.length, 1);
   const rendered = textOn(page);
   assert.ok(rendered.includes('今天 $12.30 · 对话 $8.10 · 派出去的活 $4.20'), rendered);
-  const node = textNodes(page).find((n) => n.text.includes('今天 $12.30'));
+  const node = textNodes(page).find((n) => n.text === '今天 $12.30 · 对话 $8.10 · 派出去的活 $4.20');
   assert.ok(node);
   assert.equal(node.set.maxLines, undefined);
   assert.equal(node.set.textOverflow, undefined);
+
+  // Single missing host + spend -> separate small wrapping note below amounts.
+  page.botSpend = botProtocol.parseBotSpend({
+    chat: { costs: { USD: 8.1 }, tokens: 1000, unpricedTokens: 0 },
+    work: { costs: { USD: 4.2 }, tokens: 500, unpricedTokens: 0 },
+    missingHosts: ['Build Mac'],
+  });
+  const withOneNodes = textNodes(page);
+  const amountOne = withOneNodes.find((n) => n.text === '今天 $12.30 · 对话 $8.10 · 派出去的活 $4.20');
+  const noteOne = withOneNodes.find((n) => n.text === 'Build Mac 那边花的没算进来');
+  assert.ok(amountOne);
+  assert.ok(noteOne);
+  assert.equal(noteOne.set.maxLines, undefined);
+  assert.equal(noteOne.set.textOverflow, undefined);
+  assert.equal(noteOne.set.fontColor[0], LIGHT_PALETTE.ink3);
+  assert.ok(noteOne.set.fontSize[0] < amountOne.set.fontSize[0]);
+
+  // Multiple missing hosts + spend (en).
+  page.strings = { language: 'en' };
+  page.botSpend = botProtocol.parseBotSpend({
+    chat: { costs: { USD: 8.1 }, tokens: 1000, unpricedTokens: 0 },
+    work: { costs: { USD: 4.2 }, tokens: 500, unpricedTokens: 0 },
+    missingHosts: ['Build Mac', 'Office PC'],
+  });
+  const withManyEn = textNodes(page);
+  assert.ok(withManyEn.some((n) => n.text === 'Today $12.30 · Chat $8.10 · Work $4.20'));
+  assert.ok(withManyEn.some((n) => n.text === 'Spend on 2 computers, including Build Mac, isn\u2019t included'));
+
+  // Missing hosts only without amounts -> renders only the small missing note line.
+  page.strings = { language: 'zh-CN' };
+  page.botSpend = botProtocol.parseBotSpend({
+    chat: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    work: { costs: {}, tokens: 0, unpricedTokens: 0 },
+    missingHosts: ['Build Mac', 'Office PC'],
+  });
+  const missingOnlyNodes = textNodes(page);
+  assert.equal(missingOnlyNodes.some((n) => n.text.startsWith('今天 ')), false);
+  assert.ok(missingOnlyNodes.some((n) => n.text === 'Build Mac 等 2 台电脑那边花的没算进来'));
 
   // Leaving page stops polling cleanly.
   page.aboutToDisappear();

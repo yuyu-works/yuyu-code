@@ -3,7 +3,7 @@
 import { UsageFormat } from '../components/UsageFormat';
 import { UsageCalendar } from './UsageCalendar';
 import type { UsageCurrency } from './UsageTypes';
-import { formatBotSpendSummary } from '../../../../../yuyu_kit/src/main/ets/index';
+import { formatBotSpendMissingNote, formatBotSpendSummary } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotSpend,
   BotSpendCost,
@@ -35,4 +35,8 @@ export function todayBotSpendRange(now: number = Date.now()): BotSpendDaySpan {
 
 export function formatBotSpendLine(spend: BotSpend | undefined, language: string): string {
   return formatBotSpendSummary(spend, language, USAGE_SPEND_FORMATTERS);
+}
+
+export function formatBotSpendMissingLine(spend: BotSpend | undefined, language: string): string {
+  return formatBotSpendMissingNote(spend, language);
 }

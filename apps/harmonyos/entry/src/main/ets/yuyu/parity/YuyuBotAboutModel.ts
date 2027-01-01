@@ -7,9 +7,9 @@ import type {
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import { botHandoffTodayCount } from '../../state/BotHelpers';
 import type { BotHandoffTasks } from '../../state/BotHelpers';
-import { formatBotSpendLine, todayBotSpendRange } from '../../state/BotSpendFormat';
+import { formatBotSpendLine, formatBotSpendMissingLine, todayBotSpendRange } from '../../state/BotSpendFormat';
 
-export { BotSpendPoller, formatBotSpendLine, hostOffersBotSpend, todayBotSpendRange };
+export { BotSpendPoller, formatBotSpendLine, formatBotSpendMissingLine, hostOffersBotSpend, todayBotSpendRange };
 export type { BotSpend, BotSpendDaySpan, BotSpendPollHost };
 
 export type BotAboutState = 'reading' | 'failed' | 'offline' | 'unsupported' | 'empty' | 'ready';

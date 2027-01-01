@@ -50,7 +50,7 @@ import type {
   SessionSummary,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import { formatBotSpendLine, todayBotSpendRange } from '../state/BotSpendFormat';
+import { formatBotSpendLine, formatBotSpendMissingLine, todayBotSpendRange } from '../state/BotSpendFormat';
 import { botPauseActionKey } from '../state/BotActionFeedback';
 import { formatBotCount } from '../state/BotCountText';
 import type { ThemePalette } from '../theme/Palette';
@@ -315,6 +315,10 @@ export struct BotPage {
 
   private spendLine(): string {
     return this.botSpend !== undefined ? formatBotSpendLine(this.botSpend, this.lang()) : '';
+  }
+
+  private spendMissingLine(): string {
+    return this.botSpend !== undefined ? formatBotSpendMissingLine(this.botSpend, this.lang()) : '';
   }
 
   private async loadPreviewData(): Promise<void> {
@@ -1190,6 +1194,7 @@ export struct BotPage {
         lang: this.lang(),
         isDark: this.isDark,
         spendText: this.spendLine(),
+        spendMissingText: this.spendMissingLine(),
       });
     }
   }

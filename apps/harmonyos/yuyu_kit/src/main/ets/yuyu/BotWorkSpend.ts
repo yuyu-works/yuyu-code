@@ -36,8 +36,8 @@ export interface BotWorkSpendCopy {
   spendToday: string;
   spendChat: string;
   spendWork: string;
-  spendMissingPrefix: string;
-  spendListSeparator: string;
+  spendMissingOne: string;
+  spendMissingMany: string;
   spendTokenSuffix: string;
   idleCompactBotMainTitle: string;
   idleCompactBotMainDesc: string;
@@ -50,8 +50,8 @@ const COPY_EN: BotWorkSpendCopy = {
   spendToday: 'Today',
   spendChat: 'Chat',
   spendWork: 'Work',
-  spendMissingPrefix: 'Excluding ',
-  spendListSeparator: ', ',
+  spendMissingOne: 'Spend on {host} isn\u2019t included',
+  spendMissingMany: 'Spend on {count} computers, including {host}, isn\u2019t included',
   spendTokenSuffix: ' tokens',
   idleCompactBotMainTitle: 'Compact Bot main chats while idle',
   idleCompactBotMainDesc: 'Compacts once before the prompt cache expires so the next message uses less quota. Claude Code only.',
@@ -64,8 +64,8 @@ const COPY_ZH: BotWorkSpendCopy = {
   spendToday: '今天',
   spendChat: '对话',
   spendWork: '派出去的活',
-  spendMissingPrefix: '没算 ',
-  spendListSeparator: '、',
+  spendMissingOne: '{host} 那边花的没算进来',
+  spendMissingMany: '{host} 等 {count} 台电脑那边花的没算进来',
   spendTokenSuffix: ' token',
   idleCompactBotMainTitle: 'Bot 主对话闲下来先压缩',
   idleCompactBotMainDesc: '缓存快过期前压缩一次，下次叫它少花额度；只管 Claude Code。',
@@ -182,41 +182,57 @@ function formatOneSessionSpend(
 }
 
 /**
- * Formats a Bot's daily spend summary using the usage page's own currency and token formatters.
- * Returns an empty string when there is no spend and no missing hosts.
+ * Formats a Bot's daily spend amounts using the usage page's own currency and token formatters.
+ * Returns an empty string when there is no spend amount to show.
  */
 export function formatBotSpendSummary(
   spend: BotSpend | undefined,
   language: string,
   formatters: BotSpendFormatters,
 ): string {
-  if (spend === undefined || !hasBotSpendDisplay(spend)) return '';
+  if (spend === undefined) return '';
   const copy = botWorkSpendCopy(language);
   const symbols = formatters.qualifiedSymbols(collectBotSpendCurrencies(spend));
   const total = combineBotSessionSpend(spend.chat, spend.work);
 
   const totalText = formatOneSessionSpend(total, symbols, language, copy, formatters);
+  if (totalText.length === 0) return '';
   const chatText = formatOneSessionSpend(spend.chat, symbols, language, copy, formatters);
   const workText = formatOneSessionSpend(spend.work, symbols, language, copy, formatters);
 
-  const segments: string[] = [];
-  if (totalText.length > 0) {
-    segments.push(`${copy.spendToday} ${totalText}`);
-    if (chatText.length > 0) {
-      segments.push(`${copy.spendChat} ${chatText}`);
-    }
-    if (workText.length > 0) {
-      segments.push(`${copy.spendWork} ${workText}`);
-    }
-  } else if (spend.missingHosts.length > 0) {
-    segments.push(copy.spendToday);
+  const segments: string[] = [`${copy.spendToday} ${totalText}`];
+  if (chatText.length > 0) {
+    segments.push(`${copy.spendChat} ${chatText}`);
   }
-
-  if (spend.missingHosts.length > 0) {
-    segments.push(`${copy.spendMissingPrefix}${spend.missingHosts.join(copy.spendListSeparator)}`);
+  if (workText.length > 0) {
+    segments.push(`${copy.spendWork} ${workText}`);
   }
 
   return segments.join(' · ');
+}
+
+/**
+ * Formats the secondary note shown under daily spend when some computers are missing from the query.
+ * Returns an empty string when no computers are missing.
+ */
+export function formatBotSpendMissingNote(
+  spend: BotSpend | undefined,
+  language: string,
+): string {
+  if (spend === undefined || spend.missingHosts.length === 0) return '';
+  const names: string[] = [];
+  for (let i = 0; i < spend.missingHosts.length; i++) {
+    const trimmed = spend.missingHosts[i].trim();
+    if (trimmed.length > 0) names.push(trimmed);
+  }
+  if (names.length === 0) return '';
+  const copy = botWorkSpendCopy(language);
+  if (names.length === 1) {
+    return copy.spendMissingOne.replace('{host}', names[0]);
+  }
+  return copy.spendMissingMany
+    .replace('{count}', String(names.length))
+    .replace('{host}', names[0]);
 }
 
 export interface BotSpendTimer {

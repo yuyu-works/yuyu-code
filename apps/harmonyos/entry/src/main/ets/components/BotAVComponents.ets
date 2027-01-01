@@ -101,6 +101,7 @@ export struct BotAVProfileHeader {
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @Prop spendText: string = '';
+  @Prop spendMissingText: string = '';
 
   private hostName(): string {
     return this.store.hostById(this.hostId)?.name ?? this.hostId;
@@ -239,11 +240,22 @@ export struct BotAVProfileHeader {
           .width('100%');
       }
 
-      if (this.spendText.length > 0) {
-        Text(this.spendText)
-          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3)
-          .width('100%');
+      if (this.spendText.length > 0 || this.spendMissingText.length > 0) {
+        Column({ space: 3 }) {
+          if (this.spendText.length > 0) {
+            Text(this.spendText)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .width('100%');
+          }
+          if (this.spendMissingText.length > 0) {
+            Text(this.spendMissingText)
+              .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .width('100%');
+          }
+        }
+        .width('100%');
       }
     }
     .width('100%')
