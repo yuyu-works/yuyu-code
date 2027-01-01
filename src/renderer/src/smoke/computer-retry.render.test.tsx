@@ -3892,3 +3892,119 @@ it.each(['page', 'hub', 'unsaved'] as const)(
     }
   },
 )
+
+it('syncs removed root attributes and style element changes to an open small window', async () => {
+  windowBridge()
+  const child = new TestWindow() as unknown as Window & typeof globalThis
+  vi.spyOn(window, 'open').mockReturnValue(child)
+  vi.spyOn(child, 'close').mockImplementation(() => {})
+  const childDraw = vi.fn()
+  const t = mountPane(
+    'you',
+    undefined,
+    <TooltipProvider>
+      <SmallWindowPage />
+    </TooltipProvider>,
+  )
+  t.getContext.mockReturnValue({
+    drawImage: t.drawImage,
+    clearRect: t.clearRect,
+    isContextLost: () => false,
+  } as never)
+  vi.spyOn(child.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    return (
+      this.ownerDocument === child.document
+        ? { drawImage: childDraw }
+        : { drawImage: t.drawImage, clearRect: t.clearRect, isContextLost: () => false }
+    ) as never
+  })
+
+  const link = document.createElement('link')
+  link.rel = 'stylesheet'
+  link.href = '/small-sync-test.css'
+  const tokenStyle = document.createElement('style')
+  tokenStyle.setAttribute('data-kettu-theme-style', 'tokens')
+  tokenStyle.textContent = ':root { --night: #111; }'
+  const removableStyle = document.createElement('style')
+  removableStyle.setAttribute('data-small-sync-temp', '1')
+  removableStyle.textContent = '.tmp { opacity: 0.5; }'
+  const addedStyle = document.createElement('style')
+  addedStyle.setAttribute('data-kettu-theme-style', 'custom')
+  addedStyle.textContent = '.k-rd-small { color: red; }'
+
+  const savedAttrs = Array.from(document.documentElement.attributes, (a) => [a.name, a.value])
+  document.documentElement.setAttribute('data-theme', 'dark')
+  document.documentElement.setAttribute('data-installed-theme', '')
+  document.documentElement.setAttribute('data-ui-size', 'large')
+  document.documentElement.style.setProperty('--zoom', '1.1')
+  document.head.append(link, tokenStyle, removableStyle)
+
+  try {
+    act(() =>
+      useViewStore.setState({
+        main: { kind: 'remote-desktop', hostId: 'host', hostName: 'Remote' },
+      }),
+    )
+    t.ready('control', myself)
+    await t.live()
+    await shrinkViewer(t.view.container)
+    await t.live()
+
+    const initialLink = child.document.head.querySelector('link[href="/small-sync-test.css"]')
+    expect(initialLink).toBeTruthy()
+    expect(child.document.documentElement.hasAttribute('data-installed-theme')).toBe(true)
+    expect(
+      child.document.head.querySelector('style[data-kettu-theme-style="tokens"]')?.textContent,
+    ).toBe(':root { --night: #111; }')
+    expect(child.document.head.querySelector('style[data-small-sync-temp="1"]')).toBeTruthy()
+
+    // Change theme, font size, colors, and style tags while the small window is open.
+    document.documentElement.setAttribute('data-theme', 'light')
+    document.documentElement.removeAttribute('data-installed-theme')
+    document.documentElement.setAttribute('data-ui-size', 'compact')
+    document.documentElement.style.setProperty('--zoom', '1')
+    tokenStyle.textContent = ':root { --night: #222; }'
+    removableStyle.remove()
+    document.head.append(addedStyle)
+    await settle()
+
+    expect(child.document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(child.document.documentElement.hasAttribute('data-installed-theme')).toBe(false)
+    expect(child.document.documentElement.getAttribute('data-ui-size')).toBe('compact')
+    expect(child.document.documentElement.style.getPropertyValue('--zoom')).toBe('1')
+    expect(child.document.head.querySelector('link[href="/small-sync-test.css"]')).toBe(initialLink)
+    expect(
+      child.document.head.querySelector('style[data-kettu-theme-style="tokens"]')?.textContent,
+    ).toBe(':root { --night: #222; }')
+    expect(child.document.head.querySelector('style[data-small-sync-temp="1"]')).toBeNull()
+    expect(
+      child.document.head.querySelector('style[data-kettu-theme-style="custom"]')?.textContent,
+    ).toBe('.k-rd-small { color: red; }')
+
+    // Closing disconnects observers cleanly.
+    act(() => {
+      child.dispatchEvent(new Event('pagehide'))
+    })
+    tokenStyle.textContent = ':root { --night: #333; }'
+    await settle()
+    expect(
+      child.document.head.querySelector('style[data-kettu-theme-style="tokens"]')?.textContent,
+    ).toBe(':root { --night: #222; }')
+  } finally {
+    act(() => {
+      child.dispatchEvent(new Event('pagehide'))
+    })
+    link.remove()
+    tokenStyle.remove()
+    removableStyle.remove()
+    addedStyle.remove()
+    for (const attr of Array.from(document.documentElement.attributes)) {
+      document.documentElement.removeAttribute(attr.name)
+    }
+    for (const [name, value] of savedAttrs) {
+      document.documentElement.setAttribute(name, value)
+    }
+  }
+})

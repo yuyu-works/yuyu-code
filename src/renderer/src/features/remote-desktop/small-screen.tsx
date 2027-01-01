@@ -43,15 +43,52 @@ export async function shrinkScreen(
   if (!child) return
   const doc = child.document
   doc.title = current.hostName
-  for (const el of document.head.querySelectorAll('link[rel="stylesheet"],style'))
-    doc.head.append(el.cloneNode(true))
-  const theme = () => {
-    for (const attr of document.documentElement.attributes)
-      doc.documentElement.setAttribute(attr.name, attr.value)
+  const syncAttributes = (from: Element, to: Element) => {
+    for (const attr of Array.from(to.attributes)) {
+      if (!from.hasAttribute(attr.name)) to.removeAttribute(attr.name)
+    }
+    for (const attr of Array.from(from.attributes)) {
+      if (to.getAttribute(attr.name) !== attr.value) to.setAttribute(attr.name, attr.value)
+    }
   }
+  const clones = new Map<Element, Element>()
+  const syncStyles = () => {
+    const currentStyles = Array.from(document.head.querySelectorAll('link[rel="stylesheet"],style'))
+    const keep = new Set(currentStyles)
+    for (const [el, clone] of clones) {
+      if (!keep.has(el)) {
+        clone.remove()
+        clones.delete(el)
+      }
+    }
+    let prev: ChildNode | null = null
+    for (const el of currentStyles) {
+      let clone = clones.get(el)
+      if (!clone) {
+        clone = el.cloneNode(true) as Element
+        clones.set(el, clone)
+      } else {
+        if (el.tagName === 'STYLE' && clone.textContent !== el.textContent)
+          clone.textContent = el.textContent
+        syncAttributes(el, clone)
+      }
+      const next = prev ? prev.nextSibling : doc.head.firstChild
+      if (clone.parentNode !== doc.head || clone !== next) doc.head.insertBefore(clone, next)
+      prev = clone
+    }
+  }
+  const theme = () => syncAttributes(document.documentElement, doc.documentElement)
+  syncStyles()
   theme()
   const observer = new MutationObserver(theme)
   observer.observe(document.documentElement, { attributes: true })
+  const headObserver = new MutationObserver(syncStyles)
+  headObserver.observe(document.head, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+  })
   const root = createRoot(doc.body)
   let done = false
   let smallSink: RemoteDesktopCanvasSink | undefined
@@ -62,6 +99,8 @@ export async function shrinkScreen(
     if (done) return false
     done = true
     observer.disconnect()
+    headObserver.disconnect()
+    clones.clear()
     child!.removeEventListener('pagehide', close)
     if (mode === 'close') {
       if (hostId) window.kettu.displayWindows?.send({ type: 'disconnect', hostId })
