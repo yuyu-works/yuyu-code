@@ -336,3 +336,165 @@ test('inboxThreadRevision tracks done.answer reply option/text and outcome', () 
   assert.notEqual(r1, r4);
   assert.notEqual(r1, r5);
 });
+
+
+const routeSecurityLock = { lockCount: 0, snapshot: () => ({ locked: false }) };
+const { YuyuNeedRoute } = load('yuyu/parity/YuyuNeedRoute.ets', {
+  ...scope,
+  YuyuNeedPage,
+  YuyuInboxDetailPage: () => {},
+  TaskDock: () => {},
+  HostCallError: class extends Error {},
+  accountSession: { sessionGeneration: 1 },
+  accountScopeKey: () => 'test-scope',
+  securityLock: routeSecurityLock,
+  emptySecuritySnapshot: routeSecurityLock.snapshot,
+  resolveThreadRefBotChat: () => undefined,
+  withSessionChanges: (base, patch) => ({ ...base, ...patch }),
+});
+
+function reorderKeys(obj) {
+  const out = {};
+  const keys = Object.keys(obj).reverse();
+  for (const k of keys) out[k] = obj[k];
+  return out;
+}
+
+test('YuyuNeedRoute.threadAction compares by inboxThreadRevision so key-order and non-revision diffs still execute all actions while revision diffs block', async (t) => {
+  const recorded = [];
+  const baseItem = makeItem({
+    id: 'm-act',
+    unread: true,
+    context: 'initial context',
+    facts: [{ label: 'Branch', value: 'main' }],
+  });
+  let liveThread = makeThread({
+    id: 'a/bot/bot-1',
+    hostId: 'a',
+    latest: baseItem,
+    allItems: [baseItem],
+    supportsSenderActions: true,
+    isMuted: false,
+    hasUnread: true,
+  });
+
+  const store = {
+    hosts: [{ id: 'a', name: 'Computer A', online: true, loaded: true }],
+    selectedHostId: null,
+    hostsUnread: false,
+    unreadableHostIds: [],
+    workflowOwner: () => 'me',
+    hostConnectionGeneration: () => 1,
+    hostPairingKey: () => 'pair-a',
+    isHostConnected: () => true,
+    onHostConnectionChange: () => () => {},
+    onPhoneClock: (_hostId, at) => at,
+    requestsCameUp: () => {},
+    showToast: () => {},
+    findSession: () => undefined,
+    botById: () => undefined,
+    overviewResolutionScope: (id) => id,
+    agentInboxState: { byKey: {}, loadedHosts: { a: true }, mutedByHost: new Map() },
+    pendingAsksBySession: {},
+    overviewResolvedRecords: [],
+    overviewDeferredAt: {},
+    bots: [],
+    botSessions: [],
+    botRequests: [],
+    sessions: [],
+    tasks: [],
+    routines: [],
+    globalNeedItems: () => [],
+    pendingBotDeliveries: () => [],
+    readingPendingAsks: () => false,
+    inboxThreads: () => [liveThread],
+    markInboxThread: async (thread, unread) => {
+      recorded.push(['mark', thread.id, unread]);
+      return true;
+    },
+    changeInboxSender: async (thread, action) => {
+      recorded.push(['sender', thread.id, action]);
+      return true;
+    },
+    removeInboxSender: async (thread) => {
+      recorded.push(['remove', thread.id]);
+      return async () => true;
+    },
+  };
+
+  const route = open(YuyuNeedRoute, {
+    store,
+    palette: LIGHT_PALETTE,
+    pageVisible: true,
+    foreground: true,
+  });
+  t.after(() => route.aboutToDisappear());
+
+  const actions = ['read', 'unread', 'mute', 'unmute', 'remove'];
+
+  // Case A: identical content but reversed property key order (JSON.stringify differs, revision matches).
+  const reorderedItem = reorderKeys(baseItem);
+  const reorderedThread = reorderKeys({
+    ...liveThread,
+    latest: reorderedItem,
+    allItems: [reorderedItem],
+  });
+  assert.notEqual(JSON.stringify(liveThread), JSON.stringify(reorderedThread));
+  assert.equal(model.inboxThreadRevision(liveThread), model.inboxThreadRevision(reorderedThread));
+
+  for (const action of actions) {
+    await route.threadAction(reorderedThread, action);
+  }
+  assert.deepEqual(recorded, [
+    ['mark', 'a/bot/bot-1', false],
+    ['mark', 'a/bot/bot-1', true],
+    ['sender', 'a/bot/bot-1', 'mute'],
+    ['sender', 'a/bot/bot-1', 'unmute'],
+    ['remove', 'a/bot/bot-1'],
+  ]);
+
+  // Case B: a field NOT included in inboxThreadRevision changed (context, facts, link, finished).
+  recorded.length = 0;
+  const nonRevItem = {
+    ...baseItem,
+    context: 'updated body context at same updatedAt',
+    facts: [{ label: 'Branch', value: 'feat/other' }],
+    link: { label: 'Logs', url: 'https://example.invalid/log' },
+  };
+  const nonRevThread = { ...liveThread, latest: nonRevItem, allItems: [nonRevItem] };
+  assert.notEqual(JSON.stringify(liveThread), JSON.stringify(nonRevThread));
+  assert.equal(model.inboxThreadRevision(liveThread), model.inboxThreadRevision(nonRevThread));
+
+  for (const action of actions) {
+    await route.threadAction(nonRevThread, action);
+  }
+  assert.deepEqual(recorded, [
+    ['mark', 'a/bot/bot-1', false],
+    ['mark', 'a/bot/bot-1', true],
+    ['sender', 'a/bot/bot-1', 'mute'],
+    ['sender', 'a/bot/bot-1', 'unmute'],
+    ['remove', 'a/bot/bot-1'],
+  ]);
+
+  // Case C: a field INCLUDED in inboxThreadRevision changed -> all actions stay blocked.
+  recorded.length = 0;
+  const staleByUnread = {
+    ...liveThread,
+    hasUnread: false,
+    latest: { ...baseItem, unread: false },
+    allItems: [{ ...baseItem, unread: false }],
+  };
+  const staleByMuted = { ...liveThread, isMuted: true };
+  const staleByUpdatedAt = {
+    ...liveThread,
+    latest: { ...baseItem, updatedAt: baseItem.updatedAt + 1 },
+    allItems: [{ ...baseItem, updatedAt: baseItem.updatedAt + 1 }],
+  };
+  for (const stale of [staleByUnread, staleByMuted, staleByUpdatedAt]) {
+    assert.notEqual(model.inboxThreadRevision(liveThread), model.inboxThreadRevision(stale));
+    for (const action of actions) {
+      await route.threadAction(stale, action);
+    }
+  }
+  assert.deepEqual(recorded, []);
+});
