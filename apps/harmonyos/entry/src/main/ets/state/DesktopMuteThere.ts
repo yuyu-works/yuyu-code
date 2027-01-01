@@ -1,6 +1,4 @@
-import type {
-  RemoteDesktopMuteState, RemoteDesktopMuteStatus,
-} from '../../../../../yuyu_kit/src/main/ets/index';
+import type { RemoteDesktopMuteStatus } from '../../../../../yuyu_kit/src/main/ets/index';
 
 export type DesktopMuteNotice = 'local' | 'unsupported' | 'denied';
 
@@ -29,7 +27,6 @@ export class DesktopMuteThere {
   private requested = false;
   private pendingTarget?: boolean;
   private unsupported = false;
-  private lastState: RemoteDesktopMuteState = 'off';
   private deniedShown = false;
   private autoSent = false;
 
@@ -114,14 +111,12 @@ export class DesktopMuteThere {
 
   receive(status: RemoteDesktopMuteStatus): DesktopMuteStep {
     if (!this.capable || !this.listening) return this.step();
-    const prevState = this.lastState;
-    const wasPendingOn = this.pendingTarget === true;
-    const affected = this.requested || wasPendingOn || (this.visible && this.saved);
-    this.lastState = status.state === 'local' && status.requested ? 'on' : status.state;
-    this.requested = status.requested;
+    const wasRequested = this.requested;
+    const affected = wasRequested || this.pendingTarget === true || (this.visible && this.saved);
 
     if (status.state === 'unsupported') {
       const first = !this.unsupported;
+      this.requested = status.requested;
       this.unsupported = true;
       this.pendingTarget = undefined;
       this.deniedShown = false;
@@ -130,6 +125,7 @@ export class DesktopMuteThere {
 
     if (status.denied) {
       const first = !this.deniedShown;
+      this.requested = status.requested;
       this.deniedShown = true;
       this.pendingTarget = undefined;
       return this.step(undefined, first ? 'denied' : undefined);
@@ -138,15 +134,18 @@ export class DesktopMuteThere {
     this.deniedShown = false;
 
     if (status.state === 'local' && !status.requested) {
+      this.requested = false;
+      if (!wasRequested) return this.step();
       this.pendingTarget = undefined;
-      if (!affected) return this.step();
       let save: boolean | undefined;
       if (this.saved) {
         this.saved = false;
         save = false;
       }
-      return this.step(undefined, prevState !== 'local' || wasPendingOn ? 'local' : undefined, save);
+      return this.step(undefined, 'local', save);
     }
+
+    this.requested = status.requested;
 
     let save: boolean | undefined;
     if (this.pendingTarget !== undefined && status.requested === this.pendingTarget) {

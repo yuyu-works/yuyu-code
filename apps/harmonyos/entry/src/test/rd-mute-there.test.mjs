@@ -1007,8 +1007,63 @@ test('ignores mute status messages while not listening so late replies do not co
   });
 });
 
-test('local notifies and clears saved only when this phone is affected', () => {
-  // Listener that never asked to mute (controlling, saved=false) -> silent, no save change.
+test('local/false distinguishes previously lit, pending-on, and passive listeners', () => {
+  // 1. Saved=true, auto-sends ON when listening starts; stale local/false before own reply is ignored,
+  //    then local/true and on/true confirm without any notice while keeping saved=true.
+  const autoStart = new DesktopMuteThere(true);
+  assert.deepEqual(autoStart.sync({ listening: true, control: true, capable: true }), {
+    visible: true, active: false, pending: true, send: true,
+  });
+  assert.deepEqual(autoStart.receive({ state: 'local', requested: false, denied: false }), {
+    visible: true, active: false, pending: true,
+  });
+  assert.equal(autoStart.remembered, true);
+  assert.deepEqual(autoStart.receive({ state: 'local', requested: true, denied: false }), {
+    visible: true, active: true, pending: false,
+  });
+  assert.equal(autoStart.remembered, true);
+  assert.deepEqual(autoStart.receive({ state: 'on', requested: true, denied: false }), {
+    visible: true, active: true, pending: false,
+  });
+  assert.equal(autoStart.remembered, true);
+
+  // Manual toggle ON while unlit also ignores stale local/false and keeps waiting.
+  const pendingOn = new DesktopMuteThere(false);
+  pendingOn.sync({ listening: true, control: true, capable: true });
+  assert.deepEqual(pendingOn.toggle(), { visible: true, active: false, pending: true, send: true });
+  assert.deepEqual(pendingOn.receive({ state: 'local', requested: false, denied: false }), {
+    visible: true, active: false, pending: true,
+  });
+  assert.equal(pendingOn.remembered, false);
+  assert.deepEqual(pendingOn.receive({ state: 'local', requested: true, denied: false }), {
+    visible: true, active: true, pending: false, save: true,
+  });
+  assert.equal(pendingOn.remembered, true);
+
+  // 2. Two consecutive local/false after being lit notify once and clear saved once.
+  const lit = new DesktopMuteThere(true);
+  lit.sync({ listening: true, control: true, capable: true });
+  lit.receive({ state: 'on', requested: true, denied: false });
+  assert.deepEqual(lit.receive({ state: 'local', requested: false, denied: false }), {
+    visible: true, active: false, pending: false, notice: 'local', save: false,
+  });
+  assert.equal(lit.remembered, false);
+  assert.deepEqual(lit.receive({ state: 'local', requested: false, denied: false }), {
+    visible: true, active: false, pending: false,
+  });
+
+  // 3. View-only listener receiving local/false stays silent, keeps saved, and auto-sends once on taking control.
+  const viewOnly = new DesktopMuteThere(true);
+  viewOnly.sync({ listening: true, control: false, capable: true });
+  assert.deepEqual(viewOnly.receive({ state: 'local', requested: false, denied: false }), {
+    visible: false, active: false, pending: false,
+  });
+  assert.equal(viewOnly.remembered, true);
+  assert.deepEqual(viewOnly.sync({ listening: true, control: true, capable: true }), {
+    visible: true, active: false, pending: true, send: true,
+  });
+
+  // Controlling listener that was never lit stays silent and keeps saved untouched.
   const bystander = new DesktopMuteThere(false);
   bystander.sync({ listening: true, control: true, capable: true });
   assert.deepEqual(bystander.receive({ state: 'local', requested: false, denied: false }), {
@@ -1016,33 +1071,13 @@ test('local notifies and clears saved only when this phone is affected', () => {
   });
   assert.equal(bystander.remembered, false);
 
-  // View-only listener with saved=true (visible=false) -> not affected, silent and keeps saved.
-  const viewOnly = new DesktopMuteThere(true);
-  viewOnly.sync({ listening: true, control: false, capable: true });
-  assert.deepEqual(viewOnly.receive({ state: 'local', requested: false, denied: false }), {
-    visible: false, active: false, pending: false,
-  });
-  assert.equal(viewOnly.remembered, true);
-
-  // Affected via pendingTarget === true -> notifies once (no saved to clear).
-  const pendingOn = new DesktopMuteThere(false);
-  pendingOn.sync({ listening: true, control: true, capable: true });
-  pendingOn.toggle();
-  assert.deepEqual(pendingOn.receive({ state: 'local', requested: false, denied: false }), {
-    visible: true, active: false, pending: false, notice: 'local',
-  });
-  assert.deepEqual(pendingOn.receive({ state: 'local', requested: false, denied: false }), {
+  const neverLitSaved = new DesktopMuteThere(true);
+  neverLitSaved.sync({ listening: true, control: true, capable: true });
+  neverLitSaved.clearPending();
+  assert.deepEqual(neverLitSaved.receive({ state: 'local', requested: false, denied: false }), {
     visible: true, active: false, pending: false,
   });
-
-  // Affected via visible && saved (even before requested turned true) -> notifies once and clears saved.
-  const visibleSaved = new DesktopMuteThere(true);
-  visibleSaved.sync({ listening: true, control: true, capable: true });
-  visibleSaved.clearPending();
-  assert.deepEqual(visibleSaved.receive({ state: 'local', requested: false, denied: false }), {
-    visible: true, active: false, pending: false, notice: 'local', save: false,
-  });
-  assert.equal(visibleSaved.remembered, false);
+  assert.equal(neverLitSaved.remembered, true);
 });
 
 test('unsupported hides toggle for everyone but notifies only when this phone is affected', () => {
