@@ -3233,17 +3233,35 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const current = this.inboxSenderGuard(thread);
     if (!current()) return false;
     const id = thread.hostId;
+    const owner = this.hostWriteGuard(id);
+    const scope = this.overviewResolutionScope(id);
+    const active = (): boolean => owner() && this.overviewResolutionScope(id) === scope;
+    const sessionGen = accountSession.sessionGeneration;
+    const accountId = accountSession.state.reading?.account.id;
+    const accountStatus = accountSession.state.status;
+    const sameAccountAndHost = (): boolean => scope.length > 0 && this.overviewResolutionScope(id) === scope &&
+      accountSession.sessionGeneration === sessionGen && accountSession.state.status === accountStatus &&
+      accountSession.state.reading?.account.id === accountId;
+    const wantMuted = action === 'mute';
+    const alreadyMatches = (): boolean => {
+      const list = this.agentInboxState.mutedByHost?.get(id);
+      if (list === undefined) return false;
+      const isMuted = list.some((sender: AgentInboxSender): boolean =>
+        sender.kind === thread.sender.kind && sender.id === thread.sender.id);
+      return isMuted === wantMuted;
+    };
     try {
-      const raw = await this.requestHost(id, 'agentInbox.mute', buildAgentInboxMuteParams(thread.sender, action === 'mute'),
+      const raw = await this.requestHost(id, 'agentInbox.mute', buildAgentInboxMuteParams(thread.sender, wantMuted),
         undefined, current, 'noReplay');
-      if (!current()) return false;
+      if (!active()) return false;
       const muted = parseAgentInboxListResponse(raw).muted;
       if (!muted) return false;
       this.agentInboxState = applyAgentInboxEvent(this.agentInboxState, id, { muted });
       this.agentInboxChanged();
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      if (error instanceof HostCallError) return false;
+      return sameAccountAndHost() && alreadyMatches();
     }
   }
 
