@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as decisionNote from '../main/ets/state/OverviewDecisionNote.ts';
 import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { openApp } from './app-store.mjs';
 import * as botFeedback from '../main/ets/state/BotActionFeedback.ts';
@@ -73,7 +74,7 @@ const notices = { replyKey: async () => '' };
 const questionCards = [];
 const { YuyuInboxDetailPage } = load('yuyu/parity/YuyuInboxDetailPage.ets', {
   ...scope, ...decisionNote, ...requestFeedback, ownAnswers, pendingErrorMessage, permissionOptionLabel: option => option.label,
-  NoticeSubjects: notices, QuestionCard: props => questionCards.push(props),
+  NoticeSubjects: notices, targetComputerNotPairedText, QuestionCard: props => questionCards.push(props),
   BotWorkRequestCard: props => questionCards.push(props),
   MarkdownText: props => markdownCalls.push(props),
   ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle() {}, showsAskedAccess: () => false,
@@ -120,6 +121,7 @@ function mount(t, data = {}, props = {}) {
     pendingAsksBySession: {}, overviewResolvedRecords: [], overviewDeferredAt: {},
     bots: [], botSessions: [], botRequests: [], sessions: [], subSessions: [], taskSessions: [], archivedSessions: [], tasks: [], routines: [],
     botById: (h, id) => store.bots.find(b => b.hostId === h && b.id === id),
+    hasCurrentBotList: () => false,
     resolveBotHomeHost: (worker, ref) => ref?.homeHostId || worker,
     resolveBotForSession: (worker, ref) => {
       if (!ref?.botId) return undefined;
@@ -2916,4 +2918,79 @@ test('tapping an inbox Bot row opens its exact Bot chat only for bot_main and fa
     ['detail', 'b', 'msg:b/m-work'],
     ['detail', 'a', 'msg:a/m-gone'],
   ]);
+});
+
+test('YuyuInboxDetailPage checks Bot existence after list load for bot_work and paired host for bot_delivery and blocking open-session', t => {
+  const opened = [];
+  const toasts = [];
+  const botWorkItem = {
+    ...request('b'),
+    id: 'b/work-1::req',
+    kind: 'bot_work',
+    hostId: 'b',
+    sessionId: 'b/work-1',
+    botId: 'bot-1',
+    botHomeHostId: 'a',
+    request: {
+      id: 'dec-1',
+      kind: 'decision',
+      entry: { id: 'e-dec', kind: 'decision', createdAt: 100 },
+    },
+  };
+  const deliveryReq = {
+    id: 'req-deliv',
+    hostId: 'a',
+    targetHostId: 'unpaired',
+    botId: 'bot-1',
+    sessionId: 's-deliv',
+    title: 'Ship patch',
+    updatedAt: 200,
+    delivery: { summary: 'Ready to ship', steps: [] },
+  };
+  let botListLoaded = false;
+  let pairedHosts = new Set(['a', 'b']);
+  const { page, store } = mount(t, {
+    hosts: [host('a'), host('b')],
+    bots: [],
+    hasPairedHost: id => pairedHosts.has(id),
+    hasCurrentBotList: id => id === 'a' && botListLoaded,
+    globalNeedItems: () => [botWorkItem],
+    pendingBotDeliveries: () => [deliveryReq],
+    showToast: (text, _a, _b, tone) => toasts.push([text, tone]),
+  }, {
+    targetHostId: 'b',
+    targetId: botWorkItem.id,
+    onOpenBot: (h, b) => opened.push(['bot', h, b]),
+    onOpenSession: sid => opened.push(['session', sid]),
+  });
+
+  const detail = mountedComponent(page, YuyuInboxDetailPage);
+  assert.ok(detail);
+
+  // 1. bot_work when host a's Bot list has NOT been read yet -> still opens Bot (Rule 3).
+  assert.equal(detail.openSourceLabel(detail.view.item), scope.overviewStrings('en').detailOpenBot);
+  detail.openItemSource(detail.view.item);
+  assert.deepEqual(opened.splice(0), [['bot', 'a', 'bot-1']]);
+
+  // 2. Once host a's Bot list IS read and bot-1 is absent -> falls back to Open session on paired host b.
+  botListLoaded = true;
+  assert.equal(detail.openSourceLabel(detail.view.item), scope.overviewStrings('en').detailOpenSession);
+  detail.openItemSource(detail.view.item);
+  assert.deepEqual(opened.splice(0), [['session', 'b/work-1']]);
+
+  // 3. Blocking card RequestDock onOpenRequest for an unpaired host -> alert toast, never opens session.
+  pairedHosts = new Set(['a']);
+  docks.length = 0;
+  textOn(detail);
+  assert.ok(docks.length > 0, 'RequestDock should render for blocking item');
+  docks.at(-1).onOpenRequest();
+  assert.deepEqual(opened, []);
+  assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']]);
+
+  // 4. bot_delivery targeting an unpaired computer -> alert toast, never opens session.
+  const deliveryItem = scope.buildUnifiedReviewItems(store, null).find(i => i.kind === 'bot_delivery');
+  assert.ok(deliveryItem);
+  detail.openItemSource(deliveryItem);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']]);
 });

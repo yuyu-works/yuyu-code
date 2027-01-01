@@ -113,6 +113,7 @@ import type {
 } from '../../state/OverviewDecisionNote';
 import { needWords } from './YuyuNeedText';
 import { overviewNoteStrings } from '../YuyuOverviewNoteStrings';
+import { targetComputerNotPairedText } from '../YuyuWorkflowText';
 import type { NeedItem } from '../../state/RequestStore';
 import { discardQuestion } from '../../state/WorktreeQuestions';
 import { resolveProtectedPalette } from '../../theme/Palette';
@@ -1435,6 +1436,21 @@ export struct YuyuInboxDetailPage {
     void this.submitAgentInbox(item, msg, res.answer);
   }
 
+  private canOpenBotOnHost(hostId: string, botId: string): boolean {
+    if (!hostId || !botId || !this.store.hasPairedHost(hostId)) return false;
+    return this.store.botById(hostId, botId) !== undefined || !this.store.hasCurrentBotList(hostId);
+  }
+
+  private openSessionChecked(fullSid: string): void {
+    const slash = fullSid.indexOf('/');
+    const targetHost = slash > 0 ? fullSid.substring(0, slash) : '';
+    if (targetHost.length > 0 && !this.store.hasPairedHost(targetHost)) {
+      this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+      return;
+    }
+    this.onOpenSession(fullSid);
+  }
+
   private openItemSource(item: UnifiedReviewItem): void {
     if (item.kind === 'blocking' && item.needItem !== undefined) {
       const n = item.needItem;
@@ -1444,7 +1460,7 @@ export struct YuyuInboxDetailPage {
       }
       if (n.kind === 'bot_work' && n.botId !== undefined && this.onOpenBot !== undefined) {
         const homeId = n.botHomeHostId ?? n.hostId;
-        if (this.store.hasPairedHost(homeId)) {
+        if (this.canOpenBotOnHost(homeId, n.botId)) {
           this.onOpenBot(homeId, n.botId);
           return;
         }
@@ -1453,9 +1469,14 @@ export struct YuyuInboxDetailPage {
     if (item.kind === 'bot_delivery' && item.botRequest !== undefined) {
       const fullSid = reviewItemFullSessionId(item);
       if (fullSid !== undefined) {
-        this.onOpenSession(fullSid);
+        this.openSessionChecked(fullSid);
       } else if (this.onOpenBot !== undefined) {
-        this.onOpenBot(item.botRequest.hostId, item.botRequest.botId);
+        const reqHost = item.botRequest.hostId;
+        if (!this.store.hasPairedHost(reqHost)) {
+          this.store.showToast(targetComputerNotPairedText(this.lang), '', undefined, 'alert');
+        } else if (this.canOpenBotOnHost(reqHost, item.botRequest.botId)) {
+          this.onOpenBot(reqHost, item.botRequest.botId);
+        }
       }
       return;
     }
@@ -1468,7 +1489,7 @@ export struct YuyuInboxDetailPage {
       return;
     }
     const sid = reviewItemFullSessionId(item);
-    if (sid !== undefined) this.onOpenSession(sid);
+    if (sid !== undefined) this.openSessionChecked(sid);
   }
 
   private openSourceLabel(item: UnifiedReviewItem | undefined): string {
@@ -1477,7 +1498,8 @@ export struct YuyuInboxDetailPage {
     if (item.kind === 'blocking' && item.needItem?.kind === 'task') return s.detailOpenTask;
     if (item.kind === 'blocking' && item.needItem?.kind === 'bot_work') {
       const homeId = item.needItem.botHomeHostId ?? item.needItem.hostId;
-      return this.store.hasPairedHost(homeId) ? s.detailOpenBot : s.detailOpenSession;
+      const botId = item.needItem.botId ?? '';
+      return this.canOpenBotOnHost(homeId, botId) ? s.detailOpenBot : s.detailOpenSession;
     }
     if (item.kind === 'message' && item.inboxItem?.routineId) return needWords(this.lang).openRoutine;
     if (item.kind === 'message' && item.inboxItem?.taskId !== undefined) return s.detailOpenTask;
@@ -1600,7 +1622,7 @@ export struct YuyuInboxDetailPage {
           this.onOpenArtifactLink(rawUrl, this.contextSheetItem?.hostId ?? this.hostId);
         }
       },
-      onOpenSession: (sid: string): void => this.onOpenSession(sid),
+      onOpenSession: (sid: string): void => this.openSessionChecked(sid),
     });
   }
 
@@ -2072,7 +2094,7 @@ export struct YuyuInboxDetailPage {
         isDark: this.isDark,
         hideReplyInstead: true,
         inSheet: true,
-        onOpenRequest: (): void => { if (need.sessionId !== undefined) this.onOpenSession(need.sessionId); },
+        onOpenRequest: (): void => { if (need.sessionId !== undefined) this.openSessionChecked(need.sessionId); },
         pendingRead: () => this.pendingRead(item),
         check: this.checkFor(item),
         onAnswered: (): void => {
@@ -2210,7 +2232,7 @@ export struct YuyuInboxDetailPage {
           palette: this.approvalPalette(),
           lang: this.lang,
           isDark: this.isDark,
-          onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenSession: (fid: string): void => this.openSessionChecked(fid),
           check: this.checkFor(item),
           onAnswered: (): void => this.advanceAfterResolve(item.key),
         });
@@ -2577,7 +2599,7 @@ export struct YuyuInboxDetailPage {
       this.onOpenDocument?.(item.hostId, art.id, art.title, art.version);
     } else if (attachment.opensSession) {
       const sessionId = reviewItemFullSessionId(item);
-      if (sessionId) this.onOpenSession(sessionId);
+      if (sessionId) this.openSessionChecked(sessionId);
     }
   }
 
@@ -2967,7 +2989,7 @@ export struct YuyuInboxDetailPage {
       return;
     }
     if (id === 'open_session') {
-      if (need.sessionId !== undefined) this.onOpenSession(need.sessionId);
+      if (need.sessionId !== undefined) this.openSessionChecked(need.sessionId);
       return;
     }
     if (id === 'open') {
@@ -2978,7 +3000,7 @@ export struct YuyuInboxDetailPage {
         this.accessOpenedKey = key;
         this.diffOpenedKey = key;
       } else if (need.sessionId !== undefined) {
-        this.onOpenSession(need.sessionId);
+        this.openSessionChecked(need.sessionId);
       }
       return;
     }
@@ -3033,7 +3055,7 @@ export struct YuyuInboxDetailPage {
         .opacity(this.submitting ? 0.5 : 1)
         .onClick((): void => {
           if (!this.planApprovalId(perm)) {
-            if (need.sessionId) this.onOpenSession(need.sessionId);
+            if (need.sessionId) this.openSessionChecked(need.sessionId);
           } else {
             void this.submitPlanDecision(item, need, perm, true);
           }
