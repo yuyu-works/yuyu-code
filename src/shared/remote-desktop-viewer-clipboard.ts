@@ -286,6 +286,11 @@ export class ViewerClipboard {
     this.both = null
   }
 
+  /** Whoever controls the computer next may copy something else there. */
+  forgetCopies(): void {
+    this.both = null
+  }
+
   /** Stop pending reads and let the next display start its own queue. */
   cancelInput(all = false): void {
     this.reading++

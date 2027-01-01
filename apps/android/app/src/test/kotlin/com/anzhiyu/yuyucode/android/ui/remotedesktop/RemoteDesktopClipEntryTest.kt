@@ -1548,4 +1548,63 @@ class RemoteDesktopClipEntryTest {
 
     @Test fun rejectedPathConsumesBothPastes() = brokenPath(true)
     @Test fun malformedPathConsumesBothPastes() = brokenPath(false)
+
+    private suspend fun hostMode(mode: String, holder: String?) {
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "mode.changed", "viewerId" to session.viewerId, "mode" to mode,
+            "activeController" to holder?.let { jsonObj("viewerId" to it) },
+        )))
+        until { controller.uiState.value.activeController?.viewerId == holder }
+        assertEquals(mode == "control", controller.uiState.value.canControl)
+    }
+
+    private val shortcut = Key("KeyV", modifiers = listOf(RemoteDesktopModifier.CTRL))
+
+    @Test
+    fun controlWonBackSendsTheSameImageAgain() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        for (id in listOf(1, 3)) {
+            panel()
+            expect(clip, 1, id)
+            assertEquals("clipboard.target", nextControl().str("type"))
+            hostFrame(clip, 2, id)
+            var content: MuxStreamEvent? = null
+            until {
+                ui.testScheduler.advanceTimeBy(4L)
+                content = clip.events.tryReceive().getOrNull()
+                content != null
+            }
+            assertEquals(3, (content as MuxStreamEvent.Data).data[1].toInt())
+            control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+                "type" to "clipboard.image", "id" to id, "status" to "stored",
+            )))
+            until { notices.size == (id + 1) / 2 }
+            // While control stays here, the computer pastes what it already has.
+            panel()
+            expectInput(shortcut)
+            hostMode("view", "other")
+            hostMode("control", session.viewerId)
+        }
+        assertEquals(2, opens)
+    }
+
+    @Test
+    fun onlyControlWonBackSendsTheSameTextAgain() = desktop(images = false) {
+        text = "words"
+        panel()
+        assertEquals(text, nextControl().str("text"))
+        hostMode("control", session.viewerId)
+        panel()
+        expectInput(shortcut)
+        // Locked on this phone only, so nobody else could copy anything there.
+        toggleViewOnly()
+        hostMode("control", null)
+        toggleViewOnly()
+        panel()
+        expectInput(shortcut)
+        hostMode("view", "other")
+        hostMode("control", session.viewerId)
+        panel()
+        assertEquals(text, nextControl().str("text"))
+    }
 }
