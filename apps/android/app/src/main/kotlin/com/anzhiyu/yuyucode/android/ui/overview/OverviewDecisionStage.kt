@@ -84,6 +84,7 @@ import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
+import com.anzhiyu.yuyucode.android.ui.common.ProvideThreadRefs
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
@@ -463,6 +464,7 @@ internal fun OverviewDecisionStage(
     )
 
     val folds = remember(item.key) { RequestFolds() }
+    ProvideThreadRefs(app = app, host = item.host, onNavigate = onNavigate) {
     RequestFoldsScope(folds) {
     Column(
         modifier = modifier
@@ -998,6 +1000,7 @@ internal fun OverviewDecisionStage(
                 },
             )
         }
+    }
     }
     }
 
