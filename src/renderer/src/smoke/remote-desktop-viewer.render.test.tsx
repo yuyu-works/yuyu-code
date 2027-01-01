@@ -12,6 +12,8 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { hostSettingsPart } from '@shared/remote/host-admin'
+import vectors from '@shared/remote/rd-shortcut-vectors.json'
+import { shortcutEvents } from '@shared/remote-desktop-shortcuts'
 import type { RemoteDesktopShortcuts, ShortcutPreset } from '@shared/remote-desktop-shortcuts'
 import type { ScreenHandover } from '@shared/screen-window'
 import { SIGNED_OUT, type AccountStatus } from '@shared/account'
@@ -1649,6 +1651,211 @@ async function shortcutMenu() {
   return within(screen.getByRole('menu'))
 }
 
+it.each(['mac', 'windows'])(
+  'routes every %s shortcut menu click through the vector key sequence',
+  async (os) => {
+    const cases = vectors.cases.filter((row) => row.os === os)
+    mockShortcutHost({ [os]: cases.map(({ item }) => ({ ...item, hand: true })) })
+    const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
+    mount({ capabilities: ['input.literal'] }, { hostPlatform: os === 'mac' ? 'darwin' : 'win32' })
+    drawCurrentCanvas()
+    for (const [i, sample] of cases.entries()) {
+      const menu = await shortcutMenu()
+      const row = menu.getAllByRole('menuitem')[i]
+      expect(row.textContent).toContain(sample.symbolEn)
+      await click(row)
+      expect(send).toHaveBeenCalledTimes(i + 1)
+      expect(send).toHaveBeenLastCalledWith('studio', sample.key, os)
+      expect(shortcutEvents(send.mock.calls[i][1])).toEqual(sample.events)
+    }
+  },
+)
+
+it('edits three pinned rows, replaces a preset, then deletes the replacement', async () => {
+  let current: object = macFile('copy', 'undo', 'switchApp')
+  mockShortcutHost({}).mockImplementation(async (_host, _method, args) => {
+    if (args) current = args.patch
+    return current
+  })
+  mount({ capabilities: ['input.literal'] }, { hostPlatform: 'darwin' })
+  const menu = await shortcutMenu()
+  expect(
+    menu
+      .getAllByRole('menuitem')
+      .slice(0, 3)
+      .map((row) => row.textContent),
+  ).toEqual(['Copy⌘C', 'Undo⌘Z', 'Switch app⌘⇥'])
+  await click(menu.getByText('Manage shortcuts…'))
+  await click(button(/Switch app.*⌘⇥/))
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Tasks' } })
+  await click('Save')
+  await click('Close')
+  const next = await shortcutMenu()
+  expect(next.queryByText('Switch app')).toBeNull()
+  expect(next.getByText('Tasks')).toBeTruthy()
+  await click(next.getByText('Manage shortcuts…'))
+  await click(button(/Tasks.*⌘⇥/))
+  await click('Delete')
+  await click('Close')
+  const after = await shortcutMenu()
+  expect(after.queryByText('Tasks')).toBeNull()
+  expect(after.queryByText('Switch app')).toBeNull()
+})
+
+it('records application shortcuts locally and carries held modifiers to the manual picker', async () => {
+  const request = mockShortcutHost({})
+  const capture = vi.fn()
+  mockApi({ hosts: window.kettu.hosts, remoteDesktop: { systemKeys: { recording: capture } } })
+  mount({}, { hostPlatform: 'darwin' })
+  await click((await shortcutMenu()).getByText('Add…'))
+  const record = button('Record shortcut')
+  const field = screen.getByRole('textbox') as HTMLInputElement
+  for (const [key, name] of [
+    ['W', 'Close window'],
+    ['Q', 'Quit app'],
+    ['R', 'Reload'],
+    ['H', 'Hide app'],
+  ]) {
+    if (record.getAttribute('aria-pressed') !== 'true') fireEvent.click(record)
+    expect(capture).toHaveBeenLastCalledWith(true)
+    expect(fireEvent.keyDown(record, { key, code: 'Key' + key, metaKey: true })).toBe(false)
+    expect(field.value).toBe(name)
+    expect(capture).toHaveBeenLastCalledWith(false)
+  }
+  fireEvent.change(field, { target: { value: '' } })
+  fireEvent.click(record)
+  fireEvent.keyDown(record, { key: 'Shift', code: 'ShiftLeft', shiftKey: true })
+  fireEvent.blur(record)
+  await click('Pick manually')
+  expect(button('⇧').getAttribute('aria-pressed')).toBe('true')
+  await click('Function keys')
+  await click('F24')
+  expect(field.value).toBe('')
+  const hand = screen.getByRole('switch', { name: 'Keep at hand' })
+  expect(hand.getAttribute('aria-checked')).toBe('false')
+  await click(hand)
+  await click('Save')
+  expect(request).toHaveBeenLastCalledWith('studio', 'settings.update', {
+    patch: {
+      remoteDesktop: {
+        shortcuts: {
+          mac: [
+            {
+              id: expect.stringMatching(/^u-/),
+              hand: true,
+              key: { modifiers: ['shift'], code: 'F24' },
+            },
+          ],
+        },
+      },
+    },
+  })
+})
+
+it('shows a full menu without allowing an extra shortcut', async () => {
+  mockShortcutHost({
+    mac: Array.from({ length: 38 }, (_, i) => ({
+      id: 'u-' + String(i).padStart(8, '0'),
+      key: { code: 'F' + ((i % 24) + 1), modifiers: [i < 24 ? 'alt' : 'shift'] },
+    })),
+  })
+  mount({}, { hostPlatform: 'darwin' })
+  const menu = await shortcutMenu()
+  expect(menu.getByRole('menuitem', { name: /Add…/ }).getAttribute('aria-disabled')).toBe('true')
+  expect(menu.getByText('50 at most')).toBeTruthy()
+  expect(menu.getAllByRole('menuitem')).toHaveLength(47)
+})
+
+it.each(['locked', 'watch', 'disconnected', 'new host'])(
+  'stops sending when the open shortcut menu changes to %s',
+  async (change) => {
+    mockShortcutHost({})
+    const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
+    const keyboard = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+    const release = vi.spyOn(sessions, 'releaseRemoteDesktopInputs')
+    const viewer = mount({}, { hostPlatform: 'darwin' })
+    drawCurrentCanvas()
+    const menu = await shortcutMenu()
+    expect(release).toHaveBeenCalledWith('studio')
+    const row = menu.getByText('Switch app')
+    if (change === 'locked') patch({ locked: 'pictured' })
+    if (change === 'watch') patch({ mode: 'view' })
+    if (change === 'disconnected') patch({ phase: 'reconnecting', viewerId: null })
+    if (change === 'new host')
+      viewer.rerender(
+        <TooltipProvider>
+          <RemoteDesktopViewer hostId="next" name="Next" routeKind="relay" />
+        </TooltipProvider>,
+      )
+    fireEvent.click(row)
+    fireEvent.keyUp(document.querySelector('.k-rd-stage')!, {
+      key: 'w',
+      code: 'KeyW',
+      metaKey: true,
+    })
+    expect(send).not.toHaveBeenCalled()
+    expect(keyboard).not.toHaveBeenCalled()
+    if (change === 'watch') {
+      expect(menu.queryByText('Add…')).toBeNull()
+      expect(menu.queryByText('Manage shortcuts…')).toBeNull()
+    }
+  },
+)
+
+it('rejects duplicate keys and restores a deleted preset with its original name', async () => {
+  const request = mockShortcutHost({
+    mac: [
+      { id: 'copy', off: true },
+      { id: 'u-12345678', key: { code: 'KeyW', modifiers: ['meta'] } },
+    ],
+  })
+  mount({}, { hostPlatform: 'darwin' })
+  await click((await shortcutMenu()).getByText('Add…'))
+  const record = button('Record shortcut')
+  fireEvent.keyDown(record, { key: 'w', code: 'KeyW', metaKey: true })
+  await click('Save')
+  expect(screen.getByRole('alert').textContent).toBe('You already have this one')
+  expect(writes(request)).toEqual([])
+  await click(record)
+  fireEvent.keyDown(record, { key: 'c', code: 'KeyC', metaKey: true })
+  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Copy')
+  expect(screen.queryByRole('alert')).toBeNull()
+  await click(screen.getByRole('switch'))
+  await click('Save')
+  expect(writes(request)).toEqual([['u-12345678', 'copy']])
+  expect(request.mock.calls.at(-1)![2].patch.remoteDesktop.shortcuts.mac[1]).toEqual({
+    id: 'copy',
+    hand: true,
+  })
+})
+
+it('shows the last computer write after two devices change the same list', async () => {
+  const { request } = await editMac('copy')
+  const finish = delayWrite(request, 'success', 'copy', 'undo')
+  await click('Undo')
+  request.mockResolvedValue(macFile('paste'))
+  publishShortcuts(['copy', 'undo'])
+  await finish()
+  expect(button('Remove Paste')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Remove Undo' })).toBeNull()
+  expect(writes(request)).toEqual([['copy', 'undo']])
+})
+
+it('hides shortcut editing for a different computer owner', async () => {
+  account('one')
+  act(() =>
+    useHostsStore.setState(({ status }) => ({
+      status: { ...status!, hosts: status!.hosts!.map((host) => ({ ...host, account: 'two' })) },
+    })),
+  )
+  mockShortcutHost({})
+  mount({}, { hostPlatform: 'darwin' })
+  const menu = await shortcutMenu()
+  expect(menu.getByText('Switch app')).toBeTruthy()
+  expect(menu.queryByText('Add…')).toBeNull()
+  expect(menu.queryByText('Manage shortcuts…')).toBeNull()
+})
+
 it('opens the controlled computer’s list, keeps menu keys local and returns focus after sending', async () => {
   const request = mockShortcutHost({})
   const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
@@ -1659,7 +1866,8 @@ it('opens the controlled computer’s list, keeps menu keys local and returns fo
   expect(request).toHaveBeenCalledWith('studio', 'settings.get', undefined)
   expect(menu.getByText('Send to Studio')).toBeTruthy()
   expect(menu.getByText('⌘⇥')).toBeTruthy()
-  expect(menu.getAllByRole('menuitem')).toHaveLength(6)
+  expect(menu.getAllByRole('menuitem')).toHaveLength(9)
+  expect(menu.queryByText('Copy')).toBeNull()
   const stage = document.querySelector('.k-rd-stage')!
   fireEvent.keyDown(stage, { key: 'a', code: 'KeyA' })
   fireEvent.keyUp(stage, { key: 'a', code: 'KeyA' })
@@ -1671,7 +1879,9 @@ it('opens the controlled computer’s list, keeps menu keys local and returns fo
 })
 
 it('disables sending on a watched screen and after losing the connection', async () => {
-  mockShortcutHost({ windows: [{ id: 'closeWindow' }] })
+  mockShortcutHost({
+    windows: [{ id: 'u-12345678', name: 'Close window', key: { code: 'F4', modifiers: ['alt'] } }],
+  })
   const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
   mount({ mode: 'view' }, { hostPlatform: 'linux' })
   const menu = await shortcutMenu()
@@ -1685,7 +1895,7 @@ it('disables sending on a watched screen and after losing the connection', async
 })
 
 it('edits a standalone screen’s own list and tries a chord without recording it as input', async () => {
-  let saved = [{ id: 'save' }]
+  let saved: { id: string; hand?: boolean }[] = [{ id: 'save', hand: true }]
   standalone.shortcuts.mockImplementation(async (items?: { id: string }[]) => {
     if (items) saved = items
     return { mac: saved }
@@ -1696,26 +1906,28 @@ it('edits a standalone screen’s own list and tries a chord without recording i
   drawCurrentCanvas()
   const menu = await shortcutMenu()
   expect(menu.getByText('⌘S')).toBeTruthy()
-  await click(menu.getByText('Edit shortcuts…'))
+  await click(menu.getByText('Manage shortcuts…'))
   const dialog = within(screen.getByRole('dialog'))
   await click('Remove Save')
   expect(standalone.shortcuts).toHaveBeenLastCalledWith([])
   await click('Copy')
-  expect(standalone.shortcuts).toHaveBeenLastCalledWith([{ id: 'copy' }])
-  fireEvent.click(button('Create shortcut'))
-  fireEvent.click(button('⌘'))
-  fireEvent.click(button('⇥'))
-  fireEvent.click(button('Try it'))
-  expect(send).toHaveBeenCalledWith('studio', { code: 'Tab', modifiers: ['meta'] }, 'mac')
+  expect(standalone.shortcuts).toHaveBeenLastCalledWith([{ id: 'copy', hand: true }])
+  fireEvent.click(button('Add'))
+  await click('Pick manually')
+  await click('⌘')
+  await click('Other')
+  await click('⇥')
+  expect((dialog.getByRole('textbox') as HTMLInputElement).value).toBe('Switch app')
+  expect(send).not.toHaveBeenCalled()
   const record = button('Record shortcut')
   fireEvent.click(record)
   fireEvent.keyDown(record, { code: 'KeyK', key: 'K', shiftKey: true, metaKey: true })
   expect(keyboard).not.toHaveBeenCalled()
-  expect(dialog.getByText('⇧⌘K')).toBeTruthy()
+  expect(record.textContent).toBe('⇧⌘K')
   fireEvent.change(dialog.getByRole('textbox'), { target: { value: 'Commit' } })
-  await click('Add')
+  await click('Save')
   expect(standalone.shortcuts).toHaveBeenLastCalledWith([
-    { id: 'copy' },
+    { id: 'copy', hand: true },
     {
       id: expect.stringMatching(/^u-[a-z0-9]{8}$/),
       name: 'Commit',
@@ -1723,10 +1935,17 @@ it('edits a standalone screen’s own list and tries a chord without recording i
     },
   ])
   expect(dialog.getByText('Commit')).toBeTruthy()
+  await click('Close')
+  await click((await shortcutMenu()).getByText('Switch app'))
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    'studio',
+    { code: 'Tab', modifiers: ['meta'] },
+    'mac',
+  )
 })
 
 function webHost(id: string) {
-  const host = { id, account: 'host-owner', connection: { state: 'online', peer: true } } as WebHost
+  const host = { id, account: null, connection: { state: 'online', peer: true } } as WebHost
   act(() => useWebHostStore.setState({ host }))
 }
 
@@ -1743,7 +1962,12 @@ function mockWeb(part?: ReturnType<typeof hostSettingsPart>) {
 
 it('sends intercepted keys and reorders the primary web host list through WebSettings', async () => {
   const part = hostSettingsPart(DEFAULT_SETTINGS)
-  part.remoteDesktop!.shortcuts = { windows: [{ id: 'switchApp' }, { id: 'copy' }] }
+  part.remoteDesktop!.shortcuts = {
+    windows: [
+      { id: 'switchApp', hand: true },
+      { id: 'copy', hand: true },
+    ],
+  }
   const { web, request } = mockWeb(part)
   const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
   mount({ viewerId: 'web' }, { hostId: null, hostPlatform: 'win32', routeKind: 'direct' })
@@ -1756,13 +1980,22 @@ it('sends intercepted keys and reorders the primary web host list through WebSet
   fireEvent.keyDown(button('Reorder Copy'), { key: 'ArrowUp', altKey: true })
   await settle()
   expect(request).toHaveBeenCalledWith('settings.update', {
-    patch: { remoteDesktop: { shortcuts: { windows: [{ id: 'copy' }, { id: 'switchApp' }] } } },
+    patch: {
+      remoteDesktop: {
+        shortcuts: {
+          windows: [
+            { id: 'copy', hand: true },
+            { id: 'switchApp', hand: true },
+          ],
+        },
+      },
+    },
   })
   const newer = structuredClone(part)
-  newer.remoteDesktop!.shortcuts = { windows: [{ id: 'search' }] }
+  newer.remoteDesktop!.shortcuts = { windows: [{ id: 'startMenu', hand: true }] }
   act(() => web.takeHost(newer))
   await settle()
-  expect(button('Remove Search')).toBeTruthy()
+  expect(button('Remove Start menu')).toBeTruthy()
 })
 
 async function webShortcutViewer(...cached: ShortcutPreset[]) {
@@ -1818,11 +2051,11 @@ it.each(['same', 'changed', 'normal', 'both fail'])(
     ])
     if (mode === 'both fail') {
       expect(screen.queryByRole('alert')).toBeNull()
-      expect(button(/Couldn’t load shortcuts.*Retry/)).toBeTruthy()
+      expect(button(/Couldn’t load.*Try again/)).toBeTruthy()
     } else {
       expect(screen.getByRole('alert').textContent).toContain('Couldn’t save')
       expect(button('Remove Copy')).toBeTruthy()
-      if (mode !== 'same') expect(button('Remove Search')).toBeTruthy()
+      if (mode !== 'same') expect(button('Remove Spotlight')).toBeTruthy()
     }
   },
 )
@@ -1842,7 +2075,7 @@ it.each([true, false])('R5 web menu after background failure (changed=%s)', asyn
   const menu = await shortcutMenu()
   expect(request.mock.calls).toEqual([['settings.get', undefined]])
   expect(menu.getByText('Save')).toBeTruthy()
-  expect(menu.queryByText(/Retry/)).toBeNull()
+  expect(menu.queryByText(/Couldn’t load/)).toBeNull()
 })
 
 it.each(['first get fails', 'second get fails', 'success'])(
@@ -1858,8 +2091,10 @@ it.each(['first get fails', 'second get fails', 'success'])(
         .mockRejectedValueOnce(new Error('Unexpected second read'))
     await focusScreen()
     expect(request.mock.calls).toEqual([['settings.get', undefined]])
-    expect(!!screen.queryByRole('button', { name: /Retry/ })).toBe(mode === 'first get fails')
-    expect(!!screen.queryByRole('button', { name: 'Remove Search' })).toBe(
+    expect(!!screen.queryByRole('button', { name: /Couldn’t load/ })).toBe(
+      mode === 'first get fails',
+    )
+    expect(!!screen.queryByRole('button', { name: 'Remove Spotlight' })).toBe(
       mode !== 'first get fails',
     )
   },
@@ -1870,6 +2105,7 @@ it('keeps edits for an older computer on this device and lets a new host list re
   const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
   const legacy = mount({}, { hostPlatform: 'darwin' })
   await editList()
+  await click('Copy')
   await click('Remove Copy')
   await click('Save')
   expect(request.mock.calls.every(([, method]) => method === 'settings.get')).toBe(true)
@@ -1907,7 +2143,7 @@ it.each(['success', 'failure'])(
     const finish = delayWrite(request, result, 'save', 'copy')
     request.mockResolvedValue(macFile('save', 'copy', 'search'))
     fireEvent.keyDown(button('Reorder Save'), { key: 'ArrowUp', altKey: true })
-    const controls = ['Reorder Copy', 'Remove Copy', 'Paste', 'Create shortcut']
+    const controls = ['Reorder Copy', 'Remove Copy', 'Paste', 'Add']
     const locked = controls.every((name) => button(name).hasAttribute('disabled'))
     const spinner = screen.getByRole('dialog').querySelector('[role="status"]')
     fireEvent.click(button('Paste'))
@@ -1921,7 +2157,7 @@ it.each(['success', 'failure'])(
     expect(calls).toBe(1)
     expect(writes(request)).toEqual([['save', 'copy']])
     expect(request).toHaveBeenLastCalledWith('studio', 'settings.get', undefined)
-    expect(button('Remove Search')).toBeTruthy()
+    expect(button('Remove Spotlight')).toBeTruthy()
     expect(button('Paste').hasAttribute('disabled')).toBe(false)
   },
 )
@@ -1934,14 +2170,14 @@ it.each([true, false])(
     mount({}, { hostPlatform: 'darwin' })
     const menu = await shortcutMenu()
     expect(menu.queryByText('Copy')).toBeNull()
-    await click(menu.getByText(/Retry/))
-    await click(menu.getByText('Edit shortcuts…'))
+    await click(menu.getByText(/Couldn’t load/))
+    await click(menu.getByText('Manage shortcuts…'))
     request.mockRejectedValueOnce(new Error('Unavailable'))
     if (!canRefresh) request.mockRejectedValueOnce(new Error('Read unavailable'))
     await click('Copy')
     if (canRefresh) {
       expect(screen.getByRole('alert').textContent).toContain('Couldn’t save. Try again.')
-      expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: /Couldn’t load/ })).toBeNull()
     } else await retryShortcutRead()
     expect(writes(request)).toEqual([['copy']])
     expect(screen.queryByRole('button', { name: 'Remove Copy' })).toBeNull()
@@ -1956,8 +2192,8 @@ it.each([true, false])(
 async function retryShortcutRead() {
   const dialog = within(screen.getByRole('dialog'))
   expect(dialog.queryByRole('alert')).toBeNull()
-  expect(dialog.queryByRole('button', { name: /Remove |Create shortcut|^Undo$/ })).toBeNull()
-  await click(dialog.getByRole('button', { name: /Couldn’t load shortcuts.*Retry/ }))
+  expect(dialog.queryByRole('button', { name: /Remove |Add|^Undo$/ })).toBeNull()
+  await click(dialog.getByRole('button', { name: /Couldn’t load.*Try again/ }))
 }
 
 it.each([true, false])(
@@ -1977,7 +2213,7 @@ it.each([true, false])(
     request.mockResolvedValue(macFile(...ids))
     await retryShortcutRead()
     expect(writes(request)).toEqual([['copy', 'save']])
-    if (push) expect(button('Remove Search')).toBeTruthy()
+    if (push) expect(button('Remove Spotlight')).toBeTruthy()
     await click('Undo')
     expect(writes(request)).toEqual([
       ['copy', 'save'],
@@ -1997,16 +2233,16 @@ function drawCurrentCanvas() {
 }
 
 async function editList() {
-  await click((await shortcutMenu()).getByText('Edit shortcuts…'))
+  await click((await shortcutMenu()).getByText('Manage shortcuts…'))
 }
 
-it('blocks unreliable Ctrl chords in both the old Mac menu and Try it', async () => {
+it('blocks unreliable Ctrl chords in the old Mac menu and warns in the editor', async () => {
   const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
   mockShortcutHost({
     mac: [
-      { id: 'inputSource' },
-      { id: 'copy' },
-      { id: 'u-12345678', name: 'Close', key: { code: 'KeyW', modifiers: ['ctrl'] } },
+      { id: 'u-12345679', name: 'Input source', key: { code: 'Space', modifiers: ['ctrl'] } },
+      { id: 'copy', hand: true },
+      { id: 'u-12345678', name: 'Close window', key: { code: 'KeyW', modifiers: ['ctrl'] } },
     ],
   })
   mount({}, { hostPlatform: 'darwin' })
@@ -2021,16 +2257,19 @@ it('blocks unreliable Ctrl chords in both the old Mac menu and Try it', async ()
     'true',
   )
   expect(menu.getAllByText(/older version.*⌃/i).length).toBeGreaterThan(0)
-  await click(menu.getByText('Edit shortcuts…'))
-  fireEvent.click(button('Create shortcut'))
-  fireEvent.click(button('⌃'))
-  fireEvent.click(button('Space'))
-  expect(button('Try it').hasAttribute('disabled')).toBe(true)
+  await click(menu.getByText('Manage shortcuts…'))
+  fireEvent.click(button('Add'))
+  await click('Pick manually')
+  await click('⌃')
+  await click('Other')
+  await click('Space')
   expect(screen.getByText(/older version.*⌃/i)).toBeTruthy()
-  fireEvent.click(button('Try it'))
   expect(send).not.toHaveBeenCalled()
   patch({ capabilities: ['input.literal'] })
-  fireEvent.click(button('Try it'))
+  expect(screen.queryByText(/older version.*⌃/i)).toBeNull()
+  await click('Cancel')
+  await click('Close')
+  await click((await shortcutMenu()).getByText('Input source'))
   expect(send).toHaveBeenCalledExactlyOnceWith(
     'studio',
     { code: 'Space', modifiers: ['ctrl'] },
@@ -2039,7 +2278,7 @@ it('blocks unreliable Ctrl chords in both the old Mac menu and Try it', async ()
 })
 
 it('waits for the current canvas and disables sending on permission loss even after a frame', async () => {
-  mockShortcutHost({})
+  mockShortcutHost(macFile('copy').remoteDesktop.shortcuts)
   const send = vi.spyOn(sessions, 'sendRemoteDesktopShortcut').mockReturnValue(undefined)
   mount({ lastFrameDataUrl: 'data:image/jpeg;base64,AA==' }, { hostPlatform: 'darwin' })
   const menu = await shortcutMenu()
@@ -2051,17 +2290,13 @@ it('waits for the current canvas and disables sending on permission loss even af
   expect(copy.getAttribute('aria-disabled')).not.toBe('true')
   patch({ notice: { code: 'permission_lost', message: '' } })
   expect(copy.getAttribute('aria-disabled')).toBe('true')
-  await click(menu.getByText('Edit shortcuts…'))
-  fireEvent.click(button('Create shortcut'))
-  fireEvent.click(button('⇥'))
-  expect(button('Try it').hasAttribute('disabled')).toBe(true)
   patch({ notice: null, activeDisplayIndex: 1, shortcutFrame: false })
-  expect(button('Try it').hasAttribute('disabled')).toBe(true)
-  fireEvent.click(button('Try it'))
+  expect(copy.getAttribute('aria-disabled')).toBe('true')
+  fireEvent.click(copy)
   expect(send).not.toHaveBeenCalled()
   drawCurrentCanvas()
   patch({ shortcutFrame: true })
-  fireEvent.click(button('Try it'))
+  await click(copy)
   expect(send).toHaveBeenCalledTimes(1)
 })
 
@@ -2071,7 +2306,7 @@ it('announces the recording, blocks a partial replacement and restores the previ
   mount({}, { hostPlatform: 'darwin' })
   drawCurrentCanvas()
   await editList()
-  fireEvent.click(button('Create shortcut'))
+  fireEvent.click(button('Add'))
   const record = button(/Record shortcut/)
   fireEvent.click(record)
   fireEvent.keyDown(record, { key: 'w', code: 'KeyW', metaKey: true })
@@ -2083,10 +2318,8 @@ it('announces the recording, blocks a partial replacement and restores the previ
     fireEvent.keyDown(record, { key: 'Shift', code: 'ShiftLeft', shiftKey: true })
     expect(record.getAttribute('aria-pressed')).toBe('true')
     expect(description()).toContain('Recording Shift')
-    expect(button('Try it').hasAttribute('disabled')).toBe(true)
-    expect(button('Add').hasAttribute('disabled')).toBe(true)
-    fireEvent.click(button('Try it'))
-    fireEvent.click(button('Add'))
+    expect(button('Save').hasAttribute('disabled')).toBe(true)
+    fireEvent.click(button('Save'))
     expect(send).not.toHaveBeenCalled()
     expect(request.mock.calls.some(([, method]) => method === 'settings.update')).toBe(false)
     if (cancel === 'blur') fireEvent.blur(record)
@@ -2094,23 +2327,18 @@ it('announces the recording, blocks a partial replacement and restores the previ
     expect(record.getAttribute('aria-pressed')).toBe('false')
     expect(description()).toContain('Recorded Command + W')
     expect(record.textContent).toContain('⌘W')
-    expect(button('Try it').hasAttribute('disabled')).toBe(false)
-    expect(button('Add').hasAttribute('disabled')).toBe(false)
+    expect(button('Save').hasAttribute('disabled')).toBe(false)
   }
   fireEvent.click(record)
   fireEvent.keyDown(record, { key: 'k', code: 'KeyK', shiftKey: true, metaKey: true })
   expect(description()).toContain('Shift + Command + K')
-  fireEvent.click(button('Try it'))
-  expect(send).toHaveBeenCalledExactlyOnceWith(
-    'studio',
-    { code: 'KeyK', modifiers: ['shift', 'meta'] },
-    'mac',
-  )
+  expect(button('Save').hasAttribute('disabled')).toBe(false)
   fireEvent.click(record)
-  expect(button('Try it').hasAttribute('disabled')).toBe(true)
+  expect(button('Save').hasAttribute('disabled')).toBe(true)
+  await click('Cancel')
   await click('Close')
   expect(screen.queryByRole('dialog')).toBeNull()
-  expect(send).toHaveBeenCalledOnce()
+  expect(send).not.toHaveBeenCalled()
   expect(request.mock.calls.some(([, method]) => method === 'settings.update')).toBe(false)
 })
 
@@ -2202,7 +2430,7 @@ it.each(['desktop', 'web', 'web with browser preference changes'])(
   'requires a fresh host read before editing on %s',
   async (client) => {
     const part = hostSettingsPart(DEFAULT_SETTINGS)
-    part.remoteDesktop!.shortcuts = { mac: [{ id: 'copy' }] }
+    part.remoteDesktop!.shortcuts = { mac: [{ id: 'copy', hand: true }] }
     const primary = client === 'desktop' ? undefined : mockWeb(part)
     const request = primary?.request ?? mockShortcutHost(part.remoteDesktop!.shortcuts)
     mount({}, { hostPlatform: 'darwin', hostId: primary ? null : 'studio' })
@@ -2212,10 +2440,15 @@ it.each(['desktop', 'web', 'web with browser preference changes'])(
     if (primary) primary.getShortcuts.mockReturnValue(read.promise)
     else request.mockReturnValueOnce(read.promise).mockResolvedValue(macFile('copy', 'save'))
     const menu = await shortcutMenu()
-    const edit = menu.getByText('Edit shortcuts…')
+    const edit = menu.getByText('Manage shortcuts…')
     expect(edit.getAttribute('aria-disabled')).toBe('true')
     expect(menu.queryByText('Copy')).toBeNull()
-    const fresh: RemoteDesktopShortcuts = { mac: [{ id: 'copy' }, { id: 'save' }] }
+    const fresh: RemoteDesktopShortcuts = {
+      mac: [
+        { id: 'copy', hand: true },
+        { id: 'save', hand: true },
+      ],
+    }
     if (primary && client !== 'web') {
       const { web, getShortcuts } = primary
       async function zoom(zoom: number) {
@@ -2236,7 +2469,7 @@ it.each(['desktop', 'web', 'web with browser preference changes'])(
       await act(async () => read.reject(new Error('Disconnected')))
       expect(edit.getAttribute('aria-disabled')).toBe('true')
       primary?.getShortcuts.mockResolvedValue(fresh)
-      await click(menu.getByText(/Retry/))
+      await click(menu.getByText(/Couldn’t load/))
       await click(edit)
     }
     await click('Undo')
@@ -2245,7 +2478,7 @@ it.each(['desktop', 'web', 'web with browser preference changes'])(
 )
 
 function macFile<T extends string>(...ids: T[]) {
-  return { remoteDesktop: { shortcuts: { mac: ids.map((id) => ({ id })) } } }
+  return { remoteDesktop: { shortcuts: { mac: ids.map((id) => ({ id, hand: true as const })) } } }
 }
 
 async function editMac(...ids: string[]) {
@@ -2288,12 +2521,13 @@ it('uses the same account for a local list after moving the screen out and back'
   const own = mountScreen()
   await editList()
   expect(button('Remove Save')).toBeTruthy()
+  await click('Copy')
   await click('Remove Copy')
   standalone.shortcutAccount.mockResolvedValue('other')
   await focusScreen()
   expect(screen.queryByRole('dialog')).toBeNull()
   await editList()
-  expect(button('Remove Copy')).toBeTruthy()
+  expect(button('Copy')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Remove Save' })).toBeNull()
   own.unmount()
   mount({}, { hostPlatform: 'darwin' })
@@ -2307,7 +2541,7 @@ it('uses the same account for a local list after moving the screen out and back'
 it.each(['account', 'computer', 'platform'])(
   'hides the standalone list during account verification and rechecks %s after the pre-write read',
   async (change) => {
-    standalone.shortcuts.mockResolvedValue({ mac: [{ id: 'copy' }] })
+    standalone.shortcuts.mockResolvedValue({ mac: [{ id: 'copy', hand: true }] })
     standalone.shortcutAccount.mockResolvedValue('one')
     mountScreen()
     await editList()
@@ -2326,7 +2560,7 @@ it.each(['account', 'computer', 'platform'])(
         hostId: change === 'computer' ? 'different' : 'studio',
         platform: change === 'platform' ? 'win32' : 'darwin',
       })
-    await act(async () => read.resolve({ mac: [{ id: 'copy' }] }))
+    await act(async () => read.resolve({ mac: [{ id: 'copy', hand: true }] }))
     await settle()
     expect(standalone.shortcuts.mock.calls.every(([items]) => items === undefined)).toBe(true)
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -2343,7 +2577,7 @@ it.each(['success', 'failure'])(
     patch({ phase: 'paused', attached: false })
     mount({}, { hostPlatform: 'darwin' })
     const menu = await shortcutMenu()
-    const edit = menu.getByText('Edit shortcuts…')
+    const edit = menu.getByText('Manage shortcuts…')
     const before = [request.mock.calls.length, edit.getAttribute('aria-disabled')]
     request.mockResolvedValue(macFile('copy', 'save'))
     await finish()
@@ -2383,11 +2617,16 @@ it.each(['account', 'computer', 'disconnect'])(
 )
 
 it('requires a fresh standalone read when both the write and the next read fail', async () => {
-  standalone.shortcuts.mockResolvedValue({ mac: [{ id: 'copy' }] })
+  standalone.shortcuts.mockResolvedValue({ mac: [{ id: 'copy', hand: true }] })
   mountScreen()
   await editList()
   standalone.shortcuts
-    .mockResolvedValueOnce({ mac: [{ id: 'copy' }, { id: 'save' }] })
+    .mockResolvedValueOnce({
+      mac: [
+        { id: 'copy', hand: true },
+        { id: 'save', hand: true },
+      ],
+    })
     .mockRejectedValueOnce(new Error('Write failed'))
     .mockRejectedValueOnce(new Error('Read failed'))
   await click('Undo')
@@ -2399,7 +2638,7 @@ it('requires a fresh standalone read when both the write and the next read fail'
   )
   await retryShortcutRead()
   expect(standalone.shortcuts.mock.calls.filter(([items]) => items)).toHaveLength(1)
-  expect(button('Remove Search')).toBeTruthy()
+  expect(button('Remove Spotlight')).toBeTruthy()
   expect(button('Remove Save')).toBeTruthy()
   expect(button('Remove Copy')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Remove Undo' })).toBeNull()
@@ -2431,7 +2670,7 @@ it.each(['read', 'write success', 'write failure'])(
     await settle()
     expect(standalone.shortcuts.mock.calls).toEqual([[], [saved.mac], []])
     expect(screen.getByRole('dialog')).toBeTruthy()
-    expect(button('Remove Search')).toBeTruthy()
+    expect(button('Remove Spotlight')).toBeTruthy()
     expect(!!screen.queryByRole('button', { name: 'Remove Undo' })).toBe(!failed)
     if (failed) expect(screen.getByRole('alert').textContent).toContain('Couldn’t save')
     else expect(screen.queryByRole('alert')).toBeNull()
@@ -2439,7 +2678,7 @@ it.each(['read', 'write success', 'write failure'])(
 )
 
 it('refreshes a standalone editor and applies the change to a fresh list before saving', async () => {
-  let saved = [{ id: 'copy' }]
+  let saved: { id: string; hand?: boolean }[] = [{ id: 'copy', hand: true }]
   standalone.shortcuts.mockImplementation(async (items?: { id: string }[]) => {
     if (items) saved = items
     return { mac: saved }
@@ -2447,21 +2686,21 @@ it('refreshes a standalone editor and applies the change to a fresh list before 
   mountScreen()
   const menu = await shortcutMenu()
   expect(menu.getByText('Copy')).toBeTruthy()
-  saved = [...saved, { id: 'save' }]
-  await click(menu.getByText('Edit shortcuts…'))
+  saved = [...saved, { id: 'save', hand: true }]
+  await click(menu.getByText('Manage shortcuts…'))
   expect(button('Remove Save')).toBeTruthy()
-  saved = [...saved, { id: 'paste' }]
+  saved = [...saved, { id: 'paste', hand: true }]
   await focusScreen()
   expect(button('Remove Paste')).toBeTruthy()
-  saved = [...saved, { id: 'screenshot' }]
+  saved = [...saved, { id: 'screenshot', hand: true }]
   await click('Undo')
   expect(saved.map((item) => item.id)).toEqual(['copy', 'save', 'paste', 'screenshot', 'undo'])
-  expect(button('Remove Screenshot')).toBeTruthy()
+  expect(button('Remove Capture a selection')).toBeTruthy()
   saved = saved.filter((item) => item.id !== 'save')
   fireEvent.keyDown(button('Reorder Undo'), { key: 'ArrowUp', altKey: true })
   await settle()
   expect(saved.map((item) => item.id)).toEqual(['copy', 'paste', 'undo', 'screenshot'])
-  saved = [{ id: 'selectAll' }, ...saved]
+  saved = [{ id: 'selectAll', hand: true }, ...saved]
   await click('Remove Paste')
   expect(saved.map((item) => item.id)).toEqual(['selectAll', 'copy', 'undo', 'screenshot'])
   await click('Close')
@@ -2484,7 +2723,7 @@ it('drops a failed move before the next edit even when the same row changes else
   fireEvent.click(button('Paste'))
   await finish()
   expect(screen.getByRole('alert')).toBeTruthy()
-  expect(!!screen.queryByRole('button', { name: 'Remove Search' })).toBe(true)
+  expect(!!screen.queryByRole('button', { name: 'Remove Spotlight' })).toBe(true)
   request.mockResolvedValue(macFile('copy', 'undo', 'save'))
   publishShortcuts(['save', 'copy', 'undo'])
   await settle()
@@ -2498,11 +2737,11 @@ it('drops a failed move before the next edit even when the same row changes else
 it('finishes a write after closing without reporting or retrying a late failure', async () => {
   const { request } = await editMac()
   const finish = delayWrite(request, 'failure')
-  fireEvent.click(button('Create shortcut'))
-  fireEvent.click(button('⌘'))
-  fireEvent.click(button('⇥'))
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Switch safely' } })
   fireEvent.click(button('Add'))
+  fireEvent.keyDown(button('Record shortcut'), { code: 'KeyK', key: 'k', metaKey: true })
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Switch safely' } })
+  fireEvent.click(button('Save'))
+  await click('Cancel')
   await click('Close')
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.queryByRole('alert')).toBeNull()
@@ -2572,7 +2811,7 @@ it('releases the keyboard when the second display disappears with its menu open'
 })
 
 async function startCustom() {
-  await click('Create shortcut')
+  await click('Add')
   const record = button('Record shortcut')
   fireEvent.click(record)
   fireEvent.keyDown(record, { code: 'KeyK', key: 'K', shiftKey: true, metaKey: true })
@@ -2583,23 +2822,23 @@ async function startCustom() {
     expect(screen.queryByRole('textbox')).toBe(field)
     expect(field.value).toBe('Commit')
     expect(button('Record shortcut').textContent).toBe('⇧⌘K')
-    for (const mod of ['⇧', '⌘']) expect(button(mod).getAttribute('aria-pressed')).toBe('true')
-    expect(button('Add').hasAttribute('disabled')).toBe(!enabled)
+    expect(button('Record shortcut').getAttribute('aria-pressed')).toBe('false')
+    expect(button('Save').hasAttribute('disabled')).toBe(!enabled)
   }
   check(true)
   return check
 }
 
 async function resumeCustom() {
-  await click('Create shortcut')
+  await click('Add')
   expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Commit')
   expect(button('Record shortcut').textContent).toBe('⇧⌘K')
-  for (const mod of ['⇧', '⌘']) expect(button(mod).getAttribute('aria-pressed')).toBe('true')
-  expect(button('Add').hasAttribute('disabled')).toBe(false)
+  expect(button('Record shortcut').getAttribute('aria-pressed')).toBe('false')
+  expect(button('Save').hasAttribute('disabled')).toBe(false)
 }
 
 it.each(['idle', 'reading', 'read failed'])(
-  'keeps the custom shortcut after Back while %s',
+  'keeps the custom shortcut after Cancel while %s',
   async (mode) => {
     const { request } = await editMac('copy')
     await startCustom()
@@ -2608,53 +2847,56 @@ it.each(['idle', 'reading', 'read failed'])(
       request.mockReturnValueOnce(gate.promise)
       await focusScreen()
       if (mode === 'read failed') await act(async () => gate.reject(new Error('Offline')))
-      expect(button('Add').hasAttribute('disabled')).toBe(true)
+      expect(button('Save').hasAttribute('disabled')).toBe(true)
     }
-    await click('Back')
+    await click('Cancel')
     if (mode === 'reading') await act(async () => gate.resolve(macFile('copy')))
-    if (mode === 'read failed') await click(button(/Retry/))
+    if (mode === 'read failed') await click(button(/Couldn’t load/))
     await resumeCustom()
     expect(writes(request)).toEqual([])
   },
 )
 
-it('keeps the custom shortcut after Back to make room in a full list and adds it once', async () => {
-  const rows = Array.from({ length: 22 }, (_, i) => ({
+it('keeps the custom shortcut after Cancel to make room in a full list and adds it once', async () => {
+  const rows = Array.from({ length: 37 }, (_, i) => ({
     id: 'u-' + String(i).padStart(8, '0'),
-    key: { code: 'F' + (i + 1), modifiers: [] },
+    key: { code: 'F' + ((i % 24) + 1), modifiers: [i < 24 ? 'shift' : 'alt'] },
   }))
-  const mac = [{ id: 'copy' }, ...rows]
+  const mac = [{ id: 'copy', hand: true }, ...rows]
   const request = mockShortcutHost({ mac })
   mount({}, { hostPlatform: 'darwin' })
   await editList()
   await startCustom()
-  const full = [...mac, { id: 'search' }]
+  const full = [...mac, { id: 'u-99999999', key: { code: 'KeyZ', modifiers: ['alt'] } }]
   request.mockResolvedValueOnce({ remoteDesktop: { shortcuts: { mac: full } } })
   publishShortcuts(full.map(({ id }) => id))
   await settle()
+  expect(button('Save').hasAttribute('disabled')).toBe(true)
+  await click('Cancel')
   expect(button('Add').hasAttribute('disabled')).toBe(true)
-  await click('Back')
-  expect(button('Create shortcut').hasAttribute('disabled')).toBe(true)
   request.mockImplementation(async (_host, _method, params) => params.patch)
-  await click('Remove Copy')
-  const kept = full.slice(1).map(({ id }) => id)
+  await click(button(/Copy.*⌘C/))
+  await click('Delete')
+  const kept = full.map(({ id }) => id)
   expect(writes(request)).toEqual([kept])
   await resumeCustom()
-  await click('Add')
+  await click('Save')
   expect(writes(request)).toEqual([kept, [...kept, expect.stringMatching(/^u-/)]])
-  expect(button('Remove Commit')).toBeTruthy()
-  await click('Remove Search')
-  await click('Create shortcut')
+  expect(button('Commit')).toBeTruthy()
+  await click(button(/Commit.*⇧⌘K/))
+  await click('Delete')
+  await click('Add')
   expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('')
-  expect(button('Add').hasAttribute('disabled')).toBe(true)
+  expect(button('Save').hasAttribute('disabled')).toBe(true)
 })
 
 it('keeps the custom shortcut after a refused addition without resubmitting it', async () => {
   const { request } = await editMac('copy')
   await startCustom()
   request.mockRejectedValueOnce(new Error('Rejected'))
-  await click('Add')
+  await click('Save')
   expect(screen.getByRole('alert')).toBeTruthy()
+  await click('Cancel')
   await resumeCustom()
   expect(writes(request)).toHaveLength(1)
 })
@@ -2697,11 +2939,11 @@ it.each([
   const idle = mode === 'main control'
   expect(request).toHaveBeenCalledTimes(idle ? 0 : 1)
   check(idle)
-  if (!idle) fireEvent.click(button('Add'))
+  if (!idle) fireEvent.click(button('Save'))
   if (mode.endsWith('retry')) {
     await act(async () => gate.reject(new Error('Read failed')))
     check(false)
-    await click(button(/Retry/))
+    await click(button(/Couldn’t load/))
   } else {
     const result = mode.endsWith('push') ? macFile('copy', 'search') : current
     await act(async () => gate.resolve(separate ? result.remoteDesktop.shortcuts : result))
@@ -2710,7 +2952,7 @@ it.each([
   check(true)
   expect(separate ? request.mock.calls.filter(([items]) => items) : writes(request)).toEqual([])
   if (mode.endsWith('push')) {
-    await click('Add')
+    await click('Save')
     expect(writes(request)).toEqual([['copy', 'search', expect.stringMatching(/^u-/)]])
   }
 })
@@ -2736,16 +2978,19 @@ it.each(['account', 'computer', 'disconnect', 'close'])(
         </TooltipProvider>,
       )
     else if (change === 'disconnect') patch({ phase: 'reconnecting', viewerId: null })
-    else await click('Close')
+    else {
+      await click('Cancel')
+      await click('Close')
+    }
     await act(async () => gate.resolve(macFile('copy')))
     await settle()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(writes(request)).toHaveLength(0)
     if (change === 'close' || change === 'account') {
       await editList()
-      await click('Create shortcut')
+      await click('Add')
       expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('')
-      expect(button('Add').hasAttribute('disabled')).toBe(true)
+      expect(button('Save').hasAttribute('disabled')).toBe(true)
     }
   },
 )
@@ -2780,7 +3025,7 @@ it.each([
   expect(screen.getByRole('dialog')).toBeTruthy()
   if (mode.endsWith('double failure')) await retryShortcutRead()
   else expect(screen.getByRole('alert').textContent).toContain('Couldn’t save. Try again.')
-  expect(button('Remove Search')).toBeTruthy()
+  expect(button('Remove Spotlight')).toBeTruthy()
   expect(standalone.shortcuts.mock.calls.every(([items]) => items === undefined)).toBe(true)
 })
 
@@ -2794,7 +3039,7 @@ it.each(['skip', 'focus', 'focus no failure'])(
     await editList()
     await startCustom()
     standalone.shortcuts.mockClear().mockReturnValueOnce(gate.promise)
-    await click('Add')
+    await click('Save')
     expect(standalone.shortcuts.mock.calls).toEqual([[]])
     if (mode !== 'skip') await focusScreen()
     const success = mode === 'focus no failure'
@@ -2809,6 +3054,7 @@ it.each(['skip', 'focus', 'focus no failure'])(
     )
     expect(names).toEqual(success ? ['Commit'] : [])
     expect(!!screen.queryByRole('alert')).toBe(!success)
+    if (!success) await click('Cancel')
     expect(button('Remove Copy')).toBeTruthy()
   },
 )
@@ -2816,9 +3062,10 @@ it.each(['skip', 'focus', 'focus no failure'])(
 it.each(['edit account', 'edit list', 'focus account', 'focus list', 'save account', 'save list'])(
   'keeps a retry in the standalone editor on a failed %s read',
   async (action) => {
+    standalone.shortcuts.mockResolvedValue(macFile('copy').remoteDesktop.shortcuts)
     mountScreen()
     const menu = await shortcutMenu()
-    const edit = menu.getByText('Edit shortcuts…')
+    const edit = menu.getByText('Manage shortcuts…')
     if (!action.startsWith('edit')) await click(edit)
     const source = action.endsWith('account') ? standalone.shortcutAccount : standalone.shortcuts
     source.mockRejectedValueOnce(new Error('Offline'))
@@ -2828,7 +3075,7 @@ it.each(['edit account', 'edit list', 'focus account', 'focus list', 'save accou
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.queryByText('Copy')).toBeNull()
     expect(standalone.shortcuts.mock.calls.every(([items]) => items === undefined)).toBe(true)
-    await click(dialog.getByRole('button', { name: /Couldn’t load shortcuts.*Retry/ }))
+    await click(dialog.getByRole('button', { name: /Couldn’t load.*Try again/ }))
     expect(button('Remove Copy')).toBeTruthy()
     await click('Close')
     const keyboard = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)

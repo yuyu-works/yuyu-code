@@ -51,6 +51,7 @@ export interface ScreenChoice {
 
 /** What a window needs to go on where another one is. */
 export interface ScreenHandover extends ScreenChoice {
+  shortcutsReadOnly?: boolean
   requestId?: string
   hostId: string
   hostName: string
@@ -147,6 +148,7 @@ export interface ScreenWindowInvokes {
   'remote-desktop:read-clipboard': { args: ['image' | undefined]; result: ClipboardText }
   'remote-desktop:clipboard-sequence': { args: []; result: number | null }
   'remote-desktop:write-clipboard': { args: [value: string | PageImageRequest]; result: void }
+  'remote-desktop:recording': { args: [enabled: boolean]; result: void }
   'remote-desktop:system-keys': { args: [id: number, enabled: boolean]; result: void }
   'remote-desktop:open-accessibility': { args: []; result: void }
 }

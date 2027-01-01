@@ -234,6 +234,7 @@ import { registerFileClipboard } from './remote-desktop/file-clipboard-system'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
 import { SCREEN_CHANNELS } from './remote-desktop/screen-channels'
 import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
+import { foldedHost } from '@shared/remote/hosts'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
 import { createLocalOwnerGuard, registerDeviceKeyIpc } from './device-key-approval'
 import type { HostPairingListener, RemoteHost } from './remote-host'
@@ -3180,6 +3181,24 @@ export function registerIpcHandlers({
     (window, id, event) =>
       sendEvent(liveContents(window), 'remote-desktop:system-key', { id, event }),
   )
+  const recording = new WeakMap<WebContents, () => void>()
+  handle('remote-desktop:recording', 1, ({ event }, enabled) => {
+    const contents = event.sender
+    if (enabled !== true) return recording.get(contents)?.()
+    if (recording.has(contents) || !contents.isFocused()) return
+    const reset = () => {
+      recording.delete(contents)
+      contents.off('blur', reset)
+      contents.off('did-start-loading', reset)
+      contents.off('render-process-gone', reset)
+      if (!contents.isDestroyed()) contents.setIgnoreMenuShortcuts(false)
+    }
+    recording.set(contents, reset)
+    contents.once('blur', reset)
+    contents.once('did-start-loading', reset)
+    contents.once('render-process-gone', reset)
+    contents.setIgnoreMenuShortcuts(true)
+  })
   handle('remote-desktop:system-keys', 2, ({ window }, id, enabled) =>
     keys.update(window, id, enabled),
   )
@@ -3191,7 +3210,11 @@ export function registerIpcHandlers({
     return hosted?.status(value) ?? value
   }
   const sites = TEAM_INSTANCES ? () => instances?.snapshot() ?? null : undefined
-  registerScreenWindowIpc(handle, on, screenWindows, hostSessions, screenUser, sites)
+  registerScreenWindowIpc(handle, on, screenWindows, hostSessions, screenUser, sites, (id) => {
+    const host = remoteHost.hosts?.find((h) => h.id === id)
+    const user = screenUser()
+    return !!host && !foldedHost(host, user.state === 'signed-in' ? user.account.id : null)
+  })
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)

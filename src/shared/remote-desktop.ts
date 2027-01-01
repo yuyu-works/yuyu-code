@@ -871,6 +871,7 @@ export type SystemKeyEvent =
     })
 
 export interface SystemKeys {
+  recording?(enabled: boolean): void
   capture(listener: (event: SystemKeyEvent) => void): () => void
   openAccessibility(): Promise<void>
 }

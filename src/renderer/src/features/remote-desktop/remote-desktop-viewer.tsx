@@ -239,7 +239,7 @@ export function RemoteDesktopViewer({
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [shortcutOpen, setShortcutOpen] = useState(false)
-  const [editing, setEditing] = useState<string>()
+  const [editing, setEditing] = useState<{ scope?: string; create: boolean }>()
   const shortcutFocus = useRef<'screen' | 'editor' | null>(null)
   const shortcuts = useShortcutSettings(
     shortcutOpen || !!editing || moreOpen,
@@ -683,7 +683,7 @@ export function RemoteDesktopViewer({
       const down = event.type === 'keydown'
       const onBar = confirmation.contains(event.target as Node)
       if (!onBar && event.target !== imeRef.current && event.target !== stageRef.current) return
-      if (localOverlay || confirmation.local(event)) return
+      if (!controls || localOverlay || confirmation.local(event)) return
       if (
         down &&
         composingRef.current &&
@@ -714,7 +714,7 @@ export function RemoteDesktopViewer({
         event.stopPropagation()
       }
     },
-    [capturing, confirmation, hostId, localOverlay, resetImeSink, wakesOnInput, notice],
+    [capturing, controls, confirmation, hostId, localOverlay, resetImeSink, wakesOnInput, notice],
   )
 
   const handleStageBlur = useCallback(
@@ -969,8 +969,9 @@ export function RemoteDesktopViewer({
   if (displayMenuOpen && (displays.length < 2 || folded.includes('display')))
     setDisplayMenuOpen(false)
   if (qualityMenuOpen && folded.includes('quality')) setQualityMenuOpen(false)
-  const changed = shortcuts.scope !== undefined && shortcuts.scope !== editing
-  if (editing && (!shortcuts.reload || changed)) setEditing(undefined)
+  const changed = shortcuts.scope !== undefined && shortcuts.scope !== editing?.scope
+  if (editing && (!shortcuts.reload || changed || !controls || !shortcuts.editable || locked))
+    setEditing(undefined)
   const anyMenuOpen = localKeys || hudOpen
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
   const moving = useRef(false)
@@ -1081,6 +1082,7 @@ export function RemoteDesktopViewer({
   const literal = session?.capabilities?.includes('input.literal') === true
   const sendShortcut =
     canCompose &&
+    !locked &&
     session?.shortcutFrame &&
     paintedSessionKey === sessionKey &&
     notice?.code !== 'permission_lost' &&
@@ -1092,7 +1094,7 @@ export function RemoteDesktopViewer({
       settings={shortcuts}
       host={displayName}
       canCapture={phase === 'live' && mode === 'control'}
-      capture={captureShortcuts}
+      capture={captureShortcuts || (fullscreen.active && controls)}
       literal={literal}
       toggle={(pointer) => {
         if (fullscreen.active || (pointer && !captureShortcuts)) shortcutFocus.current = 'screen'
@@ -1105,10 +1107,14 @@ export function RemoteDesktopViewer({
           shortcutFocus.current = 'screen'
         })
       }
-      edit={() => {
-        shortcutFocus.current = 'editor'
-        setEditing(shortcuts.scope)
-      }}
+      edit={
+        controls && shortcuts.editable && !locked
+          ? (create) => {
+              shortcutFocus.current = 'editor'
+              setEditing({ scope: shortcuts.scope, create })
+            }
+          : undefined
+      }
     />
   )
   const readOnlyTooltip = t('viewer.readOnlyHint')
@@ -1132,7 +1138,7 @@ export function RemoteDesktopViewer({
           <ShortcutEditor
             settings={shortcuts}
             literal={literal}
-            send={sendShortcut}
+            create={!!editing?.create}
             close={() => setEditing(undefined)}
             finalFocus={imeRef}
           />
@@ -1338,7 +1344,7 @@ export function RemoteDesktopViewer({
               </Tooltip>
               <DropdownMenuContent
                 align="end"
-                className="w-[222px] max-w-(--available-width)"
+                className="w-[272px] max-w-(--available-width)"
                 finalFocus={shortcutFinalFocus}
               >
                 {shortcutItems}
@@ -1463,7 +1469,7 @@ export function RemoteDesktopViewer({
                           <Icon icon={CommandIcon} size={15} />
                           {captureLabel}
                         </DropdownMenuSubTrigger>
-                        <DropdownMenuSubContent className="w-[222px] max-w-(--available-width)">
+                        <DropdownMenuSubContent className="w-[272px] max-w-(--available-width)">
                           {shortcutItems}
                         </DropdownMenuSubContent>
                       </DropdownMenuSub>
