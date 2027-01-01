@@ -13,17 +13,25 @@ vi.mock('electron', () => ({
   }),
 }))
 
+const sendEventMock = vi.fn()
+
+vi.mock('./events', () => ({
+  sendEvent: (...args: unknown[]) => sendEventMock(...args),
+}))
+
 vi.mock('./window', () => ({
   isFrontWindow: () => true,
 }))
 
-const { isUserPresent, recheckPresence, watchPresence } = await import('./presence')
+const { attachWindowPresence, isUserPresent, recheckPresence, watchPresence } =
+  await import('./presence')
 
 describe('watchPresence', () => {
   afterEach(() => {
     vi.useRealTimers()
     state.idle = 'active'
     state.powerMonitor.removeAllListeners()
+    sendEventMock.mockReset()
   })
 
   it('reports initial presence, lock/suspend transitions, idle polling, and immediate recheck', () => {
@@ -69,5 +77,33 @@ describe('watchPresence', () => {
     recheckPresence()
     state.powerMonitor.emit('lock-screen')
     expect(changes).toEqual([true, false, true, false, true])
+  })
+
+  it('syncs presence on window load and rechecks on focus', () => {
+    vi.useFakeTimers()
+    const changes: boolean[] = []
+    const stop = watchPresence((present) => changes.push(present))
+    try {
+      const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false })
+      const win = Object.assign(new EventEmitter(), {
+        isDestroyed: () => false,
+        webContents: contents,
+      })
+      attachWindowPresence(win as never)
+
+      state.idle = 'idle'
+      vi.advanceTimersByTime(15_000)
+      expect(isUserPresent()).toBe(false)
+
+      contents.emit('did-finish-load')
+      expect(sendEventMock).toHaveBeenCalledWith(contents, 'app:presence', false)
+
+      state.idle = 'active'
+      win.emit('focus')
+      expect(isUserPresent()).toBe(true)
+      expect(changes).toEqual([true, false, true])
+    } finally {
+      stop()
+    }
   })
 })

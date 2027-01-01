@@ -3,6 +3,8 @@
 // only while the user is away wait until they leave.
 
 import { app, powerMonitor, type BrowserWindow } from 'electron'
+import { sendEvent } from './events'
+import { liveContents } from './live-contents'
 import { isFrontWindow } from './window'
 
 /** Input within this long counts as being at the computer. */
@@ -36,6 +38,14 @@ export function isUserPresent(): boolean {
 /** Re-reads OS idle state immediately so returning from idle does not wait for the next poll. */
 export function recheckPresence(): void {
   activeCheck?.()
+}
+
+/** Syncs current presence when `window` loads and re-checks OS idle state on focus. */
+export function attachWindowPresence(window: BrowserWindow): void {
+  liveContents(window)?.on('did-finish-load', () =>
+    sendEvent(liveContents(window), 'app:presence', isUserPresent()),
+  )
+  window.on('focus', () => recheckPresence())
 }
 
 /** Calls `changed` with the first reading and each change; the returned function stops it. */

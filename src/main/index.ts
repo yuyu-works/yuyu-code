@@ -280,7 +280,7 @@ import {
   newRelayKey,
   OwnRelayAccessKeysStore,
 } from './remote-identity'
-import { isUserPresent, recheckPresence, watchPresence } from './presence'
+import { attachWindowPresence, isUserPresent, recheckPresence, watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from './own-relay'
@@ -4125,10 +4125,7 @@ async function start(): Promise<void> {
     artifacts.watchWindow(contents)
     genUiFrames.watch(contents)
     guardGenUiFrames(contents)
-    contents.on('did-finish-load', () =>
-      sendEvent(liveContents(window), 'app:presence', isUserPresent()),
-    )
-    window.on('focus', () => recheckPresence())
+    attachWindowPresence(window)
     window.once('show', () => applyBadgeTo(window))
     window.on('focus', () => cancelPendingSessionEnd())
     const wakeWindow = (): void => {
