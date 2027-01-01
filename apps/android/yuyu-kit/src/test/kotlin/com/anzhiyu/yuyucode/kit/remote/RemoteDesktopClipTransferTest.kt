@@ -17,11 +17,13 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryCodec
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardPart
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopClipboardShare
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControlDecoder
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopModifier
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
@@ -96,7 +98,11 @@ class RemoteDesktopClipTransferTest {
         override val revision get() = if (readable) RemoteDesktopPhoneClipboard.Revision(stamp.takeUnless { empty }) else null
         override fun read(images: Boolean, physical: Boolean) =
             RemoteDesktopPhoneClipboard.Held(stamp, text, sensitive) { reads++; load() }
-        override fun write(text: String) = true
+        override fun write(text: String): Boolean {
+            this@RemoteDesktopClipTransferTest.text = text
+            stamp++
+            return true
+        }
         override suspend fun writeImage(
             image: ClipImage,
             bytes: ByteArray,
@@ -246,6 +252,100 @@ class RemoteDesktopClipTransferTest {
         next(ClipFrame.CANCEL, 1)
         repeat(2) { assertEquals(JsonPrimitive("words"), controlMessage()["text"]) }
         assertEquals(1, reads)
+    }
+
+    private suspend fun expectText(words: String) {
+        assertEquals(JsonPrimitive(words), controlMessage()["text"])
+        // The same loop writes both, so the text has left whole once the key is here.
+        session.send(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyA")))
+        assertEquals(JsonPrimitive("input"), controlMessage()["type"])
+    }
+
+    @Test
+    fun anImageOnBothSidesMakesTheEarlierTextGoAgain() = exercise {
+        text = "words"
+        val words = phone.stamp
+        assertTrue(share.paste())
+        expectText("words")
+        assertFalse(share.paste())
+        text = ""
+        phone.stamp++
+        startSingleFrame()
+        clip.write(ClipFrame(ClipFrame.WANT, 1).encode())
+        assertArrayEquals(png, next(ClipFrame.CONTENT, 1).data)
+        receipt(1, "pasted")
+        assertFalse(share.paste())
+        text = "words"
+        phone.stamp = words
+        assertTrue(share.paste())
+        expectText("words")
+        assertFalse(share.paste())
+    }
+
+    @Test
+    fun aTextStoppedOnItsWayGoesAgain() = exercise {
+        val stops = listOf<() -> Unit>(
+            { share.loseFocus() },
+            { share.interrupt() },
+            { share.forgetCopies() },
+            { share.notice("screen_locked"); share.notice("screen_unlocked") },
+        )
+        text = "words"
+        for (stop in stops) {
+            val blocked = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            drain = { blocked.complete(Unit); release.await() }
+            phone.stamp++
+            assertTrue(share.paste())
+            blocked.await()
+            stop()
+            release.complete(Unit)
+            assertTrue(share.paste())
+            expectText("words")
+            assertFalse(share.paste())
+        }
+    }
+
+    @Test
+    fun aCopyFromThereGoesBackWhenAnEarlierPasteIsStillOnItsWay() = exercise {
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        drain = { blocked.complete(Unit); release.await() }
+        text = "here"
+        assertTrue(share.paste())
+        blocked.await()
+        share.receive(RemoteDesktopClipboardPart(1, 0, 1, "there"))
+        release.complete(Unit)
+        expectText("here")
+        assertTrue(share.paste())
+        expectText("there")
+        assertFalse(share.paste())
+    }
+
+    @Test
+    fun onlyPressingCopyOrCutThereOutdatesWhatIsHere() = exercise {
+        text = "words"
+        val ctrl = listOf(RemoteDesktopModifier.CTRL)
+        val others = listOf(
+            RemoteDesktopInputEvent.Key("KeyC"),
+            RemoteDesktopInputEvent.Key("KeyC", RemoteDesktopKeyAction.UP, ctrl),
+            RemoteDesktopInputEvent.Key("KeyA", modifiers = ctrl),
+        )
+        for (event in others) {
+            phone.stamp++
+            share.noteInput(event)
+            assertTrue(share.paste(physical = true))
+            expectText("words")
+        }
+        for (code in listOf("KeyC", "KeyX")) {
+            for (modifier in listOf(RemoteDesktopModifier.CTRL, RemoteDesktopModifier.META)) {
+                phone.stamp++
+                share.noteInput(RemoteDesktopInputEvent.Key(code, modifiers = listOf(modifier)))
+                assertFalse(share.paste(physical = true))
+                assertTrue(share.paste())
+                expectText("words")
+            }
+        }
     }
 
     @Test
