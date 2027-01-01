@@ -10,8 +10,15 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinarySession
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControlDecoder
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioFocus
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopAudioOutput
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMuteState
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSound
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
+import java.nio.ByteBuffer
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -318,6 +325,125 @@ class RemoteDesktopMuteProtocolTest {
                 assertEquals("session.ping", (firstSent["type"] as JsonPrimitive).content)
             }
         } finally {
+            session.close()
+            harness.close()
+            hostScope.cancel()
+        }
+    }
+
+    @Test
+    fun `sound listening state tracks live audio and local playback continues while remote is muted`(): Unit = runBlocking {
+        val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val incoming = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
+        val played = Channel<ShortArray>(Channel.UNLIMITED)
+        var focusChange: ((RemoteDesktopAudioFocus.State) -> Unit)? = null
+        val focus = object : RemoteDesktopAudioFocus {
+            override fun request(change: (RemoteDesktopAudioFocus.State) -> Unit): RemoteDesktopAudioFocus.State {
+                focusChange = change
+                return RemoteDesktopAudioFocus.State.GRANTED
+            }
+
+            override fun release() { focusChange = null }
+        }
+        val output = object : RemoteDesktopAudioOutput {
+            override fun decode(payload: ByteArray) = ShortArray(1920) { (payload.single() * 600).toShort() }
+            override fun play(samples: ShortArray) { played.trySend(samples) }
+            override fun reset() = Unit
+            override fun close() = Unit
+        }
+        val sound = RemoteDesktopSound(
+            scope = this,
+            initiallyEnabled = true,
+            save = {},
+            createOutput = suspend { output },
+            focus = focus,
+            onFailure = {},
+        )
+        val harness = createInMemoryDataLaneHarness(hostScope) { incoming.trySend(it) }
+        val session = RemoteDesktopBinarySession.attach(harness.lane, RemoteDesktopBinaryOpenParams())
+        suspend fun awaitCondition(condition: () -> Boolean) {
+            while (!condition()) delay(5)
+        }
+        try {
+            withTimeout(8_000L) {
+                val control = incoming.receive().accept()
+                val video = incoming.receive().accept()
+                assertEquals(
+                    RemoteDesktopBinaryInbound.Phase.LIVE,
+                    (session.events.receive() as RemoteDesktopBinaryInbound.PhaseChanged).phase,
+                )
+                assertFalse(sound.listening.value)
+                control.write(
+                    controlFrame(
+                        jsonObj(
+                            "type" to "session.ready",
+                            "viewerId" to session.viewerId,
+                            "mode" to "control",
+                            "capabilities" to JsonArray(
+                                listOf(
+                                    JsonPrimitive(REMOTE_DESKTOP_AUDIO_LISTEN_CAPABILITY),
+                                    JsonPrimitive(REMOTE_DESKTOP_AUDIO_MUTE_CAPABILITY),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+                assertTrue(session.events.receive() is RemoteDesktopBinaryInbound.Control)
+                sound.attach(session.audioPath)
+
+                val audioStream = incoming.receive().accept()
+                awaitCondition { sound.listening.value }
+                assertTrue(sound.listening.value)
+
+                // Turn remote mute on and confirm local audio and video keep flowing.
+                session.send(RemoteDesktopViewerToHostControl.AudioMute(true))
+                assertEquals(
+                    buildJsonObject { put("type", "audio.mute"); put("on", true) },
+                    ControlReader(control).next(),
+                )
+                control.write(
+                    controlFrame(
+                        buildJsonObject {
+                            put("type", "audio.mute.state")
+                            put("state", "on")
+                            put("requested", true)
+                        },
+                    ),
+                )
+                val muteEvent = (session.events.receive() as RemoteDesktopBinaryInbound.Control).message
+                assertEquals(
+                    RemoteDesktopHostToViewerControl.AudioMuteState(RemoteDesktopMuteState.ON, requested = true),
+                    muteEvent,
+                )
+
+                val audioFrames = ByteBuffer.allocate(51)
+                repeat(3) { audioFrames.put(1).put(0).putShort(1).putInt(it).putLong(0L).put(2) }
+                audioStream.write(audioFrames.array())
+                assertEquals(1200, played.receive()[960].toInt())
+
+                val videoPacket = RemoteDesktopVideoPacket(RemoteDesktopFrameKind.KEY, 0, false, true, 1u, 1uL, 16, 16, byteArrayOf(1))
+                video.write(RemoteDesktopBinaryCodec.encodeVideoPacket(videoPacket))
+                assertEquals(videoPacket, (session.events.receive() as RemoteDesktopBinaryInbound.Video).packet)
+
+                // Temporary interruption (call/focus wait) drops listening without clearing sound.selected.
+                checkNotNull(focusChange)(RemoteDesktopAudioFocus.State.WAITING)
+                awaitCondition { !sound.listening.value }
+                assertFalse(sound.listening.value)
+                assertTrue(sound.selected)
+
+                // Resuming focus reopens rd/audio and brings listening back.
+                checkNotNull(focusChange)(RemoteDesktopAudioFocus.State.GRANTED)
+                incoming.receive().accept()
+                awaitCondition { sound.listening.value }
+                assertTrue(sound.listening.value)
+
+                // Lock screen also drops listening cleanly.
+                sound.setLocked(true)
+                awaitCondition { !sound.listening.value }
+                assertFalse(sound.listening.value)
+            }
+        } finally {
+            sound.attach(null)
             session.close()
             harness.close()
             hostScope.cancel()
