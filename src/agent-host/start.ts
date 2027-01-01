@@ -3,7 +3,6 @@
 // process, node-main.ts under Node.js.
 
 import { join } from 'node:path'
-import { Worker } from 'node:worker_threads'
 import type { HostEvent } from '@shared/agent-host'
 import { setLogLevel, setPerfSampling, setVerboseRecords, writeLog } from '@shared/log/process-log'
 import { emitHostScaleBaseline, noteHostAliveProbe, startAgentHostPerf } from './perf'
@@ -26,6 +25,7 @@ import type {
 import type { PortDevice } from '@shared/remote/device'
 import { configureAgyWorker } from './acp/agy-worker-client'
 import type { ProtocolBridgeAnswer } from './bridge'
+import { databaseWorker } from './database-worker'
 import { createGitService } from './git'
 import { AgentHost } from './host'
 import { nodeThreadWorker } from './threads/store'
@@ -137,10 +137,8 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       },
       git: (deps) => createGitService(deps),
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',
-      threadWorker: (data) =>
-        nodeThreadWorker(new Worker(message.threadWorkerPath, { workerData: data })),
-      usageWorker: (file) =>
-        nodeUsageWorker(new Worker(message.usageWorkerPath, { workerData: { file } })),
+      threadWorker: (data) => nodeThreadWorker(databaseWorker(message.threadWorkerPath, data)),
+      usageWorker: (file) => nodeUsageWorker(databaseWorker(message.usageWorkerPath, { file })),
     })
     host.then(
       () => {
