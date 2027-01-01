@@ -942,7 +942,7 @@ describe('the clipboard of a computer under control', () => {
         .flatMap((c) =>
           c.events.map((event) => ({
             ...event,
-            ...(os === 'mac' && c.key.modifiers.includes('ctrl') ? { literal: true } : {}),
+            ...(c.literal ? { literal: true } : {}),
           })),
         )
       for (const event of expected) send({ type: 'input', event: event as RemoteDesktopInputEvent })
