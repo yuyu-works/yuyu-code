@@ -497,8 +497,11 @@ private final class LockedSecrets: SecretStore {
 
   @Test func staysSignedOutWhenNoSignInWasKept() async throws {
     let account = account()
+    #expect(account.unreadAtLaunch)
+    #expect(await account.isUnread)
     secrets.unlock()
     #expect(await account.readStored() == false)
+    #expect(await account.isUnread == false)
     #expect(await account.status == .signedOut)
   }
 

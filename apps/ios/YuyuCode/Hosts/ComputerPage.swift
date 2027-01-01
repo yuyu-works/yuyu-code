@@ -298,8 +298,14 @@ private struct ComputerAwayCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Pill(Text(verbatim: host.offlineWords), tone: host.statusTone, lineLimit: 2, fixed: false)
-      Text("It may be asleep, or Kettu is not running there. It comes back here by itself.")
-        .font(Typography.scaled(14, relativeTo: .footnote))
+      Group {
+        if let hint = host.directOnlyUnreachableLongHint {
+          Text(verbatim: hint)
+        } else {
+          Text("It may be asleep, or Kettu is not running there. It comes back here by itself.")
+        }
+      }
+      .font(Typography.scaled(14, relativeTo: .footnote))
         .lineSpacing(3)
         .foregroundStyle(Palette.ink3)
         .fixedSize(horizontal: false, vertical: true)

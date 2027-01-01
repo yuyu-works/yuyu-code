@@ -567,6 +567,119 @@ import Testing
     }
   }
 
+  @Test(arguments: [true, false], [true, false])
+  func shortcutRowKeepsThePinchAnchor(isTrackpad: Bool, enabled: Bool) throws {
+    for portrait in [false, true] {
+      var h = Harness(isTrackpad: isTrackpad)
+      let video = portrait ? CGSize(width: 1080, height: 1920) : CGSize(width: 1920, height: 1080)
+      h.context.videoSize = .init(width: video.width, height: video.height)
+      h.context.containerSize = .init(width: 375, height: 667)
+      let center = Point(x: 187.5, y: 333.5)
+      func target() throws -> Point {
+        try #require(
+          h.context.viewport.normalizedPoint(
+            for: center, videoSize: h.context.videoSize, containerSize: h.context.containerSize, clampToBounds: false))
+      }
+      func relayout() -> Bool {
+        let layout = RemoteDesktopControlLayout(
+          size: CGSize(width: 375, height: 667), safe: .init(), video: video, cutoutOnRight: false,
+          showsLatency: true, hasShortcuts: enabled)
+        h.context.viewport.covers = layout.covers
+        return layout.shortcuts != nil
+      }
+      #expect(relayout() == enabled)
+      var last = try target()
+      h.down(Harness.pair(x: center.x, y: center.y, span: 100))
+      let steps = Array(101...210)
+      for percent in steps + Array((99...209).reversed()) {
+        h.wait(0.01)
+        h.move(Harness.pair(x: center.x, y: center.y, span: 110 * Double(percent) / 100))
+        let before = try target()
+        #expect(relayout() == enabled)
+        let after = try target()
+        #expect(abs(before.y - after.y) < 0.000001)
+        #expect(abs(last.y - after.y) < 0.01)
+        #expect(abs(after.x - 0.5) < 0.000001)
+        if !portrait { #expect(abs(after.y - 0.5) < 0.000001) }
+        last = after
+      }
+      h.up()
+      #expect(relayout() == enabled && h.wheels.isEmpty)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func pinchStartingWhileTypingKeepsTheUnreservedPicture(isTrackpad: Bool) throws {
+    var h = Harness(isTrackpad: isTrackpad)
+    h.context.containerSize = .init(width: 375, height: 667)
+    let center = Point(x: 187.5, y: 333.5)
+    func layout(typing: Bool) -> RemoteDesktopControlLayout {
+      RemoteDesktopControlLayout(
+        size: CGSize(width: 375, height: 667), safe: .init(), video: CGSize(width: 1920, height: 1080),
+        cutoutOnRight: false, showsLatency: true, hasShortcuts: true, eligible: !typing)
+    }
+    func target() throws -> Point {
+      try #require(
+        h.context.viewport.normalizedPoint(
+          for: center, videoSize: h.context.videoSize, containerSize: h.context.containerSize, clampToBounds: false))
+    }
+    let fit = layout(typing: false)
+    h.context.viewport.covers = fit.covers
+    let typing = layout(typing: true)
+    #expect(typing.shortcuts == nil && typing.free.maxY == 603 && typing.covers == fit.covers)
+    h.context.viewport.covers = typing.covers
+    let original = try target()
+    h.down(Harness.pair(x: center.x, y: center.y, span: 100))
+    h.wait(0.02)
+    h.move(Harness.pair(x: center.x, y: center.y, span: 121))
+    #expect(abs(h.context.viewport.scale - 1.1) < 0.000001)
+    for active in [true, false, true, false] {
+      let current = layout(typing: active)
+      #expect(current.covers == typing.covers)
+      #expect((current.shortcuts == nil) == active)
+      h.context.viewport.covers = current.covers
+      let now = try target()
+      #expect(abs(now.x - original.x) < 0.000001 && abs(now.y - original.y) < 0.000001)
+    }
+    h.wait(0.02)
+    h.move(Harness.pair(x: center.x, y: center.y, span: 231))
+    let larger = layout(typing: false)
+    #expect(larger.covers == typing.covers && larger.shortcuts != nil)
+    #expect(larger.shortcutsCoversPicture(in: h.context.viewport))
+    h.up()
+    h.context.viewport.reset()
+    let reset = layout(typing: false)
+    #expect(reset.covers == fit.covers && reset.shortcuts != nil)
+  }
+
+  @Test(arguments: [true, false])
+  func pinchContinuesWhenTheShortcutStripOverlaysZoomedPicture(isTrackpad: Bool) {
+    for landscape in [false, true] {
+      var h = Harness(isTrackpad: isTrackpad)
+      let size = landscape ? CGSize(width: 844, height: 390) : CGSize(width: 390, height: 844)
+      h.context.containerSize = .init(width: size.width, height: size.height)
+      let y = landscape ? 195.0 : 360.0
+      func pair(_ span: Double) -> [Finger] { Harness.pair(x: size.width / 2, y: y, span: span) }
+      func relayout() -> Bool {
+        let layout = RemoteDesktopControlLayout(
+          size: size, safe: .init(bottom: 28), video: CGSize(width: 1920, height: 1080),
+          cutoutOnRight: false, showsLatency: true, hasShortcuts: true)
+        h.context.viewport.covers = layout.covers
+        return layout.shortcutsCoversPicture(in: h.context.viewport)
+      }
+      _ = relayout()
+      h.down(pair(100))
+      var covered = false
+      for span in [121.0, 220, 300, 330, 220, 100] {
+        h.slide(to: pair(span), duration: 0.12)
+        if relayout() { covered = true }
+        #expect(abs(h.context.viewport.scale - max(1, span / 110)) < 0.0001)
+      }
+      h.up()
+      #expect(covered && h.wheels.isEmpty)
+    }
+  }
+
   @Test(arguments: [true, false])
   func twoFingerPinchZoomsAndPansWithoutEmittingWheel(isTrackpad: Bool) {
     var h = Harness(isTrackpad: isTrackpad)

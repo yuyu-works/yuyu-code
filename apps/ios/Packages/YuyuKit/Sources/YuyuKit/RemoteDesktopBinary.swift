@@ -854,6 +854,7 @@ public final class RemoteDesktopBinarySession: Sendable {
     var hasVideo: Bool { replacingVideo != nil || (video?.isClosed == false && video?.isRemoteEnded == false) }
     var offersAudio = false
     var offersMute = false
+    var offersLiteral = false
     var audio: MuxStream?
     var clip: MuxStream?
     var images = false
@@ -1118,13 +1119,13 @@ public final class RemoteDesktopBinarySession: Sendable {
       var item = Outbound(message: message)
       if case .input(let event) = message {
         switch event {
-        case .key(let code, .up, _):
+        case .key(let code, .up, _, _):
           state.viewer?.heldKeys[code] = nil
         case .mouseButton(_, .up, _, _, _, _):
           break
         default:
           item.inputGeneration = state.viewer?.inputGeneration
-          if case .key(let code, .down, _) = event {
+          if case .key(let code, .down, _, _) = event {
             let press = state.viewer?.heldKeys[code] ?? KeyPress()
             state.viewer?.heldKeys[code] = press
             item.press = press
@@ -1150,7 +1151,7 @@ public final class RemoteDesktopBinarySession: Sendable {
   public func releaseKeyboardKeys(_ releases: [RemoteDesktopInputEvent]) {
     state.withLock { state in
       for event in releases {
-        guard case .key(let code, .up, _) = event,
+        guard case .key(let code, .up, _, _) = event,
           state.viewer?.heldKeys.removeValue(forKey: code)?.needsRelease() == true
         else { continue }
         state.viewer?.send(Outbound(message: .input(event)))
@@ -1164,6 +1165,27 @@ public final class RemoteDesktopBinarySession: Sendable {
       $0.viewer?.inputGeneration &+= 1
       $0.viewer?.heldKeys.removeAll()
     }
+  }
+
+  /// The reader can learn about a lock or a loss of control before the UI handles its notice.
+  var canSendShortcuts: Bool {
+    guard let id = clipboardViewer else { return false }
+    return state.withLock {
+      $0.viewer?.path.viewerId == id && $0.viewer?.controls == true && $0.viewer?.locked == false
+    }
+  }
+
+  /// Whether the active viewer's host advertised `input.literal`.
+  public var supportsLiteralInput: Bool {
+    state.withLock { $0.viewer?.offersLiteral == true }
+  }
+
+  /// Queue all edges for one viewer together, including the releases. Like other new input,
+  /// a shortcut prevents a pending image from pasting at a later focus.
+  func sendShortcut(_ events: [RemoteDesktopInputEvent]) -> Bool {
+    guard !events.isEmpty, canSendShortcuts else { return false }
+    for event in events { send(.input(event)) }
+    return true
   }
 
   var clipboardViewer: String? {
@@ -1697,6 +1719,7 @@ public final class RemoteDesktopBinarySession: Sendable {
                 id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioListen)
               state.viewer?.offersMute =
                 id == path.viewerId && capabilities.names.contains(RemoteDesktopCapabilities.audioMute)
+              state.viewer?.offersLiteral = id == path.viewerId && capabilities.supportsLiteralInput
             }
           }
           if case .modeChanged(let id, let mode, _) = msg, id == path.viewerId {
@@ -1952,7 +1975,7 @@ extension RemoteDesktopViewerToHostControl {
   fileprivate var changesClipboardFocus: Bool {
     switch self {
     case .inputReleaseAll, .input(.text): true
-    case .input(.key(_, let edge, _)): edge != .up
+    case .input(.key(_, let edge, _, _)): edge != .up
     case .input(.mouseButton(_, let edge, _, _, _, _)): edge != .up
     default: false
     }
