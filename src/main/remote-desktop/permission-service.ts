@@ -25,7 +25,7 @@ export class DesktopPermissions {
 
   constructor(
     private readonly deps: RemoteDesktopHostServiceDeps,
-    private readonly host: PermissionHost,
+    protected readonly host: PermissionHost,
   ) {}
 
   // Count the entire handshake, including display wake, before opening any streams.
@@ -170,8 +170,23 @@ export class HostPermissions extends DesktopPermissions {
     }
   }
 
-  async stopIfIdle(bridge: RemoteDesktopPluginBridge): Promise<void> {
-    if (this.bridgeOps || this.idleStopInFlight || bridge.runState.state !== 'running') return
+  async stopIfIdle(available: () => boolean): Promise<void> {
+    const { host } = this
+    const { bridge } = host
+    const idle = () =>
+      !this.bridgeOps &&
+      !this.idleStopInFlight &&
+      bridge.runState.state === 'running' &&
+      host.enabled() &&
+      !host.busy() &&
+      available()
+    if (!idle()) return
+    const stop = () => this.stopIdleBridge(bridge)
+    if (bridge.stopAfterAudioRecovery) return bridge.stopAfterAudioRecovery(idle, stop)
+    return stop()
+  }
+
+  private async stopIdleBridge(bridge: RemoteDesktopPluginBridge): Promise<void> {
     // stop() can emit the empty snapshot and off synchronously. Mark the stop first.
     const stopped = Promise.withResolvers<void>()
     this.idleStopInFlight = stopped.promise

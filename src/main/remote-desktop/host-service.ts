@@ -3366,23 +3366,15 @@ export class RemoteDesktopHostService {
     if (!open) void this.stopBridgeIfIdle()
   }
 
-  private async stopBridgeIfIdle(afterObservation = false): Promise<void> {
-    if (
-      this.disposed ||
-      this.permissionPanelOpen ||
-      !this.isTurnedOn() ||
-      this.viewers.size ||
-      this.openingViewers ||
-      this.windowGates.size ||
-      this.agentSessions.size ||
-      this.agentOpenInFlight.size ||
-      this.displayWakeInFlight ||
-      this.privacy.cover.busy
+  private stopBridgeIfIdle(): Promise<void> {
+    return this.permissions.stopIfIdle(
+      () =>
+        !this.permissionPanelOpen &&
+        !this.windowGates.size &&
+        !this.agentSessions.size &&
+        !this.agentOpenInFlight.size &&
+        !this.displayWakeInFlight,
     )
-      return
-    if (!afterObservation && this.bridge.deferAudioStop?.(() => void this.stopBridgeIfIdle(true)))
-      return
-    await this.permissions.stopIfIdle(this.bridge)
   }
 
   private async ensureInitialStatusProbed(): Promise<boolean> {

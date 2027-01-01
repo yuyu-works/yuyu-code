@@ -26,6 +26,20 @@ const PROBE = 'remoteDesktop.probePermissions'
 const REQUEST = 'remoteDesktop.requestPermission'
 const permission = { permission: 'accessibility' }
 
+const journal = vi.hoisted(() => ({
+  pause: undefined as ((path: string) => Promise<void>) | undefined,
+}))
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>()
+  return {
+    ...real,
+    stat: async (...args: Parameters<typeof real.stat>) => {
+      if (typeof args[0] === 'string') await journal.pause?.(args[0])
+      return real.stat(...args)
+    },
+  }
+})
+
 const cleanups: (() => Promise<unknown>)[] = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
@@ -36,8 +50,12 @@ function fakeProgram(
   received: string[],
   crashAfterReply = false,
   capabilities?: string[],
+  granted = false,
 ): ManagedNativeProcess {
-  const permissions = { screenRecording: false, accessibility: false }
+  const permissions = { screenRecording: granted, accessibility: granted }
+  const displays = granted
+    ? [{ id: 1, index: 0, name: 'Main', width: 800, height: 600, scaleFactor: 1, primary: true }]
+    : []
   let stdout: (chunk: Uint8Array) => void = () => {}
   let exit: (code: number | null, signal: string | null) => void = () => {}
   const reply = (message: object) =>
@@ -50,7 +68,7 @@ function fakeProgram(
       const message = JSON.parse(line) as { type: string; id?: number }
       received.push(message.type)
       if (message.type === 'kettu.handshake') {
-        reply({ type: 'rd.ready', version: '1.0.0', permissions, displays: [], capabilities })
+        reply({ type: 'rd.ready', version: '1.0.0', permissions, displays, capabilities })
       } else if (message.type === 'quit') {
         queueMicrotask(() => exit(0, null))
       } else if (message.id !== undefined) {
@@ -59,7 +77,7 @@ function fakeProgram(
           permissions.accessibility = true
         }
         if (message.type === 'rd.requestPermission') permissions.accessibility = true
-        reply({ type: `${message.type}.result`, id: message.id, permissions, displays: [] })
+        reply({ type: `${message.type}.result`, id: message.id, permissions, displays })
       }
     },
     onStdout: (listener) => {
@@ -152,6 +170,77 @@ describe('permissions while Remote Desktop is off', () => {
     expect(h.preparing).not.toHaveBeenCalled()
   })
 
+  it('stops an idle mute-capable helper immediately when there is no record', async () => {
+    const h = await setUp()
+    h.spawnProcess.mockReturnValueOnce(
+      fakeProgram(h.received, false, ['audio.capture', 'audio.mute']),
+    )
+    await h.service.start()
+    expect(h.received).toEqual(['kettu.handshake', 'quit'])
+  })
+
+  describe.each([false, true])('while checking a mute record (present: %s)', (present) => {
+    it.each(['panel', 'viewer', 'replace', 'stop'])(
+      'discards a stale stat after %s',
+      async (action) => {
+        const h = await setUp()
+        const path = join(h.socketDir, 'audio-mute.json')
+        if (present) await writeFile(path, '{}')
+        const checking = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        journal.pause = async (file) => {
+          if (file !== path) return
+          checking.resolve()
+          await release.promise
+        }
+        h.spawnProcess.mockReturnValueOnce(
+          fakeProgram(h.received, false, ['audio.capture', 'audio.mute'], true),
+        )
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const startup = h.service.start()
+        try {
+          expect(
+            await Promise.race([
+              checking.promise.then(() => 'checking'),
+              startup.then(() => 'finished'),
+            ]),
+          ).toBe('checking')
+          if (action === 'panel') {
+            h.service.setPermissionPanelOpen(true)
+          } else if (action === 'viewer') {
+            vi.spyOn(h.bridge, 'openViewerStreams').mockResolvedValue({
+              sendControl: async () => {},
+              onControl: () => () => {},
+              onVideoBytes: () => () => {},
+              onClose: () => () => {},
+              close: async () => {},
+            })
+            await h.service.handleRequest(LOCAL, 'remoteDesktop.open', { mode: 'view' })
+            expect(h.service.getStatus().viewerCount).toBe(1)
+          } else if (action === 'replace') {
+            await h.bridge.ensureStarted(BINARY + '-new')
+            expect(h.spawnProcess).toHaveBeenCalledTimes(2)
+          } else {
+            await h.bridge.stop()
+          }
+          const timers = vi.getTimerCount()
+          const stop = vi.spyOn(h.bridge, 'stop')
+          release.resolve()
+          await startup
+          expect(vi.getTimerCount()).toBe(timers)
+          await vi.advanceTimersByTimeAsync(33_000)
+          expect(stop).not.toHaveBeenCalled()
+          expect(h.bridge.runState.state).toBe(action === 'stop' ? 'off' : 'running')
+        } finally {
+          journal.pause = undefined
+          release.resolve()
+          await startup
+          vi.useRealTimers()
+        }
+      },
+    )
+  })
+
   it('keeps a pending mute alive after the startup probe, then rechecks idle state', async () => {
     const h = await setUp()
     await writeFile(join(h.socketDir, 'audio-mute.json'), '{"a":{"pending":{}}}')
@@ -185,7 +274,7 @@ describe('permissions while Remote Desktop is off', () => {
       await vi.advanceTimersByTimeAsync(35_000)
       expect(h.received).toEqual(['kettu.handshake'])
       h.service.setPermissionPanelOpen(false)
-      expect(h.received).toEqual(['kettu.handshake', 'quit'])
+      await vi.waitFor(() => expect(h.received).toEqual(['kettu.handshake', 'quit']))
     } finally {
       vi.useRealTimers()
     }

@@ -6,7 +6,6 @@
 
 import { desktopReason } from '@shared/message-templates'
 import { AUDIO_MUTE, isMuteState, type MuteState } from '@shared/remote-desktop-mute'
-import { existsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
@@ -139,7 +138,7 @@ export interface RemoteDesktopPluginBridge {
   probe(): Promise<RemoteDesktopPluginState>
   requestPermission(permission: RemoteDesktopPermissionKind): Promise<RemoteDesktopPluginState>
   recoverAudio?(binaryPath: string): Promise<void>
-  deferAudioStop?(retry: () => void): boolean
+  stopAfterAudioRecovery?(idle: () => boolean, stop: () => Promise<void>): Promise<void>
   setMute?(on: boolean): boolean
   onMuteState?(listener: (state: MuteState) => void): () => void
   openAudio?(
@@ -564,7 +563,17 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   private recoveryAbort?: AbortController | undefined
   private audioIdleTimer?: ReturnType<typeof setTimeout> | undefined
 
-  deferAudioStop(retry: () => void): boolean {
+  private async hasMuteRecord(dir: string): Promise<boolean> {
+    try {
+      return (await stat(join(dir, 'audio-mute.json'))).isFile()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        this.log.warn('Cannot check audio recovery record')
+      return false
+    }
+  }
+
+  async stopAfterAudioRecovery(idle: () => boolean, stop: () => Promise<void>): Promise<void> {
     const child = this.proc
     const dir = this.options.dataDir
     if (
@@ -573,17 +582,19 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       !dir ||
       !this.state.capabilities.includes(AUDIO_MUTE)
     )
-      return false
-    if (this.audioIdleTimer) return true
-    if (!existsSync(join(dir, 'audio-mute.json'))) return false
+      return stop()
+    if (this.audioIdleTimer) return
+    const recorded = await this.hasMuteRecord(dir)
+    const stillIdle = () => this.proc === child && !this.stopping && idle()
+    if (!stillIdle() || this.audioIdleTimer) return
+    if (!recorded) return stop()
     // Leave room for the final read and per-channel restore, then recheck all
     // idle guards. An explicit stop or exit always cancels this grace period.
     this.audioIdleTimer = setTimeout(() => {
       this.audioIdleTimer = undefined
-      if (this.proc === child) retry()
+      if (stillIdle()) void stop()
     }, MUTE_OBSERVATION_MS + 2_000)
     this.audioIdleTimer.unref?.()
-    return true
   }
 
   private clearAudioIdleTimer(): void {
@@ -604,7 +615,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
 
   private async restoreOutput(binaryPath: string, dir: string, signal?: AbortSignal) {
     try {
-      if (!(await stat(join(dir, 'audio-mute.json'))).isFile()) return
+      if (!(await this.hasMuteRecord(dir))) return
       if (signal?.aborted) return
       const spawn = this.options.spawnProcess ?? spawnManagedNativeProcess
       const child = await spawn(binaryPath, {
