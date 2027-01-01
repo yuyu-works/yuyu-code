@@ -120723,6 +120723,36 @@
           }
         }
       }
+    },
+    "Folder name cannot contain < > : \" / \\ | ? * on Windows.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Windows 下文件夹名称不能包含 < > : \" / \\ | ? *。"
+          }
+        }
+      }
+    },
+    "Folder name cannot end with a period or space on Windows.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Windows 下文件夹名称不能以句点或空格结尾。"
+          }
+        }
+      }
+    },
+    "That folder name is reserved on Windows.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该名称为 Windows 保留名称。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
