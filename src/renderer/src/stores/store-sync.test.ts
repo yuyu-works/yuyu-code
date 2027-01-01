@@ -17419,7 +17419,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
 
-    it.each(['changed', 'gone', 'same', 'unavailable', 'no timestamp'])(
+    it.each(['changed', 'gone', 'same', 'unavailable', 'no timestamp', 'concurrent', 'no list'])(
       'checks the confirmed skill backup before asking an older host to roll back (%s)',
       async (mode) => {
         const { LOCAL_SCOPE: scope } = await import('./host-scope')
@@ -17430,10 +17430,16 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const updatedAt = Date.now()
         const shown = { id, name, fromVersion: '1', toVersion: version, updatedAt }
         market.setState({ recentSkillUpdates: [shown] })
-        const current = mode === 'changed' ? { ...shown, updatedAt: updatedAt + 1 } : shown
+        const changed = mode === 'changed' || mode === 'concurrent'
+        const current = changed ? { ...shown, updatedAt: updatedAt + 1 } : shown
+        const pending = deferred<HostResult<'market.skillUsage'>>()
+        let reads = 0
         hostMock.mockImplementation(async (method) => {
           if (method === 'market.skillUsage') {
+            reads++
+            if (mode === 'concurrent' && reads === 2) return pending.promise
             if (mode === 'unavailable') throw Error('offline')
+            if (mode === 'no list') return { trackedSince: 0, usage: {} }
             return { trackedSince: 0, usage: {}, recentUpdates: mode === 'gone' ? [] : [current] }
           }
           if (method === 'market.checkSkillUpdates') return { updates: [] }
@@ -17441,12 +17447,23 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           throw Error(method)
         })
         const stamp = mode === 'no timestamp' ? undefined : updatedAt
-        const restored = await rollBackSkill(scope, id, name, stamp)
+        const rollback = rollBackSkill(scope, id, name, stamp)
+        const refresh = mode === 'concurrent' ? market.getState().loadSkillUsage() : undefined
+        const restored = await rollback
+        pending.resolve({ trackedSince: 0, usage: {}, recentUpdates: [] })
+        await refresh
         const requests = hostMock.mock.calls.filter(([method]) => method === 'market.rollBackSkill')
         expect(market.getState().busy).toEqual([])
-        if (mode === 'changed' || mode === 'gone') {
+        if (mode === 'unavailable') {
           expect(requests).toHaveLength(0)
           expect(restored).toBe(false)
+          expect(toastMock.mock.calls[0]![0]).toBe(
+            i18n.t('marketplace:toast.changeFailed', { name, error: 'offline' }),
+          )
+        } else if (changed || mode === 'gone' || mode === 'no list') {
+          expect(requests).toHaveLength(0)
+          expect(restored).toBe(false)
+          expect(reads).toBe(mode === 'concurrent' ? 3 : 2)
           expect(toastMock.mock.calls[0]![0]).toBe(
             i18n.t('marketplace:updatesPage.earlierCopyGone'),
           )
@@ -17455,8 +17472,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           expect(requests).toEqual([
             ['market.rollBackSkill', stamp === undefined ? { id } : { id, updatedAt }],
           ])
-          const reads = hostMock.mock.calls.filter(([method]) => method === 'market.skillUsage')
-          expect(reads).toHaveLength(stamp === undefined ? 1 : 2)
+          expect(reads).toBe(stamp === undefined ? 1 : 2)
         }
       },
     )
@@ -17607,7 +17623,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
 
     it.each([
-      ['read', false, 1],
+      ['read', false, 2],
       ['write', false, 1],
       ['read', true, 1],
       ['write', true, 1],
@@ -17702,27 +17718,28 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     )
 
-    it.each(['removed', 'disabled'])(
+    it.each(['removed', 'disabled', 'removed after a failed read'])(
       'downloads a skill again on reinstall retry after it was rolled back and %s',
       async (change) => {
-        const { LOCAL_SCOPE: scope } = await import('./host-scope')
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const failedRead = change === 'removed after a failed read'
+        const scope = failedRead ? { ...LOCAL_SCOPE, hostId: 'other' } : LOCAL_SCOPE
         const { installSkill } = await import('@renderer/features/marketplace/actions')
         const { id, origin } = githubNotes
         const cached = { ...githubNotes, on: true }
         const { settings } = scope.useSettingsStore.getState()
-        const update = vi
-          .fn()
-          .mockRejectedValueOnce(new Error('offline'))
-          .mockResolvedValue(undefined)
+        const update = vi.fn().mockResolvedValue(undefined)
         scope.useSettingsStore.setState({
           settings: { ...settings, marketplace: { ...settings.marketplace, skills: [cached] } },
           update,
         })
-        const removed = change === 'removed'
-        const get = async () => ({
+        const removed = change !== 'disabled'
+        const get = vi.fn().mockResolvedValue({
           marketplace: { skills: removed ? [] : [{ ...githubNotes, on: false }] },
         })
-        Object.assign(window.kettu, { settings: { get } })
+        const failed = failedRead ? get : update
+        failed.mockRejectedValueOnce(new Error('offline'))
+        Object.assign(window.kettu, { settings: { get }, hosts: { request: get } })
         const fresh = { ...cached, version: '3' }
         const add = vi
           .fn()
@@ -17735,7 +17752,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           throw Error(method)
         })
         expect(await installSkill(scope, { kind: 'github', url: origin }, 'all', id)).toBe(false)
-        expect(update).toHaveBeenCalledOnce()
+        expect(update).toHaveBeenCalledTimes(failedRead ? 0 : 1)
         toastMock.mock.calls[0]![1].onClick()
         await vi.advanceTimersByTimeAsync(0)
         expect(add).toHaveBeenCalledTimes(2)
