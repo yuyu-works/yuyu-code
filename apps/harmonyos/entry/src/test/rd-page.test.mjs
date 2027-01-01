@@ -2704,6 +2704,68 @@ test('DesktopStage keeps Add draft across real re-read on resume and Back return
   assert.equal(stage.shortcutStep, 0);
 });
 
+test('backdrop tap ignores dismissal while adding or editing a shortcut draft, and closes on the Manage list', () => {
+  const { canDismissShortcutSheet } = load('pages/RemoteDesktopPage.ets', { ...kit });
+  assert.equal(canDismissShortcutSheet(false), true);
+  assert.equal(canDismissShortcutSheet(true), false);
+
+  const paletteMod = load('theme/Palette.ets', { ...kit });
+  const shared = {
+    ...parts, LengthMetrics: { vp: value => value }, newShortcutId: () => 'u-11223344',
+  };
+  const { DesktopShortcutEditor } = load('components/DesktopShortcutEditor.ets', shared);
+  const { DesktopShortcutSheet } = load('components/DesktopShortcutSheet.ets', {
+    ...shared, DesktopShortcutEditor,
+  });
+  const steps = new BackSteps();
+  const f = desktop({}, true, {
+    backSteps: steps, DesktopShortcutSheet,
+    initialShortcuts: [{ id: 'copy', hand: true }],
+    resolveProtectedPalette: paletteMod.resolveProtectedPalette,
+  });
+  const { stage } = f;
+  stage.language = 'zh-CN';
+  const press = label => controls(stage).find(c => c.label === label).press();
+  const tagged = (kind, label) => all(stage, kind).find(node => node.accessibilityText?.[0] === label);
+  const backdrop = () => all(stage, 'Column').find(node => node.backgroundColor?.[0] === '#66000000');
+
+  f.live({ hasPicture: true });
+  f.see().controls.onPanel();
+  f.see().panel.onManageShortcuts();
+  assert.ok(stage.shortcutStep > 0);
+
+  // While adding a draft: tapping dim backdrop must NOT close the sheet or discard the draft
+  press('加一个');
+  tagged('Column', 'Command').onClick[0]();
+  tagged('Text', 'K').onClick[0]();
+  all(stage, 'TextInput')[0].onChange[0]('保留草稿');
+  backdrop().onClick[0]();
+  assert.ok(stage.shortcutStep > 0, 'sheet must remain open when backdrop is tapped during Add');
+  const addEditor = mountedComponent(stage, DesktopShortcutEditor);
+  assert.ok(addEditor);
+  assert.equal(addEditor.code, 'KeyK');
+  assert.equal(addEditor.label, '保留草稿');
+
+  // Cancel returns to Manage list, after which tapping backdrop closes the sheet
+  press('取消');
+  assert.equal(all(stage, 'TextInput').length, 0);
+  assert.ok(stage.shortcutStep > 0);
+
+  // While editing an existing row: tapping dim backdrop must NOT close the sheet either
+  tagged('Row', '快捷键，复制').onClick[0]();
+  assert.equal(all(stage, 'TextInput').length, 1);
+  backdrop().onClick[0]();
+  assert.ok(stage.shortcutStep > 0, 'sheet must remain open when backdrop is tapped during Edit');
+  assert.equal(all(stage, 'TextInput').length, 1);
+
+  // Back returns to Manage list, then backdrop tap closes the sheet cleanly
+  assert.equal(steps.back(), true);
+  assert.equal(all(stage, 'TextInput').length, 0);
+  assert.ok(stage.shortcutStep > 0);
+  backdrop().onClick[0]();
+  assert.equal(stage.shortcutStep, 0, 'backdrop tap must close the sheet when on the Manage list');
+});
+
 test('side panel only pulls closed on right swipe when both tiles and shortcuts rows are at offset 0', () => {
   const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', { ...parts });
   let closed = 0;

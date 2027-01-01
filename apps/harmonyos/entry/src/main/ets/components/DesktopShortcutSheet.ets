@@ -43,6 +43,7 @@ export struct DesktopShortcutSheet {
   @Prop status: string = 'ready';
   onRetry: () => void = () => {};
   onRegisterBack: (back?: () => boolean) => void = () => {};
+  onEditingChange: (editing: boolean) => void = () => {};
   onEdit: (items: RemoteDesktopShortcut[]) => void = () => {};
   onClose: () => void = () => {};
 
@@ -60,11 +61,17 @@ export struct DesktopShortcutSheet {
 
   aboutToDisappear(): void {
     this.onRegisterBack(undefined);
+    this.onEditingChange(false);
+  }
+
+  private setEditing(editing: boolean): void {
+    this.editing = editing;
+    this.onEditingChange(editing);
   }
 
   private handleBack(): boolean {
     if (!this.editing) return false;
-    this.editing = false;
+    this.setEditing(false);
     return true;
   }
 
@@ -125,7 +132,7 @@ export struct DesktopShortcutSheet {
     this.draftName = '';
     this.draftHand = true;
     this.draftNameEdited = false;
-    this.editing = true;
+    this.setEditing(true);
   }
 
   private openEdit(item: RemoteDesktopShortcut, inHand: boolean): void {
@@ -137,7 +144,7 @@ export struct DesktopShortcutSheet {
     this.draftName = item.key ? (item.name ?? '') : this.nameOf(item);
     this.draftHand = inHand;
     this.draftNameEdited = item.key !== undefined && (item.name ?? '').length > 0;
-    this.editing = true;
+    this.setEditing(true);
   }
 
   private saveDraft(draft: ShortcutDraft): void {
@@ -147,7 +154,7 @@ export struct DesktopShortcutSheet {
       : addShortcut(this.items, this.os, draft);
     if (!result.ok) return;
     if (!sameShortcutList(result.items, this.items)) this.onEdit(result.items);
-    this.editing = false;
+    this.setEditing(false);
   }
 
   private deleteEditing(): void {
@@ -155,7 +162,7 @@ export struct DesktopShortcutSheet {
     const result = deleteShortcut(this.items, this.os, this.targetId);
     if (!result.ok) return;
     this.onEdit(result.items);
-    this.editing = false;
+    this.setEditing(false);
   }
 
   @Builder
@@ -301,7 +308,7 @@ export struct DesktopShortcutSheet {
           initialName: this.draftName, initialHand: this.draftHand, initialNameEdited: this.draftNameEdited,
           bottom: this.bottom, palette: this.palette, status: this.status,
           onRetry: (): void => this.onRetry(),
-          onCancel: (): void => { this.editing = false; },
+          onCancel: (): void => this.setEditing(false),
           onSave: (draft: ShortcutDraft): void => this.saveDraft(draft),
           onDelete: (): void => this.deleteEditing(),
         }).layoutWeight(1);

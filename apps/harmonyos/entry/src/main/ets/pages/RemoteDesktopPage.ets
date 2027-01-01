@@ -69,6 +69,10 @@ import {
   rdApprovalTimeoutText,
 } from '../yuyu/YuyuDesktopText';
 
+export function canDismissShortcutSheet(editing: boolean): boolean {
+  return !editing;
+}
+
 // The picture takes the whole screen.
 function desktopNetwork(): ViewerNetwork {
   try {
@@ -326,6 +330,7 @@ struct DesktopStage {
   @State private shortcutStep: number = 0;
   @State private shortcutStatus: string = 'reading';
   private shortcutBack?: () => boolean;
+  private shortcutEditing: boolean = false;
   private shortcutSettings?: DesktopShortcutSettings;
   private unwatchShortcuts?: () => void;
   private shortcutsLoaded: boolean = false;
@@ -808,6 +813,7 @@ struct DesktopStage {
     backSteps.close(this.shortcutStep);
     this.shortcutStep = 0;
     this.shortcutBack = undefined;
+    this.shortcutEditing = false;
     this.refreshShading();
   }
 
@@ -1792,7 +1798,9 @@ struct DesktopStage {
   private ShortcutEditor(step: number) {
     Stack({ alignContent: Alignment.Bottom }) {
       Column().height('100%').width('100%').backgroundColor('#66000000')
-        .onClick((): void => { if (this.editorActive(step)) this.closeShortcuts(); });
+        .onClick((): void => {
+          if (this.editorActive(step) && canDismissShortcutSheet(this.shortcutEditing)) this.closeShortcuts();
+        });
       DesktopShortcutSheet({
         os: this.shortcutOS, language: this.language, items: this.shortcutItems, palette: this.dark,
         bottom: this.bottom, sheetHeight: this.areaHeight - this.top, status: this.shortcutStatus,
@@ -1805,6 +1813,9 @@ struct DesktopStage {
         },
         onRegisterBack: (back?: () => boolean): void => {
           if (this.shortcutStep === step) this.shortcutBack = back;
+        },
+        onEditingChange: (editing: boolean): void => {
+          if (this.shortcutStep === step) this.shortcutEditing = editing;
         },
         onEdit: (items: RemoteDesktopShortcut[]): void => {
           if (this.editorActive(step) && this.shortcutStatus === 'ready') {
