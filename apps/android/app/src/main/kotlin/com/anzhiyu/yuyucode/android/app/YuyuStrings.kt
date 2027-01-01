@@ -1344,7 +1344,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(29096).apply {
+        HashMap<String, String>(29098).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -15397,6 +15397,7 @@ object YuyuStrings {
         m["Waiting for review"] = "等待审核"
         m["Waiting for sign-in"] = "等待登录"
         m["Waiting for someone on %@ to choose when to restart."] = "正在等待在 %@ 上选择更新时机。"
+        m["Waiting for the Bot’s daily limit to reset"] = "等待 Bot 每日额度重置"
         m["Waiting for the computer to confirm the last publish."] = "正在等电脑确认上次发布的结果。"
         m["Waiting for the lock screen…"] = "正在等锁屏画面"
         m["Waiting for the next estimate"] = "等待电脑更新推算日期"
@@ -15572,10 +15573,10 @@ object YuyuStrings {
         m["What Kettu will add"] = "鱼鱼 Code 会添加的"
         m["What needs me"] = "什么需要我"
         m["What needs you, on the Lock Screen and in the Dynamic Island"] = "需要你处理的事，显示在锁定屏幕和灵动岛上"
-        m["What ran here"] = "运行记录"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["What ran here"] = "运行记录"
         m["What runs and what needs you, on the Lock Screen"] = "在锁屏上显示正在跑的和等你处理的"
         m["What should change?"] = "要改什么？"
         m["What should I check next?"] = "接下来还要确认什么？"
@@ -15825,10 +15826,10 @@ object YuyuStrings {
         m["Workspace group"] = "工作区分组"
         m["Workspace is empty"] = "工作区为空"
         m["Workspace size"] = "工作区大小"
-        m["Worktree"] = "工作树"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["Worktree"] = "工作树"
         m["Worktree · %@"] = "工作树 · %@"
         m["Worktree · %lld files changed"] = "工作树 · %lld 个文件有改动"
         m["Worktree · no changes"] = "工作树 · 没有改动"
@@ -16078,10 +16079,10 @@ object YuyuStrings {
         m["Your own API key for any vendor, a coding plan, or a model running on the computer."] = "用你自己的任意厂商 API key、编程套餐，或电脑上运行的模型。"
         m["Your own chats are never held back."] = "你自己的对话从不受限。"
         m["Your own Cloudflare account"] = "自己的 Cloudflare 账号"
-        m["Your own key and provider, in place of a sign-in."] = "用你自己的 key 和服务商，代替登录。"
     }
 
     private fun fillChunk58(m: MutableMap<String, String>) {
+        m["Your own key and provider, in place of a sign-in."] = "用你自己的 key 和服务商，代替登录。"
         m["Your own model IDs"] = "你自己的模型 ID"
         m["Your own relay"] = "自己的中继"
         m["Your own sign-ins and config folders stay."] = "你自己的登录和配置文件夹会保留。"

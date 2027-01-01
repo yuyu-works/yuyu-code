@@ -511,7 +511,13 @@ fun WorkflowDetailScreen(
                                 )
                                 val awaitsApproval = entry.approval == WorkflowApproval.PENDING || entry.approval == WorkflowApproval.CHANGED
                                 YuyuTag(
-                                    text = entry.approval.rawValue.uppercase(Locale.ROOT),
+                                    text = when (entry.approval) {
+                                        WorkflowApproval.OFFICIAL -> YuyuStrings.t("Official")
+                                        WorkflowApproval.APPROVED -> YuyuStrings.t("Approved")
+                                        WorkflowApproval.PENDING -> YuyuStrings.t("Waiting for approval")
+                                        WorkflowApproval.CHANGED -> YuyuStrings.t("Changed")
+                                        WorkflowApproval.UNKNOWN -> YuyuStrings.t("Unknown")
+                                    },
                                     color = if (entry.usable) colors.success else if (awaitsApproval) colors.att else colors.warning,
                                     background = if (entry.usable) colors.successTint else if (awaitsApproval) colors.attTint else colors.warningTint,
                                 )

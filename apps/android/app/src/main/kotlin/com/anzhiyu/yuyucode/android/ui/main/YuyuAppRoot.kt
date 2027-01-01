@@ -452,6 +452,7 @@ fun YuyuAppRoot(
         backCancelJob?.cancel()
         backCancelJob = null
         val gestureId = predictiveBackState.onGestureStart()
+        val startPlace = app.currentNavigationPlace()
         try {
             progressFlow.collect { event ->
                 predictiveBackState.onGestureProgress(
@@ -460,7 +461,8 @@ fun YuyuAppRoot(
                 )
             }
             predictiveBackState.onGestureCommit()
-            if (!popRouteIfNonEmpty()) {
+            // A page can close itself, or the tab can change, while the finger is still down.
+            if (app.currentNavigationPlace() != startPlace || !popRouteIfNonEmpty()) {
                 predictiveBackState.finishGestureCleanup(gestureId)
             }
         } catch (e: CancellationException) {
