@@ -356,7 +356,9 @@ describe('rd/clip', () => {
     const client: StreamMux = new StreamMux({
       role: 'initiator',
       transport: {
-        sendJson: async (message) => host.handleJson(message),
+        sendJson: async (message) => {
+          host.handleJson(message)
+        },
         sendBytes: async (id, bytes, start) => {
           if (bytes[1] !== 3) return host.handleBytes(id, bytes)
           if (at === 'half sent') start?.()
@@ -370,7 +372,9 @@ describe('rd/clip', () => {
     const host: StreamMux = new StreamMux({
       role: 'responder',
       transport: {
-        sendJson: async (message) => client.handleJson(message),
+        sendJson: async (message) => {
+          client.handleJson(message)
+        },
         sendBytes: async (id, bytes) => client.handleBytes(id, bytes),
       },
       onIncoming(request) {
