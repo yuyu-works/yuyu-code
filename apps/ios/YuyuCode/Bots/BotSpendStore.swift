@@ -6,7 +6,7 @@ import YuyuKit
 /// re-evaluates `BotAboutView.body`, and automatic day-rollover clearing at local midnight.
 @MainActor
 final class BotSpendStore {
-  private unowned let host: HostModel
+  private weak var host: HostModel?
   private var registry = BotSpendRegistry()
   private var tasks: [String: Task<Void, Never>] = [:]
   private let observed = ObservedByKey<String, StampedBotSpend>()
@@ -19,7 +19,7 @@ final class BotSpendStore {
   /// Checking `dayStart` here ensures yesterday's spend never flashes even on the first frame
   /// after returning from overnight background before the watcher task resumes.
   func displayedSpend(for botId: String, now: Date = .now) -> BotSpend? {
-    guard host.supportsBotWorkSpend, !host.wasRemoved else { return nil }
+    guard let host, host.supportsBotWorkSpend, !host.wasRemoved else { return nil }
     guard let entry = observed[botId] else { return nil }
     return entry.dayStart == BotSpendTracker.dayStart(for: now) ? entry.spend : nil
   }
@@ -68,7 +68,8 @@ final class BotSpendStore {
     if cleared {
       observed[botId] = nil
     }
-    guard registry.hasViewers(for: botId),
+    guard let host,
+      registry.hasViewers(for: botId),
       host.supportsBotWorkSpend,
       !host.wasRemoved,
       !registry.isInFlight(botId: botId)
@@ -83,7 +84,7 @@ final class BotSpendStore {
   /// Called on connect, disconnect, feature updates, or quiet resume with a new welcome generation.
   func connectionChanged() {
     let todayStart = BotSpendTracker.dayStart(for: .now)
-    if !host.supportsBotWorkSpend || host.wasRemoved {
+    guard let host, host.supportsBotWorkSpend, !host.wasRemoved else {
       clearDisplayed()
       stopLoops()
       return
@@ -123,50 +124,80 @@ final class BotSpendStore {
     }
   }
 
+  private enum LoopAction {
+    case stop
+    case readNow
+    case sleep(TimeInterval)
+  }
+
+  private struct PendingRead {
+    let client: HostClient
+    let features: Set<String>
+    let range: DayRange
+    let target: BotSpendTracker.Target
+  }
+
+  /// Computes the next loop action synchronously so no strong `HostModel` reference is ever held
+  /// across `Task.sleep` or `botSpend` suspension points.
+  private func nextLoopAction(for botId: String) -> LoopAction {
+    let now = Date.now
+    let range = BotSpend.todayRange(now: now.timeIntervalSince1970 * 1000)
+    if registry.expireIfDayChanged(botId: botId, todayStart: range.from) {
+      observed[botId] = nil
+    }
+
+    guard let host, host.supportsBotWorkSpend, !host.wasRemoved else {
+      clearDisplayed()
+      return .stop
+    }
+
+    if host.state.isConnected, host.bot(botId) != nil {
+      let target = BotSpendTracker.Target(
+        hostId: host.id, botId: botId, generation: host.welcomeGeneration)
+      let delay = registry.nextSleepDelay(for: target, now: now, todayRange: range)
+      if delay <= 0 {
+        return .readNow
+      }
+      return .sleep(cappedSleepSeconds(delay, now: now, todayRange: range))
+    }
+
+    // Offline: stop polling, but still wake right after midnight if yesterday's value is on
+    // screen so it clears at 00:00 instead of staying visible as "Today".
+    guard registry.published(for: botId) != nil else { return .stop }
+    let untilMidnight = BotSpendTracker.delayUntilNextMidnight(now: now, todayRange: range)
+    return .sleep(max(0.05, untilMidnight + 0.05))
+  }
+
+  private func sleepAfterRead(for botId: String) -> TimeInterval? {
+    let after = Date.now
+    let afterRange = BotSpend.todayRange(now: after.timeIntervalSince1970 * 1000)
+    guard let host, host.supportsBotWorkSpend, !host.wasRemoved else {
+      clearDisplayed()
+      return nil
+    }
+    let nextTarget = BotSpendTracker.Target(
+      hostId: host.id, botId: botId, generation: host.welcomeGeneration)
+    let nextDelay = registry.nextSleepDelay(for: nextTarget, now: after, todayRange: afterRange)
+    return cappedSleepSeconds(nextDelay, now: after, todayRange: afterRange)
+  }
+
   private func runLoop(for botId: String) async {
     while !Task.isCancelled, registry.hasViewers(for: botId) {
-      let now = Date.now
-      let range = BotSpend.todayRange(now: now.timeIntervalSince1970 * 1000)
-      if registry.expireIfDayChanged(botId: botId, todayStart: range.from) {
-        observed[botId] = nil
-      }
-
-      guard host.supportsBotWorkSpend, !host.wasRemoved else {
-        clearDisplayed()
+      switch nextLoopAction(for: botId) {
+      case .stop:
         return
-      }
-
-      if host.state.isConnected, host.bot(botId) != nil {
-        let target = BotSpendTracker.Target(
-          hostId: host.id, botId: botId, generation: host.welcomeGeneration)
-        let delay = registry.nextSleepDelay(for: target, now: now, todayRange: range)
-        if delay <= 0 {
-          await readOnce(botId: botId, force: false)
-          guard !Task.isCancelled, registry.hasViewers(for: botId) else { return }
-          let after = Date.now
-          let afterRange = BotSpend.todayRange(now: after.timeIntervalSince1970 * 1000)
-          let nextTarget = BotSpendTracker.Target(
-            hostId: host.id, botId: botId, generation: host.welcomeGeneration)
-          let nextDelay = registry.nextSleepDelay(for: nextTarget, now: after, todayRange: afterRange)
-          do {
-            try await Task.sleep(for: .seconds(cappedSleepSeconds(nextDelay, now: after, todayRange: afterRange)))
-          } catch {
-            return
-          }
-        } else {
-          do {
-            try await Task.sleep(for: .seconds(cappedSleepSeconds(delay, now: now, todayRange: range)))
-          } catch {
-            return
-          }
-        }
-      } else {
-        // Offline: stop polling, but still wake right after midnight if yesterday's value is on
-        // screen so it clears at 00:00 instead of staying visible as "Today".
-        guard registry.published(for: botId) != nil else { return }
-        let untilMidnight = BotSpendTracker.delayUntilNextMidnight(now: now, todayRange: range)
+      case .readNow:
+        await readOnce(botId: botId, force: false)
+        guard !Task.isCancelled, registry.hasViewers(for: botId) else { return }
+        guard let seconds = sleepAfterRead(for: botId) else { return }
         do {
-          try await Task.sleep(for: .seconds(max(0.05, untilMidnight + 0.05)))
+          try await Task.sleep(for: .seconds(seconds))
+        } catch {
+          return
+        }
+      case .sleep(let seconds):
+        do {
+          try await Task.sleep(for: .seconds(seconds))
         } catch {
           return
         }
@@ -184,55 +215,56 @@ final class BotSpendStore {
     return max(0.05, delay)
   }
 
-  private func readOnce(botId: String, force: Bool) async {
-    guard host.state.isConnected, host.supportsBotWorkSpend, !host.wasRemoved, host.bot(botId) != nil else {
-      return
-    }
+  private func prepareRead(botId: String, force: Bool) -> PendingRead? {
+    guard let host,
+      host.state.isConnected,
+      host.supportsBotWorkSpend,
+      !host.wasRemoved,
+      host.bot(botId) != nil
+    else { return nil }
     let startNow = Date.now
     let range = BotSpend.todayRange(now: startNow.timeIntervalSince1970 * 1000)
     let target = BotSpendTracker.Target(
       hostId: host.id, botId: botId, generation: host.welcomeGeneration)
     guard registry.beginRead(for: target, dayStart: range.from, now: startNow, force: force) else {
-      return
+      return nil
     }
-    let features = host.features
+    return PendingRead(client: host.client, features: host.features, range: range, target: target)
+  }
+
+  private func completeRead(_ spend: BotSpend?, pending: PendingRead) {
+    let settledAt = Date.now
+    let currentRange = BotSpend.todayRange(now: settledAt.timeIntervalSince1970 * 1000)
+    let currentHost = host
+    let currentTarget = currentHost.map {
+      BotSpendTracker.Target(hostId: $0.id, botId: pending.target.botId, generation: $0.welcomeGeneration)
+    }
+    let supported = currentHost.map { $0.supportsBotWorkSpend && !$0.wasRemoved } ?? false
+    let outcome = registry.finishRead(
+      spend,
+      from: pending.target,
+      requestedDayStart: pending.range.from,
+      current: currentTarget,
+      currentDayStart: currentRange.from,
+      supported: supported,
+      at: settledAt
+    )
+    guard currentHost != nil else { return }
+    if outcome.publishedChanged {
+      observed[pending.target.botId] = outcome.published
+    }
+  }
+
+  private func readOnce(botId: String, force: Bool) async {
+    guard let pending = prepareRead(botId: botId, force: force) else { return }
     do {
-      let fresh = try await host.client.botSpend(botId, from: range.from, to: range.to, features: features)
-      let settledAt = Date.now
-      let currentRange = BotSpend.todayRange(now: settledAt.timeIntervalSince1970 * 1000)
-      let currentTarget = BotSpendTracker.Target(
-        hostId: host.id, botId: botId, generation: host.welcomeGeneration)
-      let outcome = registry.finishRead(
-        fresh,
-        from: target,
-        requestedDayStart: range.from,
-        current: currentTarget,
-        currentDayStart: currentRange.from,
-        supported: host.supportsBotWorkSpend && !host.wasRemoved,
-        at: settledAt
-      )
-      if outcome.publishedChanged {
-        observed[botId] = outcome.published
-      }
+      let fresh = try await pending.client.botSpend(
+        botId, from: pending.range.from, to: pending.range.to, features: pending.features)
+      completeRead(fresh, pending: pending)
     } catch is CancellationError {
       registry.cancelInFlight(botId: botId)
     } catch {
-      let settledAt = Date.now
-      let currentRange = BotSpend.todayRange(now: settledAt.timeIntervalSince1970 * 1000)
-      let currentTarget = BotSpendTracker.Target(
-        hostId: host.id, botId: botId, generation: host.welcomeGeneration)
-      let outcome = registry.finishRead(
-        nil,
-        from: target,
-        requestedDayStart: range.from,
-        current: currentTarget,
-        currentDayStart: currentRange.from,
-        supported: host.supportsBotWorkSpend && !host.wasRemoved,
-        at: settledAt
-      )
-      if outcome.publishedChanged {
-        observed[botId] = outcome.published
-      }
+      completeRead(nil, pending: pending)
     }
   }
 }

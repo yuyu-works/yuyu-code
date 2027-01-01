@@ -515,18 +515,23 @@ public struct BotSpendRegistry: Equatable, Sendable {
     slots[botId]?.inFlight = false
   }
 
-  /// Finishes an in-flight read (pass `nil` on error) and reports whether the displayed value changed.
+  /// Finishes an in-flight read (pass `nil` on error, or `current: nil` if the host was
+  /// deallocated while the request was suspended) and reports whether the displayed value changed.
   public mutating func finishRead(
     _ spend: BotSpend?,
     from requested: BotSpendTracker.Target,
     requestedDayStart: Double,
-    current: BotSpendTracker.Target,
+    current: BotSpendTracker.Target?,
     currentDayStart: Double,
     supported: Bool,
     at now: Date
   ) -> ReadOutcome {
     var slot = slots[requested.botId, default: Slot()]
     slot.inFlight = false
+    guard let current else {
+      slots[requested.botId] = slot
+      return ReadOutcome(accepted: false, publishedChanged: false, published: slot.published)
+    }
     _ = slot.tracker.expireIfDayChanged(todayStart: currentDayStart)
     if requested == current && requestedDayStart == currentDayStart {
       slot.tracker.recordAttempt(for: requested, dayStart: requestedDayStart, at: now)

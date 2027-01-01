@@ -413,14 +413,26 @@ struct ChoiceRow: View {
 /// A row's value that opens a menu: the value, then the up-down mark.
 struct MenuValue: View {
   let text: Text
+  /// Allow multi-line wrapping at accessibility sizes when hosted in a vertically stacked row such
+  /// as `BotChoiceRow`; default `false` keeps horizontal `FormValueStyle` rows single-line.
+  var wrapsAtAccessibilitySize = false
   @Environment(\.dynamicTypeSize) private var typeSize
+
+  private var allowWrapping: Bool {
+    wrapsAtAccessibilitySize && typeSize.isAccessibilitySize
+  }
 
   var body: some View {
     HStack(spacing: 5) {
       text
-        .lineLimit(SettingsRowLayoutMath.valueLineLimit(isAccessibilitySize: typeSize.isAccessibilitySize))
-        .fixedSize(horizontal: false, vertical: true)
-        .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+        .lineLimit(
+          SettingsRowLayoutMath.menuValueLineLimit(
+            wrapsAtAccessibilitySize: wrapsAtAccessibilitySize,
+            isAccessibilitySize: typeSize.isAccessibilitySize
+          )
+        )
+        .fixedSize(horizontal: false, vertical: allowWrapping)
+        .multilineTextAlignment(allowWrapping ? .leading : .trailing)
       Image(icon: .upDown).font(Typography.icon(14))
     }
     .foregroundStyle(Palette.ink2)

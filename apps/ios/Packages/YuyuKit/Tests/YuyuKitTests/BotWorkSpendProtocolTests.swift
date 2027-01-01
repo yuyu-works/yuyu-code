@@ -672,6 +672,108 @@ import Testing
     #expect(choiceRowSlice.contains("VStack("))
   }
 
+  @Test func finishReadWhenHostIsGoneClearsInFlightWithoutPublishingOrAdvancingThrottle() {
+    let target = BotSpendTracker.Target(hostId: "host-a", botId: "bot-1", generation: 1)
+    let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    let dayStart = BotSpendTracker.dayStart(for: t0)
+    let spend1 = BotSpend(
+      chat: SessionSpend(costs: ["USD": 8.1], tokens: 100_000, unpricedTokens: 0),
+      work: .zero,
+      missingHosts: []
+    )
+    let spend2 = BotSpend(
+      chat: SessionSpend(costs: ["USD": 9.9], tokens: 130_000, unpricedTokens: 0),
+      work: .zero,
+      missingHosts: []
+    )
+
+    var registry = BotSpendRegistry()
+    let beganInitial = registry.beginRead(for: target, dayStart: dayStart, now: t0)
+    #expect(beganInitial)
+    let initial = registry.finishRead(
+      spend1,
+      from: target,
+      requestedDayStart: dayStart,
+      current: target,
+      currentDayStart: dayStart,
+      supported: true,
+      at: t0
+    )
+    #expect(initial.accepted)
+    #expect(initial.publishedChanged)
+    let initialPublished = initial.published
+
+    // Second read starts at t0 + 60; while suspended, HostModel is removed/deallocated and
+    // remote.stop() resumes the call with an offline error (nil spend) while current host is nil.
+    let t1 = t0.addingTimeInterval(60)
+    let beganOfflineRace = registry.beginRead(for: target, dayStart: dayStart, now: t1)
+    #expect(beganOfflineRace)
+    #expect(registry.isInFlight(botId: "bot-1"))
+
+    let offlineAfterHostGone = registry.finishRead(
+      nil,
+      from: target,
+      requestedDayStart: dayStart,
+      current: nil,
+      currentDayStart: dayStart,
+      supported: false,
+      at: t1
+    )
+    #expect(!registry.isInFlight(botId: "bot-1"))
+    #expect(!offlineAfterHostGone.accepted)
+    #expect(!offlineAfterHostGone.publishedChanged)
+    #expect(registry.published(for: "bot-1") == initialPublished)
+
+    // Same if a late response returns a spend payload after the host is gone: only clears inFlight.
+    let beganLateReply = registry.beginRead(for: target, dayStart: dayStart, now: t1)
+    #expect(beganLateReply)
+    #expect(registry.isInFlight(botId: "bot-1"))
+
+    let replyAfterHostGone = registry.finishRead(
+      spend2,
+      from: target,
+      requestedDayStart: dayStart,
+      current: nil,
+      currentDayStart: dayStart,
+      supported: false,
+      at: t1
+    )
+    #expect(!registry.isInFlight(botId: "bot-1"))
+    #expect(!replyAfterHostGone.accepted)
+    #expect(!replyAfterHostGone.publishedChanged)
+    #expect(registry.published(for: "bot-1") == initialPublished)
+  }
+
+  @Test func menuValueKeepsSingleLineByDefaultAndWrapsOnlyWhenOptedInAtAccessibilitySize() throws {
+    // Default horizontal LabeledContent/FormValueStyle rows stay single-line even at AX5.
+    #expect(
+      SettingsRowLayoutMath.menuValueLineLimit(wrapsAtAccessibilitySize: false, isAccessibilitySize: false) == 1)
+    #expect(
+      SettingsRowLayoutMath.menuValueLineLimit(wrapsAtAccessibilitySize: false, isAccessibilitySize: true) == 1)
+    // Opt-in vertically stacked rows (BotChoiceRow) stay single-line at regular sizes and wrap at AX sizes.
+    #expect(
+      SettingsRowLayoutMath.menuValueLineLimit(wrapsAtAccessibilitySize: true, isAccessibilitySize: false) == 1)
+    #expect(
+      SettingsRowLayoutMath.menuValueLineLimit(wrapsAtAccessibilitySize: true, isAccessibilitySize: true) == nil)
+
+    let iosRoot = Self.iosRootURL()
+    let formPartsSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Common/FormParts.swift"), encoding: .utf8)
+    let botPagePartsSource = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Bots/BotPageParts.swift"), encoding: .utf8)
+
+    let menuValueStart = try #require(formPartsSource.range(of: "struct MenuValue: View"))
+    let menuValueEnd = try #require(formPartsSource.range(of: "struct DestructiveRow: View"))
+    let menuValueSlice = String(formPartsSource[menuValueStart.lowerBound..<menuValueEnd.lowerBound])
+    #expect(menuValueSlice.contains("var wrapsAtAccessibilitySize = false"))
+    #expect(menuValueSlice.contains("SettingsRowLayoutMath.menuValueLineLimit("))
+
+    let choiceRowStart = try #require(botPagePartsSource.range(of: "struct BotChoiceRow: View"))
+    let choiceRowEnd = try #require(botPagePartsSource.range(of: "struct BotAccessSwitch: View"))
+    let choiceRowSlice = String(botPagePartsSource[choiceRowStart.lowerBound..<choiceRowEnd.lowerBound])
+    #expect(choiceRowSlice.contains("wrapsAtAccessibilitySize: true"))
+  }
+
   // MARK: - Review fix #4: duplicate account disambiguation, order/filter, deleted agent fallback
 
   @Test func workAgentChoicesDisambiguateDuplicateNamesOrderFilterExternalAndPreserveDeletedNameOrId() throws {

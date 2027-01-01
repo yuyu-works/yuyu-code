@@ -238,7 +238,7 @@ struct BotChoiceRow: View {
 
   private var menuButton: some View {
     PopButton(items: items) {
-      MenuValue(text: Text(verbatim: value))
+      MenuValue(text: Text(verbatim: value), wrapsAtAccessibilitySize: true)
         .font(Typography.scaled(15, relativeTo: .subheadline))
         .frame(minHeight: 32)
         .contentShape(Rectangle())

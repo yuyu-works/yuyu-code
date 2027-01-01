@@ -32,6 +32,16 @@ public enum SettingsRowLayoutMath {
     isAccessibilitySize ? nil : 1
   }
 
+  /// Line limit for `MenuValue`: single line by default so horizontal `FormValueStyle` rows keep
+  /// their existing layout across other pages, wrapping at accessibility sizes only when a
+  /// vertically stacked container (such as `BotChoiceRow`) opts in.
+  public static func menuValueLineLimit(
+    wrapsAtAccessibilitySize: Bool,
+    isAccessibilitySize: Bool
+  ) -> Int? {
+    valueLineLimit(isAccessibilitySize: wrapsAtAccessibilitySize && isAccessibilitySize)
+  }
+
   /// Computes horizontal vs. stacked placement for `SetRowLayout`.
   public static func arrange(
     totalWidth: CGFloat,
