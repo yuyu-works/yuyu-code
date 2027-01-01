@@ -42,6 +42,7 @@ export function ClipboardBanner({
         'large',
         'stored',
         'imageUnavailable',
+        'sharingOff',
         'folder',
         'fileFailed',
         'fileStored',

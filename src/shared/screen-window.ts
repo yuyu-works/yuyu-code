@@ -110,7 +110,7 @@ export interface ScreenWindowInvokes {
     args: [request: PageFileRequest, drop: string[] | undefined]
     result: FileResult
   }
-  'remote-desktop:read-clipboard': { args: []; result: ClipboardText }
+  'remote-desktop:read-clipboard': { args: ['image' | undefined]; result: ClipboardText }
   'remote-desktop:clipboard-sequence': { args: []; result: number | null }
   'remote-desktop:write-clipboard': { args: [value: string | PageImageRequest]; result: void }
   'remote-desktop:system-keys': { args: [id: number, enabled: boolean]; result: void }

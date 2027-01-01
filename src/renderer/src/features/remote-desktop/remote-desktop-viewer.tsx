@@ -400,7 +400,7 @@ export function RemoteDesktopViewer({
   const hostStats = session?.hostStats ?? null
   const sharing = phase === 'live' && mode === 'control' && session?.sharesClipboard === true
   const [draggingFiles, setDraggingFiles] = useState(false)
-  const canDrop = () => !isWeb && sharing && canDropRemoteDesktopFiles(hostId)
+  const canDrop = () => !isWeb && canDropRemoteDesktopFiles(hostId)
   useEffect(() => {
     if (!draggingFiles) return
     const clear = () => setDraggingFiles(false)
@@ -1680,7 +1680,7 @@ export function RemoteDesktopViewer({
           data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
           onFocus={handleStageFocus}
         >
-          {draggingFiles && canDrop() && (
+          {draggingFiles && sharing && canDrop() && (
             <div className="k-rd-banner k-rd-drop-hint" role="status">
               {t('viewer.clipboard.dropHint')}
             </div>
