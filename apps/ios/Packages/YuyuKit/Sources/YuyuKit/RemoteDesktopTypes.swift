@@ -1628,6 +1628,11 @@ public struct RemoteDesktopTrackpadCursorSync: Hashable, Sendable {
     lastLocalInputTime = nil
     pendingRemoteReconciliation = nil
   }
+
+  /// Without control the pointer is someone else's. It keeps its preset shape until the host names a picture.
+  public mutating func forgetPicture() {
+    cursor.image = nil
+  }
 }
 
 /// Pure viewport model for pinch-to-zoom (`1.0x...4.0x`), pan clamping, direct-touch normalized

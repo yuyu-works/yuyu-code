@@ -412,14 +412,12 @@ final class RemoteDesktopCanvasUIView: UIView {
   private func updateCursorOverlay(layout: Bool = false) {
     if keyboardTop != nil { liftForKeyboard(layout: layout) }
     let videoBounds = videoContainer.bounds
-    guard hasPicture, stream.hasCurrentPicture, videoBounds.width > 0, videoBounds.height > 0,
-      !stream.cursorImages.enabled || (cursor.visible && !cursorIncluded),
+    guard hasPicture, videoBounds.width > 0, videoBounds.height > 0,
       let cursor = stream.pointer.overlay(
         for: self.cursor, included: cursorIncluded, in: pointerContext, localCursorEnabled: localCursorEnabled,
         touchSteering: touchMode == .trackpad || showsMouseKeys)
     else {
       cursorPin.isHidden = true
-      cursorPin.clearImage()
       return
     }
     cursorPin.isHidden = false
@@ -681,13 +679,18 @@ final class RemoteDesktopCanvasUIView: UIView {
     commitViewport(next)
   }
 
-  private func syncCursorOverlayFromStream() {
+  private func readCursor() {
     cursor = stream.cursor
+    cursorPicture = stream.cursorImages.picture(for: cursor)
+  }
+
+  private func syncCursorOverlayFromStream() {
+    readCursor()
     updateCursorOverlay()
   }
 
   private func autoFollowZoomedCursor() {
-    cursor = stream.cursor
+    readCursor()
     guard viewport.scale > 1.0 else {
       updateCursorOverlay(layout: true)
       return
@@ -993,10 +996,6 @@ private final class RemoteDesktopCursorOverlayView: UIView {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  func clearImage() {
-    pictureLayer.contents = nil
-  }
 
   func configure(
     shape: RemoteDesktopCursorState.Shape,

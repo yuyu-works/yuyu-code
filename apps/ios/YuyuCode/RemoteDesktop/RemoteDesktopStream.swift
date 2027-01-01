@@ -596,6 +596,13 @@ final class RemoteDesktopStream {
     Task { try? await client.releaseAll(viewerId: currentViewerId) }
   }
 
+  /// The app losing focus keeps the picture of the pointer, which the computer names only when it changes.
+  private func loseControl() {
+    releaseInput()
+    cursorSync.forgetPicture()
+    cursor = cursorSync.cursor
+  }
+
   /// Pauses video and releases P2P / Data Lane sockets when the app goes to the background, then
   /// reconnects automatically with a fresh keyframe upon returning from it.
   func setSceneActive(_ active: Bool, foreground: Bool) {
@@ -1632,7 +1639,7 @@ final class RemoteDesktopStream {
       let update = displaySwitch.receive(
         control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices, atUs: Self.monotonicMicros(),
         legacyVideo: binarySession?.legacyVideo == true, onViewerReplacement: resetPictureRequests)
-      if mode == .control && readyMode == .view && !update.releaseInput { releaseInput() }
+      if mode == .control && readyMode == .view && !update.releaseInput { loseControl() }
       applyDisplaysUpdate(update, readyViewer: readyViewerId)
       if let readyMode { mode = readyMode }
       codec = readyCodec
@@ -1675,7 +1682,7 @@ final class RemoteDesktopStream {
       handleHostCursorState(nextCursor)
 
     case .modeChanged(_, let nextMode, let controller):
-      if mode == .control && nextMode == .view { releaseInput() }
+      if mode == .control && nextMode == .view { loseControl() }
       mode = nextMode
       activeController = controller
       claim.granted(nextMode, controller: controller, own: ownViewerIds, isReplacing: isReplacing)
