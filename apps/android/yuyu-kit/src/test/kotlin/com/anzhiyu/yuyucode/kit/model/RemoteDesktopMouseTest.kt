@@ -326,6 +326,63 @@ class RemoteDesktopMouseTest {
     }
 
     @Test
+    fun relayoutRestoresStationaryPointerWhenPictureReturnsUnlessReallyLeft() {
+        // Hover at (700, 250) in [100..900] x [50..450] -> (0.75, 0.5).
+        point(Kind.MOVE, x = 700f, y = 250f)
+        assertEquals(MouseMove(0.75, 0.5), sent.last())
+        assertTrue(mouse.pointing)
+        assertTrue(mouse.overPicture)
+
+        // Narrow in two steps so (700, 250) falls outside the picture.
+        val narrow = DesktopMouseArea(100f, 50f, 400f, 400f, 0f, 0f, 500f, 500f)
+        viewport = mouse.relayout(700f, 250f, viewport, narrow)
+        assertFalse(mouse.pointing)
+        assertFalse(mouse.overPicture)
+        viewport = mouse.relayout(700f, 250f, viewport, narrow.copy(width = 300f, clearRight = 400f))
+        assertFalse(mouse.pointing)
+
+        // Stationary wheel while outside does not scroll and does not cancel layout recovery.
+        val beforeWheel = sent.size
+        area = narrow
+        point(Kind.SCROLL, x = 700f, y = 250f, wheel = DesktopMouseWheel(0f, 1f, 40f, 40f, false))
+        assertEquals(beforeWheel, sent.size)
+
+        // Widen to [100..1100] so (700, 250) lands at (0.6, 0.5) and recovers with one move.
+        val wide = DesktopMouseArea(100f, 50f, 1000f, 400f, 0f, 0f, 1100f, 500f)
+        area = wide
+        viewport = mouse.relayout(700f, 250f, viewport, wide)
+        assertTrue(mouse.pointing)
+        assertTrue(mouse.overPicture)
+        assertEquals(0.6f, viewport.cursorX, 0.0001f)
+        assertEquals(MouseMove(0.6, 0.5), sent.last())
+        assertEquals(beforeWheel + 1, sent.size)
+
+        // A real exit, moving outside, touch(), cancel(), or reset() clears recovery permanently.
+        for ((index, realLeave) in listOf<(Float) -> Unit>(
+            { px -> point(Kind.EXIT, x = px, y = 250f) },
+            { px -> point(Kind.MOVE, x = px + 20f, y = 250f) },
+            { mouse.touch() },
+            { mouse.cancel() },
+            { mouse.reset() },
+        ).withIndex()) {
+            val px = 660f + index * 20f
+            area = wide
+            point(Kind.MOVE, x = px, y = 250f)
+            assertTrue(mouse.pointing)
+            area = narrow
+            viewport = mouse.relayout(px, 250f, viewport, narrow)
+            assertFalse(mouse.pointing)
+            realLeave(px)
+            val afterLeave = sent.size
+            area = wide
+            viewport = mouse.relayout(px, 250f, viewport, wide)
+            assertFalse(mouse.pointing)
+            assertFalse(mouse.overPicture)
+            assertEquals(afterLeave, sent.size)
+        }
+    }
+
+    @Test
     fun fingerWinsOverMouseReleaseEvenAtAPanningEdge() {
         viewport = viewport.copy(zoom = 2f)
         point(Kind.BUTTON, 2, x = 1f)
