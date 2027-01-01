@@ -369,6 +369,7 @@ export interface HostAdminDeps {
   computerStatus?: (() => Promise<ComputerUseStatus>) | null
   /** Whether this host supports Remote Desktop (false on headless daemons). Defaults to true when omitted. */
   remoteDesktopSupported?: boolean
+  canChangeSettings?: (deviceId: string) => boolean
   /** Host diagnostics actions and live status; null where unavailable. */
   diagnostics?: AdminDiagnostics | null
   /** Lossless local storage scan and safe cleanup; null where unavailable. */
@@ -802,6 +803,11 @@ export class HostAdmin {
       case 'settings.get':
         return this.hostPart()
       case 'settings.update': {
+        const checkOwner = () => {
+          if (!this.deviceOf(deviceId) || this.deps.canChangeSettings?.(deviceId) === false)
+            throw new AdminError('forbidden', t('hostAdmin.settingLocalOnly'))
+        }
+        checkOwner()
         const { patch, disabledAgentIds: targets } = fields(params)
         const record = withKeptBrowserProxy(fields(patch), settings.get(), () =>
           this.deviceOf(deviceId),
@@ -835,6 +841,7 @@ export class HostAdmin {
         const merged = mergeSettings(settings.get(), validated, { versions })
         const userDataPath = settings.dataPath
         await assertSafeScratchSettingsOnDisk(merged, validated, { userDataPath })
+        checkOwner()
         await applyRemoteSettingsChange(settings, record, marketKeys, deviceId, platform, targets)
         return this.hostPart()
       }

@@ -12,6 +12,7 @@ import type {
   RemoteDesktopPrivacyNoticeCode,
   RemoteDesktopSetPrivacy,
 } from './remote-desktop-privacy'
+import type { RemoteDesktopShortcuts } from './remote-desktop-shortcuts'
 import type { RemoteDesktopNotice, RemoteDesktopNoticeCode } from './remote-desktop-notices'
 import type { CursorImage, CursorState } from './remote-desktop-cursor'
 import { compareNativePluginVersions } from './native-plugins'
@@ -111,10 +112,14 @@ export const REMOTE_DESKTOP_MOUSE_ACTIONS = ['down', 'up', 'click', 'doubleClick
 export const REMOTE_DESKTOP_MAX_CLICKS = 9
 /** Takes `clicks` on a `mouseButton` event. */
 export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks'
-/** Send only negotiated capabilities. Never remove or rename published entries. */
+/**
+ * What the host or its plugin supports. Only the Mac host can confirm literal Ctrl handling.
+ * A viewer waits for the host to name each capability. Never rename or drop an entry.
+ */
 export const REMOTE_DESKTOP_CAPABILITIES = [
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
   'input.sideButtons',
+  'input.literal',
   'input.zoom',
   'cursor.image',
   'video.rate',
@@ -190,6 +195,8 @@ export interface RemoteDesktopSettings {
   smartModifierMap: boolean
   /** Whether text copied on either side can be pasted on the other. */
   shareClipboard: boolean
+  /** Older hosts omit this. A supporting host starts with an empty object. */
+  shortcuts?: RemoteDesktopShortcuts
 }
 
 export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
@@ -200,6 +207,7 @@ export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
   autoLockOnDisconnect: false,
   smartModifierMap: true,
   shareClipboard: true,
+  shortcuts: {},
 }
 
 /** An unset switch cannot be turned on until the local settings have been read and migrated. */
@@ -380,6 +388,8 @@ export type RemoteDesktopInputEvent =
       code: string
       action: RemoteDesktopKeyAction
       modifiers?: RemoteDesktopModifier[]
+      /** A shortcut already expressed in the host's keys needs no keyboard remapping. */
+      literal?: true
     }
   | { kind: 'text'; text: string }
 
@@ -889,6 +899,8 @@ export interface RemoteDesktopApi {
     hostId: string | null,
     params?: RemoteDesktopBinaryViewerOpenParams,
   ): RemoteDesktopBinaryViewerHandle
+  /** The web page's primary host, without the browser's temporary settings defaults. */
+  getShortcuts?(): Promise<RemoteDesktopShortcuts | undefined>
   /** This device's clipboard, which a page in a browser may not read by itself. */
   clipboard?: PageClipboard
   systemKeys?: SystemKeys
@@ -1108,6 +1120,7 @@ export function sanitizeRemoteDesktopInputEvent(value: unknown): RemoteDesktopIn
         kind: 'key',
         code: value.code,
         action: value.action as RemoteDesktopKeyAction,
+        ...(value.literal === true ? { literal: true } : {}),
         ...(modifiers !== undefined ? { modifiers } : {}),
       }
     }
@@ -1936,77 +1949,4 @@ export class RemoteDesktopKeyTracker {
   }
 }
 
-export interface RemoteDesktopSize {
-  width: number
-  height: number
-}
-
-export interface RemoteDesktopRectLike {
-  left: number
-  top: number
-  width: number
-  height: number
-}
-
-/**
- * Computes the largest aspect-ratio-preserving (`contain`) viewport size inside `stage` for a
- * video frame of size `frame`. Scales both down (native/high-DPI frames) and up (low-resolution
- * smooth frames) so the viewport always fills the constraining stage axis.
- */
-export function fitRemoteDesktopViewport(
-  stage: RemoteDesktopSize | null | undefined,
-  frame: RemoteDesktopSize | null | undefined,
-): RemoteDesktopSize | null {
-  if (!stage || !frame) return null
-  const { width: stageWidth, height: stageHeight } = stage
-  const { width: frameWidth, height: frameHeight } = frame
-  if (
-    !Number.isFinite(stageWidth) ||
-    !Number.isFinite(stageHeight) ||
-    !Number.isFinite(frameWidth) ||
-    !Number.isFinite(frameHeight) ||
-    stageWidth <= 0 ||
-    stageHeight <= 0 ||
-    frameWidth <= 0 ||
-    frameHeight <= 0
-  ) {
-    return null
-  }
-  if (stageWidth * frameHeight <= stageHeight * frameWidth) {
-    return {
-      width: stageWidth,
-      height: Math.min(stageHeight, (stageWidth * frameHeight) / frameWidth),
-    }
-  }
-  return {
-    width: Math.min(stageWidth, (stageHeight * frameWidth) / frameHeight),
-    height: stageHeight,
-  }
-}
-
-/**
- * Maps client pointer coordinates onto normalized `[0, 1]` remote desktop coordinates relative to
- * `rect`, clamping out-of-bounds and non-finite inputs.
- */
-export function normalizeRemoteDesktopCoords(
-  rect: RemoteDesktopRectLike,
-  clientX: number,
-  clientY: number,
-): { x: number; y: number } {
-  if (
-    !Number.isFinite(rect.left) ||
-    !Number.isFinite(rect.top) ||
-    !Number.isFinite(rect.width) ||
-    !Number.isFinite(rect.height) ||
-    rect.width <= 0 ||
-    rect.height <= 0
-  ) {
-    return { x: 0, y: 0 }
-  }
-  const clamp01 = (value: number): number =>
-    Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0
-  return {
-    x: clamp01((clientX - rect.left) / rect.width),
-    y: clamp01((clientY - rect.top) / rect.height),
-  }
-}
+export * from './remote-desktop-viewport'

@@ -1244,6 +1244,8 @@ describe('mayUse', () => {
       'screen-window:target',
       'screen-window:small',
       'screen-window:display',
+      'screen-window:shortcuts',
+      'screen-window:shortcut-account',
       'screen-window:sound',
       'screen-window:quality',
       'screen-window:needs-consent',
@@ -1258,6 +1260,7 @@ describe('mayUse', () => {
     }
     for (const channel of [
       'settings:update',
+      'account:status',
       'agent-host:connect',
       'host-sessions:connect',
       'hosts:status',

@@ -14,6 +14,8 @@ export const SCREEN_CHANNELS = new Set<string>([
   'screen-window:target',
   'screen-window:small',
   'screen-window:display',
+  'screen-window:shortcuts',
+  'screen-window:shortcut-account',
   'screen-window:sound',
   'screen-window:quality',
   'screen-window:needs-consent',

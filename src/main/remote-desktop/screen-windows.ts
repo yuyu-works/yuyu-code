@@ -11,13 +11,19 @@ import {
   type WebContents,
 } from 'electron'
 import type { IpcInvokeChannel, IpcInvokeResult, IpcSendContract } from '@shared/ipc'
+import type { AccountStatus } from '@shared/account'
+import type { InstancesSnapshot } from '@shared/instances'
 import type { Locale } from '@shared/locale'
+import type { HostSettingsPart } from '@shared/remote/host-admin'
+import { readRemoteDesktopShortcuts, shortcutOS } from '@shared/remote-desktop-shortcuts'
+import type { HostSessions } from '../host-sessions'
 import { isRemoteDesktopQuality, type RemoteDesktopQuality } from '@shared/remote-desktop'
 import type { HostStatus } from '@shared/remote/hosts'
 import {
   DisplayWindows,
   type DisplayAction,
   desktopQualityKey,
+  shortcutAccountId,
   parseScreenHandover,
   parseScreenLastFrameDataUrl,
   parseScreenWindowError,
@@ -529,6 +535,9 @@ export function registerScreenWindowIpc(
   handle: ScreenIpcHandle,
   on: ScreenIpcOn,
   screenWindows: ScreenWindows,
+  hosts: Pick<HostSessions, 'call'>,
+  status: () => AccountStatus,
+  sites?: () => InstancesSnapshot | null,
 ): void {
   on('screen-window:display', (event, value) => screenWindows.display(event.sender, value))
   handle('screen-windows:list', 0, () => screenWindows.list())
@@ -562,6 +571,23 @@ export function registerScreenWindowIpc(
     if (hostId) screenWindows.releaseSound(event.sender, hostId, requestId)
   })
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
+  handle('screen-window:shortcut-account', 0, ({ event }) => {
+    if (!screenWindows.targetOf(event.sender)) throw new Error('No screen target')
+    return shortcutAccountId(status(), sites?.())
+  })
+  handle('screen-window:shortcuts', 1, async ({ event }, items) => {
+    const target = screenWindows.targetOf(event.sender)
+    if (!target?.platform) throw new Error('No screen target')
+    if (items !== undefined && !Array.isArray(items)) throw new Error('Invalid shortcuts')
+    const os = shortcutOS(target.platform)
+    const settings = (await (items === undefined
+      ? hosts.call(target.hostId, 'settings.get', undefined)
+      : hosts.call(target.hostId, 'settings.update', {
+          patch: { remoteDesktop: { shortcuts: readRemoteDesktopShortcuts({ [os]: items }) } },
+        }))) as HostSettingsPart
+    const shortcuts = settings.remoteDesktop?.shortcuts
+    return shortcuts === undefined ? undefined : readRemoteDesktopShortcuts(shortcuts)
+  })
   on('screen-window:open', (event, value) => {
     const handover = parseScreenHandover(value)
     if (handover) screenWindows.open(handover, event.sender)

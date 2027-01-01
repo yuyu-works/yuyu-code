@@ -114,6 +114,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
         hostId={hostId}
         name={hostName}
         hostPlatform={target.platform}
+        screenShortcuts={screenApi.screen}
         routeKind={target.routeKind ?? 'direct'}
         attach={attach}
         cornered={isMac}

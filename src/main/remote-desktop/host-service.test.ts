@@ -665,19 +665,21 @@ describe('what the owner did to a viewer whose line broke', () => {
     const { service, bridge, rpc } = setupOwner()
     onTestFinished(() => service.dispose())
     bridge.state.capabilities = ['audio.listen']
-    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: [] })
+    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: ['input.literal'] })
     bridge.state.capabilities = ['audio.capture']
-    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: ['audio.listen'] })
+    expect(await rpc({ mode: 'view' })).toMatchObject({
+      capabilities: ['audio.listen', 'input.literal'],
+    })
   })
 
   it('output mute requires both capabilities in open', async () => {
     const { service, bridge, rpc } = setupOwner()
     onTestFinished(() => service.dispose())
     bridge.state.capabilities = ['audio.mute']
-    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: [] })
+    expect(await rpc({ mode: 'view' })).toMatchObject({ capabilities: ['input.literal'] })
     bridge.state.capabilities = ['audio.capture', 'audio.mute']
     expect(await rpc({ mode: 'view' })).toMatchObject({
-      capabilities: ['audio.listen', 'audio.mute'],
+      capabilities: ['audio.listen', 'audio.mute', 'input.literal'],
     })
   })
 
@@ -2108,7 +2110,9 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     const h = await muteHost()
     const owner = await h.viewer('speaker')
     const reader = await h.viewer('reader', 'view')
-    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen', 'audio.mute'] })
+    expect(owner.ready).toMatchObject({
+      capabilities: ['audio.listen', 'audio.mute', 'input.literal'],
+    })
     owner.request(true)
     expect(owner.states().at(-1)).toMatchObject({ denied: true, requested: false })
     await reader.listen()
@@ -2204,7 +2208,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
   it('output mute is not advertised or sent to an older helper', async () => {
     const h = await muteHost(['audio.capture'])
     const owner = await h.viewer('old')
-    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen'] })
+    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen', 'input.literal'] })
     await owner.listen()
     owner.request(true)
     expect(owner.states().at(-1)).toMatchObject({ state: 'unsupported', requested: false })
@@ -2644,7 +2648,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
           viewerId: string
           capabilities: string[]
         }
-        expect(control.capabilities).toEqual(capabilities)
+        expect(control.capabilities).toEqual([...capabilities, 'input.literal'])
         const { viewerId } = control
         const events = [
           { kind: 'mouseButton', button: 'back', action: 'down' },
@@ -3696,7 +3700,7 @@ describe('Remote Desktop Data Lane', () => {
     ).toBe(true)
     // A viewer on the data lane has no open result and learns them here.
     expect(receivedControls.find((m) => m.type === 'session.ready')).toMatchObject({
-      capabilities: ['input.clicks', 'cursor.image', 'session.controlFrom'],
+      capabilities: ['input.clicks', 'cursor.image', 'input.literal', 'session.controlFrom'],
     })
     expect(receivedControls.some((m) => m.type === 'session.pong' && m.id === 7)).toBe(true)
     expect(
@@ -9554,7 +9558,7 @@ describe('media controls on the video port', () => {
         const ready = control.sent[1]
         if (ready?.type !== 'lane.data') throw new Error('Missing session.ready')
         expect(new RemoteDesktopControlDecoder().push(ready.data)).toMatchObject({
-          messages: [{ capabilities: ['session.controlFrom'] }],
+          messages: [{ capabilities: ['input.literal', 'session.controlFrom'] }],
         })
       } finally {
         await service.dispose()

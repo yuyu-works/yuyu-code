@@ -64,6 +64,7 @@ import {
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
+import { createShortcutSender, forgetShortcutFrame } from './remote-desktop-shortcut-input'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import { deviceClipboard, DesktopClipboard } from './remote-desktop-clipboard'
 import { isClipboardImage } from '@shared/remote-desktop-clipboard'
@@ -246,6 +247,7 @@ function commitSnapshot(
     const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
   }
+  if (patch.hasFirstFrame === false || patch.attached === false) patch.shortcutFrame = false
   if ('locked' in patch) patch.lockAfterSeq = patch.locked ? entry.afterSeq : undefined
   entry.snapshot = { ...entry.snapshot, ...patch }
   if (patch.phase || patch.viewerId || patch.activeDisplayIndex !== undefined || patch.watchOnly)
@@ -596,6 +598,7 @@ function recordFrameMetrics(
   if (
     !metrics &&
     entry.snapshot.hasFirstFrame &&
+    entry.snapshot.shortcutFrame &&
     !entry.snapshot.heldFrame &&
     !awake &&
     !pictured &&
@@ -604,6 +607,7 @@ function recordFrameMetrics(
     return
   commitSnapshot(entry, {
     hasFirstFrame: true,
+    shortcutFrame: !entry.documentHidden,
     resumingPreview: false,
     heldFrame: false,
     lastFrameDataUrl: null,
@@ -1438,8 +1442,7 @@ export function attachRemoteDesktopViewer(
     if (entry.sink) releaseEntryInputs(entry)
     entry.sink?.audio?.attach(null)
     entry.access.cancelRequest()
-    entry.jpeg = null
-    entry.decodeStartByTs.clear()
+    forgetShortcutFrame(entry)
   }
   entry.sink = sink
   if (changed && entry.snapshot.clipboardNotice?.kind === 'files') entry.clipboard.rebindOffer()
@@ -1767,6 +1770,10 @@ export function setRemoteDesktopDocumentHidden(
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry || entry.sink?.small || (expectedSink && entry.sink !== expectedSink)) return
   if (entry.documentHidden === hidden && entry.cancelReturn === null) return
+  if (entry.documentHidden !== hidden) {
+    forgetShortcutFrame(entry)
+    commitSnapshot(entry, { shortcutFrame: false })
+  }
   entry.documentHidden = hidden
   // Somebody looks again: the next try need not wait for its turn.
   if (!hidden && entry.cancelReturn) startConnection(entry, { automatic: true })
@@ -1822,6 +1829,8 @@ export function attachRemoteDesktopWheel(
     entry.wheel = undefined
   }
 }
+
+export const sendRemoteDesktopShortcut = createShortcutSender(controlled, sendRemoteDesktopInput)
 
 export function sendRemoteDesktopInput(
   hostId: string | null,

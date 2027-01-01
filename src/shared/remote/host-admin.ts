@@ -2,6 +2,7 @@
 // host-level actions of the Settings page. The remote host hands each call to its parent, the
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
+import { readRemoteDesktopShortcuts } from '../remote-desktop-shortcuts'
 import type { Platform } from '../platform'
 import { offersPrivacyScreen } from '../remote-desktop-privacy'
 import type { ThemeComponentSource } from '../theme-components/files'
@@ -411,7 +412,9 @@ export function hostSettingsPart(file: SettingsFile, platform?: Platform): HostS
     const value = rawValue === undefined && section === 'cli' ? DEFAULT_CLI_SETTINGS : rawValue
     if (value === undefined) continue
     if (section === 'remoteDesktop' && !offersPrivacyScreen(platform)) {
-      part[section] = pick(value as object, ['privacyScreen', 'privacyLook'], false)
+      part[section] = structuredClone(
+        pick(value as object, ['privacyScreen', 'privacyLook'], false),
+      )
     } else if (keys === 'all') {
       part[section] = structuredClone(value)
     } else {
@@ -633,11 +636,16 @@ function remoteDesktopOf(
   part: HostSettingsPart['remoteDesktop'] | undefined,
 ): SettingsFile['remoteDesktop'] {
   if (!part || typeof part !== 'object') {
-    return structuredClone(DEFAULT_REMOTE_DESKTOP_SETTINGS)
+    const defaults = structuredClone(DEFAULT_REMOTE_DESKTOP_SETTINGS)
+    delete defaults.shortcuts
+    return defaults
   }
   return {
     enabled:
       typeof part.enabled === 'boolean' ? part.enabled : DEFAULT_REMOTE_DESKTOP_SETTINGS.enabled,
+    ...(part.shortcuts === undefined
+      ? {}
+      : { shortcuts: readRemoteDesktopShortcuts(part.shortcuts) }),
     defaultQuality: isRemoteDesktopQuality(part.defaultQuality)
       ? part.defaultQuality
       : DEFAULT_REMOTE_DESKTOP_SETTINGS.defaultQuality,
@@ -684,6 +692,12 @@ export function assertRemoteSettingsPatchAllowed(
   const rd = patch.remoteDesktop
   if (typeof rd === 'object' && rd !== null && !Array.isArray(rd)) {
     const rdPatch = rd as Record<string, unknown>
+    if (
+      'shortcuts' in rdPatch &&
+      (Object.keys(rdPatch).length !== 1 || Object.keys(patch).length !== 1)
+    ) {
+      deny('Remote desktop shortcuts must be changed separately')
+    }
     if (rdPatch.enabled === true && !current.remoteDesktop.enabled) {
       deny('Remote desktop can only be enabled locally on the host computer')
     }
