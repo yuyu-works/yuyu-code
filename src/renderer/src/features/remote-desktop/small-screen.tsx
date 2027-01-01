@@ -72,8 +72,8 @@ export async function shrinkScreen(
           clone.textContent = el.textContent
         syncAttributes(el, clone)
       }
-      const next = prev ? prev.nextSibling : doc.head.firstChild
-      if (clone.parentNode !== doc.head || clone !== next) doc.head.insertBefore(clone, next)
+      const before: ChildNode | null = prev ? prev.nextSibling : doc.head.firstChild
+      if (clone.parentNode !== doc.head || clone !== before) doc.head.insertBefore(clone, before)
       prev = clone
     }
   }
