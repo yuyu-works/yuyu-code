@@ -39,3 +39,5 @@ export const DESKTOP_MUTE_TEXT = [
   ["That computer can't be muted on its own.", '那台电脑不支持单独静音'],
   ['Take control to mute that computer.', '要先接管，才能让那边静音'],
 ]
+
+export const REMOTE_DESKTOP_TEXT = [...DESKTOP_PICTURE_TEXT, ...DESKTOP_MUTE_TEXT]
