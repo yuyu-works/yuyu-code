@@ -506,6 +506,7 @@ export struct RemoteDesktopCanvas {
             .width(this.pictureWidth).height(this.pictureHeight)
             .objectFit(ImageFit.Fill)
             .interpolation(ImageInterpolation.Medium)
+            .syncLoad(true)
             .position({ x: this.pointerX - this.pictureHotX, y: this.pointerY - this.pictureHotY })
             .visibility(this.drawCursorPicture() ? Visibility.Visible : Visibility.Hidden)
             .hitTestBehavior(HitTestMode.None)

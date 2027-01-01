@@ -231,6 +231,7 @@ test('RemoteDesktopCanvas aligns hotspot with presets across zoom/pan/rotate, hi
     assert.equal(img.width[0], expectedW, `${label} width`);
     assert.equal(img.height[0], expectedH, `${label} height`);
     assert.equal(img.visibility[0], Visibility.Visible, `${label} visible`);
+    assert.equal(img.syncLoad?.[0], true, `${label} syncLoad`);
     assert.equal(img.border, undefined, `${label} no border`);
     assert.equal(img.fillColor, undefined, `${label} no color tint`);
     const presetHotspotX = canvasNode.position[0].x + pointer.DESKTOP_POINTER_HOTSPOT;
