@@ -212,9 +212,25 @@ describe('Bot delivery recheck backoff and coalescing', () => {
     expect(calls).toHaveLength(60)
     expect(calls.filter((c) => c.hostId === 'host-b')).toHaveLength(45)
     expect(calls.filter((c) => c.hostId === 'host-c')).toHaveLength(15)
+
+    // In the 2nd hour with all 60 still unchanged, each item is checked once at +1h15m (60 total).
+    h.remoteCalls.length = 0
+    for (let round = 1; round <= 20; round++) {
+      h.advance(3 * MINUTE)
+      const hostId = round <= 18 ? 'host-b' : 'host-c'
+      const projectPath = hostId === 'host-b' ? '/srv/repo-b' : '/srv/repo-c'
+      await internal.recheckProjectDeliveries(projectPath, hostId, `finished-h2-${round}`)
+      if (round % 5 === 0) {
+        await internal.deliveryActions.sweepDeliveries()
+      }
+    }
+    const hour2Calls = h.cleanCalls()
+    expect(hour2Calls).toHaveLength(60)
+    expect(hour2Calls.filter((c) => c.hostId === 'host-b')).toHaveLength(45)
+    expect(hour2Calls.filter((c) => c.hostId === 'host-c')).toHaveLength(15)
   })
 
-  it('lengthens kept backoff 15m -> 1h -> 4h (capped at 4h) while fresh: true checks immediately', async () => {
+  it('lengthens kept backoff 15m -> 1h (capped at 1h) while fresh: true checks immediately', async () => {
     const manager = h.makeManager()
     await manager.load()
     const bot = await manager.create({ name: 'Coord', handle: 'coord', agentId: 'codex' })
@@ -232,8 +248,8 @@ describe('Bot delivery recheck backoff and coalescing', () => {
     await internal.deliveryActions.cleanUpDelivery(req, { recheckSiblings: false })
     expect(h.cleanCalls()).toHaveLength(1)
 
-    // Verify 15m -> 1h -> 4h -> 4h cap.
-    const steps = [...DELIVERY_RECHECK_BACKOFF_MS, DELIVERY_RECHECK_BACKOFF_MS[2]]
+    // Verify 15m -> 1h -> 1h cap.
+    const steps = [...DELIVERY_RECHECK_BACKOFF_MS, DELIVERY_RECHECK_BACKOFF_MS[1]]
     let expected = 1
     for (const delay of steps) {
       h.advance(delay - MINUTE)
@@ -246,7 +262,7 @@ describe('Bot delivery recheck backoff and coalescing', () => {
       expect(h.cleanCalls()).toHaveLength(expected)
     }
 
-    // While backed off for 4h, cleanUpDelivery({ fresh: true }) checks immediately.
+    // While backed off for 1h, cleanUpDelivery({ fresh: true }) checks immediately.
     h.advance(5 * MINUTE)
     await internal.deliveryActions.cleanUpDelivery(req, { recheckSiblings: false, fresh: true })
     expected += 1
@@ -280,7 +296,7 @@ describe('Bot delivery recheck backoff and coalescing', () => {
     req.delivery!.steps = []
     internal.requests.set(req.id, req)
 
-    // Back off to 4h (0 -> 15m -> 1h -> 4h).
+    // Back off to 1h cap (0 -> 15m -> 1h).
     await internal.deliveryActions.cleanUpDelivery(req, { recheckSiblings: false })
     h.advance(15 * MINUTE)
     await internal.deliveryActions.sweepDeliveries()
@@ -384,14 +400,14 @@ describe('Bot delivery recheck backoff and coalescing', () => {
     expect(h.cleanCalls()).toHaveLength(2)
     expect(internal.deliveryCleanupFailures.get(reqOffline.id)?.failures).toBe(2)
 
-    // Step 2 (not_found) at +1h -> 4h backoff; failure count still kept.
+    // Step 2 (not_found) at +1h -> stays capped at 1h backoff; failure count still kept.
     h.advance(HOUR)
     await internal.deliveryActions.sweepDeliveries()
     expect(h.cleanCalls()).toHaveLength(3)
     expect(internal.deliveryCleanupFailures.get(reqOffline.id)?.failures).toBe(2)
 
-    // Peer recovers at +4h -> removed, card converges, failure history cleared.
-    h.advance(4 * HOUR)
+    // Peer recovers at +1h -> removed, card converges, failure history cleared.
+    h.advance(HOUR)
     await internal.deliveryActions.sweepDeliveries()
     expect(h.cleanCalls()).toHaveLength(4)
     expect(reqOffline.delivery?.cleanedAt).toBeDefined()
