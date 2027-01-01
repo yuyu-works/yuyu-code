@@ -242,9 +242,14 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     return (hostId, items)
   }
 
-  public mutating func keepWaitingItems(_ waiting: WaitingItems?) -> String? {
+  public mutating func keepWaitingItems(_ waiting: WaitingItems?, currentHost: String?) -> String? {
     guard let waiting, items.isEmpty, surfaces.isEmpty, sharedFiles.isEmpty else { return nil }
     items = waiting.items
+    if waiting.hostId != currentHost {
+      newSessionAgent = nil
+      newSessionAccountID = nil
+      newSessionProvider = nil
+    }
     return waiting.hostId
   }
 

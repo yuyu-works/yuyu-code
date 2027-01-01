@@ -1772,7 +1772,7 @@ struct NewSessionView: View {
     draft.newSessionProvider = draftProvider
     if waitingItems != nil, hasDraftAttachments { waitingItems = nil }
     let owner =
-      draft.keepWaitingItems(waitingItems)
+      draft.keepWaitingItems(waitingItems, currentHost: hostId)
       ?? (items.isEmpty && surfaces.isEmpty && draft.sharedFiles.isEmpty ? hostId : drafts?.host?.id)
     if owner == hostId {
       draft.newSessionProjectPath = projectPath

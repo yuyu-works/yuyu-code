@@ -138,7 +138,7 @@ struct FileDraftsTests {
     let waiting = try #require(saved.draft.waitingItems(on: saved.hostId))
     var edit = SessionDraft(text: saved.draft.text)
     if !text.isEmpty { edit.text += " edited" }
-    let host = edit.keepWaitingItems(waiting) ?? "other"
+    let host = edit.keepWaitingItems(waiting, currentHost: "other") ?? "other"
     current.withLock { $0 = "second" }
     page.saveNewSession(edit, on: host, owner: owner)
     page.flushNow()
@@ -149,7 +149,7 @@ struct FileDraftsTests {
     #expect(cold.draft.items == [photo])
     let replacement = SessionDraft.Item(attachment: .init(id: "next", type: "image", name: "two.jpg"))
     var next = SessionDraft(text: text, items: [replacement])
-    let kept = next.keepWaitingItems(waiting)
+    let kept = next.keepWaitingItems(waiting, currentHost: "other")
     #expect(kept == nil)
     #expect(next.items == [replacement])
   }
@@ -215,6 +215,52 @@ struct FileDraftsTests {
       #expect(other.hostId == "other")
       #expect(other.draft == SessionDraft(text: account ?? "local", items: [photo]))
     }
+  }
+
+  @Test("keep new-session drafts per account", arguments: ["desk", "other", nil] as [String?])
+  func keepNewSessionDraftsPerAccount4(_ imageHost: String?) throws {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func reopen() -> DraftStore {
+      DraftStore(folder: folder, delay: 60, inbox: nil, voiceAccount: { "first" })
+    }
+    let photo = SessionDraft.Item(attachment: .init(id: "photo", type: "image", name: "one.jpg"))
+    let original = SessionDraft(text: "draft", items: imageHost == nil ? [] : [photo])
+    let store = reopen()
+    store.saveNewSession(original, on: imageHost ?? "other")
+    store.flushNow()
+    let page = reopen()
+    let saved = try #require(page.newSessionDraft(opening: true))
+    let waiting = saved.draft.waitingItems(on: saved.hostId)
+    var edit = SessionDraft(text: saved.draft.text + " edited")
+    edit.newSessionAgent = "agent"
+    edit.newSessionAccountID = "workspace"
+    edit.newSessionProvider = .official
+    let host = edit.keepWaitingItems(waiting, currentHost: "other") ?? "other"
+    page.saveNewSession(edit, on: host)
+    page.flushNow()
+    let next = reopen()
+    let opened = try #require(next.newSessionDraft(opening: true))
+    #expect(opened.hostId == (imageHost ?? "other"))
+    #expect(opened.draft.text == "draft edited")
+    #expect(opened.draft.items == original.items)
+    if imageHost != "desk" {
+      #expect(opened.draft.newSessionAgent == "agent")
+      #expect(opened.draft.newSessionAccountID == "workspace")
+      #expect(opened.draft.newSessionProvider == .official)
+      return
+    }
+    #expect(opened.draft.newSessionAgent == nil)
+    #expect(opened.draft.newSessionAccountID == nil)
+    #expect(opened.draft.newSessionProvider == nil)
+    #expect(!opened.draft.requiresNewSessionHost { _ in false })
+    var continued = SessionDraft(text: opened.draft.text + " again")
+    let remaining = opened.draft.waitingItems(on: opened.hostId)
+    let owner = continued.keepWaitingItems(remaining, currentHost: "other") ?? "other"
+    next.saveNewSession(continued, on: owner)
+    next.flushNow()
+    let cold = try #require(reopen().newSessionDraft())
+    #expect(cold.hostId == "desk")
+    #expect(cold.draft == SessionDraft(text: "draft edited again", items: [photo]))
   }
 
   @Test func leavingAfterAnUploadKeepsVoiceAndTheUploadedFile() async {
