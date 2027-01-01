@@ -1,6 +1,9 @@
 import SwiftUI
 import YuyuKit
 
+/// The page changed while the computer was checking a retry.
+struct StaleTaskAnswer: Error {}
+
 /// What became of an answer to a step that waits.
 enum StepSend {
   case sent(TaskView)
@@ -22,14 +25,16 @@ extension HostModel {
 
   /// Sends one answer for a step that waits. A second one while it is on its way is dropped, the
   /// note stays until the answer went, and a refusal reads the task again to tell a step already
-  /// handled from a request that failed.
+  /// handled from a request that failed. Only a missing task on tasks.get gives onRefresh nil.
   func send(
-    _ taskId: String, _ key: String, expected: TaskView? = nil, _ request: (HostClient) async throws -> TaskView
+    _ taskId: String, _ key: String, expected: TaskView? = nil,
+    onRefresh: (TaskView?) -> Void = { _ in }, _ request: (HostClient) async throws -> TaskView
   ) async -> StepSend {
     guard taskSends.insert(key).inserted else { return .ignored }
     defer { taskSends.remove(key) }
     let draft = taskDrafts[key]
     let generation = welcomeGeneration
+    var checked = false
     do {
       // A reconnect or Face ID can leave a cached dock pointing at a round that no longer waits.
       let current = try await client.task(taskId)
@@ -50,13 +55,35 @@ extension HostModel {
         default: break
         }
       }
+      checked = true
       let view = try await request(client)
       if taskDrafts[key] == draft { taskDrafts[key] = nil }
       return .sent(view)
     } catch {
-      guard !Task.isCancelled, state.isConnected, !wasRemoved else { return .ignored }
-      let now = try? await client.task(taskId)
-      if let now, !TaskDock.needs(now).contains(where: { stepKey(taskId, $0) == key }) { return .handled(now) }
+      guard !Task.isCancelled, generation == welcomeGeneration, !wasRemoved else { return .ignored }
+      let stale = error is StaleTaskAnswer
+      if !stale {
+        let refusal = error as? HostRequestError
+        guard checked else {
+          if let refusal, refusal.code == "not_found", refusal.reply == nil { onRefresh(nil) }
+          return .failed(words(for: error))
+        }
+        // The computer may have taken an answer whose reply got lost, so only one that never left skips the read.
+        if refusal?.unsentLocally == true { return .failed(words(for: error)) }
+      }
+      guard state.isConnected else { return stale ? .ignored : .failed(words(for: error)) }
+      do {
+        let now = try await client.task(taskId)
+        guard !Task.isCancelled, generation == welcomeGeneration, !wasRemoved, now.id == taskId else { return .ignored }
+        if stale || !TaskDock.needs(now).contains(where: { stepKey(taskId, $0) == key }) { return .handled(now) }
+        onRefresh(now)
+      } catch let read as HostRequestError where read.code == "not_found" {
+        guard !Task.isCancelled, generation == welcomeGeneration, !wasRemoved else { return .ignored }
+        onRefresh(nil)
+        if stale { return .failed(words(for: read)) }
+      } catch {
+        if stale { return .failed(words(for: error)) }
+      }
       return .failed(words(for: error))
     }
   }

@@ -176,7 +176,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     switch control {
     case .sessionReady(let id, _, let displays, let index, _, _, _, _, _, _, _, _):
       ready(id, onReplacement: onViewerReplacement)
-      return update(displays ?? [], index: index, foreground: foreground, earlyIndices: earlyIndices,
+      return update(
+        displays ?? [], index: index, foreground: foreground, earlyIndices: earlyIndices,
         atUs: atUs, explicitList: displays != nil, legacyVideo: legacyVideo)
     case .displaysChanged(let displays, let index):
       return update(
@@ -200,7 +201,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     return change
   }
 
-  public mutating func selected(_ result: RemoteDesktopSelectDisplayResult, foreground: Bool, atUs: Int64 = 0) -> Change {
+  public mutating func selected(_ result: RemoteDesktopSelectDisplayResult, foreground: Bool, atUs: Int64 = 0) -> Change
+  {
     guard var display = result.display, display.id != nil || display.width > 0 || display.height > 0 else {
       return update([], index: result.activeDisplayIndex, foreground: foreground)
     }
@@ -361,14 +363,19 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       if !missing, index == activeIndex, awaitingFrame { hostConfirmed() }
       return Change()
     }
-    if let selection, list.contains(where: { $0.index == selection && $0.id == previous?.id }) {
+    if let selection, let picked = list.first(where: { $0.index == selection }),
+      picked.id == nil || previous?.id == nil || picked.id == previous?.id
+    {
+      // Keep a manual pick until its picture is drawn. A late list can omit IDs.
       guard selection == index else { return Change() }
     } else {
       selection = nil
     }
     let target = selection ?? preferred(in: list)
     let correction = target == index ? nil : target
-    if correction == activeIndex, awaitingFrame, !missing, previous?.id == list.first(where: { $0.index == activeIndex })?.id {
+    if correction == activeIndex, awaitingFrame, !missing,
+      previous?.id == list.first(where: { $0.index == activeIndex })?.id
+    {
       displays = list
       return Change()
     }
@@ -378,10 +385,12 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     // Keep the same capture cutoff as sleep until a replacement picture actually renders.
     let reused = !first && index == activeIndex && previous != nil && next != nil && previous?.id != next?.id
     if atUs > 0, (removed && !missing) || reused { lostAtUs = atUs }
-    let replaced = correction != nil || (
-      first ? earlyIndices.contains(where: { $0 != index }) || removed
-      : index != activeIndex || previous?.id != next?.id || missing != removed
-        || (showsPicture && shown?.id != nil && unique(shown?.id, in: list) == nil))
+    let replaced =
+      correction != nil
+      || (first
+        ? earlyIndices.contains(where: { $0 != index }) || removed
+        : index != activeIndex || previous?.id != next?.id || missing != removed
+          || (showsPicture && shown?.id != nil && unique(shown?.id, in: list) == nil))
     let resized =
       previous?.width != next?.width || previous?.height != next?.height || previous?.scaleFactor != next?.scaleFactor
     // A sleeping display or one that cannot be captured can still appear in every list.
@@ -398,7 +407,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
       select: correction,
       clearPicture: replaced, releaseInput: replaced || (!first && resized),
       armWatchdog: foreground && needsPicture && (first || replaced || recovered),
-      requestPicture: foreground && (replaced || recovered || (first && shown != nil && needsPicture)), recovered: recovered)
+      requestPicture: foreground && (replaced || recovered || (first && shown != nil && needsPicture)),
+      recovered: recovered)
   }
 
   public mutating func begin(index: Int? = nil, automatic: Bool = false) {

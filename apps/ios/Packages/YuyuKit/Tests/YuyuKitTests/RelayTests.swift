@@ -395,8 +395,8 @@ final class FakeRelays: Sendable {
     case silent
     /// Cannot be reached.
     case down
-    /// Cannot be reached either, which shows only once its mode is another.
-    case stalled
+    /// Cannot be reached either, failing once the latch opens.
+    case stalled(Latch)
     /// Closes every device's socket with this code.
     case refusing(Int)
   }
@@ -454,9 +454,6 @@ final class FakeRelays: Sendable {
   }
 
   func set(_ mode: Mode, for origin: String) { state.withLock { $0.modes[origin] = mode } }
-  func isStalled(_ origin: String) -> Bool {
-    if case .stalled? = state.withLock({ $0.modes[origin] }) { true } else { false }
-  }
   func online(_ id: String, account: String = "account-a", host: TestHost) {
     state.withLock { $0.hosts[id] = (account, host) }
   }
@@ -532,8 +529,8 @@ final class FakeRelaySocket: RelaySocket {
 
   func open() async throws {
     if case .down = mode { throw URLError(.cannotConnectToHost) }
-    guard case .stalled = mode else { return }
-    while relays.isStalled(origin) { try await Task.sleep(for: .milliseconds(5)) }
+    guard case .stalled(let latch) = mode else { return }
+    await latch.pass()
     throw URLError(.networkConnectionLost)
   }
 
@@ -2653,14 +2650,23 @@ extension RemoteChannel {
 
   @Test func leavesARelayWhoseDialTheNetworkChangeCutWhereItWas() async throws {
     let (setup, channel, recorder) = try await onTheRegionRelay()
-    setup.relays.set(.stalled, for: mainRelay)
+    let dial = Latch()
+    dial.shut()
+    defer { dial.open() }
+    setup.relays.set(.stalled(dial), for: mainRelay)
     let opened = setup.relays.opened.count
     let comparing = Task { await channel.comparePaths() }
-    try await waitFor { setup.relays.opened.count > opened }
+    try await waitFor { dial.held == 1 }
+    // The stalled dial is already on the old network; dials after the change reach mainRelay.
+    setup.relays.set(.up, for: mainRelay)
     await channel.networkChanged()
     #expect(try await channel.request("echo", 1) == 1)
-    setup.relays.set(.up, for: mainRelay)
+    dial.open()
     await comparing.value
+    try await waitFor {
+      guard setup.relays.opened.count >= opened + 2 else { return false }
+      return await channel.comparisonWaiters == nil
+    }
     // The region's relay fails by itself now, and the main one has no failure to be held back by.
     await setup.base.host.drop()
     try await recorder.until { $0.reaches.count == 2 }

@@ -121,6 +121,28 @@ extension AudioDesktop {
     #expect(host.asked.count == before + 1 && notices.isEmpty)
   }
 
+  @Test func anotherListenersLocalChangeDoesNotCancelAPendingMute() async throws {
+    let first = phone()
+    let host = try await listening(first)
+    defer { host.close() }
+    try await until { first.muteThere.visible }
+    first.toggleMute()
+    try await until { host.asked == [true] }
+    try await host.answerMute("local", requested: false)
+    #expect(!first.muteThere.selected && notices.isEmpty)
+    try await host.answerMute("local", requested: true)
+    #expect(first.muteThere.selected && notices.isEmpty)
+    first.update(session: nil)
+
+    let again = phone()
+    let back = try await listening(again)
+    defer { back.close() }
+    try await until { back.asked == [true] }
+    try await back.answerMute("on", requested: true)
+    try await back.exchange()
+    #expect(again.muteThere.selected && back.asked == [true] && notices.isEmpty)
+  }
+
   @Test func aTouchOfTheSoundThereForgetsTheChoice() async throws {
     let phone = phone()
     let host = try await listening(phone)
