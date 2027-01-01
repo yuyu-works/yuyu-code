@@ -1,13 +1,17 @@
 package com.anzhiyu.yuyucode.android.ui.newsession
 
+import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -21,6 +25,11 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.OpenShareCopies
 import com.anzhiyu.yuyucode.android.app.SharedFile
+import com.anzhiyu.yuyucode.android.system.AppLockAndPrivacyTest.FakeAppLockPrefs
+import com.anzhiyu.yuyucode.android.system.AppLockController
+import com.anzhiyu.yuyucode.android.system.BiometricAuthOutcome
+import com.anzhiyu.yuyucode.android.system.PromptHost
+import com.anzhiyu.yuyucode.android.ui.composer.pickMode
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
@@ -265,6 +274,70 @@ class NewSessionDraftsTest {
         assertEquals("mode" to full, page(draft).restoreMode(mac, offered, settled = true, verified = false))
         val lower = page(draft.copy(mode = draft.mode?.copy(value = readOnly)))
         assertEquals("mode" to readOnly, lower.restoreMode(mac, offered, settled = true, verified = true))
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `repicking full access verifies even when the computer defaults to full access`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val full = ConfigValue.Text("danger-full-access")
+            val write = ConfigValue.Text("write")
+            val fullChoice = ConfigOption.Choice("danger-full-access", "Full access")
+            val writeChoice = ConfigOption.Choice("write", "Write")
+            val option = ConfigOption(
+                id = "mode", name = "Permissions", type = "select", category = ConfigOption.Category.MODE,
+                value = full, choices = listOf(fullChoice, writeChoice),
+            )
+            var prompts = 0
+            var outcome: BiometricAuthOutcome = BiometricAuthOutcome.Cancelled
+            val promptHost = object : PromptHost {
+                override val activity: FragmentActivity? = null
+                override fun isAlive(): Boolean = true
+                override fun observeDestroy(onDestroy: () -> Unit): () -> Unit = {}
+            }
+            val lock = AppLockController(
+                prefs = FakeAppLockPrefs(mutableMapOf(AppLockController.KEY_CONFIRM_FULL_ACCESS to true)),
+                authenticateOutcome = { _, _, _, onResult ->
+                    prompts += 1
+                    onResult(outcome)
+                },
+                resolvePromptHost = { promptHost },
+            )
+            val scope = CoroutineScope(backgroundScope.coroutineContext + dispatcher)
+            val draft = NewSessionDraft("d", app, "Look at this", mode = NewSessionMode("mac", "codex", "mode", full))
+
+            val form = page(draft)
+            assertNull(form.restoreMode(mac, listOf(option), settled = true, verified = lock.confirmFullAccess.value))
+            assertTrue(form.modeNeedsChoice(option))
+
+            scope.pickMode(lock, codex.id, fullChoice, form.confirmedModeValue(option)) {
+                form.selectMode(mac, codex, option.id, full)
+            }
+            assertEquals(1, prompts)
+            assertTrue(form.modeNeedsChoice(option))
+
+            outcome = BiometricAuthOutcome.Confirmed
+            scope.pickMode(lock, codex.id, fullChoice, form.confirmedModeValue(option)) {
+                form.selectMode(mac, codex, option.id, full)
+            }
+            assertEquals(2, prompts)
+            assertFalse(form.modeNeedsChoice(option))
+            assertEquals("mode" to full, form.manualMode)
+
+            val otherForm = page(draft)
+            assertNull(otherForm.restoreMode(mac, listOf(option), settled = true, verified = lock.confirmFullAccess.value))
+            assertTrue(otherForm.modeNeedsChoice(option))
+            scope.pickMode(lock, codex.id, writeChoice, otherForm.confirmedModeValue(option)) {
+                otherForm.selectMode(mac, codex, option.id, write)
+            }
+            assertEquals(2, prompts)
+            assertFalse(otherForm.modeNeedsChoice(option))
+            assertEquals("mode" to write, otherForm.manualMode)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test

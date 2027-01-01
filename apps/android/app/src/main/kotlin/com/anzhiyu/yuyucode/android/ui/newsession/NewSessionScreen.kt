@@ -503,6 +503,10 @@ internal class NewSessionFormState(
     fun modeNeedsChoice(mode: ConfigOption?): Boolean =
         mode != null && manualMode?.let { (id, value) -> modeLapsed || id != mode.id || !mode.takes(value) } == true
 
+    /** Value already confirmed on [mode], or null while the draft still requires a fresh choice. */
+    fun confirmedModeValue(mode: ConfigOption): String? =
+        mode.stringValue.takeUnless { modeNeedsChoice(mode) }
+
     fun errorSheet(pills: NewSessionComposerPillsState): NewSessionSheetKind? =
         (error as? NewSessionError.UnavailableMode)?.let { pills.permissionSheet(it.pick) }
 
@@ -2811,7 +2815,7 @@ private fun NewSessionModalSheets(
                     val shown = usableAgents.firstOrNull { it.id == form.effectiveAgentId } ?: return@select
                     val option = modeOption ?: return@select
                     val choice = option.choices.orEmpty().firstOrNull { it.value == chosen } ?: return@select
-                    scope.pickMode(app.lock, shown.id, choice, option.stringValue) {
+                    scope.pickMode(app.lock, shown.id, choice, form.confirmedModeValue(option)) {
                         val value = ConfigValue.Text(chosen)
                         if (app.hostById(host.id) === host && currentPills.mode == option &&
                             form.selectMode(host.state.value, shown, option.id, value)
