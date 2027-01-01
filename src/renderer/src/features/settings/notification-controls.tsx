@@ -11,7 +11,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { browserDevice } from '@renderer/web/device-name'
 import { browserNotifications, notificationsProblem } from '@renderer/web/notifications'
-import { pushProblem } from '@renderer/web/push'
+import { pushProblem, setPlanLimitNotices, usePlanLimitNotices } from '@renderer/web/push'
 import { ControlError, SetButton, SettingSelect, SettingSwitch } from './controls'
 import { GroupNote } from './rows'
 import { useApply } from './use-apply'
@@ -33,6 +33,34 @@ export function NotificationSwitch({
         label={label}
         checked={checked}
         onChange={(v) => apply({ notifications: { [field]: v } })}
+      />
+    </>
+  )
+}
+
+export function WebPlanLimitSwitch({ label }: { label: string }) {
+  const checked = usePlanLimitNotices((hosts) => [...hosts.values()].includes(true))
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const change = async (on: boolean) => {
+    setSaving(true)
+    setError(null)
+    try {
+      await setPlanLimitNotices(on)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        disabled={saving}
+        onChange={(on) => void change(on)}
       />
     </>
   )

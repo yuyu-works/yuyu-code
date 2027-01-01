@@ -25,6 +25,7 @@ export function formattedPlanPercent(usedPercent: number, mode: PlanLimitDisplay
 }
 
 export interface UsageLimitsWindow {
+  amount?: Object;
   window: string;
   label: string;
   usedPercent?: number | null;
@@ -242,6 +243,7 @@ interface UsageLimitsPoolId {
 
 interface UsageLimitsReading {
   limits: UsageLimitsWindow[];
+  balances: UsageLimitsBalance[];
   readAt: number;
   hostId: string;
 }
@@ -317,7 +319,7 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
       }
       const readAt = lastRead(agent.limits);
       if (key !== null && readAt !== null && (readings.get(key)?.readAt ?? -Infinity) < readAt) {
-        readings.set(key, { limits: agent.limits, readAt: readAt, hostId: host.id });
+        readings.set(key, { limits: agent.limits, balances: agent.balances ?? [], readAt: readAt, hostId: host.id });
       }
     }
   }
@@ -348,7 +350,7 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
       const accountKey = usageLimitsAccountKey(agent);
       const reading = accountKey === null ? undefined : readings.get(accountKey);
       const limits = reading?.limits ?? agent.limits;
-      const balances = agent.balances ?? [];
+      const balances = reading?.balances ?? agent.balances ?? [];
       const group: SubscriptionMember[] = accountKey === null ? [{ place, agent }] : members.get(accountKey) ?? [];
       const hasStatus = subscriptions && group.some(item => item.agent.subscription !== undefined ||
         needsPlanLogin(item.agent) || item.agent.limitsError !== undefined || (item.agent.resets?.count ?? 0) > 0);

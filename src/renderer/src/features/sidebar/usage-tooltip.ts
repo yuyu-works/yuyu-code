@@ -3,15 +3,28 @@ import { useTranslation } from 'react-i18next'
 import { dayOf } from '@renderer/features/usage/model'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
-import { limitLabel, tokens } from '@renderer/lib/format'
+import { limitLabel, longAgo, tokens } from '@renderer/lib/format'
 import { limitPercent } from '@renderer/lib/plan-limit'
 import { accountAgents, tightestAccountOf } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { usePlanReadings } from '@renderer/stores/agents'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { loadToday, useUsageStore } from '@renderer/stores/usage'
-import { useActiveHostId, useShownHostAgents } from '@renderer/stores/window-host'
+import { useActiveHostId, useHostName, useShownHostAgents } from '@renderer/stores/window-host'
 import { costText } from './usage-row'
+
+export function useTodayCachedText(): string {
+  const { t } = useTranslation('usage')
+  const cached = useUsageStore((s) => s.todayCached)
+  const hostName = useHostName()
+  const now = useNow()
+  return cached
+    .map(({ hostId, readAt }) => {
+      const last = t('limits.lastRead', { ago: longAgo(readAt, now) })
+      return `${hostName(hostId)} · ${last}`
+    })
+    .join(' · ')
+}
 
 /**
  * Returns the concise live value shown at the end of the Classic Usage row (today's tokens,
@@ -28,6 +41,7 @@ export function useUsageTooltipText(): string | null {
   const readings = usePlanReadings()
   const today = useUsageStore((s) => (mode === 'today' ? s.today : 0))
   const costs = useUsageStore((s) => (mode === 'cost' ? s.todayCosts : null))
+  const cached = useTodayCachedText()
   const now = useNow()
   const day = dayOf(now)
 
@@ -36,14 +50,11 @@ export function useUsageTooltipText(): string | null {
   }, [mode, day])
 
   if (mode === 'off') return null
-  if (mode === 'today') {
-    if (!today) return null
-    return t('sidebar:activityBar.signals.usageToday', { value: tokens(today, tokenUnit) })
-  }
-  if (mode === 'cost') {
-    const formatted = costText(costs ?? [])
-    if (!formatted) return null
-    return t('sidebar:activityBar.signals.usageToday', { value: formatted })
+  if (mode === 'today' || mode === 'cost') {
+    const value = mode === 'cost' ? costText(costs ?? []) : today && tokens(today, tokenUnit)
+    if (!value) return null
+    const label = t('sidebar:activityBar.signals.usageToday', { value })
+    return cached ? `${label} · ${cached}` : label
   }
   const accounts = accountAgents(shownAgents, readings)
   const tightest = tightestAccountOf(accounts, now, activeHost)

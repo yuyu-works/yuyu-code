@@ -138,6 +138,7 @@ public struct PushOpener: Sendable {
   /// use the primary device key, even on devices with a separate Live Activity key.
   public func withdrawsWaitingActivity(_ push: PushContent) -> Bool {
     guard case .withdraw(let sessionId) = push.kind else { return false }
+    if push.facts.inboxItemId != nil { return false }
     if sessionId != nil { return true }
     let subject = Data("kettu-push-tag/1\n".utf8) + deviceKey.publicKey + Data("\(push.host)\nactivity".utf8)
     return push.tag == Data(SHA256.hash(data: subject).prefix(16)).base64URL

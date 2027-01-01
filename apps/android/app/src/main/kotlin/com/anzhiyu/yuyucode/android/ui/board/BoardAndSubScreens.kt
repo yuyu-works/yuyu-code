@@ -113,6 +113,7 @@ import com.anzhiyu.yuyucode.kit.client.taskOutput
 import com.anzhiyu.yuyucode.kit.highlight.CodeLanguage
 import com.anzhiyu.yuyucode.kit.model.ArtifactSummary
 import com.anzhiyu.yuyucode.kit.model.BackgroundTask
+import com.anzhiyu.yuyucode.kit.model.BoardStatus
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ModelRequest
@@ -271,11 +272,13 @@ fun BoardPanelScreen(
             )
         }
 
+        val offerRefresh = work.status == BoardStatus.UPDATING &&
+            (hostUi.sessionListReadFailed || sessionUi.snapshotReadFailed)
         val stale = !work.live && work.hasWork
         val unlisted = if (work.live) work.unlistedLabel() else null
         val isEmpty = !work.hasWork && waitingAgents.isEmpty() && runningAgents.isEmpty() &&
             endedAgents.isEmpty() && bgTasks.isEmpty() && artifacts.isEmpty()
-        if (isEmpty) {
+        if (isEmpty && !offerRefresh) {
             Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -296,9 +299,17 @@ fun BoardPanelScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (stale) {
+                if (offerRefresh) {
                     item {
-                        val notice = if (YuyuStrings.isChinese()) "重新连接后会自动刷新看板" else "Reconnect to update the board"
+                        Text(
+                            "${YuyuStrings.t("Failed to load")} · ${YuyuStrings.t("Refresh")}",
+                            modifier = Modifier.clickable(onClick = refreshBoard).padding(vertical = 12.dp),
+                            color = colors.ink, style = YuyuType.facts,
+                        )
+                    }
+                } else if (stale) {
+                    item {
+                        val notice = work.statusLabel(onBoard = true)
                         Text("${work.lastLabel()} · $notice", color = colors.ink2, style = YuyuType.facts)
                     }
                 } else if (unlisted != null) {
@@ -359,6 +370,7 @@ fun BoardPanelScreen(
                                 BackgroundTaskBoardItem(
                                     task = task,
                                     startedAtMs = hostUi.phoneTime(task.startedAt),
+                                    live = work.live,
                                     expanded = expandedTaskId == task.id,
                                     output = taskOutputs[task.id],
                                     loadingOutput = loadingOutputs[task.id] == true,
@@ -434,6 +446,7 @@ fun BoardPanelScreen(
                                     BackgroundTaskBoardItem(
                                         task = task,
                                         startedAtMs = hostUi.phoneTime(task.startedAt),
+                                        live = work.live,
                                         expanded = expandedTaskId == task.id,
                                         output = taskOutputs[task.id],
                                         loadingOutput = loadingOutputs[task.id] == true,
@@ -552,6 +565,7 @@ private fun BoardGroupHeader(icon: YuyuIcon, title: String, count: Int) {
 private fun BackgroundTaskBoardItem(
     task: BackgroundTask,
     startedAtMs: Double,
+    live: Boolean,
     expanded: Boolean,
     output: BackgroundTaskOutput?,
     loadingOutput: Boolean,
@@ -575,7 +589,7 @@ private fun BackgroundTaskBoardItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggleExpand)
+                .clickable(enabled = live, onClick = onToggleExpand)
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -631,7 +645,7 @@ private fun BackgroundTaskBoardItem(
         }
 
         // 展开后的末尾 8 KiB 等宽日志输出区
-        AnimatedVisibility(visible = expanded) {
+        if (live) AnimatedVisibility(visible = expanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

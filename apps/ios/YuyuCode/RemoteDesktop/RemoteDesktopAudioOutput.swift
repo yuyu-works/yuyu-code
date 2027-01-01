@@ -74,59 +74,65 @@ private enum DesktopAudio {
 @MainActor final class RemoteDesktopAudioOutput: RemoteDesktopAudioPlaying {
   private var output: Output?
 
+  var pendingPackets: Int { output?.queue.withLock { $0.pendingPackets } ?? 0 }
+
   func play(_ samples: [Float]) throws {
-    guard samples.count == Int(DesktopAudio.frames) * 2, let format = DesktopAudio.pcm,
-      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: DesktopAudio.frames),
-      let channels = buffer.floatChannelData
-    else { throw DesktopAudio.Failure.output }
-    buffer.frameLength = DesktopAudio.frames
-    for frame in 0..<Int(DesktopAudio.frames) {
-      channels[0][frame] = samples[2 * frame]
-      channels[1][frame] = samples[2 * frame + 1]
-    }
+    guard let format = DesktopAudio.pcm else { throw DesktopAudio.Failure.output }
     if output == nil { output = try Output(format: format) }
-    try output?.schedule(buffer)
+    guard let output, output.engine.isRunning, output.queue.withLock({ $0.enqueue(samples) })
+    else { throw DesktopAudio.Failure.output }
+  }
+
+  func discardPending() {
+    output?.queue.withLock { $0.discardPending() }
   }
 
   func stop() {
-    output?.player.stop()
+    output?.queue.withLock { $0 = RemoteDesktopAudioRenderQueue() }
     output?.engine.stop()
     output = nil
   }
 
-  /// Create the graph only after the session owner has activated the current route.
+  /// Each graph owns its queue. A late render can never advance a replacement graph.
   @MainActor private final class Output {
     let engine = AVAudioEngine()
-    let player = AVAudioPlayerNode()
-    private let pending = OSAllocatedUnfairLock(initialState: 0)
+    let queue = OSAllocatedUnfairLock(initialState: RemoteDesktopAudioRenderQueue())
 
     init(format: AVAudioFormat) throws {
       let device = engine.outputNode.outputFormat(forBus: 0)
       guard device.channelCount > 0, device.sampleRate > 0 else { throw DesktopAudio.Failure.output }
-      engine.attach(player)
+      let source = AVAudioSourceNode(format: format) { @Sendable [queue] silence, _, frames, data in
+        let buffers = UnsafeMutableAudioBufferListPointer(data)
+        let size = Int(frames)
+        let bytes = size * MemoryLayout<Float>.stride
+        guard buffers.count == 2, Int(buffers[0].mDataByteSize) >= bytes, Int(buffers[1].mDataByteSize) >= bytes,
+          let left = buffers[0].mData?.assumingMemoryBound(to: Float.self),
+          let right = buffers[1].mData?.assumingMemoryBound(to: Float.self)
+        else { return kAudio_ParamError }
+        // The pointers live only for this callback. Never wait for the producer on the audio thread.
+        let written = queue.withLockIfAvailableUnchecked { pcm in
+          pcm.render(size) { index, l, r in
+            left[index] = l
+            right[index] = r
+          }
+        } ?? 0
+        if written < size {
+          left.advanced(by: written).update(repeating: 0, count: size - written)
+          right.advanced(by: written).update(repeating: 0, count: size - written)
+        }
+        silence.pointee = ObjCBool(written == 0)
+        return noErr
+      }
+      engine.attach(source)
       #if compiler(>=6.4)
         if #available(iOS 27.0, *) {
-          try engine.connectNode(player, to: engine.mainMixerNode, format: format)
+          try engine.connectNode(source, to: engine.mainMixerNode, format: format)
           try engine.start()
-          try player.playAudio()
           return
         }
       #endif
-      engine.connect(player, to: engine.mainMixerNode, format: format)
+      engine.connect(source, to: engine.mainMixerNode, format: format)
       try engine.start()
-      player.play()
-    }
-
-    func schedule(_ buffer: AVAudioPCMBuffer) throws {
-      // Limit audio awaiting rendering to 100 ms, excluding output device latency.
-      // Late callbacks after a restart only affect the old graph's count.
-      guard engine.isRunning, player.isPlaying, pending.withLock({ $0 < 5 }) else {
-        throw DesktopAudio.Failure.output
-      }
-      pending.withLock { $0 += 1 }
-      player.scheduleBuffer(buffer, completionCallbackType: .dataRendered) { @Sendable [pending] _ in
-        pending.withLock { $0 -= 1 }
-      }
     }
   }
 }

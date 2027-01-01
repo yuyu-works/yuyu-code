@@ -42,8 +42,13 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
   }
 
   /// Makes the decoder again from a description; nil when the record cannot be decoded here.
-  func configure(record: Data, codec: MobileDeviceCodec?, done: @escaping @MainActor (CGSize?) -> Void) {
+  func configure(
+    record: Data, codec: MobileDeviceCodec?, mediaJob: RDMediaDecodeJob? = nil,
+    done: @escaping @MainActor (CGSize?) -> Void
+  ) {
+    let reliable = mediaJob == nil ? record : nil
     queue.async { [self] in
+      guard let record = mediaJob?.packet?.payload ?? reliable else { return Self.onMain { done(nil) } }
       endSession()
       var size: CGSize?
       do {
@@ -65,10 +70,14 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
   func decode(
     _ unit: Data,
     dropStaleDisplay: Bool = false,
+    mediaJob: RDMediaDecodeJob? = nil,
     done: @escaping @MainActor (Outcome) -> Void
   ) {
+    // A revoked media job must not keep its payload alive in this dispatch closure.
+    let reliable = mediaJob == nil ? unit : nil
     queue.decode(dropStaleDisplay: dropStaleDisplay) { [self] skip in
-      decodeNow(unit, skipDisplay: skip)
+      guard let unit = mediaJob?.packet?.payload ?? reliable else { return Outcome.failed }
+      return decodeNow(unit, skipDisplay: skip, mediaJob: mediaJob)
     } done: { done($0) }
   }
 
@@ -83,6 +92,14 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
       guard let recorder else { return Self.onMain { done(.failure(.noFrames)) } }
       self.recorder = nil
       recorder.finish { result in Self.onMain { done(result) } }
+    }
+  }
+
+  /// Drain earlier decodes in order. Keep the format for hosts that send just a new keyframe.
+  func discardPicture() {
+    queue.flush { [self] resume in
+      endSession()
+      renderer.flush(removingDisplayedImage: true, completionHandler: resume)
     }
   }
 
@@ -125,25 +142,26 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
     let image: CVImageBuffer
   }
 
-  private func decodeNow(_ unit: Data, skipDisplay: Bool = false) -> Outcome {
+  private func decodeNow(_ unit: Data, skipDisplay: Bool, mediaJob: RDMediaDecodeJob?) -> Outcome {
     guard let video, let format else { return .failed }
     // The system ends a session while the app is in the background; the next keyframe needs a new one.
     if session == nil { session = try? makeSession(format) }
     guard let session, let sample = try? video.sampleBuffer(unit, format: format) else { return .failed }
     let box = Box()
+    guard mediaJob?.isCurrent != false else { return .failed }
     let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) {
       status, _, image, _, _ in
       if status == noErr { box.image = image }
     }
     VTDecompressionSessionWaitForAsynchronousFrames(session)
     if status == kVTInvalidSessionErr { endSession() }
-    guard status == noErr, let image = box.image else { return .failed }
+    guard status == noErr, let image = box.image, mediaJob?.isCurrent != false else { return .failed }
     // When newer frames are already queued behind this one, keep H.264 DPB references intact
     // by finishing VT decode while skipping intermediate display enqueue so only the latest renders.
     if skipDisplay {
       return .shown(Self.presentationSize(of: image))
     }
-    return show(image).map(Outcome.shown) ?? .failed
+    return show(image, mediaJob: mediaJob).map(Outcome.shown) ?? .failed
   }
 
   private static func presentationSize(of image: CVImageBuffer) -> CGSize {
@@ -154,7 +172,7 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
     return CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
   }
 
-  private func show(_ image: CVImageBuffer) -> CGSize? {
+  private func show(_ image: CVImageBuffer, mediaJob: RDMediaDecodeJob?) -> CGSize? {
     if imageFormat.map({ !CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: image) }) ?? true {
       var made: CMVideoFormatDescription?
       CMVideoFormatDescriptionCreateForImageBuffer(
@@ -174,6 +192,7 @@ nonisolated final class DeviceDecoder: @unchecked Sendable {
     sample.sampleAttachments[0][.displayImmediately] = true
     // The renderer fails while the app is in the background, and takes frames again once flushed.
     if renderer.status == .failed { renderer.flush() }
+    guard mediaJob?.isCurrent != false else { return nil }
     renderer.enqueue(sample)
     // 异步将帧交给低优录屏队列，不拖慢解码主链路。
     let frame = FrameBox(image: image)

@@ -6,13 +6,41 @@ public struct WidgetUsage: Sendable {
   private let today: Double
   public let starts: [Double]
   public var readings: [String: (days: [DayUsage], at: ContinuousClock.Instant)] = [:]
+  private var failures: [String: ContinuousClock.Instant] = [:]
+  private var changed = false
 
   public init(now: Date = .now, calendar: UsageCalendar = UsageCalendar(), previous: Self? = nil) {
     today = calendar.day(of: now.timeIntervalSince1970 * 1000)
     range = calendar.range(.days(30), today: today, first: nil)
     starts = calendar.dayStarts(range)
     // Host day indexes are relative to the requested boundaries, even on a reconnect.
-    if let previous, previous.starts == starts { readings = previous.readings }
+    if let previous, previous.starts == starts {
+      readings = previous.readings
+      failures = previous.failures
+    }
+  }
+
+  public func lastAttempt(for id: String) -> ContinuousClock.Instant? {
+    failures[id] ?? readings[id]?.at
+  }
+
+  public mutating func read(_ id: String, from client: HostClient) async {
+    guard
+      let summary = try? await client.usageSummary(dayStarts: starts, from: range.from, to: range.to, scope: .computer),
+      // An unreadable usage database also returns an empty summary.
+      summary.days.isEmpty ? (try? await client.usageStatus().unavailable) == false : true
+    else {
+      failures[id] = .now
+      return
+    }
+    failures[id] = nil
+    readings[id] = (summary.days, .now)
+    changed = true
+  }
+
+  /// After a restart the saved total can outlive the readings that contributed to it.
+  public func publication(connected: Set<String>) -> Self? {
+    changed && connected.isSubset(of: readings.keys) ? self : nil
   }
 
   public func apply(

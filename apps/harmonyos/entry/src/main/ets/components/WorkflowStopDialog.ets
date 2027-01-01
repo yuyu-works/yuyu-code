@@ -27,6 +27,7 @@ export struct WorkflowStopDialog {
   @State private found: string = '';
   @State private stopping: boolean = false;
   private gone: boolean = false;
+  canStop?: (view?: TaskViewSummary) => boolean;
   onClose: () => void = () => {};
   /** Back to the conversation. Asked from there, closing this is all it takes. */
   onReturn: (sourceId: string) => void = () => {};
@@ -80,13 +81,23 @@ export struct WorkflowStopDialog {
   private async stop(): Promise<void> {
     const task = this.task();
     if (this.stopping) return;
-    if (task === undefined || !activeWorkflow(task)) {
+    if (task === undefined || !activeWorkflow(task) || this.canStop?.() === false) {
       this.onClose();
       return;
     }
     this.stopping = true;
     try {
-      await this.store.cancelTask(task.hostId, task.id);
+      const allowed = this.canStop ? await this.store.checkStepHold(task.hostId, task.id, this.canStop) : undefined;
+      if (this.gone) return;
+      if (allowed && !allowed()) {
+        this.onClose();
+        return;
+      }
+      await this.store.cancelTask(task.hostId, task.id, (): boolean => {
+        const current = this.task();
+        return !this.gone && this.stopping && current !== undefined && current.hostId === task.hostId &&
+          current.id === task.id && activeWorkflow(current) && allowed?.() !== false;
+      });
     } catch (e) {
       this.stopping = false;
       this.store.showToast(rpcFailureWords(e as Error, this.lang), '', undefined, 'alert');
@@ -140,7 +151,9 @@ export struct WorkflowStopDialog {
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
-      Scrim({ tint: this.palette.scrim, onBack: (): void => this.onClose() });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => {
+        if (!this.stopping || !this.canStop) this.onClose();
+      } });
       Scroll() {
         Column() {
           Text(returnCopy(this.lang).stopTitle)

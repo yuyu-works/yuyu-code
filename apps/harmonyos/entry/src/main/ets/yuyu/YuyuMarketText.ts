@@ -86,6 +86,7 @@ export interface MarketControls {
   installFailed: string;
   installRetry: string;
   installUnconfirmed: string;
+  notCheckedYet: string;
   installCheck: string;
   selectComputer: string;
   replaceServer: string;
@@ -120,6 +121,8 @@ export interface MarketControls {
   restoreFailed: string;
   restoreLater: string;
   restoreChanged: string;
+  restoreUnverified: string;
+  replaceOnComputer: string;
   restoreCheckKeys: string;
   finishingInstall: string;
   closeSheet: string;
@@ -161,6 +164,7 @@ const CONTROLS_EN: MarketControls = {
   installFailed: "Couldn’t install the plugin",
   installRetry: "Check again and retry",
   installUnconfirmed: "Installation not confirmed",
+  notCheckedYet: "Not checked yet",
   installCheck: "Check installation status",
   selectComputer: "Select a computer",
   replaceServer: "Replace the existing MCP server “{name}” on {host} with “{new}”?",
@@ -194,6 +198,8 @@ const CONTROLS_EN: MarketControls = {
   checkKeyDestination: "Your phone can’t show the new destination. Check it on your computer.",
   restoreLater: "The previous settings haven’t been restored yet. We’ll try again when the computer reconnects. Keep the app running until then.",
   restoreChanged: "The MCP settings changed on the computer. The current settings were kept.",
+  restoreUnverified: "The MCP settings were left as they are. Check the server on your computer.",
+  replaceOnComputer: "Replacing this server could remove saved inputs. Please replace it on your computer.",
   restoreCheckKeys: "The original server was restored. Please check your keys or sign-in details.",
   finishingInstall: "Finishing up…",
   closeSheet: "Close",
@@ -236,6 +242,7 @@ const CONTROLS_ZH: MarketControls = {
   installFailed: "未能安装插件",
   installRetry: "重新检查并重试",
   installUnconfirmed: "结果待确认",
+  notCheckedYet: "待检查",
   installCheck: "检查安装结果",
   selectComputer: "请选择电脑",
   replaceServer: "要将「{host}」上已有的 MCP 服务「{name}」替换为「{new}」吗？",
@@ -269,6 +276,8 @@ const CONTROLS_ZH: MarketControls = {
   checkKeyDestination: "新的去处在手机上看不出来，请到电脑上核对。",
   restoreLater: "原来的设置还没恢复，连上电脑以后会接着恢复。在此之前请别退出应用。",
   restoreChanged: "电脑上的 MCP 设置已被修改，已保留当前设置。",
+  restoreUnverified: "未能安全恢复原来的 MCP 设置，已保留现状。请在电脑上核对该服务。",
+  replaceOnComputer: "替换会影响已保存的输入，请在电脑上替换此服务。",
   restoreCheckKeys: "原来的服务已经放回，密钥或登录信息请核对一遍。",
   finishingInstall: "正在收尾…",
   closeSheet: "关闭",

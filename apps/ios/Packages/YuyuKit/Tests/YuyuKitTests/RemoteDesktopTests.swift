@@ -233,7 +233,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(viewMode.mode == .view && viewMode.activeController == nil)
 
     let switched = try await client.selectDisplay(viewerId: "v-1", displayIndex: 1)
-    #expect(switched.activeDisplayIndex == 1 && switched.display.name == "Studio Display")
+    #expect(switched.activeDisplayIndex == 1 && switched.display?.name == "Studio Display")
 
     let quality = try await client.setQuality(viewerId: "v-1", quality: .crisp)
     #expect(quality == .crisp)
@@ -263,8 +263,10 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(channel.requests[1].params["quality"] == "auto")
     #expect(channel.requests[1].params["mapPrimaryModifier"] == false)
     #expect(channel.requests[1].params["replaces"] == nil)
+    #expect(channel.requests[1].params["cursorImages"] == nil)
     let binary = RemoteDesktopBinarySession.buildControlMeta(viewerId: "v-1", params: RemoteDesktopBinaryOpenParams())
     #expect(binary["mapPrimaryModifier"] == false)
+    #expect(binary["cursorImages"] == true)
     #expect(binary["replaces"] == nil)
     #expect(channel.requests[7].params == ["viewerId": "v-1", "seq": 42, "decodeMs": 3.5])
     #expect(channel.requests[8].params == ["viewerId": "v-1", "event": ["kind": "text", "text": "你好世界"]])
@@ -272,7 +274,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(channel.requests[10].params == ["viewerId": "v-1"])
   }
 
-  @Test(arguments: ["first", "reconnect", "route", "resume", "display"])
+  @Test(arguments: ["first", "reconnect", "route", "resume", "display", "lock"])
   func inputWaitsForTheCurrentPicture(_ path: String) async throws {
     let channel = RemoteDesktopStubChannel()
     let client = RemoteDesktopClient(channel: channel)
@@ -286,6 +288,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
       case "display":
         picture.begin()
         picture.hostConfirmed()
+      case "lock": picture.screenLocked()
       case "resume": picture.interrupted()
       default: picture.reset()
       }
@@ -422,6 +425,63 @@ private final class RemoteDesktopStubChannel: HostChannel {
     }
   }
 
+  @Test(arguments: [RemoteDesktopNoticeCode.screenLocked, .uipiBlocked], [true, false])
+  func soundWarningOnlyRevealsNoticesStillInEffect(_ code: RemoteDesktopNoticeCode, cleared: Bool) {
+    struct Message: Identifiable {
+      let id = UUID()
+      let code: RemoteDesktopNoticeCode
+    }
+    var notices = RemoteDesktopNotices<Message>()
+    let warning = Message(code: code)
+    notices.current = warning
+    let sound = Message(code: .unknown)
+    notices.brief = sound
+    #expect(notices.visible?.id == sound.id)
+    if cleared {
+      let end: RemoteDesktopNoticeCode = code == .screenLocked ? .screenUnlocked : .uipiCleared
+      if end.effect(on: notices.current?.code, message: "") == .clear { notices.current = nil }
+    }
+    notices.dismiss(sound.id)
+    #expect(notices.visible?.id == (cleared ? nil : warning.id))
+    let next = Message(code: .permissionLost)
+    notices.current = next
+    notices.dismiss(sound.id)
+    #expect(notices.visible?.id == next.id)
+  }
+
+  @Test func blankUnknownNoticeDoesNotReplaceCaptureFailure() throws {
+    let known = try #require(RemoteDesktopNoticeCode(rawValue: "capture_failed"))
+    let wire = try #require(RemoteDesktopHostToViewerControl(json: [
+      "type": "notice", "code": "future_display_code", "message": "",
+    ]))
+    let rpc = try RemoteDesktopEvent(json: [
+      "type": "remoteDesktop.notice", "viewerId": "v", "code": "future_display_code", "message": "",
+    ])
+    guard case .notice(let code, _, let message, _) = wire, case .notice(_, let other, _, let text, _) = rpc else {
+      Issue.record("Expected both notice transports")
+      return
+    }
+    #expect(code == .unknown && other == .unknown && known.effect(on: nil, message: "") == .show)
+    #expect(code.effect(on: known, message: message) == .keep && other.effect(on: nil, message: text) == .keep)
+    #expect(code.pictureMessage(hasControl: true) == nil && !code.offersRetry)
+  }
+
+  @Test func openingAndLosingPermissionExplainTheSameRetry() throws {
+    let error = HostRequestError.from(hostError: [
+      "code": "forbidden", "message": "Permissions missing",
+      "data": ["reason": "rd_permissions_missing", "errorReason": "permissions_missing"],
+    ], fallbackMessage: "")
+    let lost = RemoteDesktopNoticeCode.permissionLost
+    let text = try #require(lost.pictureMessage(hasControl: false))
+    // macOS 27 and 27.3 each call Accessibility something else, and a phone cannot tell which one runs.
+    let names = [
+      ["System Settings", "系统设置"], ["Accessibility", "辅助功能"], ["Screen & System Audio Recording", "录屏与系统录音"],
+      ["Device Control and Data Access", "设备控制和数据访问"], ["System & App Protection Override", "系统与App保护覆盖"],
+    ]
+    for name in names { #expect(name.contains(where: text.contains)) }
+    #expect(error.errorDescription == text && lost.offersRetry && lost.staysAfterEnd)
+  }
+
   @Test func decodesCursorDisplaysModeNoticeClosedAndStatusEvents() throws {
     let cursor = try RemoteDesktopEvent(json: [
       "type": "remoteDesktop.cursor", "viewerId": "v-1", "x": 0.25, "y": 0.75, "visible": true, "shape": "ibeam",
@@ -550,7 +610,8 @@ private final class RemoteDesktopStubChannel: HostChannel {
     #expect(Code.displayReady.effect(on: .screenLocked, message: "") == .keep)
     #expect(Code.displayReady.effect(on: .unknown, message: "") == .keep)
     #expect(Code.displayWaiting.endsWithPicture)
-    for code in [Code.screenLocked, .screenSaverProtected, .uipiBlocked, .permissionLost, .encoderFallback, .unknown] {
+    #expect(Code.screenLocked.endsWithPicture)
+    for code in [Code.screenSaverProtected, .uipiBlocked, .permissionLost, .encoderFallback, .unknown] {
       #expect(!code.endsWithPicture)
     }
 
@@ -580,7 +641,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
 }
 
 @Suite struct RemoteDesktopVideoAndFlowTests {
-  @MainActor @Test(arguments: ["first", "reconnect", "route", "resume", "switch", "jpeg", "live", "remount", "home"])
+  @MainActor @Test(arguments: ["first", "reconnect", "route", "resume", "switch", "jpeg", "live", "lock", "remount", "home"])
   func queuedKeyframeReachesTheRendererBeforeInput(_ path: String) async throws {
     var picture = RemoteDesktopDisplaySwitch()
     var watchdog = RemoteDesktopFirstFrameWatchdogState()
@@ -597,6 +658,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
     if path != "first" {
       picture.rendered()
       switch path {
+      case "lock": picture.screenLocked()
       case "resume": picture.interrupted()
       case "switch": picture.begin()
       case "route", "reconnect": picture.reset()
@@ -627,7 +689,16 @@ private final class RemoteDesktopStubChannel: HostChannel {
     }
     if waiting { watchdog.arm(viewerId: "current", generation: picture.generation, at: .zero) }
     // Hold the same serial queue as DeviceDecoder until another access unit is waiting behind the key.
-    queue.async { _ = release.wait(timeout: .now() + 10) }
+    if path == "lock" {
+      queue.flush { resume in
+        DispatchQueue.global().async {
+          _ = release.wait(timeout: .now() + 10)
+          resume()
+        }
+      }
+    } else {
+      queue.async { _ = release.wait(timeout: .now() + 10) }
+    }
     var completed: [Bool] = []
     for (index, kind) in [RemoteDesktopFrame.Kind.config, .key, .delta].enumerated() {
       let bytes = index == 0 ? rdAvcC : index == 1 ? rdH264Key : Data(rdH264Key.dropLast())

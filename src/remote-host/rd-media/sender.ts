@@ -107,6 +107,14 @@ export class MediaSender {
     this.repairs = []
   }
 
+  /** Keep media numbering and congestion feedback across capture changes. */
+  discardPictures(): void {
+    this.clear()
+    this.keyWanted = true
+    this.keySent = this.pictured = -Infinity
+    this.announce = false
+  }
+
   enqueue(bytes: Uint8Array, captured: number): boolean {
     if (this.silent || !validTime(captured) || captured > this.io.now() || bytes.length > MAX_FRAME)
       return false

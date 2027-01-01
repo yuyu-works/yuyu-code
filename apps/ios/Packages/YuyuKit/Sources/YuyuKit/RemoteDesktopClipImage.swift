@@ -126,7 +126,7 @@ struct RDClipImage: Codable, Equatable, Sendable {
           if let info { Unmanaged<JPEGOutput>.fromOpaque(info).release() }
         })
       let retained = Unmanaged.passRetained(self)
-      guard let consumer = CGDataConsumer(info: retained.toOpaque(), callbacks: &callbacks) else {
+      guard let consumer = CGDataConsumer(info: retained.toOpaque(), cbks: &callbacks) else {
         retained.release()
         return nil
       }

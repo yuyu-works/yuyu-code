@@ -113,6 +113,10 @@ class NoiseStreamMuxTransport(
         send(NoiseChannel.Message.Bytes(stream, data))
     }
 
+    // A different stream may hold the lock while a queued frame is withdrawn.
+    override fun sendBytesIf(stream: UInt, data: ByteArray, permitted: () -> Boolean): Boolean =
+        synchronized(sendLock) { super.sendBytesIf(stream, data, permitted) }
+
     override fun bufferedBytes(): Int =
         (transport as? DataChannelTransport)?.bufferedBytes ?: 0
 

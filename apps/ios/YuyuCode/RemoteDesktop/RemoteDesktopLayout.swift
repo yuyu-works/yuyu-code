@@ -20,4 +20,5 @@ extension RemoteDesktopControlLayout {
       x: latency.minX + 2, y: latency.maxY - 4 - Self.latencyHeight, width: latency.width - 4,
       height: Self.latencyHeight)
   }
+
 }

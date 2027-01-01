@@ -182,6 +182,7 @@ class TerminalEmulator(
     private val scrollback: ArrayDeque<ScreenLine> = ArrayDeque()
     private var savedMainGrid: ArrayList<ScreenLine>? = null
     private var savedMainCursor: SavedCursorState? = null
+    private var savedMainCursorRow: Int = 0
     private var savedMainScrollTop: Int = 0
     private var savedMainScrollBottom: Int = rows - 1
 
@@ -241,6 +242,7 @@ class TerminalEmulator(
         scrollback.clear()
         savedMainGrid = null
         savedMainCursor = null
+        savedMainCursorRow = 0
         savedMainScrollTop = 0
         savedMainScrollBottom = rows - 1
         savedCursor = null
@@ -301,26 +303,24 @@ class TerminalEmulator(
 
         val oldRows = rows
         // 若主屏高度变矮且当前光标位于新高度下方，把顶部行推进 scrollback 以保持当前命令行可见
-        if (!usingAltScreen && newRows < oldRows && cursorRow >= newRows) {
-            val shift = (cursorRow - (newRows - 1)).coerceAtMost(grid.size)
-            for (i in 0 until shift) {
-                pushScrollback(grid.removeAt(0))
-            }
-            cursorRow = (cursorRow - shift).coerceAtLeast(0)
+        if (!usingAltScreen) {
+            cursorRow = (cursorRow - shiftOverflowToScrollback(grid, cursorRow, oldRows, newRows)).coerceAtLeast(0)
         }
 
         grid = resizeGridBuffer(grid, newCols, newRows)
         // 若当前正处于备用屏，同时把挂起的主屏网格同步适配到新尺寸，切回时不会错位或越界
         savedMainGrid?.let { main ->
+            val shift = shiftOverflowToScrollback(main, savedMainCursorRow, oldRows, newRows)
             savedMainGrid = resizeGridBuffer(main, newCols, newRows)
             savedMainScrollTop = 0
             savedMainScrollBottom = newRows - 1
+            savedMainCursorRow = (savedMainCursorRow - shift).coerceIn(0, newRows - 1)
             savedMainCursor = savedMainCursor?.let { saved ->
                 saved.copy(
-                    row = saved.row.coerceIn(0, newRows - 1),
+                    row = (saved.row - shift).coerceIn(0, newRows - 1),
                     col = saved.col.coerceIn(0, newCols - 1),
                     pendingWrap = false,
-                )
+                ).also { if (savedCursor === saved) savedCursor = it }
             }
         }
 
@@ -1240,6 +1240,7 @@ class TerminalEmulator(
             if (saveCursor) saveCursor()
             savedMainGrid = grid
             savedMainCursor = savedCursor
+            savedMainCursorRow = cursorRow
             savedMainScrollTop = scrollTop
             savedMainScrollBottom = scrollBottom
             grid = createBlankGrid(cols, rows)
@@ -1270,6 +1271,7 @@ class TerminalEmulator(
                 cursorCol = cursorCol.coerceIn(0, cols - 1)
             }
             savedMainCursor = null
+            savedMainCursorRow = 0
             clearLastPrinted()
         }
     }
@@ -1545,6 +1547,13 @@ class TerminalEmulator(
         } else {
             TerminalCell(text = "", width = 0, fg = fg, bg = bg, flags = flags)
         }
+
+    private fun shiftOverflowToScrollback(buffer: ArrayList<ScreenLine>, anchorRow: Int, oldRows: Int, newRows: Int): Int {
+        if (newRows >= oldRows || anchorRow < newRows) return 0
+        val shift = (anchorRow - (newRows - 1)).coerceAtMost(buffer.size)
+        repeat(shift) { pushScrollback(buffer.removeAt(0)) }
+        return shift
+    }
 
     private fun resizeGridBuffer(old: ArrayList<ScreenLine>, newCols: Int, newRows: Int): ArrayList<ScreenLine> {
         val next = ArrayList<ScreenLine>(newRows)

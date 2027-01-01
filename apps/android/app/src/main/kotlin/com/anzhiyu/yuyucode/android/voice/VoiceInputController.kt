@@ -50,11 +50,14 @@ enum class VoicePhase { IDLE, PREPARING, CONSENT, RECORDING, FINALIZING, ERROR }
 enum class VoiceBackend { DEVICE, SYSTEM, VOLCENGINE }
 enum class VoiceIssue { PERMISSION, UNAVAILABLE, AUDIO, NO_SPEECH, CREDENTIALS, QUOTA, NETWORK, SERVER, CLOUD_BLOCKED }
 
+class VoicePlaybackGate(val speaking: (Boolean) -> Unit, val awaitQuiet: suspend () -> Unit)
+
 /** Each recording owns its listeners. A late result cannot complete a subsequent recording. */
 class VoiceInputController(
     context: Context,
     private val scope: CoroutineScope,
     private val account: YuyuAccount.Session?,
+    private val playback: VoicePlaybackGate? = null,
     private val onResult: (String, Boolean) -> Unit,
 ) {
     var phase by mutableStateOf(VoicePhase.IDLE)
@@ -179,6 +182,7 @@ class VoiceInputController(
         phase = VoicePhase.PREPARING
         val session = Session()
         current = session
+        playback?.speaking?.invoke(true)
         val stop: () -> Unit = {
             scope.launch(Dispatchers.Main.immediate) { if (current === session) interrupt() }
         }
@@ -249,6 +253,7 @@ class VoiceInputController(
             runCatching { it.destroy() }
         }
         session.focus?.let { runCatching { audio?.abandonAudioFocusRequest(it) } }
+        playback?.speaking?.invoke(false)
     }
 
     private fun startSystem(target: VoiceBackend) {
@@ -257,6 +262,7 @@ class VoiceInputController(
         val session = begin()
         session.job = scope.launch {
             try {
+                playback?.awaitQuiet?.invoke()
                 if (current !== session || !canContinue) return@launch
                 val recognizer = if (target == VoiceBackend.DEVICE && Build.VERSION.SDK_INT >= 31) {
                     SpeechRecognizer.createOnDeviceSpeechRecognizer(app)
@@ -368,6 +374,7 @@ class VoiceInputController(
         polish: VolcenginePolishOptions,
     ) {
         try {
+            playback?.awaitQuiet?.invoke()
             val text = withContext(Dispatchers.IO) {
                 val client = VolcengineAsrClient(credentials, polish)
                 session.cloud = client

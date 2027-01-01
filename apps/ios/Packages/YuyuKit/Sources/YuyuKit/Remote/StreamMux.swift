@@ -179,20 +179,13 @@ public final class MuxStream: Sendable {
   /// Writes `data` in chunks bounded by frame limit and per-stream `sendCredit`.
   /// Waits for `lane.credit` when `sendCredit == 0` without blocking sibling streams.
   public func write(_ data: Data) async throws {
-    try await write(data, onSent: {})
+    _ = try await write(data, ifReady: { true }, onSent: {})
   }
 
   /// Publish delivery before resuming the caller. A reply can run on another stream in the meantime.
-  func write(_ data: Data, onSent: @Sendable () -> Void) async throws {
-    _ = try await writeIfCurrent(data, onSent: onSent) { true }
-  }
-
-  /// The writer may have waited for both the transport and credit. Recheck before the
-  /// first byte only. Once started, a length-prefixed message must be completed.
-  func writeIfCurrent(
-    _ data: Data, onSent: @Sendable () -> Void = {}, allowed: @Sendable () -> Bool
-  ) async throws -> Bool {
-    guard !data.isEmpty else { return false }
+  /// A false result leaves credit unchanged and the caller can retry the same bytes.
+  func write(_ data: Data, ifReady: @Sendable () -> Bool, onSent: @Sendable () -> Void) async throws -> Bool {
+    guard !data.isEmpty else { return true }
     try await acquireWriteTurn()
     defer { releaseWriteTurn() }
 
@@ -211,7 +204,8 @@ public final class MuxStream: Sendable {
       // Reserve send credit, waiting if currently exhausted.
       let reserved: Int = try await reserveSendCredit(
         maxDesired: min(DataLaneConstants.bytesPerFrame, data.count - offset))
-      if offset == 0 && !allowed() {
+      // Either wait can suspend. Check before the first byte, never between fragments of one frame.
+      if offset == 0, !ifReady() {
         applyRemoteCredit(reserved)
         return false
       }

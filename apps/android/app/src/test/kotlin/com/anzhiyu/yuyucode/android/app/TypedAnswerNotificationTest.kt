@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.content.Context
 import androidx.core.app.NotificationCompat
 import com.anzhiyu.yuyucode.android.system.InternalIntentAuth
+import com.anzhiyu.yuyucode.android.system.LiveUpdatesController
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.push.TaskAttention
@@ -202,6 +203,23 @@ class TypedAnswerNotificationTest {
         load()
         val shown = system.activeNotifications.single().notification
         assertEquals(computer.state.value.name, shown.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+    }
+
+    @Test
+    fun aLateAnswersNoticeOpensItsOwnRequest() = coldStart { model, load ->
+        load()
+        model.onRequestGone(requireNotNull(model.hostById(host.id)), "session", "second")
+        val notice = system.activeNotifications.single { it.tag == "answer:${host.id}:session" }.notification
+        val intent = shadowOf(notice.contentIntent).savedIntent
+        assertTrue(intent.getBooleanExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, false))
+        val request = requireNotNull(intent.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID))
+        assertEquals("second", request)
+        model.openInbox(host.id, "request:$request", "session")
+        load()
+        assertEquals(
+            listOf(AppRoute.OverviewDetail(host.id, "request:second", "session")),
+            model.pendingExternalNav.value?.stack,
+        )
     }
 
     @Test

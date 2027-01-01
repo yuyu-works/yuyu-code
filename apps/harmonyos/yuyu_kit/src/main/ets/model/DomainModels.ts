@@ -121,6 +121,7 @@ export interface LastTurnLimit {
 
 export interface LastTurnInfo {
   reason: string;
+  cancelledByUser?: boolean;
   endedAt: number;
   workedMs?: number;
   changedFiles?: number;
@@ -556,6 +557,8 @@ export interface PermissionRequest {
   /** The agent's own words about the call, never what it does. */
   description?: string;
   questionText?: string;
+  /** Prompt details that the compact permission model would otherwise discard. */
+  hasPromptDetails?: boolean;
   summary: string;
   risk?: PermissionRisk;
   risky?: boolean;
@@ -894,6 +897,7 @@ export interface ThreadEntry {
   noticeAfter?: string;
   dismissed?: boolean;
   mcpServer?: NoticeMcpServer;
+  backgroundEnded?: boolean;
   images?: string[];
   imageBlobs?: ImageBlobRef[];
   attachments?: AttachmentRecord[];
@@ -1037,6 +1041,8 @@ export interface SessionPromptCache {
 export interface SessionUsage {
   used: number;
   size: number;
+  /** Effective auto-compact context cap in tokens when configured lower than the model's full window. */
+  autoCompactWindow?: number;
   pending?: boolean;
   cost?: SessionCost;
   tokens?: SessionTokenTotals;
@@ -1109,6 +1115,25 @@ export function formatSessionCost(cost: SessionCost): string {
   }
   if (parts.length === 0) return '';
   return `\u2248 ${parts.join(' + ')}`;
+}
+
+/** Effective context window shown in meters and breakdowns: auto-compact cap when lower than the model's full window. */
+export function effectiveContextLimit(size: number, autoCompactWindow?: number): number {
+  if (
+    autoCompactWindow !== undefined
+    && Number.isFinite(autoCompactWindow)
+    && autoCompactWindow > 0
+    && (size <= 0 || autoCompactWindow < size)
+  ) {
+    return autoCompactWindow;
+  }
+  return size;
+}
+
+/** Effective context window for a SessionUsage snapshot. */
+export function effectiveContextSize(usage?: SessionUsage): number {
+  if (usage === undefined) return 0;
+  return effectiveContextLimit(usage.size, usage.autoCompactWindow);
 }
 
 export interface OutputSpeedSample {

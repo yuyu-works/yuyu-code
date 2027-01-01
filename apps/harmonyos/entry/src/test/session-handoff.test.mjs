@@ -1063,6 +1063,63 @@ test('#2452: createSession keeps attachments on host after unanswered disconnect
   }
 });
 
+test('returning to the same child route keeps text, live uploads and failed sends until discard or success', async () => {
+  const { NewSubSessionPage } = loadNewSubSessionPage();
+  let rejectSend;
+  let attempts = 0;
+  const { store, app } = makeDelegateHarness({ includeH2: false, onH1(req) {
+    if (req.method === 'sessions.create' && ++attempts === 1) {
+      return new Promise((_, reject) => { rejectSend = reject; });
+    }
+  } });
+  store.refreshHostAgents = store.refreshHostModelProviders = async () => {};
+  store.refreshAgentOptions = async () => true;
+  let form;
+  let visit = 0;
+  const mount = () => open(NewSubSessionPage, {
+    store, parentId: 'h1/s1', palette: PALETTE, strings: { language: 'en', nsStartFailed: 'Start failed' },
+    formForRoute: initial => form ??= initial, onVisit: () => ++visit,
+  });
+  const first = mount();
+  first.prompt = '  unsent text  ';
+  first.selectedAgent = 'claude';
+  first.picks = new Map([['model', 'm1']]);
+  first.draft.addRecord({ id: 'before', name: 'one.txt' });
+  first.aboutToDisappear();
+  first.draft.addRecord({ id: 'after', name: 'two.txt' });
+  const next = mount();
+  assert.equal(next.prompt, '  unsent text  ');
+  assert.equal(next.selectedAgent, 'claude');
+  assert.equal(next.picks.get('model'), 'm1');
+  assert.deepEqual(next.items.map(item => item.key), ['before', 'after']);
+  assert.deepEqual(app.removed, []);
+  const sending = next.send();
+  next.aboutToDisappear();
+  const returning = mount();
+  assert.equal(returning.starting, true);
+  await returning.send();
+  assert.equal(attempts, 1);
+  rejectSend(new Error('host_restarted'));
+  await sending;
+  assert.equal(returning.starting, false);
+  assert.equal(returning.prompt, '  unsent text  ');
+  assert.match(returning.failure, /may have arrived|didn’t answer/i);
+  assert.equal(returning.items.length, 2);
+  await returning.send();
+  const creates = app.calls.filter(call => call.method === 'sessions.create');
+  assert.equal(creates.length, 2);
+  assert.equal(creates[1].params.requestId, creates[0].params.requestId);
+  assert.equal(returning.prompt, '');
+  assert.equal(returning.items.length, 0);
+  returning.aboutToDisappear();
+  const last = mount();
+  assert.equal(last.prompt, '');
+  last.draft.addRecord({ id: 'discarded', name: 'three.txt' });
+  last.aboutToDisappear();
+  form.discard();
+  assert.deepEqual(app.removed, [{ hostId: 'h1', id: 'discarded' }]);
+});
+
 test('#2452: NewSubSessionPage carries requestId via sendOnce, rotates on refusal/edit, and preserves attachments on disconnect', async () => {
   const { NewSubSessionPage } = loadNewSubSessionPage();
 
@@ -1081,6 +1138,20 @@ test('#2452: NewSubSessionPage carries requestId via sendOnce, rotates on refusa
     page.draft = store.makeAttachmentDraft('h1', [], () => { page.items = page.draft?.items ?? []; });
     return { app, store, page, created };
   };
+
+  // A covered form must still report success to the route that owns it.
+  {
+    const { page, created } = makeSubPage(req => {
+      if (req.method === 'sessions.create') {
+        page.aboutToDisappear();
+        page.visit = 2;
+      }
+    });
+    page.visit = 1;
+    page.onCreated = (id, visit) => created.push([id, visit]);
+    await page.send();
+    assert.deepEqual(created, [['h1/created-h1', 1]]);
+  }
 
   // 1. Disconnect -> reuses requestId, shows maybeArrived, and keeps attachment even if page closes.
   {

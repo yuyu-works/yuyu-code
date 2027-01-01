@@ -258,6 +258,66 @@ import Testing
 
   // MARK: - #1071 New Session Draft Preservation During In-Flight Send
 
+  @Test func botDraftKeepsFirstStartAcrossRestartAndAnUnansweredSend() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let target = BotFirstMessageTarget(hostId: "host", botId: "bot", chatId: "main")
+    let pick: JSONValue = [
+      "agentId": "codex", "model": "custom", "effort": "high", "mode": "read-only", "modeOptionId": "access",
+    ]
+    let json: JSONValue = ["text": "Review", "items": [], "surfaces": [], "firstStart": pick]
+    let draft = try json.decode(as: SessionDraft.self)
+    let store = DraftStore(folder: folder)
+    #expect(store.saveFirstDraft(draft, for: target, replacing: SessionDraft(text: "")))
+    store.flushNow()
+    let cold = DraftStore(folder: folder)
+    let restored = try #require(cold.draft(target.draftKey, on: target.hostId))
+    #expect(try JSONValue(encoding: restored)["firstStart"] == pick)
+
+    let start = try pick.decode(as: BotChatStart.self)
+    let send = PendingSend(scope: target.botId, message: restored.message, options: PendingSend.fingerprint(start))
+    let waiting = restored.sendingFirst(send)
+    #expect(cold.saveFirstDraft(waiting, for: target, replacing: restored))
+    cold.flushNow()
+    let reopened = DraftStore(folder: folder)
+    let saved = try #require(reopened.draft(target.draftKey, on: target.hostId))
+    #expect(saved.pending == send.awaitingReply)
+    let original = try #require(saved.firstMessage)
+    #expect(try JSONValue(encoding: original)["firstStart"] == pick)
+    let rejected = try #require(reopened.finishFirstSend(send, for: target, rejected: true))
+    #expect(try JSONValue(encoding: rejected)["firstStart"] == pick)
+    reopened.flushNow()
+  }
+
+  @Test func aLaterBotDraftKeepsItsOwnSelectionWhileTheFirstSendWaits() throws {
+    let first = SessionDraft(text: "Review", firstStart: .init(agentId: "codex", model: "custom"))
+    let send = PendingSend(
+      scope: "bot", message: first.message, options: PendingSend.fingerprint(first.firstStart?.chatStart))
+    var next = SessionDraft(text: "", firstStart: .init(agentId: "other"))
+    #expect(next.isEmpty)
+    next.text = "Another question"
+    let waiting = first.sendingFirst(send).editingFirst(next)
+    let restored = try JSONValue(encoding: waiting).decode(as: SessionDraft.self)
+    #expect(restored.firstMessage == first)
+    #expect(restored.firstStart == next.firstStart)
+  }
+
+  @Test func missingOrDamagedFirstStartKeepsTheDraftAndItsUnansweredMessage() throws {
+    let item = SessionDraft.Item(attachment: .init(id: "photo", type: "image", name: "photo.png"))
+    let draft = SessionDraft(text: "Review", items: [item])
+    let send = PendingSend(scope: "bot", message: draft.message, options: "")
+    let waiting = draft.sendingFirst(send).editingFirst(draft)
+    var json = try #require(try JSONValue(encoding: waiting).objectValue)
+    #expect(try JSONValue.object(json).decode(as: SessionDraft.self) == waiting)
+    var sends = try #require(try json["firstSends"]?.decode(as: [JSONObject].self))
+    json["firstStart"] = ["agentId": "codex", "model": 42]
+    sends[0]["firstStart"] = ["agentId": "codex", "modeOptionId": false]
+    json["firstSends"] = .array(sends.map(JSONValue.object))
+    let restored = try JSONValue.object(json).decode(as: SessionDraft.self)
+    #expect(restored == waiting)
+    #expect(restored.firstMessage == draft)
+  }
+
   @Test func newSessionDraftSnapshotPreservesTypingAndRestoresFailedSendsWithCaretDelta() {
     // The submitted prompt stays in the box, so only the exact submitted content may be cleared.
     #expect(NewSessionDraftSnapshot.matches(submittedPrompt: "", currentPrompt: "", attachmentsChanged: false))

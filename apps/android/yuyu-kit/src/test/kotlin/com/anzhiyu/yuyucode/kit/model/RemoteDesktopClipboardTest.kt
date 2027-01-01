@@ -16,10 +16,10 @@ class RemoteDesktopClipboardTest {
 
         fun copy(text: String, sensitive: Boolean = false) {
             stamp = (stamp ?: 0) + 1
-            held = RemoteDesktopPhoneClipboard.Held(text, sensitive)
+            held = RemoteDesktopPhoneClipboard.Held(requireNotNull(stamp), text, sensitive)
         }
 
-        override fun read() = held.also { reads += 1 }
+        override fun read(images: Boolean, physical: Boolean) = held?.also { reads += 1 }
 
         override fun write(text: String): Boolean {
             if (takes) copy(text)
@@ -39,7 +39,7 @@ class RemoteDesktopClipboardTest {
         assertTrue(share.paste())
         assertEquals(listOf(RemoteDesktopClipboardPart(0, 0, 1, "from the phone", paste = true)), sent)
         assertFalse(share.paste())
-        assertEquals(1, phone.reads)
+        assertEquals(2, phone.reads)
 
         phone.copy("something else")
         assertTrue(share.paste())
@@ -98,7 +98,8 @@ class RemoteDesktopClipboardTest {
         share.receive(RemoteDesktopClipboardPart(7, 1, 2, "there"))
         assertEquals("from there", phone.held?.text)
         assertFalse(share.paste())
-        assertEquals(0, phone.reads)
+        assertEquals(1, phone.reads)
+        assertTrue(sent.isEmpty())
     }
 
     @Test

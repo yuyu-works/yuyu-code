@@ -102,7 +102,7 @@
       "then": "Runs once when its Bot has a free slot."
     },
     "bot_daily": {
-      "title": "Waiting for its Bot",
+      "title": "Waiting for the Bot’s daily limit to reset",
       "then": "Runs once when its Bot's daily limit starts over."
     },
     "after": "Runs once after {{time}}.",
@@ -201,6 +201,8 @@
     "name": "Routine name",
     "rename": "Rename",
     "create": "Create routine",
+    "createNoReply": "No reply from that computer, so the routine may already exist. Check the list before you create it again.",
+    "openList": "Open the list",
     "createdToast": "Created “{{name}}”",
     "cancel": "Cancel",
     "runNow": "Run now",

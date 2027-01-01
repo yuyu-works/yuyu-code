@@ -799,19 +799,21 @@ it('isolates a failed stamp write and retries the folder without losing edits', 
   expect((await live.getStatus()).issues).toEqual([])
 })
 
-it.each(['startModes', 'sounds'])(
+it.each(['startModes', 'sounds', 'atLimit'])(
   'merges just the edited entry of %s into pending recovery',
   async (group) => {
     const { a, b, sync } = await computers()
     const file = join(b.dir, 'settings.json')
     b.settings.update({
       startModes: { codex: 'agent', 'claude-code': 'default' },
+      atLimit: { codex: { mode: 'stop' }, 'claude-code': { mode: 'stop' } },
       notifications: { sounds: { approval: 'glass', bot: 'tink' } },
     })
     await b.settings.flush()
     const old = await readFile(file)
     b.settings.update({
       startModes: { codex: 'agent-full-access', 'claude-code': 'acceptEdits' },
+      atLimit: { codex: { mode: 'wait' }, 'claude-code': { mode: 'wait' } },
       notifications: { sounds: { approval: 'chime', bot: 'pop' } },
     })
     await sync(b)
@@ -819,19 +821,22 @@ it.each(['startModes', 'sounds'])(
     await writeFile(file, old)
     const offline = await restart(b)
     const pending = offline.settings.syncChoices()
-    offline.settings.update(
-      group === 'startModes'
-        ? { startModes: { codex: null } }
-        : { notifications: { sounds: { approval: 'glass' } } },
-    )
+    if (group === 'startModes') offline.settings.update({ startModes: { codex: null } })
+    else if (group === 'atLimit') offline.settings.update({ atLimit: { codex: { mode: 'stop' } } })
+    else offline.settings.update({ notifications: { sounds: { approval: 'glass' } } })
     await offline.settings.flush()
     expect(pending.startModes).toMatchObject({ codex: 'agent-full-access' })
+    expect(pending.atLimit).toEqual({ codex: { mode: 'wait' }, 'claude-code': { mode: 'wait' } })
     expect(pending['notifications.sounds']).toMatchObject({ approval: 'chime' })
     const after = await restart(offline)
     expect(await sync(after)).toMatchObject({ status: 'ok', conflicts: [] })
     await sync(a)
     for (const computer of [a, after]) {
       expect(computer.settings.get().startModes['claude-code']).toBe('acceptEdits')
+      expect(computer.settings.get().atLimit).toEqual({
+        codex: { mode: group === 'atLimit' ? 'stop' : 'wait' },
+        'claude-code': { mode: 'wait' },
+      })
       expect(computer.settings.get().notifications.sounds.bot).toBe('pop')
       if (group === 'sounds')
         expect(computer.settings.get().notifications.sounds.approval).toBe('glass')
@@ -840,13 +845,32 @@ it.each(['startModes', 'sounds'])(
   },
 )
 
-it('does not restore a mode for an agent removed during recovery', async () => {
+it('clears a limit rule found only in the older settings file', async () => {
+  const { b } = await computers()
+  b.settings.update({ atLimit: { codex: { mode: 'stop' }, 'claude-code': { mode: 'wait' } } })
+  await b.settings.flush()
+  const file = join(b.dir, 'settings.json')
+  const old = await readFile(file)
+  b.settings.update({ atLimit: { codex: null } })
+  await b.settings.flush()
+  await writeFile(file, old)
+  const after = await restart(b)
+  expect(after.settings.get().atLimit.codex).toEqual({ mode: 'stop' })
+  expect(await after.settings.recoverSyncedSettings()).toBe(true)
+  await after.settings.flush()
+  expect((await restart(after)).settings.get().atLimit).toEqual({ 'claude-code': { mode: 'wait' } })
+})
+
+it('does not restore a mode or limit rule for an agent removed during recovery', async () => {
   const { b, sync } = await computers()
   b.settings.firstStart(['codex'])
   await b.settings.flush()
   const file = join(b.dir, 'settings.json')
   const old = await readFile(file)
-  b.settings.update({ startModes: { codex: 'agent' } })
+  b.settings.update({
+    startModes: { codex: 'agent' },
+    atLimit: { codex: { mode: 'stop' }, 'claude-code': { mode: 'wait' } },
+  })
   await b.settings.flush()
   await writeFile(file, old)
   const after = await restart(b)
@@ -855,6 +879,7 @@ it('does not restore a mode for an agent removed during recovery', async () => {
   const again = await restart(after)
   expect((await sync(again)).status).toBe('ok')
   expect(again.settings.get().startModes.codex).toBeUndefined()
+  expect(again.settings.get().atLimit).toEqual({ 'claude-code': { mode: 'wait' } })
 })
 
 it('does not revive full access after restoring a backup and editing a different start mode', async () => {

@@ -6,6 +6,7 @@ import Foundation
 private struct AgentInboxListResult: Decodable {
   var items: [AgentInboxItem]
   var muted: [AgentInboxSender]?
+  var nextCursor: String?
 }
 
 private struct AgentInboxItemResult: Decodable {
@@ -27,8 +28,7 @@ private struct AgentInboxRestoreSenderResult: Decodable {
 extension HostClient {
   /// Lists non-blocking Agent messages and muted senders from the host (`agentInbox.list`).
   /// Passes `finished: true` by default so newer hosts include automatic turn-completion reports
-  /// and return `muted` to signal sender-action support. Older hosts that do not implement
-  /// `agentInbox.list` degrade gracefully to an empty response with `muted == nil`.
+  /// and return `muted` to signal sender-action support. Only publish complete snapshots.
   public func agentInboxListResponse(
     status: AgentInboxListStatus = .all,
     limit: Int? = nil,
@@ -37,11 +37,23 @@ extension HostClient {
     var params: JSONObject = ["status": .string(status.rawValue)]
     if let limit { params["limit"] = .int(limit) }
     if finished { params["finished"] = .bool(true) }
-    do {
-      let result: AgentInboxListResult = try await call("agentInbox.list", .object(params))
-      return AgentInboxListResponse(items: result.items, muted: result.muted)
-    } catch let error as HostRequestError where error.isUnsupportedMethod {
-      return AgentInboxListResponse(items: [], muted: nil)
+    // A null cursor starts paging on older computers. Newer ones also bound each page by bytes.
+    if limit == nil {
+      params["cursor"] = .null
+      params["page"] = .int(100)
+    }
+    var cursors = Set<String>()
+    var result = AgentInboxListResponse(items: [])
+    while true {
+      try Task.checkCancellation()
+      let page: AgentInboxListResult = try await call("agentInbox.list", .object(params))
+      result.items.append(contentsOf: page.items)
+      result.muted = page.muted ?? result.muted
+      guard limit == nil, let next = page.nextCursor else { return result }
+      guard !next.isEmpty, !page.items.isEmpty, cursors.insert(next).inserted else {
+        throw HostRequestError(code: "invalid_response", message: "Incomplete inbox list")
+      }
+      params["cursor"] = .string(next)
     }
   }
 
@@ -52,7 +64,11 @@ extension HostClient {
     limit: Int? = nil,
     finished: Bool = true
   ) async throws -> [AgentInboxItem] {
-    try await agentInboxListResponse(status: status, limit: limit, finished: finished).items
+    do {
+      return try await agentInboxListResponse(status: status, limit: limit, finished: finished).items
+    } catch let error as HostRequestError where error.isUnsupportedMethod {
+      return []
+    }
   }
 
   /// Mutes or unmutes a sender in the Inbox (`agentInbox.mute`).

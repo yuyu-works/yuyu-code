@@ -121,33 +121,33 @@ const HANDS = [
     h.wait(200);
     h.slide(center, 60, 200);
     h.g.touch([], false);
-  }, ['click1', 'down1', 'mouseMoveRel', 'up1'], ['down', 'mouseMoveRel', 'up']],
+  }, ['click1', 'down1', 'mouseMove', 'up1'], ['down', 'mouseMove', 'up']],
   ['a tap, then a slide at once', h => {
     h.tap(center);
     h.wait(100);
     h.g.touch([center], true);
     h.slide(center, 60, 300);
     h.g.touch([], false);
-  }, ['click1', 'mouseMoveRel'], ['click', 'mouseMoveRel']],
+  }, ['click1', 'mouseMove'], ['click', 'mouseMove']],
   ['a tap, then a slow slide', h => {
     h.tap(center);
     h.wait(200);
     h.g.touch([center], true);
     h.slide(center, 40, 20);
     h.g.touch([], false);
-  }, ['click1', 'mouseMoveRel'], ['click', 'mouseMoveRel']],
+  }, ['click1', 'mouseMove'], ['click', 'mouseMove']],
   ['a rest of half a second, then a slide', h => {
     h.g.touch([center], true);
     h.wait(500);
     h.slide(center, 60, 300);
     h.g.touch([], false);
-  }, ['mouseMoveRel'], ['mouseMoveRel']],
+  }, ['mouseMove'], ['mouseMove']],
   ['a rest of two seconds, then a slow slide', h => {
     h.g.touch([center], true);
     h.wait(2000);
     h.slide(center, 40, 20);
     h.g.touch([], false);
-  }, ['mouseMoveRel'], ['mouseMoveRel']],
+  }, ['mouseMove'], ['mouseMove']],
   ['a long touch', h => {
     h.g.touch([center], true);
     h.wait(600);
@@ -171,7 +171,7 @@ const HANDS = [
     h.g.touch([point(260, 200), point(340, 200)], true);
     h.wait(50);
     h.g.touch([], false);
-  }, ['click1', 'down1', 'mouseMoveRel', 'up1'], ['down', 'mouseMoveRel', 'up']],
+  }, ['click1', 'down1', 'mouseMove', 'up1'], ['down', 'mouseMove', 'up']],
 ];
 
 for (const counts of [true, false]) {
@@ -187,6 +187,85 @@ for (const counts of [true, false]) {
       assert.equal(h.holds.count, (counts ? counted : plain).some(e => e.startsWith('down')) ? 1 : 0);
     });
   }
+}
+
+function secondPointerTouch(t, counts) {
+  const h = setup(t, true, counts);
+  h.tap(center);
+  h.wait(60);
+  h.g.touch([center], true);
+  return h;
+}
+
+for (const counts of [false, true]) {
+  const prefix = 'pointer input during a second touch, counts=' + counts + ': ';
+  const click = counts ? 'click1' : 'click';
+
+  test(prefix + 'Ctrl settles the first tap and preserves all nine steps of the slide', t => {
+    const { g, events, wait, holds } = secondPointerTouch(t, counts);
+    wait(30);
+    g.key(2072, true, true, false, false, false);
+    assert.deepEqual(heard(events), [click, 'key']);
+    assert.equal(events[1].code, 'ControlLeft');
+    wait(50);
+    for (let i = 1; i <= 9; i++) {
+      g.touch([point(200 + 10 * i, 200)], false);
+      wait(20);
+    }
+    g.touch([], false);
+    g.key(2072, false, false, false, false, false);
+    wait(500);
+    assert.deepEqual(heard(events), [click, 'key', 'mouseMove', 'key']);
+    const moves = events.filter(e => e.kind === 'mouseMove');
+    assert.equal(moves.length, 9);
+    assert.equal(moves.at(-1).x, g.viewport.cursorX);
+    assert.equal(g.viewport.cursorX.toFixed(4), '0.8113');
+    assert.equal(holds.count, 0);
+  });
+
+  test(prefix + 'Ctrl with V lets a short second touch start a new click sequence', t => {
+    const { g, events, wait } = secondPointerTouch(t, counts);
+    wait(30);
+    g.key(2038, true, true, false, false, false);
+    assert.deepEqual(heard(events.slice(0, 1)), [click]);
+    assert.ok(events.some(e => e.code === 'KeyV' && e.action === 'down'));
+    wait(40);
+    g.touch([], false);
+    g.key(2038, false, true, false, false, false);
+    wait(500);
+    assert.deepEqual(heard(events.filter(e => e.kind !== 'key')), [click, click]);
+  });
+
+  test(prefix + 'Ctrl preserves a move waiting for a possible second finger', t => {
+    const { g, events, wait } = secondPointerTouch(t, counts);
+    wait(20);
+    g.touch([point(220, 200)], false);
+    assert.ok(!events.some(e => e.kind === 'mouseMove'));
+    wait(10);
+    g.key(2072, true, true, false, false, false);
+    assert.equal(events[0].action, 'click');
+    wait(80);
+    g.touch([], false);
+    g.key(2072, false, false, false, false, false);
+    wait(500);
+    assert.deepEqual(heard(events.filter(e => e.kind !== 'key')), [click, 'mouseMove']);
+    assert.ok(g.viewport.cursorX > 0.5);
+  });
+
+  test(prefix + 'a real mouse takes over after Ctrl and cancels the unfinished touch', t => {
+    const { g, events, wait, holds } = secondPointerTouch(t, counts);
+    wait(30);
+    g.key(2072, true, true, false, false, false);
+    wait(50);
+    g.mouse(point(300, 200));
+    g.touch([point(210, 200)], false);
+    g.touch([], false);
+    g.key(2072, false, false, false, false, false);
+    wait(500);
+    assert.deepEqual(heard(events), [click, 'key', 'mouseMove', 'key']);
+    assert.deepEqual(events.filter(e => e.kind === 'mouseMove'), [{ kind: 'mouseMove', x: 0.75, y: 0.5 }]);
+    assert.equal(holds.count, 0);
+  });
 }
 
 for (const pad of [true, false]) {
@@ -243,9 +322,8 @@ for (const pad of [true, false]) {
     if (pad) wait(200);
     slide(center, 100, 400);
     g.touch([], false);
-    const move = pad ? 'mouseMoveRel' : 'mouseMove';
-    assert.deepEqual(heard(events).filter(name => name !== 'mouseMove'),
-      ['click1', 'down1', ...(pad ? [move] : []), 'up1']);
+    assert.deepEqual(heard(events),
+      pad ? ['click1', 'down1', 'mouseMove', 'up1'] : ['mouseMove', 'click1', 'mouseMove', 'down1', 'mouseMove', 'up1']);
     const buttons = events.filter(e => e.kind === 'mouseButton');
     assert.deepEqual(buttons.map(e => e.modifiers), [['alt'], ['alt'], undefined]);
     assert.ok(buttons[2].x > buttons[1].x);
@@ -308,8 +386,7 @@ for (const pad of [true, false]) {
       wait(60);
       g.press('left', false);
       wait(500);
-      const move = pad ? 'mouseMoveRel' : 'mouseMove';
-      assert.deepEqual(heard(events), counts ? ['down1', 'up1', move, 'down1', 'up1'] : ['click', move, 'click']);
+      assert.deepEqual(heard(events), counts ? ['down1', 'up1', 'mouseMove', 'down1', 'up1'] : ['click', 'mouseMove', 'click']);
       const [first, second] = events.filter(e => e.action === (counts ? 'down' : 'click'));
       assert.equal(first.x, 0.5);
       assert.ok(second.x > 0.55);
@@ -329,13 +406,14 @@ test('a slide counts from where the finger came down, and a slip is still a tap'
   // Slow enough for the pointer to go as far as the slowest gain takes it, from the first bit on.
   const reach = length => {
     events.length = 0;
+    const startX = g.viewport.cursorX;
     g.touch([center], true);
     slide(center, length, 50);
     g.touch([], false);
-    return events.reduce((sum, e) => sum + e.dx, 0);
+    return events.at(-1).x - startX;
   };
   const short = reach(20);
-  assert.ok(short > 20 * 0.72 / 400 * 1920);
+  assert.ok(short > 20 * 0.72 / 400);
   assert.ok(Math.abs(reach(40) / short - 2) < 0.02);
 });
 
@@ -343,6 +421,8 @@ test('touches that come unevenly take the pointer as far as even ones', t => {
   // One finger at one speed, told of after these times.
   const reach = (speed, times) => {
     const { g, events, wait } = setup(t);
+    g.layout(800, 400, 1920, 1080);
+    g.remote(0, 0.5);
     g.touch([point(20, 200)], true);
     let time = 0;
     for (let i = 0; speed * time < 240000; i++) {
@@ -352,7 +432,7 @@ test('touches that come unevenly take the pointer as far as even ones', t => {
     }
     g.touch([], false);
     t.mock.timers.reset();
-    return events.reduce((sum, e) => sum + e.dx, 0) / time / speed;
+    return events.at(-1).x / time / speed;
   };
   for (const speed of [100, 200, 400, 800]) {
     const even = reach(speed, [16]);
@@ -364,20 +444,22 @@ test('touches that come unevenly take the pointer as far as even ones', t => {
 });
 
 test('the pointer speed multiplies how far a finger takes the pointer in pointer mode only', t => {
-  const { g, events, slide } = setup(t);
+  const { g, events, wait, slide } = setup(t);
   const reach = speed => {
+    wait(200);
+    g.remote(0.1, 0.5);
     events.length = 0;
     g.speed = speed;
     g.touch([center], true);
     slide(center, 80, 300);
     g.touch([], false);
-    return events.reduce((sum, e) => sum + (e.dx ?? 0), 0);
+    return events.at(-1).x - 0.1;
   };
   const usual = reach(1);
   assert.ok(Math.abs(reach(0.5) / usual - 0.5) < 1e-9);
   assert.ok(Math.abs(reach(2) / usual - 2) < 1e-9);
   g.mode(false, true, false);
-  assert.equal(reach(2), 0);
+  reach(2);
   assert.equal(events.at(-1).x, 0.7);
 });
 
@@ -425,8 +507,7 @@ for (const pad of [true, false]) {
     g.touch([], false);
     wait(500);
     assert.equal(g.dragging, true);
-    const move = pad ? 'mouseMoveRel' : 'mouseMove';
-    assert.deepEqual(names(events), ['down', move, move]);
+    assert.deepEqual(names(events), ['down', 'mouseMove', 'mouseMove']);
     assert.equal(events[0].x, 0.5);
     if (!pad) assert.deepEqual(events.slice(1).map(e => +e.x.toFixed(3)), [0.6, 0.7]);
     g.press('left', false);
@@ -519,7 +600,7 @@ test('the on-screen left button clicks once, twice as a double click, and holds 
   g.press('left', false);
   g.touch([], false);
   wait(500);
-  assert.deepEqual(names(events), ['click', 'down', 'mouseMoveRel', 'up']);
+  assert.deepEqual(names(events), ['click', 'down', 'mouseMove', 'up']);
 });
 
 for (const pad of [true, false]) {
@@ -624,8 +705,10 @@ test('trackpad accelerates and follows edges', t => {
   g.touch([point(350, 200)], false);
   g.touch([], false);
   wait(500);
-  assert.deepEqual(names(events), ['mouseMoveRel']);
-  assert.ok(events[0].dx > 150 / 400 / 2 * 1920 * 2);
+  assert.deepEqual(names(events), ['mouseMove']);
+  assert.ok(events[0].x > 0.5 + 150 / 400 / 2 * 2);
+  assert.equal(events[0].x, g.viewport.cursorX);
+  assert.equal(events[0].y, g.viewport.cursorY);
   assert.ok(g.viewport.panX > 0.5);
   assert.ok(g.cursor().x <= 400);
 });
@@ -743,6 +826,59 @@ test('a zoomed picture fills the screen, and each of its edges can be moved clea
   assert.equal(Math.round(g.cursor().y), 40);
   g.remote(0.5, 1);
   assert.equal(Math.round(g.cursor().y), 340);
+});
+
+test('desktop view keeps the window center across 4K to 1080p and rotation, ignoring keyboard lift', t => {
+  const { g } = setup(t);
+  g.layout(1024, 768, 3840, 2160, { x: 0, y: 0, width: 1024, height: 576 });
+  g.pinch(point(704, 360), 3);
+  const before = g.zoomed();
+  g.raise(200);
+  assert.ok(g.lift > 0);
+  const view = g.view();
+  assert.equal(view.zoom, 3);
+  assert.ok(Math.abs(view.x - (512 - before.x) / before.width) < 1e-9);
+  assert.ok(Math.abs(view.y - (384 - before.y) / before.height) < 1e-9);
+  g.lift = 0;
+  for (const [width, height, videoWidth, videoHeight, free] of [
+    [800, 450, 1920, 1080],
+    [600, 800, 1024, 768, { x: 0, y: 0, width: 540, height: 800 }],
+  ]) {
+    g.reset();
+    g.layout(width, height, videoWidth, videoHeight, free);
+    g.restore(view);
+    const picture = g.zoomed();
+    assert.equal(g.viewport.zoom, 3);
+    assert.ok(Math.abs((width / 2 - picture.x) / picture.width - view.x) < 1e-9);
+    assert.ok(Math.abs((height / 2 - picture.y) / picture.height - view.y) < 1e-9);
+  }
+});
+
+test('desktop view clamps to the new frame and manual reset returns to the whole screen', t => {
+  const { g } = setup(t);
+  g.layout(400, 800, 1920, 1080);
+  g.restore({ zoom: 2, x: 0.75, y: 0.75 });
+  assert.deepEqual(g.zoomed(), { x: -400, y: 175, width: 800, height: 450 });
+  g.reset();
+  assert.deepEqual(g.view(), { zoom: 1, x: 0.5, y: 0.5 });
+  assert.deepEqual(g.zoomed(), g.picture);
+});
+
+test('desktop view ignores initial cursor panning and follows the cursor again after a slide', t => {
+  const { g, wait, slide } = setup(t);
+  g.layout(400, 400, 400, 400);
+  g.restore({ zoom: 3, x: 0.75, y: 0.75 });
+  const before = g.zoomed();
+  g.remote(0.1, 0.1);
+  wait(1300);
+  assert.deepEqual(g.zoomed(), before);
+  g.touch([center], true);
+  slide(center, 60, 300);
+  g.touch([], false);
+  wait(1300);
+  g.remote(0, 0);
+  assert.ok(g.cursor());
+  assert.ok(g.viewport.panX < 0.25 && g.viewport.panY < 0.25);
 });
 
 test('turning the phone keeps the pointer of a zoomed picture in sight', t => {
@@ -908,4 +1044,210 @@ test('direct taps land under the finger before and after the phone turns', t => 
     wait(330);
     assert.deepEqual(events.at(-1), { kind: 'mouseButton', action: 'click', button: 'left', x: 0.25, y: 0.25 });
   }
+});
+
+test('pointer mode sends identical normalized positions regardless of video resolution across drag, zoom, display switch and rotation', t => {
+  const run = (videoWidth, videoHeight) => {
+    const { g, events, tap, wait, slide } = setup(t);
+    g.screenWidth = 1920;
+    g.layout(400, 800, videoWidth, videoHeight);
+    g.remote(0.25, 0.4);
+    events.length = 0;
+
+    // Plain slide.
+    g.touch([center], true);
+    slide(center, 80, 300);
+    g.touch([], false);
+    const afterSlide = { x: g.viewport.cursorX, y: g.viewport.cursorY };
+
+    // Double-tap drag.
+    tap(center);
+    wait(100);
+    g.touch([center], true);
+    wait(200);
+    slide(center, 60, 200);
+    g.touch([], false);
+    const afterDoubleTapDrag = { x: g.viewport.cursorX, y: g.viewport.cursorY };
+
+    // Hold on-screen button drag.
+    g.mode(true, true, false, true, false);
+    g.press('left', true);
+    g.touch([point(100, 400)], true);
+    slide(point(100, 400), 50, 200);
+    g.touch([], false);
+    g.press('left', false);
+    const afterButtonDrag = { x: g.viewport.cursorX, y: g.viewport.cursorY };
+
+    // Zoomed slide with edge-follow pan.
+    g.pinch(point(200, 400), 2);
+    g.touch([point(100, 400)], true);
+    slide(point(100, 400), 160, 400);
+    g.touch([], false);
+    const afterZoomEdge = { x: g.viewport.cursorX, y: g.viewport.cursorY, panX: g.viewport.panX };
+
+    // Display switch (reset + new resolution) then slide.
+    g.reset();
+    g.layout(400, 800, videoWidth, videoHeight);
+    g.touch([point(200, 400)], true);
+    slide(point(200, 400), 60, 250);
+    g.touch([], false);
+    const afterSwitch = { x: g.viewport.cursorX, y: g.viewport.cursorY };
+
+    // Screen rotation then slide.
+    g.layout(800, 400, videoWidth, videoHeight);
+    g.touch([point(300, 200)], true);
+    slide(point(300, 200), 100, 250);
+    g.touch([], false);
+    const afterRotate = { x: g.viewport.cursorX, y: g.viewport.cursorY };
+
+    wait(500);
+    t.mock.timers.reset();
+    return {
+      events,
+      afterSlide,
+      afterDoubleTapDrag,
+      afterButtonDrag,
+      afterZoomEdge,
+      afterSwitch,
+      afterRotate,
+    };
+  };
+
+  const full = run(1920, 1080);
+  const half = run(960, 540);
+  const third = run(640, 360);
+
+  assert.equal(full.events.some(e => e.kind === 'mouseMoveRel'), false);
+  const moves = full.events.filter(e => e.kind === 'mouseMove');
+  assert.ok(moves.length > 0);
+  assert.deepEqual(half.events, full.events);
+  assert.deepEqual(third.events, full.events);
+  assert.ok(full.afterZoomEdge.panX > 0.5);
+  assert.equal(moves.at(-1).x, full.afterRotate.x);
+  assert.equal(moves.at(-1).y, full.afterRotate.y);
+});
+
+test('pointer mode delivers the pointer position before pressing down to drag', t => {
+  for (const counts of [true, false]) {
+    const { g, events, wait, slide } = setup(t, true, counts);
+    g.mode(true, true, false, true, counts);
+    g.remote(0.2, 0.3);
+    events.length = 0;
+
+    // Move within the join window, then press the left button to drag from the new position.
+    g.touch([center], true);
+    wait(16);
+    g.touch([point(240, 200)], false);
+    g.press('left', true);
+    slide(point(240, 200), 60, 250);
+    g.touch([], false);
+    g.press('left', false);
+    wait(500);
+
+    const firstMoveIndex = events.findIndex(e => e.kind === 'mouseMove');
+    const downIndex = events.findIndex(e => e.kind === 'mouseButton' && e.action === 'down');
+    const upIndex = events.findIndex(e => e.kind === 'mouseButton' && e.action === 'up');
+    assert.ok(firstMoveIndex >= 0 && downIndex > firstMoveIndex && upIndex > downIndex);
+    assert.equal(events[firstMoveIndex].x, events[downIndex].x);
+    assert.equal(events[firstMoveIndex].y, events[downIndex].y);
+    assert.ok(events[downIndex].x > 0.2);
+    assert.equal(events[upIndex].x, g.viewport.cursorX);
+    assert.equal(events[upIndex].y, g.viewport.cursorY);
+    t.mock.timers.reset();
+  }
+});
+
+test('external mouse carries matching click counts for consecutive presses on a counting host', t => {
+  const { g, events, keys, wait } = setup(t, true, true);
+  const clickAt = (p, button = 'left', hold = 40) => {
+    g.mouse(p, button, true);
+    wait(hold);
+    g.mouse(p, button, false);
+  };
+  const buttonEvents = () => events.filter(e => e.kind === 'mouseButton');
+
+  // Double-click and triple-click within 500 ms and 4 vp, with small jitter and moves in between.
+  keys.tap('meta', 0);
+  clickAt(point(200, 200));
+  wait(120);
+  g.mouse(point(202, 201));
+  clickAt(point(203, 202)); // distance = hypot(3, 2) ~= 3.6 <= 4
+  wait(120);
+  clickAt(point(204, 200)); // distance = 4 <= 4
+  assert.deepEqual(
+    buttonEvents().map(e => [e.button, e.action, e.clicks, e.modifiers]),
+    [
+      ['left', 'down', 1, ['meta']],
+      ['left', 'up', 1, undefined],
+      ['left', 'down', 2, ['meta']],
+      ['left', 'up', 2, undefined],
+      ['left', 'down', 3, ['meta']],
+      ['left', 'up', 3, undefined],
+    ],
+  );
+
+  // Over 500 ms resets to 1.
+  events.length = 0;
+  wait(501);
+  clickAt(point(200, 200));
+  assert.deepEqual(buttonEvents().map(e => [e.action, e.clicks]), [['down', 1], ['up', 1]]);
+
+  // Over 4 vp away resets to 1.
+  events.length = 0;
+  wait(100);
+  clickAt(point(205, 200));
+  assert.deepEqual(buttonEvents().map(e => [e.action, e.clicks]), [['down', 1], ['up', 1]]);
+
+  // Different button resets the row, and right button counts its own consecutive clicks.
+  events.length = 0;
+  wait(100);
+  clickAt(point(205, 200), 'right');
+  wait(100);
+  clickAt(point(205, 200), 'right');
+  wait(100);
+  clickAt(point(205, 200), 'left');
+  assert.deepEqual(
+    buttonEvents().map(e => [e.button, e.action, e.clicks]),
+    [
+      ['right', 'down', 1],
+      ['right', 'up', 1],
+      ['right', 'down', 2],
+      ['right', 'up', 2],
+      ['left', 'down', 1],
+      ['left', 'up', 1],
+    ],
+  );
+
+  // Drag keeps the same count on down and release (even out of bounds) and caps rapid clicks at 9.
+  events.length = 0;
+  wait(100);
+  g.mouse(point(205, 200), 'left', true);
+  g.mouse(point(260, 200));
+  g.mouse(point(420, 200), 'left', false);
+  assert.deepEqual(buttonEvents().map(e => [e.action, e.clicks]), [['down', 2], ['up', 2]]);
+
+  events.length = 0;
+  g.wheel(point(200, 200), 0, 10);
+  for (let i = 1; i <= 11; i++) {
+    clickAt(point(200, 200), 'left', 10);
+    wait(10);
+  }
+  const downs = buttonEvents().filter(e => e.action === 'down').map(e => e.clicks);
+  const ups = buttonEvents().filter(e => e.action === 'up').map(e => e.clicks);
+  assert.deepEqual(downs, [1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9]);
+  assert.deepEqual(ups, downs);
+});
+
+test('external mouse omits click counts when the host does not count clicks', t => {
+  const { g, events, wait } = setup(t, true, false);
+  g.mouse(center, 'left', true);
+  wait(30);
+  g.mouse(center, 'left', false);
+  wait(100);
+  g.mouse(center, 'left', true);
+  wait(30);
+  g.mouse(center, 'left', false);
+  const buttons = events.filter(e => e.kind === 'mouseButton');
+  assert.deepEqual(buttons.map(e => e.action), ['down', 'up', 'down', 'up', 'doubleClick']);
+  assert.ok(buttons.every(e => e.clicks === undefined));
 });

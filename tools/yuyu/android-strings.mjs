@@ -35,6 +35,7 @@ import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-s
 import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
 import { SETTINGS_EXTRA_TEXT } from './android-settings-strings.mjs'
 import { PLAN_ENGLISH, PLAN_TEXT } from './android-plan-strings.mjs'
+import { DESKTOP_PICTURE_TEXT, OLD_PICTURE_KEYS } from './android-remote-desktop-strings.mjs'
 import { TEAM_EXTRA_TEXT, TEAM_OVERRIDES } from './android-team-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
@@ -205,11 +206,6 @@ const ANDROID_MAC_PERMISSION_TEXT = [
   ['Mac screen permission', MAC_SCREEN.en, MAC_SCREEN.zh],
   ['Accessibility permission', MAC_CONTROL.en, MAC_CONTROL.zh],
   ['Screen recording permission', MAC_SCREEN.en, MAC_SCREEN.zh],
-  [
-    'Screen Recording or Accessibility permission was revoked on the computer.',
-    'Permission to record the screen or control the computer was revoked.',
-    '电脑上的录屏或控制电脑权限已被撤销。',
-  ],
 ]
 
 /** YuyuStrings.kt with Yuyu Code in its tables, and how many strings that changed. */
@@ -228,6 +224,9 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['Project access: %@ (existing computer grant)', '项目生效权限：%@（沿用整机授权）'],
+    ['Project access: %@ (existing path grant)', '项目生效权限：%@（沿用已有路径授权）'],
+    ['Project access: %@ (selected level)', '项目生效权限：%@（按所选档位）'],
     ['Archived · %lld', '已归档 · %lld'],
     ['Could not update item', '未能更新此项'],
     ['Failed to send', '发送失败'],
@@ -240,6 +239,10 @@ function brandTable(source) {
     ['Quiet projects · %lld', '没有动静的项目 · %lld'],
     ['Quiet sessions', '没有动静的会话'],
     ['Refresh overview', '刷新总览'],
+    ['Answer together…', '一起回答…'],
+    ['Allowed %lld', '允许了 %lld 件'],
+    ['Denied %lld', '拒绝了 %lld 件'],
+    ['%lld already handled', '%lld 件已经处理过'],
     ['Remove from inbox', '从收件箱移除'],
     ['Removed from inbox', '已从收件箱移除'],
     ['Reopened in inbox', '已在收件箱重新打开'],
@@ -266,6 +269,8 @@ function brandTable(source) {
       '没能读写批注发送记录，请稍后重试。',
     ],
     ['The computer hasn’t replied. The link didn’t open.', '电脑还没回话，链接没打开'],
+    ['The connection changed. Try again.', '连接已变化，请重试。'],
+    ['The file changed during download. Try again.', '文件在下载时被改动，请重试。'],
     [
       'This removes all imported history on %@ for this agent and other instances sharing its logs, then reads the logs again. Entries missing from the logs cannot be recovered.',
       '将清除 %@ 上这个智能体和共用这份日志的其他实例在所有日期的已导入记录，再重新读取日志。原始日志中已不存在的记录无法恢复。',
@@ -287,7 +292,13 @@ function brandTable(source) {
       '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
     ],
     ['Account limits', '账号额度'],
+    ['Choose a computer', '请选择电脑'],
     ['This account is unavailable. Choose another account.', '此账号不可用，请重新选择账号。'],
+    [
+      'The permission mode you chose is unavailable. Choose again.',
+      '你选的权限现在用不了，请重新选择',
+    ],
+    ['No permission modes are available right now.', '暂时没有可选的权限档位'],
     ['Viewing %@', '正在查看 %@'],
     ['New session default', '新会话默认'],
     ['Set as default for new sessions', '设为新会话默认'],
@@ -786,8 +797,7 @@ function brandTable(source) {
     ['Could not prepare session', '无法准备会话'],
     ["Can't run", '无法运行'],
     ['The turn failed', '本轮对话失败'],
-    ['Host display is asleep and could not be woken.', '电脑显示器处于休眠状态，无法唤醒。'],
-    ['No active display is available on the host computer.', '电脑上没有可用的活动显示器。'],
+    ...DESKTOP_PICTURE_TEXT,
     [
       'Turn on Remote Desktop in Settings › Remote access on %@. Remote devices cannot enable it.',
       '请在 %@ 的“设置 › 远程访问”中开启远程桌面。远程设备无法代为开启。',
@@ -833,6 +843,7 @@ function brandTable(source) {
       '本 %@ 优先使用官方中继，不可用时自动切换至备用路线。',
     ],
     // Cross-platform Chinese wording aligned with ios-strings.json.
+    ['Only the first %lld of %lld items are shown.', '只显示前 %lld 项，共 %lld 项。'],
     ['As kettu:%@', '作为 yuyu:%@'],
     [
       "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
@@ -862,6 +873,10 @@ function brandTable(source) {
       '对话不会搬过去，会从 %@ 上永久删除。',
     ],
     ['Keys not confirmed', '密钥待确认'],
+    [
+      'The server settings changed. Reopen the form and check the fields.',
+      '服务器设置已变更，请重新打开表单核对字段。',
+    ],
     [
       'The key destination changed. Check it before saving again.',
       '密钥去处已变，请核对后再保存。',
@@ -1162,6 +1177,7 @@ function brandTable(source) {
     ['Controls (remote desktop)', '操作'],
     ['Touch (remote desktop)', '屏幕触控'],
     ['Pointer (remote desktop)', '鼠标指针'],
+    ['Quality (remote desktop)', '画质'],
     ['Hide keyboard (remote desktop)', '收起'],
     ['View only', '仅观看'],
     ['Privacy screen', '隐私屏'],
@@ -1171,6 +1187,16 @@ function brandTable(source) {
       '没能盖住 %@ 的屏幕，旁边的人还看得到。',
     ],
     ['Voice input', '语音输入'],
+    ["This computer can't share its sound", '那台电脑还听不了声音'],
+    [
+      "Allow audio recording in that computer's system settings",
+      '那台电脑还没允许录制声音，在它的系统设置里打开',
+    ],
+    ['The sound stopped. Tap to try again', '声音断了，再点一次试试'],
+    ['Transferring image · %lld%%', '正在送图片 · %lld%%'],
+    ['Couldn’t paste the image.', '这张图没贴成'],
+    ['This image is too large to transfer.', '这张图太大，没有带过去'],
+    ['The image is on the other computer’s clipboard.', '图已经在那边的剪贴板里了'],
     ['Switch display', '换显示器'],
     ['Switch node', '切换节点'],
     ['%@ · In use', '%@ · 使用中'],
@@ -1433,6 +1459,10 @@ function brandTable(source) {
     ['Run started', '已触发运行'],
     ['Could not start run', '启动运行失败'],
     ['%@ (copy)', '%@（副本）'],
+    [
+      'The original Bot was deleted, so the agent you choose here will run the copy.',
+      '原来的 Bot 已删除，副本由这里选的智能体来跑。',
+    ],
     ['The change wasn’t saved.', '修改未保存。'],
     ['Current value on the computer', '电脑上的当前内容'],
     ['Ask %@ to fix it', '让 %@ 修复'],
@@ -1699,6 +1729,7 @@ function brandTable(source) {
     ...STALE_DEVICE_KEYS,
     ...STALE_ROUTINE_KEYS,
     ...OLD_HEATMAP_GRAY_KEYS,
+    ...OLD_PICTURE_KEYS,
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
     'Direct chats start at this default permission level; dispatched project work stays within Access.',
     'New chats of your own start at this level. Project work never goes beyond what you granted.',
@@ -1762,6 +1793,7 @@ function brandTable(source) {
     ['Controls (remote desktop)', 'Controls'],
     ['Touch (remote desktop)', 'Touch'],
     ['Pointer (remote desktop)', 'Pointer'],
+    ['Quality (remote desktop)', 'Quality'],
     ['Hide keyboard (remote desktop)', 'Hide keyboard'],
     ['Waiting for you (sync)', 'Waiting for you'],
     ['Allow (pairing)', 'Allow'],

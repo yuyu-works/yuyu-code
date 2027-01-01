@@ -391,9 +391,9 @@ fileprivate final class TypingTextField: UITextField, UITextFieldDelegate, Remot
   }
 
   override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    let rest = forward(presses, .up)
-    stream.releaseKeyboardKeys()
-    if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
+    let cancelled = presses.compactMap { $0.key.map { Int($0.keyCode.rawValue) } }
+    stream.releaseKeyboardKeys(cancelled: Set(cancelled))
+    super.pressesCancelled(presses, with: event)
   }
 
   /// Sends the keys that type nothing, and shortcuts. Returns the ones that are left to the field.

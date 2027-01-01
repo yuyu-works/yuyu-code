@@ -7,6 +7,7 @@ import {
 import { PROMPT_BYTES } from '@shared/attachments'
 import { EXTERNAL_BOT_METHODS } from '@shared/external-bots'
 import { CARD_METHODS } from '@shared/market-card-calls'
+import { TEMPLATE_METHODS } from '@shared/market-template-calls'
 import { buildSshRevokeLeaseParams } from '@shared/ssh-vault'
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
@@ -31,10 +32,34 @@ function rejects(run: () => unknown): void {
 }
 
 describe('createValidators', () => {
+  it('requires a workflow id, host file and content hash for workflows.removeBroken', () => {
+    const method = 'workflows.removeBroken'
+    expect(HOST_METHODS).toContain(method)
+    const params = { workflowId: 'notes', file: '/flows/notes.yaml', hash: 'a'.repeat(64) }
+    expect(posix[method](params)).toEqual(params)
+    const win = { ...params, file: 'C:\\flows\\notes.yml' }
+    expect(windows[method](win)).toEqual(win)
+    for (const invalid of [
+      { workflowId: '../notes' },
+      { file: 'notes.yaml' },
+      { file: '' },
+      { hash: '' },
+      { hash: 'z'.repeat(64) },
+    ]) {
+      rejects(() => posix[method]({ ...params, ...invalid }))
+    }
+  })
+
   it('has a validator for every method', () => {
     for (const validators of [posix, windows, posixV1, posixOff]) {
       expect(Object.keys(validators).sort()).toEqual([...HOST_METHODS].sort())
-      for (const method of [...EXTERNAL_BOT_METHODS, ...CARD_METHODS, 'market.people']) {
+      const hidden = [
+        ...EXTERNAL_BOT_METHODS,
+        ...CARD_METHODS,
+        ...TEMPLATE_METHODS,
+        'market.people',
+      ]
+      for (const method of hidden) {
         expect(Object.hasOwn(validators, method)).toBe(false)
       }
     }
@@ -645,6 +670,10 @@ describe('createValidators', () => {
     expect(posix['sessions.sideAccess']({ sessionId: 's', access: 'follow', x: 1 })).toEqual({
       sessionId: 's',
       access: 'follow',
+    })
+    expect(posix['sessions.sideAccess']({ sessionId: 's', access: 'ask' })).toEqual({
+      sessionId: 's',
+      access: 'ask',
     })
     rejects(() => posix['sessions.sideAccess']({ sessionId: 's', access: 'all' }))
     rejects(() => posix['sessions.sideAccess']({ sessionId: 's' }))
@@ -1395,6 +1424,9 @@ describe('createValidators', () => {
 
   it('checks the requests that install an MCP bundle', () => {
     const token = '0b6e3f8a-2c1d-4e5f-9a8b-7c6d5e4f3a2b'
+    const local = { path: '/tmp/echo.mcpb', review: true }
+    expect(posix['market.bundlePrepareLocal'](local)).toEqual(local)
+    rejects(() => posix['market.bundlePrepareLocal']({ ...local, review: 'yes' }))
     expect(posix['market.bundlePrepare']({ id: 'abcdefgh23' })).toEqual({ id: 'abcdefgh23' })
     rejects(() => posix['market.bundlePrepare']({ id: '../x' }))
     expect(posix['market.bundleCommit']({ token, values: { dir: '/a', n_2: '3' } })).toEqual({
@@ -1876,6 +1908,16 @@ describe('createValidators', () => {
     rejects(() => windows['paths.drives']({ letters: ['C', 'D'] }))
     expect(posix['paths.places'](undefined)).toBeUndefined()
     rejects(() => posix['paths.places']({ path: '/mnt/data' }))
+  })
+
+  it('preserves the selected folder in fs.mkdir without requiring it from older clients', () => {
+    const create = posix['fs.mkdir']
+    expect(create({ path: '/tmp/new' })).toEqual({ path: '/tmp/new' })
+    expect(create({ path: '/tmp/new', parent: '/tmp' })).toEqual({
+      path: '/tmp/new',
+      parent: '/tmp',
+    })
+    rejects(() => create({ path: '/tmp/new', parent: 'relative' }))
   })
 
   it('validates paths.mkdir parent path and single folder name on POSIX and Windows', () => {
@@ -2938,6 +2980,7 @@ describe('routine requests', () => {
     expect(create({ ...draft, enabled: false })).toHaveProperty('enabled', false)
     expect(create({ ...draft, enabled: true })).toHaveProperty('enabled', true)
     rejects(() => create({ ...draft, enabled: 'false' }))
+    rejects(() => create({ ...draft, enabled: null }))
   })
 
   it('keeps the sessions of 100 runs unless the draft chooses another of the choices', () => {
@@ -5221,6 +5264,10 @@ describe('memory requests', () => {
       id: 'runs-tests',
       draft,
     })
+    const edit = { scope: project, id: 'runs-tests', draft, expectedFingerprint: 'b'.repeat(64) }
+    expect(posix['memory.save'](edit)).toEqual(edit)
+    rejects(() => posix['memory.save']({ ...edit, expectedFingerprint: 'not-a-digest' }))
+    rejects(() => posix['memory.save']({ ...edit, id: null }))
     rejects(() => posix['memory.save']({ scope: project, id: '../x', draft }))
     rejects(() =>
       posix['memory.save']({ scope: project, id: null, draft: { ...draft, title: ' ' } }),
@@ -6136,6 +6183,15 @@ describe('worktree requests', () => {
     }
   })
 
+  it('requires an exact file and hash to remove a broken workflow', () => {
+    const check = posix['workflows.removeBroken']
+    const params = { workflowId: 'draft', file: '/workflows/draft.yml', hash: 'b'.repeat(64) }
+    expect(check(params)).toEqual(params)
+    rejects(() => check({ ...params, hash: '' }))
+    rejects(() => check({ ...params, file: '' }))
+    rejects(() => check({ ...params, workflowId: '../draft' }))
+  })
+
   it('validates optional permissionMode on tasks.start and workflows.answerSuggestion (#3312)', () => {
     for (const permissionMode of ['inherit', 'ask', 'accept-edits', 'auto', 'full-access']) {
       expect(
@@ -6991,6 +7047,7 @@ describe('worktree requests', () => {
       projectMode: 'selected_projects',
       projectPaths: ['/srv/api'],
       grantRevision: 2,
+      shown: ['grantOutcome'],
     }
     expect(posix['sessions.answerBotTargetAccess'](refreshed)).toEqual(refreshed)
     for (const grantRevision of [0, -1, 1.5, '1', null]) {
@@ -10220,6 +10277,7 @@ describe('static model provider requests', () => {
     const apply = posix['migration.apply']
     expect(
       apply({
+        applyId: 'apply-1',
         plan: {
           schemaVersion: 1,
           migratorVersion: '0.1.0',
@@ -10241,6 +10299,7 @@ describe('static model provider requests', () => {
         },
       }),
     ).toMatchObject({
+      applyId: 'apply-1',
       options: {
         importProjects: true,
         importSessions: true,
@@ -10250,6 +10309,26 @@ describe('static model provider requests', () => {
       },
     })
     rejects(() => apply({ plan: { schemaVersion: 99 }, options: {} }))
+    rejects(() =>
+      apply({
+        applyId: '',
+        plan: {
+          schemaVersion: 1,
+          migratorVersion: '0.1.0',
+          generatedAt: '2026-12-21T00:00:00.000Z',
+          sources: [],
+          projects: [],
+          sessions: [],
+          bots: [],
+          repoInitScripts: [],
+          skipped: [],
+          warnings: [],
+        },
+        options: {},
+      }),
+    )
+    expect(posix['migration.cancelApply']({ applyId: 'apply-1' })).toEqual({ applyId: 'apply-1' })
+    rejects(() => posix['migration.cancelApply']({ applyId: '' }))
   })
 
   it('validates git.amendCommit parameters strictly', () => {

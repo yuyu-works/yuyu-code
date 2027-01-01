@@ -4,6 +4,7 @@
 import { constants, type Dir } from 'node:fs'
 import { access, open, opendir, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import {
@@ -852,11 +853,14 @@ export class UsageManager {
             if (result.error === null) this.pendingFullScan.delete(result.agentId)
           }
         }
+        // An early batch may have notified readers while the last scan still said "not found".
+        const before = this.sources('computer')
         await this.loadStats()
         if (!this.fromComputer || this.stopped) return null
         this.applyResults(outcome.results)
         this.syncWatchers()
         this.publish()
+        if (!isDeepStrictEqual(before, this.sources('computer'))) this.deps.changed()
         return null
       })
       .catch((error: unknown) => {
@@ -1285,9 +1289,7 @@ export class UsageManager {
       agents,
       pricesAsOf: PRICES.asOf,
     }
-    if (!store || this.unavailable) {
-      return empty
-    }
+    if (!store || this.unavailable) return { ...empty, unavailable: true }
     // Filtering and grouping must agree even if a worktree moves during the database read.
     let lookup: ((path: string) => string | null) | undefined
     const projectOf = (folder: string) => {
@@ -1459,7 +1461,7 @@ function mergeProjects(rows: ProjectUsage[]): ProjectUsage[] {
     const key = `${row.agentId}\0${row.project ?? ''}`
     const known = merged.get(key)
     if (known) addUsageParts(known, row)
-    else merged.set(key, { ...row })
+    else merged.set(key, row)
   }
   return [...merged.values()]
 }

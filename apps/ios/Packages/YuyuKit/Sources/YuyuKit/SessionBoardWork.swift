@@ -7,12 +7,14 @@ public struct SessionBoardWork {
   public let boardTasks: [BackgroundTask]
   public let runningTasks: [BackgroundTask]
   public let finishedTasks: [BackgroundTask]
-  public let live: Bool
-  public let refreshing: Bool
+  public enum Status: Sendable { case live, updating, connecting, lost }
+  public let status: Status
+  public var live: Bool { status == .live }
   public let taskCount: Int
   public let agentCount: Int
   public let unnamed: Bool
   public var hasWork: Bool { lastCount > 0 || unnamed }
+  public var hasHiddenRows: Bool { !live && (hasWork || !waitingAgents.isEmpty || !boardTasks.isEmpty) }
   public var lastCount: Int { agentCount + taskCount }
   public var runningCount: Int { live ? lastCount : 0 }
 
@@ -24,11 +26,21 @@ public struct SessionBoardWork {
 
   public init(
     id: String, summaries: [String: SessionSummary], index: HomeTreeIndex,
-    tasks: [BackgroundTask], live: Bool, hasSwarm: Bool = false, swarmMembers: [SwarmMember] = [],
+    tasks: [BackgroundTask], connected: Bool, connecting: Bool = false,
+    loaded: Bool = true, listCached: Bool = false, listGap: Bool = false, sessionCached: Bool = false,
+    retryingSnapshot: Bool = false, sessionMatches: Bool = true,
+    hasSwarm: Bool = false, swarmMembers: [SwarmMember] = [],
     watched: Bool = true, needsRead: Bool = false, awaitingSnapshot: Bool = false
   ) {
-    refreshing = live && (!watched || needsRead || awaitingSnapshot)
-    self.live = !refreshing && live
+    if !connected {
+      status = connecting ? .connecting : .lost
+    } else if !loaded || listCached || listGap || sessionCached || retryingSnapshot || !sessionMatches
+      || !watched || needsRead || awaitingSnapshot
+    {
+      status = .updating
+    } else {
+      status = .live
+    }
     var seen: Set<String> = [id]
     var parents = [id]
     var active: [SessionSummary] = []

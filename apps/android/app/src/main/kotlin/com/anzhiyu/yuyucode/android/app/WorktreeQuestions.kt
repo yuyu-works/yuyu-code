@@ -237,12 +237,12 @@ class WorktreeQuestions(private val hostById: (String) -> HostModel?) {
         )
     }
 
-    /** A worktree an ended task left on disk. [updated] gets the task as it is afterwards. */
+    /** [updated] receives null if the task was deleted while its worktree was being removed. */
     fun askAboutTask(
         host: HostModel,
         task: TaskView,
         kept: TaskKeptWorktree,
-        updated: (TaskView) -> Unit,
+        updated: (TaskView?) -> Unit,
         done: (String?) -> Unit,
     ) {
         ask(
@@ -256,8 +256,11 @@ class WorktreeQuestions(private val hostById: (String) -> HostModel?) {
                     blocksLoose = true,
                     inspect = { host.client.inspectTaskWorktree(task.id, kept.lane) },
                     remove = { shown ->
+                        val listed = task.id in host.tasksById()
                         val result = host.client.removeTaskWorktree(task.id, kept.lane, shown)
-                        updated(result.task)
+                        val gone = listed && task.id !in host.tasksById()
+                        if (result.taskRemoved && !gone) host.applyTaskRemoval(task.id)
+                        updated(if (result.taskRemoved || gone) null else result.task)
                         val left = result.kept.orEmpty()
                         if (left.isEmpty()) host.endTerminals(kept.path)
                         WorktreeRemoved(

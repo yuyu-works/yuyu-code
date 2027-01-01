@@ -8,7 +8,10 @@ import type { MarketplaceTab } from '@renderer/stores/view'
 /** Where a need sits in "What happens after you install". */
 
 /** Back link label reflecting the rail page the user came from. */
-export function backLabelForTab(tab: MarketplaceTab, t: TFunction<'marketplace'>): string {
+export function backLabelForTab(
+  tab: MarketplaceTab | 'cards',
+  t: TFunction<'marketplace'>,
+): string {
   switch (tab) {
     case 'plugins':
       return t('page.tabs.plugins')

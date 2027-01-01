@@ -30,9 +30,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,7 +51,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.anzhiyu.yuyucode.android.app.serverCacheDir
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -75,14 +81,15 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.settings.formatByteSize
 import com.anzhiyu.yuyucode.android.ui.settings.formatPlanStorage
 import com.anzhiyu.yuyucode.android.ui.common.writeExportFileSafely
+import com.anzhiyu.yuyucode.kit.client.HostDirectoryRead
 import com.anzhiyu.yuyucode.kit.client.RemoteDownloadCache
+import com.anzhiyu.yuyucode.kit.client.RemoteFileChangedException
 import com.anzhiyu.yuyucode.kit.client.archiveFiles
 import com.anzhiyu.yuyucode.kit.client.downloadFileToDir
 import com.anzhiyu.yuyucode.kit.client.fsDelete
-import com.anzhiyu.yuyucode.kit.client.fsListDir
 import com.anzhiyu.yuyucode.kit.client.fsMkdir
 import com.anzhiyu.yuyucode.kit.client.fsRead
-import com.anzhiyu.yuyucode.kit.client.fsRoots
+import com.anzhiyu.yuyucode.kit.client.readHostDirectory
 import com.anzhiyu.yuyucode.kit.client.requestSyncKeyHandoff
 import com.anzhiyu.yuyucode.kit.client.setSyncAutoTrustHandoff
 import com.anzhiyu.yuyucode.kit.client.setSyncBackend
@@ -91,12 +98,12 @@ import com.anzhiyu.yuyucode.kit.client.setSyncEnabled
 import com.anzhiyu.yuyucode.kit.client.setSyncRequireExecutableGate
 import com.anzhiyu.yuyucode.kit.client.syncNow
 import com.anzhiyu.yuyucode.kit.client.syncStatus
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.FileContent
 import com.anzhiyu.yuyucode.kit.model.HostAdminEvent
 import com.anzhiyu.yuyucode.kit.model.HostConfigSyncState
+import com.anzhiyu.yuyucode.kit.model.HostFolderPath
 import com.anzhiyu.yuyucode.kit.model.HostFsEntry
-import com.anzhiyu.yuyucode.kit.model.HostFsListDirResult
-import com.anzhiyu.yuyucode.kit.model.HostFsRoot
 import java.io.File
 import java.util.UUID
 
@@ -160,53 +167,173 @@ internal suspend fun shareArchiveBytes(
     shareOrOpenExportedFile(context, outFile, mimeType = "application/zip", preferOpen = false)
 }
 
+internal data class NewFolderTarget(val hostId: String, val path: String) {
+    fun available(currentHostId: String, directory: HostDirectoryRead, ready: Boolean): Boolean =
+        ready && hostId == currentHostId && directory.listing?.path == path
+}
+
+/** What was asked for from the directory page: [open] the item or share it. */
+internal data class HostFileDownload(val path: String, val open: Boolean)
+
+/** One directory visit owns its work and the action, if any, attached to its current error. */
+internal class HostFileActions(
+    private val scope: CoroutineScope,
+    /** Kept by the page, because a new connection starts a new visit that offers it again. */
+    private val unfinished: MutableState<HostFileDownload?> = mutableStateOf(null),
+    private val current: () -> Boolean,
+) {
+    class Issue(val text: String, val file: HostFileDownload? = null, val retry: (suspend () -> Unit)? = null)
+
+    var busy by mutableStateOf(false)
+        private set
+    var issue by mutableStateOf<Issue?>(null)
+        private set
+
+    fun active() = scope.isActive && current()
+    fun clear() {
+        issue = null
+        unfinished.value = null
+    }
+
+    fun retry(shown: Issue): Job? {
+        if (shown !== issue) return null
+        return perform(download = true, file = shown.file, action = shown.retry ?: return null)
+    }
+
+    /** Once the folder is here again, says that the last connection cut a download short. */
+    fun offerUnfinished(fetch: suspend (HostFileDownload) -> Unit) {
+        val file = unfinished.value ?: return
+        issue = Issue(YuyuStrings.t("The connection dropped, so the download didn’t finish."), file) { fetch(file) }
+    }
+
+    fun perform(
+        download: Boolean = false,
+        fallback: String? = null,
+        file: HostFileDownload? = null,
+        action: suspend () -> Unit,
+    ): Job? {
+        if (busy || !active()) return null
+        busy = true
+        clear()
+        unfinished.value = file
+        return scope.launch {
+            try {
+                if (active()) action()
+                if (active()) unfinished.value = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!active()) return@launch
+                // The request can fail before the computer's state says that it is offline.
+                val lost = (failure as? HostRpcException)?.code.let { it == "offline" || it == "host_restarted" }
+                if (!lost) unfinished.value = null
+                issue = if (download && failure is RemoteFileChangedException) {
+                    Issue(YuyuStrings.t("The file changed during download. Try again."), file, action)
+                } else {
+                    (failure.message ?: fallback)?.let { Issue(it) }
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+}
+
 @Composable
 internal fun HostFileBrowserScreen(
     app: AppModel,
     host: HostModel,
     onBack: () -> Unit,
+    startPath: String? = null,
+    allowArchive: Boolean = true,
 ) {
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
-    var roots by remember { mutableStateOf<List<HostFsRoot>>(emptyList()) }
-    var currentDir by remember { mutableStateOf<HostFsListDirResult?>(null) }
-    var includeHidden by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val epoch = hostUi.onlineEpoch
+    var directory by remember(host, startPath) { mutableStateOf(HostDirectoryRead(startPath)) }
+    var revision by remember(host, startPath) { mutableIntStateOf(0) }
+    var includeHidden by remember(host, startPath) { mutableStateOf(false) }
+    var loading by remember(host, startPath, epoch, revision) { mutableStateOf(epoch != null) }
+    val currentDir = directory.listing.takeUnless { loading || epoch == null }
+    val roots = directory.roots?.roots.orEmpty()
+    val scope = key(host, startPath, epoch, revision) { rememberCoroutineScope() }
+    val unfinished = remember(host, startPath) { mutableStateOf<HostFileDownload?>(null) }
+    val actions = remember(scope) {
+        val visit = revision
+        HostFileActions(scope, unfinished) {
+            revision == visit && epoch != null && host.state.value.onlineEpoch == epoch
+        }
+    }
+    val busy = actions.busy
+    val issue = actions.issue
 
     var viewingTextFile by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var newFolderTarget by remember { mutableStateOf<NewFolderTarget?>(null) }
     var newFolderName by remember { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<HostFsEntry?>(null) }
 
-    suspend fun openDir(path: String) {
-        loading = true
-        error = null
-        runCatching {
-            currentDir = host.client.fsListDir(path, includeHidden = includeHidden)
-        }.onFailure { error = it.message ?: YuyuStrings.t("Could not open folder") }
-        loading = false
+    fun openDir(path: String?) {
+        directory = HostDirectoryRead(path, directory.roots)
+        actions.clear()
+        revision++
     }
 
-    suspend fun loadRoots() {
-        loading = true
-        error = null
-        runCatching {
-            val res = host.client.fsRoots()
-            roots = res.roots
-            val initialPath = res.roots.firstOrNull()?.path ?: res.home.takeIf { it.isNotBlank() }
-            if (initialPath != null && currentDir == null) {
-                currentDir = host.client.fsListDir(initialPath, includeHidden = includeHidden)
+    val directoryError = when {
+        epoch == null -> YuyuStrings.t("This computer is offline.")
+        loading || currentDir != null -> null
+        else -> directory.error?.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Could not open folder")
+    }
+
+    suspend fun fetch(entry: HostFsEntry, preferOpen: Boolean) {
+        if (entry.isDirectory) {
+            val zip = host.client.archiveFiles(paths = listOf(entry.path), filename = "${entry.name}.zip")
+            if (actions.active()) shareArchiveBytes(context, zip.filename, zip.bytes)
+            return
+        }
+        if (preferOpen) {
+            val content = host.client.fsRead(entry.path)
+            if (!actions.active()) return
+            if (content is FileContent.Text) {
+                viewingTextFile = entry.name to content.text
+                return
             }
-        }.onFailure { error = it.message ?: YuyuStrings.t("Host file browsing is not supported by this host.") }
-        loading = false
+        }
+        val (file, _, mime) = host.client.downloadFileToDir(
+            cacheRoot = context.serverCacheDir,
+            path = entry.path,
+            hostId = host.id,
+            expectedSize = entry.size,
+            expectedMtimeMs = entry.mtimeMs,
+        )
+        if (!actions.active()) return
+        if (ApkInstaller.isApkFile(file.name, mime)) {
+            app.apkInstaller.presentDownloadedApk(file = file, displayName = entry.name, mimeType = mime)
+        } else {
+            shareOrOpenExportedFile(context, file, mime, preferOpen = preferOpen)
+        }
     }
 
-    LaunchedEffect(host.id) { loadRoots() }
+    fun download(entry: HostFsEntry, preferOpen: Boolean) {
+        actions.perform(download = !entry.isDirectory, file = HostFileDownload(entry.path, preferOpen)) {
+            fetch(entry, preferOpen)
+        }
+    }
+
+    LaunchedEffect(host, startPath, epoch, revision) {
+        if (epoch == null) return@LaunchedEffect
+        val requested = revision
+        val result = host.client.readHostDirectory(directory.path, includeHidden, directory.roots)
+        directory = result.finishIfCurrent(requested, revision, sameConnection = host.state.value.onlineEpoch == epoch)
+            ?: return@LaunchedEffect
+        loading = false
+        if (directory.listing != null) actions.offerUnfinished { file ->
+            val entry = directory.listing?.entries?.firstOrNull { it.path == file.path }
+                ?: throw HostRpcException("not_found", YuyuStrings.t("File not found on the host."))
+            fetch(entry, file.open)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -216,12 +343,12 @@ internal fun HostFileBrowserScreen(
     ) {
         HostPageTopBar(
             title = if (YuyuStrings.isChinese()) "主机文件" else "Host files",
-            subtitle = currentDir?.path ?: hostUi.name,
-            subtitlePlatform = if (currentDir?.path == null) hostUi.platform else null,
+            subtitle = directory.path ?: hostUi.name,
+            subtitlePlatform = if (directory.path == null) hostUi.platform else null,
             onBack = {
                 val parent = currentDir?.parent
                 if (parent != null) {
-                    scope.launch { openDir(parent) }
+                    openDir(parent)
                 } else {
                     onBack()
                 }
@@ -236,7 +363,7 @@ internal fun HostFileBrowserScreen(
                             .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
                             .clickable(enabled = !busy && currentDir != null) {
                                 includeHidden = !includeHidden
-                                currentDir?.path?.let { p -> scope.launch { openDir(p) } }
+                                openDir(directory.path)
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -253,8 +380,10 @@ internal fun HostFileBrowserScreen(
                             .background(colors.card)
                             .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
                             .clickable(enabled = !busy && currentDir != null) {
+                                val base = currentDir?.path ?: return@clickable
+                                actions.clear()
                                 newFolderName = ""
-                                showNewFolderDialog = true
+                                newFolderTarget = NewFolderTarget(host.id, base)
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -269,8 +398,28 @@ internal fun HostFileBrowserScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (!error.isNullOrBlank()) {
-                item { HostBanner(text = error!!, tone = "danger") }
+            if (directoryError != null) {
+                item { HostBanner(text = directoryError, tone = "danger") }
+                if (epoch != null) {
+                    item {
+                        TextButton(
+                            onClick = {
+                                // Unlike opening a folder, this keeps the unfinished download.
+                                directory = HostDirectoryRead(directory.path, directory.roots)
+                                revision++
+                            },
+                        ) { Text(YuyuStrings.t("Try again")) }
+                    }
+                }
+            } else if (issue != null) {
+                item {
+                    HostBanner(
+                        text = issue.text,
+                        tone = "danger",
+                        actionLabel = if (issue.retry != null) YuyuStrings.t("Try again") else null,
+                        onAction = { actions.retry(issue) },
+                    )
+                }
             }
 
             if (roots.isNotEmpty()) {
@@ -292,7 +441,7 @@ internal fun HostFileBrowserScreen(
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(if (selected) colors.primaryBg else colors.card)
                                         .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
-                                        .clickable { scope.launch { openDir(root.path) } }
+                                        .clickable { openDir(root.path) }
                                         .padding(horizontal = 10.dp, vertical = 6.dp),
                                 )
                             }
@@ -307,8 +456,8 @@ internal fun HostFileBrowserScreen(
                         DotMatrix(size = 18.dp, color = colors.ink3)
                     }
                 }
-            } else {
-                val entries = currentDir?.entries.orEmpty()
+            } else if (currentDir != null) {
+                val entries = currentDir.entries
                 if (entries.isEmpty()) {
                     item {
                         YuyuCard(modifier = Modifier.fillMaxWidth()) {
@@ -330,36 +479,9 @@ internal fun HostFileBrowserScreen(
                                     .fillMaxWidth()
                                     .clickable(enabled = !busy) {
                                         if (entry.isDirectory) {
-                                            scope.launch { openDir(entry.path) }
+                                            openDir(entry.path)
                                         } else {
-                                            scope.launch {
-                                                busy = true
-                                                error = null
-                                                runCatching {
-                                                    when (val content = host.client.fsRead(entry.path)) {
-                                                        is FileContent.Text -> viewingTextFile = entry.name to content.text
-                                                        else -> {
-                                                            val (file, _, mime) = host.client.downloadFileToDir(
-                                                                cacheRoot = context.serverCacheDir,
-                                                                path = entry.path,
-                                                                hostId = host.id,
-                                                                expectedSize = entry.size,
-                                                                expectedMtimeMs = entry.mtimeMs,
-                                                            )
-                                                            if (ApkInstaller.isApkFile(file.name, mime)) {
-                                                                app.apkInstaller.presentDownloadedApk(
-                                                                    file = file,
-                                                                    displayName = entry.name,
-                                                                    mimeType = mime,
-                                                                )
-                                                            } else {
-                                                                shareOrOpenExportedFile(context, file, mime, preferOpen = true)
-                                                            }
-                                                        }
-                                                    }
-                                                }.onFailure { error = it.message }
-                                                busy = false
-                                            }
+                                            download(entry, preferOpen = true)
                                         }
                                     },
                                 verticalAlignment = Alignment.CenterVertically,
@@ -390,42 +512,12 @@ internal fun HostFileBrowserScreen(
                                         )
                                     }
                                 }
-                                Box(
+                                if (!entry.isDirectory || allowArchive) Box(
                                     modifier = Modifier
                                         .size(32.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable(enabled = !busy) {
-                                            scope.launch {
-                                                busy = true
-                                                error = null
-                                                runCatching {
-                                                    if (entry.isDirectory) {
-                                                        val zip = host.client.archiveFiles(
-                                                            paths = listOf(entry.path),
-                                                            filename = "${entry.name}.zip",
-                                                        )
-                                                        shareArchiveBytes(context, zip.filename, zip.bytes)
-                                                    } else {
-                                                        val (file, _, mime) = host.client.downloadFileToDir(
-                                                            cacheRoot = context.serverCacheDir,
-                                                            path = entry.path,
-                                                            hostId = host.id,
-                                                            expectedSize = entry.size,
-                                                            expectedMtimeMs = entry.mtimeMs,
-                                                        )
-                                                        if (ApkInstaller.isApkFile(file.name, mime)) {
-                                                            app.apkInstaller.presentDownloadedApk(
-                                                                file = file,
-                                                                displayName = entry.name,
-                                                                mimeType = mime,
-                                                            )
-                                                        } else {
-                                                            shareOrOpenExportedFile(context, file, mime, preferOpen = false)
-                                                        }
-                                                    }
-                                                }.onFailure { error = it.message }
-                                                busy = false
-                                            }
+                                            download(entry, preferOpen = false)
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -446,6 +538,20 @@ internal fun HostFileBrowserScreen(
                                 }
                             }
                         }
+                    }
+                }
+                if (currentDir.truncated) {
+                    item {
+                        val total = currentDir.total
+                        Text(
+                            text = if (total != null && total > entries.size) {
+                                YuyuStrings.tf("Only the first %lld of %lld items are shown.", entries.size, total)
+                            } else {
+                                YuyuStrings.tf("Only the first %lld items are shown.", entries.size)
+                            },
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                        )
                     }
                 }
             }
@@ -474,34 +580,54 @@ internal fun HostFileBrowserScreen(
         )
     }
 
-    if (showNewFolderDialog) {
+    newFolderTarget?.let { target ->
+        fun available() = target.available(
+            host.id, directory, ready = !loading && epoch != null && host.state.value.onlineEpoch == epoch,
+        )
+        val sameHost = target.hostId == host.id
+        val validName = HostFolderPath.isValidNewFolderName(newFolderName)
+        val canRetry = sameHost && epoch != null && !loading && !busy && !available()
+        val problem = when {
+            sameHost && directoryError != null -> directoryError
+            !sameHost || canRetry -> YuyuStrings.t("Could not open folder")
+            else -> issue?.text
+        }
         AlertDialog(
-            onDismissRequest = { showNewFolderDialog = false },
+            onDismissRequest = { if (!busy) newFolderTarget = null },
             title = { Text(if (YuyuStrings.isChinese()) "新建文件夹" else "New folder") },
             text = {
-                OutlinedTextField(
-                    value = newFolderName,
-                    onValueChange = { newFolderName = it },
-                    singleLine = true,
-                    placeholder = { Text(if (YuyuStrings.isChinese()) "文件夹名称" else "Folder name") },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = { newFolderName = it },
+                        isError = newFolderName.isNotEmpty() && !validName,
+                        enabled = !busy,
+                        singleLine = true,
+                        placeholder = { Text(if (YuyuStrings.isChinese()) "文件夹名称" else "Folder name") },
+                    )
+                    if (problem != null) {
+                        HostBanner(
+                            text = problem,
+                            actionLabel = if (canRetry) YuyuStrings.t("Try again") else null,
+                            onAction = { openDir(target.path) },
+                        )
+                    } else if (loading) {
+                        Text(YuyuStrings.t("Loading…"))
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
-                    enabled = newFolderName.trim().isNotEmpty() && !busy,
+                    enabled = validName && !busy && available(),
                     onClick = {
-                        val base = currentDir?.path ?: return@TextButton
+                        if (busy || !available() || !HostFolderPath.isValidNewFolderName(newFolderName)) return@TextButton
+                        val base = target.path
                         val name = newFolderName.trim()
-                        showNewFolderDialog = false
-                        scope.launch {
-                            busy = true
-                            runCatching {
-                                val sep = if (base.contains('\\')) '\\' else '/'
-                                val nextPath = base.trimEnd('/', '\\') + sep + name
-                                host.client.fsMkdir(nextPath)
-                                openDir(base)
-                            }.onFailure { error = it.message }
-                            busy = false
+                        actions.perform(fallback = YuyuStrings.t("Couldn't create folder")) {
+                            host.client.fsMkdir(HostFolderPath.join(base, name), base)
+                            if (!actions.active()) return@perform
+                            newFolderTarget = null
+                            openDir(base)
                         }
                     },
                 ) {
@@ -509,7 +635,7 @@ internal fun HostFileBrowserScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showNewFolderDialog = false }) {
+                TextButton(enabled = !busy, onClick = { newFolderTarget = null }) {
                     Text(YuyuStrings.t("Cancel"))
                 }
             },
@@ -530,19 +656,15 @@ internal fun HostFileBrowserScreen(
                     onClick = {
                         val dirPath = currentDir?.path
                         pendingDelete = null
-                        scope.launch {
-                            busy = true
-                            runCatching {
-                                host.client.fsDelete(entry.path, permanently = false)
-                                withContext(Dispatchers.IO) {
-                                    RemoteDownloadCache(context.serverCacheDir).evictLogicalFile(
-                                        hostId = host.id,
-                                        remotePath = entry.path,
-                                    )
-                                }
-                                if (dirPath != null) openDir(dirPath)
-                            }.onFailure { error = it.message }
-                            busy = false
+                        actions.perform {
+                            host.client.fsDelete(entry.path, permanently = false)
+                            withContext(Dispatchers.IO) {
+                                RemoteDownloadCache(context.serverCacheDir).evictLogicalFile(
+                                    hostId = host.id,
+                                    remotePath = entry.path,
+                                )
+                            }
+                            if (actions.active() && dirPath != null) openDir(dirPath)
                         }
                     },
                 ) {

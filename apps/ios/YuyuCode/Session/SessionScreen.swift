@@ -194,13 +194,16 @@ struct SessionScreen: View {
 
   private var isStep: Bool { (summary?.origin ?? model.session?.origin) == .task }
 
+  private var watchRemoteStep: Bool { !isStep && summary?.task == nil }
+
   /// Back to a step's task: back down the stack when its page is right under this one.
-  private func openTask(_ taskId: String) {
-    let route = AppRoute.task(TaskRef(hostId: model.host.id, taskId: taskId))
+  private func openTask(_ taskId: String, on taskHost: HostModel? = nil) {
+    let hostId = (taskHost ?? model.host).id
+    let route = AppRoute.task(TaskRef(hostId: hostId, taskId: taskId))
     if taskBelow == taskId || (hasBackButton && app.isDirectlyBelowCurrent(route)) {
       dismiss()
     } else {
-      app.open(TaskRef(hostId: model.host.id, taskId: taskId))
+      app.open(TaskRef(hostId: hostId, taskId: taskId))
     }
   }
 
@@ -432,9 +435,9 @@ struct SessionScreen: View {
     let bot = botRef.flatMap { homeHost?.bot($0.botId) }
     let botName = bot?.name ?? botRef?.botName ?? String(localized: "Bot")
     let openChat: (() -> Void)? =
-      if let ref = botRef, let homeHost {
+      if let bot, let homeHost {
         {
-          let target = BotRef(hostId: homeHost.id, botId: ref.botId)
+          let target = BotRef(hostId: homeHost.id, botId: bot.id)
           if hasBackButton, app.isDirectlyBelowCurrent(.bot(target)) {
             dismiss()
           } else {
@@ -636,6 +639,7 @@ struct SessionScreen: View {
         app: app,
         liveSession: liveSession,
         isStep: isStep,
+        watchRemoteStep: watchRemoteStep,
         projectPath: projectPath,
         suggestions: suggestions,
         panelSummary: panelSummary,
@@ -1032,7 +1036,23 @@ struct SessionScreen: View {
               AttachmentTray(attachments: model.attachments)
                 .padding(.horizontal, 16)
             }
-            AwayBar(host: model.host, continueOnAnother: hasOtherOnlineHost ? { open(.delegate) } : nil)
+            VStack(spacing: 0) {
+              if let step, step.isRemote {
+                stepHoldBar
+                  .alert(
+                    "Something went wrong",
+                    isPresented: Binding(
+                      get: { step.task?.actionError != nil },
+                      set: { _ in step.task?.actionError = nil }
+                    )
+                  ) {
+                    Button("OK", role: .cancel) {}
+                  } message: {
+                    Text(step.task?.actionError ?? "")
+                  }
+              }
+              AwayBar(host: model.host, continueOnAnother: hasOtherOnlineHost ? { open(.delegate) } : nil)
+            }
           }
         } else if session.heldOutside == true {
           HeldOutsideBar()
@@ -1063,10 +1083,13 @@ struct SessionScreen: View {
             if !replyingToRequest, let project = model.host.archivedProject(for: summary) {
               ArchivedProjectBar(host: model.host, project: project)
             } else {
-              ComposerArea(
-                model: model, session: session, botContext: botHeader, keyboard: keyboard,
-                isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720,
-                openBoard: { openWorkbench(.board) })
+              VStack(spacing: 0) {
+                stepHoldBar
+                ComposerArea(
+                  model: model, session: session, botContext: botHeader, keyboard: keyboard,
+                  isActiveScreen: isActiveScreen, compactHeight: viewportHeight > 0 && viewportHeight < 720,
+                  openBoard: { openWorkbench(.board) })
+              }
             }
           }
         }
@@ -1247,6 +1270,19 @@ struct SessionScreen: View {
     }
   }
 
+  @ViewBuilder private var stepHoldBar: some View {
+    if let step, step.session === model, let hold = step.hold {
+      let taskHost = step.taskHost
+      StepHoldControls(step: step, shown: hold, generation: taskHost.welcomeGeneration) { id in
+        if let source = taskHost.summary(id) {
+          app.returnToSource(source, on: taskHost)
+        } else {
+          goTo(.session(SessionRef(hostId: taskHost.id, sessionId: id)))
+        }
+      }
+    }
+  }
+
   /// 顶部工作流任务面包屑胶囊：展示所属任务及当前步骤进度，连接状态胶囊显示时由顶栈自动避让。
   @ViewBuilder private var taskCrumb: some View {
     Group {
@@ -1256,7 +1292,7 @@ struct SessionScreen: View {
           step: .init(
             agentId: step.round?.by?.agentId ?? model.session?.agentId, name: step.stepName ?? displayTitle,
             round: step.round?.n)
-        ) { openTask(task.id) }
+        ) { openTask(task.id, on: step.taskHost) }
       }
     }
     .transition(.opacity)
@@ -1304,6 +1340,8 @@ struct SessionScreen: View {
   private func insets(_ item: ConversationItem) -> EdgeInsets {
     let side = threadHorizontalInset
     switch item {
+    case .taskDelivery(let entry) where model.displaysWorkflowCard(entry.taskId):
+      return EdgeInsets()
     case .work: return EdgeInsets(top: 3, leading: side, bottom: 3, trailing: side)
     // The user's own bubble gets more room above and below, so a turn reads apart from the last reply
     // and the bubble does not touch the answer under it.
@@ -2037,8 +2075,8 @@ struct SessionScreen: View {
 
   private func belongs(_ summary: SessionSummary) -> [PopItem] {
     var items: [PopItem] = []
-    if let task = step?.summary {
-      items.append(.row(String(localized: "Open task"), icon: .flowchart) { openTask(task.id) })
+    if let step, let task = step.summary {
+      items.append(.row(String(localized: "Open task"), icon: .flowchart) { openTask(task.id, on: step.taskHost) })
     } else if summary.isBotWork {
       if let ref = summary.bot,
         case let home = app.resolveBotHomeHost(for: ref, on: model.host.id),
@@ -2979,11 +3017,17 @@ private struct SessionKeyboardShortcutsModifier: ViewModifier {
 }
 
 /// Async session subscriptions (devices, reply runs, step info, workflow suggestions, panel summary).
+private enum StepWatchKey: Hashable {
+  case local(ObjectIdentifier)
+  case remote(ObjectIdentifier, taskHost: ObjectIdentifier, taskId: String)
+}
+
 private struct SessionTasksModifier: ViewModifier {
   let model: SessionModel
   let app: AppModel
   let liveSession: String?
   let isStep: Bool
+  let watchRemoteStep: Bool
   let projectPath: String?
   let suggestions: SuggestionCards
   let panelSummary: PanelSummary
@@ -2997,6 +3041,18 @@ private struct SessionTasksModifier: ViewModifier {
   @Binding var step: StepSessionModel?
   @Binding var entered: Bool
   @Binding var planOpen: Bool
+  @State private var remoteMatch: RemoteStepMatch?
+
+  private var stepWatchKey: StepWatchKey? {
+    if isStep { return .local(ObjectIdentifier(model)) }
+    if let remoteMatch, remoteMatch.isFor(sessionHostId: model.host.id, sessionId: model.id),
+      let taskHost = app.host(remoteMatch.taskHostId)
+    {
+      return .remote(
+        ObjectIdentifier(model), taskHost: ObjectIdentifier(taskHost), taskId: remoteMatch.ref.taskId)
+    }
+    return nil
+  }
 
   func body(content: Content) -> some View {
     content
@@ -3022,14 +3078,70 @@ private struct SessionTasksModifier: ViewModifier {
         }
         await model.host.ensureBrowserTabs(for: model.id)
       }
-      .task(id: isStep ? model.id : nil) {
-        guard isStep else {
-          step = nil
+      .task(id: watchRemoteStep ? "\(model.host.id)/\(model.id)" : nil) {
+        guard watchRemoteStep else {
+          if remoteMatch != nil { remoteMatch = nil }
           return
         }
-        let found = StepSessionModel(session: model)
-        step = found
-        await found.start()
+        let sessionHostId = model.host.id
+        let sessionId = model.id
+        let (changes, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        wake.yield(())
+        for await _ in changes {
+          guard !Task.isCancelled else { break }
+          let found: RemoteStepMatch? = withObservationTracking {
+            var best: (taskHostId: String, task: TaskSummary, ref: SessionTaskRef)?
+            for other in app.hosts where other.id != sessionHostId {
+              guard let match = remoteStep(in: other.tasks.values, sessionHostId: sessionHostId, sessionId: sessionId)
+              else { continue }
+              if let current = best {
+                let candidateRunning = match.task.status == .running
+                let currentRunning = current.task.status == .running
+                let wins =
+                  candidateRunning != currentRunning
+                  ? candidateRunning
+                  : match.task.updatedAt > current.task.updatedAt
+                if wins { best = (other.id, match.task, match.ref) }
+              } else {
+                best = (other.id, match.task, match.ref)
+              }
+            }
+            return best.map {
+              RemoteStepMatch(
+                sessionHostId: sessionHostId, sessionId: sessionId, taskHostId: $0.taskHostId, ref: $0.ref)
+            }
+          } onChange: {
+            wake.yield(())
+          }
+          if remoteMatch != found { remoteMatch = found }
+        }
+      }
+      .task(id: stepWatchKey) {
+        switch stepWatchKey {
+        case .local:
+          let found = StepSessionModel(session: model)
+          step = found
+          await found.start()
+        case .remote:
+          guard let remoteMatch, remoteMatch.isFor(sessionHostId: model.host.id, sessionId: model.id),
+            let taskHost = app.host(remoteMatch.taskHostId)
+          else {
+            step = nil
+            return
+          }
+          let found = StepSessionModel(session: model, taskHost: taskHost, ref: remoteMatch.ref)
+          step = found
+          await found.start()
+        case nil:
+          step = nil
+        }
+      }
+      .onChange(of: remoteMatch) { _, next in
+        guard let next, next.isFor(sessionHostId: model.host.id, sessionId: model.id),
+          step?.session === model
+        else { return }
+        step?.updateRemoteRef(next.ref)
       }
       .task(id: drawnLive == model.id && model.callsWorkflow) {
         // Only a thread with a workflow tool's call has cards to read.

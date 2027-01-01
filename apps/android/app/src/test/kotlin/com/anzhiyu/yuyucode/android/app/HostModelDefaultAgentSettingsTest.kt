@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.ui.hosts.formatDefaultAgentSettingLabel
+import com.anzhiyu.yuyucode.android.ui.newsession.newSessionStartingAgentId
 import com.anzhiyu.yuyucode.android.ui.newsession.reconcileNewSessionAgent
 import com.anzhiyu.yuyucode.android.ui.newsession.resolveCrossComputerSwitch
 import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionAgentId
@@ -106,6 +107,70 @@ class HostModelDefaultAgentSettingsTest {
             "agents.options" -> YuyuJson.encodeToJsonElement(emptyList<AgentOptions>())
             "tasks.list" -> YuyuJson.encodeToJsonElement(emptyList<TaskSummary>())
             else -> null
+        }
+    }
+
+    @Test
+    fun `a changed reset policy wins over pending reads and stale selections`() = runBlocking {
+        val initial = """{"atLimit":{},"general":{"continueAfterLimit":true}}"""
+        val updated = """{"atLimit":{"a":{"mode":"stop"}},"general":{"continueAfterLimit":true}}"""
+        val channel = SettingsHostChannel(initial)
+        val host = HostModel(
+            knownHost = testKnownHost("Desk", 0x12),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val shown = requireNotNull(host.state.value.limitPolicy)
+            channel.pending = CompletableDeferred()
+            val write = async(Dispatchers.Unconfined) { host.saveLimitPolicy(shown, "a", true) { true } }
+            channel.emitSettingsChanged(updated)
+            channel.pending?.complete(Unit)
+            assertFalse(write.await())
+            val current = requireNotNull(host.state.value.limitPolicy)
+            assertFalse(current.continuesAfterReset("a"))
+            assertTrue(channel.writes.isEmpty())
+            // A fresh read also detects changes when no event has arrived.
+            assertFalse(host.saveLimitPolicy(current, "a", null) { true })
+            assertEquals(shown, host.state.value.limitPolicy)
+            assertTrue(channel.writes.isEmpty())
+            assertTrue(host.saveLimitPolicy(shown, "a", true) { true })
+            assertEquals(1, channel.writes.size)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `refreshing the same settings or only agent B allows one write to A`() = runBlocking {
+        val initial = """{"atLimit":{},"general":{"continueAfterLimit":true}}"""
+        val changedB = """{"atLimit":{"b":{"mode":"stop"}},"general":{"continueAfterLimit":true}}"""
+        for (refresh in listOf(initial, changedB)) {
+            val channel = SettingsHostChannel(initial)
+            val host = HostModel(
+                knownHost = testKnownHost("Desk", 0x13),
+                channel = channel,
+                deviceCache = null,
+                dispatcher = Dispatchers.Unconfined,
+            )
+            try {
+                val shown = requireNotNull(host.state.value.limitPolicy)
+                channel.pending = CompletableDeferred()
+                val write = async(Dispatchers.Unconfined) { host.saveLimitPolicy(shown, "a", false) { true } }
+                channel.emitSettingsChanged(refresh)
+                channel.pending?.complete(Unit)
+                assertTrue(write.await())
+                assertEquals("settings.update", channel.writes.single().first)
+                assertEquals(
+                    YuyuJson.parseToJsonElement("""{"patch":{"atLimit":{"a":{"mode":"stop"}}}}"""),
+                    channel.writes.single().second,
+                )
+                // A stale receipt cannot undo B's change.
+                assertEquals(refresh == changedB, host.state.value.limitPolicy?.hasRule("b"))
+            } finally {
+                host.stop()
+            }
         }
     }
 
@@ -743,5 +808,211 @@ class HostModelDefaultAgentSettingsTest {
         val legacyAskSetting = resolveDefaultAgentSetting(null, null)
         assertEquals(DefaultAgentSetting.Ask, legacyAskSetting)
         assertEquals("Ask each time", formatDefaultAgentSettingLabel(legacyAskSetting, agents, "Last used", "Ask each time"))
+    }
+
+    @Test
+    fun `new session follows host lastUsedAgent when defaultAgentUnset is last and preserves precedence`() = runBlocking {
+        val a = readyAgent("codex~a", "A").copy(account = AgentAccount("account", "A", id = "login-a"))
+        val b = readyAgent("codex~b", "B", isDefault = false).copy(account = AgentAccount("account", "B", id = "login-b"))
+        val c = readyAgent("codex~c", "C", isDefault = false).copy(account = AgentAccount("account", "C", id = "login-c"))
+        val d = readyAgent("codex~d", "D", isDefault = false).copy(account = AgentAccount("account", "D", id = "login-d"))
+        val agents = listOf(a, b, c, d)
+
+        val channel = SettingsHostChannel(
+            settingsJson = """{"general":{"defaultAgent":null,"defaultAgentUnset":"last","lastUsedAgent":"  codex~b  "},"disabledAgents":[]}""",
+            agents = agents,
+            projects = listOf(Project(path = "/work/app", name = "app", lastOpenedAt = 10.0)),
+        )
+        val host = HostModel(
+            knownHost = testKnownHost("HostOne", 0x41),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val state = host.state.value
+            assertNull(state.defaultAgentId)
+            assertEquals("last", state.defaultAgentUnset)
+            assertEquals("codex~b", state.lastUsedAgentId)
+            assertEquals(DefaultAgentSetting.LastUsed, resolveDefaultAgentSetting(state.defaultAgentId, state.defaultAgentUnset))
+
+            // 1. Initial open and prepare both pick b even though first item / prior local agent is a.
+            val initial = reconcileNewSessionAgent(
+                currentAgentId = a.id,
+                agentNeedsChoice = false,
+                agentUserSelected = false,
+                usableAgents = state.agents.menuAgents(),
+                configuredDefaultAgentId = state.newSessionStartingAgentId(),
+                disabledAgentIds = state.disabledAgentIds,
+            )
+            assertEquals(b.id, initial.agentId)
+            assertFalse(initial.agentUserSelected)
+            val startId = requireNotNull(sessionStartAgent(state, null))
+            assertEquals(b.id, startId)
+            host.client.prepareSession(startId, null)
+            assertEquals("sessions.prepare", channel.writes.last().first)
+            assertEquals(b.id, channel.writes.last().second.getValue("agentId").jsonPrimitive.content)
+
+            // Explicit choice d takes precedence over lastUsedAgent b.
+            val explicitD = reconcileNewSessionAgent(
+                currentAgentId = d.id,
+                agentNeedsChoice = false,
+                agentUserSelected = true,
+                usableAgents = state.agents.menuAgents(),
+                configuredDefaultAgentId = state.newSessionStartingAgentId(),
+                disabledAgentIds = state.disabledAgentIds,
+            )
+            assertEquals(d.id, explicitD.agentId)
+            assertTrue(explicitD.agentUserSelected)
+            assertEquals(d.id, sessionStartAgent(state, d.id, SessionAccountChoice(d)))
+
+            // Fixed default c takes precedence over lastUsedAgent b; explicit d still wins over c.
+            channel.emitSettingsChanged(
+                """{"general":{"defaultAgent":"codex~c","defaultAgentUnset":"last","lastUsedAgent":"codex~b"},"disabledAgents":[]}""",
+            )
+            val pinnedState = host.state.value
+            assertEquals(c.id, pinnedState.defaultAgentId)
+            assertEquals(c.id, pinnedState.newSessionStartingAgentId())
+            assertEquals(c.id, sessionStartAgent(pinnedState, null))
+            assertEquals(d.id, sessionStartAgent(pinnedState, d.id, SessionAccountChoice(d)))
+
+            // Disabled fixed default c does not jump to lastUsedAgent b; falls back to first usable a.
+            channel.emitSettingsChanged(
+                """{"general":{"defaultAgent":"codex~c","defaultAgentUnset":"last","lastUsedAgent":"codex~b"},"disabledAgents":["codex~c"]}""",
+            )
+            assertEquals(a.id, sessionStartAgent(host.state.value, null))
+
+            // 2. Disabled or removed b falls back to first usable a; unavailable explicit choice returns null.
+            channel.emitSettingsChanged(
+                """{"general":{"defaultAgent":null,"defaultAgentUnset":"last","lastUsedAgent":"codex~b"},"disabledAgents":["codex~b"]}""",
+            )
+            assertEquals(a.id, sessionStartAgent(host.state.value, null))
+            val removedB = host.state.value.copy(agents = listOf(a, c, d), disabledAgentIds = emptySet())
+            assertEquals(a.id, sessionStartAgent(removedB, null))
+            val replacedD = host.state.value.copy(
+                agents = listOf(a, b, c, d.copy(account = AgentAccount("account", "D", id = "other-login"))),
+                disabledAgentIds = emptySet(),
+            )
+            assertNull(sessionStartAgent(replacedD, d.id, SessionAccountChoice(d)))
+
+            // 3. Switching to another computer uses the target computer's own lastUsedAgent (never carries host 1's).
+            val hostTwo = HostModel(
+                knownHost = testKnownHost("HostTwo", 0x42),
+                channel = SettingsHostChannel(
+                    settingsJson = """{"general":{"defaultAgent":null,"defaultAgentUnset":"last","lastUsedAgent":"codex~c"},"disabledAgents":[]}""",
+                    agents = agents,
+                    projects = listOf(Project(path = "/srv/app", name = "app", lastOpenedAt = 20.0)),
+                ),
+                deviceCache = null,
+                dispatcher = Dispatchers.Unconfined,
+            )
+            try {
+                val stateTwo = hostTwo.state.value
+                val switched = resolveCrossComputerSwitch(
+                    prevNoProject = false,
+                    prevProjectPath = "/work/app",
+                    prevProjectName = "app",
+                    prevAgentId = b.id,
+                    prevAgentName = "B",
+                    targetHostName = stateTwo.name,
+                    targetProjects = stateTwo.projects,
+                    targetUsableAgents = stateTwo.agents.menuAgents(),
+                    prevAgentExplicit = false,
+                    targetDefaultAgentId = stateTwo.newSessionStartingAgentId(),
+                    targetDisabledAgentIds = stateTwo.disabledAgentIds,
+                    formatProjectMissing = { p, h -> "$p missing on $h" },
+                    formatAgentMissing = { ag, h -> "$ag missing on $h" },
+                )
+                assertEquals(c.id, switched.agentId)
+                assertFalse(switched.agentUserSelected)
+            } finally {
+                hostTwo.stop()
+            }
+
+            // 4. Late-arriving settings update automatic selection, but never overwrite a manual pick.
+            val lateChannel = SettingsHostChannel(
+                settingsJson = """{"general":{"defaultAgent":null,"defaultAgentUnset":"last","lastUsedAgent":"codex~b"},"disabledAgents":[]}""",
+                agents = agents,
+            )
+            lateChannel.pending = CompletableDeferred()
+            val lateHost = HostModel(
+                knownHost = testKnownHost("LateHost", 0x43),
+                channel = lateChannel,
+                deviceCache = null,
+                dispatcher = Dispatchers.Unconfined,
+            )
+            try {
+                assertFalse(lateHost.state.value.settingsReadFinished)
+                assertNull(sessionStartAgent(lateHost.state.value, null))
+                val beforeSettings = reconcileNewSessionAgent(
+                    currentAgentId = null,
+                    agentNeedsChoice = false,
+                    agentUserSelected = false,
+                    usableAgents = lateHost.state.value.agents.menuAgents(),
+                    configuredDefaultAgentId = lateHost.state.value.newSessionStartingAgentId(),
+                    disabledAgentIds = lateHost.state.value.disabledAgentIds,
+                )
+                assertEquals(a.id, beforeSettings.agentId)
+
+                lateChannel.pending!!.complete(Unit)
+                withTimeout(5_000) { lateHost.state.first { it.hostSettingsLoaded } }
+                val afterLateAuto = reconcileNewSessionAgent(
+                    currentAgentId = beforeSettings.agentId,
+                    agentNeedsChoice = false,
+                    agentUserSelected = false,
+                    usableAgents = lateHost.state.value.agents.menuAgents(),
+                    configuredDefaultAgentId = lateHost.state.value.newSessionStartingAgentId(),
+                    disabledAgentIds = lateHost.state.value.disabledAgentIds,
+                )
+                assertEquals(b.id, afterLateAuto.agentId)
+                assertTrue(afterLateAuto.agentChanged)
+
+                val afterLateManual = reconcileNewSessionAgent(
+                    currentAgentId = d.id,
+                    agentNeedsChoice = false,
+                    agentUserSelected = true,
+                    usableAgents = lateHost.state.value.agents.menuAgents(),
+                    configuredDefaultAgentId = lateHost.state.value.newSessionStartingAgentId(),
+                    disabledAgentIds = lateHost.state.value.disabledAgentIds,
+                )
+                assertEquals(d.id, afterLateManual.agentId)
+                assertFalse(afterLateManual.agentChanged)
+                assertTrue(afterLateManual.agentUserSelected)
+
+                // Reconnecting clears cached lastUsedAgentId until fresh settings arrive.
+                val reconnectGate = CompletableDeferred<Unit>()
+                lateChannel.pending = reconnectGate
+                lateHost.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+                lateHost.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+                assertNull(lateHost.state.value.lastUsedAgentId)
+                reconnectGate.complete(Unit)
+                withTimeout(5_000) { lateHost.state.first { it.hostSettingsLoaded } }
+                assertEquals(b.id, lateHost.state.value.lastUsedAgentId)
+            } finally {
+                lateChannel.pending?.complete(Unit)
+                lateHost.stop()
+            }
+
+            // 5. "ask" policy and legacy hosts without fields keep prior fallback and never treat history as fixed default.
+            channel.emitSettingsChanged(
+                """{"general":{"defaultAgent":null,"defaultAgentUnset":"ask","lastUsedAgent":"codex~b"},"disabledAgents":[]}""",
+            )
+            val askState = host.state.value
+            assertNull(askState.defaultAgentId)
+            assertEquals("ask", askState.defaultAgentUnset)
+            assertEquals(DefaultAgentSetting.Ask, resolveDefaultAgentSetting(askState.defaultAgentId, askState.defaultAgentUnset))
+            assertNull(askState.newSessionStartingAgentId())
+            assertEquals(a.id, sessionStartAgent(askState, null))
+
+            channel.emitSettingsChanged("""{"general":{"defaultAgent":null},"disabledAgents":[]}""")
+            val legacyState = host.state.value
+            assertNull(legacyState.defaultAgentId)
+            assertNull(legacyState.defaultAgentUnset)
+            assertNull(legacyState.lastUsedAgentId)
+            assertNull(legacyState.newSessionStartingAgentId())
+            assertEquals(a.id, sessionStartAgent(legacyState, null))
+        } finally {
+            host.stop()
+        }
     }
 }

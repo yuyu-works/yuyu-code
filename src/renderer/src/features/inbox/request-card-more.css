@@ -27,3 +27,9 @@
   background: var(--bg-hover);
   color: var(--thread-ink);
 }
+
+.k-ib-pop {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

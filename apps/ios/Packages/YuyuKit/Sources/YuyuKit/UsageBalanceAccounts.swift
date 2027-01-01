@@ -1,0 +1,188 @@
+import Foundation
+
+/// Synced copies share a balance. Different display names still have their own cards.
+public struct UsageBalanceAccounts: Sendable {
+  public struct Source: Sendable {
+    public let hostId: String
+    public let provider: HostModelProvider
+    let online: Bool
+    let agents: [String]
+
+    public init(hostId: String, provider: HostModelProvider, online: Bool, agents: [String]) {
+      self.hostId = hostId
+      self.provider = provider
+      self.online = online
+      self.agents = agents
+    }
+
+    fileprivate var id: String { hostId + "\n" + provider.id }
+
+    fileprivate var input: UsagePageRules.Provider {
+      .init(id: id, local: provider.isLocal, reader: provider.balanceSpec?.reader, balance: provider.balance)
+    }
+
+    fileprivate var service: Service {
+      let currency = (provider.balance?.currency ?? provider.currency ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+      if let preset = provider.presetId, !preset.isEmpty { return .preset(preset, currency) }
+      return .custom(provider.endpoints.primaryHost?.lowercased() ?? "", currency)
+    }
+
+    fileprivate var walletID: String? {
+      guard let value = provider.balance?.accountId?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !value.isEmpty
+      else { return nil }
+      return value
+    }
+
+    fileprivate var copy: Identity {
+      if !service.isKnown { return .separate(id) }
+      guard let suffix = provider.key.last4?.trimmingCharacters(in: .whitespacesAndNewlines), !suffix.isEmpty
+      else { return .separate(id) }
+      return .copy(service, suffix)
+    }
+
+    /// A failed refresh may still carry a stale amount. Prefer any successful reading.
+    fileprivate func isNewer(than other: Source) -> Bool {
+      guard let next = provider.balance else { return false }
+      guard let previous = other.provider.balance else { return true }
+      let success = next.error?.isEmpty ?? true
+      if success != (previous.error?.isEmpty ?? true) { return success }
+      return next.fetchedAt > previous.fetchedAt
+    }
+  }
+
+  fileprivate enum Service: Hashable {
+    case preset(String, String)
+    case custom(String, String)
+
+    var isKnown: Bool {
+      if case .custom("", _) = self { return false }
+      return true
+    }
+  }
+
+  fileprivate enum Identity: Hashable {
+    case wallet(Service, String)
+    case copy(Service, String)
+    case separate(String)
+  }
+
+  private struct Account: Hashable {
+    let identity: Identity
+    let scope: UsagePageRules.BalanceScope
+  }
+
+  private struct Copies {
+    var scopes: Set<UsagePageRules.BalanceScope> = []
+    var walletIDs: Set<String> = []
+
+    func account(for source: Source) -> Account {
+      let scope = source.input.scope(among: scopes)
+      if scope == .account, source.service.isKnown,
+        let id = source.walletID ?? (walletIDs.count == 1 ? walletIDs.first : nil)
+      {
+        return Account(identity: .wallet(source.service, id), scope: scope)
+      }
+      return Account(identity: source.copy, scope: scope)
+    }
+  }
+
+  private struct CardKey: Hashable {
+    let account: Account
+    let name: String
+  }
+
+  public struct Card: Sendable {
+    public let id: String
+    public let source: Source
+    public let target: Source
+    public let scope: UsagePageRules.BalanceScope
+    public let reading: UsagePageRules.Money
+    public let agents: [String]
+    public let showHost: Bool
+    public var labelHostId: String? { showHost ? target.hostId : nil }
+  }
+
+  public let cards: [Card]
+  public let page: UsagePageRules.BalancePage
+  public let hasSeparateBalances: Bool
+  public let walletCount: Int
+  public let accountCount: Int
+  public let keyTile: UsagePageRules.Money?
+
+  public init(_ sources: [Source]) {
+    // Scope belongs to the copies, even if the newest successful reading came from an older host.
+    var copies: [Identity: Copies] = [:]
+    for source in sources where !source.provider.isLocal {
+      let scope = source.input.knownScope
+      if let scope { copies[source.copy, default: Copies()].scopes.insert(scope) }
+      if scope != .key, let id = source.walletID {
+        copies[source.copy, default: Copies()].walletIDs.insert(id)
+      }
+    }
+    var groups: [CardKey: [Source]] = [:]
+    var keys: [CardKey] = []
+    var accounts: [Account: Source] = [:]
+    var order: [Account] = []
+    for source in sources where !source.provider.isLocal {
+      let account = copies[source.copy, default: Copies()].account(for: source)
+      let key = CardKey(account: account, name: source.provider.name)
+      if groups[key] == nil { keys.append(key) }
+      groups[key, default: []].append(source)
+      if let previous = accounts[account] {
+        if source.isNewer(than: previous) { accounts[account] = source }
+      } else {
+        accounts[account] = source
+        order.append(account)
+      }
+    }
+
+    let names = Dictionary(grouping: keys, by: \.name)
+    let cards: [Card] = keys.compactMap { key in
+      guard let copies = groups[key], let first = copies.first else { return nil }
+      let source = copies.dropFirst().reduce(first) { $1.isNewer(than: $0) ? $1 : $0 }
+      let target = source.online ? source : copies.first(where: \.online) ?? source
+      var seen = Set<String>()
+      let agents = copies.flatMap(\.agents).filter { seen.insert($0).inserted }
+      return Card(
+        id: first.id, source: source, target: target, scope: key.account.scope,
+        reading: UsagePageRules.money(source.input, scope: key.account.scope), agents: agents,
+        showHost: (names[key.name]?.count ?? 0) > 1)
+    }
+    var wallets: [Service: [Identity]] = [:]
+    let readings = order.compactMap { account -> (Service, UsagePageRules.Money)? in
+      guard let source = accounts[account] else { return nil }
+      let reading = UsagePageRules.money(source.input, scope: account.scope)
+      let service = source.service
+      if reading.amount != nil, service.isKnown {
+        wallets[service, default: []].append(account.identity)
+      }
+      return (service, reading)
+    }
+    let ambiguous = Set(
+      wallets.compactMap { service, group -> Service? in
+        guard group.count > 1 else { return nil }
+        for identity in group {
+          if case .wallet = identity { continue }
+          return service
+        }
+        return nil
+      })
+    hasSeparateBalances = !ambiguous.isEmpty
+    let totals = readings.compactMap { service, reading in
+      reading.amount != nil && ambiguous.contains(service) ? nil : reading
+    }
+    let page = UsagePageRules.balancePage(
+      cards: cards.map { (id: $0.id, scope: $0.scope, value: $0.reading) }, totals: totals)
+    walletCount = cards.count { $0.scope == .account }
+    // Never pair the sum of several keys with a single key's ring.
+    keyTile = walletCount == 0 && totals.count == 1 ? totals.first : nil
+    self.cards = cards
+    self.page = page
+    accountCount = totals.count { reading in
+      if page.title.kind == "keys" { return (reading.left ?? 0) > 0 }
+      return (reading.amount ?? 0) > 0
+    }
+  }
+}

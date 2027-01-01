@@ -460,10 +460,13 @@ data class ContextBreakdown(
     val model: String? = null,
     val used: Int,
     val size: Int,
+    val autoCompactWindow: Int? = null,
     val categories: List<Category> = emptyList(),
     val lists: List<ContextList> = emptyList(),
     val observedAt: Double = 0.0,
 ) {
+    val effectiveSize: Int
+        get() = autoCompactWindow?.takeIf { it > 0 && (size == 0 || it < size) } ?: size
     @Serializable
     data class Category(
         val name: String,
@@ -1883,14 +1886,25 @@ class UsageCalendar(
         fun agentRows(
             summary: UsageSummary,
             agent: String?,
-            metric: UsageMetric = UsageMetric.TOKENS,
-            scope: UsageScope = UsageScope.COMPUTER,
+            metric: UsageMetric,
+            scope: UsageScope,
+            days: List<DayTotal>,
+            range: DayRange,
         ): List<BreakdownRow> {
             val rows = linkedMapOf<String, BreakdownRow>()
-            for (row in summary.models) {
-                if (agent == null || row.agentId == agent) {
-                    accumulateRow(rows, key = row.agentId, name = null, path = null, row.parts, metric, scope)
+            fun add(id: String, parts: TokenParts) {
+                if (agent == null || id == agent) {
+                    accumulateRow(rows, key = id, name = null, path = null, parts, metric, scope)
                 }
+            }
+            // A single turn can contribute to several model rows.
+            if (metric.kind(scope) == UsageMetric.Kind.TURNS) {
+                for (day in days) {
+                    if (day.day < range.from || day.day >= range.to) continue
+                    for ((id, parts) in day.agentParts) add(id, parts)
+                }
+            } else {
+                summary.models.forEach { add(it.agentId, it.parts) }
             }
             return rankRows(rows)
         }
@@ -2409,7 +2423,11 @@ fun mergeUsagePageSnapshots(
     if (pages.isEmpty()) return null
     if (pages.size == 1) {
         val single = pages.first()
-        if (targetRange == null || single.range == targetRange) return single
+        val range = targetRange ?: single.range
+        val hourly = single.hourly?.takeIf { calendar.isOneDay(range) && it.starts == calendar.hourStarts(range) }
+        if (targetRange == null || single.range == targetRange) {
+            return if (hourly === single.hourly) single else single.copy(hourly = null)
+        }
         val nextClockRange = calendar.clockRange(targetRange)
         val clockChanged = nextClockRange != single.clockRange
         return single.copy(
@@ -2419,7 +2437,7 @@ fun mergeUsagePageSnapshots(
                 models = emptyList(),
                 projects = emptyList(),
             ),
-            hourly = single.hourly.takeIf { calendar.isOneDay(targetRange) },
+            hourly = hourly,
             clockRange = nextClockRange,
         )
     }
@@ -2490,22 +2508,23 @@ fun mergeUsagePageSnapshots(
     )
     val mergedToday = pages.maxOf { it.todayMs }
 
-    val hourlyPages = pages.mapNotNull { it.hourly }.filter { it.starts.size >= 2 }
-    val mergedHourly = if (hourlyPages.isNotEmpty() && calendar.isOneDay(mergedRange)) {
-        val baseStarts = hourlyPages.first().starts
-        val hourIndexByTs = HashMap<Double, Int>(baseStarts.size)
-        for (i in 0 until baseStarts.lastIndex) {
-            hourIndexByTs[baseStarts[i]] = i
-        }
+    val mergedHourly = run {
+        if (!calendar.isOneDay(mergedRange)) return@run null
+        val baseStarts = calendar.hourStarts(mergedRange)
         val hourDaysMap = LinkedHashMap<Pair<Int, String>, TokenParts>()
-        for (hp in hourlyPages) {
+        for (page in pages) {
+            // Heatmaps can span the selected day without contributing any rows to its total.
+            val day = page.starts.indexOf(mergedRange.from)
+            if (day !in 0 until page.starts.lastIndex || page.summary.days.none { it.day == day }) continue
+            val hp = page.hourly ?: return@run null
+            if (page.starts[day + 1] != mergedRange.to || hp.starts != baseStarts) return@run null
             for (d in hp.summary.days) {
-                val ts = hp.starts.getOrNull(d.day) ?: continue
-                val idx = hourIndexByTs[ts] ?: continue
-                val k = idx to d.agentId
+                if (d.day !in 0 until baseStarts.lastIndex) continue
+                val k = d.day to d.agentId
                 hourDaysMap[k] = (hourDaysMap[k] ?: TokenParts()) + d.parts
             }
         }
+        if (hourDaysMap.isEmpty()) return@run null
         HourlyUsageSnapshot(
             starts = baseStarts,
             summary = UsageSummary(
@@ -2514,8 +2533,6 @@ fun mergeUsagePageSnapshots(
                 pricesAsOf = pricesAsOf,
             ),
         )
-    } else {
-        null
     }
 
     return UsagePageSnapshot(

@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import type { HostFolderCrumb, HostFsEntry, HostFsRoot } from '@yuyu/kit';
+import { isValidNewFolderName } from '@yuyu/kit';
 import { copyPlainText } from '../components/BotV2Parts';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -77,11 +78,13 @@ export struct HostFilesPage {
   @State private progressValue: number = -1;
   @State private packing: boolean = false;
   private exporter?: HostFileExport;
+  private retryDownload?: () => void;
   @State private localError: string = '';
 
   aboutToAppear(): void { this.openHost(); }
 
   private closeExports(): void {
+    this.retryDownload = undefined;
     this.exporter?.close();
     this.exporter = undefined;
     this.progressValue = -1;
@@ -224,6 +227,7 @@ export struct HostFilesPage {
     const path = files.path;
     const exporter = this.exporter ?? new HostFileExport();
     this.exporter = exporter;
+    this.retryDownload = undefined;
     const current = (): boolean => this.exporter === exporter && files === this.files && files.path === path &&
       (!entry || files.entries.includes(entry));
     this.localError = '';
@@ -239,6 +243,9 @@ export struct HostFilesPage {
         const guard = this.store.hostWriteGuard(this.hostId);
         error = await exporter.run(context, entry.name, action, (): boolean => current() && guard(), progress,
           (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => files.download(entry, sink, task));
+        if (current() && files.error === 'fileChanged') {
+          this.retryDownload = (): void => { if (current()) void this.download(entry, action); };
+        }
       }
       if (current()) this.localError = error;
     } catch {
@@ -328,8 +335,12 @@ export struct HostFilesPage {
     });
   }
 
+  private canSubmitName(): boolean {
+    return this.selected === null ? isValidNewFolderName(this.draft) : this.draft.trim().length > 0;
+  }
+
   private submitName(): void {
-    if (!this.naming || !this.draft.trim()) return;
+    if (!this.naming || !this.canSubmitName()) return;
     this.naming = false;
     void this.model().name(this.selected, this.draft,
       (action: FileQuestion, path: string, reason?: string, items?: FileDraftItem[]): Promise<boolean> =>
@@ -355,7 +366,7 @@ export struct HostFilesPage {
           .backgroundColor(this.palette.subtle).onClick((): void => { this.naming = false; });
         Button(this.selected === null ? this.copy().create : this.copy().rename)
           .layoutWeight(1).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
-          .enabled(this.draft.trim().length > 0)
+          .enabled(this.canSubmitName())
           .onClick((): void => this.submitName());
       }.width('100%').flexShrink(0);
     }.padding(20).width('100%').backgroundColor(this.palette.card);
@@ -436,6 +447,20 @@ export struct HostFilesPage {
   }
 
   @Builder
+  private TruncationNotice() {
+    Text(this.truncationText()).fontSize(13).fontColor(this.palette.ink2).width('100%').padding(14);
+  }
+
+  private truncationText(): string {
+    const copy = hostFilesCopy(this.strings.language);
+    const files = this.model();
+    const total = files.total;
+    const text = total !== undefined && total > files.entries.length ?
+      copy.hostTruncatedTotal.replace('{total}', String(total)) : copy.hostTruncated;
+    return text.replace('{count}', String(files.entries.length));
+  }
+
+  @Builder
   private Listing() {
     List({ initialIndex: Math.min(this.firstIndex, Math.max(0, this.rows.totalCount() - 1)) }) {
       LazyForEach(this.rows, (entry: HostFsEntry) => {
@@ -464,6 +489,9 @@ export struct HostFilesPage {
           }.padding({ left: 14 }).width('100%');
         }
       }, (entry: HostFsEntry): string => this.rows.revision + ':' + entry.path);
+      if (this.model().truncated) {
+        ListItem() { this.TruncationNotice(); }
+      }
     }.layoutWeight(1).width('100%').backgroundColor(this.palette.card).borderRadius(14)
       .onScrollIndex((first: number): void => { this.firstIndex = Math.max(0, first); })
       .divider({ strokeWidth: 0.5, color: this.palette.lineSubtle, startMargin: 44 });
@@ -510,6 +538,10 @@ export struct HostFilesPage {
           }
           if (this.errorText()) {
             Text(this.errorText()).fontColor(this.palette.dangerStrong).fontSize(14).width('100%');
+            if (!this.localError && this.model().error === 'fileChanged' && this.retryDownload) {
+              Button(hostAdminStrings(this.strings.language).retry)
+                .onClick((): void => this.retryDownload?.());
+            }
           }
           if (this.progressValue < 0 && (this.model().loading || this.model().busy || this.reading)) {
             Text(this.model().loading ? hostAdminStrings(this.strings.language).loading : hostFilesCopy(this.strings.language).hostWorking)
@@ -527,14 +559,13 @@ export struct HostFilesPage {
                 this.revision++;
               });
           }
-          if (this.model().truncated) {
-            Text(hostFilesCopy(this.strings.language).hostTruncated.replace('{count}', String(this.model().entries.length)))
-              .fontSize(13).fontColor(this.palette.ink2).width('100%');
-          }
           if (this.model().listed && this.rows.totalCount() === 0) {
             Text(this.filter.trim() ? hostFilesCopy(this.strings.language).hostNoMatch
               : hostFilesCopy(this.strings.language).hostEmpty)
               .fontSize(14).fontColor(this.palette.ink3).padding(24);
+            if (this.model().truncated) {
+              this.TruncationNotice();
+            }
           } else if (this.model().listed) {
             this.Listing();
           }

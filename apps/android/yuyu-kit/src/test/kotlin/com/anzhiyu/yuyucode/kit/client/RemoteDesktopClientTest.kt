@@ -192,7 +192,10 @@ class RemoteDesktopClientTest {
         assertEquals(false, openParams.bool("mapPrimaryModifier"))
 
         client.open(mode = RemoteDesktopMode.VIEW)
+        assertEquals("auto", channel.calls.last().second.str("quality"))
         assertFalse("takeOver" in channel.calls.last().second)
+        client.open(quality = null)
+        assertFalse("quality" in channel.calls.last().second)
         client.open(takeOver = true)
         assertEquals(true, channel.calls.last().second.bool("takeOver"))
         client.open(replaces = "v-42", takeOver = true)

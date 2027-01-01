@@ -52,8 +52,10 @@ struct HomePreviewTail<Row: Identifiable & Equatable>: View where Row.ID == Stri
   let title: Text
   let shortened: Bool
   let dim: Bool
+  let visibleCells: Int
   var dispatch = HomeDispatch()
   var workRunning = 0
+  var leading: () -> Int = { 0 }
   let agent: (Row) -> String?
   let name: (Row) -> String
   let toggle: () -> Void
@@ -64,7 +66,7 @@ struct HomePreviewTail<Row: Identifiable & Equatable>: View where Row.ID == Stri
   var body: some View {
     let stack = preview.stack(shortened: shortened)
     let changeLength: () -> Void = {
-      motion.revealHeading(rows: preview.shown(shortened: shortened).count, reduceMotion: reduceMotion)
+      motion.revealHeading(rows: leading() + visibleCells, reduceMotion: reduceMotion)
       toggle()
     }
     if stack != nil || dispatch.count > 0 {

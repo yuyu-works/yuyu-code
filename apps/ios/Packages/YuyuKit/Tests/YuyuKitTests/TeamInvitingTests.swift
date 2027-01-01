@@ -59,6 +59,29 @@ struct TeamInvitingTests {
 
   // MARK: - Reading one
 
+  @Test(arguments: ["preview", "chain", "claim", "decline"])
+  func anUpdateStopsOnlyTheAffectedInvite(_ path: String) async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let invitation = world.invite(setting.tang).app
+    let sync = setting.phone.start()
+    world.change { $0.once[path] = .refusal(426, "client_upgrade_required") }
+    for _ in 0..<2 {
+      if path == "decline" {
+        let link = try #require(TeamInvitation(invitation))
+        await #expect(throws: TeamObstacle.updateRequired) { try await sync.decline(link) }
+      } else {
+        await #expect(throws: TeamObstacle.updateRequired) { try await setting.take(invitation, sync) }
+      }
+    }
+    #expect(setting.asked(path) == 1 && setting.taken == [false] && setting.alarms.isEmpty)
+    #expect(await sync.load().isEmpty)
+    if path == "preview" {
+      let other = try #require(TeamInvitation(world.invite().web))
+      #expect(try await sync.preview(other).team == world.id)
+    }
+  }
+
   @Test func aFragmentAloneIsNotAnInviteCode() throws {
     let world = TeamWorld()
     let sent = world.invite(world.somebody("River"))

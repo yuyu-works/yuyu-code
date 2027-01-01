@@ -15,6 +15,14 @@ public final class MobileDeviceDecodeQueue: Sendable {
     queue.async(execute: work)
   }
 
+  /// Serialize the renderer's asynchronous flush with both earlier and later decodes.
+  public func flush(_ work: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void) {
+    queue.async { [queue] in
+      queue.suspend()
+      work { queue.resume() }
+    }
+  }
+
   public func decode<Outcome: Sendable>(
     dropStaleDisplay: Bool, work: @escaping @Sendable (_ skipDisplay: Bool) -> Outcome,
     done: @escaping @MainActor (Outcome) -> Void

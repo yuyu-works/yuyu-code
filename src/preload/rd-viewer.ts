@@ -1,6 +1,6 @@
 // Opens viewers of other computers' screens over a port of their own, for each page that shows one.
 
-import { ipcRenderer } from 'electron'
+import { ipcRenderer, webUtils } from 'electron'
 import type {
   RemoteDesktopBinaryViewerHandle,
   RemoteDesktopBinaryViewerOpenParams,
@@ -10,13 +10,45 @@ import type {
   RemoteDesktopViewerToHostControl,
   SystemKeys,
 } from '@shared/remote-desktop'
-import type { RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import { isClipboardImage, type PageClipboard } from '@shared/remote-desktop-clipboard'
 import { invoke, send, subscribe } from './ipc'
 import type { ClientPort } from './port-client'
 
 /** This computer's clipboard, for the pages that show another one's screen. */
-export const ownClipboard: RemoteDesktopOwnClipboard = {
-  read: () => invoke('remote-desktop:read-clipboard'),
+const onFileProgress = subscribe('remote-desktop:clip-progress')
+export const ownClipboard: PageClipboard = {
+  files: async (request, drop, progress) => {
+    if (request.op === 'transfer' && progress) {
+      const off = onFileProgress((event) => {
+        if (event.token === request.token) progress(event.retry)
+      })
+      try {
+        return await invoke('remote-desktop:clip-files', request, undefined)
+      } finally {
+        off()
+      }
+    }
+    if (drop === undefined) return invoke('remote-desktop:clip-files', request, undefined)
+    if (!Array.isArray(drop) || drop.length > 128) return 'failed'
+    const paths: string[] = []
+    let image = false
+    for (let i = 0; i < drop.length; i++) {
+      const file = drop[i]
+      if (!(file instanceof File)) return 'failed'
+      const path = webUtils.getPathForFile(file)
+      if (path) paths.push(path)
+      else if (isClipboardImage(file)) image = true
+    }
+    if (request.op === 'inspect' && request.paste && !paths.length) {
+      if (image) return null
+      return invoke('remote-desktop:clip-files', request, undefined)
+    }
+    if (paths.length !== drop.length) return 'failed'
+    return invoke('remote-desktop:clip-files', request, paths)
+  },
+  read: (purpose) => invoke('remote-desktop:read-clipboard', purpose),
+  sequence: () => invoke('remote-desktop:clipboard-sequence'),
+  image: (request) => invoke('remote-desktop:write-clipboard', request),
   write: (text) => invoke('remote-desktop:write-clipboard', text),
 }
 
@@ -78,11 +110,18 @@ export function openRemoteDesktopBinaryViewer(
   const listeners = new Set<(message: RemoteDesktopViewerInbound) => void>()
   const queuedInbound: RemoteDesktopViewerInbound[] = []
   const queuedOutbound: RemoteDesktopViewerToHostControl[] = []
+  let serial = 0
+  const pending = new Map<number, (ok: boolean) => void>()
   let port: ClientPort | null = null
   let closed = false
 
   const deliver = (message: RemoteDesktopViewerInbound): void => {
     if (closed) return
+    if (message.type === 'clip.written') {
+      pending.get(message.serial)?.(message.ok)
+      pending.delete(message.serial)
+      return
+    }
     if (listeners.size === 0) {
       if (queuedInbound.length < 256) queuedInbound.push(message)
       return
@@ -127,6 +166,24 @@ export function openRemoteDesktopBinaryViewer(
   }
 
   return {
+    listen(on, requestId) {
+      if (!closed && port)
+        port.postMessage({ type: 'listen', on, requestId } satisfies RemoteDesktopViewerOutbound)
+    },
+    writeClip(viewerId, data) {
+      return new Promise<void>((resolve, reject) => {
+        if (closed || !port) return reject(new Error('Clipboard lane closed'))
+        pending.set(++serial, (ok) =>
+          ok ? resolve() : reject(new Error('Clipboard write failed')),
+        )
+        port.postMessage({
+          type: 'clip',
+          viewerId,
+          data,
+          serial,
+        } satisfies RemoteDesktopViewerOutbound)
+      })
+    },
     answerConsent(allow) {
       if (!closed && port)
         port.postMessage({ type: 'rd-consent', allow } satisfies RemoteDesktopViewerOutbound)
@@ -156,6 +213,8 @@ export function openRemoteDesktopBinaryViewer(
       closed = true
       entry.closed = true
       pendingRdViewerSessions.delete(sessionId)
+      for (const reply of pending.values()) reply(false)
+      pending.clear()
       listeners.clear()
       queuedInbound.length = 0
       queuedOutbound.length = 0

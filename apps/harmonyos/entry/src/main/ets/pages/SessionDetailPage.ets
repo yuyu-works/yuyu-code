@@ -42,6 +42,7 @@ import type {
   SessionSummary,
   SessionViewer,
   StepCheckPickItem,
+  StepHoldBarState,
   SwarmActivityCounts,
   SwarmPendingApproval,
   SwitchAgentBasic,
@@ -49,6 +50,8 @@ import type {
   SwitchAgentChoices,
   SwitchAgentStartOptions,
   TaskSummary,
+  TaskStepSummary,
+  TaskViewSummary,
   ThreadEntry,
   WorktreeGoneBarState,
   ThreadRefTarget,
@@ -76,6 +79,8 @@ import {
   findBotWorkRequest,
   findInLoadedEntries,
   goneWorktreeHidesComposer,
+  latestStepRound,
+  latestWorkflowRound,
   parseGitHubReference,
   hasRetryableFailureForSwitch,
   isBooleanOption,
@@ -93,6 +98,8 @@ import {
   resolveBackupRetryExecution,
   resolveBotWorkFailure,
   resolveSessionStartFailure,
+  resolveStepHeldByUser,
+  resolveStepHoldBarState,
   sessionStartFailureDetail,
   sessionStartFailureShowStartOver,
   resolveNoticeCardActionsMap,
@@ -110,6 +117,8 @@ import {
   DockPlace,
   waitingOpenRequests,
   waitingPermission,
+  workflowSourceId,
+  workflowStepName,
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -223,6 +232,7 @@ import {
 } from '../components/ThreadParityCards';
 import type { StepPickName } from '../components/ThreadParityCards';
 import { WorkLine } from '../components/WorkLine';
+import { StepHoldRow } from '../components/StepHoldRow';
 import { WorkflowStopDialog } from '../components/WorkflowStopDialog';
 import { AudioClipView, LocalFilePreviewSheet, MediaViewerSheet } from '../components/MediaViewerSheet';
 import { ArtifactViewerPage } from './ArtifactViewerPage';
@@ -232,6 +242,7 @@ import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, KEYBOARD_UP_KEY } from '../entryability/EntryAbility';
 import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
 import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { minTouchRegion } from '../theme/TouchRegion';
 
 const THREAD_HORIZONTAL_INSET_VP: number = 16;
@@ -255,6 +266,15 @@ type ActiveSheetKind =
   | 'codexSignIn'
   | 'switchAgent'
   | 'threadRef';
+
+interface HeldStep {
+  key: string;
+  hostId: string;
+  taskId: string;
+  stepId: string;
+  bar: StepHoldBarState;
+  source?: string;
+}
 
 export interface ThreadReading {
   sessionId: string;
@@ -304,6 +324,7 @@ export struct SessionDetailPage {
   @State private sideDraftForAgent: string = '';
   private lastSideAnswer?: string;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
+  @Prop botPermissionSync: string = '';
   @Prop botHostVersion: string = '';
   @Prop modeFooterNote: string = '';
   @Prop modeFooterActionTitle: string = '';
@@ -385,6 +406,8 @@ export struct SessionDetailPage {
   @State forkTargetEntryId: string = '';
   /** The workflow the user is asked about before it stops. */
   @State private stopTaskId: string = '';
+  @State private stepBusy: boolean = false;
+  private stepStopGuard?: (view?: TaskViewSummary) => boolean;
   @State compareDecision: DecisionEntry | null = null;
   @State compareInitialOptionId: string = '';
   @State continueCancelledLocally: boolean = false;
@@ -545,6 +568,10 @@ export struct SessionDetailPage {
   onStoreChanged(): void {
     this.syncThreadRefs();
     this.syncDockPlace();
+    if (this.stepStopGuard && !this.stepStopGuard()) {
+      this.stepStopGuard = undefined;
+      this.stopTaskId = '';
+    }
     if (this.currentSearch) {
       const paused = this.searchPausedAt !== undefined;
       if (!this.holdSearch() && paused) this.scheduleSearch();
@@ -681,6 +708,7 @@ export struct SessionDetailPage {
     this.forkChoiceOpen = false;
     this.forkTargetEntryId = '';
     this.stopTaskId = '';
+    this.stepStopGuard = undefined;
     this.written = '';
     this.compareDecision = null;
     this.compareInitialOptionId = '';
@@ -2049,6 +2077,118 @@ export struct SessionDetailPage {
     if (this.onOpenTask !== undefined) this.onOpenTask(hostId, taskId, this.readingPlace());
   }
 
+  /** Bind the buttons to the displayed round, even when a retry reuses its session. */
+  private heldStep(fresh?: TaskViewSummary): HeldStep | undefined {
+    const session = this.store.activeSummary;
+    const ref = session?.task;
+    if (!session || !ref || session.archivedAt !== undefined || session.id !== this.sessionId || !session.hostId ||
+      this.store.activeThread.sessionId !== this.sessionId || this.pendingDockRequests().length > 0) return undefined;
+    const hostId = session.hostId;
+    const prefix = hostId + '/';
+    if (!this.sessionId.startsWith(prefix)) return undefined;
+    const taskId = ref.taskId.startsWith(prefix) ? ref.taskId.substring(prefix.length) : ref.taskId;
+    if (!taskId || taskId.includes('/')) return undefined;
+    const listed = this.store.tasks.find((t: TaskSummary): boolean => t.hostId === hostId && t.id === taskId);
+    const cached = fresh ?? this.store.taskViewFor(hostId, taskId);
+    // The list can advance before the details of the new round arrive.
+    const view = cached && cached.summary.hostId === hostId && cached.summary.id === taskId &&
+      (!listed || cached.summary.updatedAt >= listed.updatedAt) ? cached : undefined;
+    const task = view?.summary ?? listed;
+    if (!task || task.archivedAt !== undefined) return undefined;
+    const step = task.steps.find((s: TaskStepSummary): boolean => s.id === ref.stepId);
+    if (!step) return undefined;
+    const round = latestWorkflowRound(view, step.id) ?? latestStepRound(step.id, view);
+    const rawSession = this.sessionId.substring(prefix.length);
+    const matches = (id?: string): boolean => id === rawSession || id === this.sessionId;
+    if (fresh && (!view || !round || !matches(step.sessionId) || !round.heldByUser)) return undefined;
+    if (task.status === 'running') {
+      if (step.sessionId && !matches(step.sessionId)) return undefined;
+      if (round && (!matches(round.sessionId) || (round.state !== 'working' && round.state !== 'picking'))) return undefined;
+      // A send-back can reuse the session while its reference still names the first round.
+      if (round && ref.roundId && ref.roundId !== round.id && !view?.rounds.some(r =>
+        r.id === ref.roundId && r.stepId === step.id && matches(r.sessionId) && r.n < round.n)) return undefined;
+    }
+    const roundId = round?.id ?? ref.roundId;
+    const source = workflowSourceId(task);
+    const status = this.store.activeThread.status ?? session.status;
+    const bar = resolveStepHoldBarState({
+      taskStatus: task.status,
+      heldByUser: resolveStepHeldByUser(task, view, this.sessionId, step.id, roundId),
+      isSessionRunning: status === 'running' || status === 'awaiting_permission' || status === 'starting',
+      stepName: workflowStepName(view, step, this.strings.language),
+      canReturnToOrigin: source !== undefined,
+    });
+    if (!bar) return undefined;
+    const key = JSON.stringify([this.sessionId, taskId, task.createdAt, step.id, roundId,
+      step.rounds, step.roundStartedAt, bar.kind, source, this.store.workflowOwner(), accountSession.sessionGeneration]);
+    return { key, hostId, taskId, stepId: step.id, bar, source };
+  }
+
+  private stepCurrent(step: HeldStep, view?: TaskViewSummary): boolean {
+    return !this.closed && !securityLock.isLocked && this.store.activeSessionId === this.sessionId &&
+      this.store.hostOnline(step.hostId) && this.heldStep(view)?.key === step.key;
+  }
+
+  private async actOnStep(step: HeldStep, stop: boolean): Promise<void> {
+    if (this.stepBusy || this.stopTaskId || !this.stepCurrent(step)) return;
+    if (stop && step.bar.kind === 'talking') {
+      this.stepStopGuard = (view?: TaskViewSummary): boolean => this.stepCurrent(step, view);
+      this.stopTaskId = step.taskId;
+      return;
+    }
+    this.stepBusy = true;
+    try {
+      const current = await this.store.checkStepHold(step.hostId, step.taskId,
+        (view?: TaskViewSummary): boolean => this.stepBusy && this.stepCurrent(step, view));
+      if (!current()) return;
+      if (stop) await this.store.cancelTask(step.hostId, step.taskId, current);
+      else await this.store.retryTaskStep(step.hostId, step.taskId, step.stepId, undefined, current);
+    } catch (e) {
+      if (!this.closed && this.heldStep()?.key === step.key) {
+        this.store.showToast(rpcFailureWords(e as Error, this.strings.language), '', undefined, 'alert');
+      }
+    } finally {
+      this.stepBusy = false;
+    }
+  }
+
+  private stepRows(): HeldStep[] {
+    const step = this.heldStep();
+    return step ? [step] : [];
+  }
+
+  @Builder
+  private StepHoldBar() {
+    ForEach(this.stepRows(), (step: HeldStep) => {
+      StepHoldRow({
+        kind: step.bar.kind, stepName: step.bar.stepName, canReturnToOrigin: step.bar.canReturnToOrigin,
+        online: this.store.hostOnline(step.hostId), busy: this.stepBusy || this.stopTaskId.length > 0,
+        palette: this.palette, lang: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+        onKeepGoing: (): void => { void this.actOnStep(step, false); },
+        onStopWorkflow: (): void => { void this.actOnStep(step, true); },
+        onReturnToOrigin: (): void => {
+          if (!this.closed && step.source && this.heldStep()?.key === step.key) this.onOpenSession(step.source);
+        },
+      });
+    }, (step: HeldStep): string => JSON.stringify([step.key, step.bar.stepName]));
+  }
+
+  @Builder
+  private StopDialog() {
+    if (this.stopTaskId.length > 0) {
+      WorkflowStopDialog({
+        store: this.store,
+        hostId: this.resolvedHostId(),
+        taskId: this.stopTaskId,
+        palette: this.palette,
+        lang: this.strings.language,
+        canStop: this.stepStopGuard,
+        onReturn: (source: string): void => { if (source !== this.sessionId) this.onOpenSession(source); },
+        onClose: (): void => { this.stepStopGuard = undefined; this.stopTaskId = ''; },
+      });
+    }
+  }
+
   /** Its computer is away, which the bar in the composer's place says. */
   private showsAwayBar(): boolean {
     return this.store.activeSummary !== undefined && this.store.activeSummary.archivedAt === undefined &&
@@ -2097,6 +2237,7 @@ export struct SessionDetailPage {
   }
 
   private toggleCard(kind: ComposerCardKind): void {
+    if (kind === 'mode' && this.botPermissionSync.length > 0) return;
     this.barMenu = 'none';
     if (this.card !== kind && kind === 'model') {
       void this.refreshModels();
@@ -2830,7 +2971,7 @@ export struct SessionDetailPage {
     const usage = this.store.activeThread.usage;
     const running = this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission';
     const mcpChanged = (this.store.activeThread.mcpChanged ?? []).join(',');
-    return `${this.sessionId}:${usage?.used ?? 0}/${usage?.size ?? 0}/${usage?.pending === true}/${running}/${mcpChanged}`;
+    return `${this.sessionId}:${usage?.used ?? 0}/${usage?.size ?? 0}/${usage?.autoCompactWindow ?? 0}/${usage?.pending === true}/${running}/${mcpChanged}`;
   }
 
   private compactNow(): void {
@@ -3107,7 +3248,7 @@ export struct SessionDetailPage {
     const entryId = entry.id;
     const requestId = entry.permission?.requestId;
     const url = entry.permission?.elicitation?.url;
-    return { store: this.store, sessionId: this.sessionId, visible, check: this.threadAnswerCheck(entryId, url),
+    return { store: this.store, sessionId: this.sessionId, visible, check: this.threadAnswerCheck(entry, url),
       current: (): boolean => {
         if (!visible() || !this.hostForeground || this.cardsWait || !url) return false;
         const live = this.store.activeThread.entries.find(e => e.id === entryId)?.permission;
@@ -3116,12 +3257,25 @@ export struct SessionDetailPage {
   }
 
   /** Recheck the visible request after identity verification, just before either route sends. */
-  private threadAnswerCheck(entryId: string, url?: string): AnswerCheck {
+  private threadAnswerCheck(shown: ThreadEntry, url?: string): AnswerCheck {
+    const entryId = shown.id;
+    const visit = this.linkVisit;
+    const hostId = this.resolvedHostId();
+    const scope = this.store.overviewResolutionScope(hostId);
+    const connection = this.store.hostConnectionGeneration(hostId);
+    const locks = securityLock.lockCount;
+    const request = JSON.stringify(shown.permission ?? shown.question);
     const sessionId = this.sessionId;
     return (sentTo: string): void => {
       if (!this.closed && this.hostForeground && !this.cardsWait && this.sessionId === sessionId &&
+        !securityLock.isLocked && securityLock.lockCount === locks && this.linkVisit === visit &&
+        hostId === this.resolvedHostId() && this.store.hostConnectionGeneration(hostId) === connection &&
+        this.store.overviewResolutionScope(hostId) === scope && this.store.isHostConnected(hostId) &&
         this.store.readySession === sessionId && this.store.activeThread.sessionId === sessionId) {
         const entry = this.store.activeThread.entries.find((row: ThreadEntry): boolean => row.id === entryId);
+        if (request !== JSON.stringify(entry?.permission ?? entry?.question)) {
+          throw new AnswerNotShown(overviewStrings(this.strings.language).detailItemChanged);
+        }
         if (entry?.permission?.requestId === sentTo && entry.permission.resolvedOptionId === undefined &&
           (url === undefined || entry.permission.elicitation?.url === url)) return;
         if (url === undefined && entry?.question?.requestId === sentTo && !entry.question.submitted) return;
@@ -3458,13 +3612,13 @@ export struct SessionDetailPage {
                     highlightedEntryId: this.flashEntryId,
                     onResolvePermission: async (requestId: string, optionId: string, note?: string): Promise<void> => {
                       await this.store.resolvePermission(this.sessionId, requestId, optionId, note,
-                        this.threadAnswerCheck(row.entries[0].id));
+                        this.threadAnswerCheck(row.entries[0]));
                     },
                     linkVisible: this.linkPage(),
                     linkApproval: (): LinkApproval => this.threadLinkApproval(row.entries[0]),
                     onSubmitQuestion: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
                       await this.store.submitQuestion(this.sessionId, requestId, answers,
-                        this.threadAnswerCheck(row.entries[0].id));
+                        this.threadAnswerCheck(row.entries[0]));
                     },
                     onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
                     onOpenBot: (hostId: string, botId: string): void => this.onOpenBot(hostId, botId),
@@ -3878,6 +4032,7 @@ export struct SessionDetailPage {
         } else if (this.showsAwayBar()) {
           Column() {
             this.BoardButton();
+            this.StepHoldBar();
             ReadOnlyBar({
               message: returnCopy(this.strings.language).offlineOnly,
               action: this.isReconnecting()
@@ -4043,6 +4198,7 @@ export struct SessionDetailPage {
             .backgroundColor(this.palette.attTint)
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
+          this.StepHoldBar();
           ComposerBar({
             board: this.store.boardWork(this.sessionId),
             openBoard: (): void => this.openPanel('board'),
@@ -4097,7 +4253,8 @@ export struct SessionDetailPage {
             reduceMotion: this.store.reduceMotion,
             slowHost: this.store.isHostSlow(this.resolvedHostId()),
             online: this.store.isLive(this.sessionId),
-            canSend: this.store.canSend(this.sessionId),
+            canSend: this.botPermissionSync.length === 0 && this.store.canSend(this.sessionId),
+            botPermissionSync: this.botPermissionSync,
             openCard: this.card,
             hint: this.workflowBeside() !== undefined ? returnCopy(this.strings.language).besideHint : '',
             note: this.written.length > 0 && this.composerText() === this.written
@@ -4299,7 +4456,7 @@ export struct SessionDetailPage {
         modeFooterActionTitle: this.modeFooterActionTitle,
         onModeFooterAction: (): void => this.onModeFooterAction(),
         onPickAttachment: (source: AttachmentSource): void => { void this.pickAttachment(source); },
-        card: this.card,
+        card: this.botPermissionSync.length > 0 && this.card === 'mode' ? 'none' : this.card,
         geometry: this.geometry,
         palette: this.palette,
         strings: this.strings,
@@ -4377,16 +4534,7 @@ export struct SessionDetailPage {
         });
       }
 
-      if (this.stopTaskId.length > 0) {
-        WorkflowStopDialog({
-          store: this.store,
-          hostId: this.resolvedHostId(),
-          taskId: this.stopTaskId,
-          palette: this.palette,
-          lang: this.strings.language,
-          onClose: (): void => { this.stopTaskId = ''; },
-        });
-      }
+      this.StopDialog();
 
       // Fullscreen visual decision comparison modal (Swipe / Side-by-side / Flip)
       if (this.compareDecision !== null) {

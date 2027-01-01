@@ -1,6 +1,8 @@
 // Why a schedule cannot be taken, in the interface language.
 
-import type { ScheduleProblem } from '@shared/schedule'
+import type { Schedule } from '@shared/routines'
+import { HostError } from '../errors'
+import { validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import { t } from '../i18n'
 
 export function scheduleProblemMessage(problem: ScheduleProblem): string {
@@ -20,4 +22,9 @@ export function scheduleProblemMessage(problem: ScheduleProblem): string {
     case 'empty':
       return t('routines.scheduleInvalid', { detail: problem.field })
   }
+}
+
+export function assertValidSchedule(schedule: Schedule, now: number, zone: string): void {
+  const problem = validateSchedule(schedule, now, zone)
+  if (problem) throw new HostError('invalid_params', scheduleProblemMessage(problem))
 }

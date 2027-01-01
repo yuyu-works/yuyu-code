@@ -59,6 +59,9 @@ export function pageOfPlaces(page: UsagePage, places: readonly UsagePlace[]): Us
     unread: missing.length > 0 && !places.some((place) => summaries.has(place.hostId)),
     summary: mergePlaces(summaries, places),
     hours: page.hours && { ...page.hours, summary: mergePlaces(hours, places) },
-    sameTime: page.sameTime && mergePlaces(sameTime, places),
+    sameTime:
+      sameTime.size && places.every(({ hostId }) => !summaries.has(hostId) || sameTime.has(hostId))
+        ? mergePlaces(sameTime, places)
+        : null,
   }
 }

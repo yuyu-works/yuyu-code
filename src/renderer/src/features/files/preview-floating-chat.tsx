@@ -163,7 +163,11 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   const availability = useNoteSendAvailability(sessionId)
 
   const [sending, setSending] = useState(false)
-  const [stopError, setStopError] = useState<string | null>(null)
+  const [stopError, setStopError] = useState<{ sessionId: string; message: string } | null>(null)
+  const stopRequestRef = useRef<symbol | null>(null)
+  useLayoutEffect(() => {
+    stopRequestRef.current = null
+  }, [sessionId])
   const { draggingResize, startResize } = usePreviewChatResize({
     active: mode === 'expanded',
     panel,
@@ -258,7 +262,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
       : null
   }, [contexts, draft, hasContent, revision, sessionId, method])
   const sendError = storedError && storedError.key === activeKey ? storedError.message : null
-  const error = stopError ?? sendError
+  const error = stopError?.sessionId === sessionId ? stopError.message : sendError
   const inFlight = useSendInFlight(activeKey)
   const busy = sending || inFlight
   const canSubmit = availability.canSend && hasContent && !busy
@@ -270,13 +274,13 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     const content = [{ type: 'text' as const, text }]
     const requestKey = activeKey
     setSending(true)
+    stopRequestRef.current = null
     setStopError(null)
     setPreviewChatError(sessionId, null)
     const unchanged = () =>
       usePreviewChatStore.getState().draftRevisionBySession[sessionId] === revision
     const clearSentDraft = () => {
       if (!unchanged()) return false
-      setStopError(null)
       setPreviewChatError(sessionId, null)
       setPreviewChatDraft(sessionId, '')
       clearPreviewChatContexts(sessionId)
@@ -307,10 +311,13 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
 
   const stop = useCallback(() => {
     if (pageIsKept(sessionId)) return
+    const request = Symbol()
+    stopRequestRef.current = request
     setStopError(null)
     setPreviewChatError(sessionId, null)
     void host('sessions.cancel', { sessionId }).catch((reason: unknown) => {
-      setStopError(errorMessage(reason))
+      if (stopRequestRef.current !== request) return
+      setStopError({ sessionId, message: errorMessage(reason) })
     })
   }, [sessionId])
 

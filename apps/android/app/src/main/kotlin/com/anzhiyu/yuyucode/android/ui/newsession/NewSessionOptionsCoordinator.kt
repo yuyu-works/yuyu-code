@@ -467,7 +467,7 @@ internal fun resolveNewSessionEntryBadge(
     val agents = hostState.agents.menuAgents()
     val pickedId = resolveNewSessionAgentId(
         usableAgents = agents,
-        configuredDefaultAgentId = hostState.defaultAgentId,
+        configuredDefaultAgentId = hostState.newSessionStartingAgentId(),
         disabledAgentIds = hostState.disabledAgentIds,
     ) ?: return null
     val provider = newSessionProvider(draft = null, host = hostState, agentId = pickedId)
@@ -577,12 +577,16 @@ internal class NewSessionPreparedSessionController(
         connectionEpoch: Long,
         loginId: String? = null,
         choice: SessionAccountChoice? = null,
+        settingsReadFinished: Boolean = host?.state?.value?.settingsReadFinished == true,
     ) {
         if (disposed) return
         currentChoice = choice
         val nextKey = newSessionStartKey(host?.id, agentId, projectPath, loginId)
+        // A full reconnect temporarily hides the agent while the computer reloads its settings.
+        val waiting = host != null && host.id == currentHost?.id && agentId == null && !settingsReadFinished
+        val scopeChanged = !waiting && (currentHost?.id != host?.id || currentAgentId != agentId || currentLoginId != loginId)
         if (
-            currentHost === host &&
+            !scopeChanged && currentHost === host &&
             currentKey == nextKey &&
             currentOnline == isOnline &&
             currentConnectionEpoch == connectionEpoch
@@ -593,7 +597,6 @@ internal class NewSessionPreparedSessionController(
         val prevHost = currentHost
         val prevKey = currentKey
         val wasClaimed = claimed
-        val scopeChanged = prevHost?.id != host?.id || currentAgentId != agentId || currentLoginId != loginId
         val connectionChanged = prevHost !== host || currentConnectionEpoch != connectionEpoch
 
         targetGen += 1L
@@ -608,8 +611,10 @@ internal class NewSessionPreparedSessionController(
         claimed = false
 
         currentHost = host
-        currentAgentId = agentId
-        currentLoginId = loginId
+        if (!waiting) {
+            currentAgentId = agentId
+            currentLoginId = loginId
+        }
         currentProjectPath = projectPath
         currentKey = nextKey
         currentOnline = isOnline
@@ -630,7 +635,11 @@ internal class NewSessionPreparedSessionController(
                 preparedSessionId = null,
                 preparing = shouldPrepare,
                 refreshingModelOptions = false,
-                optionPicks = if (scopeChanged) emptyMap() else cur.optionPicks,
+                optionPicks = when {
+                    scopeChanged -> emptyMap()
+                    shouldPrepare -> cur.manualPicks + cur.optionPicks
+                    else -> cur.optionPicks
+                },
                 manualPicks = if (scopeChanged) emptyMap() else cur.manualPicks,
                 draftEffortId = if (scopeChanged) null else cur.draftEffortId,
                 error = null,

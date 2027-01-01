@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { OFFICIAL_INSTANCE_ID, type InstancesSnapshot } from '@shared/instances'
-import type { TeamsSnapshot } from '@shared/teams'
+import type { TeamFormFields, TeamFormRequest, TeamsSnapshot } from '@shared/teams'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import TeamCreatePage from '@renderer/features/team/team-create-page'
 import TeamDevicesPage from '@renderer/features/team/team-devices-page'
+import TeamProjectPage from '@renderer/features/team/team-project-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAccountStore } from '@renderer/stores/account'
 import { useInstancesStore } from '@renderer/stores/instances'
@@ -106,9 +107,122 @@ it.each([false, true])(
   },
 )
 
+it.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  'keeps newer project edits and only an unused recovery code (%s, create another: %s)',
+  async (unusedCode, createAnother) => {
+    await applyLanguage('en')
+    seedStores()
+    const open = vi.spyOn(view, 'openTeamProject').mockImplementation(() => {})
+    const attemptId = '5e5d3a09-ded3-489d-906e-7f12f80d8054'
+    let saved: TeamFormFields = { name: 'Studio', attemptId }
+    const formDraft = vi.fn(async ({ values }: TeamFormRequest) => {
+      if (values) saved = values
+      return saved
+    })
+    const createProject = vi.fn().mockResolvedValue({
+      ok: true,
+      data: { projectId: 'first', previous: true, unusedCode },
+    })
+    const prepareRecoveryCode = async () => ({
+      ok: true,
+      data: { code: 'sample-project', verifyGroups, draftToken: 'current' },
+    })
+    const syncTeam = vi.fn(async () => ({ ok: false, code: 'network' }))
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: { ...kettu, teams: { createProject, prepareRecoveryCode, syncTeam, formDraft } },
+    })
+    const summary = {
+      teamId: 'team',
+      instanceId: 'company',
+      myAccountId: 'owner',
+      myRole: 'owner',
+      myDeviceStatus: 'approved',
+      connection: 'online',
+      lockState: { level: 'none' },
+    }
+    useTeamsStore.setState({
+      loaded: true,
+      snapshot: { byTeamId: { team: { summary, projects: [] } } } as unknown as TeamsSnapshot,
+    })
+    render(
+      <TooltipProvider>
+        <TeamProjectPage teamId="team" projectId={null} />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(screen.getByDisplayValue('Studio')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Description (optional)'), {
+      target: { value: 'Edited' },
+    })
+    fireEvent.click(screen.getByText('Generate recovery code'))
+    await settle()
+    for (const { index, expected } of verifyGroups) {
+      fireEvent.change(screen.getByLabelText(`Group ${index}`), { target: { value: expected } })
+    }
+    fireEvent.click(screen.getByText('Create project'))
+    await settle()
+    expect(createProject).toHaveBeenCalledOnce()
+    expect(open).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue('Edited')).toBeTruthy()
+    expect(!!screen.queryByText('sample-project')).toBe(unusedCode)
+    if (unusedCode) expect(screen.getByLabelText('Group 1')).toHaveProperty('value', 'EX01')
+    if (createAnother) {
+      expect(createProject.mock.calls[0][0].attemptId).toBe(attemptId)
+      fireEvent.click(screen.getByRole('button', { name: 'Create another project' }))
+      fireEvent.click(screen.getByText('Create project'))
+      await settle()
+      const next = createProject.mock.calls[1][0].attemptId
+      expect(next).toEqual(expect.any(String))
+      expect(next).not.toBe(attemptId)
+      expect(formDraft).toHaveBeenCalledWith(
+        expect.objectContaining({
+          values: { name: 'Studio', description: 'Edited', attemptId: next },
+        }),
+      )
+      return
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Open existing project' }))
+    expect(open).toHaveBeenCalledExactlyOnceWith('team', 'first')
+    expect(createProject).toHaveBeenCalledOnce()
+  },
+)
+
 function companySession(id: string, state = 'signed-in') {
   return { accounts: { company: { state, account: { id } } } } as unknown as InstancesSnapshot
 }
+
+it('offers another request on a computer signed out from another device', async () => {
+  await applyLanguage('en')
+  seedStores()
+  useInstancesStore.setState({ snapshot: companySession('owner') })
+  const summary = {
+    instanceId: 'company',
+    teamId: 'team',
+    name: 'Example',
+    myAccountId: 'owner',
+    myDeviceStatus: 'removed',
+    removedInfo: { deviceRevoked: 'self' },
+    connection: 'online',
+    lockState: { level: 'none' },
+  }
+  useTeamsStore.setState({
+    loaded: true,
+    snapshot: { byTeamId: { team: { summary } } } as unknown as TeamsSnapshot,
+  })
+  render(
+    <TooltipProvider>
+      <TeamDevicesPage teamId="team" />
+    </TooltipProvider>,
+  )
+  expect(screen.getByText('Computer signed out')).toBeTruthy()
+  expect(screen.getByText('You signed this computer out from another device')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Request again' }).hasAttribute('disabled')).toBe(false)
+})
 
 async function confirmReplacement() {
   fireEvent.click(screen.getByText('Next'))

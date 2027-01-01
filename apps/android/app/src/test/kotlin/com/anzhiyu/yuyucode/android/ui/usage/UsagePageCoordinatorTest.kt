@@ -1235,6 +1235,73 @@ class UsagePageCoordinatorTest {
         page.cancel()
     }
 
+    private fun computerAtHour(id: String, hour: Int, tokens: Long, waitForHours: suspend () -> Unit = {}) =
+        UsageHostTarget(id, true, FakeUsageApi({ starts, from, to, _, clock ->
+            if (clock != null) {
+                summaryForRange(starts, from, to, tokens)
+            } else {
+                waitForHours()
+                UsageSummary(days = listOf(DayUsage(hour, "claude-code", TokenParts(input = tokens))))
+            }
+        }))
+
+    @Test
+    fun `today keeps both daily totals while waiting for the second hourly reply`() = runTest {
+        val second = CompletableDeferred<Unit>()
+        val a = computerAtHour("a", 9, 500)
+        val b = computerAtHour("b", 10, 200) { second.await() }
+        val page = UsagePageCoordinator(backgroundScope, calendar)
+        page.load(listOf(a, b), UsageRange.Days(1), UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        assertEquals(700L, page.tokens())
+        assertNull(page.state.value.pageSnapshot?.hourly)
+        assertTrue(page.state.value.loadingHours)
+
+        second.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(700L, page.tokens())
+        assertFalse(page.state.value.loadingHours)
+        val hours = requireNotNull(page.state.value.pageSnapshot?.hourTotals(null))
+        assertEquals(500L, hours[9].total)
+        assertEquals(200L, hours[10].total)
+        page.cancel()
+    }
+
+    @Test
+    fun `one hourly timeout leaves the combined custom day on daily figures`() = runTest {
+        val a = computerAtHour("a", 9, 500)
+        val b = computerAtHour("b", 10, 200) { delay(1_000L) }
+        val page = UsagePageCoordinator(backgroundScope, calendar, auxiliaryTimeoutMs = 100L)
+        page.load(listOf(b, a), UsageRange.Custom(todayMs, todayMs), UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        assertEquals(700L, page.tokens())
+        assertTrue(page.state.value.loadingHours)
+        testScheduler.advanceTimeBy(101L)
+        assertEquals(700L, page.tokens())
+        assertFalse(page.state.value.loadingHours)
+        assertNull(page.state.value.pageSnapshot?.hourly)
+        page.cancel()
+    }
+
+    @Test
+    fun `an offline daily contribution prevents a partial hourly chart`() = runTest {
+        val cache = UsageSessionCacheStore()
+        val week = UsageRange.Days(7)
+        val span = calendar.range(week, todayMs, null)
+        val starts = calendar.dayStarts(calendar.heatmapRange(todayMs))
+        val saved = UsagePageSnapshot(calendar, todayMs, starts, span, summaryForRange(starts, span.from, span.to, 200))
+        cache.saveLivePage("b", UsageScope.COMPUTER, week, saved, null, todayMs)
+        val a = computerAtHour("a", 9, 500)
+        val b = UsageHostTarget("b", false, FakeUsageApi({ _, _, _, _, _ -> error("offline") }))
+        val page = UsagePageCoordinator(backgroundScope, calendar, cache)
+        page.load(listOf(a, b), UsageRange.Days(1), UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        assertEquals(700L, page.tokens())
+        assertFalse(page.state.value.loadingHours)
+        assertNull(page.state.value.pageSnapshot?.hourly)
+        page.cancel()
+    }
+
     @Test
     fun `today falls back to the daily chart when the hourly read times out`() = runTest {
         val api = FakeUsageApi({ starts, from, to, _, clock ->

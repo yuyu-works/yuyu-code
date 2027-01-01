@@ -19,6 +19,20 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import type { OverviewWorkItem } from './overview-model'
 import { sameOverviewRound, stopOverviewItem } from './overview-round'
 
+function changedFlow(item: OverviewWorkItem): boolean {
+  if (item.kind !== 'flow') return false
+  const live = useTasksStore.getState().summaries[item.id]
+  const shown = item.activityTask?.task
+  return (
+    !live ||
+    !sameOverviewRound(item) ||
+    live.archivedAt != null ||
+    live.status !== 'running' ||
+    (live.needsYou && !shown?.needsYou) ||
+    (live.error && !shown?.error)
+  )
+}
+
 export function OverviewStopDialog({
   targets,
   open,
@@ -36,18 +50,7 @@ export function OverviewStopDialog({
   const [busy, setBusy] = useState(false)
 
   const single = targets.length === 1 ? targets[0]! : null
-  const stale = useTasksStore((s) => {
-    if (isPicked || single?.kind !== 'flow') return false
-    const live = s.summaries[single.id]
-    const shown = single.activityTask?.task
-    return (
-      !live ||
-      live.archivedAt != null ||
-      live.status !== 'running' ||
-      (live.needsYou && !shown?.needsYou) ||
-      (live.error && !shown?.error)
-    )
-  })
+  const stale = useTasksStore(() => !isPicked && !!single && changedFlow(single))
   useEffect(() => {
     if (open && stale) onOpenChange(false)
   }, [open, stale, onOpenChange])
@@ -85,7 +88,7 @@ export function OverviewStopDialog({
     await Promise.all(
       targets.map(async (item) => {
         if (isPicked && !isPicked(item.key)) return
-        if (isPicked && !sameOverviewRound(item)) {
+        if (changedFlow(item) || (isPicked && item.kind !== 'flow' && !sameOverviewRound(item))) {
           changed.push(item.title)
           return
         }

@@ -47,6 +47,26 @@ private func reply(_ delta: SessionListDelta) -> HostListsReply {
 }
 
 @Suite struct HostCacheChanges {
+  @Test func partialListSurvivesResumeAndFailedRepair() throws {
+    var cache = HostCache()
+    var partial = SessionListSync(delta: nil, sessions: [try summary("a")], runState: true)
+    partial.failure = ReplyFailure(stage: .decode, code: "missing")
+    let token = cache.beginSessionsSync(supportsDelta: false)
+    cache.finishSessionsSync(token, sync: partial)
+    cache.markSessionsNeedSync()
+    let repair = cache.beginSessionsSync(supportsDelta: true)
+    cache.cancelSessionsSync(repair)
+    #expect(cache.loaded && !cache.boardListReady)
+    #expect(cache.summaries["a"] != nil)
+    for full in [false, true] {
+      let next = cache.beginSessionsSync(supportsDelta: true)
+      #expect(next.since == 0)
+      let delta = SessionListDelta(revision: 9, full: full, changed: [try summary("b")], removed: [])
+      cache.finishSessionsSync(next, sync: SessionListSync(delta: delta, sessions: delta.changed, runState: true))
+      #expect(cache.boardListReady == full)
+    }
+  }
+
   @Test func namesTheSessionsEachChangeTouched() throws {
     var cache = listed([try summary("a"), try summary("b"), try summary("c")])
     let start = cache.summaryRevision
@@ -273,6 +293,45 @@ private func reply(_ delta: SessionListDelta) -> HostListsReply {
     #expect(cache.deletedSessions(since: before) == ["step"])
   }
 
+  @Test(arguments: [PushNotice.Kind.turnEnded, .error], [true, false])
+  func ordinaryAlertWaitsForConfirmedSessionDeletion(kind: PushNotice.Kind, online: Bool) throws {
+    var session = try summary("s")
+    session.attention = kind == .turnEnded ? .unread : .error
+    var cache = listed([session])
+    let inbox = AgentInboxReducerState()
+    let notice = PushNotice(host: "signer", hostName: "Mac", tag: "s", kind: kind, sessionId: "s")
+    var deleted: Set<String> = []
+    func clears(_ alert: PushNotice) -> Bool {
+      inbox.canClearNotification(
+        alert, hostId: "mac", attention: cache.summaries["s"]?.attention, deletedSessions: deleted)
+    }
+    #expect(!clears(notice))
+    if online {
+      cache.apply(.sessionRemoved(sessionId: "s"))
+      deleted.insert("s")
+    } else {
+      let before = cache.summaries
+      let token = cache.beginSessionsSync(supportsDelta: true, forceFull: true)
+      let list = SessionListDelta(revision: 10, full: true, changed: [], removed: [])
+      let finished = cache.finishSessionsSync(
+        token, sync: SessionListSync(delta: list, sessions: [], runState: false))
+      #expect(finished)
+      #expect(!clears(notice))
+      deleted = cache.deletedSessions(since: before)
+    }
+    #expect(clears(notice))
+    #expect(!inbox.canClearNotification(notice, hostId: "other"))
+    #expect(!clears(notice.unanswered(typed: "Draft")))
+    var numbered = notice
+    numbered.inboxItemId = "one"
+    #expect(!clears(numbered))
+    var routine = notice
+    routine.kind = .routineEnded
+    #expect(!clears(routine))
+    cache.apply(.sessionSummary(session))
+    #expect(!clears(notice))
+  }
+
   @Test func reconcileSummaryFromOpenedSnapshotClearsStaleRunning() throws {
     let staleRunning: SessionSummary = try JSONValue.object([
       "id": "a", "agentId": "codex", "projectPath": "/tmp/project", "scratch": false, "title": "A",
@@ -475,6 +534,47 @@ private func reply(_ delta: SessionListDelta) -> HostListsReply {
     #expect(cache.bots["b1"]?.name == "Later B1")
     #expect(cache.bots["b3"] == nil)
     #expect(cache.botRequests.isEmpty)
+  }
+
+  @Test func welcomeDiscardsOldBotEventsBeforeTheNewListAndLateReply() throws {
+    let key = "plugin:tg:bot"
+    let group = BotChat(id: "g", kind: .channel, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    let current = BotView(
+      id: "b", name: "Dev", handle: "dev",
+      channels: [key: .init(enabled: true, maxLevel: .full, access: ["owner": "act"])], chats: [group])
+    var old = current
+    old.channels?[key]?.access = ["owner": "ask"]
+    var cache = HostCache()
+    let previous = cache.listAsked(.bots, reset: false)
+    cache.apply(.botChanged(old))
+    #expect(old.chatCeiling(for: group) == .read)
+
+    // A quiet welcome starts a new read while the previous one is still waiting.
+    cache.botListWelcome()
+    let next = cache.listAsked(.bots, reset: false)
+    cache.load(bots: BotList(bots: [current], requests: []))
+    #expect(cache.bots["b"]?.chatCeiling(for: group) == .full)
+    #expect(previous != next)
+    // HostModel rejects the late list and only releases its old token.
+    if cache.isPendingList(.bots, epoch: previous) {
+      cache.load(bots: BotList(bots: [old], requests: []))
+    } else {
+      cache.listFailed(.bots, epoch: previous)
+    }
+    let shown = try #require(cache.bots["b"])
+    #expect(shown.effectiveChatLevel(for: shown.chat(id: group.id)) == current.effectiveChatLevel(for: group))
+
+    // Reads within one welcome must still share changes made after the first request.
+    let first = cache.listAsked(.bots, reset: false)
+    cache.apply(.botChanged(old))
+    let joined = cache.listAsked(.bots, reset: false)
+    #expect(first == joined)
+    cache.listFailed(.bots, epoch: previous)
+    for _ in 0..<2 {
+      cache.load(bots: BotList(bots: [current], requests: []))
+      #expect(cache.bots["b"]?.effectiveChatLevel(for: group) == .read)
+    }
+    #expect(!cache.isPendingList(.bots, epoch: joined))
   }
 
   /// Overlapping `bots.list` reads (e.g. `readLists` + `refreshBots`) keep the buffer until every

@@ -54,7 +54,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -136,6 +135,8 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuMonoFont
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.ReadingSelection
+import com.anzhiyu.yuyucode.android.theme.codeSize
 import com.anzhiyu.yuyucode.android.ui.files.highlightCodeBlock
 import com.anzhiyu.yuyucode.kit.highlight.CodeLanguage
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
@@ -675,7 +676,7 @@ fun YuyuMarkdown(
     val proseStyle = YuyuType.body.copy(fontSize = 16.sp, lineHeight = 26.4.sp)
     val headingFamily = YuyuType.navTitle.fontFamily ?: proseStyle.fontFamily
 
-    SelectionContainer {
+    ReadingSelection {
         Column(
             modifier = modifier,
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1310,6 +1311,7 @@ private fun InlineMarkdownText(
         }
     }
     val codeFontFamily = YuyuType.code.fontFamily ?: YuyuMonoFont
+    val inlineSize = codeSize((style.fontSize.value - 1.7f).coerceAtLeast(12f).sp)
 
     val renderText: @Composable (Modifier, Float) -> Unit = { textContainerModifier, maxInlineWidthDp ->
         val (annotated, inlineContent) = remember(
@@ -1318,6 +1320,7 @@ private fun InlineMarkdownText(
             colors,
             style,
             codeFontFamily,
+            inlineSize,
             color,
             highlightQuery,
             maxInlineWidthDp,
@@ -1377,7 +1380,7 @@ private fun InlineMarkdownText(
                                 withStyle(
                                     SpanStyle(
                                         fontFamily = codeFontFamily,
-                                        fontSize = (style.fontSize.value - 1.7f).coerceAtLeast(12f).sp,
+                                        fontSize = inlineSize,
                                         color = colors.codeInline,
                                     ),
                                 ) {
@@ -1678,6 +1681,7 @@ fun MarkdownCodeCard(
     val clipboard = LocalClipboardManager.current
     var copied by remember(code) { mutableStateOf(false) }
     var expanded by remember(code) { mutableStateOf(false) }
+    val codeStyle = YuyuType.code.copy(fontSize = codeSize(YuyuType.code.fontSize), lineHeight = codeSize(19.sp))
     val headerLabel = title?.takeIf { it.isNotBlank() } ?: language
     val trimmedCode = remember(code) { if (code.endsWith("\n")) code.dropLast(1) else code }
     val lineCount = remember(trimmedCode) { if (trimmedCode.isEmpty()) 0 else trimmedCode.count { it == '\n' } + 1 }
@@ -1729,7 +1733,7 @@ fun MarkdownCodeCard(
                                     addStyle(SpanStyle(color = colors.threadFaint), 0, 1)
                                 }
                             },
-                            style = YuyuType.code.copy(lineHeight = 19.sp),
+                            style = codeStyle,
                             color = colors.ink,
                             softWrap = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -1742,12 +1746,12 @@ fun MarkdownCodeCard(
                     ) {
                         Text(
                             text = "$",
-                            style = YuyuType.code.copy(lineHeight = 19.sp),
+                            style = codeStyle,
                             color = colors.threadFaint,
                         )
                         Text(
                             text = visibleLine,
-                            style = YuyuType.code.copy(lineHeight = 19.sp),
+                            style = codeStyle,
                             color = colors.ink,
                             softWrap = true,
                             modifier = Modifier.weight(1f),
@@ -1845,7 +1849,7 @@ fun MarkdownCodeCard(
                 ) {
                     Text(
                         text = highlightedCode,
-                        style = YuyuType.code.copy(lineHeight = 19.sp),
+                        style = codeStyle,
                         color = colors.ink,
                     )
                 }

@@ -52,7 +52,6 @@ import { alertText } from '@shared/template-text'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import {
   ARTIFACT_RECORDS,
-  type DiagnosticsStatus,
   type HostAttention,
   type HostUpdatesUnavailableReason,
 } from '@shared/remote/host-admin'
@@ -175,6 +174,7 @@ import {
 } from './deep-link'
 import { findYuyuDeepLinkInArgv } from '@shared/provider-links'
 import { broadcast, sendCommand, sendEvent } from './events'
+import { createMainDiagnostics, resumePerfRecording } from './perf'
 import { fullDiskAccessStatus } from './file-access'
 import { AreaCapture } from './area-capture'
 import { GlobalShortcut, toggleMainWindow } from './global-shortcut'
@@ -1447,6 +1447,7 @@ async function start(): Promise<void> {
     },
     log: createLogger('market-keys'),
   })
+  settings.bindMarketKeys(marketKeys)
   const sshSecrets = await SshSecretsStore.load({
     file: sshSecretsFile(userDataPath),
     cipher: identityCipher,
@@ -1940,9 +1941,9 @@ async function start(): Promise<void> {
     onSound: (scenario) => playScenarioSound(scenario, settings.get()),
     onWaiting: (sessions) => remoteHost.setWaiting(sessions),
     onLiveActivity: (activity) => remoteHost.setLiveActivity(activity),
-    onSeen: (sessionId) => {
+    onSeen: (sessionId, inboxItemId) => {
       closeReminder(sessionId)
-      remoteHost.seen(sessionId)
+      remoteHost.seen(sessionId, inboxItemId)
     },
     onBadge: (count) => setBadgeCount(count),
     onBusy: (counts) => tray.setBusy(counts),
@@ -2337,7 +2338,7 @@ async function start(): Promise<void> {
     remoteOffers.refresh()
   }
   let computerModel = ''
-  const hostsStatus = (): HostsStatus => ({
+  const hostsStatus = (previous?: ReadonlyMap<string, string> | null): HostsStatus => ({
     self: {
       name: hostName(),
       systemName: hostname(),
@@ -2348,12 +2349,11 @@ async function start(): Promise<void> {
       model: computerModel,
       features: PERSONAL_AGENT_V1 ? [PERSONAL_AGENT_V1_FEATURE] : [],
     },
-    hosts: remoteHost.hosts,
+    ...remoteHost.listStatus(previous),
     ...(remoteHost.hostsReadFailed ? { hostsReadFailed: true } : {}),
     plainTextKey: remoteHost.plainTextDeviceKey,
     keyFailed: remoteHost.deviceKeyFailed,
     keyResettable: remoteHost.deviceKeyResettable,
-    otherAccount: remoteHost.otherAccountHosts,
     ...(remoteHost.relayNodes ? { relayNodes: remoteHost.relayNodes } : {}),
   })
   // What an agent's settings tools read beyond the file: counts, and the account as Settings shows
@@ -2617,8 +2617,10 @@ async function start(): Promise<void> {
   }
   let lastRemoteHostNames: Map<string, string> | null = null
   const hostsChanged = (): void => {
-    const currentHosts = remoteHost.hosts
+    const status = hostsStatus(lastRemoteHostNames)
+    const currentHosts = status.hosts
     hostSessions.connections(currentHosts)
+    screenWindows.hostsChanged(status.hostsReadFailed ? null : currentHosts)
     island.remoteHosts(
       (currentHosts ?? [])
         .filter((host) => !host.removed)
@@ -2642,7 +2644,7 @@ async function start(): Promise<void> {
       }
       lastRemoteHostNames = new Map(currentHosts.map((host) => [host.id, hostDisplayName(host)]))
     }
-    broadcast('hosts:changed', hostsStatus())
+    broadcast('hosts:changed', status)
     relayToken.update()
     configSyncRef?.onOnlinePeersChanged()
     configSyncRef?.localChanged()
@@ -2855,6 +2857,7 @@ async function start(): Promise<void> {
     hostClosed: (hostId, port) => hostSessions.closed(hostId, port),
   })
   remoteHostRef = remoteHost
+  const screenWindows = new ScreenWindows({ systemLocale, appState, account, remoteHost })
   const userForwardsStatus = (): UserForwardsStatus => ({
     enabled: settings.get().remote.allowUserForwards,
     activeTunnels: remoteHost.activeUserForwards,
@@ -3467,13 +3470,18 @@ async function start(): Promise<void> {
   })
   betaVerificationRef = betaVerification
 
-  const diagnosticsStatus = (): DiagnosticsStatus => ({
-    recording: reports.recordingState(),
-    debug: debugStatus(),
-    canRecord: true,
-    canClearVerbose: true,
-    canRestartNormally: true,
+  const mainDiagnosticsApi = createMainDiagnostics({
+    reports,
+    debugStatus,
+    clearVerbose: () => clearVerboseRecords(),
+    restartNormally: () => {
+      // Defer one tick so the RPC response reaches the remote host before shutdown begins.
+      setImmediate(() => quitFlow.restart(() => prepareRelaunch(false)))
+    },
+    onChanged: (status) => hostAdmin?.diagnosticsChanged(status),
+    onPerfRecorded: (span) => sendCommand({ kind: 'report-problem', span, perf: true }),
   })
+  const diagnosticsStatus = mainDiagnosticsApi.status
   onDebugChanged(() => hostAdmin?.diagnosticsChanged(diagnosticsStatus()))
 
   const storageCleanup = createStorageCleanupService({
@@ -3566,25 +3574,11 @@ async function start(): Promise<void> {
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
     updates: updater,
+    isSavingUpdate: (requestId) => quitFlow.isSavingUpdate(requestId),
     runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
     remoteDesktopSupported,
-    diagnostics: {
-      status: diagnosticsStatus,
-      startRecording: () => {
-        reports.startRecording('remote')
-        return diagnosticsStatus()
-      },
-      stopRecording: () => {
-        const span = reports.stopRecording('remote')
-        return { status: diagnosticsStatus(), span }
-      },
-      clearVerbose: () => clearVerboseRecords(),
-      restartNormally: () => {
-        // Defer one tick so the RPC response reaches the remote host before shutdown begins.
-        setImmediate(() => quitFlow.restart(() => prepareRelaunch(false)))
-      },
-    },
+    diagnostics: mainDiagnosticsApi.admin,
     storage: storageCleanup,
     themes,
     marketKeys,
@@ -3700,7 +3694,7 @@ async function start(): Promise<void> {
     void dialog.showMessageBox({ type: 'warning', message: t('settings.newerFile') })
   }
   warnAboutSettings()
-  settings.onChange((next, changed, uninstalled) => {
+  settings.onChange((next, changed) => {
     warnAboutSettings()
     const transition = networkGate.observeChange(next)
 
@@ -3750,7 +3744,6 @@ async function start(): Promise<void> {
     ) {
       agentHost.pushSettings(buildHostSettings(next))
     }
-    if (changed.has('marketplace')) marketKeys.prune(uninstalled)
     if (changed.has('remote')) {
       if (!next.remote.enabled) remoteDesktop.revokeComputerLive('remote_disabled')
       if (orderedEnabledOwnRelays(next.remote).length > 0) {
@@ -3920,7 +3913,7 @@ async function start(): Promise<void> {
       sender.postMessage('remote-desktop:port', null, [port2])
       closePortWithPage(sender, port1)
     },
-    screenWindows: new ScreenWindows({ systemLocale }),
+    screenWindows,
     artifacts,
     resultFiles,
     genUiFrames,
@@ -4192,6 +4185,7 @@ async function start(): Promise<void> {
   })
   powerMonitor.on('thermal-state-change', broadcastPowerState)
   const resumeConnections = (jumpMs?: number): void => {
+    resumePerfRecording()
     remoteDesktop.resumePrivacy()
     betaVerification.resume()
     idleSleepBlocker.setOnBattery(readOnBattery())

@@ -7,6 +7,7 @@ import { AgentRequestError, type McpServer, type SessionOptions } from '../conne
 import { writtenKeys } from '../marketplace/servers'
 import { INVALID_PARAMS, isRecord } from '../mcp-router/jsonrpc'
 import { SERVICE_BRIDGE_NAME, SERVICE_NAME } from '../service-name'
+import { unavailableMode } from './doubao-mode'
 
 /**
  * Why the agent turned a session down that opens without the bridge: it refused it, or its servers
@@ -39,6 +40,7 @@ export class OwnBridge {
   async open<T>(
     { mcpServers: all = [], givenUp }: Pick<SessionOptions, 'mcpServers' | 'givenUp'>,
     send: (servers: readonly McpServer[]) => Promise<T>,
+    doubaoLoad = false,
   ): Promise<T> {
     const own = all.find(isOwnBridge)
     if (!own) return send(all)
@@ -48,6 +50,7 @@ export class OwnBridge {
       return await send(all)
     } catch (error) {
       if (!(error instanceof AgentRequestError)) throw error
+      if (doubaoLoad && unavailableMode(error)) throw error
       const why = turnedDown(error)
       if (!why || givenUp?.()) throw error
       const opened = await send(rest)

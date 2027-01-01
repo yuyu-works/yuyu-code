@@ -2,6 +2,8 @@ import { useWallets } from './yuyu-money'
 import { WalletStrip } from './yuyu-balances'
 import {
   memo,
+  useCallback,
+  useDeferredValue,
   useEffect,
   useId,
   useLayoutEffect,
@@ -9,7 +11,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type KeyboardEvent,
   type ReactNode,
 } from 'react'
 import {
@@ -60,9 +61,9 @@ import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-
 import { Notice } from '@renderer/features/routines/kit'
 import { openHostSettingsRow } from '@renderer/features/settings/host-sections'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
-import { TopBar } from '@renderer/features/shell/top-bar'
+import { PageHead } from '@renderer/features/shell/top-bar'
 import { useToolbarStore } from '@renderer/features/shell/toolbar-model'
-import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
+import { AwayContent, HostAwayNotice } from '@renderer/features/shell/window-host-away'
 import { CardSlot } from '@renderer/features/slots/card-slot'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, bytes, clockTime, currencyName, longAgo, tokens } from '@renderer/lib/format'
@@ -139,6 +140,7 @@ import {
   type TrendUnit,
   type WindowChoice,
 } from './model'
+import { UsageTopCards } from './yuyu-top-cards'
 import { useBoard } from './yuyu-board'
 import { StatisticsPlans } from './yuyu-summary'
 import './yuyu-board.css'
@@ -151,7 +153,7 @@ import {
   useQuotaAccount,
   type QuotaAccount,
 } from './quota-windows'
-import { usePlanQuota, type PlanQuotaState } from './use-plan-quota'
+import { sameReading, usePlanQuota, type PlanQuotaState } from './use-plan-quota'
 import { SubscriptionEdits } from './use-subscription-edit'
 import { UsageNames, useUsageNames, useUsageName, usageList } from './yuyu-names'
 import { AgentFilterControl } from './yuyu-picker'
@@ -237,6 +239,15 @@ export default function UsagePage() {
   )
 }
 
+// Hosts return their complete account lists on every range. Keep the references while
+// the lists match so a new range does not rebuild or sort all subscription cards.
+function useAccountList<T>(value: T): T {
+  const [last, setLast] = useState(value)
+  if (sameReading(last, value)) return last
+  setLast(value)
+  return value
+}
+
 function Page() {
   const { t } = useTranslation('usage')
   const { useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
@@ -247,8 +258,11 @@ function Page() {
   const effectiveFromComputer = fromComputer || settingsFromComputer
 
   const view = useUsageStore((s) => s.view)
-  const page = useUsageStore((s) => s.page)
+  const page = useUsageStore((s) => s.page ?? s.preview)
+  const preview = useUsageStore((s) => s.preview !== null)
   const error = useUsageStore((s) => s.error)
+  const hasTile = useUsageStore((s) => !!s.tile)
+  const tileMissing = useUsageStore((s) => s.tileMissing)
   const rangeKind = useUsageStore((s) => s.filters.range.kind)
   const narrowed = useUsageStore(
     (s) =>
@@ -280,12 +294,13 @@ function Page() {
   const hasPage = page !== null
   // Both tabs share a single read pass. Only the initial tab sets its starting priorities.
   const [initialView] = useState(view)
-  const source = usePlanQuota(page?.used ?? NO_USED, initialView)
-  const agents = page?.summary.agents ?? NO_AGENTS
+  const byHost = useAccountList(page?.used ?? NO_USED)
+  const source = usePlanQuota(byHost, initialView)
+  const agents = useAccountList(page?.summary.agents ?? NO_AGENTS)
   const { quota, hidden, toggleNames, name } = useUsageNames(source, agents)
   const board = useBoard(quota)
   const wallets = useWallets(quota)
-  const account = useQuotaAccount(quota, page?.used ?? NO_USED)
+  const account = useQuotaAccount(quota, byHost)
   useFollowQuotaWindow(account)
   useFollowAccountPlaces(account)
   const places = useUsageStore((s) => s.accountChip?.places)
@@ -294,11 +309,17 @@ function Page() {
     () => (page && places ? pageOfPlaces(page, places) : page),
     [page, places],
   )
+  // Account filters narrow the body and its export, never the computers in the tile.
+  const sameMissing =
+    shownPage?.missing.length === tileMissing.length &&
+    tileMissing.every((host) => shownPage.missing.includes(host))
   const waiting = useWaiting(page) && !away
 
+  const daily = page?.summary.days
+  const starts = page?.starts
   const allDays = useMemo(
-    () => (page ? dayTotals(page.summary, page.starts, 'all') : NO_TOTALS),
-    [page],
+    () => (daily && starts ? dayTotals({ days: daily }, starts, 'all') : NO_TOTALS),
+    [daily, starts],
   )
   const used = useMemo(
     () => new Set(allDays.filter((d) => d.total > 0).map((d) => d.day)),
@@ -401,68 +422,54 @@ function Page() {
     scroller.current?.scrollTo({ top: 0 })
   }, [resetSeq])
 
-  const switchView = (next: UsageViewMode, moveFocus = false) => {
+  const switchView = useCallback((next: UsageViewMode, moveFocus = false) => {
     setUsageView(next)
     scroller.current?.scrollTo({ top: 0 })
     if (moveFocus) {
       const target = next === 'usage' ? usageTabRef.current : quotaTabRef.current
       target?.focus()
     }
-  }
-
-  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      event.preventDefault()
-      switchView(view === 'usage' ? 'quota' : 'usage', true)
-    } else if (event.key === 'Home') {
-      event.preventDefault()
-      switchView('usage', true)
-    } else if (event.key === 'End') {
-      event.preventDefault()
-      switchView('quota', true)
-    }
-  }
+  }, [])
 
   const empty = !!page && page.summary.first === null && !narrowed
-  const usageBare = (away && !page) || unavailable || empty
+  const firstRun = empty && !error && !preview && !page.missing.length && !tileMissing.length
+  const usageBare = (away && (!page || empty)) || unavailable || firstRun
   const showToolbar = view === 'usage' ? !usageBare : !wallets.only && quota.summary.kind !== 'none'
   const cornerStyle =
     phone && cornerControlsWidth != null
       ? ({ '--corner-controls': `${cornerControlsWidth}px` } as CSSProperties)
       : undefined
 
+  const { showSlot } = board
+  const openSlot = useCallback(
+    (slot: number) => {
+      showSlot(slot)
+      switchView('quota')
+    },
+    [showSlot, switchView],
+  )
   const overview = wallets.only ? (
     wallets.all.length ? (
       <WalletStrip data={wallets} />
     ) : null
   ) : (
-    <StatisticsPlans
-      items={board.top}
-      now={quota.now}
-      onSlot={(slot) => {
-        board.showSlot(slot)
-        switchView('quota')
-      }}
-    />
+    <StatisticsPlans items={board.top} now={quota.now} onSlot={openSlot} />
   )
   let panelBody: ReactNode
   if (view === 'quota') {
     panelBody = (
-      <>
-        {awayHost !== null && <WindowHostAway hostId={awayHost.id} read={quota.cards.length > 0} />}
-        <AwayContent away={away}>
-          <QuotaView
-            wallets={wallets}
-            board={board}
-            quota={quota}
-            away={away}
-            scrollRoot={scroller}
-          />
-        </AwayContent>
-      </>
+      <AwayContent away={away}>
+        <QuotaView
+          wallets={wallets}
+          board={board}
+          quota={quota}
+          away={away}
+          scrollRoot={scroller}
+        />
+      </AwayContent>
     )
-  } else if (away && !page) {
-    panelBody = <WindowHostAway hostId={awayHost.id} read={false} />
+  } else if (away && (!page || empty)) {
+    panelBody = !page && hasTile && <p className="k-u-note">{t('missing.unknown')}</p>
   } else if (unavailable) {
     panelBody = (
       <>
@@ -470,7 +477,7 @@ function Page() {
         <Unavailable />
       </>
     )
-  } else if (empty) {
+  } else if (firstRun) {
     panelBody = (
       <>
         {overview}
@@ -480,14 +487,15 @@ function Page() {
   } else {
     panelBody = (
       <>
-        {awayHost !== null && <WindowHostAway hostId={awayHost.id} read />}
         {error && <ReadFailed error={error} kept={!!page} />}
         {page && importing && <ImportProgress alone={false} />}
         {page && <ExternalLogsBanner />}
         <AwayContent away={away}>
-          {shownPage && <MissingHosts page={shownPage} />}
+          {!away && shownPage && !sameMissing && (
+            <MissingHosts missing={shownPage.missing} unread={shownPage.unread} />
+          )}
           {overview}
-          {shownPage?.unread ? null : shownPage ? (
+          {empty || shownPage?.unread ? null : shownPage ? (
             <Body
               page={shownPage}
               allDays={allDays}
@@ -502,40 +510,12 @@ function Page() {
     )
   }
 
-  const attention = wallets.only ? wallets.needs : board.all.filter((a) => a.attention).length
-  const title = (
-    <h1 className="y-usage-title app-region-no-drag">
-      <span role="tablist" aria-label={t('page.title')}>
-        {(['usage', 'quota'] as const).map((mode) => (
-          <button
-            key={mode}
-            type="button"
-            role="tab"
-            ref={mode === 'usage' ? usageTabRef : quotaTabRef}
-            id={mode === 'usage' ? usageTabId : quotaTabId}
-            aria-controls={panelId}
-            aria-selected={view === mode}
-            tabIndex={view === mode ? 0 : -1}
-            onClick={() => switchView(mode)}
-            onKeyDown={handleTabKeyDown}
-          >
-            {mode === 'usage'
-              ? t('tabs.usage')
-              : wallets.only
-                ? t('limits.balance')
-                : t('quota.title')}
-            {mode === 'quota' && attention > 0 && <span>{attention}</span>}
-          </button>
-        ))}
-      </span>
-    </h1>
-  )
   const waitingMark = view === 'usage' && waiting && <Spinner className="k-u__wait" />
   const headTools = (
     <div className="k-u__top-end">
       <ComputerPicker />
       {view === 'usage' && !usageBare && <AgentFilterControl cards={quota.cards} agents={agents} />}
-      {view === 'usage' && (!usageBare || (away && !page)) && <SourcePicker />}
+      {view === 'usage' && (!usageBare || away) && <SourcePicker />}
       {view === 'quota' ? (
         <QuotaRefreshControl
           balance={wallets.only}
@@ -551,13 +531,10 @@ function Page() {
   return (
     <UsageNames.Provider value={name}>
       <div data-kettu-region="usage" className="flex h-full flex-col">
-        {!phone && (
-          <TopBar>
-            {title}
-            {waitingMark}
-            {headTools}
-          </TopBar>
-        )}
+        <PageHead page="usage" title={t('page.title')}>
+          {waitingMark}
+          {headTools}
+        </PageHead>
         <div
           ref={scroller}
           className="k-u"
@@ -570,12 +547,35 @@ function Page() {
           {phone && (
             <header className="k-u__top" data-cornered style={cornerStyle}>
               <div className="k-u__top-lead">
-                {title}
+                <h1 className="ui-as-page-title">{t('page.title')}</h1>
                 {waitingMark}
               </div>
               {headTools}
             </header>
           )}
+
+          {awayHost ? (
+            <HostAwayNotice
+              host={awayHost}
+              read={hasTile || !!page || (view === 'quota' && quota.cards.length > 0)}
+            />
+          ) : (
+            <MissingHosts missing={tileMissing} retry={sameMissing ? 'both' : 'tile'} />
+          )}
+          <UsageTopCards
+            today={day}
+            loading={!unavailable && !empty && !error && !away && !tileMissing.length}
+            board={board}
+            quota={quota}
+            wallets={wallets}
+            view={view}
+            panelId={panelId}
+            usageTabId={usageTabId}
+            quotaTabId={quotaTabId}
+            usageTabRef={usageTabRef}
+            quotaTabRef={quotaTabRef}
+            onSwitch={switchView}
+          />
 
           <div ref={sentinelRef} aria-hidden className="k-u__sentinel" />
 
@@ -594,7 +594,7 @@ function Page() {
                     data-away={away || undefined}
                   >
                     <MetricPicker />
-                    <CurrencySwitch page={page} />
+                    <CurrencySwitch page={shownPage} />
                     <RangeChoice page={page} used={used} />
                     {account && account.ranges.length > 0 && <WindowPicker account={account} />}
                     <span className="k-u-bar__end">
@@ -603,7 +603,11 @@ function Page() {
                           {rangeText(page.range.from, page.range.to)}
                         </span>
                       )}
-                      <ExportMenu page={shownPage} waiting={waiting} hidden={hidden} />
+                      <ExportMenu
+                        page={preview ? null : shownPage}
+                        waiting={waiting}
+                        hidden={hidden}
+                      />
                     </span>
                   </div>
                   {account && <WindowNote account={account} now={quota.now} />}
@@ -1269,7 +1273,7 @@ function ExportMenu({
     page.filters.scope !== filters.scope ||
     page.filters.model !== filters.model ||
     page.filters.project !== filters.project
-  const disabled = stale || waiting
+  const disabled = stale || waiting || page.missing.length > 0
 
   const hostLabel = useMemo(() => {
     if (hosts.length === 0) return hostName(null)
@@ -1512,7 +1516,7 @@ function ReadFailed({ error, kept }: { error: string; kept: boolean }) {
       mark={<Icon icon={Alert02Icon} size={16} />}
       title={t('error.title')}
       action={
-        <Button size="md" variant="secondary" onClick={() => void loadUsagePage()}>
+        <Button size="md" variant="secondary" onClick={() => void loadUsagePage('manual', false)}>
           {t('error.retry')}
         </Button>
       }
@@ -1706,6 +1710,7 @@ function Body({
   const trendLegend = useUsageStore((s) => s.ui.trendLegend)
   const breakdownGrouping = useUsageStore((s) => s.ui.breakdownGrouping)
   const breakdownExpanded = useUsageStore((s) => s.ui.breakdownExpanded)
+  const preview = useUsageStore((s) => s.preview !== null)
   const { starts, range } = page
   const kind = metricKind(metric, scope)
   const { currencies, currency } = useCurrencies(page)
@@ -1723,6 +1728,8 @@ function Body({
     () => (inOne ? daysIn(everyDay, currency, !several) : everyDay),
     [inOne, everyDay, currency, several],
   )
+  // A model or token breakdown never reads the thousands of project prices.
+  const showProjects = breakdownGrouping === 'project' || breakdownGrouping === 'agent'
   const summary = useMemo(() => {
     const rows = <T extends TokenParts>(of: T[]) =>
       inOne ? of.map((row) => partsIn(row, currency, !several)) : of
@@ -1731,10 +1738,10 @@ function Body({
     return {
       ...page.summary,
       models: rows(models),
-      projects: rows(projects),
+      projects: showProjects ? rows(projects) : projects,
       clock: rows(clock ?? NO_HOURS),
     }
-  }, [inOne, page.summary, currency, several])
+  }, [inOne, page.summary, currency, several, showProjects])
   const everyHour = useMemo<HourTotals | null>(
     () =>
       page.hours && {
@@ -1778,20 +1785,33 @@ function Body({
   const shownDays = wholeDays(range)
 
   return (
-    <div className="k-u__body" aria-busy={waiting || undefined} data-busy={waiting || undefined}>
-      {account && account.sharedWith.length > 0 && <SharedNote account={account} />}
-      <MemoFigureCards
-        page={page}
-        days={everyCounted}
-        hours={everyHour}
-        begun={begun}
-        agent={agent}
-        scope={scope}
-        currencies={currencies}
-        onCurrency={handleCurrency}
-        metric={metric}
-        onMetricChange={handleMetricChange}
-      />
+    <RangeGrid
+      generation={page.generation}
+      waiting={waiting}
+      figures={
+        <>
+          {account && account.sharedWith.length > 0 && <SharedNote account={account} />}
+          <MemoFigureCards
+            page={page}
+            days={everyCounted}
+            hours={everyHour}
+            begun={begun}
+            agent={agent}
+            scope={scope}
+            currencies={currencies}
+            onCurrency={handleCurrency}
+            metric={metric}
+            onMetricChange={handleMetricChange}
+          />
+        </>
+      }
+      footer={
+        <>
+          <CardSlot slot="usage.card" card="k-u-card" />
+          <Footnote page={page} agent={agent} parts={everyFact.parts} />
+        </>
+      }
+    >
       <MemoTrendCard
         className="k-u-span-8"
         unit={main.unit}
@@ -1807,27 +1827,31 @@ function Body({
         legend={trendLegend}
         onLegendChange={handleTrendLegendChange}
       />
-      <MemoBreakdownCard
-        color={chart.color}
-        className="k-u-span-4"
-        summary={summary}
-        facts={facts}
-        agent={agent}
-        metric={metric}
-        scope={scope}
-        kind={kind}
-        currency={shown}
-        currencies={currencies}
-        grouping={breakdownGrouping}
-        onGroupingChange={handleBreakdownGroupingChange}
-        expanded={breakdownExpanded}
-        onExpandedChange={handleBreakdownExpandedChange}
-        selectedModel={selectedModel}
-        selectedProject={selectedProject}
-        onDrillModel={handleDrillModel}
-        onDrillProject={handleDrillProject}
-        onDrillAgent={handleDrillAgent}
-      />
+      {preview ? (
+        <div aria-busy className="k-u-card k-u-span-4 k-u-bones" />
+      ) : (
+        <MemoBreakdownCard
+          color={chart.color}
+          className="k-u-span-4"
+          summary={summary}
+          facts={facts}
+          agent={agent}
+          metric={metric}
+          scope={scope}
+          kind={kind}
+          currency={shown}
+          currencies={currencies}
+          grouping={breakdownGrouping}
+          onGroupingChange={handleBreakdownGroupingChange}
+          expanded={breakdownExpanded}
+          onExpandedChange={handleBreakdownExpandedChange}
+          selectedModel={selectedModel}
+          selectedProject={selectedProject}
+          onDrillModel={handleDrillModel}
+          onDrillProject={handleDrillProject}
+          onDrillAgent={handleDrillAgent}
+        />
+      )}
       <MemoActivity
         className="k-u-span-8"
         days={days}
@@ -1836,18 +1860,52 @@ function Body({
         scope={scope}
         currency={shown}
       />
-      <MemoTimeOfDay
-        className="k-u-span-4"
-        page={page}
-        clock={summary.clock}
-        agent={agent}
-        metric={metric}
-        scope={scope}
-        currency={shown}
-        rangeLabel={rangeText(shownDays.from, shownDays.to)}
-      />
-      <CardSlot slot="usage.card" card="k-u-card" />
-      <Footnote page={page} agent={agent} parts={everyFact.parts} />
+      {preview ? (
+        <div aria-busy className="k-u-card k-u-span-4 k-u-bones" />
+      ) : (
+        <MemoTimeOfDay
+          className="k-u-span-4"
+          page={page}
+          clock={summary.clock}
+          agent={agent}
+          metric={metric}
+          scope={scope}
+          currency={shown}
+          rangeLabel={rangeText(shownDays.from, shownDays.to)}
+        />
+      )}
+    </RangeGrid>
+  )
+}
+
+// Keep the toolbar and totals urgent. React can interrupt the expensive charts for another
+// click. Hide the preceding chart values during that work without remounting the heatmap.
+function RangeGrid({
+  generation,
+  waiting,
+  figures,
+  children,
+  footer,
+}: {
+  generation: number
+  waiting: boolean
+  figures: ReactNode
+  children: ReactNode
+  footer: ReactNode
+}) {
+  const next = useMemo(() => ({ generation, children }), [generation, children])
+  const drawn = useDeferredValue(next)
+  const switching = drawn.generation !== generation
+  return (
+    <div
+      className="k-u__body"
+      aria-busy={waiting || switching || undefined}
+      data-busy={waiting || undefined}
+      data-switching={switching || undefined}
+    >
+      {figures}
+      {switching ? drawn.children : children}
+      {footer}
     </div>
   )
 }

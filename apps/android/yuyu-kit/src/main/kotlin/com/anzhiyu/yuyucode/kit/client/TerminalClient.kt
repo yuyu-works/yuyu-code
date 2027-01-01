@@ -60,7 +60,12 @@ class TerminalClient(
         val params = buildJsonObject {
             if (projectPath != null) put("projectPath", projectPath)
         }
-        val arr = channel.request("terminals.list", params) as? JsonArray ?: return emptyList()
+        // Not an empty list: the computer's page opens a first terminal when there is none.
+        val arr = channel.request("terminals.list", params) as? JsonArray ?: throw HostRpcException(
+            "internal",
+            "Host returned a malformed response for terminals.list",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
         return arr.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<TerminalInfo>(it) }.getOrNull() }
     }
 

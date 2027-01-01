@@ -106,7 +106,7 @@ import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { resolveMarketplaceLink } from '../state/MarketplaceLookup';
 import type { MarketplaceLinkResult } from '../state/MarketplaceLookup';
-import { marketInstalledNotice, marketLinkNotice, marketUpdateResult } from '../yuyu/YuyuMarketText';
+import { marketControls, marketInstalledNotice, marketLinkNotice, marketUpdateResult } from '../yuyu/YuyuMarketText';
 import { batchPlugin, buildCommunityQueryParams, marketBatchUpdates, skillUpdateParams } from '../state/MarketplaceProtocol';
 import {
   parseMarketWireEvent,
@@ -899,6 +899,7 @@ export struct SearchMarketplace {
         this.safeRequestHost(targetHostId, 'market.ownPlugins', null),
         this.safeRequestHost(targetHostId, 'market.checkSkillUpdates', null),
         this.safeRequestHost(targetHostId, 'themes.get', null),
+        this.safeRequestHost(targetHostId, 'market.keys', null),
       ]);
       if (!current()) return;
 
@@ -916,6 +917,7 @@ export struct SearchMarketplace {
         ownPlugins: results[10],
         skillUpdates: results[11],
         themes: results[12],
+        mcpKeys: results[13],
       };
       const read = mergeInstalledSources(sources, this.store.marketInstalledByHost?.get(targetHostId));
       this.store.marketInstalledByHost?.set(targetHostId, read.sources);
@@ -1610,6 +1612,9 @@ export struct SearchMarketplace {
     if (item.status === 'ready') return ms.installedStatusReady;
     if (item.status === 'running') return ms.installedStatusRunning;
     if (item.attentionKind === 'keys_held') return yuyuUiCopy(this.strings.language).mcpKeysHeld;
+    if (item.kind === 'mcp' && item.status === 'needs_setup' && !item.attentionKind) {
+      return marketControls(this.strings.language).notCheckedYet;
+    }
     if (item.status === 'needs_setup') return ms.installedStatusNeedsSetup;
     if (item.status === 'needs_sign_in') return ms.installedStatusNeedsSignIn;
     if (item.status === 'needs_review') return ms.installedStatusNeedsReview;
@@ -2397,7 +2402,7 @@ export struct SearchMarketplace {
     const warning = item.kind === 'mcp' && item.status === 'error'
       ? marketplaceAttentionReason(item, this.strings.language) : '';
     return JSON.stringify([this.activeHostId, item.kind, item.id, item.name, item.version,
-      item.status, this.updateOnComputer(item), warning]);
+      item.status, item.attentionKind, item.isProblem, this.updateOnComputer(item), warning]);
   }
 
   private attentionTagText(item: MarketplaceInstalledItem): string {

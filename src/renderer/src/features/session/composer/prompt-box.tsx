@@ -109,11 +109,8 @@ import {
   ProjectSessionMentionItem,
   SessionBrowseHeader,
 } from './mention-popover'
-import {
-  ModelAssignPopover,
-  ModelChipModePopover,
-  type ModelAssignInitialValue,
-} from './model-assign-picker'
+import type { ModelAssignInitialValue } from './model-assign-picker'
+import { ModelAssignPopover, ModelChipModePopover } from './model-assign-picker-lazy'
 import {
   addDraftModelMention,
   resolveModelMentionMetadata,
@@ -194,6 +191,7 @@ import {
   keepsCompletedSlash,
   orderSlashMatches,
   slashAt,
+  slashMatchName,
   SlashPopoverTracker,
   type CompletedSlash,
 } from './slash'
@@ -1588,7 +1586,7 @@ export const PromptBox = memo(function PromptBox({
     else if (slash) {
       const current = editor.current?.text() ?? source.text
       const next = applySlashChoice(current, slash, item, commands)
-      setCompletedSlash({ start: next.start, name: item.name })
+      setCompletedSlash({ start: next.start, name: next.name })
       setSlashDismissed(next.start)
       slashTracker.reset(draft, next.text, next.caret)
       update(next.text, next.caret)
@@ -2808,6 +2806,7 @@ export const PromptBox = memo(function PromptBox({
                           <SlashItem
                             id={optionId(index)}
                             command={item}
+                            displayName={slash ? slashMatchName(item, slash.query) : item.name}
                             agentId={agentId}
                             hostId={hostId}
                             highlighted={index === active}
@@ -2894,83 +2893,85 @@ export const PromptBox = memo(function PromptBox({
         hostId={hostId}
         onPicked={() => requestAnimationFrame(() => box.focus())}
       />
-      {effectiveCanAssignModel && (
-        <ModelAssignPopover
-          open={modelAssignState !== null}
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) {
-              setModelAssignState(null)
-              requestAnimationFrame(() => box.focus())
+      {effectiveCanAssignModel && modelAssignState !== null && (
+        <PartBoundary>
+          <ModelAssignPopover
+            open
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) {
+                setModelAssignState(null)
+                requestAnimationFrame(() => box.focus())
+              }
+            }}
+            anchorRef={() =>
+              modelAssignState.mode === 'edit' ? modelAssignState.anchor : group.current
             }
-          }}
-          anchorRef={() =>
-            modelAssignState?.mode === 'edit' ? modelAssignState.anchor : group.current
-          }
-          hostId={hostId}
-          sessionId={box.sessionId}
-          currentAgentId={agentId}
-          agents={assignAgents.agents}
-          delegateById={assignAgents.delegateById}
-          inBotChat={inBotChat}
-          initialValue={modelAssignState?.initial ?? null}
-          editing={modelAssignState?.mode === 'edit'}
-          onBackToMenu={
-            modelAssignState?.mode === 'insert'
-              ? () => {
-                  setModelAssignState(null)
-                  setMentionDismissed(null)
-                  requestAnimationFrame(() => box.focus())
-                }
-              : undefined
-          }
-          onEscapeMenu={
-            modelAssignState?.mode === 'insert'
-              ? () => setMentionDismissed(modelAssignState.mention.start)
-              : undefined
-          }
-          focusOnOpen={modelAssignState?.mode === 'insert' ? modelAssignState.focus : undefined}
-          onCommit={(resolved) => {
-            if (!modelAssignState) return
-            if (modelAssignState.mode === 'edit') {
-              updateDraftModelMention(draft, modelAssignState.chipId, resolved)
-              requestAnimationFrame(() => box.focus())
-            } else {
-              insertModelChipAtMention(modelAssignState.mention, resolved)
+            hostId={hostId}
+            sessionId={box.sessionId}
+            currentAgentId={agentId}
+            agents={assignAgents.agents}
+            delegateById={assignAgents.delegateById}
+            inBotChat={inBotChat}
+            initialValue={modelAssignState.initial}
+            editing={modelAssignState.mode === 'edit'}
+            onBackToMenu={
+              modelAssignState.mode === 'insert'
+                ? () => {
+                    setModelAssignState(null)
+                    setMentionDismissed(null)
+                    requestAnimationFrame(() => box.focus())
+                  }
+                : undefined
             }
-          }}
-        />
+            onEscapeMenu={
+              modelAssignState.mode === 'insert'
+                ? () => setMentionDismissed(modelAssignState.mention.start)
+                : undefined
+            }
+            focusOnOpen={modelAssignState.mode === 'insert' ? modelAssignState.focus : undefined}
+            onCommit={(resolved) => {
+              if (modelAssignState.mode === 'edit') {
+                updateDraftModelMention(draft, modelAssignState.chipId, resolved)
+                requestAnimationFrame(() => box.focus())
+              } else {
+                insertModelChipAtMention(modelAssignState.mention, resolved)
+              }
+            }}
+          />
+        </PartBoundary>
       )}
-      {effectiveCanAssignModel && !inBotChat && (
-        <ModelChipModePopover
-          open={chipModePopover !== null}
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) {
+      {effectiveCanAssignModel && !inBotChat && chipModePopover !== null && (
+        <PartBoundary>
+          <ModelChipModePopover
+            open
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) {
+                setChipModePopover(null)
+                requestAnimationFrame(() => box.focus())
+              }
+            }}
+            anchor={chipModePopover.anchor}
+            hostId={chipModePopover.targetHostId ?? hostId}
+            composerHostId={hostId}
+            sessionId={box.sessionId}
+            currentAgentId={agentId}
+            targetAgentId={chipModePopover.targetAgentId}
+            selectedModeId={chipModePopover.selectedModeId}
+            delegateById={
+              (chipModePopover.targetHostId ?? hostId) === hostId
+                ? assignAgents.delegateById
+                : undefined
+            }
+            onSelectMode={(choice) => {
+              updateDraftModelMention(draft, chipModePopover.chipId, {
+                mode: choice.id,
+                modeLabel: nameWords(choice),
+              })
               setChipModePopover(null)
               requestAnimationFrame(() => box.focus())
-            }
-          }}
-          anchor={chipModePopover?.anchor ?? null}
-          hostId={chipModePopover?.targetHostId ?? hostId}
-          composerHostId={hostId}
-          sessionId={box.sessionId}
-          currentAgentId={agentId}
-          targetAgentId={chipModePopover?.targetAgentId ?? null}
-          selectedModeId={chipModePopover?.selectedModeId ?? null}
-          delegateById={
-            (chipModePopover?.targetHostId ?? hostId) === hostId
-              ? assignAgents.delegateById
-              : undefined
-          }
-          onSelectMode={(choice) => {
-            if (!chipModePopover) return
-            updateDraftModelMention(draft, chipModePopover.chipId, {
-              mode: choice.id,
-              modeLabel: nameWords(choice),
-            })
-            setChipModePopover(null)
-            requestAnimationFrame(() => box.focus())
-          }}
-        />
+            }}
+          />
+        </PartBoundary>
       )}
       {canDelegate && (
         <DelegateAgentPickerPopover

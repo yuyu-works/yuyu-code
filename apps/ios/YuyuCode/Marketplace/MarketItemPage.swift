@@ -242,7 +242,7 @@ struct MarketItemPage: View {
         }
         if let site { MarketOutRow(title: Text("Website"), url: site) }
         if let source { MarketOutRow(title: Text("Source"), url: source) }
-        if !holders.isEmpty {
+        if holders.contains(where: { server(on: $0)?.canCheckForUpdates != false }) {
           MarketActionRow(title: Text("Check for updates"), busy: checking) { Task { await check() } }
         }
         if let source, source.host() == "github.com" {
@@ -267,7 +267,7 @@ struct MarketItemPage: View {
 
   private func check() async {
     for model in holders {
-      if let kept = server(on: model) {
+      if let kept = server(on: model), kept.canCheckForUpdates {
         await model.checkSingleServerUpdate(kept)
       } else if let kept = skill(on: model) {
         await model.checkSingleSkillUpdate(kept)

@@ -112,8 +112,10 @@ struct RDViewerFailure: Error {
 final class RDStreamScope: Sendable {
   let viewerId: String
   let purpose: RDViewerPurpose?
+  private let media: Bool
   private let count = Mutex(0)
-  init(viewerId: String, purpose: RDViewerPurpose? = nil) {
+  init(viewerId: String, purpose: RDViewerPurpose? = nil, media: Bool = false) {
+    self.media = media
     self.viewerId = viewerId
     self.purpose = purpose
   }
@@ -133,7 +135,10 @@ final class RDStreamScope: Sendable {
       pluginId == RemoteDesktopBinaryConstants.pluginId
     else { return false }
     return count.withLock { opened in
-      // Neither optional stream advances the required control/video sequence.
+      if channel == RemoteDesktopBinaryConstants.mediaChannel {
+        return media && opened == 2 && meta?.count == 1
+      }
+      // No optional stream advances the required control/video sequence.
       if channel == RemoteDesktopBinaryConstants.audioChannel || channel == RemoteDesktopBinaryConstants.clipChannel {
         return opened == 2 && meta?.count == 2 && meta?["v"] == .int(1)
       }

@@ -86,11 +86,18 @@ export function inspectLocalRoundSession(
   if (options?.folderMissing && !round.asking && !round.question && !round.awaitingUser) {
     return { reason: 'start_failed', detail: 'Step worktree is no longer available.' }
   }
+  const lastTurnEndedAt = summary.lastTurn?.endedAt
+  const staleBeforeResume =
+    round.resumedAt != null &&
+    (lastTurnEndedAt !== undefined
+      ? lastTurnEndedAt <= round.resumedAt
+      : typeof summary.updatedAt === 'number' && summary.updatedAt <= round.resumedAt)
   const lastTurnFailed =
     (summary.status === 'closed' || summary.status === 'ready') &&
     summary.lastTurn?.reason === 'failed' &&
+    !staleBeforeResume &&
     (round.startedAt === null || summary.lastTurn.endedAt >= round.startedAt)
-  const failed = summary.status === 'failed' || lastTurnFailed
+  const failed = (summary.status === 'failed' && !staleBeforeResume) || lastTurnFailed
   if (!failed) return null
   return {
     reason: round.state === 'picking' ? 'no_pick' : 'no_report',
@@ -183,12 +190,18 @@ export function reconcileLocalRound(
   host: ReconcileRoundHost,
   task: TaskRecord,
   round: RoundRecord,
-  deps: { sessions: RoundSessionReader; folderMissing?: boolean },
+  deps: {
+    sessions: RoundSessionReader
+    folderMissing?: boolean
+    onlyFatal?: boolean
+    checkMissingSession?: boolean
+  },
 ): boolean {
   if (round.hostId) return false
   const lane = task.lanes.find((entry) => entry.id === round.lane)
   const canInspectSession = deps.sessions.summary !== undefined
-  const sessionExists = !canInspectSession
+  const checkExists = canInspectSession || deps.checkMissingSession === true
+  const sessionExists = !checkExists
     ? true
     : round.sessionId !== null && deps.sessions.has(round.sessionId)
   // A temporarily unreadable record still belongs to the step.
@@ -202,7 +215,7 @@ export function reconcileLocalRound(
   const finding = inspectLocalRoundSession(round, summary, sessionExists, host.now(), {
     worktreeGone: lane?.state === 'removed',
     folderMissing: deps.folderMissing === true,
-    onlyFatal: Boolean(round.limited),
+    onlyFatal: deps.onlyFatal === true || Boolean(round.limited || round.heldByUser),
   })
   if (!finding) return false
   return applyAbandonedLocalRound(host, task, round, finding)
@@ -299,23 +312,28 @@ export class AbandonedRoundChecks {
 }
 
 /** Restores a stuck round back into an active state and clears its frozen `endedAt` timestamp. */
-export function resumeStuckRoundState(round: RoundRecord, nextState: 'working' | 'picking'): void {
+export function resumeStuckRoundState(
+  round: RoundRecord,
+  nextState: 'working' | 'picking',
+  resumedAt?: number,
+): void {
   round.state = nextState
   round.stuck = null
   round.endedAt = null
+  if (resumedAt !== undefined) round.resumedAt = resumedAt
 }
 
 /**
  * Holds a round whose session a used-up plan limit stopped, until it carries on; a round stuck
  * by that same turn ending without its report is held instead. False when it cannot be.
  */
-export function holdForLimit(round: RoundRecord, limit: StepLimit): boolean {
-  if (!round.by || round.question) return false
+export function holdForLimit(round: RoundRecord, limit: StepLimit, now: number): boolean {
+  if (!round.by || round.question || round.heldByUser !== undefined) return false
   const stuckByTurn =
     round.state === 'stuck' &&
     (round.stuck?.reason === 'no_report' || round.stuck?.reason === 'no_pick')
   if (round.state !== 'working' && round.state !== 'picking' && !stuckByTurn) return false
-  if (stuckByTurn) resumeStuckRoundState(round, round.picks ? 'picking' : 'working')
+  if (stuckByTurn) resumeStuckRoundState(round, round.picks ? 'picking' : 'working', now)
   // The turn after the limit owes its report anew, so a reminder still comes once.
   delete round.awaitingUser
   round.reminded = false

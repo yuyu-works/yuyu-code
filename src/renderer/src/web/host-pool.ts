@@ -10,12 +10,13 @@ import type { YuyuApi } from '@shared/ipc'
 import type { PortErrorCode } from '@shared/port-rpc'
 import { deviceId } from '@shared/remote/device'
 import type { HostAttention } from '@shared/remote/host-admin'
-import type {
-  ClientRelayNodes,
-  HostConnection,
-  HostsStatus,
-  HostStatus,
-  RelayProblem,
+import {
+  offlineConnection,
+  type ClientRelayNodes,
+  type HostConnection,
+  type HostsStatus,
+  type HostStatus,
+  type RelayProblem,
 } from '@shared/remote/hosts'
 import {
   hello,
@@ -35,7 +36,7 @@ import { WebDataLane, type WebDataLaneOptions } from '@shared/remote/web-data-la
 import { useWebHostStore } from '@renderer/stores/web-host'
 import type { HostedHost } from './hosted/hosts'
 import { mediaRequest } from './media'
-import { closeNotifications, forgetPushHost } from './push'
+import { clearPlanLimitNotices, closeNotifications, forgetPushHost } from './push'
 import { refused } from './refused-hosts'
 
 /** How long a request waits for a host whose first connection is under way, as main holds one. */
@@ -95,6 +96,8 @@ interface Entry {
   link: HostLink
   dataLane: WebDataLane
   connection: HostConnection
+  /** The page has seen this computer since the last time it was folded away. */
+  listed: boolean
   /** What the relay last said of a route that did not reach it. */
   problem: RelayProblem | null
   /** The session's lists were announced as open, and its end not yet. */
@@ -112,7 +115,11 @@ function failure(code: PortErrorCode, message: string): LinkError {
   return { name: 'PortRequestError', code, message }
 }
 
-const offline = (): LinkError => failure('host_offline', 'The host is not connected')
+// These failures happen before the request reaches the link.
+const offline = (): LinkError => ({
+  ...failure('host_offline', 'The host is not connected'),
+  data: 'not_sent',
+})
 
 function base64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))
@@ -211,6 +218,7 @@ export class HostPool {
     window.removeEventListener('online', this.onOnline)
     for (const entry of this.entries.values()) {
       entry.dataLane.close()
+      clearPlanLimitNotices(entry.link)
       entry.link.stop()
     }
     this.entries.clear()
@@ -218,9 +226,12 @@ export class HostPool {
 
   status(): HostsStatus {
     const home = useWebHostStore.getState().host
-    const hosts = [...this.entries.values()]
-      .filter((entry) => !isOtherAccount(entry.connection))
-      .map((entry) => this.statusOf(entry))
+    const hosts: HostStatus[] = []
+    for (const entry of this.entries.values()) {
+      if (isOtherAccount(entry.connection)) continue
+      entry.listed = true
+      hosts.push(this.statusOf(entry))
+    }
     const relayNodes = this.options.relayNodes?.()
     return {
       self: {
@@ -294,6 +305,7 @@ export class HostPool {
       if (!entry) return 'unknown_host'
       entry.disconnected = true
       entry.dataLane.close()
+      clearPlanLimitNotices(entry.link)
       entry.link.stop()
       this.close(entry, { state: 'offline', disconnected: true })
       return null
@@ -383,6 +395,7 @@ export class HostPool {
       link,
       dataLane: new WebDataLane({ link, direct: this.options.direct?.(host) ?? null }),
       connection: { state: 'connecting' },
+      listed: false,
       problem: null,
       open: false,
       terminal: false,
@@ -475,10 +488,11 @@ export class HostPool {
         // While the host keeps the session nothing is lost yet, and its requests wait in the link:
         // it shows as offline only once a try fails.
         if (state.kept) {
-          if (entry.connection.state === 'online') this.set(entry, { state: 'connecting' })
+          if (state.reason) this.set(entry, offlineConnection(entry.connection, state.reason))
+          else if (entry.connection.state === 'online') this.set(entry, { state: 'connecting' })
           return
         }
-        return this.close(entry, { state: 'offline' })
+        return this.close(entry, offlineConnection(entry.connection, state.reason))
       case 'stopped':
         this.close(entry, { state: 'stopped', reason: state.reason })
         if (state.reason === 'removed') {
@@ -532,7 +546,10 @@ export class HostPool {
     if (entry.disconnected || this.entries.get(entry.id) !== entry) return
     const { problem } = entry
     entry.problem = null
-    this.set(entry, { state: 'offline', ...(problem ? { relay: problem } : {}) })
+    this.set(entry, {
+      ...offlineConnection(entry.connection),
+      ...(problem ? { relay: problem } : {}),
+    })
     this.settle(entry, false)
   }
 
@@ -547,6 +564,7 @@ export class HostPool {
 
   private drop(entry: Entry): void {
     entry.dataLane.close()
+    clearPlanLimitNotices(entry.link)
     entry.link.stop()
     const { open } = entry
     entry.open = false
@@ -602,8 +620,17 @@ export class HostPool {
 
   private announce(): void {
     this.announced = false
-    if (this.stopped || this.changeListeners.size === 0) return
+    if (this.stopped) return
+    // Only the change notification consumes a disappearance, never an intervening status read.
+    const newlyFolded: string[] = []
+    for (const entry of this.entries.values()) {
+      if (!entry.listed || !isOtherAccount(entry.connection)) continue
+      entry.listed = false
+      newlyFolded.push(entry.id)
+    }
+    if (this.changeListeners.size === 0) return
     const status = this.status()
+    if (newlyFolded.length) status.newlyFolded = newlyFolded
     for (const listener of [...this.changeListeners]) listener(status)
   }
 

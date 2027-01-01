@@ -37,6 +37,7 @@ import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
+import com.anzhiyu.yuyucode.kit.model.activeWorkflowNeeds
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
@@ -211,7 +212,7 @@ internal data class NeedItem(
 
     /** Selects the actionable human-facing [TaskNeed] (including a step's own `Asking` question). */
     fun taskNeed(view: TaskView?): TaskNeed? =
-        view?.needs?.lastOrNull { need -> need.isOwnTaskNeed }
+        view?.let(::activeWorkflowNeeds)?.lastOrNull { need -> need.isOwnTaskNeed }
 }
 
 /**
@@ -226,7 +227,7 @@ internal fun resolveTaskQuestionSessionTarget(
     knownHostIds: Set<String>,
 ): SessionRef? {
     if (view != null) {
-        val primaryNeed = view.needs.lastOrNull { it.isOwnTaskNeed } as? TaskNeed.Asking ?: return null
+        val primaryNeed = activeWorkflowNeeds(view).lastOrNull { it.isOwnTaskNeed } as? TaskNeed.Asking ?: return null
         if (primaryNeed.question.isNullOrBlank() || primaryNeed.sessionId.isBlank()) return null
         val remoteHostId = primaryNeed.hostId?.takeIf { it.isNotBlank() }
         val resolvedHostId = when {
@@ -554,6 +555,21 @@ class RequestStore(
     internal fun isCurrent(host: HostModel, sessionId: String, epoch: Long): Boolean =
         host.isOnline && host.state.value.connectionEpoch == epoch &&
             askReads.isCurrent("${host.id}/$sessionId", epoch)
+
+    /** Whether [host] no longer waits for [requestId]; false while it has yet to say what the session waits for. */
+    internal fun hasEnded(host: HostModel, sessionId: String, requestId: String): Boolean {
+        val current = host.state.value
+        if (isCurrent(host, sessionId, current.connectionEpoch)) {
+            return state.value.waitingRequestsFor(host.id, sessionId, botRequests = current.botRequests).none {
+                it.answerKey == requestId || it.id == requestId ||
+                    (it as? ThreadRequest.BotDelivery)?.entry?.requestId == requestId
+            }
+        }
+        // A session that waits for nothing is not read, except a Bot's main chat.
+        if (!host.isOnline || host.sessionsPending) return false
+        val summary = host.sessionSummary(sessionId) ?: return true
+        return summary.permissionCount == 0 && !summary.isWaitingUser && summary.origin != SessionOrigin.BOT_MAIN
+    }
 
     internal fun requireReview(hostId: String, sessionId: String) {
         _answerSessions.update { it - "$hostId/$sessionId" }

@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { decodeSyncItemId } from '@shared/config-sync'
 import { syncErrorKind } from './cloud-backend'
 import { writeForSync } from './synced-files'
-import type { SyncApplyItemOutcome } from './manager'
+import type { SyncApplyBatch, SyncApplyItemOutcome } from './manager'
+import { moveCommand, writeCommand } from './command-rollback'
 import type { PortableCommandRoleItem, PortableWorkflowItem } from './provider'
 
 const FILE_MODE = 0o600
@@ -283,6 +284,8 @@ async function applyDirFileOps<T>(params: ApplyDirParams<T>): Promise<void> {
 }
 
 export interface PendingSyncFileOps {
+  commandWrites?: SyncApplyBatch['commandWrites']
+  undoCommands?: SyncApplyBatch['undoCommands']
   commandsDir: string
   rolesDir: string
   workflowsDir: string
@@ -345,9 +348,16 @@ export async function applySyncFileOps(ops: PendingSyncFileOps): Promise<boolean
     stripExtension: stripMarkdownExt,
     deletes: commandDeletes,
     upserts: commandUpserts,
-    removeFiles: (stem) => rm(join(ops.commandsDir, `${stem}.md`), { force: true }),
-    writeFiles: (stem, item) =>
-      writeForSync(join(ops.commandsDir, `${stem}.md`), item.content, FILE_MODE),
+    removeFiles: async (stem) => {
+      if (ops.undoCommands) return moveCommand(ops.commandsDir, stem, ops.undoCommands)
+      await rm(join(ops.commandsDir, `${stem}.md`), { force: true })
+    },
+    writeFiles: async (stem, { content }) => {
+      const path = join(ops.commandsDir, `${stem}.md`)
+      const write = () => writeForSync(path, content, FILE_MODE)
+      if (ops.commandWrites) await writeCommand(ops.commandWrites, path, stem, content, write)
+      else await write()
+    },
     upsertOutcomes: ops.upsertOutcomes,
     deleteOutcomes: ops.deleteOutcomes,
     log: ops.log,

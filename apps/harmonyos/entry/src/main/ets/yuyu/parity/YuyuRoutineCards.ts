@@ -82,6 +82,7 @@ export interface RoutineCardWords {
   waitLimit: string;
   waitOverlap: string;
   waitBot: string;
+  waitBotDaily: string;
   waitPlanAfter: string;
   waitPlanRoom: string;
   waitOverlapNote: string;
@@ -108,6 +109,7 @@ const zh: RoutineCardWords = {
   fix: '让 {agent} 修复', resumes: '恢复', once: '只一次', last: '上次 {day}：',
   paused: '额度用了 {percent}，先停着', nearLimit: '额度快用完了，先停着', owed: '等待套餐额度',
   waitLimit: '等待套餐额度', waitOverlap: '等待上次运行结束', waitBot: '等待 Bot 名额',
+  waitBotDaily: '等待 Bot 每日额度重置',
   waitPlanAfter: '{time} 额度恢复后补跑一次。', waitPlanRoom: '额度恢复后补跑一次。',
   waitOverlapNote: '上次运行结束后补跑一次。', waitBotSlotsNote: '它的 Bot 有空闲名额后补跑一次。',
   waitBotDailyNote: '它的 Bot 每日上限重新计算后补跑一次。',
@@ -127,6 +129,7 @@ const en: RoutineCardWords = {
   fix: 'Ask {agent} to fix it', resumes: 'resumes', once: 'once', last: 'Last run {day}: ',
   paused: '{percent} used, on hold', nearLimit: 'Near the plan limit, on hold', owed: 'Waiting for plan usage to reset',
   waitLimit: 'Waiting for limit', waitOverlap: 'Waiting for last run', waitBot: 'Waiting for its Bot',
+  waitBotDaily: 'Waiting for the Bot’s daily limit to reset',
   waitPlanAfter: 'Runs once after {time}.', waitPlanRoom: 'Runs once when the plan has room again.',
   waitOverlapNote: 'Runs once when the run before it ends.', waitBotSlotsNote: 'Runs once when its Bot has a free slot.',
   waitBotDailyNote: "Runs once when its Bot's daily limit starts over.",
@@ -147,6 +150,7 @@ export function routineFresh(count: number, language: string): string {
 export function routineWaitTitle(wait: RoutineWaitReason, language: string): string {
   const words = routineCardWords(language);
   if (wait === 'overlap') return words.waitOverlap;
-  if (wait === 'bot_slots' || wait === 'bot_daily') return words.waitBot;
+  if (wait === 'bot_slots') return words.waitBot;
+  if (wait === 'bot_daily') return words.waitBotDaily;
   return words.waitLimit;
 }

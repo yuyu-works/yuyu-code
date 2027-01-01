@@ -10,7 +10,8 @@
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { FSWatcher } from 'node:fs'
-import { readFile, realpath, rm, stat } from 'node:fs/promises'
+import { readChangelog } from './changelog'
+import { realpath, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { SessionBranchesResult } from '@shared/agent-host'
@@ -64,17 +65,17 @@ import {
   type MapperOutput,
 } from '../session-updates'
 import { compareVersions } from '../versions'
+import {
+  createPiAutoCompactState,
+  loadPiAutoCompactPolicy,
+  runPiAutoCompactCommand,
+  syncPiAutoCompact,
+  type PiAutoCompactState,
+} from './auto-compact'
 import { raceAbort } from '../race-abort'
 import { paced, ReplayGate } from '../replay-pace'
 import { ChildOutputDecoder } from '../stderr-decode'
-import {
-  autoCompactWord,
-  commandList,
-  parseCommand,
-  queueMode,
-  statsMessage,
-  type ParsedCommand,
-} from './commands'
+import { commandList, parseCommand, queueMode, statsMessage, type ParsedCommand } from './commands'
 import { readBefore, writtenBefore, type Before } from './before'
 import {
   buildPiBranches,
@@ -371,6 +372,7 @@ interface Session {
   level: string
   models: PiModel[]
   levels: string[]
+  autoCompact: PiAutoCompactState
   scope: ReadonlySet<string> | null
   turn: Turn | null
   /** Per-prompt cancellation token while awaiting `ready()` before creating `turn` or `busy`. */
@@ -817,6 +819,7 @@ export class PiConnection implements AgentConnection {
       level: 'off',
       models: [],
       levels: [],
+      autoCompact: createPiAutoCompactState(),
       scope: null,
       turn: null,
       pendingPrompt: null,
@@ -845,6 +848,14 @@ export class PiConnection implements AgentConnection {
   /** Starts a session's process and takes the session in, once pi named it and has a model. */
   private async open(session: Session, start: Start, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted()
+    const { env, spec } = this.context
+    session.autoCompact.policy = await raceAbort(
+      loadPiAutoCompactPolicy(env, spec.env, this.platform),
+      signal,
+    )
+    signal?.throwIfAborted()
+    if (this.done || session.closed) throw new AgentRequestError('closed', 'Pi stopped')
+    syncPiAutoCompact(session)
     const proc = await this.launch(session, start)
     if (this.done || session.closed) {
       void this.stop(session, proc)
@@ -1093,6 +1104,7 @@ export class PiConnection implements AgentConnection {
     const { proc } = session
     session.mapper = this.createSessionMapper(session)
     session.mapper.setContextWindow(session.model?.contextWindow)
+    syncPiAutoCompact(session)
     await this.gate.run(session.id, () =>
       paced(
         activeBranch(entries, leafId),
@@ -2170,7 +2182,10 @@ export class PiConnection implements AgentConnection {
   private took(session: Session, state: PiState): void {
     session.model = hasModel(state.model) ? state.model : null
     session.level = state.thinkingLevel
+    if (typeof state.autoCompactionEnabled === 'boolean')
+      session.autoCompact.enabled = state.autoCompactionEnabled
     session.mapper.setContextWindow(session.model?.contextWindow)
+    syncPiAutoCompact(session)
   }
 
   private harness(): { harnessVersion?: string } {
@@ -4620,13 +4635,18 @@ export class PiConnection implements AgentConnection {
             session.compacting = false
           }
           break
-        case 'autocompact': {
-          const state = await rpc.request<PiState>({ type: 'get_state' })
-          const enabled = autoCompactWord(command.rest) ?? !state.autoCompactionEnabled
-          await rpc.request({ type: 'set_auto_compaction', enabled })
-          this.say(session, t(enabled ? 'pi.autocompact.on' : 'pi.autocompact.off'))
+        case 'autocompact':
+          this.say(
+            session,
+            await runPiAutoCompactCommand(
+              rpc,
+              command.rest,
+              session.autoCompact,
+              () => syncPiAutoCompact(session),
+              (fn) => this.deliver(session.id, fn),
+            ),
+          )
           break
-        }
         case 'export': {
           const state = await rpc.request<PiState>({ type: 'get_state' })
           if (!state.sessionFile || !state.messageCount || !(await isFile(state.sessionFile))) {
@@ -4775,25 +4795,4 @@ function sameNonce(expected: string, actual: string): boolean {
   const a = Buffer.from(expected, 'utf8')
   const b = Buffer.from(actual, 'utf8')
   return a.length === b.length && timingSafeEqual(a, b)
-}
-
-/** Pi's changelog, in the package the program belongs to; null when it is not found there. */
-async function readChangelog(cli: string): Promise<string | null> {
-  let dir = path.dirname(await realpath(cli).catch(() => cli))
-  for (let up = 0; up < 5; up++) {
-    try {
-      const manifest = JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8')) as {
-        name?: unknown
-      }
-      if (typeof manifest.name === 'string' && manifest.name.endsWith('pi-coding-agent')) {
-        return await readFile(path.join(dir, 'CHANGELOG.md'), 'utf8')
-      }
-    } catch {
-      // Not the package's folder.
-    }
-    const parent = path.dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return null
 }
