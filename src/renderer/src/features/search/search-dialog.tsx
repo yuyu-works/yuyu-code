@@ -45,6 +45,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { newSession, openProjectDialog } from '@renderer/app/actions'
 import { restoreAndOpenProject } from '@renderer/features/sidebar/archive-project-actions'
 import { starFromPalette } from '@renderer/features/github-star/palette'
@@ -239,10 +240,16 @@ function runAction(action: SearchAction): void {
 function openEntry(entry: SearchEntry): void {
   switch (entry.kind) {
     case 'session':
-      if (entry.summary && !useSessionsStore.getState().byId[entry.sessionId]) {
+    case 'conversation': {
+      const stored = useSessionsStore.getState().byId[entry.sessionId]
+      if (entry.summary && !stored)
         useSessionsStore.getState().upsert(entry.summary, { hydrated: true })
+      if (entry.kind === 'conversation') {
+        revealMessage({ sessionId: entry.sessionId, entryId: entry.entryId, pos: entry.pos })
       }
-      openSession(entry.sessionId, entry.projectPath)
+      const summary = stored ?? entry.summary
+      if (summary) openSessionHome(summary)
+      else openSession(entry.sessionId, entry.projectPath)
       if (entry.archived) {
         void hydrateSessionSummary(entry.sessionId, entry.hostId, {
           includeFamily: true,
@@ -250,6 +257,7 @@ function openEntry(entry: SearchEntry): void {
         })
       }
       break
+    }
     case 'bot':
       openBot(entry.botId)
       break
@@ -263,19 +271,6 @@ function openEntry(entry: SearchEntry): void {
           item: `workflow:${entry.workflowId}`,
           tab: 'workflow',
           hostId: entry.hostId,
-        })
-      }
-      break
-    case 'conversation':
-      if (entry.summary && !useSessionsStore.getState().byId[entry.sessionId]) {
-        useSessionsStore.getState().upsert(entry.summary, { hydrated: true })
-      }
-      revealMessage({ sessionId: entry.sessionId, entryId: entry.entryId, pos: entry.pos })
-      openSession(entry.sessionId, entry.projectPath)
-      if (entry.archived) {
-        void hydrateSessionSummary(entry.sessionId, entry.hostId, {
-          includeFamily: true,
-          force: true,
         })
       }
       break

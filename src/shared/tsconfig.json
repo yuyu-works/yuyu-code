@@ -29,6 +29,7 @@
     "log/**",
     "socket-port.ts",
     "node-runtime.ts",
+    "built-assets.ts",
     "process-control.ts",
     "antigravity-config-link.ts",
     // Runs inside an artifact's page.

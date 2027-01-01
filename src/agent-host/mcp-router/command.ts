@@ -16,6 +16,8 @@ export interface CommandDeps {
   platform: Platform
   trees?: Pick<AgentTrees, 'launched' | 'active' | 'note' | 'reap'> | null
   timings?: StopTimings
+  /** A subsequent start must wait for any descendants still shutting down. */
+  waitForTree?: boolean
   /** The host is quitting: a stop kills at once instead of waiting through each step. */
   quitting?(): boolean
 }
@@ -153,7 +155,12 @@ export class CommandTransport implements Transport {
   }
 
   private reap(): Promise<void> {
-    this.reaped ??= this.trees?.reap(this.root, `MCP server ${this.name}`) ?? Promise.resolve()
+    this.reaped ??=
+      this.trees?.reap(
+        this.root,
+        `MCP server ${this.name}`,
+        this.deps.waitForTree ? { waitForTree: true } : undefined,
+      ) ?? Promise.resolve()
     return this.reaped
   }
 }

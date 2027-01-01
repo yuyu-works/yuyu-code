@@ -32,6 +32,7 @@ import type { LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { stringsFor } from '../theme/Strings';
+import { scaledFont } from '../theme/Typography';
 import {
   formatTimeLimitMinutes,
   routineCopy,
@@ -492,23 +493,25 @@ export struct RoutineWhereRows {
       if (this.agentsLoadStatus !== 'idle') {
         Row({ space: 10 }) {
           Text(yuyuRoutineText(this.lang).agentsLoadFailed)
-            .fontSize(13)
+            .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontColor(this.palette.ink2)
             .layoutWeight(1);
           if (this.agentsLoadStatus === 'retrying') {
             Row({ space: 6 }) {
               TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12 });
             }
-            .constraintSize({ minWidth: 44, minHeight: 32 })
+            .constraintSize({ minWidth: 48, minHeight: 48 })
             .justifyContent(FlexAlign.End)
             .alignItems(VerticalAlign.Center)
+            .accessibilityGroup(true)
+            .accessibilityText(yuyuRoutineText(this.lang).agentsRetrying)
             .enabled(false);
           } else {
             Text(stringsFor(this.lang).retry)
-              .fontSize(13.5)
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
               .fontWeight(600)
               .fontColor(this.disabled ? this.palette.disabled : this.palette.control)
-              .constraintSize({ minWidth: 44, minHeight: 32 })
+              .constraintSize({ minWidth: 48, minHeight: 48 })
               .textAlign(TextAlign.End)
               .accessibilityRole(AccessibilityRoleType.BUTTON)
               .enabled(!this.disabled && this.onRetryAgents !== undefined)

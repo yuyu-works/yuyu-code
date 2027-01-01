@@ -339,6 +339,15 @@ export function useOtherHosts(): OtherHost[] {
   return useHostsStore(otherHosts)
 }
 
+/** Null while waiting for the list, undefined when the device key or host list could not be read. */
+export function hostPaired(state: HostsStore, hostId: string | null): boolean | null | undefined {
+  if (hostId === null) return true
+  if (!multiHost) return false
+  if (state.status?.keyFailed || state.status?.hostsReadFailed) return undefined
+  if (!state.status?.hosts) return null
+  return state.status.hosts.some((host) => host.id === hostId && !host.removed)
+}
+
 /** Another host by its id, or null once this computer no longer knows it. */
 export function useOtherHost(hostId: string | null): OtherHost | null {
   return useHostsStore((s) =>

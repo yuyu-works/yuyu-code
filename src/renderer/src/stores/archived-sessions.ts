@@ -25,7 +25,7 @@ import {
 } from '@renderer/lib/host'
 import { isWeb, multiHost } from '@renderer/lib/platform'
 import { flushFrame, trackSessionChanges } from './frame-batch'
-import { loadHosts, useHostsStore } from './hosts'
+import { hostPaired, loadHosts, useHostsStore } from './hosts'
 import { registerSessionsArchiveBridge, useSessionsStore } from './sessions'
 import { useWebHostStore } from './web-host'
 
@@ -355,7 +355,7 @@ function isHostLegacyOnline(hostId: string | null): boolean {
 export type SessionSummaryHydrationResult =
   | { status: 'found'; summary: SessionSummary }
   | { status: 'not_found' }
-  | { status: 'error'; error: string; code?: 'host_unknown' }
+  | { status: 'error'; error: string; code?: 'host_unknown' | 'host_unpaired' }
 
 const hydratingInFlight = new Map<string, Promise<SessionSummaryHydrationResult>>()
 const missingSummaryCache = new Map<string, number>()
@@ -418,6 +418,9 @@ export function hydrateSessionSummaryResult(
         error: errorMessage(error),
       }),
     )
+  }
+  if (!existing && hostPaired(useHostsStore.getState(), targetHostId) === false) {
+    return Promise.resolve({ status: 'error', code: 'host_unpaired', error: 'Computer not paired' })
   }
   if (!hostSupportsArchivedLazy(targetHostId)) {
     if (existing) return Promise.resolve({ status: 'found', summary: existing })

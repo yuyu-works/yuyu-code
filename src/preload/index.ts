@@ -328,6 +328,11 @@ const api: YuyuApi = {
     activity: (id) => invoke('remote:activity', id),
     reset: () => invoke('remote:reset'),
     retryDirect: () => invoke('remote:retry-direct'),
+    firewall: {
+      check: () => invoke('remote:check-firewall'),
+      allow: () => invoke('remote:allow-firewall'),
+      open: () => invoke('remote:open-firewall'),
+    },
     listenChoices: () => invoke('remote:listen-choices'),
     retryRelay: () => invoke('remote:retry-relay'),
     measureRelays: () => invoke('remote:measure-relays'),

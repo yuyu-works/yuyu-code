@@ -41,20 +41,47 @@ final class TaskPageModel {
   func start() async {
     let events = host.events()
     let updates = host.updates()
+    let retries = TaskViewRetryLoop()
+    defer { retries.cancel() }
     await read()
-    async let changes: Void = follow(events)
-    async let connection: Void = follow(updates)
+    triggerMissingViewRetry(retries)
+    async let changes: Void = follow(events, retries: retries)
+    async let connection: Void = follow(updates, retries: retries)
     _ = await (changes, connection)
   }
 
-  private func follow(_ events: AsyncStream<JSONValue>) async {
-    for await json in events { receive(json) }
+  private func triggerMissingViewRetry(_ retries: TaskViewRetryLoop) {
+    guard !removed, view == nil else {
+      retries.cancel()
+      return
+    }
+    guard host.state.isConnected else { return }
+    retries.triggerIfNeeded(
+      needsRetry: { [weak self] in
+        guard let self else { return false }
+        return !self.removed && self.view == nil
+      },
+      isConnected: { [weak self] in
+        self?.host.state.isConnected == true
+      },
+      read: { [weak self] in
+        await self?.read()
+      })
   }
 
-  private func follow(_ updates: AsyncStream<HostUpdate>) async {
+  private func follow(_ events: AsyncStream<JSONValue>, retries: TaskViewRetryLoop) async {
+    for await json in events {
+      receive(json)
+      if removed || view != nil { retries.cancel() }
+    }
+  }
+
+  private func follow(_ updates: AsyncStream<HostUpdate>, retries: TaskViewRetryLoop) async {
     for await update in updates {
       switch update {
-      case .connected, .resumed, .foreground: await read()
+      case .connected, .resumed, .foreground:
+        await read()
+        triggerMissingViewRetry(retries)
       case .event: break
       }
     }
@@ -77,6 +104,7 @@ final class TaskPageModel {
 
   private func markRemoved() {
     // Keep the removed page under the worktree drawer until its receipt has been read.
+    actionError = nil
     view = nil
     removed = true
   }
@@ -182,22 +210,47 @@ final class TaskPageModel {
     return await run { try await $0.pinStep(taskId: id, stepId: stepId, pick: pick) }
   }
 
+  @discardableResult
+  func stepChanged(_ current: TaskView? = nil) async -> Bool {
+    guard !removed, view != nil else { return false }
+    let generation = host.welcomeGeneration
+    do {
+      let next: TaskView
+      if let current { next = current } else { next = try await host.client.task(taskId) }
+      guard !Task.isCancelled, !removed, generation == host.welcomeGeneration, next.id == taskId else { return false }
+      applyStepResponse(next)
+      actionError = String(localized: "This step has changed")
+    } catch {
+      guard !Task.isCancelled, !removed, generation == host.welcomeGeneration else { return false }
+      if (error as? HostRequestError)?.code == "not_found" {
+        markRemoved()
+      } else {
+        actionError = host.words(for: error)
+      }
+    }
+    return false
+  }
+
   /// Answers the step `need` waits at; false when nothing went, with why in `actionError`.
   @discardableResult
   private func settle(
     _ matches: (TaskNeed) -> Bool, expected: TaskView? = nil, _ request: @escaping (HostClient) async throws -> TaskView
   ) async -> Bool {
     // A second tap comes after the step stopped waiting, or finds its answer on the way.
-    guard !removed, let shown = view, let need = TaskDock.needs(shown).first(where: matches) else { return false }
-    let result = await host.send(taskId, host.stepKey(taskId, need), expected: expected ?? shown, request)
+    guard !removed, let shown = view else { return false }
+    guard let need = TaskDock.needs(shown).first(where: matches) else { return await stepChanged() }
+    let result = await host.send(
+      taskId, host.stepKey(taskId, need), expected: expected ?? shown,
+      onRefresh: { next in
+        if let next { self.applyStepResponse(next) } else { self.markRemoved() }
+      }, request)
     guard !removed else { return false }
     switch result {
     case .sent(let next):
       view = next
       return true
     case .handled(let next):
-      view = next
-      actionError = HostModel.stepHandled
+      return await stepChanged(next)
     case .failed(let words):
       actionError = words
     case .ignored: break
@@ -215,7 +268,7 @@ final class TaskPageModel {
           return false
         })
       {
-        return false
+        return await stepChanged()
       }
     }
     let id = taskId
@@ -233,7 +286,7 @@ final class TaskPageModel {
         return false
       })
     {
-      return false
+      return await stepChanged()
     }
     let id = taskId
     return await settle({ if case .person(_, roundId) = $0 { true } else { false } }) {
@@ -244,11 +297,11 @@ final class TaskPageModel {
   @discardableResult
   func retry(_ stepId: String, need: TaskNeed, shown: TaskView, draft: String) async -> Bool {
     let id = taskId
-    guard stepId == need.stepId, view?.matchesRetry(shown, need) == true,
-      (host.taskDrafts[host.stepKey(id, need)] ?? "") == draft
-    else { return false }
+    guard stepId == need.stepId, let current = view else { return false }
+    guard current.matchesRetry(shown, need) else { return await stepChanged() }
+    guard (host.taskDrafts[host.stepKey(id, need)] ?? "") == draft else { return false }
     return await settle({ $0 == need }, expected: shown) { [self] client in
-      guard view?.matchesRetry(shown, need) == true else { throw CancellationError() }
+      guard view?.matchesRetry(shown, need) == true else { throw StaleTaskAnswer() }
       return try await client.retryStep(taskId: id, stepId: stepId, note: draft.noteValue)
     }
   }

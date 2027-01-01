@@ -61,8 +61,10 @@ struct BotTasksView: View {
         }
         ForEach(board.waitingWork) { request in
           sessionCard(request.shownTitle) {
-            guard let id = request.sessionId else { return }
-            app.open(SessionRef(hostId: request.targetHostId ?? host.id, sessionId: id))
+            app.openBotWorkSession(
+              request.sessionId,
+              targetHostId: request.targetHostId,
+              fallbackHost: host)
           }
         }
       }

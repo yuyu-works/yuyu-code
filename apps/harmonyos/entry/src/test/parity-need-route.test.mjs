@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as decisionNote from '../main/ets/state/OverviewDecisionNote.ts';
 import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { openApp } from './app-store.mjs';
 import * as botFeedback from '../main/ets/state/BotActionFeedback.ts';
@@ -47,7 +48,7 @@ const scope = {
   RequestDock: props => docks.push(props),
   securityLock, ownAnswers, emptySecuritySnapshot: securityLock.snapshot,
   ...kit, ...model, ...words, ...team, botWorkAskedInChats, partsWords, homeWaitingCount, yuyuUiCopy,
-  scaledFont: (n, index) => index > 2 ? n * 2 : n,
+  scaledFont: (n, index) => index > 2 ? n * 2 : n, withAlpha: c => c, glassOptions: () => ({}), MONO_FONT_FAMILY: 'mono',
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };
 for (const path of ['theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings',
@@ -56,6 +57,7 @@ for (const path of ['theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStri
   Object.assign(scope, load(path + '.ets', scope));
 }
 scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
+scope.popMenuOptions = () => ({});
 const { LIGHT_PALETTE, resolveProtectedPalette } = load('theme/Palette.ets', scope);
 Object.assign(scope, { resolveProtectedPalette }, load('components/ReviewItemTitle.ets', scope));
 const taskDockScope = { ...scope, ...stopText, ANSWER_WAIT_OPACITY: 0.5, TurnDots: () => {} };
@@ -65,12 +67,16 @@ Object.assign(scope, load('components/RequestSheet.ets', scope));
 const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', scope);
 Object.assign(scope, load('yuyu/parity/YuyuNeedActions.ets', scope));
 
+const threadRefScope = { ...scope, ...load('theme/ThreadRefStrings.ets', scope) };
+Object.assign(scope, load('state/ThreadRefDirectory.ets', threadRefScope));
+const markdownCalls = [];
 const notices = { replyKey: async () => '' };
 const questionCards = [];
 const { YuyuInboxDetailPage } = load('yuyu/parity/YuyuInboxDetailPage.ets', {
   ...scope, ...decisionNote, ...requestFeedback, ownAnswers, pendingErrorMessage, permissionOptionLabel: option => option.label,
-  NoticeSubjects: notices, QuestionCard: props => questionCards.push(props),
+  NoticeSubjects: notices, targetComputerNotPairedText, QuestionCard: props => questionCards.push(props),
   BotWorkRequestCard: props => questionCards.push(props),
+  MarkdownText: props => markdownCalls.push(props),
   ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle() {}, showsAskedAccess: () => false,
 });
 const { YuyuNeedRoute } = load('yuyu/parity/YuyuNeedRoute.ets', {
@@ -94,7 +100,7 @@ function mount(t, data = {}, props = {}) {
     workflowOwner: () => 'me', hostConnectionGeneration: id => generation[id],
     hostPairingKey: id => 'pair-' + id, threads: {}, sessionOutputsFor() {}, refreshSessionOutputs() {},
     onPhoneClock: (_hostId, at) => at,
-    showToast() {}, requestsCameUp() {}, hasPairedHost: () => true, inboxNotes: new Map(), inboxTaskWrites: new Set(), inboxReplies: new Map(),
+    showToast() {}, requestsCameUp() {}, hostById: id => store.hosts.find(h => h.id === id), hasPairedHost: () => true, inboxNotes: new Map(), inboxTaskWrites: new Set(), inboxReplies: new Map(),
     findSession() {}, hostOnline: id => store.isHostConnected(id), textSizeIndex: 2,
     inboxThreads: () => kit.inboxSenderThreads(Object.values(store.agentInboxState.byKey ?? {}),
       store.agentInboxState.mutedByHost),
@@ -113,7 +119,15 @@ function mount(t, data = {}, props = {}) {
     agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [report('Cached report')]),
     agentInboxRevision: 1, agentInboxChanged() { this.agentInboxRevision++; },
     pendingAsksBySession: {}, overviewResolvedRecords: [], overviewDeferredAt: {},
-    bots: [], botSessions: [], botRequests: [], sessions: [], tasks: [], routines: [],
+    bots: [], botSessions: [], botRequests: [], sessions: [], subSessions: [], taskSessions: [], archivedSessions: [], tasks: [], routines: [],
+    botById: (h, id) => store.bots.find(b => b.hostId === h && b.id === id),
+    hasCurrentBotList: () => false,
+    resolveBotHomeHost: (worker, ref) => ref?.homeHostId || worker,
+    resolveBotForSession: (worker, ref) => {
+      if (!ref?.botId) return undefined;
+      const home = store.resolveBotHomeHost(worker, ref);
+      return store.hasPairedHost(home) ? store.botById(home, ref.botId) : undefined;
+    },
     globalNeedItems: () => [], pendingBotDeliveries: () => [], refreshPendingAsks() {},
     openAgentInboxItems: () => kit.selectOpenAgentInboxItems(store.agentInboxState, Date.now(), null),
     doneAgentInboxItems: () => kit.selectDoneAgentInboxItems(store.agentInboxState, null),
@@ -2716,4 +2730,464 @@ test('#2387 round4: wide YuyuNeedPage keeps inline GenUI card across draft saves
   detail.refreshQueue();
   assert.notEqual(scope.reviewItemRevision(detail.view.item, 'en'), initialKey);
   assert.throws(() => initialGuard(row.request.id), kit.AnswerNotShown);
+});
+
+
+test('YuyuInboxDetailPage wires ThreadRefDirectory with syncLists across body, explanation, plan, summary and routes session/request taps', t => {
+  const bot = {
+    id: 'bot-1', hostId: 'a', name: 'Helper', agentId: 'codex', mainSessionId: 'main-s',
+    chats: [{ id: 'main', sessionId: 'main-s', kind: 'main', title: 'Main' }],
+  };
+  const msgA = {
+    id: 'm-a', title: 'Check kettu://artifact/art-1', taskTitle: '', kind: 'hand_off', unread: true, status: 'open',
+    sessionId: 's-msg', createdAt: 10, updatedAt: 20,
+    context: 'See [Session](kettu://session/shared-1) and [Job](kettu://request/req-0123456789ab)',
+    options: [{ id: 'opt-1', label: 'Use remote', summary: 'Step [Remote](kettu://session/b/step-1)' }],
+  };
+  const msgB = {
+    id: 'm-b', title: 'From B', taskTitle: '', kind: 'report', unread: true, status: 'open',
+    sessionId: 's-msg-b', createdAt: 30, updatedAt: 40,
+    context: 'Check [Session](kettu://session/shared-1)',
+  };
+
+  let inboxState = kit.createEmptyAgentInboxState();
+  inboxState = kit.applyAgentInboxList(inboxState, 'a', [msgA]);
+  inboxState = kit.applyAgentInboxList(inboxState, 'b', [msgB]);
+
+  const openedSessions = [];
+  const openedBotChats = [];
+  const openedBotTasks = [];
+  const { store, page } = mount(t, {
+    agentInboxState: inboxState,
+    markInboxThread: async () => {},
+    bots: [bot],
+    sessions: [
+      { id: 'a/shared-1', hostId: 'a', title: 'Session on A', phase: 'idle', status: 'idle', updatedAt: 10, pendingRequestCount: 0 },
+      { id: 'b/shared-1', hostId: 'b', title: 'Session on B', phase: 'idle', status: 'idle', updatedAt: 10, pendingRequestCount: 0 },
+    ],
+    botSessions: [
+      {
+        id: 'a/main-s', hostId: 'a', title: 'Bot Main', origin: 'bot_main', phase: 'idle', status: 'idle',
+        updatedAt: 10, pendingRequestCount: 0, bot: { botId: 'bot-1', role: 'main', homeHostId: 'a' },
+      },
+      {
+        id: 'b/work-1', hostId: 'b', title: 'Bot Work', origin: 'bot_work', phase: 'running', status: 'running',
+        updatedAt: 10, pendingRequestCount: 0, bot: { botId: 'bot-1', role: 'work', homeHostId: 'a' },
+      },
+    ],
+    taskSessions: [
+      { id: 'b/step-1', hostId: 'b', title: 'Remote Step', phase: 'running', status: 'running', updatedAt: 10, pendingRequestCount: 0 },
+    ],
+    botRequests: [
+      { id: 'req-0123456789ab', hostId: 'a', targetHostId: 'b', botId: 'bot-1', title: 'Queued job', status: 'queued', updatedAt: 50 },
+      { id: 'req-abcdef012345', hostId: 'a', targetHostId: 'b', botId: 'bot-1', title: 'Running job', status: 'running', sessionId: 'work-1', updatedAt: 60 },
+    ],
+    botById: (h, id) => store.bots.find(b => b.hostId === h && b.id === id),
+    resolveBotHomeHost: (worker, ref) => ref?.homeHostId || worker,
+  }, {
+    targetHostId: 'a',
+    targetId: 'msg:a/m-a',
+    onOpenSession: id => openedSessions.push(id),
+    onOpenBotChat: (h, b, c) => openedBotChats.push([h, b, c]),
+    onOpenBotTasks: (h, b, r) => openedBotTasks.push([h, b, r]),
+  });
+
+  markdownCalls.length = 0;
+  textOn(page);
+  const detail = mountedComponent(page, YuyuInboxDetailPage);
+  assert.ok(detail, 'YuyuInboxDetailPage should mount');
+  assert.ok(detail.threadRefs, 'YuyuInboxDetailPage should hold a ThreadRefDirectory');
+  assert.equal(detail.threadRefs.github, undefined, 'must use syncLists only, never sync with GitHub');
+
+  // Title MarkdownText has no threadRefs; body (context) and summary (opt.summary) both receive threadRefs.
+  const titleMd = markdownCalls.find(c => JSON.stringify(c.blocks).includes('art-1'));
+  const contextMd = markdownCalls.find(c => JSON.stringify(c.blocks).includes('shared-1'));
+  const summaryMd = markdownCalls.find(c => JSON.stringify(c.blocks).includes('step-1'));
+  assert.ok(titleMd, 'title MarkdownText rendered');
+  assert.equal(titleMd.threadRefs, undefined, 'title should not pass threadRefs');
+  assert.ok(contextMd && contextMd.threadRefs === detail.threadRefs, 'body context should pass threadRefs');
+  assert.ok(summaryMd && summaryMd.threadRefs === detail.threadRefs, 'option summary with thread ref should render MarkdownText with threadRefs');
+
+  // Bare session resolves on message host A first.
+  detail.threadRefs.onOpen({ kind: 'session', id: 'shared-1' });
+  // Remote step on host B opens host B session.
+  detail.threadRefs.onOpen({ kind: 'session', hostId: 'b', id: 'step-1' });
+  // Bot main chat opens Bot chat route.
+  detail.threadRefs.onOpen({ kind: 'session', id: 'main-s' });
+  // Request without session opens Bot tasks route; request with session opens its session.
+  detail.threadRefs.onOpen({ kind: 'request', id: 'req-0123456789ab' });
+  detail.threadRefs.onOpen({ kind: 'request', id: 'req-abcdef012345' });
+  // Unlisted session does nothing.
+  detail.threadRefs.onOpen({ kind: 'session', hostId: 'unpaired', id: 'ghost' });
+
+  assert.deepEqual(openedSessions, ['a/shared-1', 'b/step-1', 'b/work-1']);
+  assert.deepEqual(openedBotChats, [['a', 'bot-1', 'main']]);
+  assert.deepEqual(openedBotTasks, [['a', 'bot-1', 'req-0123456789ab']]);
+
+  // Switching to a message from host B re-syncs threadRefs to host B.
+  detail.hostId = 'b';
+  detail.hostScope = 'b';
+  detail.rowId = 'msg:b/m-b';
+  textOn(detail);
+  openedSessions.length = 0;
+  detail.threadRefs.onOpen({ kind: 'session', id: 'shared-1' });
+  assert.deepEqual(openedSessions, ['b/shared-1']);
+
+  // Plan and LastAgentMessage (explanation) also pass threadRefs when rendering MarkdownText.
+  const planPerm = kit.waitingOpenRequests([{
+    id: 'plan-1', kind: 'permission', createdAt: 100, permission: {
+      requestId: 'plan-req', sessionId: 's', actionKind: 'plan', toolKind: 'other',
+      title: 'Review plan', summary: '', risk: 'safe',
+      plan: { markdown: 'Inspect [Session](kettu://session/shared-1)' },
+      options: [{ optionId: 'yes', label: 'Approve', kind: 'allow_once', tone: 'primary' }],
+    },
+  }])[0];
+  const needItem = {
+    id: 'need-plan', hostId: 'a', hostName: 'Mac a', hostOnline: true, kind: 'session',
+    title: 'Plan', sessionId: 'a/s', folder: '', projectName: '', askedAt: 100, agentIds: [],
+    request: planPerm,
+  };
+  store.globalNeedItems = () => [needItem];
+  markdownCalls.length = 0;
+  const planDetail = open(YuyuInboxDetailPage, {
+    store, hostId: 'a', hostScope: 'a', rowId: 'need-plan', palette: LIGHT_PALETTE, lang: 'en',
+  });
+  textOn(planDetail);
+  const planMd = markdownCalls.find(c => JSON.stringify(c.blocks).includes('Inspect'));
+  assert.ok(planMd && planMd.threadRefs === planDetail.threadRefs, 'plan MarkdownText should pass threadRefs');
+
+  const permNeed = request('a');
+  store.globalNeedItems = () => [permNeed];
+  store.sessionOutputsFor = () => ({ reply: 'Look at [Session](kettu://session/shared-1)' });
+  markdownCalls.length = 0;
+  const permDetail = open(YuyuInboxDetailPage, {
+    store, hostId: 'a', hostScope: 'a', rowId: permNeed.id, palette: LIGHT_PALETTE, lang: 'en',
+  });
+  textOn(permDetail);
+  const explainMd = markdownCalls.find(c => JSON.stringify(c.blocks).includes('Look at'));
+  assert.ok(explainMd && explainMd.threadRefs === permDetail.threadRefs, 'LastAgentMessage with thread ref should render MarkdownText with threadRefs');
+  permDetail.aboutToDisappear();
+
+  // Disappearing disposes ThreadRefDirectory.
+  let disposed = false;
+  const origDispose = planDetail.threadRefs.dispose.bind(planDetail.threadRefs);
+  planDetail.threadRefs.dispose = () => { disposed = true; origDispose(); };
+  planDetail.aboutToDisappear();
+  assert.equal(disposed, true);
+});
+
+test('tapping an inbox Bot row opens its exact Bot chat only for bot_main and falls back to detail otherwise', t => {
+  const botMainMsg = { ...report('Side chat reply'), id: 'm-main', botId: 'bot', sessionId: 'chat-side', createdAt: 10 };
+  const botWorkMsg = { ...report('Work progress'), id: 'm-work', botId: 'bot', sessionId: 'work-1', createdAt: 9 };
+  const goneBotMsg = { ...report('Moved Bot note'), id: 'm-gone', botId: 'moved', sessionId: 'old-main', createdAt: 8 };
+  const sessions = {
+    'a/chat-side': { id: 'a/chat-side', hostId: 'a', origin: 'bot_main', bot: { botId: 'bot', role: 'main' } },
+    'b/work-1': { id: 'b/work-1', hostId: 'b', origin: 'bot_work', bot: { botId: 'bot', role: 'work', homeHostId: 'a' } },
+    'a/old-main': { id: 'a/old-main', hostId: 'a', origin: 'bot_main', bot: { botId: 'moved', role: 'main' } },
+  };
+  let state = kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [botMainMsg, goneBotMsg]);
+  state = kit.applyAgentInboxList(state, 'b', [botWorkMsg]);
+  const events = [];
+  const { child } = mount(t, {
+    hosts: [host('a'), host('b')],
+    bots: [
+      { id: 'bot', hostId: 'a', name: 'Helper', chats: [{ id: 'side', kind: 'user', sessionId: 'chat-side' }] },
+      // Colliding same-ID Bot on worker host b must never hijack b's bot_work inbox row.
+      { id: 'bot', hostId: 'b', name: 'WorkerSameId', chats: [{ id: 'main', kind: 'main', sessionId: 'other' }] },
+    ],
+    findSession: id => sessions[id],
+    agentInboxState: state,
+    markInboxThread: async (thread, unread) => { events.push(['read', thread.latest.id, unread]); return true; },
+  }, {
+    onOpenBot: (h, b) => events.push(['botAbout', h, b]),
+    onOpenBotChat: (h, b, c) => events.push(['botChat', h, b, c]),
+    onSelectTarget: (h, k) => events.push(['detail', h, k]),
+  });
+
+  const rowFor = id => child.view.messages.find(r => r.messageId === id);
+  // 1. bot_main with matching chat -> mark read and open that exact Bot chat, never botAbout.
+  child.onOpen(rowFor('m-main'));
+  // 2. bot_work on host b (even with colliding same-ID Bot on b) -> open message detail, never botAbout/botChat.
+  child.onOpen(rowFor('m-work'));
+  // 3. bot_main whose Bot is gone/moved -> open message detail, never botAbout.
+  child.onOpen(rowFor('m-gone'));
+
+  assert.deepEqual(events, [
+    ['read', 'm-main', false],
+    ['botChat', 'a', 'bot', 'side'],
+    ['detail', 'b', 'msg:b/m-work'],
+    ['detail', 'a', 'msg:a/m-gone'],
+  ]);
+});
+
+test('YuyuInboxDetailPage checks Bot existence after list load for bot_work and paired host for bot_delivery and blocking open-session', t => {
+  const opened = [];
+  const toasts = [];
+  const botWorkItem = {
+    ...request('b'),
+    id: 'b/work-1::req',
+    kind: 'bot_work',
+    hostId: 'b',
+    sessionId: 'b/work-1',
+    botId: 'bot-1',
+    botHomeHostId: 'a',
+    request: {
+      id: 'dec-1',
+      kind: 'decision',
+      entry: { id: 'e-dec', kind: 'decision', createdAt: 100 },
+    },
+  };
+  const deliveryReq = {
+    id: 'req-deliv',
+    hostId: 'a',
+    targetHostId: 'unpaired',
+    botId: 'bot-1',
+    sessionId: 's-deliv',
+    title: 'Ship patch',
+    updatedAt: 200,
+    delivery: { summary: 'Ready to ship', checks: [], steps: [] },
+  };
+  let botListLoaded = false;
+  let pairedHosts = new Set(['a', 'b']);
+  const { page, store } = mount(t, {
+    hosts: [host('a'), host('b')],
+    bots: [],
+    hasPairedHost: id => pairedHosts.has(id),
+    hasCurrentBotList: id => id === 'a' && botListLoaded,
+    globalNeedItems: () => [botWorkItem],
+    pendingBotDeliveries: () => [deliveryReq],
+    showToast: (text, _a, _b, tone) => toasts.push([text, tone]),
+  }, {
+    targetHostId: 'b',
+    targetId: botWorkItem.id,
+    onOpenBot: (h, b) => opened.push(['bot', h, b]),
+    onOpenSession: sid => opened.push(['session', sid]),
+  });
+
+  const detail = mountedComponent(page, YuyuInboxDetailPage);
+  assert.ok(detail);
+
+  // 1. bot_work when host a's Bot list has NOT been read yet -> still opens Bot (Rule 3).
+  assert.equal(detail.openSourceLabel(detail.view.item), scope.overviewStrings('en').detailOpenBot);
+  detail.openItemSource(detail.view.item);
+  assert.deepEqual(opened.splice(0), [['bot', 'a', 'bot-1']]);
+
+  // 2. Once host a's Bot list IS read and bot-1 is absent -> falls back to Open session on paired host b.
+  botListLoaded = true;
+  assert.equal(detail.openSourceLabel(detail.view.item), scope.overviewStrings('en').detailOpenSession);
+  detail.openItemSource(detail.view.item);
+  assert.deepEqual(opened.splice(0), [['session', 'b/work-1']]);
+
+  // 3. Blocking card RequestDock onOpenRequest for an unpaired host -> alert toast, never opens session.
+  pairedHosts = new Set(['a']);
+  store.hosts = [host('a')];
+  docks.length = 0;
+  textOn(detail);
+  assert.ok(docks.length > 0, 'RequestDock should render for blocking item');
+  docks.at(-1).onOpenRequest();
+  assert.deepEqual(opened, []);
+  assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']]);
+
+  // 4. bot_delivery targeting an unpaired computer -> alert toast, never opens session.
+  const deliveryItem = scope.buildUnifiedReviewItems(store, null).find(i => i.kind === 'bot_delivery');
+  assert.ok(deliveryItem);
+  detail.openItemSource(deliveryItem);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']]);
+});
+
+
+test('YuyuInboxDetailPage still opens sessions for computers in the list with other_account, removed, or rejected reasons, and rejects absent computers', t => {
+  for (const reason of ['other_account', 'removed', 'rejected']) {
+    const opened = [];
+    const toasts = [];
+    const listedBlocking = {
+      ...request('b'),
+      id: 'b/s-1::req',
+      hostId: 'b',
+      sessionId: 'b/s-1',
+      request: { id: 'dec-listed', kind: 'decision', entry: { id: 'e-dec', kind: 'decision', createdAt: 100 } },
+    };
+    const absentBlocking = {
+      ...request('ghost'),
+      id: 'ghost/s-2::req',
+      hostId: 'ghost',
+      sessionId: 'ghost/s-2',
+    };
+    const listedDeliveryWithSession = {
+      id: 'req-listed-sid',
+      hostId: 'a',
+      targetHostId: 'b',
+      botId: 'bot-1',
+      sessionId: 's-deliv',
+      title: 'Delivery on listed host',
+      updatedAt: 200,
+      delivery: { summary: 'Ready', steps: [] },
+    };
+    const listedDeliveryNoSession = {
+      id: 'req-listed-bot',
+      hostId: 'b',
+      botId: 'bot-1',
+      title: 'Delivery without session on listed host',
+      updatedAt: 190,
+      delivery: { summary: 'Ready', steps: [] },
+    };
+    const absentDeliveryWithSession = {
+      id: 'req-absent-sid',
+      hostId: 'a',
+      targetHostId: 'ghost',
+      botId: 'bot-1',
+      sessionId: 's-ghost',
+      title: 'Delivery on absent host',
+      updatedAt: 180,
+      delivery: { summary: 'Ready', steps: [] },
+    };
+    const absentDeliveryNoSession = {
+      id: 'req-absent-bot',
+      hostId: 'ghost',
+      botId: 'bot-1',
+      title: 'Delivery without session on absent host',
+      updatedAt: 170,
+      delivery: { summary: 'Ready', steps: [] },
+    };
+    const hosts = [host('a'), { ...host('b'), connectionReason: reason }];
+    const { page, store } = mount(t, {
+      hosts,
+      bots: [{ id: 'bot-1', hostId: 'b', name: 'Helper' }],
+      hostById: id => hosts.find(h => h.id === id),
+      hasPairedHost: id => kit.isPairedBotHomeHost(hosts.find(h => h.id === id)),
+      globalNeedItems: () => [listedBlocking, absentBlocking],
+      pendingBotDeliveries: () => [
+        listedDeliveryWithSession,
+        listedDeliveryNoSession,
+        absentDeliveryWithSession,
+        absentDeliveryNoSession,
+      ],
+      showToast: (text, _a, _b, tone) => toasts.push([text, tone]),
+    }, {
+      targetHostId: 'b',
+      targetId: listedBlocking.id,
+      onOpenBot: (h, b) => opened.push(['bot', h, b]),
+      onOpenSession: sid => opened.push(['session', sid]),
+    });
+
+    assert.equal(store.hasPairedHost('b'), false, reason);
+    assert.ok(store.hostById('b'), reason);
+
+    const detail = mountedComponent(page, YuyuInboxDetailPage);
+    assert.ok(detail);
+    const items = scope.buildUnifiedReviewItems(store, null);
+    const byKey = key => items.find(i => i.key === key);
+
+    // Listed host with terminal connectionReason still opens session with no alert toast.
+    detail.openItemSource(byKey(listedBlocking.id));
+    assert.deepEqual(opened.splice(0), [['session', 'b/s-1']], reason);
+    assert.deepEqual(toasts, [], reason);
+
+    docks.length = 0;
+    textOn(detail);
+    assert.ok(docks.length > 0, reason);
+    docks.at(-1).onOpenRequest();
+    assert.deepEqual(opened.splice(0), [['session', 'b/s-1']], reason);
+    assert.deepEqual(toasts, [], reason);
+
+    detail.openItemSource(byKey(scope.botDeliveryReviewKey('b', 'req-listed-sid')));
+    assert.deepEqual(opened.splice(0), [['session', 'b/s-deliv']], reason);
+    assert.deepEqual(toasts, [], reason);
+
+    // Listed host with terminal connectionReason & no sessionId must NOT falsely say "not paired" and must NOT open Bot.
+    detail.openItemSource(byKey(scope.botDeliveryReviewKey('b', 'req-listed-bot')));
+    assert.deepEqual(opened, [], reason);
+    assert.deepEqual(toasts, [], reason);
+
+    // Host absent from store.hosts shows alert toast and does not navigate.
+    detail.openItemSource(byKey(absentBlocking.id));
+    assert.deepEqual(opened, [], reason);
+    assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']], reason);
+
+    detail.openItemSource(byKey(scope.botDeliveryReviewKey('ghost', 'req-absent-sid')));
+    assert.deepEqual(opened, [], reason);
+    assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']], reason);
+
+    detail.openItemSource(byKey(scope.botDeliveryReviewKey('ghost', 'req-absent-bot')));
+    assert.deepEqual(opened, [], reason);
+    assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText('en'), 'alert']], reason);
+  }
+});
+
+
+test('YuyuInboxDetailPage hides the source button for a sessionless bot_delivery whose Bot is missing', t => {
+  const opened = [];
+  const toasts = [];
+  const sessionlessReq = {
+    id: 'req-no-sid',
+    hostId: 'a',
+    botId: 'bot-gone',
+    title: 'Ship patch without session',
+    updatedAt: 200,
+    delivery: { summary: 'Ready to ship', checks: [], steps: [] },
+  };
+  const withSessionReq = {
+    id: 'req-with-sid',
+    hostId: 'a',
+    botId: 'bot-gone',
+    sessionId: 's-keep',
+    title: 'Ship patch with session',
+    updatedAt: 190,
+    delivery: { summary: 'Ready to ship', checks: [], steps: [] },
+  };
+  let botListLoaded = false;
+  const hosts = [host('a')];
+  const { page, store } = mount(t, {
+    hosts,
+    bots: [],
+    hostById: id => hosts.find(h => h.id === id),
+    hasPairedHost: id => kit.isPairedBotHomeHost(hosts.find(h => h.id === id)),
+    hasCurrentBotList: id => id === 'a' && botListLoaded,
+    pendingBotDeliveries: () => [sessionlessReq, withSessionReq],
+    showToast: (text, _a, _b, tone) => toasts.push([text, tone]),
+  }, {
+    targetHostId: 'a',
+    targetId: scope.botDeliveryReviewKey('a', 'req-no-sid'),
+    onOpenBot: (h, b) => opened.push(['bot', h, b]),
+    onOpenSession: sid => opened.push(['session', sid]),
+  });
+
+  const detail = mountedComponent(page, YuyuInboxDetailPage);
+  assert.ok(detail);
+  const strings = scope.overviewStrings('en');
+
+  // 1. Before host a's Bot list has loaded, the button is shown and opens the Bot.
+  assert.equal(detail.openSourceLabel(detail.view.item), strings.detailOpenBot);
+  const beforeBtn = controls(detail).find(c => c.label.includes(strings.detailOpenBot));
+  assert.ok(beforeBtn, 'source button should render before Bot list loads');
+  beforeBtn.press();
+  assert.deepEqual(opened.splice(0), [['bot', 'a', 'bot-gone']]);
+  assert.deepEqual(toasts, []);
+
+  // 2. Once host a's Bot list is loaded and bot-gone is absent, hide the button (never show a dead "Open session" button or open "Bot not found").
+  botListLoaded = true;
+  assert.equal(detail.openSourceLabel(detail.view.item), '');
+  const labelsWhenGone = controls(detail).map(c => c.label);
+  assert.equal(labelsWhenGone.some(l => l.includes(strings.detailOpenSession) || l.includes(strings.detailOpenBot) || l.includes('external')), false);
+  detail.openItemSource(detail.view.item);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(toasts, []);
+
+  // 3. If the Bot is present in the loaded list, the button returns and opens the Bot.
+  store.bots = [{ id: 'bot-gone', hostId: 'a', name: 'Helper' }];
+  assert.equal(detail.openSourceLabel(detail.view.item), strings.detailOpenBot);
+  const presentBtn = controls(detail).find(c => c.label.includes(strings.detailOpenBot));
+  assert.ok(presentBtn);
+  presentBtn.press();
+  assert.deepEqual(opened.splice(0), [['bot', 'a', 'bot-gone']]);
+
+  // 4. A bot_delivery that DOES have a sessionId still renders "Open session" even when the Bot is gone.
+  store.bots = [];
+  const withSessionItem = scope.buildUnifiedReviewItems(store, null)
+    .find(i => i.key === scope.botDeliveryReviewKey('a', 'req-with-sid'));
+  assert.ok(withSessionItem);
+  assert.equal(detail.openSourceLabel(withSessionItem), strings.detailOpenSession);
+  detail.openItemSource(withSessionItem);
+  assert.deepEqual(opened.splice(0), [['session', 'a/s-keep']]);
 });
