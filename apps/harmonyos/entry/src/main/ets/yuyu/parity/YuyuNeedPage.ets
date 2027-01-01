@@ -3,7 +3,7 @@ import { TEAM_INSTANCES } from '@yuyu/kit';
 import type { HostSummary, InboxSenderThread, TeamDeskState } from '@yuyu/kit';
 import { GlassButton } from '../../components/GlassParts';
 import {
-  buildUnifiedReviewItems, hostDisplayNameOf, inboxMessageReviewKey, reviewItemRevision,
+  buildUnifiedReviewItems, hostDisplayNameOf, inboxBotSenderName, inboxMessageReviewKey, reviewItemRevision,
   reviewItemSubtitle, reviewItemTagLabel, reviewItemTitle, reviewItemTone,
 } from '../../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../../components/OverviewReviewTypes';
@@ -80,7 +80,8 @@ export struct YuyuNeedPage {
     const latest = inboxRowDetail(thread) ?? thread.latest;
     const w = needWords(this.language);
     const unread = thread.allItems.some(m => m.unread);
-    const sender = latest.taskTitle || latest.agentName || latest.agentId || '';
+    const sender = inboxBotSenderName(this.store, thread.hostId, latest, thread.sender) ||
+      latest.taskTitle || latest.agentName || latest.agentId || '';
     const name = hostDisplayNameOf(this.store, thread.hostId);
     const time = formatRelativeTimestamp(latest.done?.at ?? latest.createdAt, this.language);
     const status = thread.isMuted ? w.muted : (thread.hasWaitingHandOff ? w.waiting : (unread ? w.unread : ''));

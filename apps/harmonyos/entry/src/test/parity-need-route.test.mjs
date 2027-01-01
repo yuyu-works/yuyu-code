@@ -119,6 +119,13 @@ function mount(t, data = {}, props = {}) {
     agentInboxRevision: 1, agentInboxChanged() { this.agentInboxRevision++; },
     pendingAsksBySession: {}, overviewResolvedRecords: [], overviewDeferredAt: {},
     bots: [], botSessions: [], botRequests: [], sessions: [], subSessions: [], taskSessions: [], archivedSessions: [], tasks: [], routines: [],
+    botById: (h, id) => store.bots.find(b => b.hostId === h && b.id === id),
+    resolveBotHomeHost: (worker, ref) => ref?.homeHostId || worker,
+    resolveBotForSession: (worker, ref) => {
+      if (!ref?.botId) return undefined;
+      const home = store.resolveBotHomeHost(worker, ref);
+      return store.hasPairedHost(home) ? store.botById(home, ref.botId) : undefined;
+    },
     globalNeedItems: () => [], pendingBotDeliveries: () => [], refreshPendingAsks() {},
     openAgentInboxItems: () => kit.selectOpenAgentInboxItems(store.agentInboxState, Date.now(), null),
     doneAgentInboxItems: () => kit.selectDoneAgentInboxItems(store.agentInboxState, null),
