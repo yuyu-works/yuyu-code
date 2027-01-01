@@ -1317,7 +1317,9 @@ public final class DraftStore: Sendable {
         }
       }
       // A save still waiting writes over the file anyway.
-      for file in (try? savedNewSessionFiles()) ?? [] {
+      let directories = (try? newSessionDirectories()) ?? [folder]
+      let files = directories.flatMap { (try? sessionFiles(in: $0)) ?? [] }
+      for file in files {
         guard writer.state.withLock({ !$0.discarded && $0.pending[file] == nil }),
           let saved = readNewSession(file), saved.draft.copies(on: saved.hostId).contains(where: { $0.hostId == hostId })
         else { continue }
@@ -1694,14 +1696,14 @@ public final class DraftStore: Sendable {
     return names.filter { Self.newSessionSlot(named: $0) != nil }.map { directory.appending(path: $0) }
   }
 
-  private func savedNewSessionFiles() throws -> [URL] {
+  private func newSessionDirectories() throws -> [URL] {
     let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
     let keys = names.filter { $0.hasPrefix("new-session-") }.map { String($0.dropFirst("new-session-".count)) }
-    var files = try sessionFiles(in: folder)
-    for key in keys where Self.isAccountKey(key) {
-      files += try sessionFiles(in: newSessionDirectory(key))
-    }
-    return files
+    return [folder] + keys.filter(Self.isAccountKey).map(newSessionDirectory)
+  }
+
+  private func savedNewSessionFiles() throws -> [URL] {
+    try newSessionDirectories().flatMap { try sessionFiles(in: $0) }
   }
 
   private func protectedNewSessionFiles() -> Set<URL>? {

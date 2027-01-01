@@ -187,6 +187,36 @@ struct FileDraftsTests {
     #expect(document.requiresNewSessionHost(isDocument: isDocument))
   }
 
+  @Test("keep new-session drafts per account")
+  func keepNewSessionDraftsPerAccount3() throws {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func reopen(_ account: String?) -> DraftStore {
+      DraftStore(folder: folder, delay: 60, inbox: nil, voiceAccount: { account })
+    }
+    let accounts: [String?] = [nil, "first", "second"]
+    let photo = SessionDraft.Item(attachment: .init(id: "photo", type: "image", name: "one.jpg"))
+    for account in accounts {
+      let store = reopen(account)
+      let draft = SessionDraft(text: account ?? "local", items: [photo])
+      store.saveNewSession(draft, on: "desk")
+      store.saveNewSession(draft, on: "other", slot: 1)
+      store.flushNow()
+    }
+    let obstacle = folder.appending(path: "new-session-" + String(repeating: "0", count: 32))
+    try Data([42]).write(to: obstacle)
+    reopen("first").remove(host: "desk")
+    #expect(try Data(contentsOf: obstacle) == Data([42]))
+    for account in accounts {
+      let cold = reopen(account)
+      let saved = try #require(cold.newSessionDraft())
+      #expect(saved.hostId == nil)
+      #expect(saved.draft == SessionDraft(text: account ?? "local"))
+      let other = try #require(cold.newSessionDraft(slot: 1))
+      #expect(other.hostId == "other")
+      #expect(other.draft == SessionDraft(text: account ?? "local", items: [photo]))
+    }
+  }
+
   @Test func leavingAfterAnUploadKeepsVoiceAndTheUploadedFile() async {
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = DraftStore(folder: folder, delay: 60, inbox: nil)
