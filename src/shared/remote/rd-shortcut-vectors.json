@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "about": "Linux uses windows. Missing shortcuts means a legacy host. Missing OS or [] means nothing at hand. normalize and edits use OS arrays. groups gives ordered IDs. An edit.item has its generated ID and final name. nameChanged means the user edited the name. Errors leave input unchanged. cases includes every preset and two custom examples per OS. Match presets before recognized, ignoring modifier order. Names and symbols are zh-CN unless suffixed En. Events show held modifiers after each transition, before literal tagging.",
+  "about": "Linux uses windows. Missing shortcuts means a legacy host. Missing OS or [] means nothing at hand. normalize and edits use OS arrays. Names have at most 24 Unicode code points after trimming. A longer name invalidates the item. groups gives ordered IDs. An edit.item has its generated ID and final name. nameChanged means the user edited the name. Errors leave input unchanged. cases includes every preset and two custom examples per OS. Match presets before recognized, ignoring modifier order. Names and symbols are zh-CN unless suffixed En. Events show held modifiers after each transition, before literal tagging.",
   "systems": {
     "mac": {
       "presets": [
@@ -136,7 +136,7 @@
       },
       {
         "id": "u-24abcd89",
-        "name": "12345678901234567",
+        "name": "1234567890123456789012345",
         "key": {
           "code": "KeyK",
           "modifiers": ["shift", "meta"]
@@ -213,6 +213,38 @@
           "modifiers": []
         },
         "name": "  A  "
+      },
+      {
+        "id": "u-name0000",
+        "name": "重新打开上一次关闭的所有浏览器窗口和全部的标签页",
+        "key": {
+          "code": "F21",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0001",
+        "name": "重新打开上一次关闭的所有浏览器窗口和其中全部标签页",
+        "key": {
+          "code": "F22",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0002",
+        "name": "Switch to previous input",
+        "key": {
+          "code": "F23",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0003",
+        "name": "Switch to previous inputs",
+        "key": {
+          "code": "F24",
+          "modifiers": []
+        }
       }
     ],
     "expected": [
@@ -258,6 +290,22 @@
           "modifiers": []
         },
         "name": "A"
+      },
+      {
+        "id": "u-name0000",
+        "name": "重新打开上一次关闭的所有浏览器窗口和全部的标签页",
+        "key": {
+          "code": "F21",
+          "modifiers": []
+        }
+      },
+      {
+        "id": "u-name0002",
+        "name": "Switch to previous input",
+        "key": {
+          "code": "F23",
+          "modifiers": []
+        }
       }
     ]
   },
