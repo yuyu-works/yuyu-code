@@ -199,7 +199,7 @@ export class DeliveryActions {
     return now >= entry.nextAt
   }
 
-  private recordRecheckBackoff(request: BotRequest, fingerprint: string): void {
+  private recordRecheckBackoff(request: BotRequest, fingerprint: string, checkedAt: number): void {
     if (
       this.host.disposed() ||
       this.host.requests.get(request.id) !== request ||
@@ -214,7 +214,7 @@ export class DeliveryActions {
         : 0
     this.recheckBackoff.set(request.id, {
       step,
-      nextAt: this.host.now() + DELIVERY_RECHECK_BACKOFF_MS[step]!,
+      nextAt: checkedAt + DELIVERY_RECHECK_BACKOFF_MS[step]!,
       fingerprint,
     })
   }
@@ -601,7 +601,7 @@ export class DeliveryActions {
    */
   async cleanUpDelivery(
     request: BotRequest,
-    options?: { recheckSiblings?: boolean; fresh?: boolean },
+    options?: { recheckSiblings?: boolean; fresh?: boolean; startedAt?: number },
   ): Promise<void> {
     if (this.host.workUnread()) return
     const delivery = request.delivery
@@ -609,7 +609,8 @@ export class DeliveryActions {
     if (!request.sessionId || !this.host.requestHasWorktree(request)) return
     if (!BOT_TERMINAL_STATUSES.has(request.status)) return
     if (this.host.deliveryCleaning.has(request.id)) return
-    if (!options?.fresh && !this.canAttemptRecheck(request, this.host.now())) return
+    const checkedAt = options?.startedAt ?? this.host.now()
+    if (!options?.fresh && !this.canAttemptRecheck(request, checkedAt)) return
     const fingerprint = this.recheckFingerprint(request)
     this.host.deliveryCleaning.add(request.id)
     let shouldAutoArchive = false
@@ -648,11 +649,11 @@ export class DeliveryActions {
         )
       }
       if (result !== 'removed' && result !== 'gone' && result !== 'merged_kept') {
-        this.recordRecheckBackoff(request, fingerprint)
+        this.recordRecheckBackoff(request, fingerprint, checkedAt)
         return
       }
       const changed = await this.convergeDeliveryMerged(request.id, result)
-      if (result === 'merged_kept') this.recordRecheckBackoff(request, fingerprint)
+      if (result === 'merged_kept') this.recordRecheckBackoff(request, fingerprint, checkedAt)
       else this.recheckBackoff.delete(request.id)
       shouldAutoArchive = result === 'removed' || result === 'gone'
       if (changed && options?.recheckSiblings !== false && request.projectPath) {
@@ -679,12 +680,13 @@ export class DeliveryActions {
    * Tries again for work the user discarded whose worktree could not be removed then. Nobody is
    * asked now, so it goes only when it holds nothing that would be lost.
    */
-  private async cleanUpDiscarded(request: BotRequest): Promise<void> {
+  private async cleanUpDiscarded(request: BotRequest, startedAt?: number): Promise<void> {
     if (this.host.workUnread()) return
     if (this.host.deliveryCleaning.has(request.id) || this.workSessionInUse(request) !== null) {
       return
     }
-    if (!this.canAttemptRecheck(request, this.host.now())) return
+    const checkedAt = startedAt ?? this.host.now()
+    if (!this.canAttemptRecheck(request, checkedAt)) return
     const fingerprint = this.recheckFingerprint(request)
     this.host.deliveryCleaning.add(request.id)
     try {
@@ -700,7 +702,7 @@ export class DeliveryActions {
         latest.delivery.cleanedAt !== undefined
       ) {
         if (result !== 'removed' && result !== 'gone') {
-          this.recordRecheckBackoff(request, fingerprint)
+          this.recordRecheckBackoff(request, fingerprint, checkedAt)
         }
         return
       }
@@ -912,6 +914,7 @@ export class DeliveryActions {
     fetched?: Set<string>,
     duringSweep = false,
     projectsCache?: { scanned: readonly Project[] | null },
+    startedAt?: number,
   ): Promise<void> {
     if (!this.isRecheckableUndeliveredWork(request)) return
     if (this.host.deliveryCleaning.has(request.id) || this.host.goesOn(request)) return
@@ -926,7 +929,8 @@ export class DeliveryActions {
       if (!duringSweep) await this.archiveRecheckedWork(request)
       return
     }
-    if (!this.canAttemptRecheck(request, this.host.now())) return
+    const checkedAt = startedAt ?? this.host.now()
+    if (!this.canAttemptRecheck(request, checkedAt)) return
     const fingerprint = this.recheckFingerprint(request)
     this.host.deliveryCleaning.add(request.id)
     let gone = false
@@ -943,10 +947,10 @@ export class DeliveryActions {
         this.heldCleanups.drop(request.id)
         this.host.cleanedUndeliveredWorktrees.add(request.id)
       } else {
-        this.recordRecheckBackoff(request, fingerprint)
+        this.recordRecheckBackoff(request, fingerprint, checkedAt)
       }
     } catch (error) {
-      this.recordRecheckBackoff(request, fingerprint)
+      this.recordRecheckBackoff(request, fingerprint, checkedAt)
       this.host.deps.log(
         'warn',
         `Could not recheck undelivered worktree of ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
@@ -986,7 +990,7 @@ export class DeliveryActions {
     )
     for (const candidate of delivered) {
       if (this.host.disposed()) return true
-      await this.cleanUpDelivery(candidate, { recheckSiblings: false })
+      await this.cleanUpDelivery(candidate, { recheckSiblings: false, startedAt: now })
     }
     const undelivered = [...this.host.requests.values()].filter(
       (request) =>
@@ -1000,7 +1004,7 @@ export class DeliveryActions {
     const projectsCache = { scanned: null as readonly Project[] | null }
     for (const candidate of undelivered) {
       if (this.host.disposed()) return true
-      await this.recheckUndeliveredWorktree(candidate, fetched, false, projectsCache)
+      await this.recheckUndeliveredWorktree(candidate, fetched, false, projectsCache, now)
     }
     return delivered.length > 0 || undelivered.length > 0
   }
@@ -1319,15 +1323,15 @@ export class DeliveryActions {
       }
       for (const request of watched) {
         if (this.host.disposed()) return
-        if (request.delivery?.choice === 'discard') await this.cleanUpDiscarded(request)
-        else await this.cleanUpDelivery(request)
+        if (request.delivery?.choice === 'discard') await this.cleanUpDiscarded(request, now)
+        else await this.cleanUpDelivery(request, { startedAt: now })
       }
       const undelivered = [...this.host.requests.values()].filter((request) =>
         this.isRecheckableUndeliveredWork(request),
       )
       for (const request of undelivered) {
         if (this.host.disposed()) return
-        await this.recheckUndeliveredWorktree(request, fetched, true, projectsCache)
+        await this.recheckUndeliveredWorktree(request, fetched, true, projectsCache, now)
       }
       for (const request of [...this.host.requests.values()]) {
         if (this.host.disposed()) return

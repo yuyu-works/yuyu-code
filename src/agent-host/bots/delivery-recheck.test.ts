@@ -532,4 +532,68 @@ describe('Bot delivery recheck backoff and coalescing', () => {
     // Make sure DELIVERY_SWEEP_EVERY_MS stays consistent with the first backoff step.
     expect(DELIVERY_RECHECK_BACKOFF_MS[0]).toBe(DELIVERY_SWEEP_EVERY_MS)
   })
+
+  it('keeps settled intervals within 60m on fixed 15m sweeps even when each remote check takes 2s', async () => {
+    const manager = h.makeManager()
+    await manager.load()
+    const bot = await manager.create({ name: 'Coord', handle: 'coord', agentId: 'codex' })
+    const internal = h.internal(manager)
+
+    const CHECK_DURATION_MS = 2_000
+    const origin = h.now()
+    const seenAt = new Map<string, number[]>()
+    h.setRemoteHandler((call) => {
+      if (call.kind === 'work_delivery' && call.op === 'clean') {
+        const list = seenAt.get(call.sessionId) ?? []
+        list.push(h.now())
+        seenAt.set(call.sessionId, list)
+        h.advance(CHECK_DURATION_MS)
+      }
+      return { ok: true, data: { result: 'kept' } }
+    })
+
+    // 60 unsettled deliveries across 2 hosts; each check advances the clock by 2s (120s per batch).
+    for (let i = 0; i < 60; i++) {
+      const hostId = i < 45 ? 'host-b' : 'host-c'
+      const projectPath = hostId === 'host-b' ? '/srv/repo-b' : '/srv/repo-c'
+      const req = makeDeliveredRequest(
+        {
+          id: `req-slow-${i}`,
+          botId: bot.id,
+          sessionId: `sess-slow-${i}`,
+          targetHostId: hostId,
+          projectPath,
+        },
+        origin,
+      )
+      internal.requests.set(req.id, req)
+    }
+
+    // Initial sweep at t = 0 checks all 60 (clock moves to +2m).
+    await internal.deliveryActions.sweepDeliveries()
+    expect(h.cleanCalls()).toHaveLength(60)
+    h.remoteCalls.length = 0
+
+    // Fixed 15-minute sweeps over 3 hours: 15m..60m (hour 1), 75m..120m (hour 2), 135m..180m (hour 3).
+    const countsByHour: number[] = []
+    for (let hour = 1; hour <= 3; hour++) {
+      h.remoteCalls.length = 0
+      for (let quarter = 1; quarter <= 4; quarter++) {
+        const scheduledAt = origin + ((hour - 1) * 4 + quarter) * DELIVERY_SWEEP_EVERY_MS
+        h.advance(scheduledAt - h.now())
+        await internal.deliveryActions.sweepDeliveries()
+      }
+      countsByHour.push(h.cleanCalls().length)
+    }
+
+    // Hourly steady-state stays at 60 calls for 60 items, never drifting to 75m.
+    expect(countsByHour).toEqual([60, 60, 60])
+    for (const timestamps of seenAt.values()) {
+      // Checks at t=0, +15m, +75m, +135m -> gaps are <= 15m, <= 60m, <= 60m.
+      expect(timestamps).toHaveLength(4)
+      expect(timestamps[1]! - timestamps[0]!).toBeLessThanOrEqual(15 * MINUTE)
+      expect(timestamps[2]! - timestamps[1]!).toBeLessThanOrEqual(HOUR)
+      expect(timestamps[3]! - timestamps[2]!).toBeLessThanOrEqual(HOUR)
+    }
+  })
 })
