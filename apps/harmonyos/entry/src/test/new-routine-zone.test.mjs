@@ -6,6 +6,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutineCardsModel.ts';
 import * as cards from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
 import * as routineText from '../main/ets/yuyu/YuyuRoutineText.ts';
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const HOUR = 3600000;
@@ -20,7 +21,7 @@ const scope = {
   scaledFont: n => n, routineLargeText: () => false, MONO_FONT_FAMILY: 'mono',
   TimePickerDialog: { show: options => { picker = options; } },
   CalendarPickerDialog: { show: options => { picker = options; } },
-  friendlyErrorWords: error => String(error),
+  friendlyErrorWords,
 };
 Object.assign(scope, load('components/ComposerParts.ets', scope));
 Object.assign(scope, load('components/RoutineForm.ets', scope));
@@ -905,5 +906,95 @@ test('reconnect auto-retries once after failure and a late host list clears the 
     assert.doesNotMatch(textOn(page), /Couldn’t read agents|Retry/);
     assert.match(textOn(page), /Agent Claude Code/);
     assert.equal(page.canSubmit(), true);
+  }
+});
+
+
+test('closing NewRoutinePage mid-submit skips onCreated on success and toasts without writing errorText on failure', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+
+  // 1. In-flight submit resolves after page disappears: routine is still created, onCreated is not called.
+  {
+    const pending = deferred();
+    const createdCalls = [];
+    const toasts = [];
+    const routines = [];
+    const store = {
+      hosts: [{ id: 'tokyo', signal: 'connected' }],
+      hostAgentsByHost: { tokyo: [{ id: 'codex' }] },
+      selectedHostId: 'tokyo',
+      isHostConnected: () => true,
+      routineZoneByHost: { tokyo: 'Asia/Tokyo' },
+      showToast: (...args) => toasts.push(args),
+      createRoutine: async (hostId, draft) => {
+        const result = await pending.promise;
+        routines.push({ hostId, draft, id: result.id });
+        return result;
+      },
+    };
+    const page = open(NewRoutinePage, {
+      store, palette: {}, lang: 'en', onCreated: r => createdCalls.push(r),
+    });
+    page.prompt = 'Nightly check';
+    const submitting = page.submit();
+    page.aboutToDisappear();
+    pending.resolve({ id: 'r-new', hostId: 'tokyo' });
+    await submitting;
+    assert.equal(routines.length, 1);
+    assert.deepEqual(createdCalls, []);
+    assert.equal(page.errorText, '');
+    assert.deepEqual(toasts, []);
+  }
+
+  // 2. In-flight submit fails after page disappears: errorText stays empty and a failure toast is shown.
+  for (const lang of ['en', 'zh-CN']) {
+    const pending = deferred();
+    const createdCalls = [];
+    const toasts = [];
+    const store = {
+      hosts: [{ id: 'tokyo', signal: 'connected' }],
+      hostAgentsByHost: { tokyo: [{ id: 'codex' }] },
+      selectedHostId: 'tokyo',
+      isHostConnected: () => true,
+      routineZoneByHost: { tokyo: 'Asia/Tokyo' },
+      showToast: (...args) => toasts.push(args),
+      createRoutine: () => pending.promise,
+    };
+    const page = open(NewRoutinePage, {
+      store, palette: {}, lang, onCreated: r => createdCalls.push(r),
+    });
+    page.prompt = 'Nightly check';
+    const submitting = page.submit();
+    page.aboutToDisappear();
+    const err = new Error('Host is offline');
+    pending.reject(err);
+    await submitting;
+    assert.deepEqual(createdCalls, []);
+    assert.equal(page.errorText, '');
+    assert.deepEqual(toasts, [[friendlyErrorWords(err, lang), '', undefined, 'alert']]);
+  }
+
+  // 3. Submit fails while page is still open: errorText is written, saving resets, no toast.
+  {
+    const pending = deferred();
+    const toasts = [];
+    const store = {
+      hosts: [{ id: 'tokyo', signal: 'connected' }],
+      hostAgentsByHost: { tokyo: [{ id: 'codex' }] },
+      selectedHostId: 'tokyo',
+      isHostConnected: () => true,
+      routineZoneByHost: { tokyo: 'Asia/Tokyo' },
+      showToast: (...args) => toasts.push(args),
+      createRoutine: () => pending.promise,
+    };
+    const page = open(NewRoutinePage, { store, palette: {}, lang: 'zh-CN' });
+    page.prompt = 'Nightly check';
+    const submitting = page.submit();
+    const err = new Error('Host is offline');
+    pending.reject(err);
+    await submitting;
+    assert.equal(page.errorText, friendlyErrorWords(err, 'zh-CN'));
+    assert.equal(page.saving, false);
+    assert.deepEqual(toasts, []);
   }
 });
