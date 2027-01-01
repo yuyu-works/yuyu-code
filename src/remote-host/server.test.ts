@@ -393,6 +393,7 @@ describe('a paired device', () => {
     const device = await t.connect()
     expect(await device.first).toEqual({
       type: 'welcome',
+      listEpoch: expect.any(String),
       protocol: 1,
       host: { name: 'Studio', platform: process.platform, version: '0.0.0-test' },
       features: [
@@ -417,6 +418,7 @@ describe('a paired device', () => {
         'personal-agent-v1',
         'yuyu-webhook-names',
         'response-stream',
+        'list-etag',
         'data-lane',
         'file-transfer',
         'host-fs',
@@ -777,6 +779,7 @@ describe("a device's notifications", () => {
         'personal-agent-v1',
         'yuyu-webhook-names',
         'response-stream',
+        'list-etag',
         'data-lane',
         'file-transfer',
         'host-fs',
@@ -835,6 +838,7 @@ describe("a device's notifications", () => {
         'personal-agent-v1',
         'yuyu-webhook-names',
         'response-stream',
+        'list-etag',
         'data-lane',
         'file-transfer',
         'host-fs',
@@ -870,6 +874,7 @@ describe("a device's notifications", () => {
         'personal-agent-v1',
         'yuyu-webhook-names',
         'response-stream',
+        'list-etag',
         'data-lane',
         'file-transfer',
         'host-fs',
