@@ -518,13 +518,13 @@ export async function installSkill(
       let had = await current(added.skill.id, retry)
       if (
         (retry && had && had.version !== added.skill.version) ||
-        (!had && (added.kept || Date.now() - added.at > UNSAVED_SKILL_MS))
+        (!had && ((retry && added.kept !== false) || Date.now() - added.at > UNSAVED_SKILL_MS))
       ) {
         added = undefined
         added = await download()
         had = await current(added.skill.id, retry)
       }
-      if (had) added.kept = true
+      added.kept = !!had
       const { skill } = added
       const entry: MarketSkill = had
         ? servedAs(skill, had)

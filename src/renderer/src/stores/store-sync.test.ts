@@ -17623,7 +17623,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
 
     it.each([
-      ['read', false, 1],
+      ['read', false, 2],
       ['write', false, 1],
       ['read', true, 1],
       ['write', true, 1],
@@ -17718,27 +17718,28 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     )
 
-    it.each(['removed', 'disabled'])(
+    it.each(['removed', 'disabled', 'removed after a failed read'])(
       'downloads a skill again on reinstall retry after it was rolled back and %s',
       async (change) => {
-        const { LOCAL_SCOPE: scope } = await import('./host-scope')
+        const { LOCAL_SCOPE } = await import('./host-scope')
+        const failedRead = change === 'removed after a failed read'
+        const scope = failedRead ? { ...LOCAL_SCOPE, hostId: 'other' } : LOCAL_SCOPE
         const { installSkill } = await import('@renderer/features/marketplace/actions')
         const { id, origin } = githubNotes
         const cached = { ...githubNotes, on: true }
         const { settings } = scope.useSettingsStore.getState()
-        const update = vi
-          .fn()
-          .mockRejectedValueOnce(new Error('offline'))
-          .mockResolvedValue(undefined)
+        const update = vi.fn().mockResolvedValue(undefined)
         scope.useSettingsStore.setState({
           settings: { ...settings, marketplace: { ...settings.marketplace, skills: [cached] } },
           update,
         })
-        const removed = change === 'removed'
-        const get = async () => ({
+        const removed = change !== 'disabled'
+        const get = vi.fn().mockResolvedValue({
           marketplace: { skills: removed ? [] : [{ ...githubNotes, on: false }] },
         })
-        Object.assign(window.kettu, { settings: { get } })
+        const failed = failedRead ? get : update
+        failed.mockRejectedValueOnce(new Error('offline'))
+        Object.assign(window.kettu, { settings: { get }, hosts: { request: get } })
         const fresh = { ...cached, version: '3' }
         const add = vi
           .fn()
@@ -17751,7 +17752,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           throw Error(method)
         })
         expect(await installSkill(scope, { kind: 'github', url: origin }, 'all', id)).toBe(false)
-        expect(update).toHaveBeenCalledOnce()
+        expect(update).toHaveBeenCalledTimes(failedRead ? 0 : 1)
         toastMock.mock.calls[0]![1].onClick()
         await vi.advanceTimersByTimeAsync(0)
         expect(add).toHaveBeenCalledTimes(2)
