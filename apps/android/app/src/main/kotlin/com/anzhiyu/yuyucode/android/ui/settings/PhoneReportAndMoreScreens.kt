@@ -1112,6 +1112,12 @@ fun PhoneReportScreen(
     }
 }
 
+/** The [picked] computer while it is online, else the one the app shows alone, else the first online. */
+internal fun <T> reportComputer(online: List<T>, picked: String?, filter: String?, id: (T) -> String): T? =
+    online.firstOrNull { id(it) == picked }
+        ?: online.firstOrNull { id(it) == filter }
+        ?: online.firstOrNull()
+
 @Composable
 private fun PhoneReportForm(
     app: AppModel,
@@ -1158,12 +1164,7 @@ private fun PhoneReportForm(
     }
 
     var attachHostLogs by remember { mutableStateOf(false) }
-    var selectedHostId by remember(onlineHosts) {
-        mutableStateOf(
-            ui.hostFilter?.takeIf { id -> onlineHosts.any { it.first.id == id } }
-                ?: onlineHosts.firstOrNull()?.first?.id,
-        )
-    }
+    var pickedHostId by remember { mutableStateOf<String?>(null) }
     var selectedRange by remember { mutableStateOf<ReportRange>(ReportRange.TODAY) }
 
     var sending by remember { mutableStateOf(false) }
@@ -1241,9 +1242,7 @@ private fun PhoneReportForm(
         }
     }
 
-    val chosenOnlineHost = remember(onlineHosts, selectedHostId) {
-        onlineHosts.firstOrNull { it.first.id == selectedHostId } ?: onlineHosts.firstOrNull()
-    }
+    val chosenOnlineHost = reportComputer(onlineHosts, pickedHostId, ui.hostFilter) { it.first.id }
 
     /** Builds a plain-text diagnostic summary for local sharing and clipboard export. */
     suspend fun buildExportSummary(): String = withContext(Dispatchers.IO) {
@@ -1646,7 +1645,7 @@ private fun PhoneReportForm(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clickable { selectedHostId = host.id }
+                                                .clickable { pickedHostId = host.id }
                                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1881,7 +1880,7 @@ private fun PhoneReportForm(
             app = app,
             owner = reportOwner,
             online = onlineHosts,
-            initialHost = onlineHosts.firstOrNull { it.first.id == selectedHostId && attachHostLogs }?.first,
+            initialHost = chosenOnlineHost?.first?.takeIf { attachHostLogs },
             initialRange = selectedRange,
             description = description,
             packPhone = {

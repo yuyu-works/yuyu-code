@@ -303,11 +303,11 @@ private fun ColumnScope.DiagnosticPreview(item: DiagnosticExport.Item) {
         chunks == null -> Text(YuyuStrings.t("Preparing…"), color = colors.ink2)
         chunks.isEmpty() -> Text(YuyuStrings.t("This file is empty."), color = colors.ink2)
         else -> LazyColumn(Modifier.weight(1f, fill = false)) {
-            items(chunks) { text ->
-                SelectionContainer { Text(text, color = colors.ink, style = YuyuType.code) }
-            }
             if (item.size > limit) {
                 item { Text(YuyuStrings.t("Showing the first portion of this large file."), color = colors.ink2) }
+            }
+            items(chunks) { text ->
+                SelectionContainer { Text(text, color = colors.ink, style = YuyuType.code) }
             }
         }
     }
