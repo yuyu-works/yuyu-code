@@ -215,7 +215,12 @@ struct AttachmentTile {
   private Content() {
     Stack({ alignContent: Alignment.Center }) {
       if (this.item.thumb !== undefined || (this.item.localUri !== undefined && this.item.error === undefined)) {
-        Image(this.item.thumb ?? this.item.localUri ?? '').width('100%').height('100%').objectFit(ImageFit.Cover);
+        Image(this.item.thumb ?? this.item.localUri ?? '')
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+          .autoResize(true)
+          .interpolation(ImageInterpolation.Medium);
       } else {
         Column({ space: 3 }) {
           if (this.item.pasted === undefined) {

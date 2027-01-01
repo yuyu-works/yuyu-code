@@ -508,6 +508,9 @@ export function startUsageService(
       case 'ownTurns': // yuyu: ours
         answer(() => store.ownTurns(request.from, request.to))
         return
+      case 'sessionSpend':
+        answer(() => store.sessionSpend(request.query))
+        return
       case 'totals':
         answer(() => store.totals(request.from, request.to, request.sources))
         return

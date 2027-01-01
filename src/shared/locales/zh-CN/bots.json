@@ -1155,6 +1155,9 @@
     "manageBot": "管理 Bot",
     "agentAndModel": "智能体和模型",
     "chatsGroup": "对话",
+    "workModel": "派出去的活",
+    "workModelHint": "默认跟主对话一样，想省一点可以换个便宜的",
+    "followChat": "跟主对话一样",
     "chatAgentHint": "新对话和入口没另选的渠道对话用它；每个对话能在托盘里单独换",
     "chatLevel": "级别",
     "chatLevelFollowAgent": "跟随智能体默认",
@@ -1431,6 +1434,7 @@
     "takeoverLedgerReconnectItem": "外部渠道，按需在本机重新连接"
   },
   "unavailable": {
+    "unpairedBody": "先配对 Bot 所在的电脑，再打开 Bot。",
     "title": "暂时找不到这个 Bot",
     "body": "当前无法打开这个 Bot，可能仍在加载、所在电脑离线，或该 Bot 已不存在。",
     "loadingTitle": "正在加载 Bot…",
@@ -1559,6 +1563,23 @@
     "memoryWaiting_other": "{{count}} 条等你点头"
   },
   "profile": {
+    "spendToday": "今天 {{amount}}",
+    "spendChat": "对话 {{amount}}",
+    "spendWork": "派出去的活 {{amount}}",
+    "spendMissing": {
+      "one": {
+        "offline": "{{host}} 没连上，那边花的没算进来",
+        "outdated": "{{host}} 版本太旧，那边花的没算进来",
+        "unknown": "{{host}} 那边花的没算进来"
+      },
+      "many": {
+        "offline": "{{host}} 等 {{count}} 台没连上，那边花的没算进来",
+        "outdated": "{{host}} 等 {{count}} 台版本太旧，那边花的没算进来",
+        "mixed": "{{host}} 等 {{count}} 台没连上或版本太旧，那边花的没算进来",
+        "unknown": "{{host}} 等 {{count}} 台电脑那边花的没算进来"
+      }
+    },
+    "spendUnavailable": "暂时查不到今天的用量",
     "workingOn": "在做 {{count}} 件",
     "working": "在做",
     "replying": "回复中",

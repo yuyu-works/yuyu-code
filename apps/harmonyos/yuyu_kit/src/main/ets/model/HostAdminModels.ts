@@ -380,6 +380,8 @@ export interface HostSettingsIdleSessions {
   maxLive?: number;
   /** Whether idle sessions compact context once before prompt cache expires; undefined on older hosts. */
   compact?: boolean;
+  /** Independent for Bot main chats. Defaults to true. Absent on hosts without this feature. */
+  compactBotMain?: boolean;
   /** Minimum context-window share (%) before idle compaction runs; undefined on older hosts. */
   compactMinPercent?: number;
   /** Minutes before prompt cache expiry when idle compaction triggers; undefined on older hosts. */
@@ -503,6 +505,7 @@ export interface HostSettingsIdleSessionsPatch {
   minutes?: number;
   maxLive?: number | null;
   compact?: boolean;
+  compactBotMain?: boolean;
   compactMinPercent?: number;
   compactLeadMinutes?: number;
   compactShortCache?: boolean;

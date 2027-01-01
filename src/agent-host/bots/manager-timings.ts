@@ -20,6 +20,15 @@ export const RUNTIME_SAVE_MS = 200
 /** How often delivered work is checked for a merged change whose worktree can go. */
 export const DELIVERY_SWEEP_EVERY_MS = 15 * 60_000
 
+/** Backoff steps (capped at 1h) when an unchanged delivery recheck stays kept or unreadable. */
+export const DELIVERY_RECHECK_BACKOFF_MS = [15 * 60_000, 60 * 60_000] as const
+
+/** Leeway for backoff expiry so NTP wall-clock drift vs monotonic setInterval never slips a sweep. */
+export const DELIVERY_RECHECK_DUE_LEEWAY_MS = 60_000
+
+/** Per-(host, project) cooldown between turn-end sibling delivery rechecks. */
+export const DELIVERY_PROJECT_RECHECK_COOLDOWN_MS = 5 * 60_000
+
 /** How often a cleanup something held up is checked for the end of that. */
 export const HELD_CLEANUP_CHECK_MS = 5_000
 

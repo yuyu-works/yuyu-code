@@ -1,5 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
-import { OverviewBucket, overviewDocumentExcerpt, stepSessionHost, stepSessionKey } from '@yuyu/kit';
+import { isHostOfflineErrorCode, OverviewBucket, overviewDocumentExcerpt, stepSessionHost, stepSessionKey } from '@yuyu/kit';
 import type {
   ArtifactSummary, HandedDocument, HostSummary, PlanStep, RoundView, SessionOutputArtifact, SessionOutputs, SessionSummary,
   TaskDeliverable, TaskStepSummary, TaskViewSummary,
@@ -7,6 +7,7 @@ import type {
 import { PinPlaceSheet } from '../../components/PinPlaceSheet';
 import type { PinTarget } from '../../components/PinPlaceSheet';
 import type { AppStore } from '../../state/AppStore';
+import { HostCallError, HostRequestNotStarted, isUnsentHostRequest } from '../../state/HostSessions';
 import { securityLock } from '../../state/SecurityLockStore';
 import { BarSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
@@ -204,6 +205,18 @@ export struct YuyuOverviewDetailPage {
     return overviewRetryId(overviewNote(this.store, this.item), this.item);
   }
 
+  private failureText(error: Error | undefined): string {
+    if (error === undefined) return this.w().failed;
+    if (isUnsentHostRequest(error) || error.message === 'Host is offline' ||
+      (error instanceof HostCallError && (error.code === 'offline' || isHostOfflineErrorCode(error.code)))) {
+      return this.w().offline;
+    }
+    if (error instanceof HostRequestNotStarted && error.message.length > 0) {
+      return error.message;
+    }
+    return this.w().failed;
+  }
+
   private async send(retryId: string = ''): Promise<void> {
     if (!this.available() || !this.canWrite() || !this.draft().trim()) return;
     if (retryId ? this.retryId() !== retryId : this.pending()) return;
@@ -212,16 +225,18 @@ export struct YuyuOverviewDetailPage {
     const target = new OverviewSelection(this.store, item);
     const key = this.lastDetail;
     let sent = false;
+    let error: Error | undefined = undefined;
     try {
       sent = await target.sendNote(retryId);
-    } catch {
+    } catch (e) {
       sent = false;
+      error = e instanceof Error ? e : undefined;
     } finally {
       releaseOverviewAction(item.id);
     }
     if (!this.ready || key !== this.lastDetail || !this.available()) return;
     this.revision++;
-    this.store.showToast(sent ? this.w().sent : this.pending() ? this.w().pendingReply : this.w().failed);
+    this.store.showToast(sent ? this.w().sent : this.pending() ? this.w().pendingReply : this.failureText(error));
     this.sync();
   }
 

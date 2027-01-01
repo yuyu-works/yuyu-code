@@ -291,6 +291,7 @@ interface DeviceLoad {
   normal: Lane
   live: Lane
   refresh: Lane
+  spend: Lane
   interactive: Lane
   /** Reads in flight by method and params, whose answer every identical request gets. */
   shared: Map<string, Promise<Outcome>>
@@ -519,6 +520,7 @@ export class PortHub {
         normal: { limit: DEVICE_RUNNING, running: 0, waiting: [] },
         live: { limit: DEVICE_LIVE_RUNNING, running: 0, waiting: [] },
         refresh: { limit: DEVICE_REFRESH_RUNNING, running: 0, waiting: [] },
+        spend: { limit: 2, running: 0, waiting: [] },
         interactive: { limit: DEVICE_INTERACTIVE_RUNNING, running: 0, waiting: [] },
         shared: new Map(),
       })
@@ -921,7 +923,9 @@ export class PortHub {
         ? load.refresh
         : INTERACTIVE_METHODS.has(method)
           ? load.interactive
-          : load.normal
+          : method === 'bots.spend' || method === 'usage.sessions'
+            ? load.spend
+            : load.normal
     if (lane.running >= lane.limit && lane.waiting.length >= DEVICE_WAITING) {
       return { outcome: Promise.resolve('busy'), shared: false }
     }

@@ -325,9 +325,14 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
         examples: ['Draft weekly KPI digest'],
       },
     }
+    const work = { agentId: 'codex' as const, model: 'fast', effort: null }
+    await manager.syncUpsertPersona({ ...syncedPersona, work })
     const syncRes = await manager.syncUpsertPersona(syncedPersona)
     expect(syncRes.status).toBe('updated')
     const afterSync = (await manager.list()).bots.find((item) => item.id === bot.id)
+    expect(afterSync?.work).toEqual(work)
+    await manager.syncUpsertPersona({ ...syncedPersona, work: null })
+    expect((await manager.list()).bots.find((item) => item.id === bot.id)?.work).toBeUndefined()
     expect(afterSync?.routing).toEqual({
       acceptAutoRoute: true,
       specialties: ['weekly report', 'kpi'],

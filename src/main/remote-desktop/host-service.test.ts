@@ -2111,7 +2111,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     const owner = await h.viewer('speaker')
     const reader = await h.viewer('reader', 'view')
     expect(owner.ready).toMatchObject({
-      capabilities: ['audio.listen', 'audio.mute', 'input.literal'],
+      capabilities: ['audio.listen', 'audio.mute', 'input.literal', 'session.controlFrom'],
     })
     owner.request(true)
     expect(owner.states().at(-1)).toMatchObject({ denied: true, requested: false })
@@ -2208,7 +2208,9 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
   it('output mute is not advertised or sent to an older helper', async () => {
     const h = await muteHost(['audio.capture'])
     const owner = await h.viewer('old')
-    expect(owner.ready).toMatchObject({ capabilities: ['audio.listen', 'input.literal'] })
+    expect(owner.ready).toMatchObject({
+      capabilities: ['audio.listen', 'input.literal', 'session.controlFrom'],
+    })
     await owner.listen()
     owner.request(true)
     expect(owner.states().at(-1)).toMatchObject({ state: 'unsupported', requested: false })
@@ -3700,7 +3702,7 @@ describe('Remote Desktop Data Lane', () => {
     ).toBe(true)
     // A viewer on the data lane has no open result and learns them here.
     expect(receivedControls.find((m) => m.type === 'session.ready')).toMatchObject({
-      capabilities: ['input.clicks', 'cursor.image', 'input.literal'],
+      capabilities: ['input.clicks', 'cursor.image', 'input.literal', 'session.controlFrom'],
     })
     expect(receivedControls.some((m) => m.type === 'session.pong' && m.id === 7)).toBe(true)
     expect(
@@ -9558,7 +9560,7 @@ describe('media controls on the video port', () => {
         const ready = control.sent[1]
         if (ready?.type !== 'lane.data') throw new Error('Missing session.ready')
         expect(new RemoteDesktopControlDecoder().push(ready.data)).toMatchObject({
-          messages: [{ capabilities: ['input.literal'] }],
+          messages: [{ capabilities: ['input.literal', 'session.controlFrom'] }],
         })
       } finally {
         await service.dispose()
@@ -12667,12 +12669,13 @@ describe('controller-state change notifications across transports', () => {
       deviceName: string,
       mode: 'control' | 'view',
       takeOver = false,
+      replaces?: string,
     ) => {
       const harness = createControlLaneViewer()
       service.connectDataLanePort(
         { deviceId, deviceName, via: 'direct', role: 'owner' },
         REMOTE_DESKTOP_CONTROL_CHANNEL,
-        { viewerId, mode, takeOver },
+        { viewerId, mode, takeOver, replaces },
         harness.port,
       )
       await vi.waitFor(() =>
@@ -12703,6 +12706,125 @@ describe('controller-state change notifications across transports', () => {
 
     return { bridge, service, connectDataLane, connectRpc }
   }
+
+  async function displays() {
+    const h = await createMultiViewerHarness()
+    onTestFinished(() => h.service.dispose())
+    const a = await h.connectDataLane('rd_a', 'mac', 'Mac', 'control', false, 'rd_old')
+    const b = await h.connectDataLane('rd_b', 'mac', 'Mac', 'view')
+    const move = (to = b, from = 'rd_a') =>
+      to.sendControl({ type: 'session.setMode', mode: 'control', from })
+    return { ...h, a, b, move }
+  }
+
+  it('moves control directly between displays and releases the old keys', async () => {
+    const { a, b, move, bridge } = await displays()
+    const key = { kind: 'key', code: 'KeyX', modifiers: [] }
+    a.sendControl({ type: 'input', event: { ...key, action: 'down' } })
+    await vi.waitFor(() =>
+      expect(bridge.viewerHandles.get('rd_a')!.sentControls).toContainEqual({
+        type: 'input',
+        event: { ...key, action: 'down' },
+      }),
+    )
+    for (let i = 0; i < 10; i++) {
+      const next = i % 2 ? a : b
+      move(next, i % 2 ? 'rd_b' : 'rd_a')
+      await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(i + 1))
+      for (const lane of [a, b]) {
+        expect(lane.modeChanges()).toHaveLength(i + 1)
+        expect(lane.modeChanges()[i]).toMatchObject({
+          mode: lane === next ? 'control' : 'view',
+          activeController: { viewerId: i % 2 ? 'rd_a' : 'rd_b' },
+        })
+      }
+    }
+    expect(bridge.viewerHandles.get('rd_a')!.sentControls).toContainEqual({
+      type: 'input',
+      event: { ...key, action: 'up' },
+    })
+  })
+
+  it.each([true, false])(
+    'honors owner read-only between displays (owner first: %s)',
+    async (first) => {
+      const { a, b, move, service, connectDataLane } = await displays()
+      if (!first) move()
+      const done = service.demoteActiveControllerToReadOnly()
+      if (first) move()
+      await done
+      await vi.waitFor(() =>
+        expect(b.modeChanges().at(-1)).toMatchObject({ activeController: null }),
+      )
+      expect(a.modeChanges()).toHaveLength(first ? 1 : 2)
+      for (const lane of [a, b]) {
+        expect(lane.modeChanges().at(-1)).toMatchObject({ mode: 'view', activeController: null })
+      }
+      const retry = await connectDataLane(
+        'rd_c',
+        'mac',
+        'Mac',
+        'control',
+        false,
+        first ? 'rd_a' : 'rd_b',
+      )
+      expect(retry.controlMessages.find((m) => m.type === 'session.ready')).toMatchObject({
+        mode: 'view',
+      })
+    },
+  )
+
+  it('only follows the exact current display on the same device', async () => {
+    const { a, b, move, service, connectDataLane } = await displays()
+    const c = await connectDataLane('rd_c', 'other', 'Mac', 'view')
+    move(b, 'rd_old')
+    move(c)
+    await vi.waitFor(() => expect(c.modeChanges()).toHaveLength(1))
+    expect(a.modeChanges()).toHaveLength(0)
+    expect(c.modeChanges().at(-1)).toMatchObject({
+      mode: 'view',
+      activeController: { viewerId: 'rd_a' },
+    })
+    c.sendControl({ type: 'session.takeOver' })
+    move()
+    await vi.waitFor(() =>
+      expect(b.modeChanges().at(-1)).toMatchObject({ activeController: { viewerId: 'rd_c' } }),
+    )
+    expect(service.getStatus().activeController?.viewerId).toBe('rd_c')
+    c.sendControl({ type: 'session.setMode', mode: 'view' })
+    await vi.waitFor(() => expect(b.modeChanges().at(-1)?.activeController).toBeNull())
+    const before = b.modeChanges().length
+    move()
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(before + 1))
+    expect(b.modeChanges().at(-1)).toMatchObject({ mode: 'view', activeController: null })
+    expect(service.getStatus().activeController).toBeNull()
+  })
+
+  it('declines a late handoff after the source disconnects', async () => {
+    const { a, b, move, service } = await displays()
+    a.dropAbnormally()
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(1))
+    move()
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(2))
+    expect(b.modeChanges()[1]).toMatchObject({ mode: 'view', activeController: null })
+    expect(service.getStatus().activeController).toBeNull()
+    b.sendControl({ type: 'session.setMode', mode: 'control' })
+    await vi.waitFor(() => expect(service.getStatus().activeController?.viewerId).toBe('rd_b'))
+  })
+
+  it('declines a late handoff after the owner puts the intervening device in view mode', async () => {
+    const { b, move, service, connectDataLane } = await displays()
+    const other = await connectDataLane('rd_c', 'other', 'Mac', 'view')
+    other.sendControl({ type: 'session.takeOver' })
+    await vi.waitFor(() => expect(b.modeChanges().at(-1)?.activeController?.viewerId).toBe('rd_c'))
+    await service.demoteActiveControllerToReadOnly()
+    await vi.waitFor(() => expect(b.modeChanges().at(-1)?.activeController).toBeNull())
+    const before = b.modeChanges().length
+    move()
+    await vi.waitFor(() => expect(b.modeChanges()).toHaveLength(before + 1))
+    expect(b.modeChanges().at(-1)).toMatchObject({ mode: 'view', activeController: null })
+    expect(service.getStatus().activeController).toBeNull()
+  })
 
   it('notifies all connected viewers across Data Lane and RPC on takeOver without granting extra control', async () => {
     const h = await createMultiViewerHarness()

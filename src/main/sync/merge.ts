@@ -63,7 +63,7 @@ const LATER_FIELDS: Readonly<Record<string, readonly (readonly string[])[]>> = {
   provider_key: [['addresses']],
   plugin_secret: [['sourceId']],
   routine: [['hold'], ['keepAllRunSessions']],
-  bot_persona: [['ownTools', 'installedTools']],
+  bot_persona: [['work'], ['ownTools', 'installedTools']],
   plugin: [['agreedAccess']],
 }
 
@@ -85,6 +85,7 @@ const UNUSED: Readonly<Record<string, unknown>> = {
   keepAllRunSessions: false,
   ownTools: [],
   installedTools: true,
+  work: null,
 }
 
 /**

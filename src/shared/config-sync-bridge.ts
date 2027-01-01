@@ -189,6 +189,8 @@ export interface HostSyncBotPersonaSnapshot {
 /** 经 provider 脱敏后的便携 Bot 人设模板（不含渠道 Token、Webhook、主机归属与会话）。 */
 export interface HostSyncBotPersonaItem {
   kind: 'bot_persona'
+  /** Older peers omit this field. Only null clears the local choice. */
+  work?: { agentId: HarnessId; model: string | null; effort: string | null } | null
   id: string
   name: string
   handle: string

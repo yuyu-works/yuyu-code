@@ -104,6 +104,7 @@
     "listen": "听那边的声音",
     "stopListening": "不听了",
     "readingAudio": "正在读取声音设置",
+    "audioInOtherWindow": "声音在另一个窗口",
     "reconnectingAudio": "正在重连声音",
     "audio_unsupported": "那台电脑暂时不能传声音。",
     "audio_denied": "那台电脑没有允许采集声音。",
@@ -129,6 +130,15 @@
     "more": "更多",
     "fullscreen": "全屏",
     "exitFullscreen": "退出全屏",
+    "smallWindow": {
+      "shrink": "缩成小窗",
+      "enlarge": "点一下放大，再操作",
+      "restore": "回到大窗口",
+      "title": "在小窗里看着",
+      "back": "拿回来",
+      "password": "请在对方电脑上登录",
+      "taken": "其他设备正在操作"
+    },
     "ownWindow": {
       "open": "在独立窗口中打开",
       "opening": "正在独立窗口中打开…",
@@ -138,6 +148,8 @@
       "summary": "{{host}} 在那个窗口里保持连接，关闭窗口就会断开。"
     },
     "display": "显示器",
+    "windows": "窗口选项",
+    "twoWindows": "两块屏各开一个窗口",
     "displayIndex": "显示器 {{index}}",
     "quality": {
       "label": "画质",

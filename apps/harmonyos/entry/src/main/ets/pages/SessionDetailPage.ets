@@ -6,6 +6,7 @@ import { accountSession } from '../state/AccountState';
 import { securityLock } from '../state/SecurityLockStore';
 import { showAppAlert } from '../state/AppAlert';
 import type {
+  AgentProvidersConfig,
   AnswerCheck,
   AskedRequest,
   ArtifactSummary,
@@ -19,6 +20,7 @@ import type {
   DecisionEntry,
   EditFromFacts,
   GitPanelStatus,
+  HostModelProvider,
   HostSignal,
   HostSummary,
   ImageBlobRef,
@@ -38,8 +40,11 @@ import type {
   QueueMoveOutcome,
   SessionCommand,
   SessionConfig,
+  SessionOrigin,
   SessionProviderView,
+  SessionStatus,
   SessionSummary,
+  SessionThread,
   SessionViewer,
   StepCheckPickItem,
   StepHoldBarState,
@@ -139,7 +144,7 @@ import { sessionWorktreeQuestion } from '../state/WorktreeQuestions';
 import { resolveThreadRefBotChat, ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { scrollOffsetToShowField } from '../state/ThreadFieldScroll';
 import { usageLimitsBarName } from '../state/UsageLimitsFormat';
-import type { UsageLimitsCardWindow, UsageLimitsWindow } from '../state/UsageLimitsModel';
+import type { UsageLimitsCardWindow, UsageLimitsHost, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import { resolveLimitBackupAccount } from '../state/LimitBackupAccount';
 import type { LimitBackupAccount } from '../state/LimitBackupAccount';
 import {
@@ -297,11 +302,63 @@ export interface ThreadVisit {
   consume: (entry: string, request: string) => void;
 }
 
+const EMPTY_STRING_SET: Set<string> = new Set<string>();
+const EMPTY_CARRIED_REFS: CarriedContentRef[] = [];
+const EMPTY_AGENT_OPTIONS: AgentStartOptions[] = [];
+const EMPTY_PROVIDERS: HostModelProvider[] = [];
+const EMPTY_HOST_AGENTS: LiveAgent[] = [];
+
+interface EditableEntryIdsCache {
+  live: boolean;
+  rewind: boolean;
+  archived: boolean;
+  thread: SessionThread;
+  entries: ThreadEntry[];
+  entriesLen: number;
+  origin: SessionOrigin | undefined;
+  noRewind: boolean | undefined;
+  status: SessionStatus | undefined;
+  ids: Set<string>;
+}
+
+interface SwitchAgentChoicesCache {
+  providersRevision: number;
+  hostId: string;
+  currentAgentId: string;
+  summary: SessionSummary | undefined;
+  botWorkBackup: BotWorkBackup | undefined;
+  rawAll: LiveAgentStatus[] | undefined;
+  rawAllLen: number;
+  rawLive: LiveAgent[] | undefined;
+  rawLiveLen: number;
+  rawOpts: AgentStartOptions[] | undefined;
+  rawOptsLen: number;
+  providers: HostModelProvider[];
+  providersLen: number;
+  agentProviders: Record<string, AgentProvidersConfig> | undefined;
+  language: string;
+  base: SwitchAgentChoices;
+  usageLimitHosts: UsageLimitsHost[] | undefined;
+  usageLimitHostsLen: number;
+  backupCheckedAt: number;
+  result: SwitchAgentChoices;
+}
+
+interface CachedCarriedRefs {
+  carriedRefs: CarriedContentRef[];
+  carriedRefsLen: number;
+  hasImages: boolean;
+  result: CarriedContentRef[];
+}
+
 @Component
 export struct SessionDetailPage {
   threadVisit?: ThreadVisit;
   private restoreOffset?: number;
   private lastOffset?: number;
+  private editableCache?: EditableEntryIdsCache;
+  private switchChoicesCache?: SwitchAgentChoicesCache;
+  private carriedRefsCache?: WeakMap<ThreadEntry, CachedCarriedRefs>;
   private closed: boolean = false;
   private linkVisit: number = 0;
   private editor: TextAreaController = new TextAreaController();
@@ -1473,67 +1530,143 @@ export struct SessionDetailPage {
     );
   }
 
+  private providersOrEmpty(hostId: string): HostModelProvider[] {
+    const list = this.store.providersForHost(hostId);
+    return list.length > 0 ? list : EMPTY_PROVIDERS;
+  }
+
+  private needsAgentMetadata(entry: ThreadEntry | undefined): boolean {
+    if (entry === undefined) return false;
+    return entry.kind === 'notice' || (entry.kind === 'tool' && stepCheckDataOf(entry) !== undefined);
+  }
+
   private switchAgentChoices(): SwitchAgentChoices {
-    const _rev = this.store.providersRevision;
-    void _rev;
+    const providersRevision = this.store.providersRevision;
     const hId = this.resolvedHostId();
-    const rawAll: LiveAgentStatus[] = this.store.allAgentsByHost[hId] ?? [];
-    const allAgents: SwitchAgentCandidate[] = [];
-    for (let i = 0; i < rawAll.length; i++) {
-      const a = rawAll[i];
-      allAgents.push({
-        id: a.id,
-        name: a.name,
-        state: a.state,
-        registered: a.registered,
-        uninstalled: a.uninstalled,
-        disabled: a.disabled,
-        hidden: a.hidden,
-        signIn: a.signIn,
-        credentialExpired: a.credentialExpired,
-        subscriptionStopped: a.subscriptionStopped,
-        cliTooOld: a.cliTooOld,
-        accountEmail: a.accountEmail,
+    const currentAgentId = this.resolvedAgentId();
+    const summary = this.store.activeSummary;
+    const botWorkBackup = summary?.botWorkBackup;
+    const rawAll: LiveAgentStatus[] | undefined = this.store.allAgentsByHost[hId];
+    const rawAllLen = rawAll !== undefined ? rawAll.length : 0;
+    const rawLive: LiveAgent[] | undefined = this.store.hostAgentsByHost[hId];
+    const rawLiveLen = rawLive !== undefined ? rawLive.length : 0;
+    const rawOpts: AgentStartOptions[] | undefined = this.store.agentOptionsByHost[hId];
+    const rawOptsLen = rawOpts !== undefined ? rawOpts.length : 0;
+    const providers = this.providersOrEmpty(hId);
+    const providersLen = providers.length;
+    const agentProviders: Record<string, AgentProvidersConfig> | undefined = this.store.agentProvidersByHost[hId];
+    const language = this.strings.language;
+    const cached = this.switchChoicesCache;
+    const baseHit = cached !== undefined &&
+      cached.providersRevision === providersRevision &&
+      cached.hostId === hId &&
+      cached.currentAgentId === currentAgentId &&
+      cached.summary === summary &&
+      cached.botWorkBackup === botWorkBackup &&
+      cached.rawAll === rawAll &&
+      cached.rawAllLen === rawAllLen &&
+      cached.rawLive === rawLive &&
+      cached.rawLiveLen === rawLiveLen &&
+      cached.rawOpts === rawOpts &&
+      cached.rawOptsLen === rawOptsLen &&
+      cached.providers === providers &&
+      cached.providersLen === providersLen &&
+      cached.agentProviders === agentProviders &&
+      cached.language === language;
+
+    let base: SwitchAgentChoices;
+    if (baseHit && cached !== undefined) {
+      base = cached.base;
+    } else {
+      const allAgents: SwitchAgentCandidate[] = [];
+      if (rawAll !== undefined) {
+        for (let i = 0; i < rawAllLen; i++) {
+          const a = rawAll[i];
+          allAgents.push({
+            id: a.id,
+            name: a.name,
+            state: a.state,
+            registered: a.registered,
+            uninstalled: a.uninstalled,
+            disabled: a.disabled,
+            hidden: a.hidden,
+            signIn: a.signIn,
+            credentialExpired: a.credentialExpired,
+            subscriptionStopped: a.subscriptionStopped,
+            cliTooOld: a.cliTooOld,
+            accountEmail: a.accountEmail,
+          });
+        }
+      }
+      const liveAgents: SwitchAgentBasic[] = [];
+      if (rawLive !== undefined) {
+        for (let i = 0; i < rawLiveLen; i++) {
+          liveAgents.push({
+            id: rawLive[i].id,
+            name: rawLive[i].name,
+            accountEmail: rawLive[i].accountEmail,
+          });
+        }
+      }
+      const agentOptions: SwitchAgentStartOptions[] = [];
+      if (rawOpts !== undefined) {
+        for (let i = 0; i < rawOptsLen; i++) {
+          agentOptions.push({
+            agentId: rawOpts[i].agentId,
+            config: rawOpts[i].config,
+            remembered: rawOpts[i].remembered,
+          });
+        }
+      }
+      base = resolveSwitchAgentTargets({
+        summary,
+        currentAgentId,
+        allAgents,
+        liveAgents,
+        agentOptions,
+        providers,
+        agentProviders: agentProviders ?? {},
+        language,
       });
     }
-    const rawLive: LiveAgent[] = this.store.hostAgentsByHost[hId] ?? [];
-    const liveAgents: SwitchAgentBasic[] = [];
-    for (let i = 0; i < rawLive.length; i++) {
-      liveAgents.push({
-        id: rawLive[i].id,
-        name: rawLive[i].name,
-        accountEmail: rawLive[i].accountEmail,
-      });
+
+    if (base.backup === null) {
+      if (!baseHit) {
+        this.switchChoicesCache = {
+          providersRevision, hostId: hId, currentAgentId, summary, botWorkBackup,
+          rawAll, rawAllLen, rawLive, rawLiveLen, rawOpts, rawOptsLen,
+          providers, providersLen, agentProviders, language,
+          base, usageLimitHosts: undefined, usageLimitHostsLen: 0, backupCheckedAt: 0, result: base,
+        };
+      }
+      return base;
     }
-    const rawOpts: AgentStartOptions[] = this.store.agentOptionsByHost[hId] ?? [];
-    const agentOptions: SwitchAgentStartOptions[] = [];
-    for (let i = 0; i < rawOpts.length; i++) {
-      agentOptions.push({
-        agentId: rawOpts[i].agentId,
-        config: rawOpts[i].config,
-        remembered: rawOpts[i].remembered,
-      });
+
+    const usageLimitHosts = this.store.usageLimitHosts;
+    const usageLimitHostsLen = usageLimitHosts.length;
+    const now = Date.now();
+    if (baseHit && cached !== undefined &&
+      cached.usageLimitHosts === usageLimitHosts &&
+      cached.usageLimitHostsLen === usageLimitHostsLen &&
+      cached.backupCheckedAt === now) {
+      return cached.result;
     }
-    const choices = resolveSwitchAgentTargets({
-      summary: this.store.activeSummary,
-      currentAgentId: this.resolvedAgentId(),
-      allAgents,
-      liveAgents,
-      agentOptions,
-      providers: this.store.providersForHost(hId),
-      agentProviders: this.store.agentProvidersByHost[hId] ?? {},
-      language: this.strings.language,
-    });
-    if (choices.backup !== null && !isBackupAccountAvailable(
-      this.store.usageLimitHosts,
+
+    const available = isBackupAccountAvailable(
+      usageLimitHosts,
       hId,
-      choices.backup,
-      rawOpts,
-      Date.now(),
-    )) {
-      return { targets: choices.targets, backup: null };
-    }
-    return choices;
+      base.backup,
+      rawOpts ?? EMPTY_AGENT_OPTIONS,
+      now,
+    );
+    const result: SwitchAgentChoices = available ? base : { targets: base.targets, backup: null };
+    this.switchChoicesCache = {
+      providersRevision, hostId: hId, currentAgentId, summary, botWorkBackup,
+      rawAll, rawAllLen, rawLive, rawLiveLen, rawOpts, rawOptsLen,
+      providers, providersLen, agentProviders, language,
+      base, usageLimitHosts, usageLimitHostsLen, backupCheckedAt: now, result,
+    };
+    return result;
   }
 
   private activeBackupName(): string {
@@ -1809,10 +1942,36 @@ export struct SessionDetailPage {
   }
 
   private editableEntryIdSet(): Set<string> {
-    if (!this.store.isLive(this.sessionId)) return new Set<string>();
+    const live = this.store.isLive(this.sessionId);
+    if (!live) {
+      this.editableCache = undefined;
+      return EMPTY_STRING_SET;
+    }
     const caps = this.store.agentCapabilitiesFor(this.resolvedHostId(), this.resolvedAgentId());
+    const rewind = caps?.rewind === true;
     const archived = this.store.activeSummary?.archivedAt !== undefined;
-    return editableEntryIds(this.store.activeThread.entries, this.store.activeThread, caps, archived);
+    const thread = this.store.activeThread;
+    const entries = thread.entries;
+    const entriesLen = entries.length;
+    const origin = thread.origin;
+    const noRewind = thread.noRewind;
+    const status = thread.status;
+    const cached = this.editableCache;
+    if (cached !== undefined &&
+      cached.live === live &&
+      cached.rewind === rewind &&
+      cached.archived === archived &&
+      cached.thread === thread &&
+      cached.entries === entries &&
+      cached.entriesLen === entriesLen &&
+      cached.origin === origin &&
+      cached.noRewind === noRewind &&
+      cached.status === status) {
+      return cached.ids;
+    }
+    const ids = editableEntryIds(entries, thread, caps, archived);
+    this.editableCache = { live, rewind, archived, thread, entries, entriesLen, origin, noRewind, status, ids };
+    return ids;
   }
 
   private startEditFromHere(entryId: string): void {
@@ -2641,7 +2800,10 @@ export struct SessionDetailPage {
 
   private canOpenActiveBot(): boolean {
     const botRef = this.store.activeSummary?.bot;
-    return botRef !== undefined && botRef.botId.length > 0 && this.store.hasPairedHost(this.activeBotHomeHostId());
+    if (botRef === undefined || botRef.botId.length === 0) return false;
+    const homeHostId = this.activeBotHomeHostId();
+    if (!this.store.hasPairedHost(homeHostId)) return false;
+    return this.store.botById(homeHostId, botRef.botId) !== undefined || !this.store.hasCurrentBotList(homeHostId);
   }
 
   private activeBotName(): string {
@@ -2893,6 +3055,7 @@ export struct SessionDetailPage {
     const homeHostId = this.activeBotHomeHostId();
     if (!this.store.hasPairedHost(homeHostId)) return;
     const bot = this.store.botById(homeHostId, botRef.botId);
+    if (bot === undefined && this.store.hasCurrentBotList(homeHostId)) return;
     let chatId: string | undefined;
     if (bot !== undefined) {
       const jobs = this.store.requestsForBot(homeHostId, bot.id);
@@ -3478,15 +3641,33 @@ export struct SessionDetailPage {
   }
 
   private nonDuplicateCarriedRefs(entry: ThreadEntry | undefined): CarriedContentRef[] {
-    if (entry === undefined || entry.carriedRefs === undefined || entry.carriedRefs.length === 0) return [];
+    if (entry === undefined || entry.carriedRefs === undefined || entry.carriedRefs.length === 0) {
+      return EMPTY_CARRIED_REFS;
+    }
+    const carriedRefs = entry.carriedRefs;
+    const carriedRefsLen = carriedRefs.length;
     const hasImages = (entry.images?.length ?? 0) > 0 || (entry.imageBlobs?.length ?? 0) > 0;
+    let cache = this.carriedRefsCache;
+    if (cache === undefined) {
+      cache = new WeakMap<ThreadEntry, CachedCarriedRefs>();
+      this.carriedRefsCache = cache;
+    }
+    const cached = cache.get(entry);
+    if (cached !== undefined &&
+      cached.carriedRefs === carriedRefs &&
+      cached.carriedRefsLen === carriedRefsLen &&
+      cached.hasImages === hasImages) {
+      return cached.result;
+    }
     const out: CarriedContentRef[] = [];
-    for (let i = 0; i < entry.carriedRefs.length; i++) {
-      const ref = entry.carriedRefs[i];
+    for (let i = 0; i < carriedRefsLen; i++) {
+      const ref = carriedRefs[i];
       if (ref.kind === 'image' && hasImages) continue;
       out.push(ref);
     }
-    return out;
+    const result = out.length > 0 ? out : EMPTY_CARRIED_REFS;
+    cache.set(entry, { carriedRefs, carriedRefsLen, hasImages, result });
+    return result;
   }
   private coversVoiceInput(): boolean {
     return this.sheetOpen || this.jobSheetOpen || this.compareDecision !== null;
@@ -3830,11 +4011,21 @@ export struct SessionDetailPage {
                       ? this.noticeActionsFor(row.entries[0].id)
                       : undefined,
                     noticeActionBusy: this.noticeActionBusy,
-                    noticeCanSwitchAgent: this.switchAgentChoices().targets.length > 0,
-                    noticeBackupName: this.switchAgentChoices().backup?.name ?? '',
-                    agentOptions: this.store.agentOptionsByHost[this.resolvedHostId()] ?? [],
-                    providers: this.store.providersForHost(this.resolvedHostId()),
-                    hostAgents: this.store.hostAgentsByHost[this.resolvedHostId()] ?? [],
+                    noticeCanSwitchAgent: row.entries[0]?.kind === 'notice'
+                      ? this.switchAgentChoices().targets.length > 0
+                      : false,
+                    noticeBackupName: row.entries[0]?.kind === 'notice'
+                      ? (this.switchAgentChoices().backup?.name ?? '')
+                      : '',
+                    agentOptions: this.needsAgentMetadata(row.entries[0])
+                      ? (this.store.agentOptionsByHost[this.resolvedHostId()] ?? EMPTY_AGENT_OPTIONS)
+                      : EMPTY_AGENT_OPTIONS,
+                    providers: this.needsAgentMetadata(row.entries[0])
+                      ? this.providersOrEmpty(this.resolvedHostId())
+                      : EMPTY_PROVIDERS,
+                    hostAgents: this.needsAgentMetadata(row.entries[0])
+                      ? (this.store.hostAgentsByHost[this.resolvedHostId()] ?? EMPTY_HOST_AGENTS)
+                      : EMPTY_HOST_AGENTS,
                     onRetryNotice: (failure?: RetryTarget): void => { void this.handleRetryNotice(failure); },
                     onResumeNotice: (): void => { void this.handleResumeNotice(); },
                     onSwitchAgentNotice: (failure?: RetryTarget): void => this.openSwitchAgentPicker('notice_card', failure),

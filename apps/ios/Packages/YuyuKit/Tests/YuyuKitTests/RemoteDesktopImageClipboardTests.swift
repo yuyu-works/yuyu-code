@@ -95,6 +95,7 @@ private let png = Data(
   let phone: RemoteDesktopViewerClipboard
   var channels: [String] = []
   var control: MuxStream?
+  var controlWindow: Int?
   var videoRequest: MuxIncomingRequest?
   var video: MuxStream?
   var audio: MuxStream?
@@ -169,13 +170,13 @@ private let png = Data(
     channels.append(channel)
     switch channel {
     case "rd/control":
-      let stream = request.accept()
+      let stream = request.accept(initWindow: controlWindow)
       control = stream
       Task { [weak self] in
         var decoder = RemoteDesktopControlDecoder()
         for await event in stream.events {
           guard case .data(let bytes) = event else { continue }
-          stream.consume(bytes.count)
+          if self?.controlWindow == nil { stream.consume(bytes.count) }
           guard let messages = try? decoder.push(bytes) else { Issue.record("Bad control frame"); return }
           self?.messages += messages
         }
@@ -2409,6 +2410,150 @@ private let png = Data(
     try await eventually { host.cancels == [id] }
     let delivered = host.frames.filter { $0.kind == .content }.reduce(0) { $0 + $1.data.count }
     #expect(delivered < host.offers[0].value)
+  }
+
+  @Test(arguments: ["lock", "view"])
+  func shortcutAndTrialCheckTheLiveViewerBeforeReadingClipboard(_ reason: String) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    let input = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: host.session)
+    let save = try #require(RemoteDesktopShortcut.preset("save", isMac: true))
+    let paste = try #require(RemoteDesktopShortcut.preset("paste", isMac: true))
+    #expect(input.enabled)
+    switch reason {
+    case "lock": try await host.say(["type": "notice", "code": "screen_locked", "message": "locked"])
+    default: try await host.say(["type": "mode.changed", "viewerId": host.viewer, "mode": "view"])
+    }
+    let before = host.session.clipboardFocus
+    var pasteAttempts = 0
+    host.board.text = "sample"
+    func press(_ item: RemoteDesktopShortcut) -> Bool {
+      guard input.canSend(item, isMac: true) else { return false }
+      if item.usesLocalClipboard {
+        pasteAttempts += 1
+        host.pasteFromPanel()
+        return true
+      }
+      return input.send(item, isMac: true) { _ in Issue.record("Unexpected RPC") }
+    }
+    #expect(!input.visible(typing: false, dictating: false, panelOpen: false))
+    #expect(!press(save))
+    #expect(!press(paste))
+    let trial = input.send(save.key(isMac: true)) { _ in Issue.record("Unexpected RPC") }
+    #expect(!trial && pasteAttempts == 0 && host.session.clipboardFocus == before)
+    #expect(host.offers.isEmpty && host.keyEvents.isEmpty && host.board.imageReads == 0)
+    if reason == "lock" {
+      try await host.say(["type": "notice", "code": "screen_unlocked", "message": "unlocked"])
+      #expect(press(save))
+      let events = save.key(isMac: true).events
+      try await eventually { host.keyEvents.count >= events.count }
+      #expect(host.keyEvents == events.map(\.json))
+    }
+  }
+
+  @Test(arguments: [0, 1, 2])
+  func lockingWhileTheControlStreamIsFullReleasesOnlySentKeys(sent: Int) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    let key = try #require(RemoteDesktopShortcut.preset("screenshot", isMac: false)).key(isMac: false)
+    let edges = key.events
+    let fence = RemoteDesktopViewerToHostControl.input(.text("before"))
+    let allowed = [fence] + edges.prefix(sent).map { RemoteDesktopViewerToHostControl.input($0) }
+    host.controlWindow = try allowed.reduce(0) { try $0 + RemoteDesktopBinaryCodec.encodeControlMessage($1.json).count }
+    try await host.open(images: false)
+    let input = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: host.session)
+    host.session.send(fence)
+    let queued = input.send(key, isMac: false) { _ in Issue.record("Unexpected RPC") }
+    #expect(queued)
+    try await eventually { host.messages.count == allowed.count }
+    #expect(host.messages == allowed.map(\.json))
+    try await host.say(["type": "notice", "code": "screen_locked", "message": "locked"])
+    try await host.say(["type": "notice", "code": "screen_unlocked", "message": "unlocked"])
+    host.control?.grantCredit(8192)
+    try await host.flushInput()
+    let released = host.keyEvents
+    let downs = released.filter { $0["action"] == "down" }
+    #expect(downs == edges.prefix(sent).map(\.json))
+    var held = Set<String>()
+    for event in released {
+      let code = try #require(event["code"]?.stringValue)
+      if event["action"] == "down" {
+        held.insert(code)
+      } else if event["action"] == "up" {
+        held.remove(code)
+      }
+    }
+    #expect(held.isEmpty)
+    let next = input.send(key, isMac: false) { _ in Issue.record("Unexpected RPC") }
+    #expect(next)
+    try await host.flushInput()
+    #expect(host.keyEvents == released + edges.map(\.json))
+  }
+
+  @Test func repeatedPasteShortcutOffersOneImageAndRespectsLaterInput() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.delay = true
+    try await host.open()
+    let input = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: host.session)
+    let paste = try #require(RemoteDesktopShortcut.preset("paste", isMac: true))
+    for _ in 0..<2 {
+      #expect(input.canSend(paste, isMac: true))
+      host.pasteFromPanel()
+    }
+    let key = RemoteDesktopShortcut.Key(code: "KeyK", modifiers: [.meta])
+    input.send(key) { _ in Issue.record("Unexpected RPC") }
+    host.acceptClip(try #require(host.pending))
+    try await eventually { host.offers.count == 1 && host.keyEvents.count >= key.events.count }
+    #expect(!host.offers[0].paste && host.board.imageReads == 1)
+    #expect(host.keyEvents == key.events.map(\.json))
+  }
+
+  @Test(arguments: [true, false], [true, false])
+  func pasteShortcutFallsBackToPrimaryKeyVWhenClipboardIsEmpty(mac: Bool, images: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.mac = mac
+    host.board.image = nil
+    host.board.text = nil
+    try await host.open(images: images)
+    let input = RemoteDesktopShortcutInput(
+      canControl: true, connection: .connected, foreground: true, session: host.session)
+    let paste = try #require(RemoteDesktopShortcut.preset("paste", isMac: mac))
+    let custom = try #require(RemoteDesktopShortcut.custom(id: "u-1234abcd", key: paste.key(isMac: mac)))
+    #expect(paste.usesLocalClipboard && !custom.usesLocalClipboard)
+    let primary: RemoteDesktopModifier = mac ? .meta : .ctrl
+    let expectedPress = RemoteDesktopInputEvent.key(code: "KeyV", action: .press, modifiers: [primary]).json
+
+    #expect(input.canSend(paste, isMac: mac))
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.keyEvents == [expectedPress])
+    #expect(!host.messages.contains { $0["type"] == "clipboard" })
+
+    host.board.changeCount += 1
+    host.board.text = ""
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.keyEvents == [expectedPress, expectedPress])
+
+    host.board.changeCount += 1
+    host.board.text = "hello"
+    host.pasteFromPanel()
+    try await host.flushInput()
+    #expect(host.messages.contains { $0["type"] == "clipboard" && $0["text"] == "hello" })
+    #expect(host.keyEvents == [expectedPress, expectedPress])
+
+    let textReadsBefore = host.board.textReads
+    let sentCustom = input.send(custom, isMac: mac) { _ in Issue.record("Unexpected RPC") }
+    #expect(sentCustom)
+    try await host.flushInput()
+    #expect(host.board.textReads == textReadsBefore)
+    #expect(host.keyEvents == [expectedPress, expectedPress] + custom.key(isMac: mac).events.map(\.json))
   }
 
   @Test(arguments: [true, false])

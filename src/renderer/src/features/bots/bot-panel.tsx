@@ -207,7 +207,7 @@ import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
 import { BotScheduledGroup } from './bot-scheduled'
 import { useBotScheduledTasks, type BotScheduledSummary } from './use-bot-scheduled'
-import { BotProfileStatus, ProfilePart } from './profile-part'
+import { BotProfileSpend, BotProfileStatus, ProfilePart } from './profile-part'
 import type { Scene } from './yuyu/cues'
 
 /** The section's rows; the cards that ask for an answer keep a surface of their own. */
@@ -793,6 +793,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                     <span className="truncate">{hostName}</span>
                   </div>
                   {roleLine && <div className="kbp-id__role">{roleLine}</div>}
+                  <BotProfileSpend botId={bot.id} />
                 </div>
               </ProfilePart>
 

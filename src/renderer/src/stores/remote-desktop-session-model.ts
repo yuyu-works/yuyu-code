@@ -100,6 +100,12 @@ export interface RemoteDesktopSessionSnapshot {
 }
 
 export interface RemoteDesktopCanvasSink {
+  /** A floating viewer can share its decoded frames with one mounted computer pane. */
+  small?: {
+    mirror?: RemoteDesktopCanvasSink
+    mirrorPainted?(): void
+    setPaneActive(active: boolean): void
+  }
   audio?: Pick<
     import('../features/remote-desktop/viewer-sound').ViewerSound,
     'attach' | 'receive'
@@ -147,6 +153,7 @@ export interface ManagedSession {
   jpeg: RemoteDesktopVideoPacket | null
   lastKeyframeReqAt: number
   retryPicture?: ReturnType<typeof setTimeout>
+  mirrorRetry?: ReturnType<typeof setTimeout>
   sleep: DisplaySleep
   lockedAt: number
   afterSeq?: number
@@ -192,6 +199,8 @@ export interface RemoteDesktopSessionsState {
 }
 
 export interface RemoteDesktopAttachOptions extends ScreenChoice {
+  displayIndex?: number
+  additional?: boolean
   initialMode?: RemoteDesktopMode
   quality?: RemoteDesktopQuality
   /** The screen continues in another window of this app. */
@@ -203,19 +212,6 @@ export interface RemoteDesktopAttachOptions extends ScreenChoice {
     watch: (choice: ScreenChoice) => void,
   ) => void
   replaces?: string
-}
-
-export function syncNativeCursor(entry: ManagedSession): void {
-  const { phase, mode, cursorIncluded, hasFirstFrame } = entry.snapshot
-  entry.pointer.attach(
-    phase === 'live' &&
-      mode === 'control' &&
-      entry.sink?.interactive !== false &&
-      hasFirstFrame &&
-      !cursorIncluded
-      ? entry.sink?.canvas?.style
-      : undefined,
-  )
 }
 
 /** Sizes a canvas that shows nothing yet; one with a picture takes the size of the next one. */

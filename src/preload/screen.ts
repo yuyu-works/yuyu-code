@@ -20,6 +20,12 @@ function systemLocale(): Locale {
 }
 
 const api: ScreenWindowApi = {
+  smallScreen: (ratio) => invoke('screen-window:small', ratio),
+  displayWindows: {
+    select: (id, index) => invoke('screen-window:select', id, index),
+    send: (action) => send('screen-window:display', action),
+    subscribe: subscribe('screen-window:displays'),
+  },
   platform: process.platform,
   client: 'desktop',
   systemLocale: systemLocale(),
@@ -62,6 +68,7 @@ const api: ScreenWindowApi = {
     failed: (error) => send('screen-window:failed', error),
     saveLastFrame: (dataUrl) => send('screen-window:last-frame', dataUrl),
     giveBack: (handover) => send('screen-window:give-back', handover),
+    onOwner: subscribe('screen-window:owner'),
     onAskedBack: (listener) => subscribe('screen-window:asked-back')(() => listener()),
     onHandBack: (listener) =>
       subscribe('screen-window:mark-hand-back')((intent) => {

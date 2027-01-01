@@ -729,6 +729,92 @@ import Testing
     return screen.receive(control, foreground: true, atUs: atUs)
   }
 
+  @MainActor @Test func shortcutsRecoverAfterPermissionLossAndLockOnTheSameConnection() async throws {
+    let host = try ShortcutDisplayHost()
+    defer { host.close() }
+    let save = try #require(RemoteDesktopShortcut.preset("save", isMac: true))
+    let expectedEdges = save.key(isMac: true).events.map(\.json)
+    var expectedKeyEvents: [JSONValue] = []
+    func check(_ allowed: Bool) async throws {
+      let input = RemoteDesktopShortcutInput(
+        canControl: host.display.allowsShortcuts, connection: .connected, foreground: true, session: host.session)
+      #expect(input.enabled == allowed)
+      #expect(input.visible(typing: false, dictating: false, panelOpen: false) == allowed)
+      let sent = input.send(save, isMac: true) { _ in Issue.record("Unexpected RPC") }
+      #expect(sent == allowed)
+      if allowed {
+        expectedKeyEvents += expectedEdges
+        try await host.wait { host.keyEvents.count >= expectedKeyEvents.count }
+      }
+      #expect(host.keyEvents == expectedKeyEvents)
+    }
+
+    try await host.wait { host.live && host.control != nil && host.video != nil }
+    let viewer = try #require(host.control?.meta?["viewerId"])
+    try await host.say(["type": "session.ready", "viewerId": viewer, "mode": "control"])
+    try await host.sendPicture(seq: 1)
+    try await check(true)
+
+    // Losing Screen Recording permission disables shortcuts, and a new picture on the same connection restores them.
+    try await host.say(["type": "notice", "code": "permission_lost", "message": "unavailable"])
+    #expect(!host.display.allowsShortcuts && host.session.canSendShortcuts)
+    try await check(false)
+    try await host.sendPicture(seq: 2)
+    #expect(host.display.allowsShortcuts && host.session.canSendShortcuts)
+    try await check(true)
+
+    // Locking the screen disables shortcuts even when a lock-screen picture renders; unlocking restores them.
+    try await host.say(["type": "notice", "code": "screen_locked", "message": "locked"])
+    #expect(!host.display.allowsShortcuts && !host.session.canSendShortcuts)
+    try await check(false)
+    try await host.sendPicture(seq: 3)
+    #expect(!host.display.allowsShortcuts && !host.session.canSendShortcuts)
+    try await check(false)
+    try await host.say(["type": "notice", "code": "screen_unlocked", "message": "unlocked"])
+    #expect(host.display.allowsShortcuts && host.session.canSendShortcuts)
+    try await check(true)
+
+    // Ending the video stream disables shortcuts on this viewer.
+    let video = try #require(host.video)
+    try await video.end()
+    try await host.wait { host.session.clipboardViewer == nil }
+    #expect(!host.session.canSendShortcuts)
+    try await check(false)
+  }
+
+  @Test(arguments: [true, false])
+  func lockSurvivesTheBannerAndFurtherPictures(rpc: Bool) throws {
+    var display = RemoteDesktopDisplaySwitch()
+    var gate = RemoteDesktopFrameGate()
+    let ready = try binary("session.ready", index: 0, id: 1)
+    _ = display.receive(ready, foreground: true)
+    #expect(!display.allowsShortcuts)
+    for locked in [false, true] {
+      if locked {
+        let update = try notice(.screenLocked, rpc: rpc, screen: &display)
+        #expect(update.releaseInput && !update.lostPicture)
+        // Replacing or dismissing the banner does not grant access.
+        _ = try notice(.displayReady, rpc: rpc, screen: &display)
+        _ = display.receive(ready, foreground: true)
+      }
+      let work = gate.receive(try frame(0, rpc: rpc), display: display, showingJPEG: false)
+      let job = try #require(work)
+      #expect(display.accepts(job))
+      display.rendered()
+      #expect(display.gotPicture && display.allowsShortcuts == !locked)
+      let input = RemoteDesktopShortcutInput(
+        canControl: display.allowsShortcuts, connection: .connected, foreground: true, session: nil)
+      var events: [RemoteDesktopInputEvent] = []
+      let sent = input.send(.init(code: "KeyK")) { events.append($0) }
+      #expect(sent == !locked && events.count == (locked ? 0 : 2))
+    }
+    _ = try notice(.screenUnlocked, rpc: rpc, screen: &display)
+    #expect(display.allowsShortcuts)
+    _ = try notice(.permissionLost, rpc: rpc, screen: &display)
+    _ = try notice(.screenUnlocked, rpc: rpc, screen: &display)
+    #expect(!display.allowsShortcuts)
+  }
+
   @Test(arguments: [false, true], [false, true])
   func captureFailureOverOldPictureEndsOnReadyOrRender(legacy: Bool, ready: Bool) throws {
     var screen = try shownSide()
@@ -1192,7 +1278,9 @@ import Testing
       screen.rendered()
       #expect(!screen.needsPicture && screen.unavailable == nil)
       let locked = try notice(.screenLocked, rpc: false, screen: &screen)
-      #expect(locked.releaseInput && screen.needsPicture && !screen.canWake(hasControl: true, foreground: true))
+      #expect(
+        locked.releaseInput && !screen.allowsShortcuts && screen.needsPicture
+          && !screen.canWake(hasControl: true, foreground: true))
       _ = try notice(code, rpc: true, screen: &screen)
       #expect(screen.canWake(hasControl: true, foreground: true) == (code == .displayAsleep))
     }
@@ -1597,5 +1685,122 @@ import Testing
     #expect(requests.count == 1 && job.step == .decode && screen.accepts(job) && screen.needsPicture)
     screen.rendered()
     #expect(!screen.needsPicture && screen.unavailable == nil)
+  }
+}
+
+@MainActor private final class ShortcutDisplayHost {
+  let lane: ClientDataLane
+  let session: RemoteDesktopBinarySession
+  var display = RemoteDesktopDisplaySwitch()
+  private(set) var live = false
+  private(set) var controls = 0
+  private(set) var pictures = 0
+  private(set) var control: MuxStream?
+  private(set) var video: MuxStream?
+  private(set) var messages: [JSONValue] = []
+  private var serverTask: Task<Void, Never>?
+  private var readerTask: Task<Void, Never>?
+
+  init() throws {
+    let (device, computer) = MemoryTransport.pair()
+    let ciphers = try connectedCiphers()
+    lane = ClientDataLane(
+      transport: device, channel: NoiseChannel(ciphers: ciphers.device), routeKind: .direct,
+      welcomeVersion: 1, welcomeFeatures: [dataLaneFeature])
+    session = RemoteDesktopBinarySession.attach(lane: lane, params: .init(mode: .control))
+    serverTask = Task { [weak self] in
+      var incoming = NoiseChannel(ciphers: ciphers.host)
+      let transport = NoiseStreamMuxTransport(transport: computer, channel: incoming)
+      let mux = StreamMux(
+        role: .responder, transport: transport,
+        onIncoming: { [weak self] request in
+          MainActor.assumeIsolated { self?.accept(request) }
+        })
+      defer { mux.close() }
+      do {
+        while let frame = try? await computer.receive() {
+          switch try incoming.open(frame) {
+          case .json(let json)?: mux.handleJson(json)
+          case .bytes(let id, let data)?: mux.handleBytes(stream: id, data: data)
+          case nil: continue
+          }
+        }
+      } catch {}
+    }
+    readerTask = Task { [weak self, session] in
+      for await event in session.events {
+        guard let self else { return }
+        switch event {
+        case .phase(.live, _): live = true
+        case .control(let msg):
+          let change = display.receive(msg, foreground: true)
+          if change.releaseInput { session.discardInputs() }
+          controls += 1
+        case .video:
+          display.rendered()
+          pictures += 1
+        default: break
+        }
+      }
+    }
+  }
+
+  private func accept(_ request: MuxIncomingRequest) {
+    guard case .plugin(RemoteDesktopBinaryConstants.pluginId, let channel) = request.target else {
+      return request.reject()
+    }
+    switch channel {
+    case RemoteDesktopBinaryConstants.controlChannel:
+      let stream = request.accept()
+      control = stream
+      Task { [weak self] in
+        var decoder = RemoteDesktopControlDecoder()
+        for await event in stream.events {
+          guard case .data(let bytes) = event else { continue }
+          stream.consume(bytes.count)
+          if let decoded = try? decoder.push(bytes) { self?.messages += decoded }
+        }
+      }
+    case RemoteDesktopBinaryConstants.videoChannel:
+      video = request.accept()
+    default:
+      request.reject()
+    }
+  }
+
+  var keyEvents: [JSONValue] {
+    messages.map { $0["event"] ?? .null }.filter { $0["kind"] == "key" }
+  }
+
+  func wait(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !condition() && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(condition())
+  }
+
+  func say(_ json: JSONValue) async throws {
+    let before = controls
+    let stream = try #require(control)
+    try await stream.write(RemoteDesktopBinaryCodec.encodeControlMessage(json))
+    try await wait { self.controls > before }
+  }
+
+  func sendPicture(seq: UInt32) async throws {
+    let before = pictures
+    let stream = try #require(video)
+    let packet = RemoteDesktopVideoPacket(
+      kind: .key, displayIndex: 0, cursorIncluded: false, hardwareEncoded: true, seq: seq,
+      timestampUs: UInt64(seq) * 100_000, width: 1280, height: 800, payload: Data([1, 2, 3]))
+    try await stream.write(RemoteDesktopBinaryCodec.encodeVideoPacket(packet))
+    try await wait { self.pictures > before }
+  }
+
+  func close() {
+    readerTask?.cancel()
+    serverTask?.cancel()
+    session.close()
+    lane.close()
   }
 }

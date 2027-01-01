@@ -9,6 +9,7 @@ import { HostDownloads } from '../../../yuyu_kit/src/main/ets/protocol/HostDownl
 import { all, load, open, textOn, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { projectFilesText } from '../main/ets/yuyu/YuyuProjectToolsText.ts';
+import { minTouchRegion } from '../main/ets/theme/TouchRegion.ts';
 import * as drafts from '../main/ets/state/FileDrafts.ts';
 import * as state from '../main/ets/state/HostFilesState.ts';
 const { HostFilesState } = state;
@@ -451,7 +452,7 @@ function transfers() {
   const parts = {
     ...kit, ...state, ...drafts, friendlyErrorWords, fileExportError, hostFilesCopy, projectFilesText, ...load('theme/GitFilesStrings.ets'), ...load('theme/HostAdminStrings.ets'),
     ...load('state/HostFileTransfer.ets', { ...kit, ...state, ...platform, hostFilesCopy }),
-    scaledFont: n => n, LazyForEach() {}, MONO_FONT_FAMILY: 'mono', emptySecuritySnapshot: () => ({ locked: false }),
+    scaledFont: n => n, minTouchRegion, LazyForEach() {}, MONO_FONT_FAMILY: 'mono', emptySecuritySnapshot: () => ({ locked: false }),
   };
   const { HostFilesPage } = load('pages/HostFilesPage.ets', parts);
   const { FilePreviewPage } = load('pages/FileEditorPage.ets', parts);
@@ -1356,6 +1357,54 @@ test('HostFilesPage offers Retry on failed directory read and failed file read, 
   }
 });
 
+test('FilesPage Changes-only Retry matches nearby styling and disables while offline', async () => {
+  const f = transfers();
+  let online = true;
+  let changesCalls = 0;
+  let failChanges = true;
+  f.store.hostOnline = () => online;
+  f.store.gitChangesDetailed = async () => {
+    changesCalls++;
+    if (failChanges) throw new Error('timeout');
+    return [{ path: 'sub/file.bin', status: 'modified' }];
+  };
+  const page = f.rows();
+  page.palette = { control: '#0a6', controlTint: '#e6f' };
+  await settle();
+  assert.equal(page.hasListing, true);
+  assert.equal(page.changesMap, null);
+
+  // Switch to Changes-only view while changes failed to load.
+  page.changesOnly = true;
+  assert.ok(textOn(page).includes(projectFilesText('en').changesFailed));
+  const onlineRetry = retryButton(page);
+  assert.ok(onlineRetry, 'Changes-only error offers Retry while online');
+  const onlineBtn = all(page, 'Button').at(-1);
+  assert.deepEqual(onlineBtn.enabled, [true]);
+  assert.deepEqual(onlineBtn.constraintSize, [{ minHeight: 36 }]);
+  assert.deepEqual(onlineBtn.padding, [{ left: 12, right: 12, top: 6, bottom: 6 }]);
+  assert.deepEqual(onlineBtn.responseRegion, [minTouchRegion(36)]);
+  assert.deepEqual(onlineBtn.fontSize, [14]);
+  assert.deepEqual(onlineBtn.fontColor, ['#0a6']);
+  assert.deepEqual(onlineBtn.backgroundColor, ['#e6f']);
+
+  // While offline with cached listing and Changes-only empty state, Retry is rendered disabled.
+  online = false;
+  assert.ok(textOn(page).includes(projectFilesText('en').changesFailed));
+  assert.equal(retryButton(page), undefined, 'Changes-only Retry must be disabled while offline');
+  assert.deepEqual(all(page, 'Button').at(-1).enabled, [false]);
+
+  // Back online, tapping Retry reloads git changes and shows the changed file.
+  online = true;
+  failChanges = false;
+  retryButton(page).press();
+  await settle();
+  assert.equal(changesCalls, 2);
+  assert.equal(page.changesMap?.size, 1);
+  assert.ok(textOn(page).includes('file.bin'));
+  page.aboutToDisappear();
+});
+
 test('FilesPage and FilePreviewPage disable Retry buttons while offline', async () => {
   // FilesPage inline refresh failure Retry disabled offline.
   {
@@ -1499,5 +1548,112 @@ test('tapping an unreadable host file after a failed download shows only forbidd
   assert.equal(page.localError, '');
   assert.equal(page.retryAction, undefined);
 
+  page.aboutToDisappear();
+});
+
+test('saving a folder as ZIP clears prior files.error and pre-download cancel never resurfaces stale error or Retry', async () => {
+  const f = transfers();
+  let statFail = '';
+  let openGate = null;
+  const origOpen = f.fileIo.open;
+  f.fileIo.open = async (...args) => {
+    if (openGate) {
+      const gate = openGate;
+      openGate = null;
+      await gate.promise;
+    }
+    return origOpen(...args);
+  };
+  // Intercept fs.stat / fs.rename so we can leave real HostFilesState errors like mkdir timeout or rename busy.
+  const client = new HostSessions('mac', 'Mac', async (raw, upload, response, guard, mode, gate, chunk) => {
+    const { id, method, params } = JSON.parse(raw);
+    if (method === 'file.read' || method === 'file.archive') {
+      f.pending.push({ id, method, params, guard, mode, chunk });
+      return;
+    }
+    if (method === 'fs.stat' && statFail) {
+      client.receive({ type: 'error', id, error: { code: statFail, message: statFail } });
+      return;
+    }
+    if (method === 'fs.rename' && statFail) {
+      client.receive({ type: 'error', id, error: { code: statFail, message: statFail } });
+      return;
+    }
+    const result = method === 'fs.roots' ? { home: '/p', sep: '/', roots: [] } :
+      { path: '/p', entries: [
+        { path: '/p/file.bin', name: 'file.bin', kind: 'file', size: 5, readable: true },
+        { path: '/p/sub', name: 'sub', kind: 'dir', readable: true },
+      ] };
+    client.receive({ type: 'response', id, result });
+  }, () => {}, id => f.cancelled.push(id));
+  f.store.requireHostClient = () => client;
+  const page = f.host();
+  await settle();
+
+  // 1. New folder fs.stat times out -> leaves files.error = 'timeout' with no Retry button.
+  statFail = 'timeout';
+  await page.files.name(null, 'newdir');
+  await settle();
+  assert.equal(page.files.error, 'timeout');
+  assert.equal(page.errorText(), fileExportError('en', 'timeout'));
+  assert.equal(retryButton(page), undefined);
+
+  // 2. Tap file download and cancel while openHostDownload is still running (before files.download starts).
+  const gate = Promise.withResolvers();
+  openGate = gate;
+  const cancelledDownload = page.download(page.files.entries[0], 'preview');
+  await settle();
+  assert.equal(f.pending.length, 0, 'files.download has not started yet');
+  const cancelBtn = controls(page).find(b => b.label === 'Cancel');
+  assert.ok(cancelBtn, 'Cancel button is shown during openHostDownload');
+  cancelBtn.press();
+  gate.resolve();
+  await cancelledDownload;
+  await settle();
+  assert.equal(f.pending.length, 0, 'cancelled before file.read is sent');
+  assert.equal(page.files.error, '', 'stale prior files.error must not linger after pre-download cancel');
+  assert.equal(page.errorText(), '', 'stale prior error text must not reappear');
+  assert.equal(retryButton(page), undefined, 'pre-download cancel must never pair stale error with Retry');
+  assert.deepEqual(f.ops.splice(0), ['close', 'unlink', 'rmdir']);
+
+  // 3. Leave files.error = 'busy' (e.g. failed rename), then Save folder as ZIP succeeds -> clears files.error.
+  statFail = 'busy';
+  await page.files.name(page.files.entries[0], 'renamed.bin');
+  await settle();
+  assert.equal(page.files.error, 'busy');
+  assert.equal(page.errorText(), fileExportError('en', 'busy'));
+
+  controls(page).find(b => b.label === 'Save folder as ZIP').press();
+  await settle();
+  assert.equal(f.pending.length, 1);
+  assert.equal(f.pending[0].method, 'file.archive');
+  client.receive({ type: 'response', id: f.pending[0].id, result: { kind: 'granted', bytes: Buffer.from('PK').toString('base64') } });
+  await settle();
+  assert.ok(f.ops.includes('save:p.zip'));
+  assert.equal(page.files.error, '', 'successful Save folder as ZIP must clear prior files.error');
+  assert.equal(page.errorText(), '', 'successful Save folder as ZIP must leave no stale error banner');
+  assert.equal(retryButton(page), undefined);
+
+  // 4. Failed single-file download leaves files.error + Retry; saving a subfolder as ZIP clears both.
+  const failedDownload = page.download(page.files.entries[0], 'preview');
+  await settle();
+  assert.equal(f.pending.length, 2);
+  assert.equal(f.pending[1].method, 'file.read');
+  client.receive({ type: 'error', id: f.pending[1].id, error: { code: 'timeout', message: 'timeout' } });
+  await failedDownload;
+  await settle();
+  assert.equal(page.files.error, 'timeout');
+  assert.ok(retryButton(page), 'real download timeout still offers Retry');
+
+  page.menu(page.files.entries[1]).find(i => i.value === hostFilesCopy('en').hostSaveZip).action();
+  await settle();
+  assert.equal(f.pending.length, 3);
+  assert.equal(f.pending[2].method, 'file.archive');
+  client.receive({ type: 'response', id: f.pending[2].id, result: { kind: 'granted', bytes: Buffer.from('PK').toString('base64') } });
+  await settle();
+  assert.ok(f.ops.includes('save:sub.zip'));
+  assert.equal(page.files.error, '', 'successful subfolder Save as ZIP must clear prior download error');
+  assert.equal(page.errorText(), '');
+  assert.equal(retryButton(page), undefined);
   page.aboutToDisappear();
 });

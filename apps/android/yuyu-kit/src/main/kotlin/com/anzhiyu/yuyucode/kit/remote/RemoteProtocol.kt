@@ -91,6 +91,9 @@ const val BROWSER_CONTROL_FEATURE: String = "browser-control"
  */
 const val BOT_MOVE_KEEPS_CHATS_FEATURE: String = "bot-move-keeps-chats"
 
+/** welcome feature: host accepts Bot.work and serves bots.spend and usage.sessions. */
+const val BOT_WORK_SPEND_FEATURE: String = "bot-work-spend"
+
 /** Role declared in `hello` (`control` by default; `data` for independent multiplexed Data Lanes). */
 enum class HelloRole(val rawValue: String) {
     CONTROL("control"),

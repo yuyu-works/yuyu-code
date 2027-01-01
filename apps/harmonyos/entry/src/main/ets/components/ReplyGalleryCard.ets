@@ -228,6 +228,8 @@ struct ReplyGalleryTile {
           .width('100%')
           .height('100%')
           .objectFit(ImageFit.Contain)
+          .autoResize(true)
+          .interpolation(ImageInterpolation.Medium)
           .onError((): void => {
             this.markDecodeError();
           });

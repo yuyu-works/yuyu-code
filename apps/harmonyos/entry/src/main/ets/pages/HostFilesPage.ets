@@ -242,6 +242,10 @@ export struct HostFilesPage {
     const current = (): boolean => this.exporter === exporter && files === this.files && files.path === path &&
       (!entry || files.entries.includes(entry));
     this.localError = '';
+    if (files.error) {
+      files.error = '';
+      this.revision++;
+    }
     this.reading = true;
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -250,11 +254,19 @@ export struct HostFilesPage {
       let error = '';
       if (action === 'archive') {
         error = await exporter.saveFolder(context, this.store, this.hostId, entry?.path ?? path, undefined, current, progress);
+        if (current() && !error && files.error) {
+          files.error = '';
+          this.revision++;
+        }
       } else if (entry) {
         const guard = this.store.hostWriteGuard(this.hostId);
+        let started = false;
         error = await exporter.run(context, entry.name, action, (): boolean => current() && guard(), progress,
-          (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => files.download(entry, sink, task));
-        if (current() && !error && (files.error === 'fileChanged' || files.error === 'timeout' ||
+          (task: HostFileDownload, sink: HostFileSink): Promise<boolean> => {
+            started = true;
+            return files.download(entry, sink, task);
+          });
+        if (current() && started && !error && (files.error === 'fileChanged' || files.error === 'timeout' ||
           files.error === 'incomplete' || files.error === 'busy' || files.error === 'offline')) {
           this.retryAction = (): void => {
             if (current() && this.store.hostOnline(this.hostId)) void this.download(entry, action);

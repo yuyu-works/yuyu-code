@@ -7,6 +7,7 @@ import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
+import { WORK_OPTION, workOption, sameWork } from './work-option'
 import { stripExternalChannelLinks } from './external-links'
 import { resolveBotGrantDisplayNames, sameBotGrantPermissions } from './grants'
 import type { AgentStatus } from '@shared/agent-host'
@@ -333,6 +334,7 @@ const WAITS =
   'the card is pending, repeat it with the same arguments to wait for the same card.'
 
 const BOT_FIELDS_SCHEMA: Record<string, object> = {
+  work: WORK_OPTION,
   name: {
     type: 'string',
     minLength: 1,
@@ -1305,7 +1307,6 @@ interface TargetAccessJob {
   came: string | null
   /** True when the card ended because its session closed or stopped. */
   ended: boolean
-  /** True once the outcome has been delivered back to the session via `tell`. */
   told: boolean
 }
 
@@ -1427,6 +1428,7 @@ function toCardFields(view: BotView): BotCardFields {
     agentId: view.agentId,
     model: view.model,
     effort: view.effort,
+    ...(view.work ? { work: view.work } : {}),
     ...legacyCardFields(view.grants),
     limits: view.limits,
     roleMarkdown: view.roleMarkdown,
@@ -1899,6 +1901,7 @@ export class BotTools {
       agent: found.agentId,
       model: found.model,
       effort: found.effort,
+      ...(found.work ? { work: found.work } : {}),
       avatar,
       grants,
       limits,
@@ -3438,7 +3441,9 @@ export class BotTools {
         ? normalizeBotGrants(await this.deps.resolveGrantNames(parsedGrants))
         : this.resolveGrantNamesSync(parsedGrants)
     const proposer = enriched?.proposer
+    const work = workOption(o.work, Refusal)
     const draft: BotDraft = {
+      ...(work ? { work } : {}),
       name,
       handle,
       description,
@@ -3461,6 +3466,7 @@ export class BotTools {
       agentId,
       model: draft.model ?? null,
       effort: draft.effort ?? null,
+      ...(work ? { work } : {}),
       ...legacyCardFields(grants),
       limits,
       roleMarkdown: draft.roleMarkdown,
@@ -3523,6 +3529,10 @@ export class BotTools {
     const grantsAtRead = structuredClone(existing.grants)
     const before = toCardFields(existing)
     const changes: BotChanges = {}
+    if (o.work !== undefined) {
+      const work = workOption(o.work, Refusal)
+      if (!sameWork(work, existing.work)) changes.work = work
+    }
     if (o.name !== undefined) {
       const name = parseNameArg(o.name)
       if (name !== existing.name) changes.name = name
@@ -3665,6 +3675,7 @@ export class BotTools {
         : {}),
       ...toolCardFields(existing, changes),
     }
+    if (changes.work !== undefined) nextFields.work = changes.work ?? undefined
     const action: BotChangeAction = onlyRoleEdit ? 'role_edit' : 'update'
     const proposer = enrichedProposer ?? (await this.proposerOf(caller))
     const ask: BotAsk = {

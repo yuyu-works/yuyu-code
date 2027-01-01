@@ -899,6 +899,8 @@ export interface SessionOptions {
   workspace?: string
   /** Bot main conversation context block (role, memory, authorized targets, active work). */
   botContext?: string
+  /** Host-local sink for a personal Bot chat, never part of its prompt or transcript. */
+  onCompactSummary?(summary: string): Promise<void>
   /** Canonical session directory when `cwd` uses a Windows mapped drive letter, for permission checks. */
   canonicalCwd?: string
   /** Canonical roots granted to the session, never their mapped launch aliases. */

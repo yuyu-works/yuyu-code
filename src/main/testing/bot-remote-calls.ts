@@ -26,6 +26,7 @@ export const REMOTE_BOT_CALLS = [
   'read_work_requests',
   'respond_permission',
   'send_session',
+  'session_spend',
   'session_state',
   'stop_session',
   'work_delivery',

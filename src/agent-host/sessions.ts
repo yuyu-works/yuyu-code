@@ -942,11 +942,12 @@ import type { BackgroundCompactOutcome, BackgroundCompactTrigger } from './sessi
 import {
   IDLE_COMPACT_MIN_LEFT_MS,
   IdleCompacts,
-  idleCompactPlan,
-  resolveIdleCompactPolicy,
+  isIdleBotMain,
+  sessionIdlePolicy,
   type IdleCompactPolicy,
 } from './sessions/idle-compact'
 import { isUncontinuedOneOff, isWrittenMessage } from './sessions/one-off'
+import { compactOptions, compactTarget, withCompactState } from './bots/compact-state'
 import {
   countFree,
   hasPendingState,
@@ -1856,8 +1857,7 @@ export class SessionManager {
   private readonly releasedQueues = new ReleasedQueues()
   /** The sessions to compact before their prompt cache expires, while the setting is on. */
   private readonly idleCompacts = new IdleCompacts({
-    enabled: () => this.idleCompactOn(),
-    policy: () => this.idleCompactPolicy(),
+    policy: (id) => this.idleCompactPolicy(id),
     now: () => this.now(),
     due: (sessionId) => void this.idleCompactDue(sessionId),
   })
@@ -13234,6 +13234,7 @@ export class SessionManager {
       ...(role ? { role } : {}),
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
       ...(botContext ? { botContext } : {}),
+      ...(options?.aside ? {} : compactOptions(record, this.deps, this.botChatIdOf(sessionId))),
       ...(this.deps.botTools?.leavesOwnOut(record) ? { leaveOwnOut: true as const } : {}),
       ...(harness !== 'openclaw' && dirs.length > 0 ? { additionalDirectories: dirs } : {}),
       ...(append ? { systemPromptAppend: append } : {}),
@@ -14338,7 +14339,8 @@ export class SessionManager {
       const chatId = this.live.get(sessionId)?.botChatId
       try {
         const text = await read(botId, sessionId, chatId ? { chatId } : undefined)
-        return text && text.trim() ? text : null
+        if (!text?.trim()) return null
+        return withCompactState(text, compactTarget(record, this.deps, chatId))
       } catch (error) {
         this.deps.diagnostics.log(
           'warn',
@@ -34393,12 +34395,9 @@ export class SessionManager {
 
   // The user's setting: an idle session is compacted once, just before its prompt cache expires.
 
-  private idleCompactOn(): boolean {
-    return !this.stopped && this.deps.settings().idleSessions?.compact === true
-  }
-
-  private idleCompactPolicy(): IdleCompactPolicy {
-    return resolveIdleCompactPolicy(this.deps.settings().idleSessions)
+  private idleCompactPolicy(id: string): IdleCompactPolicy | null {
+    if (this.stopped) return null
+    return sessionIdlePolicy(this.live.get(id)?.record ?? this.records.get(id), this.deps)
   }
 
   /** Sets the time an idle session is looked at, by its context and cache as they are now. */
@@ -34422,7 +34421,7 @@ export class SessionManager {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     return (
       record !== undefined &&
-      this.idleCompactOn() &&
+      this.idleCompactPolicy(sessionId) !== null &&
       this.idleCompacts.has(sessionId) &&
       !this.isArchived(record) &&
       !isUncontinuedOneOff(record) &&
@@ -34442,7 +34441,7 @@ export class SessionManager {
       if (!live || !this.mayIdleCompact(sessionId)) return
       const { agentId } = live.record
       const usage = live.thread.session.usage
-      const plan = idleCompactPlan(agentId, usage, this.idleCompactPolicy())
+      const plan = this.idleCompacts.plan(sessionId, { agentId, usage })
       const now = this.now()
       // The computer may have slept past it, which leaves no cache to read.
       if (!usage || !plan || plan.expiresAt - now < IDLE_COMPACT_MIN_LEFT_MS) return
@@ -36121,7 +36120,12 @@ export class SessionManager {
       this.applyPendingSwitchAfterTurn(live)
     }
     settleChosenTurnHandoff(live, (id) => this.touch(id))
-    if (live.turn === null) {
+    const botCompacted =
+      live.record.origin === 'bot_main' &&
+      (isCompactCommand(turn.content) ||
+        (turn.cacheCheck.compacted && this.currentTurnCompactionState(live, turn).completed)) &&
+      isIdleBotMain(live.record, this.deps)
+    if (live.turn === null && !botCompacted) {
       this.idleCompacts.arm(live.id)
       this.rescheduleIdleCompact(live.id)
     }

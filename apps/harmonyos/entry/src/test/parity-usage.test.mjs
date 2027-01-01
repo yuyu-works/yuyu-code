@@ -1065,6 +1065,49 @@ test('usage top tiles stretch side-by-side with minHeight 156, stack for large t
   assert.equal(all(emptyPage, 'Canvas').find(set => set.width?.[0] === '100%' && set.height?.[0] === 34), undefined);
 });
 
+test('usage top tiles pad the text block by 8 only when a spark chart or rings sit underneath', async () => {
+  const textBottomPaddings = page => {
+    const columns = all(page, 'Column');
+    const out = [];
+    for (let i = 0; i < columns.length; i++) {
+      if (columns[i].constraintSize?.[0]?.minHeight === 156 && columns[i].accessibilitySelected !== undefined) {
+        const textBlock = columns[i + 1];
+        assert.equal(textBlock.alignItems?.[0], 'HorizontalAlign.Start');
+        assert.equal(textBlock.width?.[0], '100%');
+        out.push(textBlock.padding?.[0]?.bottom ?? 0);
+      }
+    }
+    return out;
+  };
+
+  // Both tiles have visuals (spark chart + quota rings) -> [8, 8].
+  const store = storeFor([a], await reading([a]));
+  store.usageLimits.cards = fakeAccounts(4);
+  const page = open(usagePage(), { store, openQuota: true, palette: {}, widthVp: 390 });
+  assert.deepEqual(textBottomPaddings(page), [8, 8]);
+
+  // Balance-only right tile has no rings -> [8, 0].
+  store.usageLimits = { cards: [], unreported: [] };
+  store.usageLimitsPhase = 'empty';
+  store.hostProvidersByHost = { a: [{ id: 'p', enabled: true, name: 'DeepSeek', balanceReader: 'deepseek',
+    balance: { total: 20, currency: 'CNY' } }] };
+  page.update();
+  assert.equal(page.lastBalance, true);
+  assert.deepEqual(textBottomPaddings(page), [8, 0]);
+
+  // Zero usage on left tile (no spark chart), quota rings on right tile -> [0, 8].
+  const emptyUsageStore = storeFor([a], await reading([a], '', true));
+  emptyUsageStore.usageLimits.cards = fakeAccounts(1);
+  const emptyUsagePage = open(usagePage(), { store: emptyUsageStore, openQuota: true, palette: {}, widthVp: 360 });
+  assert.deepEqual(textBottomPaddings(emptyUsagePage), [0, 8]);
+
+  // Zero usage and no quota accounts -> [0, 0].
+  emptyUsageStore.usageLimits = { cards: [], unreported: [] };
+  emptyUsageStore.usageLimitsPhase = 'empty';
+  emptyUsagePage.update();
+  assert.deepEqual(textBottomPaddings(emptyUsagePage), [0, 0]);
+});
+
 test('quota tile rings show stopped, login, reading, unread, used and left states on the page', async t => {
   t.mock.timers.enable({ apis: ['Date'], now });
   const store = storeFor([a], await reading([a]));

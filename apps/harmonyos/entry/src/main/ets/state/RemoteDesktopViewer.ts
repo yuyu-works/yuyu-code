@@ -1,18 +1,17 @@
 import {
-  sameRdNode, ViewerTrace, RemoteDesktopPrivacy, RemoteDesktopClipboardShare, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
+  sameRdNode, ViewerTrace, RemoteDesktopClipboardShare, DataLaneForbidden, LaneRequestError, REMOTE_DESKTOP_REPLACES,
   DATA_LANE_FEATURE, DataLaneFailure, RemoteDesktopClient, RemoteDesktopDisabled, RemoteDesktopKeyTracker,
-  RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
+  RemoteDesktopReceiveAckScheduler, REMOTE_DESKTOP_CLICKS_CAPABILITY, REMOTE_DESKTOP_LITERAL_CAPABILITY, REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
   decodeBase64, pluginSupportsRemoteDesktopInputReleaseAll, RemoteDesktopDisplayTarget,
   REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY, parseRemoteDesktopCursorImage, parseRemoteDesktopCursorState, parseRemoteDesktopMuteStatus,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
-  DesktopMediaOptions, ViewerNetwork, DataLaneRoute, RdNode, RdSwitch, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
-  RemoteDesktopMode, RemoteDesktopMouseButton, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
-  RemoteDesktopCursorImage,
+  DataLaneRoute, RdNode, RdSwitch, DesktopEnd, DesktopConnection, DesktopEvent, RemoteDesktopBinarySession, RemoteDesktopInputEvent,
+  RemoteDesktopKeyInputEvent, RemoteDesktopMode, RemoteDesktopMouseButton, RemoteDesktopOpenParams, RemoteDesktopQuality, RemoteDesktopVideoPacket,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { DesktopShortcutSender } from './DesktopShortcutSender';
 import { RemoteDesktopPasteQueue } from './RemoteDesktopPasteQueue';
 import { DesktopClipboardImage } from './DesktopClipboardImage';
-import type { DesktopImageRead } from './DesktopClipboardImage';
 import { DesktopListening } from './DesktopListening';
 import { DesktopMuteThere } from './DesktopMuteThere';
 import type { DesktopMuteNotice, DesktopMuteStep } from './DesktopMuteThere';
@@ -21,111 +20,17 @@ import { DesktopCaptureClock, DisplayInterruption } from './DesktopCaptureClock'
 import { sharedClipboardQueue } from './DesktopClipboardQueue';
 import type { ClipboardWriteJob } from './DesktopClipboardQueue';
 import { desktopNoticeAfter, desktopSetup, desktopWakePress, DesktopPictureDeadline } from './RemoteDesktopNoPicture';
-import type { DesktopAudioOutput } from './DesktopListening';
 import { DesktopChoices } from './DesktopChoices';
 import type { DesktopNodeChange } from './DesktopChoices';
 export { DesktopChoices };
-import type { DesktopCursorShape } from './RemoteDesktopPointer';
+import { DesktopViewState } from './DesktopViewState';
+import type { DesktopClipboardNotice, DesktopIssue, DesktopOutput, DesktopPaste, DesktopPasteReader, DesktopPhase } from './DesktopViewState';
+export { DesktopViewState, desktopSetup };
+export type { DesktopClipboardNotice, DesktopIssue, DesktopOutput, DesktopPaste, DesktopPasteReader, DesktopPhase };
 import { toolbarMacro, toolbarText } from './RemoteDesktopToolbarInput';
 
 import { RemoteDesktopLatency } from './RemoteDesktopLatency';
 export { RemoteDesktopLatency };
-
-export type DesktopIssue = 'offline' | 'unsupported' | 'install' | 'enable' | 'permission' | 'restricted' |
-  'owner' | 'disconnected' | 'timeout' | 'resolution' | 'paused';
-export { desktopSetup };
-export type DesktopPhase = 'checking' | 'opening' | 'live' | 'stopped';
-
-export class DesktopViewState {
-  sessionReady = false;
-  checkingPermission = false;
-  hasPicture = false;
-  awaitingWake = false;
-  /** Displays are listed again after a loss, but the computer has not said which one it shares. */
-  confirmingDisplay = false;
-  phase: DesktopPhase = 'checking';
-  issue: DesktopIssue = 'offline';
-  /** The connection failed, and neither side chose to end the desktop. */
-  lost = false;
-  cut = false;
-  askingHost = false;
-  stoppedPlugin = false;
-  /** The computer has said whether it can share its desktop. */
-  answered = false;
-  route?: DataLaneRoute;
-  media = false;
-  failure?: DataLaneFailure;
-  control = false;
-  screenLocked = false;
-  numberedLock = false;
-  lockCover = false;
-  owner = '';
-  nodeName = '';
-  previousNode?: RdNode;
-  approval = '';
-  operator = false;
-  screens: number[] = [];
-  canSwitchDisplay = false;
-  screen = 0;
-  /** How wide that screen is in its own points, or 0 if the computer did not say. */
-  screenWidth = 0;
-  quality?: RemoteDesktopQuality;
-  rtt = 0;
-  poor = false;
-  fps = 0;
-  bitrate = 0;
-  dropped = 0;
-  codec = '';
-  notice = '';
-  privacy = new RemoteDesktopPrivacy();
-  canListen = false;
-  listening = false;
-  canMuteThere = false;
-  mutedThere = false;
-  canPasteImage = false;
-  imageWritable = false;
-  imagePercent?: number;
-  imageRevision?: number;
-  cursorIncluded = false;
-  /** The computer takes which click in a row one is, so that none has to wait for the next. */
-  countsClicks = false;
-}
-
-export interface DesktopPaste {
-  text: string;
-  shareable: boolean;
-  change?: number;
-  image?: DesktopImageRead;
-  keyboardDenied?: boolean;
-}
-
-export type DesktopPasteReader = (active: () => boolean) => Promise<DesktopPaste | undefined>;
-export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'pasteButton' | 'large' | 'stored' | 'imageFailed';
-
-export interface DesktopOutput {
-  watching?(): boolean;
-  media?: DesktopMediaOptions;
-  discardPictures?: () => void;
-  audio?: DesktopAudioOutput;
-  writeClipboard(text: string): Promise<void>;
-  clipboardChange?(): number | undefined;
-  watchClipboard?(changed: () => void): () => void;
-  writeImage?(bytes: Uint8Array, current: () => boolean, written: (change: number) => void): Promise<number | undefined>;
-  clipboardNotice(notice: DesktopClipboardNotice): void;
-  muteNotice?(notice: DesktopMuteNotice): void;
-  network?: ViewerNetwork;
-  log?: (line: string) => void;
-  language?: string;
-  update(state: DesktopViewState): void;
-  cursor(x: number, y: number, visible: boolean, shape: DesktopCursorShape, image?: string): void;
-  cursorImage?(image: RemoteDesktopCursorImage): void;
-  cursorImagesReady?(viewerId: string, supported: boolean): void;
-  cursorImagesReset?(): void;
-  video(packet: RemoteDesktopVideoPacket): void;
-  resetDisplay(presented: () => void, waking?: boolean): void;
-  depth(): number;
-  nowMs(): number;
-}
 
 function record(value: unknown): DesktopEvent | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as DesktopEvent : undefined;
@@ -203,6 +108,7 @@ export class RemoteDesktopViewer {
   private clipboardRevision = 0;
   private pendingClipboard?: ClipboardWriteJob;
   private pasting?: RemoteDesktopPasteQueue;
+  private readonly shortcuts = new DesktopShortcutSender();
   private previousDisplayRead?: RemoteDesktopPasteQueue;
   private legacy = false;
   private modern = false;
@@ -607,7 +513,9 @@ export class RemoteDesktopViewer {
     this.revision++;
     const owner = record(e.activeController);
     const operator = record(e.agentOperator);
-    this.state.control = mode === 'control' && !this.locked && (!owner || owner.viewerId === this.id);
+    const control = mode === 'control' && !this.locked && (!owner || owner.viewerId === this.id);
+    if (!control && this.shortcuts.active) this.release();
+    this.state.control = control;
     this.state.operator = !!operator || owner?.callerKind === 'agent';
     this.state.owner = this.state.control ? '' :
       name(operator?.agentName) || name(owner?.agentName) || name(owner?.deviceName);
@@ -674,6 +582,8 @@ export class RemoteDesktopViewer {
         // Older computers leave the list out, and one whose plugin changed names what the new one takes.
         this.state.countsClicks = Array.isArray(e.capabilities) &&
           e.capabilities.includes(REMOTE_DESKTOP_CLICKS_CAPABILITY);
+        this.state.literalKeys = !this.legacy && Array.isArray(e.capabilities) &&
+          e.capabilities.includes(REMOTE_DESKTOP_LITERAL_CAPABILITY);
         this.supportsCursorImages = !this.legacy && Array.isArray(e.capabilities) &&
           e.capabilities.includes(REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY);
         this.output.cursorImagesReady?.(this.id, this.supportsCursorImages);
@@ -822,6 +732,7 @@ export class RemoteDesktopViewer {
   // rd/control carries the same notice for both permissions. Status pushes only reach legacy viewers.
   private checkPermissionPicture(): void {
     if (this.permissionCheck) return;
+    this.state.waitingForSurface = false;
     const check = this.capture.interrupt(false, this.output.nowMs(), 0);
     this.permissionCheck = check;
     this.displayRevision++;
@@ -862,6 +773,7 @@ export class RemoteDesktopViewer {
     if (shown !== 'no_active_display') this.state.notice = next;
     // A zero-screen report already froze input and marked the capture cutoff. Keep that boundary.
     if (!this.missingDisplay && (code === 'display_asleep' || code === 'capture_failed')) {
+      this.state.waitingForSurface = false;
       this.clearDecodeRetry();
       this.leaveDisplay();
       if (this.streaming()) {
@@ -1050,6 +962,15 @@ export class RemoteDesktopViewer {
     if (this.updateFps(now) || changed) this.publish();
   }
 
+  // A new local surface needs its own first draw, even on an uninterrupted desktop stream.
+  surfaceLost(): void {
+    if (this.closed || !this.ready || this.missingDisplay || (this.interruption && !this.interruption.awaitingDraw)) return;
+    this.pasting?.dropShortcuts();
+    this.shortcuts.releaseAll(up => this.send(this.writeInput(up)));
+    this.awaitPicture(this.interruption, true, !this.state.lockCover);
+    this.publish();
+  }
+
   mediaOverflow(): void {
     if (this.state.media && !this.closed) this.binary?.mediaOverflow();
   }
@@ -1146,6 +1067,8 @@ export class RemoteDesktopViewer {
 
   private leaveDisplay(): void {
     this.images.blur();
+    this.shortcuts.clear();
+    this.pasting?.dropShortcuts();
     // Detach the in-flight read from input. Only a shareable image from it
     // can survive the switch, and the earlier focus is already invalid.
     if (this.pasting && this.images.enabled) {
@@ -1155,7 +1078,9 @@ export class RemoteDesktopViewer {
     this.pasting = undefined;
   }
 
-  private cancelPaste(): void {
+  private cancelPaste(releasing = false): void {
+    if (this.shortcuts.active && !releasing) this.release();
+    this.shortcuts.clear();
     this.previousDisplayRead?.clear();
     this.previousDisplayRead = undefined;
     this.pasting?.clear();
@@ -1254,7 +1179,7 @@ export class RemoteDesktopViewer {
     if (waking && event?.kind === 'mouseMove') return true;
     if (!this.streaming()) return false;
     if (this.state.lockCover) return waking && event?.kind === 'mouseMoveRel';
-    if (!this.interruption) return !this.presentation;
+    if (!this.interruption) return !this.presentation || this.state.waitingForSurface;
     if ((event?.kind === 'key' || event?.kind === 'mouseButton') && event.action === 'up') return true;
     if (!waking) return false;
     return event?.kind === 'mouseMoveRel' ||
@@ -1282,6 +1207,11 @@ export class RemoteDesktopViewer {
       while (live()) {
         const next = queue.next();
         if (!next) break;
+        if (next.kind === 'shortcut') {
+          if (current()) await this.shortcuts.write(next.events, () => this.canShortcut(),
+            event => this.writeInput(event), () => this.release());
+          continue;
+        }
         if (next.kind !== 'paste') {
           if (current()) await this.writeInput(next);
           continue;
@@ -1356,6 +1286,23 @@ export class RemoteDesktopViewer {
     }
   }
 
+  private canShortcut(): boolean {
+    return this.canInput() && this.state.hasPicture && !this.state.screenLocked &&
+      !this.state.askingHost && !this.state.approval && !!this.binding?.allowed();
+  }
+
+  shortcut(events: RemoteDesktopKeyInputEvent[]): void {
+    if (!this.canShortcut()) return;
+    if (events.some((event: RemoteDesktopKeyInputEvent): boolean => event.literal === true) &&
+      !this.state.literalKeys) return;
+    if (this.pasting) {
+      for (const event of events) this.images.note(event, true);
+      this.pasting.shortcut(events);
+    } else {
+      for (const event of events) this.input(event);
+    }
+  }
+
   input(event: RemoteDesktopInputEvent, releaseOnly = false): void {
     if (!this.canInput(event)) return;
     this.images.note(event, !!this.pasting);
@@ -1405,6 +1352,7 @@ export class RemoteDesktopViewer {
   }
 
   release(lostFocus = false): void {
+    this.shortcuts.clear();
     // Releasing held keys alone keeps the paste destination.
     if (lostFocus) this.blurClipboard();
     this.pasting?.release();
@@ -1491,7 +1439,7 @@ export class RemoteDesktopViewer {
       if (this.legacy) this.release();
       else this.releaseButtons();
     }
-    this.cancelPaste();
+    this.cancelPaste(mode === 'view');
     this.resetClipboard();
     this.locked = mode === 'view';
     this.choices.viewOnly = this.locked;
@@ -1531,6 +1479,7 @@ export class RemoteDesktopViewer {
     this.state.screens = screens;
     if (this.missingDisplay) return;
     this.missingDisplay = true;
+    this.state.waitingForSurface = false;
     this.timeout.clearStartup();
     // Queued packets belong to the removed display, even if the host reuses its index.
     this.earlyVideo = [];
@@ -1718,8 +1667,9 @@ export class RemoteDesktopViewer {
     else this.recoverPicture('display');
   }
 
-  private awaitPicture(resuming?: DisplayInterruption, covering = false): void {
+  private awaitPicture(resuming?: DisplayInterruption, covering = false, surface = false): void {
     this.clearDecodeRetry();
+    this.state.waitingForSurface = surface && !resuming && !this.initialPicture && this.streaming() && !this.state.lockCover;
     if (this.interruption) this.interruption.awaitingDraw = resuming !== undefined;
     const presented = (): void => {
       if (this.closed || this.missingDisplay || this.selecting !== undefined || this.presentation !== presented) return;
@@ -1727,6 +1677,7 @@ export class RemoteDesktopViewer {
       // An older host's lock lets a picture from before the check through. It proves nothing.
       if (this.permissionCheck?.awaitingDraw) this.permissionCheck = undefined;
       this.state.lockCover = false;
+      this.state.waitingForSurface = false;
       if (this.state.notice === 'screen_locked') this.state.notice = '';
       if (resuming) {
         this.interruption = undefined;
@@ -1830,7 +1781,7 @@ export class RemoteDesktopViewer {
 
   close(reason: DesktopIssue): void {
     if (this.closed) return;
-    this.cancelPaste();
+    this.cancelPaste(true);
     this.release();
     this.closed = true;
     this.permissionCheck = undefined;

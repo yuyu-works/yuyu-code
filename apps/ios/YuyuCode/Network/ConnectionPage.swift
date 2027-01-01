@@ -42,6 +42,13 @@ struct ConnectionPage: View {
       } label: {
         Text("Now")
       }
+      if let hint = host.directOnlyUnreachableLongHint {
+        Text(verbatim: hint)
+          .font(Typography.scaled(14, relativeTo: .footnote))
+          .lineSpacing(3)
+          .foregroundStyle(Palette.ink3)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       if let time = host.reachRoundTrip(app) {
         LabeledContent {
           Text(verbatim: time).monospacedDigit()

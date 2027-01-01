@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import type { NoProject, Project, ProjectGroup, SessionSummary } from './agent-host'
 import { projectGroupCollapseKey } from './project-groups'
-import { latestActivityOf } from './session-pin'
+import { botWorkGroupKey } from './bot-work-groups'
+import { pathBelongsToProject, sessionBelongsToProject } from './project-ownership'
+import { isGloballyPinned, latestActivityOf } from './session-pin'
+import { limitSidebarRows, rowInSight } from './sidebar-drafts'
+import {
+  buildSessionTree,
+  byLatestSessionNode,
+  listedOrigin,
+  orderSidebarGroupRows,
+  projectListedSession,
+} from './sidebar-rows'
+import { allTaskStepSessionIds, workflowInHistory } from './workflow-step-rows'
 import {
   applyRevealPlanToViewState,
   checkSessionRevealAvailability,
@@ -593,7 +604,7 @@ describe('computeSessionRevealPlan', () => {
       ],
     })
 
-    // Historical step session in sessionsById
+    // Historical step session in sessionsById: task-1 is actively running, so it stays in sight.
     const stepPlan = computeSessionRevealPlan({
       sessionId: 'step-round-1',
       sessionsById,
@@ -607,7 +618,7 @@ describe('computeSessionRevealPlan', () => {
       hostId: null,
       expandCollapsedKeys: ['/workspace/alpha'],
       expandParentIds: ['task-1'],
-      showAllRowsKey: '/workspace/alpha',
+      showAllRowsKey: null,
     })
 
     // Step session referenced by task steps before its summary is loaded in sessionsById
@@ -620,6 +631,24 @@ describe('computeSessionRevealPlan', () => {
     expect(unloadedStepPlan).toEqual({
       ok: true,
       targetSessionId: 'step-round-2',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: ['/workspace/alpha'],
+      expandParentIds: ['task-1'],
+      showAllRowsKey: null,
+    })
+
+    // When the same tail task is neither running nor waiting, revealing its step expands Show more.
+    const pausedTask = { ...task, running: false, needsYou: false }
+    const pausedStepPlan = computeSessionRevealPlan({
+      sessionId: 'step-round-1',
+      sessionsById,
+      projects: [project],
+      tasks: { 'task-1': pausedTask },
+    })
+    expect(pausedStepPlan).toEqual({
+      ok: true,
+      targetSessionId: 'step-round-1',
       resolvedViaParent: false,
       hostId: null,
       expandCollapsedKeys: ['/workspace/alpha'],
@@ -1171,5 +1200,696 @@ describe('computeSessionRevealPlan primary-path precedence (#8361)', () => {
       expandParentIds: [],
       showAllRowsKey: null,
     })
+  })
+})
+
+describe('computeSessionRevealPlan keeps rows already in sight folded', () => {
+  const project = makeProject({ path: '/workspace/alpha' })
+
+  function makeIdleProjectSessions(count: number): Record<string, SessionSummary> {
+    const byId: Record<string, SessionSummary> = {}
+    for (let i = 0; i < count; i++) {
+      const id = `s${i}`
+      byId[id] = makeSession({
+        id,
+        updatedAt: 10_000 - i * 100,
+        createdAt: 10_000 - i * 100,
+      })
+    }
+    return byId
+  }
+
+  it('does not expand Show more for a running or waiting 8th row, but still expands an idle or waiting_background 8th row', () => {
+    const runningById = makeIdleProjectSessions(9)
+    runningById.s7 = makeSession({ ...runningById.s7!, status: 'running' })
+    const runningPlan = computeSessionRevealPlan({
+      sessionId: 's7',
+      sessionsById: runningById,
+      projects: [project],
+    })
+    expect(runningPlan.ok && runningPlan.showAllRowsKey).toBeNull()
+
+    const waitingById = makeIdleProjectSessions(9)
+    waitingById.s7 = makeSession({ ...waitingById.s7!, permissionCount: 1 })
+    const waitingPlan = computeSessionRevealPlan({
+      sessionId: 's7',
+      sessionsById: waitingById,
+      projects: [project],
+    })
+    expect(waitingPlan.ok && waitingPlan.showAllRowsKey).toBeNull()
+
+    const awaitingById = makeIdleProjectSessions(9)
+    awaitingById.s7 = makeSession({ ...awaitingById.s7!, status: 'awaiting_permission' })
+    const awaitingPlan = computeSessionRevealPlan({
+      sessionId: 's7',
+      sessionsById: awaitingById,
+      projects: [project],
+    })
+    expect(awaitingPlan.ok && awaitingPlan.showAllRowsKey).toBeNull()
+
+    const idleById = makeIdleProjectSessions(9)
+    const idlePlan = computeSessionRevealPlan({
+      sessionId: 's7',
+      sessionsById: idleById,
+      projects: [project],
+    })
+    expect(idlePlan.ok && idlePlan.showAllRowsKey).toBe('/workspace/alpha')
+
+    const bgById = makeIdleProjectSessions(9)
+    bgById.s7 = makeSession({
+      ...bgById.s7!,
+      status: 'running',
+      phase: 'waiting_background',
+    })
+    const bgPlan = computeSessionRevealPlan({
+      sessionId: 's7',
+      sessionsById: bgById,
+      projects: [project],
+    })
+    expect(bgPlan.ok && bgPlan.showAllRowsKey).toBe('/workspace/alpha')
+  })
+
+  it('keeps a parent row folded when a non-archived sub-session or sub-agent is running or waiting, but ignores archived children', () => {
+    const withRunningChild = makeIdleProjectSessions(9)
+    withRunningChild['child-run'] = makeSession({
+      id: 'child-run',
+      parentId: 's7',
+      status: 'running',
+      updatedAt: 100,
+    })
+    const parentPlan = computeSessionRevealPlan({
+      sessionId: 's7',
+      sessionsById: withRunningChild,
+      projects: [project],
+    })
+    expect(parentPlan.ok && parentPlan.showAllRowsKey).toBeNull()
+
+    const childPlan = computeSessionRevealPlan({
+      sessionId: 'child-run',
+      sessionsById: withRunningChild,
+      projects: [project],
+    })
+    expect(childPlan).toMatchObject({
+      ok: true,
+      expandParentIds: ['s7'],
+      showAllRowsKey: null,
+    })
+
+    const withSubagentPerm = makeIdleProjectSessions(9)
+    withSubagentPerm['child-idle'] = makeSession({
+      id: 'child-idle',
+      parentId: 's7',
+      updatedAt: 100,
+    })
+    withSubagentPerm['subagent-wait'] = makeSession({
+      id: 'subagent-wait',
+      parentId: 'child-idle',
+      origin: 'subagent',
+      permissionCount: 1,
+      updatedAt: 100,
+    })
+    const permPlan = computeSessionRevealPlan({
+      sessionId: 's7',
+      sessionsById: withSubagentPerm,
+      projects: [project],
+    })
+    expect(permPlan.ok && permPlan.showAllRowsKey).toBeNull()
+
+    const withArchivedChild = makeIdleProjectSessions(9)
+    withArchivedChild['child-archived'] = makeSession({
+      id: 'child-archived',
+      parentId: 's7',
+      status: 'running',
+      permissionCount: 2,
+      archivedAt: 500,
+      updatedAt: 100,
+    })
+    const archivedChildPlan = computeSessionRevealPlan({
+      sessionId: 's7',
+      sessionsById: withArchivedChild,
+      projects: [project],
+    })
+    expect(archivedChildPlan.ok && archivedChildPlan.showAllRowsKey).toBe('/workspace/alpha')
+  })
+
+  it('keeps a folded Bot work row from expanding Show more when any member is running or waiting', () => {
+    const botKey = botWorkGroupKey('bot-1', project.path)
+    const activeBotById = makeIdleProjectSessions(8)
+    activeBotById['bw-idle'] = makeSession({
+      id: 'bw-idle',
+      origin: 'bot_work',
+      status: 'ready',
+      updatedAt: 200,
+      createdAt: 200,
+      bot: { botId: 'bot-1', botName: 'Helper', role: 'work', visibility: 'project' },
+    })
+    activeBotById['bw-run'] = makeSession({
+      id: 'bw-run',
+      origin: 'bot_work',
+      status: 'running',
+      updatedAt: 150,
+      createdAt: 150,
+      bot: { botId: 'bot-1', botName: 'Helper', role: 'work', visibility: 'project' },
+    })
+
+    // Both the running member and the idle sibling share the visible folded Bot row.
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'bw-run',
+        sessionsById: activeBotById,
+        projects: [project],
+      }),
+    ).toMatchObject({ ok: true, expandParentIds: [botKey], showAllRowsKey: null })
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'bw-idle',
+        sessionsById: activeBotById,
+        projects: [project],
+      }),
+    ).toMatchObject({ ok: true, expandParentIds: [botKey], showAllRowsKey: null })
+
+    // When every member is idle, revealing the folded Bot row still expands Show more.
+    const idleBotById = {
+      ...activeBotById,
+      'bw-run': { ...activeBotById['bw-run']!, status: 'ready' as const },
+    }
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'bw-idle',
+        sessionsById: idleBotById,
+        projects: [project],
+      }),
+    ).toMatchObject({ ok: true, expandParentIds: [botKey], showAllRowsKey: project.path })
+  })
+
+  it('handles workflow task rows in the tail by rowInSight rules', () => {
+    const sessionsById = makeIdleProjectSessions(8)
+    const step = {
+      id: 'build',
+      name: 'Build',
+      state: 'running' as const,
+      rounds: 1,
+      startedAt: 100,
+      endedAt: null,
+      sessionId: 'step-1',
+      agentId: 'claude-code' as const,
+    }
+    sessionsById['step-1'] = makeSession({
+      id: 'step-1',
+      origin: 'task',
+      task: { taskId: 'task-tail', stepId: 'build', roundId: 'r1' },
+    })
+
+    const runningTask = makeTask({
+      id: 'task-tail',
+      updatedAt: 50,
+      status: 'running',
+      running: true,
+      needsYou: false,
+      steps: [step],
+    })
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'step-1',
+        sessionsById,
+        projects: [project],
+        tasks: { 'task-tail': runningTask },
+      }),
+    ).toMatchObject({ ok: true, expandParentIds: ['task-tail'], showAllRowsKey: null })
+
+    const needsYouTask = makeTask({
+      id: 'task-tail',
+      updatedAt: 50,
+      status: 'running',
+      running: false,
+      needsYou: true,
+      steps: [step],
+    })
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'step-1',
+        sessionsById,
+        projects: [project],
+        tasks: { 'task-tail': needsYouTask },
+      }),
+    ).toMatchObject({ ok: true, expandParentIds: ['task-tail'], showAllRowsKey: null })
+
+    const pausedTask = makeTask({
+      id: 'task-tail',
+      updatedAt: 50,
+      status: 'running',
+      running: false,
+      needsYou: false,
+      steps: [step],
+    })
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'step-1',
+        sessionsById,
+        projects: [project],
+        tasks: { 'task-tail': pausedTask },
+      }),
+    ).toMatchObject({ ok: true, expandParentIds: ['task-tail'], showAllRowsKey: project.path })
+  })
+
+  it('keeps the 7th of 8 project-pinned rows folded and counts SIDEBAR_MIN_HIDDEN_ROWS excluding rows in sight', () => {
+    const sessionsById: Record<string, SessionSummary> = {}
+    for (let i = 0; i < 8; i++) {
+      sessionsById[`p${i}`] = makeSession({
+        id: `p${i}`,
+        pinnedAt: 100 + i,
+        pinScope: 'project',
+        updatedAt: 5_000 - i * 10,
+      })
+    }
+    for (let i = 0; i < 3; i++) {
+      sessionsById[`u${i}`] = makeSession({
+        id: `u${i}`,
+        updatedAt: 2_000 - i * 10,
+      })
+    }
+
+    // 7th project-pinned row (index 6 >= 5) is already in sight via keepInSight.
+    const seventhPinned = computeSessionRevealPlan({
+      sessionId: 'p6',
+      sessionsById,
+      projects: [project],
+    })
+    expect(seventhPinned.ok && seventhPinned.showAllRowsKey).toBeNull()
+
+    // Idle unpinned rows past the 8 pinned rows are genuinely folded (3 hidden >= 2).
+    const hiddenIdle = computeSessionRevealPlan({
+      sessionId: 'u1',
+      sessionsById,
+      projects: [project],
+    })
+    expect(hiddenIdle.ok && hiddenIdle.showAllRowsKey).toBe(project.path)
+
+    // With 7 total rows where 1 tail row is running and only 1 tail row is idle, hidden = 1 < 2,
+    // so limitSidebarRows shows all rows and revealing the idle tail row does not set showAllRowsKey.
+    const sevenRows = makeIdleProjectSessions(7)
+    sevenRows.s5 = makeSession({ ...sevenRows.s5!, status: 'running' })
+    const singleIdleTail = computeSessionRevealPlan({
+      sessionId: 's6',
+      sessionsById: sevenRows,
+      projects: [project],
+    })
+    expect(singleIdleTail.ok && singleIdleTail.showAllRowsKey).toBeNull()
+  })
+
+  it('applies the same rowInSight and hidden-count rules to No-project (scratch) groups', () => {
+    const sessionsById: Record<string, SessionSummary> = {}
+    for (let i = 0; i < 9; i++) {
+      sessionsById[`sc${i}`] = makeSession({
+        id: `sc${i}`,
+        projectPath: `/scratch/dir-${i}`,
+        scratch: true,
+        updatedAt: 10_000 - i * 100,
+        createdAt: 10_000 - i * 100,
+        ...(i === 6 ? { status: 'running' as const } : {}),
+        ...(i === 7 ? { permissionCount: 1 } : {}),
+      })
+    }
+    sessionsById['sc-child'] = makeSession({
+      id: 'sc-child',
+      projectPath: '/scratch/dir-8',
+      scratch: true,
+      parentId: 'sc8',
+      status: 'running',
+      updatedAt: 50,
+    })
+    // Add two truly idle scratch tail rows so the group actually folds.
+    sessionsById['sc9'] = makeSession({
+      id: 'sc9',
+      projectPath: '/scratch/dir-9',
+      scratch: true,
+      updatedAt: 500,
+    })
+    sessionsById['sc10'] = makeSession({
+      id: 'sc10',
+      projectPath: '/scratch/dir-10',
+      scratch: true,
+      updatedAt: 400,
+    })
+
+    expect(
+      computeSessionRevealPlan({ sessionId: 'sc6', sessionsById, projects: [] }),
+    ).toMatchObject({ ok: true, showAllRowsKey: null })
+    expect(
+      computeSessionRevealPlan({ sessionId: 'sc7', sessionsById, projects: [] }),
+    ).toMatchObject({ ok: true, showAllRowsKey: null })
+    expect(
+      computeSessionRevealPlan({ sessionId: 'sc8', sessionsById, projects: [] }),
+    ).toMatchObject({ ok: true, showAllRowsKey: null })
+    expect(
+      computeSessionRevealPlan({ sessionId: 'sc9', sessionsById, projects: [] }),
+    ).toMatchObject({ ok: true, showAllRowsKey: noProjectGroupKey(null) })
+
+    // 7 scratch rows with 1 running tail row leave only 1 idle tail row (< MIN_HIDDEN_ROWS).
+    const sevenScratch: Record<string, SessionSummary> = {}
+    for (let i = 0; i < 7; i++) {
+      sevenScratch[`x${i}`] = makeSession({
+        id: `x${i}`,
+        projectPath: `/scratch/x-${i}`,
+        scratch: true,
+        updatedAt: 5_000 - i * 100,
+        ...(i === 5 ? { status: 'running' as const } : {}),
+      })
+    }
+    expect(
+      computeSessionRevealPlan({ sessionId: 'x6', sessionsById: sevenScratch, projects: [] }),
+    ).toMatchObject({ ok: true, showAllRowsKey: null })
+  })
+
+  it('matches real sidebar row-limit visibility across 2400 seeded random groups', () => {
+    // Deterministic mulberry32 PRNG.
+    let state = 0x1f3d5b79
+    const nextFloat = (): number => {
+      state = (state + 0x6d2b79f5) | 0
+      let t = Math.imul(state ^ (state >>> 15), 1 | state)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+    const nextInt = (maxExclusive: number): number => Math.floor(nextFloat() * maxExclusive)
+    const chance = (p: number): boolean => nextFloat() < p
+    const pick = <T>(items: readonly T[]): T => items[nextInt(items.length)]!
+    const shuffle = <T>(items: readonly T[]): T[] => {
+      const copy = [...items]
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = nextInt(i + 1)
+        const tmp = copy[i]!
+        copy[i] = copy[j]!
+        copy[j] = tmp
+      }
+      return copy
+    }
+
+    const sortModes = ['activity', 'created', 'name', 'custom'] as const
+    const botIds = ['bot-a', 'bot-b', 'bot-c'] as const
+    const titles = [
+      'Alpha',
+      'Beta',
+      'Gamma',
+      'Delta',
+      'Epsilon',
+      'Zeta',
+      'Eta',
+      'Theta',
+      'Task 2',
+      'Task 10',
+      '',
+    ] as const
+
+    const randomStatus = (): Pick<SessionSummary, 'status' | 'phase' | 'permissionCount'> => {
+      const r = nextFloat()
+      if (r < 0.52) return { status: 'ready', permissionCount: 0 }
+      if (r < 0.66) return { status: 'running', permissionCount: 0 }
+      if (r < 0.74) return { status: 'running', phase: 'waiting_background', permissionCount: 0 }
+      if (r < 0.84) return { status: 'ready', permissionCount: 1 + nextInt(2) }
+      if (r < 0.91) return { status: 'awaiting_permission', permissionCount: 1 }
+      if (r < 0.96) return { status: 'starting', permissionCount: 0 }
+      return { status: 'failed', permissionCount: 0 }
+    }
+
+    let checkedRows = 0
+    let inSightTailCount = 0
+    let foldedTailCount = 0
+    let botWorkTailCount = 0
+    let taskTailCount = 0
+    let noProjectChecked = 0
+
+    const TOTAL_CASES = 2400
+    for (let seedCase = 0; seedCase < TOTAL_CASES; seedCase++) {
+      const isNoProject = seedCase % 4 === 3
+      const sortMode = sortModes[seedCase % sortModes.length]!
+      const projectPath = '/workspace/rand'
+      const shownBotIds = new Set<string>(botIds.filter(() => chance(0.5)))
+
+      const sessionsById: Record<string, SessionSummary> = {}
+      const rootIds: string[] = []
+      const allSessionIds: string[] = []
+      const rootCount = 4 + nextInt(12)
+      const highPinCase = chance(0.15)
+
+      for (let i = 0; i < rootCount; i++) {
+        const id = `r${i}`
+        const isBotWork = !isNoProject && chance(0.28)
+        const botId = isBotWork ? pick(botIds) : null
+        const visibility = isBotWork
+          ? pick(['project', 'bot_private', undefined] as const)
+          : undefined
+        const archivedAt = chance(0.12) ? 100 + nextInt(500) : null
+        let pinnedAt: number | null = null
+        let pinScope: SessionSummary['pinScope'] = undefined
+        if (!isBotWork && archivedAt === null) {
+          if (highPinCase ? chance(0.65) : chance(0.2)) {
+            pinnedAt = 10 + nextInt(500)
+            pinScope = chance(0.75) ? 'project' : pick(['global', 'sidebar'] as const)
+          }
+        }
+        const statusFields = randomStatus()
+        const createdAt = 1000 + nextInt(5000)
+        const updatedAt = createdAt + nextInt(5000)
+        sessionsById[id] = makeSession({
+          id,
+          projectPath: isNoProject ? `/scratch/s-${i}` : projectPath,
+          scratch: isNoProject,
+          title: pick(titles),
+          createdAt,
+          updatedAt,
+          archivedAt,
+          pinnedAt,
+          pinScope,
+          ...statusFields,
+          ...(isBotWork
+            ? {
+                origin: 'bot_work' as const,
+                bot: {
+                  botId: botId!,
+                  botName: `Bot ${botId}`,
+                  role: 'work' as const,
+                  ...(visibility !== undefined ? { visibility } : {}),
+                },
+              }
+            : {}),
+        })
+        rootIds.push(id)
+        allSessionIds.push(id)
+
+        // Optional child sessions and sub-agents (including nested children and archived nodes).
+        const childCount = chance(0.45) ? 1 + nextInt(3) : 0
+        let lastChildId = id
+        for (let c = 0; c < childCount; c++) {
+          const cid = `r${i}-c${c}`
+          const isSubagent = chance(0.4)
+          const parentId = c > 0 && chance(0.45) ? lastChildId : id
+          const childStatus = randomStatus()
+          sessionsById[cid] = makeSession({
+            id: cid,
+            projectPath: isNoProject ? `/scratch/s-${i}` : projectPath,
+            scratch: isNoProject,
+            parentId,
+            origin: isSubagent ? 'subagent' : 'user',
+            title: pick(titles),
+            createdAt: createdAt + 10 + c * 10,
+            updatedAt: createdAt + nextInt(6000),
+            archivedAt: chance(0.18) ? 200 + nextInt(500) : null,
+            ...childStatus,
+          })
+          lastChildId = cid
+          allSessionIds.push(cid)
+        }
+      }
+
+      const tasks: Record<string, TaskSummary> = {}
+      const stepIdsToCheck: string[] = []
+      if (!isNoProject) {
+        const taskCount = chance(0.65) ? 1 + nextInt(4) : 0
+        for (let t = 0; t < taskCount; t++) {
+          const tid = `t${t}`
+          const stepSessionId = `${tid}-step`
+          const status = pick(['running', 'running', 'done', 'cancelled'] as const)
+          const fromId = rootIds.length > 0 && chance(0.6) ? pick(rootIds) : undefined
+          const archivedAt = chance(0.12) ? 300 : null
+          const pinnedAt = archivedAt === null && chance(0.18) ? 50 + nextInt(400) : null
+          const pinScope =
+            pinnedAt !== null
+              ? chance(0.75)
+                ? ('project' as const)
+                : ('global' as const)
+              : undefined
+          const createdAt = 1000 + nextInt(5000)
+          const updatedAt = createdAt + nextInt(5000)
+          const endedAt = status === 'done' ? 50 + nextInt(700) : null
+          tasks[tid] = makeTask({
+            id: tid,
+            projectPath,
+            title: pick(titles) || tid,
+            status,
+            running: status === 'running' ? chance(0.45) : false,
+            needsYou: status === 'running' ? chance(0.35) : false,
+            createdAt,
+            updatedAt,
+            endedAt,
+            archivedAt,
+            pinnedAt,
+            pinScope,
+            ...(fromId ? { from: { sessionId: fromId } } : {}),
+            steps: [
+              {
+                id: 's1',
+                name: 'Step 1',
+                state: status === 'running' ? 'running' : 'done',
+                rounds: 1,
+                startedAt: createdAt,
+                endedAt,
+                sessionId: stepSessionId,
+                agentId: 'claude-code',
+              },
+            ],
+          })
+          if (chance(0.6)) {
+            sessionsById[stepSessionId] = makeSession({
+              id: stepSessionId,
+              projectPath,
+              origin: 'task',
+              task: { taskId: tid, stepId: 's1', roundId: 'r1' },
+              archivedAt: null,
+              createdAt,
+              updatedAt,
+            })
+          }
+          stepIdsToCheck.push(stepSessionId)
+        }
+      }
+
+      // Drafts may target roots, children, subagents, archived sessions, or task step sessions.
+      const draftedIds = new Set<string>()
+      for (const sid of [...allSessionIds, ...stepIdsToCheck]) {
+        if (chance(0.1)) draftedIds.add(sid)
+      }
+
+      const candidateOrderIds = [
+        ...rootIds,
+        ...Object.keys(tasks),
+        ...botIds.map((b) => botWorkGroupKey(b, projectPath)),
+      ]
+      const sessionOrder =
+        sortMode === 'custom' ? shuffle(candidateOrderIds).filter(() => chance(0.75)) : undefined
+
+      const project = makeProject({
+        path: projectPath,
+        sessionSort: sortMode,
+        ...(sessionOrder ? { sessionOrder } : {}),
+      })
+      const noProject: NoProject = {
+        pinnedAt: null,
+        sessionSort: sortMode,
+        ...(sessionOrder ? { sessionOrder } : {}),
+      }
+      const projects = isNoProject ? [] : [project]
+      const noProjects = isNoProject ? { '': noProject } : undefined
+
+      // Oracle: compute visible rows when nothing is open using the real sidebar list functions.
+      const listedNodes = isNoProject
+        ? buildSessionTree(
+            sessionsById,
+            Object.values(sessionsById),
+            (s) => listedOrigin(s) && s.scratch,
+            (s) => !isGloballyPinned(s) && !s.archivedAt,
+          ).sort(byLatestSessionNode)
+        : buildSessionTree(
+            sessionsById,
+            Object.values(sessionsById),
+            (s) =>
+              projectListedSession(s, shownBotIds) &&
+              !s.scratch &&
+              sessionBelongsToProject(s, project, projects),
+            (s) => !isGloballyPinned(s) && !s.archivedAt,
+          ).sort(byLatestSessionNode)
+      const listedTasks = isNoProject
+        ? []
+        : Object.values(tasks).filter(
+            (task) =>
+              task.archivedAt == null &&
+              !isGloballyPinned(task) &&
+              pathBelongsToProject(task.projectPath, project, projects) &&
+              !workflowInHistory(task, task.from ? sessionsById[task.from.sessionId] : undefined),
+          )
+      const ordered = orderSidebarGroupRows({
+        nodes: listedNodes,
+        tasks: listedTasks,
+        mode: sortMode,
+        customOrder: sessionOrder,
+        unlistedPlacement: 'top',
+        projectKey: isNoProject ? undefined : project.path,
+        draftedIds,
+      })
+      const limited = limitSidebarRows(
+        ordered,
+        false,
+        (row) => rowInSight(row, null, draftedIds),
+        SIDEBAR_ROWS_SHOWN,
+      )
+      const orderedIndexById = new Map(ordered.map((row, idx) => [row.id, idx]))
+      const visibleRowIds = new Set(limited.rows.map((row) => row.id))
+      const rowIdBySession = new Map<string, string>()
+      for (const row of ordered) {
+        if (row.kind === 'session') {
+          rowIdBySession.set(row.node.summary.id, row.id)
+          for (const child of row.node.children) rowIdBySession.set(child.summary.id, row.id)
+        } else if (row.kind === 'bot-work') {
+          for (const node of row.nodes) {
+            rowIdBySession.set(node.summary.id, row.id)
+            for (const child of node.children) rowIdBySession.set(child.summary.id, row.id)
+          }
+        } else {
+          for (const stepSessionId of allTaskStepSessionIds(row.task)) {
+            rowIdBySession.set(stepSessionId, row.id)
+          }
+        }
+      }
+
+      const expectedGroupKey = isNoProject ? noProjectGroupKey(null) : project.path
+      for (const targetId of [...allSessionIds, ...stepIdsToCheck]) {
+        const plan = computeSessionRevealPlan({
+          sessionId: targetId,
+          sessionsById,
+          projects,
+          tasks,
+          noProjects,
+          draftedIds,
+          shownBotIds,
+        })
+        if (!plan.ok) continue
+        // Globally pinned items live in Pinned, never truncated by project/No-project row limit.
+        if (plan.expandCollapsedKeys.includes(SIDEBAR_PINNED_GROUP)) {
+          expect(plan.showAllRowsKey).toBeNull()
+          continue
+        }
+
+        const topRowId = rowIdBySession.get(plan.targetSessionId)
+        const expectedTruncated = topRowId !== undefined && !visibleRowIds.has(topRowId)
+        expect(plan.showAllRowsKey, `case=${seedCase} sort=${sortMode} target=${targetId}`).toBe(
+          expectedTruncated ? expectedGroupKey : null,
+        )
+
+        checkedRows++
+        if (isNoProject) noProjectChecked++
+        if (topRowId !== undefined && (orderedIndexById.get(topRowId) ?? 0) >= SIDEBAR_ROWS_SHOWN) {
+          if (expectedTruncated) foldedTailCount++
+          else inSightTailCount++
+          if (topRowId.startsWith('bot-work:')) botWorkTailCount++
+          if (topRowId.startsWith('t')) taskTailCount++
+        }
+      }
+    }
+
+    expect(checkedRows).toBeGreaterThan(10_000)
+    expect(inSightTailCount).toBeGreaterThan(1000)
+    expect(foldedTailCount).toBeGreaterThan(1000)
+    expect(botWorkTailCount).toBeGreaterThan(100)
+    expect(taskTailCount).toBeGreaterThan(100)
+    expect(noProjectChecked).toBeGreaterThan(2000)
   })
 })

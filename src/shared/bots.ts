@@ -7,7 +7,7 @@ import type { SessionSummary } from './agent-host'
 import { isProvisionalLimitWait } from './at-limit'
 import type { MemoryAction } from './memory'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
-import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
+import { harnessOf, isAgentId, isExternalAgent, isFullAccessMode, type AgentId } from './agents'
 import type { SheetResults } from './artifact-sheet'
 import type { ArtifactExportFormat } from './artifact-types'
 import {
@@ -2345,6 +2345,20 @@ export function normalizeBotChats(
   })
 }
 
+export interface BotWorkModel {
+  agentId: AgentId
+  model: string | null
+  effort: string | null
+}
+
+export function isBotWorkModel(value: unknown): value is BotWorkModel {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  const option = (s: unknown) =>
+    s === null || (typeof s === 'string' && !!s.trim() && s.length <= 200)
+  return isAgentId(o.agentId) && !isExternalAgent(o.agentId) && option(o.model) && option(o.effort)
+}
+
 /** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
 export interface Bot extends BotToolFields, BotTemplateFields {
   id: string
@@ -2355,6 +2369,8 @@ export interface Bot extends BotToolFields, BotTemplateFields {
   /** The description was emptied on purpose, so a new role does not fill it. */
   descriptionCleared?: true
   avatar: BotAvatar
+  /** Absent to follow the conversation dispatching the work. */
+  work?: BotWorkModel
   /** Harness / Agent driving the Bot's isolated main conversation. */
   agentId: AgentId
   /** The account at another service whose assistant answers instead of an agent. */
@@ -2548,6 +2564,7 @@ export interface BotChannelReplyWait {
 
 /** Payload for creating a new Bot. */
 export interface BotDraft extends BotToolFields, BotTemplateFields {
+  work?: BotWorkModel
   name: string
   handle?: string
   description?: string
@@ -2586,6 +2603,8 @@ export interface BotUpdateParams {
 
 /** Partial update payload for an existing Bot. */
 export interface BotChanges {
+  /** Null returns to following the dispatching conversation. */
+  work?: BotWorkModel | null
   /** What it carries of its own, changed item by item. */
   toolsEdit?: BotToolsEdit
   /** Whether it also takes what is installed on the computer for all sessions. */
@@ -3620,6 +3639,7 @@ export type BotRemoteCall =
       sheet?: number
       results?: SheetResults
     }
+  | { kind: 'session_spend'; hostId: string; sessionIds: string[]; from: number; to: number }
   | { kind: 'read_work_requests'; hostId: string; sessionId: string }
   | {
       kind: 'respond_permission'

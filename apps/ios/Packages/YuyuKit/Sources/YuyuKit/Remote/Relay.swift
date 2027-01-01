@@ -540,6 +540,43 @@ public struct HostRelay: Codable, Hashable, Sendable {
     !officialURLs(main: main, officialOrigins: officialOrigins).isEmpty
   }
 
+  /// Whether this relay record names at least one usable cloud or self-hosted relay.
+  public func hasUsableRelay(main: String = Relay.main, officialOrigins: Set<String> = []) -> Bool {
+    if !ownEndpoints(main: main, officialOrigins: officialOrigins).isEmpty { return true }
+    if let groups { return !groups.isEmpty }
+    // A legacy record without `groups` still reaches the official/community relay (even with empty
+    // `urls` from a pairing link) unless it was own-only without a URL.
+    return !isOwn(main: main, officialOrigins: officialOrigins) || !urls.isEmpty
+  }
+
+  /// Whether a computer's stored record has no usable relay (direct addresses only) and the
+  /// computer is currently unreachable without a more specific closing or relay reason.
+  public static func isDirectOnlyUnreachable(
+    hasKnownRecord: Bool,
+    hasRemoteChannel: Bool,
+    state: ConnectionState,
+    reach: HostReach?,
+    closing: ClosingReason?,
+    wasRemoved: Bool,
+    isRestartingForUpdate: Bool,
+    directAddressCount: Int,
+    hostRelay: HostRelay?,
+    fallbackOwnRelay: String? = nil,
+    main: String = Relay.main,
+    officialOrigins: Set<String> = []
+  ) -> Bool {
+    guard hasKnownRecord, hasRemoteChannel, !wasRemoved, !isRestartingForUpdate, closing == nil else {
+      return false
+    }
+    guard state == .unreachable, directAddressCount > 0 else { return false }
+    if case .missed(.some) = reach { return false }
+    if let hostRelay {
+      return !hostRelay.hasUsableRelay(main: main, officialOrigins: officialOrigins)
+    }
+    if let fallbackOwnRelay, !fallbackOwnRelay.isEmpty { return false }
+    return true
+  }
+
   /// Whether `text` is a certificate pin: 32 bytes in base64url without padding.
   static func isPin(_ text: String) -> Bool {
     Data(base64URL: text)?.count == 32

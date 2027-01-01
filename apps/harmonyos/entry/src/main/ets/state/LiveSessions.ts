@@ -2565,6 +2565,24 @@ function appendOutput(entry: WireObject, delta: string): WireObject {
   return { ...entry, content };
 }
 
+function sameWireObject(a: WireObject, b: WireObject): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let i = 0; i < aKeys.length; i++) {
+    const key = aKeys[i];
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function findEntryIndexFromEnd(entries: WireObject[], id: string): number {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].id === id) return i;
+  }
+  return -1;
+}
+
 function applyBatch(current: WireThread, batch: WireObject): WireThread {
   const seq = sequence(batch.seq);
   if (seq <= current.seq) return current;
@@ -2585,12 +2603,12 @@ function applyBatch(current: WireThread, batch: WireObject): WireThread {
     } else if (patch.op === 'entry.add') {
       const entry = object(patch.entry);
       const id = identifier(entry.id);
-      const index = entries.findIndex((candidate: WireObject): boolean => candidate.id === id);
+      const index = findEntryIndexFromEnd(entries, id);
       if (index < 0) entries.push(entry);
       else entries[index] = entry;
     } else {
       const id = identifier(patch.id);
-      const index = entries.findIndex((entry: WireObject): boolean => entry.id === id);
+      const index = findEntryIndexFromEnd(entries, id);
       if (patch.op === 'thread.truncate') {
         if (index < 0) throw new Error('Truncation entry is outside the loaded thread');
         entries = entries.slice(0, index);
@@ -6901,8 +6919,11 @@ export class LiveSessions {
     const merged: WireObject = { ...known, ...raw.session, ...later };
     // Only a summary carries the user's name, including a rename received during an open.
     if (later?.title === undefined && known?.title !== undefined) merged.title = known.title;
-    const summary = this.mapSummary(merged);
     this.threads.set(sessionId, raw);
+    if (later === undefined && known !== undefined && sameWireObject(known, merged)) {
+      return { thread };
+    }
+    const summary = this.mapSummary(merged);
     this.summaries.set(sessionId, merged);
     const lists = this.partitionedLists();
     return {

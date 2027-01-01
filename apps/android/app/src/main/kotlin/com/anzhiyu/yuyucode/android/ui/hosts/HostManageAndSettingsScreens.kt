@@ -10117,6 +10117,30 @@ private fun HostSettingsHostContent(
                                     }
                                 }
                             }
+
+                            // Independent Bot main chat idle compaction (shown only when host sends a boolean).
+                            idle.compactBotMain?.let { compactBotMainOn ->
+                                Spacer(Modifier.height(12.dp))
+                                HostCardDivider(startIndent = 0.dp)
+                                Spacer(Modifier.height(12.dp))
+                                HostSwitchRow(
+                                    title = YuyuStrings.t("Compact Bot main chat while idle"),
+                                    subtitle = YuyuStrings.t(
+                                        "Compacts once before the prompt cache expires so the next message uses less quota. Claude Code only.",
+                                    ),
+                                    checked = compactBotMainOn,
+                                    enabled = isOnline,
+                                    onCheckedChange = { on ->
+                                        savePatch(
+                                            key = "idleSessions.compactBotMain",
+                                            patch = HostSettingsPatch().idleCompactBotMain(on),
+                                            optimistic = { cur ->
+                                                cur.copy(idleSessions = cur.idleSessions?.copy(compactBotMain = on))
+                                            },
+                                        )
+                                    },
+                                )
+                            }
                         }
 
                         // The plan use that pauses the computer's routines, which is changed there.

@@ -353,4 +353,66 @@ struct AppActionBoundaryTests {
     #expect(readOnlyBar.contains("botId: bot.id, chatId: chatId"))
     #expect(!readOnlyBar.contains("if let homeHost, let botId = botRef?.botId"))
   }
+
+  @Test func homeUnreachableNoticeShowsDirectOnlyShortHintWithoutSqueezingRetry() throws {
+    let notice = try source(
+      "Home/HomeRowParts", from: "struct HomeNotice: View {", to: "struct HomeMissedComputer: View {")
+    #expect(notice.contains("var subtitle: Text?"))
+    #expect(notice.contains(".lineLimit(nil)"))
+    #expect(notice.contains(".fixedSize(horizontal: false, vertical: true)"))
+    #expect(notice.contains(".fixedSize(horizontal: true, vertical: false)"))
+
+    let missed = try source(
+      "Home/HomeRowParts", from: "struct HomeMissedComputer: View {", to: "struct ListGapNotice: View {")
+    #expect(missed.contains("subtitle: host.directOnlyUnreachableShortHint.map { Text(verbatim: $0) }"))
+
+    let homeFailed = try source("Home/HomeView", from: "if group.host.signal == .failed {", to: "if unfolded {")
+    #expect(homeFailed.contains("subtitle: group.host.directOnlyUnreachableShortHint.map { Text(verbatim: $0) }"))
+
+    let homeFiltered = try source(
+      "Home/HomeView", from: "} else if let filtered, filtered.isOffline, opening != .missed {",
+      to: "let queuedOfflineShares")
+    #expect(homeFiltered.contains("subtitle: filtered.directOnlyUnreachableShortHint.map { Text(verbatim: $0) }"))
+  }
+
+  @Test func computerAndRelayPagesUseDirectOnlyLongHintWhileNoticeStaysShort() throws {
+    let model = try source(
+      "App/HostModel", from: "var isDirectOnlyUnreachable: Bool {", to: "var ownRelayName: String? {")
+    #expect(model.contains("HostRelay.isDirectOnlyUnreachable("))
+    #expect(model.contains("hasKnownRecord: hasKnownHostRecord"))
+    #expect(model.contains("UIDevice.current.userInterfaceIdiom == .pad"))
+    #expect(model.contains("directOnlyUnreachableShortHint ?? String(localized: \"Can't reach this computer\")"))
+
+    let awayCard = try source(
+      "Hosts/ComputerPage", from: "private struct ComputerAwayCard: View {", to: "var offlineWords: String {")
+    #expect(awayCard.contains("host.directOnlyUnreachableLongHint"))
+
+    let connectionPage = try source(
+      "Network/ConnectionPage", from: "private var route: some View {", to: "private func fact(")
+    #expect(connectionPage.contains("if let hint = host.directOnlyUnreachableLongHint {"))
+
+    let relaySummary = try source(
+      "Settings/RelayView", from: "private func hostRouteSummary(", to: "private func sees(")
+    #expect(
+      relaySummary.contains(
+        "return (host.directOnlyUnreachableLongHint ?? host.notice, Text(\"Offline\"), .neutral)"))
+
+    let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let catalogData = try Data(contentsOf: root.appendingPathComponent("YuyuCode/Resources/Yuyu.xcstrings"))
+    let catalog = try #require(try JSONSerialization.jsonObject(with: catalogData) as? [String: Any])
+    let strings = try #require(catalog["strings"] as? [String: Any])
+    for key in [
+      "Its relay is off, so your phone needs to be on the same Wi-Fi.",
+      "Its relay is off, so this device needs to be on the same Wi-Fi.",
+      "Its relay is off, so your phone needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.",
+      "Its relay is off, so this device needs to be on the same Wi-Fi. If it already is, check that the computer’s firewall allows Yuyu Code.",
+    ] {
+      let entry = try #require(strings[key] as? [String: Any], "Missing key \(key)")
+      let locs = try #require(entry["localizations"] as? [String: Any])
+      let zh = try #require((locs["zh-Hans"] as? [String: Any])?["stringUnit"] as? [String: Any])
+      #expect((zh["value"] as? String)?.isEmpty == false)
+    }
+  }
 }

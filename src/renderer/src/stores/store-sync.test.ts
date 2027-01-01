@@ -62,6 +62,8 @@ function mockRawBotId(botId: string): string {
   return cur
 }
 
+const SELF_ID_ON_REMOTE = 'f'.repeat(32)
+
 function mockHostOfBotKey(botId: string): string | null {
   if (!botId.startsWith(BOT_HOST_PREFIX)) return null
   const sep = botId.indexOf(':', BOT_HOST_PREFIX.length)
@@ -96,6 +98,8 @@ vi.mock('@renderer/components/ui/toast', () => ({
 
 vi.mock('@renderer/lib/host', async () => ({
   rawSessionId: (await import('@shared/session-keys')).rawSessionId,
+  resolveBotHomeHost: (home: string | null, recorded?: string | null) =>
+    home && recorded === SELF_ID_ON_REMOTE ? null : (recorded ?? home),
   resolveRecordTargetHost: (await import('@renderer/lib/host-session-routing'))
     .resolveRecordTargetHost,
   host: (method: string, params?: unknown) => hostMock(method, params),
@@ -19669,7 +19673,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
   describe('synced Bots remote work-request hostId forwarding (#7553)', () => {
     const HOST_A = 'a'.repeat(32)
     const HOST_B = 'b'.repeat(32)
-    const SELF_ID_ON_REMOTE = 'f'.repeat(32)
     const SHARED_BOT_ID = 'bot-synced-7553'
     const PEER_BOT_ID = 'bot-peer-7553'
 
