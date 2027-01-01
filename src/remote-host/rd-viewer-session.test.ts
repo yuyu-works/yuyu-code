@@ -2104,7 +2104,7 @@ describe('moving a picture from a relay to a better way', () => {
   })
   /** What a viewer's host read of the pointer, and what ends its turn on a target. */
   const pointed = (viewer: { read: RemoteDesktopViewerToHostControl[] }) =>
-    viewer.read.flatMap((m) => {
+    viewer.read.flatMap((m): (string | number)[] => {
       if (m.type === 'input.releaseAll' || m.type === 'session.selectDisplay') return [m.type]
       if (m.type !== 'input') return []
       if (m.event.kind === 'mouseMove') return [m.event.x]
