@@ -48,6 +48,7 @@ import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
+import com.anzhiyu.yuyucode.kit.model.NewSessionMode
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import com.anzhiyu.yuyucode.kit.model.PluginMentionRef
 import com.anzhiyu.yuyucode.kit.model.PreparedInfo
@@ -948,6 +949,7 @@ class NewSessionLogicTest {
         selectedAgent: AgentStatus,
         draft: String = "Ship it",
         projectPath: String? = "/work/repo",
+        initialMode: NewSessionMode? = null,
     ): NewSessionFormState = NewSessionFormState(
         initialHostId = hostId,
         initialProjectPath = projectPath,
@@ -957,6 +959,7 @@ class NewSessionLogicTest {
         initialDraft = draft,
         initialPluginMentions = emptyList(),
         initialDocuments = emptyList(),
+        initialMode = initialMode,
     )
 
     @Test
@@ -1379,6 +1382,261 @@ class NewSessionLogicTest {
 
     @Test
     fun noManualPermissionDoesNotRequireAMode() = checkPermissionAtCreate(manual = false, missing = true)
+
+    @Test
+    fun draftPermissionBeforeRestoreBlocksRepeatSendsUntilRepicked() = runBlocking {
+        val codex = agent("codex", "Work")
+        val full = ConfigValue.Text("danger-full-access")
+        val read = ConfigValue.Text("read-only")
+        val fullOnly = ConfigOption(
+            id = "mode", name = "Permissions", type = "select", category = ConfigOption.Category.MODE,
+            value = full, choices = listOf(ConfigOption.Choice(full.value, "Full access")),
+        )
+        val rig = submitHostRig(listOf(codex))
+        val host = rig.host
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = NewSessionPreparedSessionController(scope)
+        val files = NewSessionAttachmentsController(scope, SubmitTestAttachmentStorage(), Dispatchers.Unconfined)
+        val form = newForm(
+            hostId = host.id,
+            selectedAgent = codex,
+            draft = "Check before restore",
+            initialMode = NewSessionMode(host.id, codex.id, "mode", read),
+        )
+        suspend fun send() {
+            submitNewSession(
+                scope = this, host = host, selectedAgent = codex, isOnline = true, form = form,
+                inWorktree = false, selectedWorkflow = null, customFullBranch = null, branchError = null,
+                preparedController = controller, attachmentsController = files,
+                verifyFullAccess = true, onSent = {}, onNavigate = {},
+            )
+            coroutineContext.job.children.toList().joinAll()
+            assertFalse(form.submitting)
+        }
+        try {
+            rig.channel.handle("sessions.prepare") {
+                YuyuJson.encodeToJsonElement(
+                    SessionSummary(
+                        id = "prep-full-only",
+                        agentId = codex.id,
+                        projectPath = "/work/repo",
+                        title = "",
+                        status = SessionStatus.READY,
+                        prepared = PreparedInfo(config = listOf(fullOnly), openedAt = 1_000.0),
+                    ),
+                )
+            }
+            rig.loadInitial()
+            controller.syncTarget(
+                host, codex.id, form.effectiveProjectPath, true, host.state.value.connectionEpoch,
+                codex.sessionLoginId(), form.accountChoice, host.state.value.settingsReadFinished,
+            )
+
+            // First and second send without restoring or repicking stay blocked.
+            repeat(2) {
+                send()
+                assertTrue(rig.createCalls.isEmpty())
+                assertTrue(form.modeNeedsChoice(fullOnly))
+                assertNull(form.confirmedModeValue(fullOnly))
+                assertEquals("The permission mode you chose is unavailable. Choose again.", form.errorText)
+            }
+
+            // Picking by hand clears the block and lets the next send create the session.
+            assertTrue(form.selectMode(host.state.value, codex, "mode", full))
+            assertFalse(form.modeNeedsChoice(fullOnly))
+            assertEquals(full.value, form.confirmedModeValue(fullOnly))
+            controller.pickOption(host, codex.id, "mode", full)
+            controller.awaitSettled()
+            send()
+            assertEquals(1, rig.createCalls.size)
+            assertEquals(full.value, rig.createCalls.single().getValue("options").jsonObject.str("mode"))
+        } finally {
+            controller.dispose()
+            scope.cancel()
+            rig.stop()
+        }
+    }
+
+    @Test
+    fun draftFullAccessBeforeRestoreBlocksOnlyWhenVerifyFullAccessIsEnabled() = runBlocking {
+        val codex = agent("codex", "Work")
+        val full = ConfigValue.Text("danger-full-access")
+        val fullDefault = ConfigOption(
+            id = "mode", name = "Permissions", type = "select", category = ConfigOption.Category.MODE,
+            value = full, choices = listOf(
+                ConfigOption.Choice("read-only", "Read only"),
+                ConfigOption.Choice(full.value, "Full access"),
+            ),
+        )
+        val rig = submitHostRig(listOf(codex))
+        val host = rig.host
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = NewSessionPreparedSessionController(scope)
+        val files = NewSessionAttachmentsController(scope, SubmitTestAttachmentStorage(), Dispatchers.Unconfined)
+        try {
+            rig.channel.handle("sessions.prepare") {
+                YuyuJson.encodeToJsonElement(
+                    SessionSummary(
+                        id = "prep-full-default",
+                        agentId = codex.id,
+                        projectPath = "/work/repo",
+                        title = "",
+                        status = SessionStatus.READY,
+                        prepared = PreparedInfo(config = listOf(fullDefault), openedAt = 1_000.0),
+                    ),
+                )
+            }
+            rig.loadInitial()
+
+            val verifiedForm = newForm(
+                hostId = host.id,
+                selectedAgent = codex,
+                draft = "Needs verification",
+                initialMode = NewSessionMode(host.id, codex.id, "mode", full),
+            )
+            controller.syncTarget(
+                host, codex.id, verifiedForm.effectiveProjectPath, true, host.state.value.connectionEpoch,
+                codex.sessionLoginId(), verifiedForm.accountChoice, host.state.value.settingsReadFinished,
+            )
+            repeat(2) {
+                submitNewSession(
+                    scope = this, host = host, selectedAgent = codex, isOnline = true, form = verifiedForm,
+                    inWorktree = false, selectedWorkflow = null, customFullBranch = null, branchError = null,
+                    preparedController = controller, attachmentsController = files,
+                    verifyFullAccess = true, onSent = {}, onNavigate = {},
+                )
+                coroutineContext.job.children.toList().joinAll()
+                assertFalse(verifiedForm.submitting)
+                assertTrue(rig.createCalls.isEmpty())
+                assertTrue(verifiedForm.modeNeedsChoice(fullDefault))
+                assertNull(verifiedForm.confirmedModeValue(fullDefault))
+            }
+
+            val unverifiedForm = newForm(
+                hostId = host.id,
+                selectedAgent = codex,
+                draft = "Allowed without verification",
+                initialMode = NewSessionMode(host.id, codex.id, "mode", full),
+            )
+            submitNewSession(
+                scope = this, host = host, selectedAgent = codex, isOnline = true, form = unverifiedForm,
+                inWorktree = false, selectedWorkflow = null, customFullBranch = null, branchError = null,
+                preparedController = controller, attachmentsController = files,
+                verifyFullAccess = false, onSent = {}, onNavigate = {},
+            )
+            coroutineContext.job.children.toList().joinAll()
+            assertFalse(unverifiedForm.submitting)
+            assertEquals(1, rig.createCalls.size)
+            assertEquals(full.value, rig.createCalls.single().getValue("options").jsonObject.str("mode"))
+        } finally {
+            controller.dispose()
+            scope.cancel()
+            rig.stop()
+        }
+    }
+
+    @Test
+    fun draftPermissionFromAnotherHostDoesNotBlockAndMissingHostModeWarnsOnce() = runBlocking {
+        val codex = agent("codex", "Work")
+        val full = ConfigValue.Text("danger-full-access")
+        val read = ConfigValue.Text("read-only")
+        val fullDefault = ConfigOption(
+            id = "mode", name = "Permissions", type = "select", category = ConfigOption.Category.MODE,
+            value = full, choices = listOf(ConfigOption.Choice(full.value, "Full access")),
+        )
+
+        // 1. Draft permission belongs to another hostId -> not blocked, uses this host's default.
+        run {
+            val rig = submitHostRig(listOf(codex))
+            val host = rig.host
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            val controller = NewSessionPreparedSessionController(scope)
+            val files = NewSessionAttachmentsController(scope, SubmitTestAttachmentStorage(), Dispatchers.Unconfined)
+            try {
+                rig.channel.handle("sessions.prepare") {
+                    YuyuJson.encodeToJsonElement(
+                        SessionSummary(
+                            id = "prep-other-host",
+                            agentId = codex.id,
+                            projectPath = "/work/repo",
+                            title = "",
+                            status = SessionStatus.READY,
+                            prepared = PreparedInfo(config = listOf(fullDefault), openedAt = 1_000.0),
+                        ),
+                    )
+                }
+                rig.loadInitial()
+                val otherHostForm = newForm(
+                    hostId = host.id,
+                    selectedAgent = codex,
+                    draft = "Other host draft",
+                    initialMode = NewSessionMode("other-host", codex.id, "mode", read),
+                )
+                controller.syncTarget(
+                    host, codex.id, otherHostForm.effectiveProjectPath, true, host.state.value.connectionEpoch,
+                    codex.sessionLoginId(), otherHostForm.accountChoice, host.state.value.settingsReadFinished,
+                )
+                submitNewSession(
+                    scope = this, host = host, selectedAgent = codex, isOnline = true, form = otherHostForm,
+                    inWorktree = false, selectedWorkflow = null, customFullBranch = null, branchError = null,
+                    preparedController = controller, attachmentsController = files,
+                    verifyFullAccess = true, onSent = {}, onNavigate = {},
+                )
+                coroutineContext.job.children.toList().joinAll()
+                assertFalse(otherHostForm.submitting)
+                assertEquals(1, rig.createCalls.size)
+                assertEquals(full.value, rig.createCalls.single().getValue("options").jsonObject.str("mode"))
+            } finally {
+                controller.dispose()
+                scope.cancel()
+                rig.stop()
+            }
+        }
+
+        // 2. Computer offers no permission option at all -> warns once, second send goes through.
+        run {
+            val rig = submitHostRig(listOf(codex))
+            val host = rig.host
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            val controller = NewSessionPreparedSessionController(scope)
+            val files = NewSessionAttachmentsController(scope, SubmitTestAttachmentStorage(), Dispatchers.Unconfined)
+            try {
+                rig.loadInitial()
+                val noModeForm = newForm(
+                    hostId = host.id,
+                    selectedAgent = codex,
+                    draft = "No mode offered",
+                    initialMode = NewSessionMode(host.id, codex.id, "mode", read),
+                )
+                controller.syncTarget(
+                    host, codex.id, noModeForm.effectiveProjectPath, true, host.state.value.connectionEpoch,
+                    codex.sessionLoginId(), noModeForm.accountChoice, host.state.value.settingsReadFinished,
+                )
+                suspend fun send() {
+                    submitNewSession(
+                        scope = this, host = host, selectedAgent = codex, isOnline = true, form = noModeForm,
+                        inWorktree = false, selectedWorkflow = null, customFullBranch = null, branchError = null,
+                        preparedController = controller, attachmentsController = files,
+                        verifyFullAccess = true, onSent = {}, onNavigate = {},
+                    )
+                    coroutineContext.job.children.toList().joinAll()
+                    assertFalse(noModeForm.submitting)
+                }
+
+                send()
+                assertTrue(rig.createCalls.isEmpty())
+                assertEquals("The permission mode you chose is unavailable. Choose again.", noModeForm.errorText)
+                assertNull(noModeForm.draftMode())
+
+                send()
+                assertEquals(1, rig.createCalls.size)
+            } finally {
+                controller.dispose()
+                scope.cancel()
+                rig.stop()
+            }
+        }
+    }
 
     private fun checkPermissionAtCreate(
         manual: Boolean = true,

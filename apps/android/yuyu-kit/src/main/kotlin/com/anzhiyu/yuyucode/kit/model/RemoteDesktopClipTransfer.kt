@@ -22,6 +22,8 @@ internal class RemoteDesktopClipTransfer(
     private val active: () -> Boolean,
     private val say: (Notice) -> Unit,
     private val progress: (Int?) -> Unit,
+    /** An image from there did not get here, where the copy with this stamp still is. */
+    private val missed: (Long) -> Unit,
     private val shared: (Long?) -> Unit,
 ) {
     private class Item(val id: Long, val stamp: Long?) {
@@ -246,6 +248,8 @@ internal class RemoteDesktopClipTransfer(
             false
         }
         if (!current(link, turn)) return
+        // Some systems drop a write without a word.
+        if (phone.revision == revision) revision.timestamp?.let(missed)
         if (written) clear() else cancel()
     }
 

@@ -8,8 +8,11 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.CRC32
+import java.util.zip.Deflater
 
 class RemoteDesktopMediaSessionTest {
     private val incoming = Channel<MuxIncomingRequest>(Channel.UNLIMITED)
@@ -37,6 +40,7 @@ class RemoteDesktopMediaSessionTest {
     private fun exercise(
         feature: Boolean = true, metered: Boolean = true, quality: RemoteDesktopQuality? = RemoteDesktopQuality.AUTO,
         codec: String = "h264", rate: Boolean = true, images: Boolean = false,
+        cursorImages: Boolean = false,
         route: DataLaneRouteKind = DataLaneRouteKind.P2P,
         block: suspend () -> Unit,
     ): Unit = runBlocking {
@@ -68,6 +72,7 @@ class RemoteDesktopMediaSessionTest {
                     "clipboard" to images, "capabilities" to JsonArray(buildList {
                         if (rate) add(JsonPrimitive("video.rate"))
                         if (images) add(JsonPrimitive("clipboard.image"))
+                        if (cursorImages) add(JsonPrimitive(REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY))
                     })
                 )))
                 assertTrue(session.events.receive() is RemoteDesktopBinaryInbound.Control)
@@ -240,6 +245,120 @@ class RemoteDesktopMediaSessionTest {
         copy(3)
         copy(4)
         assertEquals(0.5, position())
+    }
+
+    @Test fun reliableCursorWithSameSequenceStillArrivesAfterFastLaneDropsUnknownImage() = exercise(cursorImages = true) {
+        switch()
+        fun validPngBase64(): String {
+            val width = 4
+            val height = 4
+            val raw = ByteArray(height * (1 + width * 4))
+            val deflater = Deflater()
+            deflater.setInput(raw)
+            deflater.finish()
+            val idat = ByteArrayOutputStream()
+            val buf = ByteArray(128)
+            while (!deflater.finished()) {
+                val n = deflater.deflate(buf)
+                if (n > 0) idat.write(buf, 0, n)
+            }
+            deflater.end()
+            fun chunk(type: String, data: ByteArray): ByteArray {
+                val typeBytes = type.toByteArray(Charsets.US_ASCII)
+                val crc = CRC32().apply {
+                    update(typeBytes)
+                    update(data)
+                }
+                return ByteArray(12 + data.size).apply {
+                    RemoteDesktopBinaryCodec.writeUInt32BE(this, 0, data.size.toUInt())
+                    typeBytes.copyInto(this, destinationOffset = 4)
+                    data.copyInto(this, destinationOffset = 8)
+                    RemoteDesktopBinaryCodec.writeUInt32BE(this, 8 + data.size, crc.value.toUInt())
+                }
+            }
+            val ihdr = ByteArray(13).apply {
+                RemoteDesktopBinaryCodec.writeUInt32BE(this, 0, width.toUInt())
+                RemoteDesktopBinaryCodec.writeUInt32BE(this, 4, height.toUInt())
+                this[8] = 8
+                this[9] = 6
+            }
+            val png = ByteArrayOutputStream().apply {
+                write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+                write(chunk("IHDR", ihdr))
+                write(chunk("IDAT", idat.toByteArray()))
+                write(chunk("IEND", ByteArray(0)))
+            }.toByteArray()
+            return Base64.getEncoder().encodeToString(png)
+        }
+        fun state(n: Int, image: String, shape: String = "arrow") = jsonObj(
+            "type" to "cursor.state", "shape" to shape, "x" to n * 0.25,
+            "y" to 0.5, "visible" to true, "n" to n, "image" to image,
+        )
+        fun copy(n: Int, image: String, shape: String = "arrow") {
+            val header = ByteArray(12)
+            header[0] = 0x80.toByte()
+            header[1] = 96
+            events.packet(header + byteArrayOf(4) + state(n, image, shape).toString().encodeToByteArray())
+        }
+
+        val idA = "0123456789abcdef"
+        val idB = "fedcba9876543210"
+        val png = validPngBase64()
+
+        // 1) Fast lane drops n=1 because idA is unknown; reliable control with same n=1 still arrives.
+        copy(1, idA, "ibeam")
+        assertNull(withTimeoutOrNull(80) { session.events.receive() })
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(state(1, idA, "ibeam")))
+        val first = (session.events.receive() as RemoteDesktopBinaryInbound.Control).message
+            as RemoteDesktopHostToViewerControl.CursorState
+        assertEquals(0.25, first.cursor.x)
+        assertEquals("ibeam", first.cursor.shape)
+        assertEquals(idA, first.cursor.image)
+
+        // 2) Fast lane drops n=2 because idB is unknown; reliable cursor.image + cursor.state with same n=2 both arrive.
+        copy(2, idB, "crosshair")
+        assertNull(withTimeoutOrNull(80) { session.events.receive() })
+        control.write(
+            RemoteDesktopBinaryCodec.encodeControlMessage(
+                jsonObj(
+                    "type" to "cursor.image", "id" to idB, "width" to 4, "height" to 4,
+                    "hotX" to 1, "hotY" to 2, "png" to png,
+                ),
+            ),
+        )
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(state(2, idB, "crosshair")))
+        val imageMsg = (session.events.receive() as RemoteDesktopBinaryInbound.Control).message
+            as RemoteDesktopHostToViewerControl.CursorImage
+        val second = (session.events.receive() as RemoteDesktopBinaryInbound.Control).message
+            as RemoteDesktopHostToViewerControl.CursorState
+        assertEquals(idB, imageMsg.image.id)
+        assertEquals(0.5, second.cursor.x)
+        assertEquals("crosshair", second.cursor.shape)
+        assertEquals(idB, second.cursor.image)
+
+        // Verify the delivered image + cursor state resolve in the cache for drawing.
+        val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val cache = RemoteDesktopCursorImageCache(
+                scope = cacheScope,
+                decodeDispatcher = Dispatchers.Unconfined,
+                decode = { "decoded:${it.id}" },
+            )
+            cache.ready(session.viewerId, listOf(REMOTE_DESKTOP_CURSOR_IMAGE_CAPABILITY))
+            requireNotNull(cache.add(imageMsg.image)).join()
+            assertNull(cache.picture(first.cursor))
+            assertEquals("decoded:$idB", cache.picture(second.cursor))
+        } finally {
+            cacheScope.cancel()
+        }
+
+        // Duplicate fast-lane copy with n=2 is ignored; n=3 with now-known idB is accepted directly on fast lane.
+        copy(2, idB, "crosshair")
+        copy(3, idB, "crosshair")
+        val third = (session.events.receive() as RemoteDesktopBinaryInbound.Control).message
+            as RemoteDesktopHostToViewerControl.CursorState
+        assertEquals(0.75, third.cursor.x)
+        assertEquals(idB, third.cursor.image)
     }
 
     @Test fun stableMediaRetriesWithoutOpeningAnotherControlOrVideo() = exercise {

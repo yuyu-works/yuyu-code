@@ -7,7 +7,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal class RemoteDesktopClipboardAccess(
     private val releaseInputs: (keepPasteRepeat: Boolean) -> Unit,
@@ -15,7 +19,13 @@ internal class RemoteDesktopClipboardAccess(
     private val interrupt: () -> Unit,
 ) : ViewTreeObserver.OnWindowFocusChangeListener {
     private var focused by mutableStateOf(true)
+    val hasFocus: Boolean get() = focused
     val acceptsInput get() = focused && allowed
+
+    /** Explicit host OS from screen/input callers; falls back to [HostModel] platform metadata. */
+    var macHost: Boolean? = null
+
+    fun isMacHost(host: HostModel): Boolean = macHost ?: host.isMacHost()
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         focused = hasFocus
@@ -28,6 +38,7 @@ internal class RemoteDesktopClipboardAccess(
     @Composable
     fun WatchFocus(view: View) {
         DisposableEffect(view, this) {
+            focused = view.hasWindowFocus()
             val observer = view.viewTreeObserver
             observer.addOnWindowFocusChangeListener(this@RemoteDesktopClipboardAccess)
             onDispose {
@@ -38,6 +49,9 @@ internal class RemoteDesktopClipboardAccess(
 
     var viewOnly by mutableStateOf(false)
         private set
+
+    private val _viewOnlyFlow = MutableStateFlow(false)
+    val viewOnlyFlow: StateFlow<Boolean> = _viewOnlyFlow.asStateFlow()
 
     private var locked by mutableStateOf(false)
     private var blockedNow: () -> Boolean = { false }
@@ -54,11 +68,18 @@ internal class RemoteDesktopClipboardAccess(
 
     fun setLocalViewOnly(value: Boolean) {
         viewOnly = value
+        _viewOnlyFlow.value = value
         if (value) {
             interrupt()
             releaseInputs(false)
         }
     }
+}
+
+internal fun HostModel.isMacHost(): Boolean {
+    val ui = state.value
+    val sys = (ui.hostDetails?.system ?: ui.platform).orEmpty().lowercase()
+    return sys.contains("mac") || sys.contains("darwin")
 }
 
 internal fun RemoteDesktopSessionController.onToggleViewOnly(denied: () -> Unit, toggled: (Boolean) -> Unit) {

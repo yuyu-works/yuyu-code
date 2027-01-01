@@ -276,6 +276,7 @@ internal fun TaskReviewDock(
     canExtendCircuitBreaker: Boolean = false,
     onExtendCircuitBreaker: ((addRounds: Int?, addDurationMinutes: Int?, unlimited: Boolean, note: String, sent: () -> Unit) -> Unit)? = null,
     onStopWorkflow: (() -> Unit)? = null,
+    onStepMoved: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val needs = remember(view.status, view.needs, view.summary.steps, view.rounds) { activeTaskNeeds(view) }
@@ -734,7 +735,7 @@ internal fun TaskReviewDock(
                 // Pinned bottom action bar so Approve / Send back / Retry stay visible and tappable.
                 AnswerPauseScope(pauseView) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().dropsPausedTaps(pause),
+                    modifier = Modifier.fillMaxWidth().dropsPausedTaps(pause, onStepMoved),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                 when (need) {

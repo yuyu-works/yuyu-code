@@ -195,6 +195,23 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+/** What was answered no longer waits as it was shown, so nothing was sent. */
+internal class StaleTaskAnswer(words: String) : IllegalStateException(words)
+
+/**
+ * Whether an answer to [need] failed because its step has moved on, found before it was sent or told
+ * by the computer turning it down. [reread] brings the page up to date and gives what it shows then.
+ */
+internal suspend fun taskStepMoved(error: Throwable, need: TaskNeed?, reread: suspend () -> TaskView?): Boolean {
+    if (error is StaleTaskAnswer) {
+        reread()
+        return true
+    }
+    if (need == null || error !is HostRpcException) return false
+    val now = reread() ?: return false
+    return activeTaskNeeds(now).none { taskNeedKey(it) == taskNeedKey(need) }
+}
+
 // Capture the displayed request before confirmation. A reconnect can reuse both task and round IDs.
 internal suspend fun checkTaskAnswer(
     app: AppModel,
@@ -206,18 +223,20 @@ internal suspend fun checkTaskAnswer(
     fun current() = epoch != null && host.state.value.onlineEpoch == epoch &&
         app.hostById(host.id) === host && host.isOnline && !app.lock.locked.value
     val stale = YuyuStrings.t("This request is no longer waiting, so your answer wasn't used.")
-    check(current() && shown != null && shown.summary.isActiveWorkflowTask &&
-        need != null && need in activeTaskNeeds(shown)) { stale }
+    check(current()) { stale }
+    if (shown == null || !shown.summary.isActiveWorkflowTask || need == null || need !in activeTaskNeeds(shown)) {
+        throw StaleTaskAnswer(stale)
+    }
     val live = host.client.task(shown.id)
-    check(current() && live.id == shown.id && live.summary.isActiveWorkflowTask &&
-        need in activeTaskNeeds(live)) { stale }
+    check(current() && live.id == shown.id) { stale }
+    if (!live.summary.isActiveWorkflowTask || need !in activeTaskNeeds(live)) throw StaleTaskAnswer(stale)
     val unchanged = when (need) {
         is TaskNeed.Review, is TaskNeed.Person -> isCurrentWorkflowAnswer(shown, live, need)
         else -> live.workflowHash == shown.workflowHash && live.summary.createdAt == shown.summary.createdAt &&
             live.summary.steps.firstOrNull { it.id == need.stepIdOrNull } ==
             shown.summary.steps.firstOrNull { it.id == need.stepIdOrNull }
     }
-    check(unchanged) { stale }
+    if (!unchanged) throw StaleTaskAnswer(stale)
 }
 
 /** The step a note was written for is over. */
@@ -334,27 +353,32 @@ fun TaskScreen(
     val dragged by scroll.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(dragged) { if (dragged) focus.clearFocus() }
 
-    suspend fun finish(toast: String?, after: (() -> Unit)?, request: suspend () -> TaskView?) {
+    suspend fun finish(toast: String?, after: (() -> Unit)?, need: TaskNeed?, request: suspend () -> TaskView?) {
         try {
             runCatchingActive {
                 request()?.let { show(it) }
                 host.refreshAll()
                 if (!toast.isNullOrBlank()) app.showToast(toast)
                 after?.invoke()
-            }.onFailure { actionError = it.message ?: YuyuStrings.t("Something went wrong") }
+            }.onFailure { error ->
+                if (taskStepMoved(error, need) { read(); view }) app.showToast(YuyuStrings.t("This step has changed"))
+                else if (!gone) actionError = error.message ?: YuyuStrings.t("Something went wrong")
+            }
         } finally {
             busy = false
         }
     }
 
-    fun perform(toast: String? = null, after: (() -> Unit)? = null, request: suspend () -> TaskView?) {
+    fun perform(
+        toast: String? = null, after: (() -> Unit)? = null, need: TaskNeed? = null, request: suspend () -> TaskView?,
+    ) {
         if (busy || !host.isOnline) return
         busy = true
-        scope.launch { finish(toast, after, request) }
+        scope.launch { finish(toast, after, need, request) }
     }
 
     // An answer that lets the workflow go on, which the lock may ask to confirm.
-    fun allow(toast: String, request: suspend () -> TaskView?) {
+    fun allow(toast: String, need: TaskNeed?, request: suspend () -> TaskView?) {
         if (busy || !host.isOnline) return
         busy = true
         scope.launch {
@@ -364,7 +388,7 @@ fun TaskScreen(
                 busy = false
                 throw error
             }
-            if (may) finish(toast, null, request) else busy = false
+            if (may) finish(toast, null, need, request) else busy = false
         }
     }
 
@@ -372,18 +396,21 @@ fun TaskScreen(
     val answerEpoch = state.onlineEpoch
 
     fun review(round: String, approve: Boolean, note: String, sent: () -> Unit) {
+        val need = displayed?.let(::activeTaskNeeds)?.singleOrNull { it is TaskNeed.Review && it.roundId == round }
         val request = suspend {
-            val need = displayed?.let(::activeTaskNeeds)?.singleOrNull { it is TaskNeed.Review && it.roundId == round }
             checkTaskAnswer(app, host, answerEpoch, displayed, need)
             host.client.reviewRound(taskRef.taskId, round, approve, note.trim().ifEmpty { null }).also { sent() }
         }
-        if (approve) allow(YuyuStrings.t("Approved"), request) else perform(YuyuStrings.t("Sent back"), request = request)
+        if (approve) allow(YuyuStrings.t("Approved"), need, request)
+        else perform(YuyuStrings.t("Sent back"), need = need, request = request)
     }
 
-    fun answer(round: String, outcome: String, note: String, sent: () -> Unit) = allow(YuyuStrings.t("Submitted")) {
+    fun answer(round: String, outcome: String, note: String, sent: () -> Unit) {
         val need = displayed?.let(::activeTaskNeeds)?.singleOrNull { it is TaskNeed.Person && it.roundId == round }
-        checkTaskAnswer(app, host, answerEpoch, displayed, need)
-        host.client.answerStep(taskRef.taskId, round, outcome, note.trim().ifEmpty { null }).also { sent() }
+        allow(YuyuStrings.t("Submitted"), need) {
+            checkTaskAnswer(app, host, answerEpoch, displayed, need)
+            host.client.answerStep(taskRef.taskId, round, outcome, note.trim().ifEmpty { null }).also { sent() }
+        }
     }
 
     val listed = state.tasks.firstOrNull { it.id == taskRef.taskId }
@@ -498,7 +525,7 @@ fun TaskScreen(
     )
     fun extendSendBack(expected: TaskNeed.Stuck, note: String, sent: () -> Unit) {
         if (shown == null || !canExtendSendBack) return
-        allow(YuyuStrings.t("Continuing workflow")) {
+        allow(YuyuStrings.t("Continuing workflow"), expected) {
             fun current() = host.isOnline && app.hostById(taskRef.hostId) === host && !app.lock.locked.value
             val changed = YuyuStrings.t("This step changed. Review it before allowing another round.")
             check(current() && shown.id == taskRef.taskId) { changed }
@@ -529,8 +556,8 @@ fun TaskScreen(
     }
     val onExtendCircuitBreakerAction: (Int?, Int?, Boolean, String, () -> Unit) -> Unit = { addRounds, addDurationMinutes, unlimited, note, sent ->
         if (shown != null && canExtendCircuitBreaker) {
-            allow(YuyuStrings.t("Continuing workflow")) {
-                val expected = activeTaskNeeds(shown).filterIsInstance<TaskNeed.CircuitBreaker>().singleOrNull()
+            val expected = activeTaskNeeds(shown).filterIsInstance<TaskNeed.CircuitBreaker>().singleOrNull()
+            allow(YuyuStrings.t("Continuing workflow"), expected) {
                 val fresh = host.client.task(shown.id)
                 if (app.lock.locked.value || app.hostById(host.id) !== host || !host.isOnline ||
                     answerEpoch == null || host.state.value.onlineEpoch != answerEpoch
@@ -804,12 +831,13 @@ fun TaskScreen(
                                     onReviewRound = ::review, onAnswerStep = ::answer,
                                     onAllowSendBack = if (canExtendSendBack) ::extendSendBack else null,
                                     onRetryStep = { id, note, sent ->
-                                        perform(YuyuStrings.t("Retrying step")) {
-                                            val need = needs.singleOrNull { it.stepIdOrNull == id }
+                                        val need = needs.singleOrNull { it.stepIdOrNull == id }
+                                        perform(YuyuStrings.t("Retrying step"), need = need) {
                                             checkTaskAnswer(app, host, answerEpoch, shown, need)
                                             host.client.retryStep(task.id, id, note.trim().ifEmpty { null }).also { sent() }
                                         }
                                     },
+                                    onStepMoved = { app.showToast(YuyuStrings.t("This step has changed")) },
                                 )
                             } else if (shown != null && needs.isNotEmpty()) {
                                 TaskWaitPill(
@@ -902,7 +930,7 @@ fun TaskScreen(
                 stopping = false
                 busy = true
                 // Not held up by another request of this page.
-                scope.launch { finish(null, origin?.let { { openSource(it) } }) { host.stopWorkflow(task.id) } }
+                scope.launch { finish(null, origin?.let { { openSource(it) } }, null) { host.stopWorkflow(task.id) } }
             },
             onDismiss = { stopping = false },
             back = origin?.let {
@@ -1067,6 +1095,30 @@ fun TaskDocumentScreen(
     val answerEpoch = hostUi.onlineEpoch
     val reviewNeed = currentView?.let(::activeTaskNeeds)?.firstOrNull { it is TaskNeed.Review && it.roundId == roundId }
     val isReviewing = reviewNeed != null
+
+    suspend fun answerFailed(error: Throwable) {
+        val moved = taskStepMoved(error, reviewNeed) {
+            runCatchingActive { host.client.task(taskRef.taskId) }.fold(
+                onSuccess = { now ->
+                    loadDocument()
+                    now
+                },
+                onFailure = { failure ->
+                    if ((failure as? HostRpcException)?.code == "not_found") {
+                        taskView = null
+                        errorText = failure.message ?: error.message ?: YuyuStrings.t("Couldn't open this document")
+                        null
+                    } else {
+                        currentView
+                    }
+                },
+            )
+        }
+        app.showToast(
+            if (moved) YuyuStrings.t("This step has changed") else error.message ?: YuyuStrings.t("Something went wrong"),
+        )
+    }
+
     val openThreads = remember(comments) { comments.filter { !it.isResolved } }
     val stepTitle = currentView?.let { v ->
         currentRound?.let { r -> v.workflow.stepName(r.stepId, localeKey) }
@@ -1394,9 +1446,7 @@ fun TaskDocumentScreen(
                                             host.refreshAll()
                                             app.showToast(YuyuStrings.t("Sent back"))
                                             onBack()
-                                        }.onFailure { err ->
-                                            app.showToast(err.message ?: YuyuStrings.t("Something went wrong"))
-                                        }
+                                        }.onFailure { err -> answerFailed(err) }
                                         submitting = false
                                     }
                                 },
@@ -1429,9 +1479,7 @@ fun TaskDocumentScreen(
                                             host.refreshAll()
                                             app.showToast(YuyuStrings.t("Approved"))
                                             onBack()
-                                        }.onFailure { err ->
-                                            app.showToast(err.message ?: YuyuStrings.t("Something went wrong"))
-                                        }
+                                        }.onFailure { err -> answerFailed(err) }
                                         submitting = false
                                     }
                                 },

@@ -41,7 +41,9 @@ import com.anzhiyu.yuyucode.kit.model.YuyuThemeDefinition
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runTest
@@ -518,6 +520,157 @@ class MarketUpdateAllTest {
             a.events,
         )
         assertEquals(held, a.plugins.single().held)
+    }
+
+    @Test
+    fun pluginTimeoutAfterHoldOrInstallNotificationResolvesFromLiveState() = runTest {
+        // 1. Hold notification arrives during checkPluginUpdates, then RPC times out -> needs confirmation.
+        run {
+            val a = Computer("First", this)
+            a.check = {
+                a.plugins = listOf(samplePlugin(held = held))
+                throw HostRpcException("timeout", "Timed out")
+            }
+            a.applyUpdate = { error("unexpected apply") }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 1, 0)), "refresh"),
+                a.events,
+            )
+            assertEquals(held, a.plugins.single().held)
+        }
+
+        // 2. Hold notification arrives during applyPluginUpdate, then coroutine times out -> needs confirmation.
+        run {
+            val a = Computer("First", this)
+            a.applyUpdate = {
+                a.plugins = listOf(samplePlugin(held = held))
+                withTimeout(10) { awaitCancellation() }
+            }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1", "publish list", "apply:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 1, 0)), "refresh"),
+                a.events,
+            )
+            assertEquals(held, a.plugins.single().held)
+        }
+
+        // 3. Notification shows plugin already installed before applyPluginUpdate times out -> updated.
+        run {
+            val a = Computer("First", this)
+            a.applyUpdate = {
+                a.plugins = listOf(samplePlugin(version = "1.1.0"))
+                throw HostRpcException("timeout", "Timed out")
+            }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1", "publish list", "apply:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(1, 0, 0)), "refresh"),
+                a.events,
+            )
+        }
+
+        // 4. Notification shows plugin already installed before checkPluginUpdates times out -> updated.
+        run {
+            val a = Computer("First", this)
+            a.check = {
+                a.plugins = listOf(samplePlugin(version = "1.1.0"))
+                withTimeout(10) { awaitCancellation() }
+            }
+            a.applyUpdate = { error("unexpected apply") }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(1, 0, 0)), "refresh"),
+                a.events,
+            )
+        }
+    }
+
+    @Test
+    fun pluginTimeoutWithoutNotificationStillCountsAsFailed() = runTest {
+        // 1. checkPluginUpdates times out without any notification updating plugin state -> failed.
+        run {
+            val a = Computer("First", this)
+            a.check = { throw HostRpcException("timeout", "Timed out") }
+            a.applyUpdate = { error("unexpected apply") }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 0, 1)), "refresh"),
+                a.events,
+            )
+        }
+
+        // 2. applyPluginUpdate times out without any notification updating plugin state -> failed.
+        run {
+            val a = Computer("First", this)
+            a.applyUpdate = { withTimeout(10) { awaitCancellation() } }
+            a.reload = { error("unexpected reload") }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1", "publish list", "apply:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 0, 1)), "refresh"),
+                a.events,
+            )
+        }
+
+        // 3. Session switched before timeout must still count as failed even if state shows held.
+        run {
+            val routes = MarketRouteCache()
+            var live = routes
+            val plugin = samplePlugin()
+            var plugins = listOf(plugin)
+            val result = runMarketUpdateAll(
+                candidates = listOf(InstalledUpdateCandidate.PluginUpdate(plugin, "1.1.0")),
+                expectedSession = routes,
+                latestState = {
+                    MarketUpdateAllSnapshot(
+                        plugins = plugins,
+                        skills = emptyList(),
+                        skillUpdates = emptyList(),
+                        communityInstalled = CommunityInstalled(standings = mapOf("aaaaaaaaaa" to listed)),
+                        workflows = emptyList(),
+                        installedThemes = emptyList(),
+                        session = live,
+                    )
+                },
+                checkPluginUpdates = {
+                    plugins = listOf(samplePlugin(held = held))
+                    live = MarketRouteCache()
+                    throw HostRpcException("timeout", "Timed out")
+                },
+                applyPluginUpdate = { error("unexpected apply") },
+                reloadPlugins = { error("unexpected reload") },
+                addSkill = { error("unexpected") },
+                reloadSkill = { error("unexpected") },
+                addCommunityWorkflow = { error("unexpected") },
+                installTheme = { _, _ -> error("unexpected") },
+            )
+            assertEquals(listOf(MarketUpdateOutcome.FAILED), result.outcomes)
+        }
+
+        // 4. Non-timeout failure with held notification still counts as failed.
+        run {
+            val a = Computer("First", this)
+            a.check = {
+                a.plugins = listOf(samplePlugin(held = held))
+                throw HostRpcException("internal", "boom")
+            }
+            a.start().join()
+            assertEquals(
+                listOf("check:p1",
+                    "First · " + formatMarketUpdateAllSummary(MarketUpdateBatchSummary(0, 0, 1)), "refresh"),
+                a.events,
+            )
+        }
     }
 
     @Test

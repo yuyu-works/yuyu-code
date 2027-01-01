@@ -93,12 +93,15 @@ class RemoteDesktopClipTransferTest {
     private var cacheFiles: RemoteDesktopImageFiles? = null
     private var cleanup: CompletableDeferred<Unit>? = null
     private var beforePublish: () -> Unit = {}
+    private var dropsWrites = false
+    private var macHost = false
     private val phone = object : RemoteDesktopPhoneClipboard {
         override var stamp = 1L
         override val revision get() = if (readable) RemoteDesktopPhoneClipboard.Revision(stamp.takeUnless { empty }) else null
         override fun read(images: Boolean, physical: Boolean) =
             RemoteDesktopPhoneClipboard.Held(stamp, text, sensitive) { reads++; load() }
         override fun write(text: String): Boolean {
+            if (dropsWrites) return true
             this@RemoteDesktopClipTransferTest.text = text
             stamp++
             return true
@@ -110,6 +113,10 @@ class RemoteDesktopClipTransferTest {
             published: (Long?) -> Unit,
         ): Boolean {
             writes++
+            if (dropsWrites) {
+                published(stamp)
+                return true
+            }
             withContext(NonCancellable) { storing?.await() }
             stored = true
             fun publish(): Boolean {
@@ -157,6 +164,7 @@ class RemoteDesktopClipTransferTest {
             share = RemoteDesktopClipboardShare(
                 phone, { session.send(RemoteDesktopViewerToHostControl.Clipboard(it)) },
                 { error("Unexpected typing") }, { notices.add(it) }, this, { active }, { progress = it },
+                macHost = { macHost },
             )
             try {
                 withTimeout(10000) {
@@ -320,6 +328,31 @@ class RemoteDesktopClipTransferTest {
         assertTrue(share.paste())
         expectText("there")
         assertFalse(share.paste())
+    }
+
+    @Test
+    fun aCopyTheSystemDropsIsPastedThereUntilSomethingElseIsCopiedHere() = exercise {
+        dropsWrites = true
+        val copies = listOf<suspend () -> Unit>(
+            { share.receive(RemoteDesktopClipboardPart(1, 0, 1, "there")) },
+            {
+                offer(7)
+                clip.write(ClipFrame(ClipFrame.CONTENT, 7, 0, png).encode())
+                while (writes == 0) delay(1)
+            },
+        )
+        for (copy in copies) {
+            text = "here"
+            phone.stamp++
+            copy()
+            assertFalse(share.paste(physical = true))
+            assertFalse(share.paste())
+            text = "newer"
+            phone.stamp++
+            assertTrue(share.paste())
+            expectText("newer")
+        }
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.DROPPED), notices)
     }
 
     @Test
@@ -799,6 +832,58 @@ class RemoteDesktopClipTransferTest {
     }
 
     @Test
+    fun copyShortcutsMatchTheRemoteHostOs() = exercise {
+        macHost = true
+        for (code in listOf("KeyC", "KeyX")) {
+            text = "mac ctrl $code"
+            phone.stamp++
+            share.noteInput(RemoteDesktopInputEvent.Key(code, modifiers = listOf(RemoteDesktopModifier.CTRL)))
+            assertTrue(share.paste(physical = true))
+            expectText(text)
+
+            text = "mac both $code"
+            phone.stamp++
+            share.noteInput(
+                RemoteDesktopInputEvent.Key(
+                    code,
+                    modifiers = listOf(RemoteDesktopModifier.CTRL, RemoteDesktopModifier.META),
+                ),
+            )
+            assertTrue(share.paste(physical = true))
+            expectText(text)
+
+            text = "mac cmd $code"
+            phone.stamp++
+            share.noteInput(RemoteDesktopInputEvent.Key(code, modifiers = listOf(RemoteDesktopModifier.META)))
+            assertFalse(share.paste(physical = true))
+        }
+
+        macHost = false
+        for (code in listOf("KeyC", "KeyX")) {
+            text = "win meta $code"
+            phone.stamp++
+            share.noteInput(RemoteDesktopInputEvent.Key(code, modifiers = listOf(RemoteDesktopModifier.META)))
+            assertTrue(share.paste(physical = true))
+            expectText(text)
+
+            text = "win ctrl $code"
+            phone.stamp++
+            share.noteInput(RemoteDesktopInputEvent.Key(code, modifiers = listOf(RemoteDesktopModifier.CTRL)))
+            assertFalse(share.paste(physical = true))
+        }
+
+        text = "linux terminal copy"
+        phone.stamp++
+        share.noteInput(
+            RemoteDesktopInputEvent.Key(
+                "KeyC",
+                modifiers = listOf(RemoteDesktopModifier.CTRL, RemoteDesktopModifier.SHIFT),
+            ),
+        )
+        assertFalse(share.paste(physical = true))
+    }
+
+    @Test
     fun theKeyboardKeepsToTheComputersOwnCopyAfterAReconnect() = exercise {
         val ways = listOf<suspend () -> Unit>(
             { share.receive(RemoteDesktopClipboardPart(1, 0, 1, "words")) },
@@ -892,5 +977,62 @@ class RemoteDesktopClipTransferTest {
         clip.write(ClipFrame(ClipFrame.CONTENT, 5, 0, png).encode())
         while (received == null) delay(1)
         assertEquals(3, writes)
+    }
+
+    @Test
+    fun localChangesDuringTextTransferPreserveNewerPhoneCopyAndOlderState() = exercise {
+        for ((index, change) in listOf("words", "image", "clear", "private", "unreadable").withIndex()) {
+            val id = 70L + index
+            readable = true
+            empty = false
+            sensitive = false
+            text = "before $change"
+            phone.stamp++
+            share.receive(RemoteDesktopClipboardPart(id, 0, 2, "remote "))
+            if (change != "clear" && change != "unreadable") phone.stamp++
+            empty = change == "clear"
+            sensitive = change == "private"
+            readable = change != "unreadable"
+            val kept = if (change == "words") "local newer" else text
+            text = kept
+            share.receive(RemoteDesktopClipboardPart(id, 1, 2, "old"))
+            assertEquals(kept, text, change)
+            assertTrue(notices.isEmpty(), change)
+        }
+
+        readable = true
+        empty = false
+        sensitive = false
+        text = "before clean"
+        phone.stamp++
+        share.receive(RemoteDesktopClipboardPart(80, 0, 2, "clean "))
+        share.receive(RemoteDesktopClipboardPart(80, 1, 2, "remote"))
+        assertEquals("clean remote", text)
+
+        // Combined with older (dropped writes) and host-OS copy shortcut rules on macOS.
+        dropsWrites = true
+        macHost = true
+        text = "stale here"
+        phone.stamp++
+        share.receive(RemoteDesktopClipboardPart(81, 0, 1, "from mac"))
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.DROPPED), notices)
+        assertFalse(share.paste())
+        assertFalse(share.paste(physical = true))
+
+        share.receive(RemoteDesktopClipboardPart(82, 0, 2, "stale "))
+        text = "phone newer"
+        phone.stamp++
+        share.receive(RemoteDesktopClipboardPart(82, 1, 2, "mac"))
+        assertEquals("phone newer", text)
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.DROPPED), notices)
+
+        share.noteInput(RemoteDesktopInputEvent.Key("KeyC", modifiers = listOf(RemoteDesktopModifier.CTRL)))
+        assertTrue(share.paste(physical = true))
+        expectText("phone newer")
+
+        text = "phone next"
+        phone.stamp++
+        share.noteInput(RemoteDesktopInputEvent.Key("KeyC", modifiers = listOf(RemoteDesktopModifier.META)))
+        assertFalse(share.paste(physical = true))
     }
 }

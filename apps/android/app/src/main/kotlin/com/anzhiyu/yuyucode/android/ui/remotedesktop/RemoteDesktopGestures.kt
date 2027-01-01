@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -19,6 +20,8 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -637,17 +640,37 @@ internal suspend fun PointerInputScope.detectRemoteDesktopGestures(
  */
 @Composable
 internal fun RemoteDesktopCursorOverlay(
-    viewport: TrackpadViewportState,
+    viewport: () -> TrackpadViewportState,
     videoRect: VideoCanvasRect,
     shape: String,
+    picture: RemoteDesktopCursorPicture? = null,
     modifier: Modifier = Modifier,
 ) {
     if (videoRect.width <= 0f || videoRect.height <= 0f) return
-    val (vx, vy) = viewport.desktopToViewportNormalized(viewport.cursorX, viewport.cursorY)
-    val px = videoRect.left + vx * videoRect.width
-    val py = videoRect.top + vy * videoRect.height
 
     Canvas(modifier = modifier.fillMaxSize()) {
+        val shown = viewport()
+        if (picture != null) {
+            val placement = cursorPicturePlacement(
+                viewport = shown,
+                videoRect = videoRect,
+                density = density,
+                widthDp = picture.widthDp,
+                heightDp = picture.heightDp,
+                hotXDp = picture.hotXDp,
+                hotYDp = picture.hotYDp,
+            )
+            drawImage(
+                image = picture.bitmap,
+                dstOffset = IntOffset(placement.leftPx, placement.topPx),
+                dstSize = IntSize(placement.widthPx, placement.heightPx),
+                filterQuality = FilterQuality.High,
+            )
+            return@Canvas
+        }
+        val (vx, vy) = shown.desktopToViewportNormalized(shown.cursorX, shown.cursorY)
+        val px = videoRect.left + vx * videoRect.width
+        val py = videoRect.top + vy * videoRect.height
         val densityScale = density
         when (shape) {
             "ibeam" -> {

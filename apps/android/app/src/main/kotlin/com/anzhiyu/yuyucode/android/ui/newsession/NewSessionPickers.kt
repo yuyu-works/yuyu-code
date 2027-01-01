@@ -186,7 +186,7 @@ internal fun NewSessionComputerSheet(
                             }
                             val st = hostStates[host.id]
                             val online = st?.effectiveLinkVisual(nowMs) == HostLinkVisual.Online
-                            val selected = online && host.id == selectedHostId
+                            val selected = host.id == selectedHostId
                             val needsUpdate = st?.needsYuyuUpdate == true
                             val connText = when {
                                 needsUpdate -> YuyuStrings.t("Update Kettu on this computer to connect")

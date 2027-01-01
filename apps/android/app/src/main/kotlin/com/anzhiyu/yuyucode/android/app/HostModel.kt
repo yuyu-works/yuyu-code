@@ -2782,9 +2782,13 @@ class HostModel(
                     settleBotOrder()
                 }
                 if (parsed is HostEventMessage.BotChanged) {
+                    app?.botRename?.clearUnlessChatExists(this@HostModel, parsed.bot.id) {
+                        hostCache.bots[parsed.bot.id]?.chat(it) != null
+                    }
                     reconcileSingleBotAvatar(previousBotForAvatar, parsed.bot)
                 }
                 if (parsed is HostEventMessage.BotRemoved) {
+                    app?.botRename?.clearBot(this@HostModel, parsed.botId)
                     evictCachedBotAvatar(parsed.botId)
                     app?.onHostBotRemoved(id, parsed.botId)
                 }
@@ -3485,9 +3489,11 @@ class HostModel(
                         .mapNotNull { it.sessionId?.takeIf(String::isNotBlank) }
                         .toSet()
                     forgetArchivedTaskThreads(archivedBotChats)
-                    botSnapshotReconcile = previousBots to hostCache.bots.toMap()
+                    val syncedBots = hostCache.bots.toMap()
+                    botSnapshotReconcile = previousBots to syncedBots
                     hasSyncedBotList = true
-                    app?.onHostBotsSynced(id, hostCache.bots.keys.toSet())
+                    app?.botRename?.pruneForHost(this@HostModel) { bid, cid -> syncedBots[bid]?.chat(cid) != null }
+                    app?.onHostBotsSynced(id, syncedBots.keys)
                 }
             }
         }
@@ -3624,6 +3630,7 @@ class HostModel(
                     changed = delta.changed,
                     removed = delta.removed,
                     clearPreparedOnFull = !keepPrepared,
+                    unread = delta.unread,
                 )
                 if (!delta.full && delta.removed.isNotEmpty()) {
                     var shownChanged = false
@@ -3664,7 +3671,7 @@ class HostModel(
                 }
             }
             is SessionsFetchResult.Legacy -> {
-                hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared)
+                hostCache.loadSessions(result.data.sessions, clearPrepared = !keepPrepared, unread = result.data.unread)
                 replayConcurrentSessionEvents(
                     concurrentEvents = concurrentEvents,
                     deltaRev = null,
@@ -6172,6 +6179,7 @@ class HostModel(
             }
             client.deleteBot(botId, keepSessions = keepSessions)
             _state.value.bots.firstOrNull { it.id == botId }?.allChats?.forEach { forgetBotComposer(botId, it.id) }
+            app?.botRename?.clearBot(this@HostModel, botId)
             evictCachedBotAvatar(botId)
             hostCache.apply(HostEventMessage.BotRemoved(botId))
             if (removedSessions.isNotEmpty()) {
@@ -6476,7 +6484,8 @@ class HostModel(
         forgetArchivedTaskThreads(archivedBotChats)
         val currentBots = hostCache.bots.toMap()
         hasSyncedBotList = true
-        app?.onHostBotsSynced(id, currentBots.keys.toSet())
+        app?.botRename?.pruneForHost(this@HostModel) { bid, cid -> currentBots[bid]?.chat(cid) != null }
+        app?.onHostBotsSynced(id, currentBots.keys)
         publishCache()
         reconcileBotListAvatars(previousBots, currentBots)
         persistLists()
@@ -6570,6 +6579,7 @@ class HostModel(
     /** Moves an idle Bot to another paired computer (`bots.moveHome`). */
     suspend fun moveBotHome(botId: String, hostId: String): Result<Unit> = runCatching {
         client.moveBotHome(botId, hostId)
+        app?.botRename?.clearBot(this@HostModel, botId)
         evictCachedBotAvatar(botId)
         hostCache.apply(HostEventMessage.BotRemoved(botId))
         app?.onHostBotRemoved(id, botId)
@@ -6665,7 +6675,10 @@ class HostModel(
         hostCache.applyBotAnswer(updated)
         val merged = hostCache.bots[botId] ?: updated
         // Empty chats disappear. Archived chats and the last open blank still own their drafts.
-        if (merged.allChats.none { it.id == chatId }) forgetBotComposer(botId, chatId)
+        if (merged.allChats.none { it.id == chatId }) {
+            forgetBotComposer(botId, chatId)
+            app?.botRename?.clearChat(this@HostModel, botId, chatId)
+        }
         if (previousSessionId != null) {
             val updatedChat = merged.allChats.firstOrNull { it.sessionId == previousSessionId }
             if (updatedChat == null) {
@@ -6706,6 +6719,7 @@ class HostModel(
             ?.takeIf(String::isNotBlank)
         val updated = client.deleteBotChat(botId, chatId)
         forgetBotComposer(botId, chatId)
+        app?.botRename?.clearChat(this@HostModel, botId, chatId)
         hostCache.applyBotAnswer(updated)
         val merged = hostCache.bots[botId] ?: updated
         if (previousSessionId != null && merged.allChats.none { it.sessionId == previousSessionId }) {

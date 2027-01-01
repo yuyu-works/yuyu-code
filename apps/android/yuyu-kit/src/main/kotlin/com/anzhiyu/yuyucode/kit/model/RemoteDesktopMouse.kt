@@ -87,6 +87,8 @@ class RemoteDesktopMouse(
     private var x = Float.NaN
     private var y = Float.NaN
     private var touchOwnsCursor = false
+    /** Pointing paused only because a relayout moved the picture out from under the stationary mouse. */
+    private var outsideByLayout = false
     private var restX = 0.0
     private var restY = 0.0
     private var lastModifiers = emptyList<RemoteDesktopModifier>()
@@ -101,6 +103,7 @@ class RemoteDesktopMouse(
 
     fun touch() {
         touchOwnsCursor = true
+        outsideByLayout = false
         pointing = false
         pinch()
     }
@@ -120,6 +123,7 @@ class RemoteDesktopMouse(
         // Android may send hover exit immediately before each down in a double click.
         overPicture = false
         pointing = false
+        outsideByLayout = false
         clearWheel()
     }
 
@@ -196,7 +200,11 @@ class RemoteDesktopMouse(
             }
         }
         if (!area.contains(atX, atY, viewport)) {
-            leave()
+            if (kind == Kind.SCROLL && outsideByLayout && atX == x && atY == y) {
+                clearWheel()
+            } else {
+                leave()
+            }
             return viewport
         }
         // Android can send a duplicate button snapshot, then a synthetic enter at the old position.
@@ -217,6 +225,7 @@ class RemoteDesktopMouse(
         x = atX
         y = atY
         touchOwnsCursor = false
+        outsideByLayout = false
         pointing = true
         revision++
         val cx = view.cursorX.toDouble()
@@ -248,9 +257,19 @@ class RemoteDesktopMouse(
     fun relayout(atX: Float, atY: Float, view: TrackpadViewportState, area: DesktopMouseArea): TrackpadViewportState {
         x = atX
         y = atY
-        val visible = if (pointing) area.bounded(view) else view
-        if (!area.contains(x, y, visible)) leave()
-        if (!pointing) return view
+        val tracked = pointing || outsideByLayout
+        val visible = if (tracked) area.bounded(view) else view
+        if (!area.contains(x, y, visible)) {
+            leave()
+            outsideByLayout = tracked
+            return view
+        }
+        if (!pointing) {
+            if (!outsideByLayout) return view
+            outsideByLayout = false
+            overPicture = true
+            pointing = true
+        }
         val aimed = area.aim(x, y, visible)
         if (aimed.cursorX != view.cursorX || aimed.cursorY != view.cursorY) {
             if (press?.legacy == true) press = null
