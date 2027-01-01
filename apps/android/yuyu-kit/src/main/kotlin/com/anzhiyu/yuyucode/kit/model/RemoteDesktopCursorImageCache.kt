@@ -28,6 +28,7 @@ class RemoteDesktopCursorImageCache<T : Any>(
     private var _enabled: Boolean = false
     private val order = ArrayDeque<String>(MAX_ENTRIES)
     private val jobs = HashMap<String, Job>(MAX_ENTRIES)
+    private val decoding = HashSet<String>(MAX_ENTRIES)
     private val pictures = HashMap<String, T>(MAX_ENTRIES)
 
     val enabled: Boolean
@@ -67,15 +68,18 @@ class RemoteDesktopCursorImageCache<T : Any>(
     fun add(image: RemoteDesktopCursorImage): Job? {
         val id = image.id
         var evictedJob: Job? = null
-        var evictedPicture = false
+        var evictedVisible = false
         val job: Job = synchronized(lock) {
             if (!_enabled || id in jobs) return null
             if (order.size >= MAX_ENTRIES) {
                 val oldest = order.removeFirst()
                 evictedJob = jobs.remove(oldest)
-                evictedPicture = pictures.remove(oldest) != null
+                val evictedDecoding = decoding.remove(oldest)
+                val evictedPicture = pictures.remove(oldest) != null
+                evictedVisible = evictedPicture || evictedDecoding
             }
             order.addLast(id)
+            decoding.add(id)
             val currentEpoch = epoch
             val created = scope.launch(start = CoroutineStart.LAZY) {
                 val decoded = try {
@@ -86,23 +90,26 @@ class RemoteDesktopCursorImageCache<T : Any>(
                     null
                 }
                 val currentJob = coroutineContext[Job]
-                val published = synchronized(lock) {
+                val changed = synchronized(lock) {
                     if (epoch != currentEpoch || jobs[id] !== currentJob) {
                         false
-                    } else if (decoded != null) {
-                        pictures[id] = decoded
-                        true
                     } else {
-                        false
+                        val wasDecoding = decoding.remove(id)
+                        if (decoded != null) {
+                            pictures[id] = decoded
+                            true
+                        } else {
+                            wasDecoding
+                        }
                     }
                 }
-                if (published) onChanged()
+                if (changed) onChanged()
             }
             jobs[id] = created
             created
         }
         evictedJob?.cancel()
-        if (evictedPicture) onChanged()
+        if (evictedVisible) onChanged()
         job.start()
         return job
     }
@@ -116,11 +123,17 @@ class RemoteDesktopCursorImageCache<T : Any>(
         }
     }
 
+    fun isDecoding(imageId: String?): Boolean {
+        if (imageId == null) return false
+        return synchronized(lock) { _enabled && imageId in decoding }
+    }
+
     private fun clearLocked(toCancel: MutableList<Job>): Boolean {
         epoch++
-        val hadState = order.isNotEmpty() || pictures.isNotEmpty() || jobs.isNotEmpty()
+        val hadState = order.isNotEmpty() || pictures.isNotEmpty() || jobs.isNotEmpty() || decoding.isNotEmpty()
         toCancel.addAll(jobs.values)
         jobs.clear()
+        decoding.clear()
         order.clear()
         pictures.clear()
         return hadState

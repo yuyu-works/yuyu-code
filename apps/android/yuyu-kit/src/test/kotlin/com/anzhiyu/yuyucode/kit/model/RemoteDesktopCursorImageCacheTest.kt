@@ -262,4 +262,55 @@ class RemoteDesktopCursorImageCacheTest {
         assertNull(cache.picture(visible = true, imageId = badId))
         assertEquals("ok:$goodId", cache.picture(visible = true, imageId = goodId))
     }
+
+    @Test
+    fun `isDecoding tracks in-flight decodes and notifies on both success and failure`() = runTest {
+        val decodeDispatcher = StandardTestDispatcher(testScheduler)
+        val okGate = CompletableDeferred<Unit>()
+        val failGate = CompletableDeferred<Unit>()
+        val okId = hexId(21)
+        val failId = hexId(22)
+        val missingId = hexId(23)
+        var notifications = 0
+        val cache = RemoteDesktopCursorImageCache(
+            scope = this,
+            decodeDispatcher = decodeDispatcher,
+            decode = { image ->
+                when (image.id) {
+                    okId -> {
+                        okGate.await()
+                        "ok:${image.id}"
+                    }
+                    else -> {
+                        failGate.await()
+                        null
+                    }
+                }
+            },
+            onChanged = { notifications++ },
+        )
+        cache.ready("viewer-1", capabilities)
+        assertFalse(cache.isDecoding(missingId))
+
+        cache.add(sampleImage(okId))
+        cache.add(sampleImage(failId))
+        assertTrue(cache.isDecoding(okId))
+        assertTrue(cache.isDecoding(failId))
+        assertFalse(cache.isDecoding(missingId))
+
+        val beforeOk = notifications
+        okGate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(cache.isDecoding(okId))
+        assertEquals("ok:$okId", cache.picture(visible = true, imageId = okId))
+        assertTrue(notifications > beforeOk)
+
+        assertTrue(cache.isDecoding(failId))
+        val beforeFail = notifications
+        failGate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(cache.isDecoding(failId))
+        assertNull(cache.picture(visible = true, imageId = failId))
+        assertTrue(notifications > beforeFail, "Decode failure must notify observers to leave held visual")
+    }
 }

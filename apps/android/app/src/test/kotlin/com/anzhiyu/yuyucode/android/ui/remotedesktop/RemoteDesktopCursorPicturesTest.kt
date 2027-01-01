@@ -17,6 +17,7 @@ import java.util.zip.CRC32
 import java.util.zip.Deflater
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -393,6 +394,244 @@ class RemoteDesktopCursorPicturesTest {
             runCurrent()
             assertNotNull(h.controller.uiState.value.cursorPicture)
             h.controller.checkOwner(owner.copy(account = "acct-2"))
+            runCurrent()
+            assertNull(h.controller.uiState.value.cursorPicture)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun holdsPreviousCursorWhileImageDecodesAndRespectsHideAndFailure() = runTest {
+        val decodeDispatcher = StandardTestDispatcher(testScheduler)
+        val gates = HashMap<String, CompletableDeferred<Boolean>>()
+        val h = createHarness(
+            cursorPicturesFactory = { scope, uiState ->
+                RemoteDesktopCursorPictures(
+                    scope = scope,
+                    uiState = uiState,
+                    decodeDispatcher = decodeDispatcher,
+                    decode = { image ->
+                        val succeed = gates[image.id]?.await() ?: true
+                        if (succeed) decodeRemoteDesktopCursorPicture(image) else null
+                    },
+                )
+            },
+        )
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(
+                session,
+                RemoteDesktopRouteKind.DIRECT,
+                ready = sampleSessionReady(session.viewerId, capabilities = capabilities).withSideDisplay(),
+            )
+            renderVideo(session, included = false)
+
+            // Start on preset ibeam.
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.1, 0.2, visible = true, shape = "ibeam", image = null),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertNull(h.controller.uiState.value.cursorPicture)
+            assertEquals("ibeam", h.controller.uiState.value.cursorShape)
+
+            // 1) Decoding first custom picture holds previous preset (ibeam) without flashing arrow; position still moves.
+            val idA = hexId(101)
+            val gateA = CompletableDeferred<Boolean>().also { gates[idA] = it }
+            session.emit(RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.CursorImage(buildCursorImage(idA))))
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.25, 0.35, visible = true, shape = "arrow", image = idA),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertNull(h.controller.uiState.value.cursorPicture)
+            assertEquals("ibeam", h.controller.uiState.value.cursorShape)
+            assertEquals(0.25f, h.controller.place.viewport.value.cursorX, 1e-4f)
+            assertEquals(0.35f, h.controller.place.viewport.value.cursorY, 1e-4f)
+
+            // Cursor keeps moving while idA is still decoding.
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.40, 0.50, visible = true, shape = "arrow", image = idA),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertNull(h.controller.uiState.value.cursorPicture)
+            assertEquals("ibeam", h.controller.uiState.value.cursorShape)
+            assertEquals(0.40f, h.controller.place.viewport.value.cursorX, 1e-4f)
+            assertEquals(0.50f, h.controller.place.viewport.value.cursorY, 1e-4f)
+
+            // Decode finishes -> switches to picA.
+            gateA.complete(true)
+            runCurrent()
+            val picA = requireNotNull(h.controller.uiState.value.cursorPicture)
+            assertEquals(idA, picA.id)
+
+            // 2) Decoding second custom picture holds previous custom picture (picA), then swaps to picB.
+            val idB = hexId(102)
+            val gateB = CompletableDeferred<Boolean>().also { gates[idB] = it }
+            session.emit(RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.CursorImage(buildCursorImage(idB))))
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.60, 0.70, visible = true, shape = "arrow", image = idB),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertSame(picA, h.controller.uiState.value.cursorPicture)
+            assertEquals(0.60f, h.controller.place.viewport.value.cursorX, 1e-4f)
+            assertEquals(0.70f, h.controller.place.viewport.value.cursorY, 1e-4f)
+
+            gateB.complete(true)
+            runCurrent()
+            val picB = requireNotNull(h.controller.uiState.value.cursorPicture)
+            assertEquals(idB, picB.id)
+
+            // 3) Decode failure holds picB while decoding, then falls back to the new state's preset shape.
+            val idBad = hexId(103)
+            val gateBad = CompletableDeferred<Boolean>().also { gates[idBad] = it }
+            session.emit(RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.CursorImage(buildCursorImage(idBad))))
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.70, 0.20, visible = true, shape = "crosshair", image = idBad),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertSame(picB, h.controller.uiState.value.cursorPicture)
+
+            gateBad.complete(false)
+            runCurrent()
+            assertNull(h.controller.uiState.value.cursorPicture)
+            assertEquals("crosshair", h.controller.uiState.value.cursorShape)
+
+            // 4) Unreceived image falls back to preset immediately without holding previous picture.
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.60, 0.70, visible = true, shape = "arrow", image = idB),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertSame(picB, h.controller.uiState.value.cursorPicture)
+
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.15, 0.85, visible = true, shape = "pointingHand", image = hexId(998)),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertNull(h.controller.uiState.value.cursorPicture)
+            assertEquals("pointingHand", h.controller.uiState.value.cursorShape)
+
+            // 5) Hiding cursor mid-decode immediately clears held picture and stops drawing under hide rules.
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.20, 0.20, visible = true, shape = "arrow", image = idB),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertSame(picB, h.controller.uiState.value.cursorPicture)
+
+            val idC = hexId(104)
+            val gateC = CompletableDeferred<Boolean>().also { gates[idC] = it }
+            session.emit(RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.CursorImage(buildCursorImage(idC))))
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.30, 0.30, visible = true, shape = "arrow", image = idC),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertSame(picB, h.controller.uiState.value.cursorPicture)
+
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.35, 0.45, visible = false, shape = "arrow", image = idC),
+                    ),
+                ),
+            )
+            runCurrent()
+            val hidden = h.controller.uiState.value
+            assertFalse(hidden.cursorVisible)
+            assertNull(hidden.cursorPicture)
+            assertEquals(0.35f, h.controller.place.viewport.value.cursorX, 1e-4f)
+            assertEquals(0.45f, h.controller.place.viewport.value.cursorY, 1e-4f)
+            assertFalse(
+                drawsPointer(
+                    hasPicture = hidden.hasCurrentPicture,
+                    mode = RemoteDesktopTouchMode.DIRECT,
+                    canControl = hidden.canControl,
+                    mouseKeysShown = false,
+                    hostShowsPointer = hidden.cursorVisible,
+                    pointerInPicture = hidden.cursorIncluded,
+                ),
+            )
+
+            // Finishing decode while still hidden does not bring back the custom picture.
+            gateC.complete(true)
+            runCurrent()
+            assertFalse(h.controller.uiState.value.cursorVisible)
+            assertNull(h.controller.uiState.value.cursorPicture)
+
+            // Switching display or disconnecting during decode immediately stops drawing / clears picture.
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.50, 0.50, visible = true, shape = "arrow", image = idC),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertEquals(idC, h.controller.uiState.value.cursorPicture?.id)
+
+            val idD = hexId(105)
+            gates[idD] = CompletableDeferred()
+            session.emit(RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.CursorImage(buildCursorImage(idD))))
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.CursorState(
+                        RemoteDesktopCursorState(0.55, 0.55, visible = true, shape = "arrow", image = idD),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertEquals(idC, h.controller.uiState.value.cursorPicture?.id)
+
+            h.controller.selectDisplay(1)
+            runCurrent()
+            assertFalse(
+                drawsPointer(
+                    hasPicture = h.controller.uiState.value.hasCurrentPicture,
+                    mode = RemoteDesktopTouchMode.TRACKPAD,
+                    canControl = h.controller.uiState.value.canControl,
+                    mouseKeysShown = false,
+                    hostShowsPointer = h.controller.uiState.value.cursorVisible,
+                    pointerInPicture = h.controller.uiState.value.cursorIncluded,
+                ),
+            )
+
+            h.controller.reconnect()
             runCurrent()
             assertNull(h.controller.uiState.value.cursorPicture)
         } finally {

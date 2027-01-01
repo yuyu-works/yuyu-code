@@ -81,6 +81,8 @@ internal class RemoteDesktopCursorPictures(
     decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     decode: suspend (RemoteDesktopCursorImage) -> RemoteDesktopCursorPicture? = { decodeRemoteDesktopCursorPicture(it) },
 ) {
+    private val lock = Any()
+    private var desiredShape: String? = null
     private val cache = RemoteDesktopCursorImageCache(
         scope = scope,
         decodeDispatcher = decodeDispatcher,
@@ -97,28 +99,34 @@ internal class RemoteDesktopCursorPictures(
         cache.add(image)
     }
 
-    fun cursor(state: RemoteDesktopCursorState) {
+    fun cursor(state: RemoteDesktopCursorState) = synchronized(lock) {
         val imageId = state.image.takeIf { cache.enabled }
         val picture = cache.picture(state.visible, imageId)
+        val decoding = state.visible && picture == null && cache.isDecoding(imageId)
         uiState.update { cur ->
-            if (cur.cursorShape == state.shape &&
+            val hold = decoding && cur.cursorVisible
+            val nextShape = if (hold) cur.cursorShape else state.shape
+            val nextPicture = if (hold) cur.cursorPicture else picture
+            desiredShape = if (hold) state.shape else null
+            if (cur.cursorShape == nextShape &&
                 cur.cursorVisible == state.visible &&
                 cur.cursorImageId == imageId &&
-                cur.cursorPicture === picture
+                cur.cursorPicture === nextPicture
             ) {
                 cur
             } else {
                 cur.copy(
-                    cursorShape = state.shape,
+                    cursorShape = nextShape,
                     cursorVisible = state.visible,
                     cursorImageId = imageId,
-                    cursorPicture = picture,
+                    cursorPicture = nextPicture,
                 )
             }
         }
     }
 
-    fun reset() {
+    fun reset() = synchronized(lock) {
+        desiredShape = null
         cache.reset()
         uiState.update { cur ->
             if (cur.cursorImageId == null && cur.cursorPicture == null) cur
@@ -126,12 +134,29 @@ internal class RemoteDesktopCursorPictures(
         }
     }
 
-    private fun sync() {
+    private fun sync() = synchronized(lock) {
         uiState.update { cur ->
             val imageId = cur.cursorImageId.takeIf { cache.enabled }
             val picture = cache.picture(cur.cursorVisible, imageId)
-            if (cur.cursorImageId == imageId && cur.cursorPicture === picture) cur
-            else cur.copy(cursorImageId = imageId, cursorPicture = picture)
+            val decoding = cur.cursorVisible && picture == null && cache.isDecoding(imageId)
+            if (decoding) {
+                cur
+            } else {
+                val nextShape = desiredShape ?: cur.cursorShape
+                desiredShape = null
+                if (cur.cursorShape == nextShape &&
+                    cur.cursorImageId == imageId &&
+                    cur.cursorPicture === picture
+                ) {
+                    cur
+                } else {
+                    cur.copy(
+                        cursorShape = nextShape,
+                        cursorImageId = imageId,
+                        cursorPicture = picture,
+                    )
+                }
+            }
         }
     }
 }
