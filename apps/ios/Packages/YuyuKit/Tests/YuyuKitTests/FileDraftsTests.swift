@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -13,6 +14,111 @@ struct FileDraftsTests {
       if let data = try? Data(contentsOf: url), String(decoding: data, as: UTF8.self).contains(words) { return true }
     }
     return false
+  }
+
+  @Test("New-session drafts are kept separately for each account")
+  func newSessionDraftsPerAccount() async throws {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let current = Mutex<String?>(nil)
+    let hosts = KnownHostStore(file: folder.appending(path: "hosts.json"))
+    var computer = KnownHost(name: "Mac", publicKey: Data(repeating: 1, count: 32), addresses: [])
+    computer.account = "first"
+    try hosts.save(computer)
+    func reopen() -> DraftStore {
+      DraftStore(folder: folder, delay: 60, inbox: nil, voiceAccount: { current.withLock { $0 } })
+    }
+    func signIn(_ id: String) -> AccountStatus {
+      current.withLock { $0 = id }
+      return .signedIn(
+        .init(profile: .init(id: id, email: "", name: nil, avatarURL: nil), subscription: "none", plan: nil, usage: nil)
+      )
+    }
+    let local = DraftStore.NewSessionOwner(nil)
+    let original = reopen()
+    original.saveNewSession(.init(text: "older"), on: computer.id)
+    original.saveNewSession(.init(text: "local"), on: nil, slot: 1)
+    original.flushNow()
+    let old = folder.appending(path: "new-session.json")
+    let bytes = try Data(contentsOf: old)
+    let damaged = folder.appending(path: "new-session-2.json")
+    try Data("{".utf8).write(to: damaged)
+    let store = reopen()
+    #expect(store.newSessionDraft()?.draft.text == "older")
+    store.saveNewSession(.init(text: "pending"), on: nil, slot: 3, owner: local)
+    let second = store.selectNewSessionOwner(signIn("second"), replacing: local, hosts: hosts)
+    #expect(store.newSessionDraft() == nil)
+    #expect(store.newSessionDraft(slot: 1)?.draft.text == "local")
+    #expect(store.newSessionDraft(slot: 3) == nil)
+    store.flushNow()
+    _ = store.selectNewSessionOwner(signIn("second"), replacing: second, hosts: hosts)
+    #expect(store.newSessionDraft(slot: 3)?.draft.text == "pending")
+    store.saveNewSession(.init(text: "local edit"), on: nil, slot: 1, owner: local)
+    #expect(store.newSessionDraft(slot: 1)?.draft.text == "local edit")
+    #expect(try Data(contentsOf: damaged) == Data("{".utf8))
+    try FileManager.default.removeItem(at: damaged)
+    #expect(!FileManager.default.fileExists(atPath: old.path))
+    let first = store.selectNewSessionOwner(signIn("first"), replacing: second, hosts: hosts)
+    #expect(store.newSessionDraft()?.draft.text == "older")
+    #expect(store.newSessionDraft(slot: 1) == nil)
+    let directories = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    #expect(!directories.contains { $0.lastPathComponent.contains("first") })
+    #expect(directories.contains { (try? Data(contentsOf: $0.appending(path: "new-session.json"))) == bytes })
+    let file = SessionDraft.SharedFile(
+      shareId: UUID(), index: 0, file: .init(name: "one.jpg", kind: .image), owner: .init(accountId: "first"))
+    let photo = store.sharedURL(file, on: computer.id)
+    try FileManager.default.createDirectory(at: photo.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data([42]).write(to: photo)
+    var edited = SessionDraft(text: "first", sharedFiles: [file])
+    edited.newSessionProjectPath = "/project"
+    store.saveNewSession(edited, on: computer.id, owner: first)
+    store.saveNewSession(.init(text: "window"), on: nil, slot: 1, owner: first)
+    #expect(store.selectNewSessionOwner(.signingIn, replacing: first, hosts: hosts) === first)
+    #expect(store.newSessionDraft()?.draft == edited)
+    let revision = store.newSessionRevision
+    _ = store.selectNewSessionOwner(signIn("second"), replacing: first, hosts: hosts)
+    #expect(store.newSessionDraft() == nil)
+    #expect(store.canReceiveNewSessionDraft())
+    store.saveNewSession(.init(text: "second"), on: "desk")
+    edited.text = "continued"
+    #expect(await store.saveNewSessionAndFlush(edited, on: computer.id, ifUnchanged: revision, owner: first))
+    #expect(store.newSessionDraft()?.draft.text == "second")
+    #expect(!store.clearNewSession(ifUnchanged: revision, owner: first))
+    let editor = UUID()
+    store.saveNewSession(.init(text: "voice"), on: computer.id, slot: 4, editor: editor, owner: first)
+    let upload = store.newSessionRevision(slot: 4, owner: first)
+    store.saveNewSession(.init(text: "voice edit"), on: computer.id, slot: 4, editor: editor, owner: first)
+    let photoItem = SessionDraft.Item(attachment: .init(id: "photo", type: "image", name: "one.jpg"))
+    #expect(
+      store.saveNewSession(
+        .init(text: "voice", items: [photoItem]), on: computer.id, ifUnchanged: upload, slot: 4, editor: editor,
+        owner: first, attachmentsOnly: true))
+    #expect(store.newSessionDraft(slot: 4) == nil)
+    let other = SessionDraft.SharedFile(
+      shareId: file.shareId, index: file.index, file: file.file, owner: .init(accountId: "second"))
+    store.saveNewSession(.init(text: "second", sharedFiles: [other]), on: computer.id)
+    store.flushNow()
+    #expect(store.clearNewSession(ifUnchanged: store.newSessionRevision))
+    #expect(await store.flushAndWait())
+    let cold = reopen()
+    #expect(cold.newSessionDraft() == nil)
+    #expect(cold.newSessionDraft(slot: 1)?.draft.text == "local edit")
+    current.withLock { $0 = nil }
+    let expired = cold.selectNewSessionOwner(
+      .signedOut(reason: .expired, failure: nil), replacing: second, hosts: hosts)
+    #expect(expired.id == nil)
+    #expect(cold.newSessionDraft() == nil)
+    cold.saveNewSession(.init(text: "another"), on: nil, slot: 1)
+    cold.flushNow()
+    _ = cold.selectNewSessionOwner(signIn("first"), replacing: expired, hosts: hosts)
+    #expect(cold.newSessionDraft()?.draft == edited)
+    #expect(cold.newSessionDraft(slot: 4)?.draft == SessionDraft(text: "voice edit", items: [photoItem]))
+    #expect(cold.newSessionDraft(slot: 1)?.draft.text == "window")
+    #expect(try Data(contentsOf: photo) == Data([42]))
+    current.withLock { $0 = nil }
+    #expect(reopen().newSessionDraft(slot: 1)?.draft.text == "another")
+    cold.remove(host: computer.id)
+    current.withLock { $0 = "first" }
+    #expect(reopen().newSessionDraft()?.draft == SessionDraft(text: "continued"))
   }
 
   @Test func leavingAfterAnUploadKeepsVoiceAndTheUploadedFile() async {

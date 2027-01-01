@@ -3,7 +3,8 @@ import YuyuKit
 
 /// Where New session opens: anywhere, or in one host's project.
 struct NewSessionTarget: Identifiable, Hashable {
-  let id = UUID()
+  var id = UUID()
+  var owner: DraftStore.NewSessionOwner?
   var hostId: String?
   var projectPath: String?
   /// Starts on No project instead of a project.
@@ -31,6 +32,7 @@ struct NewSessionTarget: Identifiable, Hashable {
 /// written the page greets and offers the latest sessions; choosing a workflow shows its steps there.
 struct NewSessionView: View {
   let target: NewSessionTarget
+  let openedAccount: DraftStore.NewSessionOwner
   @Environment(AppModel.self) private var app
   @Environment(\.horizontalSizeClass) private var sizeClass
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
@@ -76,7 +78,7 @@ struct NewSessionView: View {
   @State private var awaitingPlacement: PendingShare?
   @State private var placement: Task<Void, Never>?
   @State private var openedStore: DraftStore?
-  @State private var openedAccount: String?
+  @State private var editor = UUID()
   /// A New session share waiting while another computer still holds unsent attachments here.
   @State private var deferredShare: (id: UUID, hostId: String)?
   /// Whether the box is kept on this device as New session's draft.
@@ -120,7 +122,9 @@ struct NewSessionView: View {
 
   /// A previous page can still receive upload and start replies after its replacement appears.
   private var currentComposer: Bool {
-    guard openedStore === app.draftStore, openedAccount == app.account.signedInId.value else { return false }
+    guard openedStore === app.draftStore, openedAccount === app.newSessionOwner,
+      openedAccount.id == app.account.signedInId.value
+    else { return false }
     if let sheet = app.newSession { return sheet.id == target.id }
     return app.paths.values.contains { routes in
       guard case .newSession(let active)? = routes.last else { return false }
@@ -146,7 +150,9 @@ struct NewSessionView: View {
   private var account: NewSessionAccount? {
     guard settled, let place, place.id == hostId else { return nil }
     if choice == nil, place.needsSessionAccountPick {
-      guard place.hasLiveSessionAgents, openedAccount == app.account.signedInId.value else { return nil }
+      guard place.hasLiveSessionAgents, openedAccount === app.newSessionOwner,
+        openedAccount.id == app.account.signedInId.value
+      else { return nil }
     }
     return NewSessionAgentSelection(
       hostId: hostId, agentId: agentId, choice: choice, previousAutomatic: previousAutomatic
@@ -484,10 +490,12 @@ struct NewSessionView: View {
         unverifiedShare = nil
       }
       .onDisappear {
-        guard app.waitingForNewSession else { return }
+        guard app.waitingForNewSession, let store = openedStore else { return }
         Task {
-          await app.draftStore.flushAndWait()
-          if app.draftStore.newSessionDraft(slot: app.newSessionDraftSlot) == nil { app.receiveShares() }
+          guard await store.flushAndWait(), openedAccount === app.newSessionOwner, app.draftStore === store else {
+            return
+          }
+          if store.newSessionDraft(slot: app.newSessionDraftSlot, owner: openedAccount) == nil { app.receiveShares() }
         }
       }
       .task(id: "\(host?.id ?? "")/\(project ?? "")") { await readBranch() }
@@ -574,15 +582,24 @@ struct NewSessionView: View {
   // MARK: Where it starts
 
   private func opened() {
+    guard openedAccount === app.newSessionOwner else { return }
+    if !ready { app.claimNewSessionDrafts() }
+    app.newSessionEditor = (
+      editor,
+      {
+        voice.leavePage()
+        keepDraft(switching: true)
+      }
+    )
     guard !ready else { return }
     ready = true
     openedStore = app.draftStore
-    openedAccount = app.account.signedInId.value
-    let saved = app.draftStore.newSessionDraft(slot: app.newSessionDraftSlot, opening: true)
+    let saved = app.draftStore.newSessionDraft(slot: app.newSessionDraftSlot, opening: true, owner: openedAccount)
     let supplied = !target.draft.isEmpty && target.shareId == nil
     let sameHost = saved?.hostId == nil || saved?.hostId == target.hostId
     let canRestore =
       saved.map { draft, owner in
+        if !draft.items.isEmpty && owner.flatMap(app.host) == nil { return false }
         let bound =
           !draft.surfaces.isEmpty || draft.hasSharedFiles || draft.appliedShares?.isEmpty == false
           || draft.items.contains { $0.shareKey != nil } || draft.newSessionAgent != nil
@@ -598,7 +615,9 @@ struct NewSessionView: View {
     if let saved, canRestore {
       restoreDraft(saved)
       keeping = .on
-    } else if saved != nil || !app.draftStore.canReceiveNewSessionDraft(slot: app.newSessionDraftSlot) {
+    } else if saved != nil
+      || !app.draftStore.canReceiveNewSessionDraft(slot: app.newSessionDraftSlot, owner: openedAccount)
+    {
       // A targeted prompt or an unreadable file must not replace the saved draft.
       keeping = .separate
     } else if !supplied || target.carried != nil {
@@ -624,12 +643,18 @@ struct NewSessionView: View {
   }
 
   private func closed() {
+    if app.newSessionEditor?.id == editor {
+      if openedAccount.id != app.account.signedInId.value { keepDraft(switching: true) }
+      app.newSessionEditor = nil
+    }
     voice.leavePage()
     releaseDeferredShare()
-    guard app.waitingForNewSession, let store = openedStore, app.draftStore === store else { return }
+    guard openedAccount === app.newSessionOwner, app.waitingForNewSession, let store = openedStore,
+      app.draftStore === store
+    else { return }
     Task {
       guard await store.flushAndWait(), app.draftStore === store, app.waitingForNewSession,
-        store.canReceiveNewSessionDraft(slot: app.newSessionDraftSlot)
+        store.canReceiveNewSessionDraft(slot: app.newSessionDraftSlot, owner: openedAccount)
       else { return }
       app.receiveShares()
     }
@@ -645,8 +670,12 @@ struct NewSessionView: View {
     }
     guard let hostId else { return }
     settled = true
-    noProject = target.noProject
-    if !noProject { projectPath = target.projectPath ?? (last?.host.id == hostId ? last?.projectPath : nil) }
+    if target.noProject || target.projectPath != nil {
+      noProject = target.noProject
+      projectPath = target.projectPath
+    } else if !noProject && projectPath == nil {
+      projectPath = last?.host.id == hostId ? last?.projectPath : nil
+    }
     // Only the original inbox entry can identify the login selected in the share extension.
     if choice == nil, let id = target.agentId {
       if target.shareId != nil {
@@ -664,6 +693,7 @@ struct NewSessionView: View {
     if next.id != place?.id { switchHost(to: next) }
     projectPath = path
     noProject = path == nil
+    if !isEmpty { keepDraft() }
   }
 
   /// Takes another computer: carries an explicit pick's agent or harness as a fallback, or
@@ -863,10 +893,9 @@ struct NewSessionView: View {
       }
       .typing($focused)
       .voiceInput(voice, keyboard: keyboard)
-      .onChange(of: app.account.account?.profile.id) { _, accountId in
-        restoreInterruptedVoice(for: accountId)
+      .onChange(of: app.interruptedVoiceRevision) {
+        if currentComposer { restoreInterruptedVoice(for: openedAccount.id) }
       }
-      .onChange(of: app.interruptedVoiceRevision) { restoreInterruptedVoice(for: app.account.signedInId.value) }
       .coversVoiceInput(
         failure != nil || picking != nil || openingFolder != nil || importingProject != nil || editingWorktree != nil
           || choosingProject || choosingWorktree || choosingAgent
@@ -1617,7 +1646,7 @@ struct NewSessionView: View {
       case .newSession(_, _, agent) = share.destination
     else { return nil }
     return share.restoredProjectLogin(
-      on: place.id, owner: openedAccount, previous: place.previousShareAgents, live: place.agents)
+      on: place.id, owner: openedAccount.id, previous: place.previousShareAgents, live: place.agents)
   }
 
   /// Read the same share that opened this page. An unacknowledged write may be retried on re-entry.
@@ -1662,6 +1691,10 @@ struct NewSessionView: View {
     appliedShares = Set(saved.draft.appliedShares ?? [])
     guard let owner = saved.hostId.flatMap(app.host) else { return }
     hostId = target.hostId ?? owner.id
+    if hostId == owner.id {
+      projectPath = saved.draft.newSessionProjectPath
+      noProject = saved.draft.newSessionNoProject == true
+    }
     if let savedChoice = saved.draft.newSessionChoice, hostId == owner.id {
       draftProvider = saved.draft.newSessionProvider
       choice = savedChoice
@@ -1669,7 +1702,7 @@ struct NewSessionView: View {
     guard !saved.draft.items.isEmpty || !saved.draft.sharedFiles.isEmpty || !saved.draft.surfaces.isEmpty else {
       return
     }
-    let restored = DraftAttachments(host: owner, kept: true)
+    let restored = DraftAttachments(host: owner, kept: true, newSessionOwner: openedAccount)
     restored.restore(saved.draft)
     drafts = restored
     restored.addNewSessionShares(opening: nil, slot: app.newSessionDraftSlot)
@@ -1678,7 +1711,7 @@ struct NewSessionView: View {
   private func startVoice(engine: VoiceInputEngine? = nil) {
     guard let store = openedStore, currentComposer else { return }
     let slot = app.newSessionDraftSlot
-    let revision = store.newSessionRevision(slot: slot)
+    let revision = store.newSessionRevision(slot: slot, owner: openedAccount)
     var draft: DraftStore.VoiceDraft?
     if keeping == .on || keeping == .notYet {
       draft = store.voiceDraft(
@@ -1689,11 +1722,11 @@ struct NewSessionView: View {
       target: .newSession(target.id),
       current: { currentComposer ? .newSession(target.id) : nil },
       keep: { words in
-        guard openedStore === store, app.draftStore === store, openedAccount == app.account.signedInId.value else {
-          return
-        }
+        guard openedStore === store else { return }
         let active = currentComposer
-        let retained = active || app.paths.values.contains { $0.contains(.newSession(target)) }
+        let retained =
+          active
+          || (openedAccount === app.newSessionOwner && app.paths.values.contains { $0.contains(.newSession(target)) })
         promptSaves.interrupted(
           words, in: prompt, caret: caret, retained: retained,
           update: { inserted in
@@ -1706,7 +1739,8 @@ struct NewSessionView: View {
               savePrompt(text)
             } else if ready, keeping != .sent, keeping != .separate {
               let (draft, owner) = draftSnapshot(text: text)
-              _ = store.saveNewSession(draft, on: owner, ifUnchanged: revision, slot: slot, editor: target.id)
+              _ = store.saveNewSession(
+                draft, on: owner, ifUnchanged: revision, slot: slot, editor: editor, owner: openedAccount)
             }
           })
       })
@@ -1716,21 +1750,25 @@ struct NewSessionView: View {
 
   private func draftSnapshot(text: String) -> (SessionDraft, String?) {
     let items = drafts?.saved.items ?? []
-    let documents = drafts?.saved.surfaces.filter { DraftAttachments.isDocument($0.ref) } ?? []
+    let surfaces = drafts?.saved.surfaces ?? []
     var draft = SessionDraft(
-      text: text, items: items, surfaces: documents, appliedShares: Array(appliedShares),
+      text: text, items: items, surfaces: surfaces, appliedShares: Array(appliedShares),
       sharedFiles: drafts?.sharedFiles ?? [])
     draft.newSessionAgent = explicitAgent
     draft.newSessionAccountID = choice?.accountID
     draft.newSessionProvider = draftProvider
-    let owner =
-      items.isEmpty && documents.isEmpty && draft.sharedFiles.isEmpty
-      ? (appliedShares.isEmpty && explicitAgent == nil ? nil : hostId) : drafts?.host?.id
+    let owner = items.isEmpty && surfaces.isEmpty && draft.sharedFiles.isEmpty ? hostId : drafts?.host?.id
+    if owner == hostId {
+      draft.newSessionProjectPath = projectPath
+      draft.newSessionNoProject = noProject ? true : nil
+    }
     return (draft, owner)
   }
 
-  private func keepDraft() {
-    guard ready, currentComposer else { return }
+  private func keepDraft(switching: Bool = false) {
+    guard ready, let store = openedStore, store === app.draftStore, openedAccount === app.newSessionOwner,
+      switching || currentComposer
+    else { return }
     switch keeping {
     case .sent, .separate: return
     case .notYet:
@@ -1738,12 +1776,28 @@ struct NewSessionView: View {
       keeping = .on
     case .on: break
     }
-    let store = app.draftStore
     let (snapshot, owner) = draftSnapshot(text: prompt)
     let items = snapshot.items
-    let documents = snapshot.surfaces
+    let documents = snapshot.surfaces.filter { DraftAttachments.isDocument($0.ref) }
     let slot = app.newSessionDraftSlot
-    store.saveNewSession(snapshot, on: owner, slot: slot, editor: target.id)
+    store.saveNewSession(snapshot, on: owner, slot: slot, editor: editor, owner: openedAccount)
+    if switching {
+      if let drafts, !drafts.isReady, let host = drafts.host {
+        let revision = store.newSessionRevision(slot: slot, owner: openedAccount)
+        let hostID = host.id
+        drafts.changed = { [weak drafts, editor, openedAccount] in
+          guard let drafts, drafts.host?.wasRemoved == false else { return }
+          var completed = snapshot
+          completed.items = drafts.saved.items
+          completed.sharedFiles = drafts.sharedFiles
+          guard completed.items != snapshot.items else { return }
+          _ = store.saveNewSession(
+            completed, on: hostID, ifUnchanged: revision, slot: slot, editor: editor, owner: openedAccount,
+            attachmentsOnly: true)
+        }
+      }
+      return
+    }
     guard let pending = awaitingPlacement, let place, owner == place.id,
       app.canPlace(pending, on: place), !snapshot.isEmpty
     else { return }
@@ -1755,7 +1809,7 @@ struct NewSessionView: View {
         }
     }
     guard hasText || (pending.text.isEmpty && hasFile) else { return }
-    let revision = store.newSessionRevision(slot: slot)
+    let revision = store.newSessionRevision(slot: slot, owner: openedAccount)
     let selected = choice
     placement?.cancel()
     placement = Task {
@@ -1764,7 +1818,7 @@ struct NewSessionView: View {
         app.canPlace(pending, on: place), prompt == snapshot.text, (drafts?.saved.items ?? []) == items,
         choice == selected, draftProvider == snapshot.newSessionProvider, documentLinks == documents.map(\.token),
         await store.saveNewSessionAndFlush(
-          snapshot, on: place.id, ifUnchanged: revision, slot: slot, editor: target.id),
+          snapshot, on: place.id, ifUnchanged: revision, slot: slot, editor: editor, owner: openedAccount),
         !Task.isCancelled, currentComposer, awaitingPlacement == pending, self.place === place,
         app.canPlace(pending, on: place), prompt == snapshot.text,
         choice == selected, draftProvider == snapshot.newSessionProvider, documentLinks == documents.map(\.token),
@@ -1781,19 +1835,26 @@ struct NewSessionView: View {
     guard currentComposer, store === app.draftStore else { return false }
     guard unchanged else {
       // The reply can arrive before SwiftUI delivers the editor's onChange.
-      if prompt != submitted && store.newSessionRevision(slot: app.newSessionDraftSlot) == revision { keepDraft() }
+      if prompt != submitted
+        && store.newSessionRevision(slot: app.newSessionDraftSlot, owner: openedAccount) == revision
+      {
+        keepDraft()
+      }
       return false
     }
-    guard keeping == .separate || store.clearNewSession(ifUnchanged: revision, slot: app.newSessionDraftSlot)
+    guard
+      keeping == .separate
+        || store.clearNewSession(ifUnchanged: revision, slot: app.newSessionDraftSlot, owner: openedAccount)
     else { return false }
     keeping = .sent
     return true
   }
 
   private func followHost() {
-    guard ready, let place else { return }
+    guard ready, openedAccount === app.newSessionOwner, openedAccount.id == app.account.signedInId.value, let place
+    else { return }
     if drafts?.host !== place, drafts?.isEmpty ?? true || drafts?.host == nil {
-      let made = DraftAttachments(host: place, kept: keeping != .separate)
+      let made = DraftAttachments(host: place, kept: keeping != .separate, newSessionOwner: openedAccount)
       drafts = made
       if keeping != .separate {
         applyDeferredShareIfReady()
@@ -1888,7 +1949,7 @@ struct NewSessionView: View {
         worktree = nil
       }
       guard unchanged(), await finishPlacement(), unchanged(), app.lock.canProcessShares else { return }
-      let revision = store.newSessionRevision(slot: app.newSessionDraftSlot)
+      let revision = store.newSessionRevision(slot: app.newSessionDraftSlot, owner: openedAccount)
       do {
         let providerArg = effectiveProviderArg(for: agent, on: host)
         // SendOnce supplies a request id. The host can borrow defaults from a ready
@@ -1905,7 +1966,7 @@ struct NewSessionView: View {
             worktree: worktree, role: roleRef, provider: providerArg, picks: picked),
           on: host.id, client: host.client)
         guard app.draftStore === store, app.host(host.id) === host, !host.wasRemoved,
-          openedAccount == app.account.signedInId.value
+          openedAccount === app.newSessionOwner, openedAccount.id == app.account.signedInId.value
         else { return }
         host.session(summary.id).started(summary, config: config, prompt: content)
         guard finishSubmittedDraft(submittedPrompt, unchanged: unchanged(), store: store, revision: revision)
@@ -2022,7 +2083,7 @@ struct NewSessionView: View {
       defer { starting = false }
       await waiting?.value
       guard unchanged(), await finishPlacement(), unchanged(), app.lock.canProcessShares else { return }
-      let revision = store.newSessionRevision(slot: app.newSessionDraftSlot)
+      let revision = store.newSessionRevision(slot: app.newSessionDraftSlot, owner: openedAccount)
       do {
         let view = try await host.client.startTask(start)
         guard finishSubmittedDraft(submittedPrompt, unchanged: unchanged(), store: store, revision: revision)

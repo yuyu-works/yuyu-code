@@ -584,17 +584,41 @@ struct ShareLockTests {
     #expect(reopened.newSessionDraft(slot: 1) == nil)
   }
 
+  @Test("New-session drafts are kept separately for each account")
+  func newSessionDraftsPerAccount() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let folder = root.appending(path: "drafts")
+    let first = DraftStore(folder: folder, inbox: inbox, voiceAccount: { "first" })
+    let second = DraftStore(folder: folder, inbox: inbox, voiceAccount: { "second" })
+    let share = PendingShare(
+      destination: .newSession(hostId: "desk", projectPath: "/p", agentId: nil),
+      text: "one", files: [], accountId: "first")
+    try inbox.add(share, copying: [])
+    #expect(!second.canPlaceNewSessionShare(share, slot: 0))
+    #expect(first.canPlaceNewSessionShare(share, slot: 0))
+    #expect(!second.acceptNewSessionShare(share))
+    #expect(first.acceptNewSessionShare(share))
+    first.flushNow()
+    #expect(first.newSessionShareSlot(share) == 0)
+    #expect(!first.canPlaceNewSessionShare(share, slot: 1))
+    #expect(second.newSessionShareSlot(share) == nil)
+    #expect(second.canReceiveNewSessionDraft())
+    #expect(second.newSessionDraft() == nil)
+  }
+
   @Test func aNewSessionShareBelongsOnlyToItsOriginalWindowEvenBeforeTheReceipt() async throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let store = DraftStore(folder: root, inbox: nil)
+    let store = DraftStore(folder: root, inbox: nil, voiceAccount: { "user" })
     let share = PendingShare(
       destination: .newSession(hostId: "desk", projectPath: "/p", agentId: nil),
       text: "one", files: [], accountId: "user")
     store.saveNewSession(SessionDraft(text: share.text, appliedShares: [share.id]), on: "desk", slot: 1)
     #expect(store.newSessionShareSlot(share) == 1)
     #expect(await store.flushAndWait())
-    let reopened = DraftStore(folder: root, inbox: nil)
+    let reopened = DraftStore(folder: root, inbox: nil, voiceAccount: { "user" })
     #expect(reopened.newSessionShareSlot(share) == 1)
     reopened.saveNewSession(SessionDraft(text: "unrelated"), on: "other")
     reopened.remove(host: "desk")

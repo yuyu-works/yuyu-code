@@ -133,6 +133,8 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   /// Messages already sent, kept apart from the offline queue until the host confirms them.
   public var sending: [Held]
   public var newSessionAgent: String?
+  public var newSessionProjectPath: String?
+  public var newSessionNoProject: Bool?
   /// The host's opaque workspace hash. Never store the account profile with the text.
   public var newSessionAccountID: String?
   public var newSessionProvider: SessionProviderArg?
@@ -212,6 +214,8 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     text = try container.decode(String.self, forKey: .text)
     items = try container.decode([Item].self, forKey: .items)
     surfaces = try container.decode([Surface].self, forKey: .surfaces)
+    newSessionProjectPath = try container.decodeIfPresent(String.self, forKey: .newSessionProjectPath)
+    newSessionNoProject = try container.decodeIfPresent(Bool.self, forKey: .newSessionNoProject)
     newSessionAgent = try container.decodeIfPresent(String.self, forKey: .newSessionAgent)
     newSessionAccountID = try? container.decode(String.self, forKey: .newSessionAccountID)
     newSessionProvider = try container.decodeIfPresent(SessionProviderArg.self, forKey: .newSessionProvider)
@@ -560,7 +564,9 @@ public final class DraftStore: Sendable {
     canReceive(draftFile(sessionId, on: hostId))
   }
 
-  public func canReceiveNewSessionDraft(slot: Int = 0) -> Bool { canReceive(newSessionFile(slot)) }
+  public func canReceiveNewSessionDraft(slot: Int = 0, owner: NewSessionOwner? = nil) -> Bool {
+    canReceive(newSessionFile(slot, owner: owner))
+  }
 
   private func canReceive(_ file: URL) -> Bool {
     writer.state.withLock { Self.canReceive(file, state: $0) }
@@ -763,7 +769,7 @@ public final class DraftStore: Sendable {
     }
     let empty = SessionDraft.VoiceCopy(hostId: nil, draft: SessionDraft(text: ""))
     guard let voiceAccount else { return empty }
-    let key = Self.voiceKey(voiceAccount())
+    let key = newSessionKey(file) ?? Self.voiceKey(voiceAccount())
     if opening {
       writer.state.withLock { state in
         guard active(state), latestStored(file, state: state) == saved else { return }
@@ -776,7 +782,7 @@ public final class DraftStore: Sendable {
   /// A composer can stay in memory while another account is using the same server.
   public func reopenVoice(_ target: VoiceTarget, for account: String?, slot: Int = 0) -> (draft: SessionDraft, hostId: String?)? {
     guard let voiceAccount else { return nil }
-    let file = url(for: target, slot: slot)
+    let file = url(for: target, slot: slot, account: account)
     return writer.state.withLock { state in
       guard active(state), state.voiceEditors[file]?.scoped == true else { return nil }
       if let failed = state.rejectedSpeech[file], failed.speaker == Self.voiceKey(account),
@@ -815,7 +821,7 @@ public final class DraftStore: Sendable {
       state.voiceEditors[file] = .ordinary
       return true
     }
-    let key = Self.voiceKey(voiceAccount())
+    let key = newSessionKey(file) ?? Self.voiceKey(voiceAccount())
     guard state.voiceEditors[file] == .opened(key) else { return false }
     var voices = original?.interruptedVoice ?? [:]
     // Inserting the preview triggers an automatic save. Don't queue a second copy that
@@ -845,10 +851,10 @@ public final class DraftStore: Sendable {
     case newSession
   }
 
-  private func url(for target: VoiceTarget, slot: Int) -> URL {
+  private func url(for target: VoiceTarget, slot: Int, account: String?) -> URL {
     switch target {
     case .session(let id, let host): draftFile(id, on: host)
-    case .newSession: newSessionFile(slot)
+    case .newSession: newSessionFile(slot, owner: NewSessionOwner(account))
     }
   }
 
@@ -880,7 +886,7 @@ public final class DraftStore: Sendable {
     guard let voiceAccount, owner.isCurrent, owner.id == voiceAccount() else { return nil }
     return writer.state.withLock { state in
       guard active(state) else { return nil }
-      let file = url(for: target, slot: slot)
+      let file = url(for: target, slot: slot, account: owner.id)
       let original = latestStored(file, state: state)
       guard original != nil || Self.canReceive(file, state: state) else { return nil }
       if prefilled {
@@ -972,8 +978,12 @@ public final class DraftStore: Sendable {
 
   /// New session's draft as last saved, with the host its attachments were added on; nil when it
   /// has none.
-  public func newSessionDraft(slot: Int = 0, opening: Bool = false) -> (draft: SessionDraft, hostId: String?)? {
-    let file = newSessionFile(slot)
+  public func newSessionDraft(slot: Int = 0, opening: Bool = false, owner: NewSessionOwner? = nil) -> (
+    draft: SessionDraft, hostId: String?
+  )? {
+    let owner = owner ?? NewSessionOwner(voiceAccount?())
+    guard owner.id == voiceAccount?(), owner.moved.withLock({ $0[slot] == nil }) else { return nil }
+    let file = newSessionFile(slot, owner: owner)
     let saved: (draft: SessionDraft, hostId: String?)
     if let pending = writer.state.withLock({ $0.pending[file] ?? $0.writing[file] }) {
       guard let draft = pending.draft else { return nil }
@@ -983,16 +993,41 @@ public final class DraftStore: Sendable {
       saved = stored
     }
     let opened = editor(saved.draft, host: saved.hostId, in: file, opening: opening)
-    return (opened.draft, opened.hostId)
+    var draft = opened.draft
+    if let account = owner.id {
+      func claimed(_ file: SessionDraft.SharedFile) -> SessionDraft.SharedFile {
+        guard file.belongs(to: nil) else { return file }
+        return .init(shareId: file.shareId, index: file.index, file: file.file, owner: .init(accountId: account))
+      }
+      draft.sharedFiles = draft.sharedFiles.map(claimed)
+      for index in draft.items.indices {
+        draft.items[index].sharedFile = draft.items[index].sharedFile.map(claimed)
+      }
+    }
+    guard owner.id == voiceAccount?() else { return nil }
+    return (draft, opened.hostId)
+  }
+
+  public func canPlaceNewSessionShare(_ share: PendingShare, slot: Int) -> Bool {
+    let owner = NewSessionOwner(voiceAccount?())
+    guard case .newSession = share.destination, share.effectiveAction == .draft, share.belongs(to: owner.id) else {
+      return false
+    }
+    if let existing = newSessionShareSlot(share) { return existing == slot }
+    return owner.id == voiceAccount?() && canReceiveNewSessionDraft(slot: slot, owner: owner)
   }
 
   /// A share may be saved before its inbox receipt. Do not attach it to another window on retry.
   public func newSessionShareSlot(_ share: PendingShare) -> Int? {
-    guard case .newSession(let hostId, _, _) = share.destination else { return nil }
+    let owner = NewSessionOwner(voiceAccount?())
+    guard case .newSession(let hostId, _, _) = share.destination,
+      share.belongs(to: owner.id)
+    else { return nil }
     let keys = Set(share.files.indices.map { PendingShare.shareKey(shareId: share.id, fileIndex: $0) })
     let active = writer.state.withLock { Array($0.newSessionRevisions.keys) }
-    for file in Set(active + savedNewSessionFiles()) {
-      guard let slot = newSessionSlot(file), let saved = newSessionDraft(slot: slot), saved.hostId == hostId
+    for file in Set(active + ((try? savedNewSessionFiles()) ?? [])) {
+      guard let slot = newSessionSlot(file), file == newSessionFile(slot, owner: owner),
+        let saved = newSessionDraft(slot: slot, owner: owner), saved.hostId == hostId
       else { continue }
       if saved.draft.appliedShares?.contains(share.id) == true
         || saved.draft.sharedFiles.contains(where: { $0.shareId == share.id })
@@ -1010,17 +1045,20 @@ public final class DraftStore: Sendable {
   /// Claim the original New session slot before navigation. A second share stays in the inbox,
   /// including during a failed write or while a protected draft cannot be decoded.
   public func acceptNewSessionShare(_ share: PendingShare) -> Bool {
-    guard case .newSession(let hostId, _, let agent) = share.destination, inbox?.contains(share.id) == true else {
+    let owner = NewSessionOwner(voiceAccount?())
+    guard case .newSession(let hostId, let path, let agent) = share.destination,
+      share.belongs(to: owner.id), inbox?.contains(share.id) == true
+    else {
       return false
     }
-    let file = newSessionFile(0)
-    var draft = SessionDraft(text: share.text, sharedFiles: share.draftFiles)
+    let file = newSessionFile(0, owner: owner)
+    var draft = SessionDraft(text: share.text, appliedShares: [share.id], sharedFiles: share.draftFiles)
+    draft.newSessionProjectPath = path.isEmpty ? nil : path
     draft.newSessionAgent = agent
     draft.newSessionAccountID = agent == nil ? nil : share.agentAccountID
     guard !draft.isEmpty else { return false }
     let accepted = writer.state.withLock { state -> Bool in
-      guard active(state), state.pending[file] == nil, state.writing[file] == nil,
-        !FileManager.default.fileExists(atPath: file.path)
+      guard active(state), owner.id == voiceAccount?(), Self.canReceive(file, state: state)
       else { return false }
       state.editedNewSession(file, by: nil, on: hostId)
       state.pending[file] = Pending(
@@ -1033,33 +1071,42 @@ public final class DraftStore: Sendable {
 
   public var newSessionRevision: Int { newSessionRevision(slot: 0) }
 
-  public func newSessionRevision(slot: Int) -> Int {
-    let file = newSessionFile(slot)
+  public func newSessionRevision(slot: Int, owner: NewSessionOwner? = nil) -> Int {
+    let file = newSessionFile(slot, owner: owner)
     return writer.state.withLock { $0.newSessionRevisions[file, default: 0] }
   }
 
   /// A delayed receipt only owns the revision captured before the request.
-  public func clearNewSession(ifUnchanged revision: Int, slot: Int = 0) -> Bool {
-    put(nil, in: newSessionFile(slot), hostId: nil, expectedRevision: revision)
+  public func clearNewSession(ifUnchanged revision: Int, slot: Int = 0, owner: NewSessionOwner? = nil) -> Bool {
+    let owner = owner ?? NewSessionOwner(voiceAccount?())
+    guard owner.id == voiceAccount?(), owner.moved.withLock({ $0[slot] == nil }) else { return false }
+    return put(nil, in: newSessionFile(slot, owner: owner), hostId: nil, expectedRevision: revision)
   }
 
   /// Keeps New session's draft, its attachments added on the chosen host. An empty one removes it.
-  public func saveNewSession(_ draft: SessionDraft, on hostId: String?, slot: Int = 0, editor: UUID? = nil) {
-    put(draft.isEmpty ? nil : draft, in: newSessionFile(slot), hostId: hostId, editor: editor)
+  public func saveNewSession(
+    _ draft: SessionDraft, on hostId: String?, slot: Int = 0, editor: UUID? = nil, owner: NewSessionOwner? = nil
+  ) {
+    put(draft.isEmpty ? nil : draft, in: newSessionFile(slot, owner: owner), hostId: hostId, editor: editor)
   }
 
   /// An upload from the same editor may have completed since dictation began.
   public func saveNewSession(
-    _ draft: SessionDraft, on hostId: String?, ifUnchanged revision: Int, slot: Int = 0, editor: UUID? = nil
+    _ draft: SessionDraft, on hostId: String?, ifUnchanged revision: Int, slot: Int = 0, editor: UUID? = nil,
+    owner: NewSessionOwner? = nil, attachmentsOnly: Bool = false
   ) -> Bool {
-    put(draft, in: newSessionFile(slot), hostId: hostId, immediate: true, expectedRevision: revision, editor: editor)
+    put(
+      draft.isEmpty ? nil : draft, in: newSessionFile(slot, owner: owner), hostId: hostId, immediate: true,
+      expectedRevision: revision, editor: editor, attachmentsOnly: attachmentsOnly)
   }
 
   @discardableResult
   public func saveNewSessionAndFlush(
-    _ draft: SessionDraft, on hostId: String, ifUnchanged revision: Int? = nil, slot: Int = 0, editor: UUID? = nil
+    _ draft: SessionDraft, on hostId: String, ifUnchanged revision: Int? = nil, slot: Int = 0, editor: UUID? = nil,
+    owner: NewSessionOwner? = nil
   ) async -> Bool {
-    await saveAndFlush(draft, in: newSessionFile(slot), hostId: hostId, expectedRevision: revision, editor: editor)
+    await saveAndFlush(
+      draft, in: newSessionFile(slot, owner: owner), hostId: hostId, expectedRevision: revision, editor: editor)
   }
 
   /// A later write or host removal can empty the queue too. Only acknowledge our own write.
@@ -1109,7 +1156,7 @@ public final class DraftStore: Sendable {
   private func put(
     _ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false,
     replacing original: SessionDraft? = nil, moving: Bool = false, expectedRevision: Int? = nil, editor: UUID? = nil,
-    removing: Bool = false
+    removing: Bool = false, attachmentsOnly: Bool = false
   ) -> Bool {
     // A draft that went must not wait: an app closed before the write would open with it again.
     let immediate = immediate || draft == nil || draft?.localFiles.isEmpty == false
@@ -1123,6 +1170,15 @@ public final class DraftStore: Sendable {
         return .refused
       }
       var kept = draft
+      if attachmentsOnly, let draft, var current = latestStored(file, state: state) {
+        if let voices = current.interruptedVoice {
+          guard let key = newSessionKey(file), let copy = voices[key] else { return .refused }
+          current = copy.draft
+        }
+        current.items = draft.items
+        current.sharedFiles = draft.sharedFiles
+        kept = current
+      }
       if let original {
         if original.isEmpty, state.voiceEditors[file]?.scoped == true {
           // A failed first dictation can leave a private editor but no file. A new Bot
@@ -1236,7 +1292,7 @@ public final class DraftStore: Sendable {
         }
       }
       // A save still waiting writes over the file anyway.
-      for file in savedNewSessionFiles() {
+      for file in (try? savedNewSessionFiles()) ?? [] {
         guard writer.state.withLock({ !$0.discarded && $0.pending[file] == nil }),
           let saved = readNewSession(file), saved.draft.copies(on: saved.hostId).contains(where: { $0.hostId == hostId })
         else { continue }
@@ -1432,6 +1488,13 @@ public final class DraftStore: Sendable {
       try writeContent(copy, to: unattributedFile(for: file, on: hostId))
     }
     try writeContent(item, to: file)
+    if let slot = newSessionSlot(file), newSessionKey(file) == nil {
+      legacyVoiceSlots.withLock { slots in
+        if let keys = slots[slot] {
+          slots[slot] = item.draft?.interruptedVoice.map { keys.intersection($0.keys) }
+        }
+      }
+    }
     if item.moving { return }
     if let inbox {
       var consumed = Set(incoming.flatMap { $0.draft.localFiles.map(\.shareId) })
@@ -1440,12 +1503,15 @@ public final class DraftStore: Sendable {
         try? manager.removeItem(at: inbox.folder.appending(path: id.uuidString))
       }
     }
+    var protected: Set<URL>?
     for old in prior {
       guard let hostId = old.hostId else { continue }
       let current = incoming.filter { $0.hostId == hostId }.flatMap { $0.draft.localFiles }
       let kept = current + (old.draft.unattributedShares?.localFiles ?? [])
       for ref in old.draft.localFiles where !kept.contains(ref) {
         let url = sharedURL(ref, on: hostId)
+        if protected == nil { protected = protectedNewSessionFiles() }
+        guard protected?.contains(url) == false else { continue }
         try? manager.removeItem(at: url)
         let directory = url.deletingLastPathComponent()
         if (try? manager.contentsOfDirectory(atPath: directory.path).isEmpty) == true {
@@ -1497,14 +1563,97 @@ public final class DraftStore: Sendable {
     hostFolder(hostId).appending(path: "unattributed").appending(path: file.lastPathComponent)
   }
 
-  /// The first window keeps the original file, including drafts saved before multi-window support.
-  private func newSessionFile(_ slot: Int) -> URL {
-    folder.appending(path: slot == 0 ? "new-session.json" : "new-session-\(slot).json")
+  public final class NewSessionOwner: Sendable {
+    public let id: String?
+    fileprivate let moved = Mutex<[Int: URL]>([:])
+
+    public init(_ id: String?) { self.id = id }
+  }
+
+  private let legacyVoiceSlots = Mutex<[Int: Set<String>]>([:])
+
+  public func selectNewSessionOwner(
+    _ status: AccountStatus, replacing previous: NewSessionOwner, hosts: KnownHostStore, excluding slots: Set<Int> = []
+  ) -> NewSessionOwner {
+    let id = status.account?.profile.id
+    guard status != .signingIn, id == voiceAccount?() else { return previous }
+    let next = previous.id == id ? previous : NewSessionOwner(id)
+    guard let id, hosts.readout == .opened(damaged: 0) else { return next }
+    let known = hosts.hosts
+    for source in (try? sessionFiles(in: folder)) ?? [] {
+      guard let slot = newSessionSlot(source), !slots.contains(slot) else { continue }
+      writer.state.withLock { state in
+        guard active(state), state.pending[source] == nil, state.writing[source] == nil,
+          let saved = readNewSession(source), voiceAccount?() == id
+        else { return }
+        let paired = known.first { $0.id == saved.hostId }?.account
+        var key = Self.fileName(paired ?? id)
+        if let voices = saved.draft.interruptedVoice {
+          if voices.count > 1 {
+            let available = voices.keys.filter { key in
+              Self.isAccountKey(key)
+                && Self.canReceive(
+                  newSessionDirectory(key).appending(path: source.lastPathComponent), state: state)
+            }
+            legacyVoiceSlots.withLock { $0[slot] = Set(available) }
+            return
+          }
+          if let speaker = voices.keys.first, speaker != "local" {
+            guard Self.isAccountKey(speaker) else { return }
+            key = speaker
+          }
+        }
+        let directory = newSessionDirectory(key)
+        let destination = directory.appending(path: source.lastPathComponent)
+        guard Self.canReceive(destination, state: state) else { return }
+        do {
+          try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+          try FileManager.default.moveItem(at: source, to: destination)
+        } catch { return }
+        if previous.id == nil { previous.moved.withLock { $0[slot] = destination } }
+        legacyVoiceSlots.withLock { $0[slot] = nil }
+        state.newSessionRevisions[destination] = state.newSessionRevisions[source]
+        state.newSessionEditors[destination] = state.newSessionEditors[source]
+        state.newSessionHosts[destination] = saved.hostId
+        state.voiceEditors[destination] = state.voiceEditors[source]
+        state.voiceEditors[source] = nil
+        state.editedNewSession(source, by: nil, on: nil)
+      }
+    }
+    return next
+  }
+
+  private static func isAccountKey(_ key: String) -> Bool {
+    key.count == 32 && key.allSatisfy { $0.isASCII && $0.isHexDigit }
+  }
+
+  private func newSessionDirectory(_ key: String) -> URL {
+    folder.appending(path: "new-session-\(key)", directoryHint: .isDirectory)
+  }
+
+  private func newSessionKey(_ file: URL) -> String? {
+    guard newSessionSlot(file) != nil else { return nil }
+    let name = file.deletingLastPathComponent().lastPathComponent
+    guard name.hasPrefix("new-session-") else { return nil }
+    let key = String(name.dropFirst("new-session-".count))
+    return Self.isAccountKey(key) ? key : nil
+  }
+
+  private func newSessionFile(_ slot: Int, owner: NewSessionOwner? = nil) -> URL {
+    if let moved = owner?.moved.withLock({ $0[slot] }) { return moved }
+    let account = owner == nil ? voiceAccount?() : owner?.id
+    let name = slot == 0 ? "new-session.json" : "new-session-\(slot).json"
+    if let account {
+      let key = Self.fileName(account)
+      if !legacyVoiceSlots.withLock({ $0[slot]?.contains(key) == true }) {
+        return newSessionDirectory(key).appending(path: name)
+      }
+    }
+    return folder.appending(path: name)
   }
 
   private func newSessionSlot(_ file: URL) -> Int? {
-    guard let slot = Self.newSessionSlot(named: file.lastPathComponent), file == newSessionFile(slot) else { return nil }
-    return slot
+    Self.newSessionSlot(named: file.lastPathComponent)
   }
 
   private static func newSessionSlot(named name: String) -> Int? {
@@ -1515,18 +1664,51 @@ public final class DraftStore: Sendable {
     return slot
   }
 
-  private func savedNewSessionFiles() -> [URL] {
-    // Directory enumeration can resolve aliases such as /var to /private/var. Rebuild each
-    // key with the same root used by pending writes and reads.
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-    return names.compactMap { Self.newSessionSlot(named: $0) }.map { newSessionFile($0) }
+  private func sessionFiles(in directory: URL) throws -> [URL] {
+    let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+    return names.filter { Self.newSessionSlot(named: $0) != nil }.map { directory.appending(path: $0) }
+  }
+
+  private func savedNewSessionFiles() throws -> [URL] {
+    let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+    let keys = names.filter { $0.hasPrefix("new-session-") }.map { String($0.dropFirst("new-session-".count)) }
+    var files = try sessionFiles(in: folder)
+    for key in keys where Self.isAccountKey(key) {
+      files += try sessionFiles(in: newSessionDirectory(key))
+    }
+    return files
+  }
+
+  private func protectedNewSessionFiles() -> Set<URL>? {
+    guard let files = try? savedNewSessionFiles() else { return nil }
+    var paths = Set<URL>()
+    func add(_ draft: SessionDraft, on host: String?) {
+      for copy in draft.copies(on: host) {
+        guard let id = copy.hostId else { continue }
+        for ref in copy.draft.localFiles { paths.insert(sharedURL(ref, on: id)) }
+      }
+    }
+    for file in files {
+      guard let saved = readNewSession(file) else { return nil }
+      add(saved.draft, on: saved.hostId)
+    }
+    let pending = writer.state.withLock { Array($0.pending.values) + Array($0.writing.values) }
+    for item in pending {
+      if let draft = item.draft { add(draft, on: item.hostId) }
+    }
+    return paths
   }
 
   private func readNewSession(_ file: URL, opening: Bool = false) -> (draft: SessionDraft, hostId: String?)? {
     // Missing, or unreadable while the phone is locked.
     guard let data = readData(file, opening: opening) else { return nil }
     do {
-      let saved = try JSONValue(parsing: data).decode(as: NewSessionFile.self)
+      var saved = try JSONValue(parsing: data).decode(as: NewSessionFile.self)
+      if let key = newSessionKey(file), let local = saved.content.interruptedVoice?["local"],
+        saved.content.interruptedVoice?.count == 1
+      {
+        saved.content.interruptedVoice = [key: local]
+      }
       return saved.version == 1 ? (saved.content, saved.hostId) : nil
     } catch {
       Logger.drafts.error("New session's saved draft is invalid: \(error.localizedDescription)")
