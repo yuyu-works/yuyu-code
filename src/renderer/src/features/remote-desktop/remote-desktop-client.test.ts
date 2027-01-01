@@ -6233,7 +6233,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
           )
 
           reconnectRemoteDesktopSession(hostId, 'Mac')
-          t.ready('rd_3')
+          t.ready('rd_2')
           await t.pass(5_000)
           t.live('direct')
           const requests = () =>
