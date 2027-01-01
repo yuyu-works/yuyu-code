@@ -64,6 +64,7 @@ struct InboxSenderInfo {
   let subtitle: String
   let agentId: String?
   let bot: BotView?
+  let botHost: HostModel?
   let host: HostModel?
   let summary: SessionSummary?
   let routine: Routine?
@@ -82,15 +83,26 @@ struct InboxSenderInfo {
       thread.sender.kind == .task
       ? host?.tasks[thread.sender.id]
       : latest.taskId.flatMap { host?.tasks[$0] }
-    let bot =
+    let localBot =
       thread.sender.kind == .bot
       ? host?.bot(thread.sender.id)
       : (latest.botId ?? summary?.bot?.botId).flatMap { host?.bot($0) }
+    let resolvedBot: (bot: BotView, host: HostModel)? =
+      if let localBot, let host {
+        (localBot, host)
+      } else if let host, let ref = summary?.bot {
+        app.resolveBot(for: ref, fallbackHost: host)
+      } else {
+        nil
+      }
+    let bot = resolvedBot?.bot
+    let botHost = resolvedBot?.host
+    let botDisplayName = bot?.name ?? summary?.bot?.botName.flatMap { $0.isEmpty ? nil : $0 }
 
     let name: String = {
       switch thread.sender.kind {
       case .bot:
-        return bot?.name ?? latest.agentName ?? (latest.taskTitle.isEmpty ? latest.title : latest.taskTitle)
+        return botDisplayName ?? latest.agentName ?? (latest.taskTitle.isEmpty ? latest.title : latest.taskTitle)
       case .routine:
         if let r = routine, !r.name.isEmpty { return r.name }
         return latest.taskTitle.isEmpty ? latest.title : latest.taskTitle
@@ -103,12 +115,12 @@ struct InboxSenderInfo {
           if let s = summary, !s.shownTitle.isEmpty { return s.shownTitle }
           return latest.title
         }()
-        if let bot {
-          if workTitle.isEmpty || workTitle == bot.name { return bot.name }
-          if workTitle.hasPrefix("\(bot.name) · ") || workTitle.hasPrefix("\(bot.name)·") {
+        if let botName = botDisplayName {
+          if workTitle.isEmpty || workTitle == botName { return botName }
+          if workTitle.hasPrefix("\(botName) · ") || workTitle.hasPrefix("\(botName)·") {
             return workTitle
           }
-          return "\(bot.name) · \(workTitle)"
+          return "\(botName) · \(workTitle)"
         }
         return workTitle
       }
@@ -137,6 +149,7 @@ struct InboxSenderInfo {
       subtitle: subtitle,
       agentId: agentId,
       bot: bot,
+      botHost: botHost,
       host: host,
       summary: summary,
       routine: routine,
@@ -442,7 +455,7 @@ private struct InboxSenderRow: View {
 
   @ViewBuilder
   private func senderMark(info: InboxSenderInfo) -> some View {
-    if let host = info.host, let bot = info.bot {
+    if let host = info.botHost, let bot = info.bot {
       BotAvatarView(
         avatar: bot.avatar,
         size: 44,

@@ -591,6 +591,214 @@ import Testing
     #expect(onChange.contains("next.isFor(sessionHostId: model.host.id, sessionId: model.id)"))
     #expect(onChange.contains("step?.session === model"))
   }
+
+  @Test @MainActor func taskViewRetryLoopStartsFreshRoundAfterReconnectAndStopsOnLoadOrCancel() async {
+    @MainActor final class Probe {
+      var missing = true
+      var connected = false
+      var reads = 0
+    }
+
+    let loop = TaskViewRetryLoop()
+    let probe = Probe()
+    let clock = StepHoldTestClock()
+    func trigger() {
+      loop.triggerIfNeeded(
+        wait: { try await clock.sleep($0) },
+        needsRetry: { probe.missing },
+        isConnected: { probe.connected },
+        read: {
+          probe.reads += 1
+          if probe.reads == 2 { probe.missing = false }
+        })
+    }
+
+    // Round 1 runs while offline and finishes without reading.
+    trigger()
+    #expect(loop.isRunning)
+    for (index, delay) in [Duration.seconds(2), .seconds(5), .seconds(15)].enumerated() {
+      await clock.waitForSleeperCount(index + 1)
+      clock.advance(delay)
+    }
+    while loop.isRunning { await Task.yield() }
+    #expect(probe.reads == 0 && !loop.isRunning)
+    #expect(clock.recordedDurations == [.seconds(2), .seconds(5), .seconds(15)])
+
+    // Round 2 starts after reconnect; duplicate triggers while running are ignored, and load stops early.
+    probe.connected = true
+    trigger()
+    let beforeDuplicate = clock.recordedDurations.count
+    trigger()
+    await clock.waitForSleeperCount(4)
+    #expect(loop.isRunning && clock.recordedDurations.count == max(beforeDuplicate, 4))
+    clock.advance(.seconds(2))
+    await clock.waitForSleeperCount(5)
+    #expect(probe.reads == 1 && loop.isRunning)
+    clock.advance(.seconds(5))
+    while loop.isRunning { await Task.yield() }
+    #expect(probe.reads == 2 && !probe.missing && !loop.isRunning)
+    #expect(clock.recordedDurations == [.seconds(2), .seconds(5), .seconds(15), .seconds(2), .seconds(5)])
+
+    // Cancelling when the page closes stops immediately without reading.
+    let closing = TaskViewRetryLoop()
+    let closedProbe = Probe()
+    closedProbe.connected = true
+    let closedClock = StepHoldTestClock()
+    closing.triggerIfNeeded(
+      wait: { try await closedClock.sleep($0) },
+      needsRetry: { closedProbe.missing },
+      isConnected: { closedProbe.connected },
+      read: { closedProbe.reads += 1 })
+    await closedClock.waitForSleeperCount(1)
+    closing.cancel()
+    await Task.yield()
+    #expect(!closing.isRunning && closedProbe.reads == 0)
+  }
+
+  @Test func taskPageModelRetriesMissingViewOnReconnectAndCancelsOnExit() throws {
+    let section = try appSource("Tasks/TaskModel", from: "func start() async {", to: "func read() async {")
+    #expect(section.contains("let retries = TaskViewRetryLoop()"))
+    #expect(section.contains("defer { retries.cancel() }"))
+    #expect(section.contains("case .connected, .resumed, .foreground:"))
+    #expect(section.contains("triggerMissingViewRetry(retries)"))
+    #expect(section.contains("if removed || view != nil { retries.cancel() }"))
+  }
+
+  private func makeSessionSummary(id: String, activityTitle: String? = nil) throws -> SessionSummary {
+    let json: JSONObject = [
+      "id": .string(id),
+      "agentId": "codex",
+      "projectPath": "/repo",
+      "scratch": false,
+      "title": .string("Session \(id)"),
+      "status": "running",
+      "attention": "none",
+      "permissionCount": 0,
+      "createdAt": 1_000,
+      "updatedAt": 2_000,
+      "parentId": .null,
+      "origin": "task",
+      "description": .null,
+      "missing": false,
+      "branch": .null,
+      "pr": .null,
+      "model": .null,
+      "pinnedAt": .null,
+      "archivedAt": .null,
+    ]
+    var summary: SessionSummary = try JSONValue.object(json).decode()
+    if let activityTitle {
+      summary.activity = SessionActivity(
+        entryId: "e-\(id)", toolKind: .execute, title: activityTitle, startedAt: 1_500)
+    }
+    return summary
+  }
+
+  @Test func taskSummaryStepSessionsUsesExecutingHostForLocalRemoteAndUnpairedSteps() throws {
+    let task = try makeSummary(
+      steps: [
+        makeStep(id: "local", rounds: 1, sessionId: "s-local"),
+        makeStep(id: "empty-host", rounds: 1, sessionId: "s-empty-host", hostId: ""),
+        makeStep(
+          id: "remote", rounds: 2, sessionId: "s-remote", hostId: "host-b",
+          roundSessions: [
+            ["roundId": "r1", "n": 1, "sessionId": "s-earlier", "hostId": "host-c"],
+            ["roundId": "r2", "n": 2, "sessionId": "s-remote", "hostId": "host-b"],
+          ]),
+        makeStep(id: "unpaired", rounds: 1, sessionId: "s-unpaired", hostId: "host-unpaired"),
+        makeStep(id: "human", rounds: 0, sessionId: nil),
+      ])
+
+    let sessions = task.stepSessions(on: "host-a")
+    #expect(
+      sessions == [
+        StepSession(hostId: "host-a", sessionId: "s-local"),
+        StepSession(hostId: "host-a", sessionId: "s-empty-host"),
+        StepSession(hostId: "host-b", sessionId: "s-remote"),
+        StepSession(hostId: "host-c", sessionId: "s-earlier"),
+        StepSession(hostId: "host-unpaired", sessionId: "s-unpaired"),
+      ])
+  }
+
+  @Test func homeChildWorkflowRowsFillsRemoteSessionsForExistingAndMissingSteps() throws {
+    let task = try makeSummary(
+      steps: [
+        makeStep(id: "local-done", rounds: 1, sessionId: "s-local"),
+        makeStep(id: "remote-tree", rounds: 1, sessionId: "s-remote-1", hostId: "host-b"),
+        makeStep(id: "remote-missing", rounds: 0, sessionId: "s-remote-2", hostId: "host-b"),
+        makeStep(id: "unpaired", rounds: 1, sessionId: "s-same-id", hostId: "host-unpaired"),
+        makeStep(id: "human", rounds: 0, sessionId: nil),
+      ])
+    let localSession = try makeSessionSummary(id: "s-local", activityTitle: "Local work")
+    let localSameId = try makeSessionSummary(id: "s-same-id", activityTitle: "Wrong local session")
+    let remoteOne = try makeSessionSummary(id: "s-remote-1", activityTitle: "Building on host B")
+    let remoteTwo = try makeSessionSummary(id: "s-remote-2", activityTitle: "Testing on host B")
+    let subagent = try makeSessionSummary(id: "sub-1")
+    let branchSession = try makeSessionSummary(id: "branch-1")
+
+    let hostSummaries: [String: [String: SessionSummary]] = [
+      "host-a": ["s-local": localSession, "s-same-id": localSameId],
+      "host-b": ["s-remote-1": remoteOne, "s-remote-2": remoteTwo],
+    ]
+    let existingChildren: [HomeChild] = [
+      HomeChild(kind: .step(task.steps[0], session: localSession), level: 1),
+      HomeChild(
+        kind: .step(task.steps[1], session: nil), level: 1,
+        subagents: [subagent], allSubagents: [subagent]),
+      HomeChild(kind: .session(branchSession), level: 2),
+      HomeChild(kind: .step(task.steps[3], session: nil), level: 1),
+    ]
+
+    let rows = HomeChild.workflowRows(for: task, children: existingChildren) { step in
+      guard let sid = step.sessionId, !sid.isEmpty else { return nil }
+      let hostId = (step.hostId?.isEmpty == false ? step.hostId : nil) ?? task.otherHost(of: sid) ?? "host-a"
+      return hostSummaries[hostId]?[sid]
+    }
+
+    #expect(
+      rows.map(\.id) == [
+        "step/local-done",
+        "step/remote-tree",
+        "branch-1",
+        "step/remote-missing",
+        "step/unpaired",
+        "step/human",
+      ])
+    #expect(rows[0].session == localSession)
+    #expect(rows[1].session == remoteOne)
+    #expect(rows[1].session?.activity?.title == "Building on host B")
+    #expect(rows[1].subagents == [subagent])
+    #expect(rows[1].allSubagents == [subagent])
+    #expect(rows[2].level == 2 && rows[2].session == branchSession)
+    #expect(rows[3].session == remoteTwo)
+    #expect(rows[3].session?.activity?.title == "Testing on host B")
+    #expect(rows[4].session == nil)
+    #expect(rows[5].session == nil)
+  }
+
+  @Test func overviewAndHomeCardWireRemoteStepDeduplicationAndSessionLookup() throws {
+    let overview = try appSource(
+      "Overview/OverviewStore",
+      from: "func allItems(in app: AppModel)",
+      to: "// 2. Private Bot work sessions")
+    let mainPass = try #require(overview.range(of: "// 1. Workflow tasks and top-level sessions"))
+    let prePass = overview[..<mainPass.lowerBound]
+    let mainBody = overview[mainPass.lowerBound...]
+    #expect(prePass.contains("for host in app.hosts"))
+    #expect(prePass.contains("task.stepSessions(on: host.id)"))
+    #expect(prePass.contains("SessionRef(hostId: stepSession.hostId, sessionId: stepSession.sessionId)"))
+    #expect(!mainBody.contains("SessionRef(hostId: host.id, sessionId: sid)"))
+
+    let workflowRows = try appSource(
+      "Home/HomeFamilyCard", from: "private func workflowRows(", to: "private func childRow(")
+    #expect(workflowRows.contains("HomeChild.workflowRows(for: task, children: node.children)"))
+    #expect(workflowRows.contains("app.stepHost(otherHostId: other, from: host)?.summary(id)"))
+    #expect(!workflowRows.contains("host.summary($0)"))
+
+    let openStep = try appSource(
+      "Home/HomeFamilyCard", from: "private func open(_ id: String)", to: "private func isSelected(")
+    #expect(openStep.contains("app.stepHost(for: id, in: nil, summary: node.task, from: host)"))
+  }
 }
 
 private func suspendUntilCancelled() async throws {
@@ -693,13 +901,19 @@ private final class StepHoldTestClock: Sendable {
   }
 
   func waitForSleeper() async {
-    await withCheckedContinuation { continuation in
-      let ready = state.withLock { box -> Bool in
-        if !box.recorded.isEmpty { return true }
-        box.sleeperWaiters.append(continuation)
-        return false
+    await waitForSleeperCount(1)
+  }
+
+  func waitForSleeperCount(_ count: Int) async {
+    while state.withLock({ $0.recorded.count }) < count {
+      await withCheckedContinuation { continuation in
+        let ready = state.withLock { box -> Bool in
+          if box.recorded.count >= count { return true }
+          box.sleeperWaiters.append(continuation)
+          return false
+        }
+        if ready { continuation.resume() }
       }
-      if ready { continuation.resume() }
     }
   }
 

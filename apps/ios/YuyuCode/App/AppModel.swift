@@ -1072,16 +1072,43 @@ final class AppModel {
     }
   }
 
-  /// Clears matching split-view session selections across every open window (e.g. after archiving
-  /// a session or removing a paired computer).
+  /// Dismisses presented sheets in the navigation target's window so links opened from a sheet
+  /// make way without closing sheets in sibling iPad windows.
+  func dismissSheetsInWindow() {
+    let targetWindow =
+      navigationTarget.attachedWindow
+      ?? UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .first { $0.activationState == .foregroundActive }?
+      .keyWindow
+    guard let root = targetWindow?.rootViewController, root.presentedViewController != nil else { return }
+    root.dismiss(animated: true)
+  }
+
+  /// Clears matching split-view session selections and non-Home split-root sessions across every
+  /// open window (e.g. after archiving a session or removing a paired computer).
   private func clearSelectionAcrossWindows(matching predicate: (SessionRef) -> Bool) {
-    for window in core.liveWindows {
+    for window in core.allModels {
       if let selected = window._selection, predicate(selected) {
         window._selection = nil
       }
-    }
-    if let root = core.rootApp, let selected = root._selection, predicate(selected) {
-      root._selection = nil
+      guard window._usesSplitSelection, let path = window._paths[.home], !path.isEmpty else { continue }
+      let trimmed = TabletSplitLayout.strippingClearedRootSession(
+        from: path,
+        matching: predicate,
+        rootSession: {
+          if case .session(let ref) = $0 { return ref }
+          return nil
+        },
+        panelSession: {
+          switch $0 {
+          case .sessionPanel(let ref, _), .workbenchPanel(let ref, _): return ref
+          default: return nil
+          }
+        })
+      if trimmed.count != path.count {
+        window._paths[.home] = trimmed
+      }
     }
   }
 
@@ -2463,6 +2490,16 @@ final class AppModel {
     let homeId = resolveBotHomeHost(for: ref, on: fallbackHost.id, snapshots: snapshots)
     guard let home = pairedBotHomeHost(homeId), let bot = home.bot(ref.botId) else { return nil }
     return (bot, home)
+  }
+
+  /// Resolves the Bot chat route for a `bot_main` session when the Bot and its matching chat
+  /// exist; returns nil otherwise without falling back to the Bot's default chat.
+  func botChatRoute(for session: SessionSummary?, on host: HostModel) -> BotChatRoute? {
+    guard let session, session.isBotMain, let owner = session.bot,
+      let found = resolveBot(for: owner, fallbackHost: host),
+      let chat = found.bot.chats?.first(where: { $0.sessionId == session.id })
+    else { return nil }
+    return BotChatRoute(hostId: found.host.id, botId: found.bot.id, chatId: chat.id)
   }
 
   /// Resolves whether a Bot sender's Inbox row or "Full session" opens a Bot page or its session.

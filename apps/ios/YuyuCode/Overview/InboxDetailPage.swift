@@ -19,6 +19,7 @@ struct InboxDetailPage: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ScaledMetric(relativeTo: .body) private var contextBodySize: CGFloat = 17
   @State private var current: InboxDetailRoute
   @State private var loadingRoute: InboxDetailRoute?
   @State private var pendingSource: (owner: PairingAccount, store: KnownHostStore, host: HostModel)?
@@ -194,12 +195,12 @@ struct InboxDetailPage: View {
     return ScrollViewReader { proxy in
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
-          if let bot = info.bot, let host {
+          if let bot = info.bot, let botHost = info.botHost {
             HStack(spacing: 8) {
               BotAvatarView(
                 avatar: bot.avatar,
                 size: 24,
-                host: host,
+                host: botHost,
                 botId: bot.id,
                 fallbackName: bot.name,
                 ground: Palette.app,
@@ -246,7 +247,7 @@ struct InboxDetailPage: View {
             MarkdownText(
               markdown: context,
               font: Typography.scaled(17, relativeTo: .body),
-              tallAt: 17,
+              tallAt: contextBodySize,
               projectPath: item.projectPath ?? info.summary?.projectPath
             )
             .fixedSize(horizontal: false, vertical: true)
@@ -741,7 +742,11 @@ struct InboxDetailPage: View {
     let item = thread.latest
     guard app.pairedBotHomeHost(host.id) === host else { return }
     if case .message = current {
-      app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+      if let route = app.botChatRoute(for: info.summary ?? host.summary(item.sessionId), on: host) {
+        app.open(.botChat(route))
+      } else {
+        app.open(SessionRef(hostId: host.id, sessionId: item.sessionId), regular: splitCanDockColumns)
+      }
       return
     }
     if item.autoArchiveSummary == true {

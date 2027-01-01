@@ -158,4 +158,71 @@ struct AppActionBoundaryTests {
     let discard = try source("App/HostModel", from: "private func discardDrafts(", to: "/// The file's unsaved edits")
     #expect(discard.contains(#"discardWorkflowNote("sub-session/\(sessionId)")"#))
   }
+
+  @Test func inboxResolvesRemoteBotAndDrawsAvatarFromBotHomeHost() throws {
+    let resolve = try source("Overview/InboxView", from: "struct InboxSenderInfo {", to: "struct InboxView:")
+    #expect(resolve.contains("let botHost: HostModel?"))
+    #expect(resolve.contains("app.resolveBot(for: ref, fallbackHost: host)"))
+    #expect(resolve.contains("summary?.bot?.botName"))
+    let mark = try source("Overview/InboxView", from: "private func senderMark(", to: "private func previewText(")
+    #expect(mark.contains("info.botHost"))
+    let detailHeader = try source(
+      "Overview/InboxDetailPage", from: "if let bot = info.bot", to: "TimelineView(.periodic(")
+    #expect(detailHeader.contains("info.botHost"))
+    #expect(detailHeader.contains("host: botHost"))
+    let store = try source("Overview/OverviewStore", from: "func allItems(in app: AppModel)", to: "// 3. Routines")
+    #expect(store.components(separatedBy: "app.resolveBot(for: b, fallbackHost: host)").count == 3)
+  }
+
+  @Test func inboxContextSplitsTallParagraphsAtScaledBodySize() throws {
+    let props = try source("Overview/InboxDetailPage", from: "struct InboxDetailPage:", to: "init(initialRoute:")
+    #expect(props.contains("@ScaledMetric(relativeTo: .body) private var contextBodySize: CGFloat = 17"))
+    let body = try source("Overview/InboxDetailPage", from: "if let context = item.context", to: "if !isSummary,")
+    #expect(body.contains("tallAt: contextBodySize"))
+    #expect(!body.contains("tallAt: 17"))
+  }
+
+  @Test func markdownHeadingsUseTallAtSizeAndHeaderTrait() throws {
+    let heading = try source("Session/MarkdownText", from: "case .heading(let level):", to: "case .listItem(")
+    #expect(heading.contains("TallText.headingSize(level: level, bodySize: $0)"))
+    #expect(heading.contains(".accessibilityAddTraits(.isHeader)"))
+  }
+
+  @Test func markdownSplitsLongListItemsAndQuotesAtTallAt() throws {
+    let listItem = try source("Session/MarkdownText", from: "case .listItem(", to: "case .code(")
+    #expect(listItem.components(separatedBy: "splitBlock(").count == 3)
+    #expect(listItem.contains("strike: task"))
+    let quote = try source("Session/MarkdownText", from: "case .quote(let alert):", to: "case .rule:")
+    #expect(quote.components(separatedBy: "splitBlock(").count == 3)
+    #expect(quote.components(separatedBy: "spaced: false").count == 3)
+    let helper = try source("Session/MarkdownText", from: "private func splitBlock(", to: "private struct Drawn")
+    #expect(helper.contains("TallText.parts(text, size: tallAt)"))
+    #expect(helper.contains("VStack(alignment: .leading, spacing: spaced ? spacing : 0)"))
+    #expect(helper.contains(".lineSpacing(spaced ? spacing : 0)"))
+    #expect(helper.contains(".strikethrough(strike)"))
+  }
+
+  @Test func unopenableLocalFileLinksRenderAsPlainMonospaceWithoutFileOpener() throws {
+    let inline = try source("Session/MarkdownText", from: "} else if let url = run.link {", to: "if let reference =")
+    #expect(inline.contains("LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil)"))
+    #expect(inline.contains("piece.link = nil"))
+    #expect(inline.contains("piece.font = inlineCodeFont"))
+    let table = try source("Artifacts/DocumentViewer", from: "private func lightweightCellText(", to: "private static func cellFormulas(")
+    #expect(table.contains("LocalFileLink.isUnopenableFileLink(url, hasOpener: openFileLink != nil)"))
+    #expect(table.contains("piece.link = nil"))
+  }
+
+  @Test func inboxFullSessionAndThreadRefsShareBotChatRouteWithoutDefaultFallback() throws {
+    let helper = try source("App/AppModel", from: "func botChatRoute(for session:", to: "func inboxBotTarget(")
+    #expect(helper.contains("session.isBotMain"))
+    #expect(helper.contains("resolveBot(for: owner, fallbackHost: host)"))
+    #expect(helper.contains("found.bot.chats?.first(where: { $0.sessionId == session.id })"))
+    #expect(!helper.contains("defaultChat"))
+    let threadRef = try source("Session/ThreadReferences", from: "if let session = record.session", to: "if let request = record.request")
+    #expect(threadRef.contains("app.botChatRoute(for: session, on: computer)"))
+    #expect(threadRef.contains("app.open(.botChat(route))"))
+    let detail = try source("Overview/InboxDetailPage", from: "private func openFullSession(", to: "if item.autoArchiveSummary == true")
+    #expect(detail.contains("app.botChatRoute(for:"))
+    #expect(detail.contains("app.open(.botChat(route))"))
+  }
 }
