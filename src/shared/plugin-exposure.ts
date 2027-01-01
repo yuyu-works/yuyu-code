@@ -158,6 +158,8 @@ export const HOST_METHODS_OPEN = {
     'agents.refreshLimits',
     'agents.refreshAccount',
     'usage.summary',
+    'bots.spend',
+    'usage.sessions',
     'usage.total',
     'usage.status',
     'usage.externalQuotas',

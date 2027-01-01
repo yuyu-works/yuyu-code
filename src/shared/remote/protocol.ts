@@ -150,6 +150,9 @@ export const SESSION_SCOPE_FEATURE = 'session-scope'
 /** A host advertising this in welcome.features accepts sessions.moveQueued. */
 export const QUEUE_REORDER_FEATURE = 'queue-reorder'
 
+/** The host accepts Bot.work and serves bots.spend and usage.sessions. */
+export const BOT_WORK_SPEND_FEATURE = 'bot-work-spend'
+
 /** The host accepts an explicit botFullAccess choice on Bot routines. */
 export const BOT_ROUTINE_FULL_ACCESS_FEATURE = 'bot-routine-full-access'
 

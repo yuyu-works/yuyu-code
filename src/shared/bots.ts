@@ -2346,6 +2346,12 @@ export function normalizeBotChats(
 }
 
 /** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
+export interface BotWorkModel {
+  agentId: AgentId
+  model: string | null
+  effort: string | null
+}
+
 export interface Bot extends BotToolFields, BotTemplateFields {
   id: string
   name: string
@@ -2355,6 +2361,8 @@ export interface Bot extends BotToolFields, BotTemplateFields {
   /** The description was emptied on purpose, so a new role does not fill it. */
   descriptionCleared?: true
   avatar: BotAvatar
+  /** Absent to follow the conversation dispatching the work. */
+  work?: BotWorkModel
   /** Harness / Agent driving the Bot's isolated main conversation. */
   agentId: AgentId
   /** The account at another service whose assistant answers instead of an agent. */
@@ -2548,6 +2556,7 @@ export interface BotChannelReplyWait {
 
 /** Payload for creating a new Bot. */
 export interface BotDraft extends BotToolFields, BotTemplateFields {
+  work?: BotWorkModel
   name: string
   handle?: string
   description?: string
@@ -2586,6 +2595,8 @@ export interface BotUpdateParams {
 
 /** Partial update payload for an existing Bot. */
 export interface BotChanges {
+  /** Null returns to following the dispatching conversation. */
+  work?: BotWorkModel | null
   /** What it carries of its own, changed item by item. */
   toolsEdit?: BotToolsEdit
   /** Whether it also takes what is installed on the computer for all sessions. */
