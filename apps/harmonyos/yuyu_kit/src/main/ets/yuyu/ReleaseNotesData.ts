@@ -9,6 +9,32 @@ export interface HarmonyReleaseNote {
 
 export const HARMONY_RELEASE_NOTES: HarmonyReleaseNote[] = [
   {
+    version: "0.2.20",
+    date: "2027-01-02",
+    en: [
+      "In Remote Desktop, paste images from your phone onto the computer or copy them back to your phone (the computer needs 0.2.20)",
+      "In Overview, choose Allow once or Deny for several low-risk permission requests at once",
+      "Stop a workflow step or send it a message and it’ll wait for you to choose Keep going or Stop workflow (the computer needs 0.2.20)",
+      "You can add a workflow from a folder on the computer you’re connected to",
+      "When the project list is long, search by name to switch projects",
+      "You can find an agent’s settings by searching for its aliases",
+      "Remote Desktop remembers the picture quality you choose for each computer",
+      "Hiding the toolbar in Remote Desktop no longer leaves a black strip on a zoomed-in screen",
+      "The welcome screen no longer freezes when you open the app offline",
+    ],
+    zh: [
+      "在远程桌面里，可以把手机上的图片贴到电脑上，也能从电脑复制回来（电脑要 0.2.20）",
+      "「总览」里的低风险授权请求可以多选，一起「允许一次」或「拒绝」",
+      "停下工作流的某一步或给它发消息后，这一步会等你选「接着做」或「停止工作流」（电脑要 0.2.20）",
+      "可以从所连电脑的文件夹里添加工作流",
+      "项目列表很长时，可以搜名字切换项目",
+      "搜智能体的别名也能找到它的设置",
+      "远程桌面会记住你为每台电脑选的画质",
+      "放大远程桌面后收起工具栏，画面边上不再留一道黑边",
+      "离线打开应用时，欢迎页不再卡住",
+    ],
+  },
+  {
     version: "0.2.19",
     date: "2027-01-01",
     en: [

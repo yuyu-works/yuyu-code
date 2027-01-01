@@ -2,14 +2,24 @@
   {
     "version": "1.0.1",
     "build": "2555",
-    "date": "2027-01-01",
+    "date": "2027-01-02",
     "en": [
+      "Remote Desktop lets you copy and paste images between your iPhone or iPad and your computer (the computer needs 0.2.20)",
+      "On iPad, use a mouse or trackpad to move the pointer, right-click and scroll in Remote Desktop",
+      "When you stop a workflow step or message it, it waits for you to choose Keep going or Stop workflow (the computer needs 0.2.20)",
+      "In Overview, you can select several low-risk permission requests and tap Allow once or Deny",
+      "An invite link lets you join a team before you’ve added a computer",
       "You can join a team on your phone, see shared skills and prompts, and approve new devices",
       "Usage now has separate tabs for statistics and plan quota",
       "When you have lots of accounts, a grid shows which ones are running low on quota",
       "Every model provider now shows its own logo when you add one"
     ],
     "zh": [
+      "在远程桌面里，iPhone 或 iPad 可以和电脑互相复制粘贴图片（电脑要 0.2.20）",
+      "iPad 接上鼠标或触控板，就能在远程桌面里移动指针、点右键和滚动",
+      "在工作流里停下某一步或给它发消息后，这一步会等你选「接着做」或「停止工作流」（电脑要 0.2.20）",
+      "在「总览」里选中多条低风险的授权请求，就能一起「允许一次」或「拒绝」",
+      "还没添加电脑，也能用邀请链接加入团队",
       "在手机上就能加入团队、查看共享的技能和提示词，还能核准新设备",
       "新版用量页把「用量统计」和「套餐额度」分成了两个标签页",
       "账号多时，看一眼格子图就知道哪些账号的额度快用完了",
