@@ -1306,6 +1306,7 @@ function windowBridge(standalone = false, smallScreen = async () => 'app-small')
     },
   }
   const screen = {
+    onHostOnline: () => () => {},
     onOwner: (fn: (at: number) => void) => {
       receiveOwner = fn
       return () => {

@@ -338,7 +338,7 @@ it('keeps a small window on screen and restores the original standalone window',
   const sender = contents as unknown as IpcMainEvent['sender']
   windows.setTaken(sender)
   const handle = vi.fn()
-  registerScreenWindowIpc(handle, vi.fn(), windows)
+  registerScreenWindowIpc(handle, vi.fn(), windows, { call: vi.fn() }, () => SIGNED_OUT)
   const prepare = handle.mock.calls.find(([name]) => name === 'screen-window:small')?.[2]
   expect(prepare).toBeDefined()
   const caller = { event: { sender }, window: owner }
@@ -469,7 +469,13 @@ it('opens a second display without moving the first and closes only the requeste
   }
   const windows = new ScreenWindows({ systemLocale: 'en' })
   const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
-  registerScreenWindowIpc(vi.fn(), (name, handler) => handlers.set(name, handler), windows)
+  registerScreenWindowIpc(
+    vi.fn(),
+    (name, handler) => handlers.set(name, handler),
+    windows,
+    { call: vi.fn() },
+    () => SIGNED_OUT,
+  )
   const original = make()
   const target = {
     hostId: 'a',
