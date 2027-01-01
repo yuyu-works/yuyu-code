@@ -39,6 +39,13 @@ import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionMode
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
+import com.anzhiyu.yuyucode.android.app.PreSignInLocalState
+import com.anzhiyu.yuyucode.kit.account.AccountProfile
+import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.kit.account.SignedInAccount
+import com.anzhiyu.yuyucode.kit.account.SignedOutReason
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import com.anzhiyu.yuyucode.kit.remote.KnownHostStore
 import java.io.File
 
 class NewSessionDraftsTest {
@@ -85,6 +92,65 @@ class NewSessionDraftsTest {
 
     private fun picture(name: String): suspend () -> Triple<ByteArray, String, String> =
         { Triple(byteArrayOf(1), "image/png", name) }
+
+    @Test
+    fun `New-session drafts are kept separately for each account`() = runTest {
+        val hosts = KnownHostStore(File(folder, "hosts.json"))
+        val paired = KnownHost("Mac", ByteArray(32) { 1 }, accountId = "a")
+        hosts.save(paired)
+        val target = NewSessionTarget()
+        fun signedIn(id: String) = AccountStatus.SignedIn(SignedInAccount(AccountProfile(id, ""), "none"))
+        fun NewSessionDrafts.select(status: AccountStatus) =
+            selectAccount(PreSignInLocalState.evaluateAccountTransition(status, accountId), hosts)
+
+        val original = drafts()
+        original.type("legacy", "older", place = NewSessionPlace(paired.id))
+        original.store.flushNow()
+        val current = drafts()
+        assertEquals("older", current.open(null, target).draft.text)
+        current.select(signedIn("b"))
+        assertFalse(current.open("legacy", target).restored)
+        current.select(AccountStatus.SignedOut(reason = SignedOutReason.EXPIRED))
+        val local = current.open(null, target).draft.id
+        current.beforeAccountChange { current.type(local, "local") }
+        current.select(signedIn("a"))
+        assertEquals("local", current.open(null, target).draft.text)
+        assertEquals("older", current.open(null, NewSessionTarget(paired.id)).draft.text)
+        val first = current.open(null, target).draft.id
+        val ready = CompletableDeferred<Unit>()
+        val images = current.attachments(first)
+        images.addPickedBatch(listOf(picture("one.png")))
+        images.addPickedBatch(listOf(suspend { ready.await(); picture("two.png")() }))
+        current.select(AccountStatus.SigningIn)
+        assertEquals(first, current.open(null, target).draft.id)
+        val sent = current.submission(first) { current.type(first, "first") }
+        current.select(signedIn("b"))
+        val second = current.open(first, target).draft
+        assertNotEquals(first, second.id)
+        assertTrue(second.isEmpty)
+        assertTrue(current.attachments(first).state.value.isEmpty)
+        current.type(second.id, "second")
+        current.attachments(second.id).addPickedBatch(listOf(picture("three.png")))
+        ready.complete(Unit)
+        current.type(first, "first edit")
+        var cleared = false
+        current.sent(first, sent) { cleared = true }
+        assertFalse(cleared)
+        assertEquals("second", current.open(null, target).draft.text)
+        current.sent(second.id)
+        assertFalse(current.open(null, target).restored)
+        current.store.flushNow()
+
+        val cold = drafts()
+        cold.select(signedIn("b"))
+        assertFalse(cold.open(first, target).restored)
+        cold.select(signedIn("a"))
+        val saved = cold.open(null, target).draft
+        assertEquals("first edit", saved.text)
+        assertEquals(listOf("one.png", "two.png"), saved.files.map { it.attachment.name })
+        assertEquals(2, cold.attachments(first).state.value.items.count { storage.readTemp(it.source).isNotEmpty() })
+        assertEquals("older", cold.open(null, NewSessionTarget(paired.id)).draft.text)
+    }
 
     @Test
     fun `text and pictures are there when the page or the app opens again`() = runTest {

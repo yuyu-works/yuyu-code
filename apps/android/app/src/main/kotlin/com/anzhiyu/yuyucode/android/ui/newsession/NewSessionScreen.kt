@@ -46,6 +46,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -645,6 +646,26 @@ fun NewSessionScreen(
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
+    val ui by app.state.collectAsState()
+    val drafts = app.newSessionDrafts
+    val owner = drafts.accountId
+    val originalOwner by rememberSaveable(ui.activeInstance.key, target) { mutableStateOf(owner) }
+    var original by rememberSaveable(ui.activeInstance.key, target) { mutableStateOf(true) }
+    val useTarget = original && owner == originalOwner
+    if (!useTarget) SideEffect { original = false }
+    compositionKey(drafts, owner, target) {
+        NewSessionEditor(app, if (useTarget) target else NewSessionTarget(), onBack, onNavigate)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NewSessionEditor(
+    app: AppModel,
+    target: NewSessionTarget,
+    onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
+) {
     @Suppress("UNUSED_VARIABLE")
     val langVersion = LocalLanguageVersion.current
     val context = LocalContext.current
@@ -662,8 +683,8 @@ fun NewSessionScreen(
     }
 
     val drafts = app.newSessionDrafts
-    val savedDraftId = rememberSaveable(ui.activeInstance.key, target) { mutableStateOf<String?>(null) }
-    val opened = remember(drafts, target) {
+    val savedDraftId = rememberSaveable(ui.activeInstance.key, drafts.accountId, target) { mutableStateOf<String?>(null) }
+    val opened = remember(drafts, drafts.accountId, target) {
         drafts.open(savedDraftId.value, target).also { savedDraftId.value = it.draft.id }
     }
 
@@ -930,7 +951,15 @@ fun NewSessionScreen(
     LaunchedEffect(opened, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding, draftMode) {
         keepDraft()
     }
-    DisposableEffect(drafts) { onDispose { drafts.store.flush() } }
+    val saveOnClose by rememberUpdatedState(::keepDraft)
+    DisposableEffect(opened) {
+        val unregister = drafts.beforeAccountChange { saveOnClose() }
+        onDispose {
+            unregister()
+            if (drafts.accountId == opened.draft.ownerId) saveOnClose()
+            drafts.store.flush()
+        }
+    }
 
     val attachmentPickers = rememberMultiAttachmentPickers(
         onImagesPicked = { uris ->
@@ -1190,7 +1219,10 @@ fun NewSessionScreen(
         submitNewSession(
             scope = scope,
             host = selectedHost,
-            isCurrentHost = { selectedHost != null && app.hostById(selectedHost.id) === selectedHost },
+            isCurrentHost = {
+                drafts === app.newSessionDrafts && drafts.accountId == opened.draft.ownerId &&
+                    selectedHost != null && app.hostById(selectedHost.id) === selectedHost
+            },
             selectedAgent = selectedAgent,
             isOnline = isOnline,
             form = form,

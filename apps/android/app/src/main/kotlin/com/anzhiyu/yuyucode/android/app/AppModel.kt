@@ -1536,6 +1536,7 @@ class AppModel(val context: Context) {
                     subscriptionAlerts?.syncLogin(subscriptionLogin())
                     externalPairing.invalidateSession()
                     val transition = PreSignInLocalState.evaluateAccountTransition(status, lastSettledAccountId)
+                    targetScope.newSessionDrafts.selectAccount(transition, targetScope.knownHostStore)
                     if (transition.ignoreTransitional) {
                         if (!initialized) {
                             applyRegionsActive()
@@ -1592,6 +1593,16 @@ class AppModel(val context: Context) {
                             AccountAvatarRegistry.syncForAccount(accountId = accountId, rawUrl = avatarUrl)
                         }
                     }
+            }
+            launch {
+                initialRegionsReady.await()
+                targetScope.knownHostStore.readout.collect { readout ->
+                    if (activeScope === targetScope && readout.complete) {
+                        val drafts = targetScope.newSessionDrafts
+                        val transition = PreSignInLocalState.evaluateAccountTransition(targetScope.account.status.value, drafts.accountId)
+                        if (!transition.notifyAccountChanged) drafts.selectAccount(transition, targetScope.knownHostStore)
+                    }
+                }
             }
             launch {
                 initialRegionsReady.await()

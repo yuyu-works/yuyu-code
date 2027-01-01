@@ -21,6 +21,33 @@ class NewSessionDraftStoreTest {
     private val site = NewSessionPlace("mac", "/site")
 
     @Test
+    fun `New-session drafts are kept separately for each account`() {
+        val copy = folder.resolve("files/photo/a.png")
+        copy.parentFile.mkdirs()
+        copy.writeText("image")
+        val file = NewSessionDraftFile(Attachment(id = "f", type = "image", name = "a.png"), copy.path)
+        val first = store()
+        first.edit("a", "first") { it.copy(place = app, text = "first", files = listOf(file)) }
+        first.edit("b", "second") { it.copy(place = site, text = "second") }
+        first.flushNow()
+        val again = store()
+        assertNull(again.read("a", "second"))
+        assertNull(again.latest())
+        assertEquals("b", again.latest(ownerId = "second")?.id)
+        again.warmUpAsync(now = copy.parentFile.lastModified() + 2 * DAY)
+        again.flushNow()
+        assertEquals("image", copy.readText())
+        assertEquals(setOf(copy.path), again.referencedFilePaths())
+        again.removeHost("mac")
+        again.flushNow()
+        val cold = store()
+        assertNull(cold.read("a", "first")?.place)
+        assertNull(cold.read("b", "second")?.place)
+        assertEquals(listOf(file), cold.latest(ownerId = "first")?.files)
+        assertEquals("second", cold.latest(ownerId = "second")?.text)
+    }
+
+    @Test
     fun `keeps text, files and mentions when the app starts again`() {
         val file = NewSessionDraftFile(Attachment(id = "f", type = "image", name = "a.png", mimeType = "image/png"), "/a.png")
         val mention = PluginMentionRef("linear", "issues", "ENG-1", "ENG-1", "Fix it")

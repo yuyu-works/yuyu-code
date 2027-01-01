@@ -55,6 +55,7 @@ data class NewSessionDraft(
     val documents: List<NewSessionDraftDocument> = emptyList(),
     /** Null while the permission follows the computer's default. */
     val mode: NewSessionMode? = null,
+    val ownerId: String? = null,
 ) {
     val isEmpty: Boolean
         get() = text.isEmpty() && files.isEmpty() && documents.isEmpty()
@@ -78,7 +79,9 @@ class NewSessionDraftStore(
     private val lock = Any()
 
     /** The draft changed last comes last. An emptied one stays while the app runs, so its page can tell. */
-    private val drafts: MutableList<NewSessionDraft> by lazy { readFromDisk()?.toMutableList() ?: mutableListOf() }
+    private var loaded: MutableList<NewSessionDraft>? = null
+    private val drafts: MutableList<NewSessionDraft>?
+        get() = loaded ?: readFromDisk()?.toMutableList()?.also { loaded = it }
     private var changed = false
     private var scheduled = false
     private var isStopped = false
@@ -100,12 +103,27 @@ class NewSessionDraftStore(
         }
     }
 
-    fun read(id: String): NewSessionDraft? = synchronized(lock) { drafts.firstOrNull { it.id == id } }
+    fun read(id: String, ownerId: String? = null): NewSessionDraft? = synchronized(lock) {
+        drafts?.firstOrNull { it.id == id && it.ownerId == ownerId }
+    }
+
+    fun claim(ownerId: String, pairedOwners: Map<String, String>): Map<String, String> = synchronized(lock) {
+        val claimed = mutableMapOf<String, String>()
+        drafts?.replaceAll { draft ->
+            if (draft.ownerId != null) draft else {
+                val owner = draft.place?.hostId?.let(pairedOwners::get) ?: ownerId
+                claimed[draft.id] = owner
+                draft.copy(ownerId = owner)
+            }
+        }
+        if (claimed.isNotEmpty()) schedule()
+        claimed
+    }
 
     /** Protect both saved and pending copies. An unreadable index cannot authorize cleanup. */
     fun referencedFilePaths(): Set<String>? {
         val savedDrafts = readFromDisk() ?: return null
-        val current = synchronized(lock) { drafts.toList() }
+        val current = synchronized(lock) { drafts?.toList() ?: return null }
         return (savedDrafts.asSequence() + current.asSequence())
             .filterNot { it.isEmpty }
             .flatMap { it.files.asSequence() }
@@ -118,12 +136,14 @@ class NewSessionDraftStore(
      * The draft changed last that belongs where a page opens: on any computer when [hostId] is null,
      * in any project unless [projectPath] or [noProject] asks for one place.
      */
-    fun latest(hostId: String? = null, projectPath: String? = null, noProject: Boolean = false): NewSessionDraft? =
+    fun latest(
+        hostId: String? = null, projectPath: String? = null, noProject: Boolean = false, ownerId: String? = null,
+    ): NewSessionDraft? =
         synchronized(lock) {
-            drafts.lastOrNull { draft ->
+            drafts?.lastOrNull { draft ->
                 val place = draft.place
                 when {
-                    draft.isEmpty -> false
+                    draft.isEmpty || draft.ownerId != ownerId -> false
                     projectPath != null -> place?.projectPath == projectPath && (hostId == null || place.hostId == hostId)
                     noProject -> place?.noProject == true && (hostId == null || place.hostId == hostId)
                     else -> hostId == null || place == null || place.hostId == hostId
@@ -132,10 +152,12 @@ class NewSessionDraftStore(
         }
 
     /** Changes a draft, or begins it. */
-    fun edit(id: String, change: (NewSessionDraft) -> NewSessionDraft) {
+    fun edit(id: String, ownerId: String? = null, change: (NewSessionDraft) -> NewSessionDraft) {
         synchronized(lock) {
+            val drafts = this.drafts ?: return
             val before = drafts.firstOrNull { it.id == id }
-            val after = change(before ?: NewSessionDraft(id))
+            if (before != null && before.ownerId != ownerId) return
+            val after = change(before ?: NewSessionDraft(id, ownerId = ownerId)).copy(ownerId = ownerId)
             if (after == before) return
             drafts.remove(before)
             drafts.add(after)
@@ -146,7 +168,7 @@ class NewSessionDraftStore(
     /** Keeps what was written for a computer removed from this device, for whichever is picked next. */
     fun removeHost(hostId: String) {
         synchronized(lock) {
-            drafts.replaceAll {
+            drafts?.replaceAll {
                 if (it.place?.hostId == hostId) it.copy(place = null, pluginMentions = emptyList(), documents = emptyList())
                 else it
             }
@@ -193,7 +215,7 @@ class NewSessionDraftStore(
             scheduled = false
             if (isStopped || !changed) return
             changed = false
-            drafts.filterNot { it.isEmpty }
+            drafts?.filterNot { it.isEmpty } ?: return
         }
         val written = runCatching {
             saved.parentFile?.mkdirs()
