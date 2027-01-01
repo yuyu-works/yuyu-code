@@ -1253,13 +1253,14 @@ export struct MarketplaceAddFolderSheet {
         truncated: false,
       };
     }
-    const query: FolderListDirQuery = { path, includeHidden: false, limit: WORKFLOW_LIST_DIR_LIMIT };
+    const listPath = this.windows && /^[A-Za-z]:$/.test(path) ? `${path}\\` : path;
+    const query: FolderListDirQuery = { path: listPath, includeHidden: false, limit: WORKFLOW_LIST_DIR_LIMIT };
     try {
       const listing = await this.store.requestHost(host, 'fs.listDir', query, undefined, current) as FolderListDirContents | null;
       if (!listing || !Array.isArray(listing.entries)) {
         throw new Error(this.strings.language === 'zh-CN' ? '无法读取文件夹' : "Couldn't read folder");
       }
-      const folder = typeof listing.path === 'string' && listing.path.length > 0 ? listing.path : path;
+      const folder = typeof listing.path === 'string' && listing.path.length > 0 ? listing.path : listPath;
       const files: WorkflowSourceFile[] = [];
       for (const entry of listing.entries) {
         if (!entry || (entry.kind !== 'file' && entry.targetKind !== 'file') ||

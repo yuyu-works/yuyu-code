@@ -2085,7 +2085,7 @@ test('a folder session keeps its project and the computer browser on a split scr
   assert.equal(page.prompt, '');
   const folder = { id: 0, kind: 'host_files', hostId: 'h1' };
   const index = Object.assign(pageWithMethods('Index', [
-    'sessionCreated', 'openSessionInStack', 'useShellTabs', 'pushRoute', 'topRoute', 'popRoute', 'finishPage',
+    'sessionCreated', 'openSessionInStack', 'hostIdOfSession', 'rejectUnpairedHost', 'useShellTabs', 'pushRoute', 'topRoute', 'popRoute', 'finishPage',
     'replaceRoutes',
   ]), {
     navStack: [folder, route], store: { openSession() {}, closeSession() {} },

@@ -1,8 +1,10 @@
+import { stepSessionHost, stepSessionKey } from '@yuyu/kit';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
 import type { AppStore } from '../../state/AppStore';
 import { securityLock } from '../../state/SecurityLockStore';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
+import { targetComputerNotPairedText } from '../YuyuWorkflowText';
 import type { HomeInput } from './YuyuHomeModel';
 import type { OpenBotChats } from './YuyuHomeRoute';
 import { emptyHome, HomeSource, listSessionExists, listSource, openListMember, retryHome, workOwner } from './YuyuHomeSource';
@@ -40,6 +42,7 @@ export struct YuyuProjectListRoute {
   onSessionMenu: (row: ListRow) => void = () => {};
   onSessionAction: (row: ListRow, action: ListAction) => void = () => {};
 
+  private closed: boolean = false;
   private source: HomeSource = new HomeSource();
   private last?: HomeInput;
   private actionOwner?: () => boolean;
@@ -48,7 +51,12 @@ export struct YuyuProjectListRoute {
     hostId: '', hostName: '', path: null, phase: 'reading', name: '', home: emptyHome(),
   };
 
+  aboutToDisappear(): void {
+    this.closed = true;
+  }
+
   aboutToAppear(): void {
+    this.closed = false;
     this.sync();
   }
 
@@ -135,8 +143,19 @@ export struct YuyuProjectListRoute {
   }
 
   private openSession(id: string, session: string): void {
-    if (!securityLock.snapshot().locked && id === this.hostId && listSessionExists(this.store, id, session)) {
-      this.onSession(session);
+    if (this.closed || securityLock.snapshot().locked || id !== this.hostId || !this.store.hostById(id) || !session) {
+      return;
+    }
+    const full = stepSessionKey(id, session);
+    const slash = full.indexOf('/');
+    if (slash <= 0 || slash + 1 >= full.length) return;
+    const targetHost = stepSessionHost(id, full);
+    if (targetHost !== id && !this.store.hostById(targetHost)) {
+      this.store.showToast(targetComputerNotPairedText(this.language), '', undefined, 'alert');
+      return;
+    }
+    if (listSessionExists(this.store, id, full)) {
+      this.onSession(full);
     }
   }
 

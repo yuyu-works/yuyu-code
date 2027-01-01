@@ -14,6 +14,7 @@ import * as listModel from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 import * as projectModel from '../main/ets/yuyu/parity/YuyuProjectModel.ts';
 import { fixture, host, helper, summary, project } from './home-route-fixture.mjs';
 import { workflowParts } from './workflow-parts.mjs';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 
 test('Home distinguishes a partial snapshot, failure, disconnect, empty list and content per computer', () => {
   const { scope, store, render, calls } = fixture();
@@ -903,5 +904,60 @@ test('#2334: Home project editor saves after reconnect or unlock once list arriv
     const shown = textOn(f.form);
     assert.ok(shown.includes(f.parts.projectStrings('en').computerOffline));
     assert.ok(!shown.includes(projectModel.projectChangedText(false)));
+  }
+});
+
+
+test('tapping a workflow step on an unpaired computer shows a notice on Home and ProjectList unless locked or inactive', () => {
+  for (const route of ['Home', 'ProjectList']) {
+    for (const language of ['en', 'zh-CN']) {
+      const { store, scope, calls, page, render } = fixture(route);
+      const toasts = [];
+      store.showToast = (...args) => toasts.push(args);
+      page.language = language;
+      page.onSession = id => calls.push(['session', id]);
+      store.tasks = [{ id: 't', hostId: 'a', projectPath: '/code', steps: [{ sessionId: 'b/remote' }] }];
+      const props = render();
+
+      // Unpaired target host alerts and does not open.
+      props.onOpenSession('a', 'b/remote');
+      assert.deepEqual(calls, [], route);
+      assert.deepEqual(toasts.splice(0), [[targetComputerNotPairedText(language), '', undefined, 'alert']], route);
+
+      // Locked screen suppresses both opening and toast.
+      scope.locked = true;
+      props.onOpenSession('a', 'b/remote');
+      assert.deepEqual(calls, [], route);
+      assert.deepEqual(toasts, [], route);
+      scope.locked = false;
+
+      // Not in front (selected away on Home, wrong host on ProjectList, or disappeared) suppresses toast.
+      if (route === 'Home') {
+        store.hosts = [host('a'), host('c')];
+        store.selectedHostId = 'c';
+        props.onOpenSession('a', 'b/remote');
+        assert.deepEqual(toasts, [], 'Home selected away');
+        store.selectedHostId = null;
+        store.hosts = [host('a')];
+      } else {
+        props.onOpenSession('c', 'b/remote');
+        assert.deepEqual(toasts, [], 'ProjectList wrong host');
+      }
+
+      page.aboutToDisappear();
+      props.onOpenSession('a', 'b/remote');
+      assert.deepEqual(toasts, [], route + ' disappeared');
+      page.aboutToAppear();
+
+      // Paired target host: existing step opens quietly, absent session stays silent.
+      store.hosts = [host('a'), host('b')];
+      const pairedProps = render();
+      pairedProps.onOpenSession('a', 'b/missing');
+      assert.deepEqual(calls, [], route + ' paired missing');
+      assert.deepEqual(toasts, [], route + ' paired missing toast');
+      pairedProps.onOpenSession('a', 'b/remote');
+      assert.deepEqual(calls.splice(0), [['session', 'b/remote']], route + ' paired existing');
+      assert.deepEqual(toasts, [], route + ' paired existing toast');
+    }
   }
 });

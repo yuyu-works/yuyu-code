@@ -95,18 +95,18 @@ export struct YuyuOverviewShell {
     const slash = id.indexOf('/');
     if (slash <= 0 || slash === id.length - 1) return;
     const host = id.substring(0, slash);
-    if (!this.inbox) {
-      const session = this.store.findSession(id);
-      const chat = session === undefined ? undefined : resolveThreadRefBotChat(this.store, session);
-      if (chat !== undefined) {
-        this.nav.openBotChat(chat.hostId, chat.botId, chat.chatId);
-        return;
-      }
+    const entryId = this.inbox && this.route.entryId && this.route.hostId === host &&
+      this.route.targetId === this.detail && this.detail.startsWith(id + '::')
+      ? this.route.entryId : '';
+    const session = this.store.findSession(id);
+    const chat = session === undefined ? undefined : resolveThreadRefBotChat(this.store, session);
+    if (chat !== undefined) {
+      if (entryId) this.nav.openBotChat(chat.hostId, chat.botId, chat.chatId, entryId);
+      else this.nav.openBotChat(chat.hostId, chat.botId, chat.chatId);
+      return;
     }
-    if (this.inbox && this.route.entryId && this.route.hostId === host && this.route.targetId === this.detail &&
-      this.detail.startsWith(id + '::')) {
-      this.nav.openSession(host, id, this.route.entryId);
-    } else this.nav.openSession(host, id);
+    if (entryId) this.nav.openSession(host, id, entryId);
+    else this.nav.openSession(host, id);
   }
 
   private inboxLabel(): string {
@@ -157,6 +157,8 @@ export struct YuyuOverviewShell {
             onSelectTarget: (host, id) => this.switchView(true, host, id),
             onLeave: () => this.leave(), onOpenSession: id => this.session(id),
             onOpenTask: this.nav.openTask, onOpenBot: this.nav.openBot, onOpenRoutine: this.nav.openRoutine,
+            onOpenBotChat: (host: string, bot: string, chat: string): void => this.nav.openBotChat(host, bot, chat),
+            onOpenBotTasks: (host: string, bot: string, reqId?: string): void => this.nav.openBotTasks(host, bot, reqId),
             onOpenWaitingDevice: this.nav.openWaitingDevice, onOpenTeamMembers: this.nav.openTeamMembers,
             onOpenTaskDocument: this.nav.openTaskDocument,
             onOpenDocument: (host, id, title, version) => this.nav.openTaskDocument(host, '', id, version ?? 1, title, ''),

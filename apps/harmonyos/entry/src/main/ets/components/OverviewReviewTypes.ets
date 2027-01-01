@@ -7,10 +7,12 @@ import {
   permissionAnswerKey,
   permissionRiskOf,
   requestTakes,
+  resolvedInboxSender,
 } from '@yuyu/kit';
 import type {
   AgentInboxArtifact,
   AgentInboxItem,
+  AgentInboxSender,
   AgentInboxTone,
   BotRequest,
 } from '@yuyu/kit';
@@ -30,6 +32,7 @@ export interface UnifiedReviewItem extends OverviewResolutionTarget {
   askedAt: number;
   deferred: boolean;
   unread: boolean;
+  botName?: string;
   needItem?: NeedItem;
   botRequest?: BotRequest;
   inboxItem?: AgentInboxItem;
@@ -135,12 +138,41 @@ export function buildUnifiedReviewItems(
   return out;
 }
 
+export function inboxBotSenderName(
+  store: AppStore,
+  hostId: string,
+  msg: AgentInboxItem,
+  sender?: AgentInboxSender,
+): string {
+  const resolved = sender ?? resolvedInboxSender(msg);
+  if (resolved.kind !== 'bot' || resolved.id.length === 0) return '';
+  const rawSid = msg.sessionId;
+  const fullSid = rawSid.length === 0 ? '' : (rawSid.includes('/') ? rawSid : `${hostId}/${rawSid}`);
+  const session = fullSid.length > 0 ? store.findSession(fullSid) : undefined;
+  const botRef = session?.bot;
+  const remoteHome = session !== undefined && botRef !== undefined && botRef.botId === resolved.id
+    ? store.resolveBotHomeHost(session.hostId, botRef)
+    : '';
+  if (remoteHome.length === 0 || remoteHome === hostId) {
+    const localName = (store.botById(hostId, resolved.id)?.name ?? '').trim();
+    if (localName.length > 0) return localName;
+  }
+  if (session !== undefined && botRef !== undefined && botRef.botId === resolved.id) {
+    const remoteName = (store.resolveBotForSession(session.hostId, botRef)?.name ?? '').trim();
+    if (remoteName.length > 0) return remoteName;
+    const refName = botRef.botName?.trim() ?? '';
+    if (refName.length > 0) return refName;
+  }
+  return '';
+}
+
 export function inboxReviewItem(store: AppStore, hostId: string, msg: AgentInboxItem): UnifiedReviewItem {
+  const botName = inboxBotSenderName(store, hostId, msg);
   return {
     key: inboxMessageReviewKey(hostId, msg.id), kind: 'message', hostId,
     resolutionScope: store.overviewResolutionScope(hostId), hostName: hostDisplayNameOf(store, hostId),
     askedAt: msg.createdAt, deferred: msg.laterAt !== undefined && isAgentInboxDeferred(msg, store.hostClockNow(hostId)),
-    unread: msg.unread, inboxItem: msg,
+    unread: msg.unread, botName: botName.length > 0 ? botName : undefined, inboxItem: msg,
   };
 }
 
@@ -286,11 +318,12 @@ export function reviewItemSubtitle(item: UnifiedReviewItem, showHost: boolean): 
     }
   } else if (item.kind === 'message' && item.inboxItem !== undefined) {
     const m = item.inboxItem;
-    if (m.agentName !== undefined && m.agentName.length > 0) parts.push(m.agentName);
+    if (item.botName !== undefined && item.botName.length > 0) parts.push(item.botName);
+    else if (m.agentName !== undefined && m.agentName.length > 0) parts.push(m.agentName);
     else if (m.agentId !== undefined && m.agentId.length > 0) parts.push(m.agentId);
     if (m.projectPath !== undefined && m.projectPath.length > 0) {
       parts.push(basenameOfFolder(m.projectPath));
-    } else if (m.taskTitle.length > 0) {
+    } else if (m.taskTitle.length > 0 && m.taskTitle !== item.botName) {
       parts.push(m.taskTitle);
     }
   }
