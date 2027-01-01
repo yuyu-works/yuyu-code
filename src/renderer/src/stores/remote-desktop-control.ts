@@ -792,7 +792,7 @@ export function createViewerControl(
       )
         return
       const { phase } = snapshot
-      const index = phase === 'paused' ? null : snapshot.activeDisplayIndex
+      const index = snapshot.activeDisplayIndex
       const viewerId = entry.comeback.params().replaces ?? snapshot.viewerId
       const live = entry.binary && snapshot.viewerId && (phase === 'live' || phase === 'paused')
       const displays = snapshot.displays.map(({ id, index }) => ({ id, index }))

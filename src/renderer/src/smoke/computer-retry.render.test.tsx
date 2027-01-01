@@ -3120,7 +3120,7 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges]
         return
       }
       if (kind !== 'clicks') {
-        expect(group.find('host', 0)).toBe(kind === 'paused' ? undefined : 'main')
+        expect(group.find('host', 0)).toBe('main')
         expect(
           otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.displayPeers,
         ).toContain('v')
@@ -4006,5 +4006,92 @@ it('syncs removed root attributes and style element changes to an open small win
     for (const [name, value] of savedAttrs) {
       document.documentElement.setAttribute(name, value)
     }
+  }
+})
+
+it('keeps the main window display reserved while paused so another window cannot take it', async () => {
+  windowBridge(true)
+  const { DisplayWindows } = await import('@shared/screen-window')
+  const updates = new Map<string, (update: DisplayUpdate) => void>()
+  const group = new DisplayWindows<string>((win, update) => updates.get(win)?.(update))
+  const showMain = vi.fn()
+  const connect = (win: string) => {
+    Object.defineProperty(window.kettu, 'displayWindows', {
+      configurable: true,
+      value: {
+        select: async (hostId: string, index: number) => {
+          const showing = group.find(hostId, index)
+          if (showing && showing !== win) {
+            if (showing === 'main') showMain()
+            return false
+          }
+          return true
+        },
+        send: (action: DisplayAction) => group.receive(win, action),
+        subscribe: (next: (update: DisplayUpdate) => void) => {
+          updates.set(win, next)
+          return () => {
+            updates.delete(win)
+          }
+        },
+      },
+    })
+  }
+  connect('main')
+  const t = mountPane('you', undefined, page)
+  t.ready('control', myself, undefined, false, sharedControl, twoDisplays)
+  await t.live(0, 'v')
+  expect(group.find('host', 0)).toBe('main')
+
+  // Main window leaves the Remote Desktop page (session pauses).
+  t.view.rerender(<></>)
+  expect(useRemoteDesktopSessionsStore.getState().byKey.host?.phase).toBe('paused')
+  expect(group.find('host', 0)).toBe('main')
+
+  vi.resetModules()
+  const otherSessions = await import('@renderer/stores/remote-desktop-sessions')
+  const { ScreenRoot: Display } = await import('@renderer/features/screen-window/screen-root')
+  const { TooltipProvider: Tips } = await import('@renderer/components/ui/tooltip')
+  const fixtures = await import('./fixtures')
+  fixtures.seedStores()
+  connect('window')
+  const lane = viewerLane('second', 1)
+  otherSessions.resetRemoteDesktopSessionsForTest({
+    openBinaryViewer: lane.open,
+    supportsWebCodecs: () => false,
+  })
+  const second = render(
+    <Tips>
+      <Display
+        target={{ ...target, additional: true, displayIndex: 1, mode: 'view', replaces: undefined }}
+      />
+    </Tips>,
+  )
+  try {
+    lane.ready('view', myself, undefined, false, sharedControl, twoDisplays)
+    await lane.live(1, 'second')
+    expect(group.find('host', 1)).toBe('window')
+
+    // Window 2 tries to select display 0 while main is paused: must be rejected.
+    await act(async () => {
+      await otherSessions.selectRemoteDesktopDisplay('host', 0)
+    })
+    expect(showMain).toHaveBeenCalledOnce()
+    expect(lane.send).not.toHaveBeenCalledWith({ type: 'session.selectDisplay', displayIndex: 0 })
+    expect(
+      otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.activeDisplayIndex,
+    ).toBe(1)
+
+    // Main resumes: still on display 0, no overlap with window 2 on display 1.
+    connect('main')
+    t.view.rerender(page)
+    await t.live(0, 'v', 2)
+    expect(useRemoteDesktopSessionsStore.getState().byKey.host?.activeDisplayIndex).toBe(0)
+    expect(
+      otherSessions.useRemoteDesktopSessionsStore.getState().byKey.host?.activeDisplayIndex,
+    ).toBe(1)
+  } finally {
+    second.unmount()
+    otherSessions.resetRemoteDesktopSessionsForTest()
   }
 })
