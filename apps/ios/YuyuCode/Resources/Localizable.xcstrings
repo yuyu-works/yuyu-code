@@ -120723,6 +120723,16 @@
           }
         }
       }
+    },
+    "This step has changed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这一步已经变了"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

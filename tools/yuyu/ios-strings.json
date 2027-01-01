@@ -1,6 +1,7 @@
 {
   "YuyuCode/Resources/Localizable.xcstrings": {
     "%@ is locked": "%@ 已锁屏",
+    "This step has changed": "这一步已经变了",
     "Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.": "未能收回智能体的终端权限，请到运行终端的那台电脑上收回。",
     "Last read %@": "上次读取 %@",
     "Offline · Last read %@": "已离线 · 上次读取 %@",
