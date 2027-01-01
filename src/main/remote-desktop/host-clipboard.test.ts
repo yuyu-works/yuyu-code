@@ -30,10 +30,12 @@ import type {
 
 const none = (): (() => void) => () => {}
 
-function lane() {
+function lane(onData?: (data: Uint8Array, ack: (withdrawn?: true) => void) => void) {
   let listener: (message: RemoteDesktopLanePortMessage) => void = () => {}
   const connected = Promise.withResolvers<void>()
   const written: Uint8Array[] = []
+  const ack = (withdrawn?: true) =>
+    listener(withdrawn ? { type: 'lane.written', withdrawn: true } : { type: 'lane.written' })
   const port: PortChannel<RemoteDesktopLanePortMessage> = {
     send: (message) => {
       if (message.type === 'lane.ack') {
@@ -42,7 +44,8 @@ function lane() {
       }
       if (message.type === 'lane.data') {
         written.push(message.data)
-        listener({ type: 'lane.written' })
+        if (onData) onData(message.data, ack)
+        else ack()
       }
     },
     onMessage: (next) => {
@@ -57,11 +60,13 @@ function lane() {
     written,
     disconnect: () => listener({ type: 'lane.close' }),
     push: (data: Uint8Array) => listener({ type: 'lane.data', data }),
+    picture: (bytes: number) => listener({ type: 'lane.picture', bytes }),
   }
 }
 
 async function connect({
   platform = 'darwin' as NodeJS.Platform,
+  via = 'p2p',
   shareClipboard = true,
   meta = { mode: 'control', clipboard: true } as Record<string, unknown>,
   isScreenLocked,
@@ -71,12 +76,13 @@ async function connect({
 }: {
   onPaste?: () => void
   platform?: NodeJS.Platform
+  via?: 'p2p' | 'relay'
   shareClipboard?: boolean
   meta?: Record<string, unknown>
   isScreenLocked?: () => Promise<boolean | null>
   cover?: ScreenCover
   media?: Pick<RemoteDesktopOwnClipboard, 'sequence' | 'readImage' | 'writeImage'> & {
-    shelf: FileShelf
+    shelf?: FileShelf
   }
 } = {}) {
   const toEngine: RemoteDesktopHostToPluginControl[] = []
@@ -155,7 +161,7 @@ async function connect({
   const caller = {
     deviceId: '8'.repeat(32),
     deviceName: 'Laptop',
-    via: 'p2p',
+    via,
     role: 'owner',
   } as const
   const open = { viewerId: 'one', codec: 'h264', ...meta }
@@ -1205,5 +1211,116 @@ describe('the clipboard of a computer under control', () => {
       ),
     )
     await service.dispose()
+  })
+})
+
+describe('relay clipboard image pacing', () => {
+  const png = Uint8Array.from(
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    ),
+  )
+  const frameKind = (frame: Uint8Array) => frame[1]
+  const frameId = (frame: Uint8Array) => new DataView(frame.buffer, frame.byteOffset).getUint32(4)
+
+  async function runWithdrawnCase(withdrawn: boolean) {
+    let stamp = 0
+    const first = new Uint8Array(20_000)
+    first.set(png)
+    const second = new Uint8Array(20_000)
+    second.set(png)
+    second[100] = 1
+    let currentImage: Uint8Array = first
+
+    const s = await connect({
+      via: 'relay',
+      media: {
+        sequence: async () => stamp,
+        readImage: async () => currentImage,
+        writeImage: async () => {},
+      },
+    })
+    onTestFinished(async () => {
+      vi.useRealTimers()
+      await s.service.dispose()
+    })
+
+    const video = lane()
+    const heldAcks: Array<{ kind: number; id: number; ack: (withdrawn?: true) => void }> = []
+    let holdNext = false
+    const clip = lane((data, ack) => {
+      const kind = frameKind(data)
+      const id = frameId(data)
+      if (holdNext || heldAcks.length > 0) {
+        holdNext = false
+        heldAcks.push({ kind, id, ack })
+      } else {
+        ack()
+      }
+    })
+    s.service.connectDataLanePort(s.caller, 'rd/video', { viewerId: 'one' }, video.port)
+    await video.connected
+    s.service.connectDataLanePort(s.caller, 'rd/clip', { viewerId: 'one', v: 1 }, clip.port)
+    await clip.connected
+
+    vi.useFakeTimers()
+
+    // Copy the first image on the host and wait for its OFFER.
+    stamp++
+    s.send({ type: 'input', event: COPY })
+    await vi.advanceTimersByTimeAsync(100)
+    const firstOffer = clip.written.find((frame) => frameKind(frame) === 1)
+    expect(firstOffer).toBeDefined()
+    const firstId = frameId(firstOffer!)
+
+    // Grant exactly one piece of pace credit over the relay video lane and request the image.
+    video.picture(20_520)
+    holdNext = true
+    clip.push(clipFrame(2, firstId))
+    await vi.advanceTimersByTimeAsync(4)
+    expect(heldAcks).toHaveLength(1)
+    expect(heldAcks[0]).toMatchObject({ kind: 3, id: firstId })
+
+    // Copy a second image while the first piece is still queued, cancelling the first transfer.
+    currentImage = second
+    stamp++
+    s.send({ type: 'input', event: COPY })
+    await vi.advanceTimersByTimeAsync(100)
+    const offers = clip.written.filter((frame) => frameKind(frame) === 1)
+    expect(offers).toHaveLength(2)
+    const secondId = frameId(offers[1]!)
+
+    // Settle the queued writes in FIFO order: the first piece (withdrawn or sent), CANCEL, OFFER.
+    expect(heldAcks.map((item) => ({ kind: item.kind, id: item.id }))).toEqual([
+      { kind: 3, id: firstId },
+      { kind: 4, id: firstId },
+      { kind: 1, id: secondId },
+    ])
+    heldAcks.shift()!.ack(withdrawn ? true : undefined)
+    while (heldAcks.length > 0) heldAcks.shift()!.ack()
+
+    // Ask for the second image within the same 300 ms picture window without granting new credit.
+    clip.push(clipFrame(2, secondId))
+    await vi.advanceTimersByTimeAsync(50)
+    const secondPieces = () =>
+      clip.written.filter((frame) => frameKind(frame) === 3 && frameId(frame) === secondId)
+
+    if (withdrawn) {
+      expect(secondPieces()).toHaveLength(1)
+    } else {
+      expect(secondPieces()).toHaveLength(0)
+      video.picture(20_520)
+      await vi.advanceTimersByTimeAsync(4)
+      expect(secondPieces()).toHaveLength(1)
+    }
+  }
+
+  it('returns pace credit when a relay clipboard image piece is withdrawn', async () => {
+    await runWithdrawnCase(true)
+  })
+
+  it('still waits for new pace credit when a relay clipboard image piece was not withdrawn', async () => {
+    await runWithdrawnCase(false)
   })
 })

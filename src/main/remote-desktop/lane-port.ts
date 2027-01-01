@@ -15,7 +15,7 @@ import type { RemoteDesktopHostToPluginControl, RemoteDesktopQuality } from '@sh
 /** Messages carried over a cross-process binary Data Lane bridge port (`remote-host` <-> `main`). */
 export type RemoteDesktopLanePortMessage =
   | { type: 'lane.data'; data: Uint8Array }
-  | { type: 'lane.written' }
+  | { type: 'lane.written'; withdrawn?: true }
   | { type: 'lane.files'; grant?: FileGrant }
   | { type: 'lane.picture'; bytes: number }
   | { type: 'lane.side'; data: Uint8Array }
@@ -38,7 +38,8 @@ export interface DataLaneOutputSink {
   media?: boolean
   limits?(quality: RemoteDesktopQuality): void
   side?(data: Uint8Array): void
-  write(data: Uint8Array): Promise<void>
+  /** Gives false for a frame that was withdrawn before any of it was sent. */
+  write(data: Uint8Array): Promise<false | void>
   discardPictures?(): void
   close(error?: PortError): void
   bufferedBytes?(): number
@@ -139,7 +140,7 @@ export function connectLanePort(
   const closeListeners = new Set<() => void>()
   let closed = false
   let handshakeAckSent = false
-  const writes: (() => void)[] = []
+  const writes: ((result?: false) => void)[] = []
   let reportedBufferedBytes = 0
   // A replacement lane may see an already running encoder before attach resolves.
   const pending: Uint8Array[] = []
@@ -183,7 +184,7 @@ export function connectLanePort(
       if (closed) return
       if (media && !handshakeAckSent) pending.push(data)
       else if (waitForWrite)
-        await new Promise<void>((resolve) => {
+        return await new Promise<false | void>((resolve) => {
           writes.push(resolve)
           port.send({ type: 'lane.data', data })
         })
@@ -215,7 +216,7 @@ export function connectLanePort(
       return
     }
     if (msg.type === 'lane.written') {
-      writes.shift()?.()
+      writes.shift()?.(msg.withdrawn === true ? false : undefined)
       return
     }
     if (msg.type === 'lane.side') {
