@@ -71,4 +71,47 @@ class RemoteDesktopImageFilesTest {
         assertTrue(second.name.endsWith(".jpg"))
         assertEquals(listOf(second), second.parentFile!!.listFiles().orEmpty().toList())
     }
+
+    @Test
+    fun sweepDeletesOnlyWhatAnEarlierRunLeftUnfinished() = runBlocking {
+        val files = RemoteDesktopImageFiles(cache)
+        val image = ClipImage("image/png", 1, 1)
+        lateinit var published: File
+        assertTrue(files.write(image, png, { true }) { published = it; true })
+        val shared = published.parentFile!!
+        val kept = listOf(File(cache, "other.tmp"), File(cache, "draft-9.png"), File(shared, "copy-9.png"))
+        val left = listOf(File(cache, "rd-source-9.tmp"), File(cache, "rd-frame-9.tmp"), File(shared, "draft-9.png"))
+        (kept + left).forEach { it.writeBytes(png) }
+        // A folder with something in it cannot be deleted like a file.
+        val stuck = File(cache, "rd-source-0.tmp").apply { mkdirs() }
+        File(stuck, "held").writeBytes(png)
+
+        val sweeping = object : ClipPhotoCodec {
+            override fun inspect(file: File) = ClipSource(1, 1, 6)
+            override fun encodeFirstFrame(source: File, output: File, info: ClipSource, target: ClipJpeg): Boolean {
+                output.writeBytes(jpeg)
+                files.sweep()
+                return source.exists()
+            }
+        }
+        assertArrayEquals(jpeg, files.read(sweeping) { byteArrayOf(7).inputStream() })
+        val staged = files.write(image, png, {
+            files.sweep()
+            true
+        }) { file ->
+            assertArrayEquals(png, file.readBytes())
+            false
+        }
+        assertFalse(staged)
+        assertEquals(emptyList<File>(), left.filter { it.exists() })
+        assertEquals(kept + published + stuck, (kept + published + stuck).filter { it.exists() })
+    }
+
+    @Test
+    fun sweepPassesOverFoldersItCannotRead() {
+        RemoteDesktopImageFiles(File(cache, "missing")).sweep()
+        val file = File(cache, "file").apply { writeBytes(png) }
+        RemoteDesktopImageFiles(file).sweep()
+        assertTrue(file.exists())
+    }
 }

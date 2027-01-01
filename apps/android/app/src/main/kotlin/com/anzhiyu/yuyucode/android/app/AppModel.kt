@@ -195,6 +195,7 @@ import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.ProviderImportLink
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
 import com.anzhiyu.yuyucode.kit.model.PlanLimitDisplayMode
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopImageFiles
 import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
@@ -813,6 +814,7 @@ class AppModel(val context: Context) {
         scope.launch(Dispatchers.IO) {
             ThreadMediaCache.forCacheDir(activeScope.layout.cacheRoot).prune()
         }
+        scope.launch(Dispatchers.IO) { RemoteDesktopImageFiles(activeScope.layout.cacheRoot).sweep() }
         crashReports.install()
         notifications.ensureChannels()
         wireNotificationQuickAnswer()

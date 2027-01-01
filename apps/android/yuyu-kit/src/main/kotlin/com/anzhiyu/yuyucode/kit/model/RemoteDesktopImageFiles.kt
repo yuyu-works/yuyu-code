@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.util.UUID
 import kotlin.math.sqrt
 
 data class ClipSource(val width: Int, val height: Int, val orientation: Int)
@@ -22,8 +23,17 @@ interface ClipPhotoCodec {
 
 /** Scratch files keep the provider, decoded bitmap and final transfer from sharing the heap. */
 class RemoteDesktopImageFiles(private val cache: File) {
+    private val shared = File(cache, "rd-clipboard")
+
+    /** Deletes the scratch files an earlier run of the app left. What the clipboard was given stays. */
+    fun sweep() {
+        for ((folder, prefix) in listOf(cache to SOURCE, cache to FRAME, shared to DRAFT)) {
+            folder.listFiles()?.forEach { if (it.name.startsWith(prefix) && run !in it.name) it.delete() }
+        }
+    }
+
     suspend fun read(codec: ClipPhotoCodec, open: () -> InputStream?): ByteArray? = withContext(Dispatchers.IO) {
-        val source = File.createTempFile("rd-source-", ".tmp", cache)
+        val source = File.createTempFile("$SOURCE$run-", ".tmp", cache)
         try {
             val stream = open() ?: return@withContext null
             stream.use { input ->
@@ -50,7 +60,7 @@ class RemoteDesktopImageFiles(private val cache: File) {
             val w = (scale * info.width).toInt().coerceIn(1, CLIP_MAX_PIXELS)
             val h = (scale * info.height).toInt().coerceIn(1, CLIP_MAX_PIXELS / w)
             val target = if (info.orientation in 5..8) ClipJpeg(h, w, 90) else ClipJpeg(w, h, 90)
-            val jpeg = File.createTempFile("rd-frame-", ".tmp", cache)
+            val jpeg = File.createTempFile("$FRAME$run-", ".tmp", cache)
             try {
                 currentCoroutineContext().ensureActive()
                 if (!codec.encodeFirstFrame(source, jpeg, info, target)) return@withContext null
@@ -89,32 +99,33 @@ class RemoteDesktopImageFiles(private val cache: File) {
         current: () -> Boolean,
         publish: (File) -> Boolean,
     ): Boolean = publishing.withLock {
-        val directory = File(cache, "rd-clipboard")
         var staged: File? = null
         var published = false
         try {
             val file = withContext(Dispatchers.IO) {
-                directory.mkdirs()
+                shared.mkdirs()
                 val suffix = if (image.mime == "image/png") ".png" else ".jpg"
-                File.createTempFile("copy-", suffix, directory).also {
-                    staged = it
-                    it.outputStream().use { output ->
-                        var offset = 0
-                        while (offset < bytes.size) {
-                            currentCoroutineContext().ensureActive()
-                            val count = minOf(65536, bytes.size - offset)
-                            output.write(bytes, offset, count)
-                            offset += count
-                        }
+                val draft = File.createTempFile("$DRAFT$run-", suffix, shared).also { staged = it }
+                draft.outputStream().use { output ->
+                    var offset = 0
+                    while (offset < bytes.size) {
+                        currentCoroutineContext().ensureActive()
+                        val count = minOf(65536, bytes.size - offset)
+                        output.write(bytes, offset, count)
+                        offset += count
                     }
                 }
+                // The name tells sweep() that the clipboard may hold it.
+                File(shared, draft.name.replaceFirst("$DRAFT$run", "copy"))
+                    .takeIf(draft::renameTo)
+                    ?.also { staged = it }
             }
-            published = current() && publish(file)
+            published = file != null && current() && publish(file)
             published
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
                 if (published) {
-                    directory.listFiles()?.forEach { if (it != staged) it.delete() }
+                    shared.listFiles()?.forEach { if (it != staged) it.delete() }
                 } else {
                     staged?.delete()
                 }
@@ -123,6 +134,12 @@ class RemoteDesktopImageFiles(private val cache: File) {
     }
 
     private companion object {
+        const val SOURCE = "rd-source-"
+        const val FRAME = "rd-frame-"
+        const val DRAFT = "draft-"
+
+        /** Part of the name of every scratch file of this run, so none of them is swept. */
+        val run = UUID.randomUUID().toString()
         val publishing = Mutex()
     }
 }
