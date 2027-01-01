@@ -2668,9 +2668,14 @@ extension RemoteChannel {
       return await channel.comparisonWaiters == nil
     }
     // The region's relay fails by itself now, and the main one has no failure to be held back by.
+    let openedBeforeDrop = setup.relays.opened.count
     await setup.base.host.drop()
     try await recorder.until { $0.reaches.count == 2 }
-    #expect(recorder.reaches.last == Self.main)
+    let dialedAfterDrop = setup.relays.opened.dropFirst(openedBeforeDrop).map { $0.host() ?? $0.absoluteString }
+    #expect(
+      recorder.reaches.last == Self.main,
+      "dialedAfterDrop=\(dialedAfterDrop), reaches=\(recorder.reaches)"
+    )
     await channel.stop()
   }
 
