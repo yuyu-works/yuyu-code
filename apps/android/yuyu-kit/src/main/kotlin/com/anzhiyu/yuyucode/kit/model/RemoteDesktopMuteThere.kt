@@ -130,13 +130,15 @@ class RemoteDesktopMuteThere(remembered: Boolean = false) {
     fun onStatus(status: RemoteDesktopHostToViewerControl.AudioMuteState): Effect {
         if (!capable || !listening) return Effect.NONE
 
+        val affected = requested || pendingTarget == true || (visible && remembered)
+
         if (status.denied) {
             requested = status.requested
             pendingTarget = null
             autoSent = true
             lastState = status.state
             val notice = if (status.state == RemoteDesktopMuteState.UNSUPPORTED) {
-                markUnsupported()
+                markUnsupported(notify = affected)
             } else {
                 Notice.DENIED
             }
@@ -147,11 +149,10 @@ class RemoteDesktopMuteThere(remembered: Boolean = false) {
             requested = false
             pendingTarget = null
             lastState = RemoteDesktopMuteState.UNSUPPORTED
-            return Effect(notice = markUnsupported())
+            return Effect(notice = markUnsupported(notify = affected))
         }
 
         if (status.state == RemoteDesktopMuteState.LOCAL) {
-            val affected = requested || pendingTarget == true || (visible && remembered)
             val shouldNotify = lastState != RemoteDesktopMuteState.LOCAL && affected
             requested = status.requested
             pendingTarget = null
@@ -192,9 +193,9 @@ class RemoteDesktopMuteThere(remembered: Boolean = false) {
         return Effect(send = true)
     }
 
-    private fun markUnsupported(): Notice? {
+    private fun markUnsupported(notify: Boolean): Notice? {
         unsupportedInSession = true
-        if (unsupportedNotifiedInSession) return null
+        if (!notify || unsupportedNotifiedInSession) return null
         unsupportedNotifiedInSession = true
         return Notice.UNSUPPORTED
     }

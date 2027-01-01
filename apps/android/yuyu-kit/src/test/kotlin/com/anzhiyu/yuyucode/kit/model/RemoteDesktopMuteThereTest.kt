@@ -319,4 +319,62 @@ class RemoteDesktopMuteThereTest {
         assertTrue(mute.visible)
         assertTrue(mute.selected)
     }
+
+    @Test
+    fun `unsupported hides switch silently when this phone never asked to mute`() {
+        for (controlling in listOf(true, false)) {
+            for (denied in listOf(false, true)) {
+                val mute = RemoteDesktopMuteThere(remembered = false)
+                assertEquals(
+                    Effect.NONE,
+                    mute.update(
+                        viewerId = "v1",
+                        capabilities = bothCaps,
+                        listening = true,
+                        controlling = controlling,
+                        reconnecting = false,
+                    ),
+                )
+                assertEquals(controlling, mute.visible)
+
+                // Another phone requested mute on the host and triggered unsupported: hide here without toasting.
+                assertEquals(
+                    Effect.NONE,
+                    mute.onStatus(AudioMuteState(RemoteDesktopMuteState.UNSUPPORTED, requested = false, denied = denied)),
+                )
+                assertFalse(mute.visible)
+                assertFalse(mute.selected)
+                assertNull(mute.panelState)
+                assertFalse(mute.savedPreference)
+            }
+        }
+    }
+
+    @Test
+    fun `unsupported notifies once and hides when waiting for manual mute request`() {
+        for (denied in listOf(false, true)) {
+            val mute = RemoteDesktopMuteThere(remembered = false)
+            assertEquals(
+                Effect.NONE,
+                mute.update(viewerId = "v1", capabilities = bothCaps, listening = true, controlling = true, reconnecting = false),
+            )
+            assertEquals(Effect(send = true), mute.toggle())
+            assertTrue(mute.pending)
+
+            assertEquals(
+                Effect(notice = Notice.UNSUPPORTED),
+                mute.onStatus(AudioMuteState(RemoteDesktopMuteState.UNSUPPORTED, requested = false, denied = denied)),
+            )
+            assertFalse(mute.visible)
+            assertFalse(mute.selected)
+            assertFalse(mute.pending)
+            assertFalse(mute.savedPreference)
+
+            // Repeated unsupported in the same connection stays silent.
+            assertEquals(
+                Effect.NONE,
+                mute.onStatus(AudioMuteState(RemoteDesktopMuteState.UNSUPPORTED, requested = false, denied = denied)),
+            )
+        }
+    }
 }
