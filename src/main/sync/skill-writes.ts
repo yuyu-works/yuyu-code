@@ -1,8 +1,9 @@
 // A failed folder replacement can leave the old skill, a new draft or the exact
 // version we meant to apply. Decide from a fresh read before recording a conflict.
 
-import type { SyncConflictCopy } from '@shared/config-sync'
+import { syncErrorText, type SyncConflictCopy } from '@shared/config-sync'
 import type { SyncGaps } from './availability'
+import { SyncBackendError } from './cloud-backend'
 import type { PersistedSyncState, SyncApplyBatch, SyncApplyResult } from './manager'
 import { computeSyncChecksum, type CollectionItemRecord } from './merge'
 import { clearPendingApply, type PendingApply } from './pending-apply'
@@ -66,6 +67,19 @@ export async function keepSkillChoiceOpen(
     return false
   }
   return true
+}
+
+/** The choice changed nothing here, so the page has to hear why the conflict is still open. */
+export function assertSkillSaved(
+  conflict: SyncConflictCopy,
+  before: SyncConflictCopy['localChecksum'],
+): void {
+  if (conflict.localChecksum === before) {
+    throw new SyncBackendError(
+      'write_failed',
+      syncErrorText('sync_skill_save_failed', 'The skill could not be saved here'),
+    )
+  }
 }
 
 /** Called only after a reported local change and a successful read of this item. */

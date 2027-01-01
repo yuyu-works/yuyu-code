@@ -16,7 +16,6 @@ import {
   PLUGIN_DEFERRALS,
   pluginIssue,
   SYNC_MAX_BACKUPS,
-  syncErrorText,
   type ConfigSyncBotTakeoverFallback,
   type ConfigSyncConflictStrategy,
   type ConfigSyncDomain,
@@ -2513,12 +2512,7 @@ export class ConfigSyncManager {
       ) {
         delete conflict.pendingChoice
         await this.saveState()
-        if (conflict.localChecksum === beforeChoice) {
-          throw new SyncBackendError(
-            'write_failed',
-            syncErrorText('sync_skill_save_failed', 'The skill could not be saved here'),
-          )
-        }
+        skillWrites.assertSkillSaved(conflict, beforeChoice)
         return this.publicConflictCopy(conflict)
       }
       if (batch.expectedPluginSecrets && (batch.upserts.length || batch.deletes.length)) {
