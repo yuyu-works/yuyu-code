@@ -1092,3 +1092,29 @@ test('unsolicited requested: true does not persist saved preference unless this 
   });
   assert.equal(m.remembered, true);
 });
+
+test('accepts a mute request after local when host first replies local/true before on/true', () => {
+  const m = new DesktopMuteThere(true);
+  m.sync({ listening: true, control: true, capable: true });
+  m.receive({ state: 'on', requested: true, denied: false });
+  assert.equal(m.active, true);
+
+  // Someone on host changes volume -> local/false notifies once and clears saved.
+  assert.deepEqual(m.receive({ state: 'local', requested: false, denied: false }), {
+    visible: true, active: false, pending: false, notice: 'local', save: false,
+  });
+  assert.equal(m.remembered, false);
+
+  // User taps ON -> host first echoes local/true before switching to on/true.
+  assert.deepEqual(m.toggle(), { visible: true, active: false, pending: true, send: true });
+  assert.deepEqual(m.receive({ state: 'local', requested: true, denied: false }), {
+    visible: true, active: true, pending: false, save: true,
+  });
+  assert.equal(m.remembered, true);
+
+  // Subsequent on/true causes no extra notice or save.
+  assert.deepEqual(m.receive({ state: 'on', requested: true, denied: false }), {
+    visible: true, active: true, pending: false,
+  });
+  assert.equal(m.remembered, true);
+});

@@ -117,7 +117,7 @@ export class DesktopMuteThere {
     const prevState = this.lastState;
     const wasPendingOn = this.pendingTarget === true;
     const affected = this.requested || wasPendingOn || (this.visible && this.saved);
-    this.lastState = status.state;
+    this.lastState = status.state === 'local' && status.requested ? 'on' : status.state;
     this.requested = status.requested;
 
     if (status.state === 'unsupported') {
@@ -137,7 +137,7 @@ export class DesktopMuteThere {
 
     this.deniedShown = false;
 
-    if (status.state === 'local') {
+    if (status.state === 'local' && !status.requested) {
       this.pendingTarget = undefined;
       if (!affected) return this.step();
       let save: boolean | undefined;
