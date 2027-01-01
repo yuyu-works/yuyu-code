@@ -6624,6 +6624,15 @@ struct Index {
   }
 
   @Builder
+  private ShellDetailSlot() {
+    if (this.topRoute()?.kind === 'host_desktop') {
+      this.FullScreenSlot();
+    } else {
+      this.SplitDetailSlot();
+    }
+  }
+
+  @Builder
   private MainTabs() {
     ForEach([this.shellOwner], (owner: string) => {
       WithTheme({ colorMode: this.isDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
@@ -6635,13 +6644,7 @@ struct Index {
           wide: this.wideWindow(),
           hasDetail: this.topRoute() !== undefined || (this.currentTab === 0 &&
             (this.activeBotId.length > 0 || this.store.activeSessionId !== null)),
-          detail: (): void => {
-            if (this.topRoute()?.kind === 'host_desktop') {
-              this.FullScreenSlot();
-            } else {
-              this.SplitDetailSlot();
-            }
-          },
+          detail: (): void => { this.ShellDetailSlot(); },
           workbench: (): void => { this.SplitWorkbenchSlot(); },
           onToggleSidebar: (): void => this.toggleShellSidebar(),
           onToggleWorkbench: (): void => {
