@@ -5661,6 +5661,18 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(t.snapshot().cursor.shape).toBe('ibeam')
   })
 
+  it('focuses an occupied display without changing this viewer or losing its picture', async () => {
+    const t = await paintedSession()
+    t.ready(['session.controlFrom'])
+    const select = vi.fn().mockResolvedValue(false)
+    vi.stubGlobal('window', { kettu: { displayWindows: { select } } })
+    const before = t.snapshot()
+    await selectRemoteDesktopDisplay('pointer', 1)
+    expect(select).toHaveBeenCalledWith('pointer', 1)
+    expect(t.snapshot()).toBe(before)
+    expect(t.fake.sent).not.toContainEqual({ type: 'session.selectDisplay', displayIndex: 1 })
+  })
+
   it('follows take-over in the Computer pane and restores the cursor on handoff', async () => {
     const t = cursorSession('view')
     t.frame(1)

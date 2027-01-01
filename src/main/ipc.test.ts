@@ -1268,6 +1268,7 @@ describe('mayUse', () => {
       'remote-desktop:recording',
       'remote-desktop:open-accessibility',
       'screen-window:target',
+      'screen-window:select',
       'screen-window:small',
       'screen-window:display',
       'screen-window:shortcuts',

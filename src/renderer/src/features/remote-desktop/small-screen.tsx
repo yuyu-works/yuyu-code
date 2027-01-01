@@ -8,6 +8,7 @@ import {
   useRemoteDesktopSessionsStore,
   type RemoteDesktopSessionSnapshot,
 } from '@renderer/stores/remote-desktop-sessions'
+import type { ViewerSound } from './viewer-sound'
 import { SmallPicture } from './small-picture'
 
 export interface SmallScreenOrigin {
@@ -21,6 +22,8 @@ export async function shrinkScreen(
   source: HTMLCanvasElement,
   platform: Platform | undefined,
   origin: SmallScreenOrigin,
+  sound: ViewerSound,
+  opus: boolean,
 ) {
   const { hostId, key } = initial
   const { width, height } = initial.resolution ?? source
@@ -56,6 +59,7 @@ export async function shrinkScreen(
     observer.disconnect()
     child!.removeEventListener('pagehide', close)
     if (!restore) {
+      if (hostId) window.kettu.displayWindows?.send({ type: 'disconnect', hostId })
       disconnectRemoteDesktopSession(hostId)
       detachRemoteDesktopViewer(hostId)
       origin.close()
@@ -77,6 +81,8 @@ export async function shrinkScreen(
     root.render(
       <SmallPicture
         child={child}
+        sound={sound}
+        opus={opus}
         initial={current}
         source={source}
         platform={platform}

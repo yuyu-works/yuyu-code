@@ -770,12 +770,23 @@ export function createViewerControl(
         patch.choiceAt
       )
         window.kettu?.displayWindows?.send({ type: 'owner', hostId, choiceAt: patch.choiceAt })
-      if (!patch.phase && !patch.viewerId && patch.activeDisplayIndex === undefined) return
+      if (
+        !patch.phase &&
+        !patch.viewerId &&
+        !patch.displays &&
+        patch.activeDisplayIndex === undefined
+      )
+        return
       const { phase } = snapshot
       const index = phase === 'paused' ? null : snapshot.activeDisplayIndex
       const viewerId = entry.comeback.params().replaces ?? snapshot.viewerId
       const live = entry.binary && snapshot.viewerId && (phase === 'live' || phase === 'paused')
-      if (live && access.display?.viewerId === viewerId && access.display?.index === index) return
+      const displays = snapshot.displays.map(({ id, index }) => ({ id, index }))
+      if (live && access.display?.viewerId === viewerId && access.display?.index === index) {
+        if (patch.displays && viewerId)
+          window.kettu?.displayWindows?.send({ type: 'state', hostId, viewerId, index, displays })
+        return
+      }
       access.display?.leave(!!live)
       access.display = undefined
       snapshot.displayPeers = undefined
@@ -795,7 +806,7 @@ export function createViewerControl(
           if (!replacing) api.send({ type: 'leave', hostId, viewerId })
         },
       }
-      api.send({ type: 'state', hostId, viewerId, index })
+      api.send({ type: 'state', hostId, viewerId, index, displays })
     },
     switchDisplayControl,
     controlled,

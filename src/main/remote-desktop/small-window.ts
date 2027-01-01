@@ -14,12 +14,16 @@ import { JsonFileWriter, readJsonFile } from '../json-file'
 import { liveContents } from '../live-contents'
 import { createLogger } from '../log'
 
-const WIDTH = 420
-const MIN = 280
-const MAX = 720
-const GAP = 18
+const WIDTH = 380
+const MIN = 240
+const GAP = 20
+const children = new Set<BrowserWindow>()
+export function closeSmallWindows() {
+  for (const win of children) if (!win.isDestroyed()) win.destroy()
+}
 const pending = new WeakMap<WebContents, { name: string; ratio: number }>()
-let saved: Rectangle | undefined
+type Placement = Rectangle & { displayId?: number }
+let saved: Placement | undefined
 let writer: JsonFileWriter | undefined
 
 /** A single named blank child shares the opener's renderer, including its live decoder. */
@@ -32,7 +36,7 @@ export async function prepareSmallWindow(
     const path = join(app.getPath('userData'), 'small-screen.json')
     const result = await readJsonFile(path)
     if (result.kind === 'ok' && result.value) {
-      const rect = result.value as Rectangle
+      const rect = result.value as Placement
       if ([rect.x, rect.y, rect.width, rect.height].every(Number.isSafeInteger)) saved = rect
     }
     if (result.kind !== 'failed') writer = new JsonFileWriter(path, createLogger('small-screen'))
@@ -42,34 +46,38 @@ export async function prepareSmallWindow(
   return name
 }
 
-function place(owner: BrowserWindow, ratio: number, rect?: Rectangle) {
+function place(owner: BrowserWindow, ratio: number, rect?: Placement) {
   const display =
     rect &&
     screen
       .getAllDisplays()
-      .find(
-        ({ workArea: a }) =>
-          rect.x < a.x + a.width &&
-          rect.x + rect.width > a.x &&
-          rect.y < a.y + a.height &&
-          rect.y + rect.height > a.y,
+      .find(({ id, workArea: a }) =>
+        rect.displayId !== undefined
+          ? id === rect.displayId
+          : rect.x < a.x + a.width &&
+            rect.x + rect.width > a.x &&
+            rect.y < a.y + a.height &&
+            rect.y + rect.height > a.y,
       )
-  const area = (display || screen.getDisplayMatching(owner.getBounds())).workArea
-  // On a short display, a portrait picture may not fit at the usual minimum width.
-  const available = Math.max(1, Math.min(area.width, Math.floor(area.height * ratio)))
-  const minWidth = Math.min(MIN, available)
-  const width = Math.max(minWidth, Math.min(rect?.width ?? WIDTH, MAX, available))
+  const area = (
+    display || (rect ? screen.getPrimaryDisplay() : screen.getDisplayMatching(owner.getBounds()))
+  ).workArea
+  // On a short display a portrait picture can hit the height limit before the minimum width.
+  const maxWidth = Math.max(1, Math.floor(Math.min(area.width, area.height * ratio) / 2))
+  const minWidth = Math.min(MIN, maxWidth)
+  const width = Math.max(minWidth, Math.min(rect?.width ?? WIDTH, maxWidth))
   const height = Math.round(width / ratio)
   const right = area.x + area.width - width
-  const x = display && rect ? rect.x : right - GAP
-  const y = display && rect ? rect.y : area.y + GAP
+  const bottom = area.y + area.height - height
   return {
-    x: Math.max(area.x, Math.min(right, x)),
-    y: Math.max(area.y, Math.min(area.y + area.height - height, y)),
+    x: Math.max(area.x, Math.min(right, display && rect ? rect.x : right - GAP)),
+    y: Math.max(area.y, Math.min(bottom, display && rect ? rect.y : bottom - GAP)),
     width,
     height,
     minWidth,
     minHeight: Math.round(minWidth / ratio),
+    maxWidth,
+    maxHeight: Math.round(maxWidth / ratio),
   }
 }
 
@@ -91,8 +99,10 @@ export function openSmallWindow(
       const win = create({
         ...options,
         ...place(owner, ratio, saved),
-        maxWidth: MAX,
-        maxHeight: Math.round(MAX / ratio),
+        focusable: false,
+        acceptFirstMouse: true,
+        roundedCorners: true,
+        hiddenInMissionControl: true,
         frame: false,
         titleBarStyle: 'default',
         trafficLightPosition: undefined,
@@ -103,6 +113,7 @@ export function openSmallWindow(
         skipTaskbar: true,
         show: false,
       })
+      children.add(win)
       const contents = win.webContents
       limitBroadcasts(contents, [])
       contents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -113,16 +124,30 @@ export function openSmallWindow(
         visibleOnFullScreen: true,
         skipTransformProcessType: true,
       })
+      let displayId = screen.getDisplayMatching(win.getBounds()).id
       const remember = () => {
         if (win.isDestroyed()) return
-        saved = win.getBounds()
+        const rect = win.getBounds()
+        const id = screen.getDisplayMatching(rect).id
+        saved = id === undefined ? rect : { ...rect, displayId: id }
         writer?.schedule(saved)
+        if (id !== displayId) {
+          displayId = id
+          const size = place(owner, ratio, saved)
+          win.setMinimumSize(size.minWidth, size.minHeight)
+          win.setMaximumSize(size.maxWidth, size.maxHeight)
+        }
       }
       const reposition = () => {
         if (win.isDestroyed() || owner.isDestroyed()) return
-        const { minWidth, minHeight, ...bounds } = place(owner, ratio, win.getBounds())
+        const { minWidth, minHeight, maxWidth, maxHeight, ...bounds } = place(owner, ratio, {
+          ...win.getBounds(),
+          displayId,
+        })
+        win.setMaximumSize(maxWidth, maxHeight)
         win.setMinimumSize(minWidth, minHeight)
         win.setBounds(bounds)
+        remember()
       }
       win.on('move', remember)
       win.on('resize', remember)
@@ -142,6 +167,7 @@ export function openSmallWindow(
       const throttled = source.getBackgroundThrottling?.()
       if (throttled) source.setBackgroundThrottling(false)
       win.once('closed', () => {
+        children.delete(win)
         owner.off('closed', close)
         source.off('did-start-navigation', navigate)
         screen.off('display-added', reposition)
@@ -151,7 +177,7 @@ export function openSmallWindow(
         onChange?.(null)
       })
       onChange?.(win)
-      win.show()
+      win.showInactive()
       return contents
     },
   }

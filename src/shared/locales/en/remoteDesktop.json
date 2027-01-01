@@ -132,8 +132,7 @@
     "exitFullscreen": "Exit full screen",
     "smallWindow": {
       "shrink": "Shrink to a small window",
-      "control": "Control here",
-      "watch": "Read-only",
+      "enlarge": "Click to enlarge and interact",
       "restore": "Back to large window",
       "title": "Watching in a small window",
       "back": "Bring back",
@@ -149,7 +148,8 @@
       "summary": "{{host}} stays connected there. Closing that window disconnects."
     },
     "display": "Display",
-    "newWindow": "New window",
+    "windows": "Window options",
+    "twoWindows": "Open two displays in separate windows",
     "displayIndex": "Display {{index}}",
     "quality": {
       "label": "Quality",

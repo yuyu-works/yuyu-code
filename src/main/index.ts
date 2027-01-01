@@ -3346,6 +3346,7 @@ async function start(): Promise<void> {
     },
     onBeforeHideWindows: () => windowState.captureAll(),
     onExitCommitted: () => {
+      screenWindows.closeAll()
       clearThemeStabilityTimer()
       themeSafeGuard.markCleanExit()
       markCleanExit()
@@ -4011,6 +4012,7 @@ async function start(): Promise<void> {
     windowsSessionEnd?.stop()
     browserExtensionUpdater.stop()
     void externalBrowser.shutdown()
+    screenWindows.closeAll()
     browserViews.closeAll()
   })
 

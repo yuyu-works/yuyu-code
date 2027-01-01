@@ -22,12 +22,14 @@ import type { ThemesState } from './themes'
 
 type Display = { hostId: string; viewerId: string; index: number | null }
 export type DisplayAction =
-  | ({ type: 'state' } & Display)
+  | ({ type: 'state'; displays?: { id: number; index: number }[] } & Display)
+  | { type: 'disconnect'; hostId: string }
   | { type: 'owner'; hostId: string; choiceAt: number }
   | { type: 'leave'; hostId: string; viewerId: string }
   | { type: 'open'; target: ScreenHandover }
 export type DisplayUpdate = { hostId: string; viewerId: string; peers: string[] }
 interface DisplayWindowsApi {
+  select?(hostId: string, index: number): Promise<boolean>
   send(action: DisplayAction): void
   subscribe(listener: (update: DisplayUpdate) => void): () => void
 }
@@ -47,7 +49,7 @@ export class DisplayWindows<T> {
   }
 
   receive(win: T, action: DisplayAction) {
-    if (action.type === 'open' || action.type === 'owner') return
+    if (action.type !== 'state' && action.type !== 'leave') return
     const { hostId, viewerId } = action
     const group = this.groups.get(hostId) ?? new Map<T, Display>()
     if (action.type === 'leave') {
@@ -162,6 +164,7 @@ export interface ScreenWindowsApi {
   showMain(): void
   soundReleased?(hostId: string, requestId?: string): void
   list(): Promise<ScreenWindowState[]>
+  onDisconnect?(listener: (hostId: string) => void): () => void
   onChanged(listener: (windows: ScreenWindowState[]) => void): () => void
   onOpenFailed(listener: (event: ScreenWindowFailure) => void): () => void
   onLastFrame(listener: (frame: ScreenWindowLastFrame) => void): () => void
@@ -177,6 +180,7 @@ export interface ScreenWindowsApi {
 
 /** Their part of the calls a page makes to main. */
 export interface ScreenWindowInvokes {
+  'screen-window:select': { args: [hostId: string, index: number]; result: boolean }
   'screen-window:small': { args: [ratio: number]; result: string | null }
   'screen-window:quality': {
     args: [hostId: string, value: RemoteDesktopQuality | null]
@@ -213,6 +217,7 @@ export interface ScreenWindowInvokes {
 
 /** Their part of what main tells a page. */
 export interface ScreenWindowEvents {
+  'screen-window:disconnect': string
   'screen-window:displays': DisplayUpdate
   'screen-window:owner': number
   'screen-windows:changed': ScreenWindowState[]

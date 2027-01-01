@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
+import {
+  useSyncExternalStore,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+} from 'react'
 import { fitRemoteDesktopViewport } from '@shared/remote-desktop'
 import { displayController } from '@renderer/stores/remote-desktop-control'
 import { useTranslation } from 'react-i18next'
@@ -7,22 +14,18 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import type { Platform } from '@shared/platform'
 import {
   attachRemoteDesktopViewer,
-  releaseRemoteDesktopInputs,
-  switchDisplayControl,
-  pasteIntoRemoteDesktop,
-  offerRemoteDesktopClipboard,
   type RemoteDesktopCanvasSink,
-  sendRemoteDesktopKeyEvent,
-  setRemoteDesktopCanvasInteractive,
   useRemoteDesktopSessionsStore,
   type RemoteDesktopSessionSnapshot,
 } from '@renderer/stores/remote-desktop-sessions'
-import { useRemotePointer } from './remote-pointer'
+import type { ViewerSound } from './viewer-sound'
 import { ViewerCursor } from './watched-cursor'
 import './small-screen.css'
 
 export function SmallPicture({
   child,
+  sound,
+  opus,
   initial,
   platform,
   source,
@@ -30,6 +33,8 @@ export function SmallPicture({
   restore,
 }: {
   child: Window
+  sound: ViewerSound
+  opus: boolean
   initial: RemoteDesktopSessionSnapshot
   platform?: Platform
   source: HTMLCanvasElement
@@ -40,12 +45,16 @@ export function SmallPicture({
   const { hostId, key } = initial
   const session = useRemoteDesktopSessionsStore((s) => s.byKey[key])
   const canvas = useRef<HTMLCanvasElement>(null)
-  const [control, setControl] = useState(false)
   const [paneActive, setPaneActive] = useState(false)
-  const [focused, setFocused] = useState(true)
-  const drag = useRef<{ x: number; y: number } | null>(null)
+  const drag = useRef<{ id: number; x: number; y: number; left: number; top: number } | null>(null)
+  const moved = useRef(false)
   const current = session ?? initial
   const { phase, mode, locked, notice, activeController, displays, activeDisplayIndex } = current
+  const speaker = useSyncExternalStore(sound.subscribe, sound.snapshot, sound.snapshot)
+  const listen =
+    opus && phase === 'live' && !speaker.pending && current.capabilities.includes('audio.listen')
+  useEffect(() => sound.available(listen), [sound, listen])
+  useEffect(() => sound.control(phase === 'live' && mode === 'control'), [sound, phase, mode])
   const display = displays.find((d) => d.index === activeDisplayIndex)
   const name = display?.name?.trim() || t('viewer.displayIndex', { index: activeDisplayIndex + 1 })
   const size = () => ({ width: child.innerWidth, height: child.innerHeight })
@@ -56,6 +65,7 @@ export function SmallPicture({
     if (phase === 'error' || phase === 'closed') return t('viewer.disconnected')
     if (phase !== 'live') return t('viewer.reconnecting')
     if (locked) return t('viewer.locked.title')
+    if (notice?.code === 'capture_failed') return t('viewer.waitingFrame')
     if (notice?.code === 'screen_saver_protected') return t('viewer.smallWindow.password')
     if (notice?.code === 'permission_lost') return t('viewer.permissionLostBanner')
     if (notice?.code === 'uipi_blocked') return t('viewer.uipiBanner')
@@ -64,16 +74,30 @@ export function SmallPicture({
     if (notice?.code === 'display_waiting') return t('yuyu:remoteDesktop.displayWaiting')
     if (notice?.code === 'screen_saver_active' || notice?.code === 'screen_saver_view_only')
       return t('viewer.screenSaver.title')
+    if (!current.hasFirstFrame) return t('viewer.waitingFrame')
     if (mode === 'view' && !displayController(current))
       return activeController ? t('viewer.smallWindow.taken') : t('viewer.readOnly')
     if (paneActive) return t('viewer.readOnly')
-    if (!current.hasFirstFrame) return t('viewer.waitingFrame')
     return null
   }
   const message = status()
   const label = message ?? (current.watchOnly ? t('viewer.readOnly') : null)
-  if (control && (message || mode === 'view')) setControl(false)
-  const active = control && focused && !message && mode === 'control'
+  const hidden =
+    phase !== 'live' ||
+    !!locked ||
+    !current.hasFirstFrame ||
+    !!current.relayConsent ||
+    (!!notice &&
+      [
+        'permission_lost',
+        'capture_failed',
+        'display_asleep',
+        'no_active_display',
+        'display_waiting',
+        'screen_saver_active',
+        'screen_saver_protected',
+        'screen_saver_view_only',
+      ].includes(notice.code))
   useLayoutEffect(() => {
     const picture = canvas.current!
     function resizeCanvas(width: number, height: number) {
@@ -92,106 +116,105 @@ export function SmallPicture({
       return true
     }
     drawFrame(source, source.width, source.height)
+    let last = -Infinity
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let pending: VideoFrame | undefined
+    const clear = () => {
+      clearTimeout(timer)
+      pending?.close()
+      pending = undefined
+      timer = undefined
+      last = -Infinity
+    }
     const sink: RemoteDesktopCanvasSink = {
       canvas: picture,
+      audio: sound,
       small: { setPaneActive },
       interactive: false,
       resizeCanvas,
+      cover() {
+        clear()
+        picture.getContext('2d')?.clearRect?.(0, 0, picture.width, picture.height)
+        sink.small?.mirror?.cover?.()
+      },
       drawFrame(frame, width, height) {
-        const drawn = drawFrame(frame, width, height)
         sink.small?.mirror?.drawFrame(frame, width, height)
-        return drawn
+        const now = performance.now()
+        const wait = 100 - (now - last)
+        if (wait <= 0 || picture.width !== width || picture.height !== height) {
+          clear()
+          last = now
+          return drawFrame(frame, width, height)
+        }
+        // The decoder closes the frame on return. Keep just the last frame of a burst.
+        if (typeof VideoFrame !== 'undefined') {
+          pending?.close()
+          pending =
+            frame instanceof VideoFrame ? frame.clone() : new VideoFrame(frame, { timestamp: 0 })
+          timer ??= setTimeout(() => {
+            timer = undefined
+            if (!pending) return
+            drawFrame(pending, width, height)
+            last = performance.now()
+            pending.close()
+            pending = undefined
+          }, wait)
+        }
+        return true
       },
     }
     attachRemoteDesktopViewer(hostId, initial.hostName, sink)
-  }, [hostId, initial, source])
+    return clear
+  }, [hostId, initial, source, sound])
   useEffect(() => {
     const resize = () => setStage({ width: child.innerWidth, height: child.innerHeight })
     child.addEventListener('resize', resize)
-    const blur = () => {
-      setRemoteDesktopCanvasInteractive(hostId, canvas.current, false)
-      setFocused(false)
-    }
-    const focus = () => setFocused(true)
-    child.addEventListener('blur', blur)
-    child.addEventListener('focus', focus)
-    return () => {
-      child.removeEventListener('resize', resize)
-      child.removeEventListener('blur', blur)
-      child.removeEventListener('focus', focus)
-    }
-  }, [child, hostId])
+    return () => child.removeEventListener('resize', resize)
+  }, [child])
   useEffect(() => {
     if (!session) queueMicrotask(close)
   }, [session, close])
-  useLayoutEffect(() => {
-    setRemoteDesktopCanvasInteractive(hostId, canvas.current, active)
-    if (active) canvas.current?.focus()
-    return () => {
-      if (active) releaseRemoteDesktopInputs(hostId)
-    }
-  }, [active, message, hostId, mode])
-  useEffect(() => {
-    if (active && current.sharesClipboard && child.document.hasFocus())
-      offerRemoteDesktopClipboard(hostId)
-  }, [active, child, current.sharesClipboard, hostId])
-  const pointer = useRemotePointer(hostId, active, canvas, platform)
 
-  function down(event: PointerEvent<HTMLCanvasElement>) {
-    if (control) {
-      setFocused(true)
-      event.currentTarget.focus()
-      pointer.onPointerDown?.(event)
-    } else if (event.button === 0) {
-      drag.current = { x: event.screenX - child.screenX, y: event.screenY - child.screenY }
-      event.currentTarget.setPointerCapture?.(event.pointerId)
+  function down(event: PointerEvent<HTMLElement>) {
+    if (event.button !== 0 || (event.target as Element).closest('button')) return
+    moved.current = false
+    drag.current = {
+      id: event.pointerId,
+      x: event.screenX,
+      y: event.screenY,
+      left: child.screenX,
+      top: child.screenY,
     }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
   }
 
   return (
-    <main className="k-rd-page k-rd-small" data-active={control || undefined}>
-      <div className="k-rd-small-picture" style={viewport} hidden={locked === 'dark'}>
-        <canvas
-          onBlur={active ? pointer.blur : undefined}
-          ref={canvas}
-          tabIndex={control ? 0 : -1}
-          aria-label={initial.hostName}
-          {...pointer.handlers}
-          onPointerDown={down}
-          onPointerMove={(e) => {
-            if (drag.current) child.moveTo(e.screenX - drag.current.x, e.screenY - drag.current.y)
-            else pointer.handlers.onPointerMove?.(e)
-          }}
-          onPointerUp={(e) => {
-            drag.current = null
-            pointer.handlers.onPointerUp?.(e)
-          }}
-          onLostPointerCapture={(e) => {
-            drag.current = null
-            pointer.handlers.onLostPointerCapture?.(e)
-          }}
-          onDoubleClick={control ? pointer.handlers.onDoubleClick : restore}
-          onPaste={(event) => {
-            if (!active) return
-            const text = event.clipboardData.getData('text/plain')
-            if (!text) return
-            event.preventDefault()
-            pasteIntoRemoteDesktop(hostId, text)
-          }}
-          onContextMenu={(e) => e.preventDefault()}
-          onKeyDown={(e) => {
-            if (
-              active &&
-              e.key !== 'Tab' &&
-              sendRemoteDesktopKeyEvent(hostId, 'down', e.nativeEvent)
-            )
-              e.preventDefault()
-          }}
-          onKeyUp={(e) => {
-            if (active && e.key !== 'Tab' && sendRemoteDesktopKeyEvent(hostId, 'up', e.nativeEvent))
-              e.preventDefault()
-          }}
-        />
+    <main
+      className="k-rd-page k-rd-small"
+      onPointerDown={down}
+      onPointerMove={(event) => {
+        const start = drag.current
+        if (!start || start.id !== event.pointerId) return
+        const dx = event.screenX - start.x
+        const dy = event.screenY - start.y
+        if (!moved.current && Math.hypot(dx, dy) < 4) return
+        moved.current = true
+        child.moveTo(start.left + dx, start.top + dy)
+      }}
+      onPointerUp={() => {
+        drag.current = null
+      }}
+      onLostPointerCapture={() => {
+        drag.current = null
+      }}
+      onClick={() => {
+        if (!moved.current) restore()
+        moved.current = false
+      }}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      <div className="k-rd-small-picture" style={viewport} hidden={hidden}>
+        <canvas ref={canvas} aria-label={initial.hostName} />
         {phase === 'live' &&
           mode === 'view' &&
           !current.cursorIncluded &&
@@ -210,7 +233,14 @@ export function SmallPicture({
           {initial.hostName}
           {displays.length > 1 ? '　' + name : ''}
         </span>
-        <button type="button" aria-label={t('entry.close')} onClick={close}>
+        <button
+          type="button"
+          aria-label={t('entry.close')}
+          onClick={(event) => {
+            event.stopPropagation()
+            close()
+          }}
+        >
           <Icon icon={Cancel01Icon} size={16} />
         </button>
       </header>
@@ -219,22 +249,7 @@ export function SmallPicture({
           {label}
         </div>
       )}
-      <footer>
-        {!message && (
-          <button
-            type="button"
-            onClick={() => {
-              if (!control && mode === 'view') switchDisplayControl(hostId, true)
-              setControl(!control)
-            }}
-          >
-            {t(control ? 'viewer.smallWindow.watch' : 'viewer.smallWindow.control')}
-          </button>
-        )}
-        <button type="button" onClick={restore}>
-          {t('viewer.smallWindow.restore')}
-        </button>
-      </footer>
+      {!hidden && <footer>{t('viewer.smallWindow.enlarge')}</footer>}
     </main>
   )
 }

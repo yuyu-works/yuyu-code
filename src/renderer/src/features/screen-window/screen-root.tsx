@@ -133,11 +133,7 @@ export function ScreenRoot({ target }: { target: ScreenHandover }) {
             <span aria-hidden data-caption-space="" className="w-(--caption-room) shrink-0" />
           )
         }
-        move={
-          target.additional
-            ? undefined
-            : { icon: PictureInPictureExitIcon, label: t('viewer.ownWindow.back'), run: giveBack }
-        }
+        move={{ icon: PictureInPictureExitIcon, label: t('viewer.ownWindow.back'), run: giveBack }}
       />
     </div>
   )

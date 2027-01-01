@@ -34,7 +34,6 @@ import {
   InformationCircleIcon,
   MinimizeScreenIcon,
   MoreHorizontalIcon,
-  PictureInPictureOnIcon,
   SquareLock02Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
@@ -69,7 +68,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -110,6 +108,7 @@ import { LockOverlay } from './lock-overlay'
 import { useFileConfirmation } from './use-file-confirmation'
 import { ViewerCursor } from './watched-cursor'
 import { ReadOnlyTag } from './read-only-tag'
+import { WindowMenu } from './window-menu'
 import { useDisplayWindows } from './use-display-windows'
 import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
@@ -159,6 +158,7 @@ export interface RemoteDesktopViewerProps {
   /** How to connect, when this viewer is the one that does. */
   attach?: RemoteDesktopAttachOptions
   smallWindow?: SmallScreenOrigin
+  split?: (index: number) => void
   /** The standalone window has no route settings or topology page. */
   hideRouteTools?: boolean
   /** Called with the last captured JPEG frame before disconnect/unload (used by standalone windows). */
@@ -187,6 +187,7 @@ export function RemoteDesktopViewer({
   barEnd,
   cornered = false,
   move,
+  split,
   smallWindow,
   attach,
   hideRouteTools = false,
@@ -201,6 +202,7 @@ export function RemoteDesktopViewer({
   const [stageSize, setStageSize] = useState<RemoteDesktopSize | null>(null)
   const [captureShortcuts, setCaptureShortcuts] = useState(false)
   const [hudOpen, setHudOpen] = useState(false)
+  const [windowsOpen, setWindowsOpen] = useState(false)
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false)
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
@@ -298,6 +300,7 @@ export function RemoteDesktopViewer({
   const displays = session?.displays ?? []
   const showEditor = !!editing && !!shortcuts.os
   const localKeys =
+    windowsOpen ||
     shortcutOpen ||
     showEditor ||
     moreOpen ||
@@ -762,6 +765,7 @@ export function RemoteDesktopViewer({
   const handleDisconnect = useCallback(() => {
     const thumb = hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvasRef.current) : null
     if (thumb) onThumbnailRef.current?.(thumb)
+    if (hostId) window.kettu.displayWindows?.send({ type: 'disconnect', hostId })
     disconnectRemoteDesktopSession(hostId, 'user', thumb)
   }, [hostId])
 
@@ -878,9 +882,10 @@ export function RemoteDesktopViewer({
   const effectiveIdrPerMin = Math.max(session?.idrPerMin ?? 0, hostStats?.keyframesLastMinute ?? 0)
   const effectiveDroppedFrames = (session?.droppedFrames ?? 0) + (hostStats?.droppedFrames ?? 0)
 
+  const nameScreens = !!siblings.open || !!attach?.additional
   const displayOptions = displays.map((d) => ({
     value: String(d.index),
-    label: (siblings.open && d.name.trim()) || t('viewer.displayIndex', { index: d.index + 1 }),
+    label: (nameScreens && d.name.trim()) || t('viewer.displayIndex', { index: d.index + 1 }),
   }))
   const qualityOptions: { value: RemoteDesktopQuality; label: string }[] = [
     { value: 'smooth', label: t('viewer.quality.smooth') },
@@ -893,24 +898,17 @@ export function RemoteDesktopViewer({
   const currentDisplayLabel = t('viewer.displayIndex', { index: activeDisplayIndex + 1 })
   const displayLabel =
     displayOptions.find((o) => o.value === String(activeDisplayIndex))?.label ?? currentDisplayLabel
-  const title =
-    displays.length > 1 && siblings.open ? displayName + '　' + displayLabel : displayName
+  const title = displays.length > 1 && nameScreens ? displayName + '　' + displayLabel : displayName
+  useEffect(() => {
+    if (screenShortcuts) document.title = title
+  }, [screenShortcuts, title])
   const displayItems = displayOptions.map((o) => (
-    <div key={o.value} className="flex items-center gap-1">
-      <DropdownMenuRadioItem className="min-w-0 flex-1" value={o.value} closeOnClick>
-        <span className="max-w-52 truncate">{o.label}</span>
-      </DropdownMenuRadioItem>
-      {siblings.open && Number(o.value) !== activeDisplayIndex && (
-        <DropdownMenuItem
-          className="text-secondary"
-          aria-label={t('viewer.newWindow') + ' · ' + o.label}
-          onClick={() => siblings.open?.(Number(o.value), hostPlatform)}
-        >
-          {t('viewer.newWindow')}
-        </DropdownMenuItem>
-      )}
-    </div>
+    <DropdownMenuRadioItem key={o.value} value={o.value} closeOnClick>
+      <span className="max-w-52 truncate">{o.label}</span>
+    </DropdownMenuRadioItem>
   ))
+  const otherDisplay = siblings.open && displays.find((d) => d.index !== activeDisplayIndex)
+  const canShrink = !isWeb && !!smallWindow && !!window.kettu.smallScreen
   const { barRef, folded } = useViewerBarFold(
     [
       title,
@@ -942,6 +940,7 @@ export function RemoteDesktopViewer({
   if (previousTarget !== shortcutTarget) {
     setPreviousTarget(shortcutTarget)
     setShortcutOpen(false)
+    setWindowsOpen(false)
     setMoreOpen(false)
     setEditing(undefined)
   }
@@ -956,22 +955,24 @@ export function RemoteDesktopViewer({
   const anyMenuOpen = localKeys || hudOpen
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
   const moving = useRef(false)
-  const latestMove = useRef({ sessionKey, move })
+  const latestMove = useRef({ sessionKey, move, split })
   useLayoutEffect(() => {
-    latestMove.current = { sessionKey, move }
-  }, [sessionKey, move])
-  const moveScreen = async () => {
+    latestMove.current = { sessionKey, move, split }
+  }, [sessionKey, move, split])
+  const moveScreen = async (second?: number) => {
     if (moving.current) return
-    if (!fullscreen.active) return move?.run()
+    if (!fullscreen.active) return second === undefined ? move?.run() : split?.(second)
     moving.current = true
     try {
       blur()
       await fullscreen.toggle()
-      const { sessionKey: key, move: next } = latestMove.current
+      const { sessionKey: key, move: next, split: openBoth } = latestMove.current
       if (!pageRef.current || key !== sessionKey || !next || next.busy || next.disabled) return
       const now = useRemoteDesktopSessionsStore.getState().byKey[sessionKey]
       if (!now || now.phase !== phase || now.viewerId !== viewerId) return
-      next.run()
+      if (second === undefined) next.run()
+      else if (now.displays.some((d) => d.index === second && d.index !== now.activeDisplayIndex))
+        openBoth?.(second)
     } finally {
       moving.current = false
     }
@@ -1525,60 +1526,45 @@ export function RemoteDesktopViewer({
 
             <i className="k-rd-div" aria-hidden />
 
-            {!isWeb && smallWindow && window.kettu.smallScreen && (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <button
-                      type="button"
-                      className="k-rd-t k-rd-i"
-                      aria-label={t('viewer.smallWindow.shrink')}
-                      disabled={phase !== 'live' || !hasFirstFrame || switching || move?.busy}
-                      onClick={async () => {
-                        if (!session || !canvasRef.current) return
-                        const source = canvasRef.current
-                        setSwitching(true)
-                        try {
-                          if (fullscreen.active) await fullscreen.toggle()
-                          if (source.isConnected)
-                            await shrinkScreen(session, source, hostPlatform, smallWindow)
-                        } finally {
-                          setSwitching(false)
-                        }
-                      }}
-                    />
-                  }
-                >
-                  <Icon icon={PictureInPictureOnIcon} size={17} stroke={1.7} />
-                </TooltipTrigger>
-                <TooltipContent side="bottom">{t('viewer.smallWindow.shrink')}</TooltipContent>
-              </Tooltip>
-            )}
-            {move && (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <button
-                      type="button"
-                      className="k-rd-t k-rd-i"
-                      aria-label={move.label}
-                      aria-busy={move.busy || undefined}
-                      data-busy={move.busy ? '' : undefined}
-                      disabled={move.disabled || move.busy || switching}
-                      onClick={() => void moveScreen()}
-                    />
-                  }
-                >
-                  {move.busy ? (
-                    <span className="k-rd-bar-spin" aria-hidden />
-                  ) : (
-                    <Icon icon={move.icon} size={17} stroke={1.7} />
-                  )}
-                </TooltipTrigger>
-                <TooltipContent side="bottom">{move.label}</TooltipContent>
-              </Tooltip>
-            )}
-
+            <WindowMenu
+              move={move}
+              open={windowsOpen}
+              setOpen={setWindowsOpen}
+              busy={switching}
+              moveScreen={() => moveScreen()}
+              ready={phase === 'live' && hasFirstFrame}
+              shrink={
+                canShrink
+                  ? async () => {
+                      if (!session || !canvasRef.current || !smallWindow) return
+                      const source = canvasRef.current
+                      setSwitching(true)
+                      try {
+                        if (fullscreen.active) await fullscreen.toggle()
+                        if (source.isConnected)
+                          await shrinkScreen(
+                            session,
+                            source,
+                            hostPlatform,
+                            smallWindow,
+                            sound,
+                            opus,
+                          )
+                      } finally {
+                        setSwitching(false)
+                      }
+                    }
+                  : undefined
+              }
+              split={
+                otherDisplay
+                  ? () =>
+                      split
+                        ? moveScreen(otherDisplay.index)
+                        : siblings.open?.(otherDisplay.index, hostPlatform)
+                  : undefined
+              }
+            />
             {fullscreen.available && (
               <Tooltip>
                 <TooltipTrigger

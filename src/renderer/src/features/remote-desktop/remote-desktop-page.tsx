@@ -288,6 +288,7 @@ export function RemoteDesktopPage({
       cornered={cornered}
       attach={returning ?? undefined}
       move={move}
+      split={hostId && move ? (index) => moveScreenOut(hostId, index) : undefined}
       smallWindow={{
         restore(show) {
           window.kettu.screenWindows?.showMain()

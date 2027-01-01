@@ -41,6 +41,7 @@ import {
   avcCodecFromConfig,
   isRemoteDesktopErrorReason,
   isRemoteDesktopNoticeCode,
+  REMOTE_DESKTOP_CONTROL_FROM,
   knownRemoteDesktopCapabilities,
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
   REMOTE_DESKTOP_IDLE_SUSPEND_MS,
@@ -244,10 +245,17 @@ function commitSnapshot(
     const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
   }
+  if (entry.sink?.small && patch.hasFirstFrame === false) entry.sink.cover?.()
   if (patch.hasFirstFrame === false || patch.attached === false) patch.shortcutFrame = false
   if ('locked' in patch) patch.lockAfterSeq = patch.locked ? entry.afterSeq : undefined
   entry.snapshot = { ...entry.snapshot, ...patch }
-  if (patch.phase || patch.viewerId || patch.activeDisplayIndex !== undefined || patch.watchOnly)
+  if (
+    patch.phase ||
+    patch.viewerId ||
+    patch.displays ||
+    patch.activeDisplayIndex !== undefined ||
+    patch.watchOnly
+  )
     syncDisplay(entry, patch)
   if (reset && (wasPainted || restored || changedDisplay)) recoverDisplay(entry)
   else if (options?.confirmingSelection) recoverDisplay(entry, false)
@@ -1414,7 +1422,7 @@ export function attachRemoteDesktopViewer(
   const changed = entry.sink !== sink
   if (changed) {
     if (entry.sink) releaseEntryInputs(entry)
-    entry.sink?.audio?.attach(null)
+    if (sink.audio !== entry.sink?.audio) entry.sink?.audio?.attach(null)
     entry.access.cancelRequest()
     forgetShortcutFrame(entry)
   }
@@ -1907,6 +1915,17 @@ export async function selectRemoteDesktopDisplay(
   if (!entry || entry.snapshot.activeDisplayIndex === index) return
   const { viewerId } = entry.snapshot
   if (!viewerId && !entry.binary) return
+  const select = typeof window !== 'undefined' && window.kettu?.displayWindows?.select
+  if (
+    hostId &&
+    entry.binary &&
+    select &&
+    entry.snapshot.capabilities.includes(REMOTE_DESKTOP_CONTROL_FROM)
+  ) {
+    const line = entry.binary
+    if (!(await select(hostId, index))) return
+    if (entry.binary !== line || entry.snapshot.viewerId !== viewerId) return
+  }
   entry.endOpening?.()
   entry.target.select(index, entry.snapshot.displays)
   commitSnapshot(entry, { activeDisplayIndex: index })

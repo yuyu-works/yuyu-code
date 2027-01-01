@@ -38,7 +38,7 @@ import { liveContents } from '../live-contents'
 import { createLogger } from '../log'
 import { loadRenderer, rendererPage } from '../renderer'
 import { appWindows, createScreenWindow, currentWindow, showMainWindow } from '../window'
-import { openSmallWindow, prepareSmallWindow } from './small-window'
+import { closeSmallWindows, openSmallWindow, prepareSmallWindow } from './small-window'
 
 const log = createLogger('screen-window')
 
@@ -50,7 +50,12 @@ const STEP = 28
 type ViewerPreferences = Pick<AppState, 'desktopSound' | 'desktopQuality'>
 
 interface Entry {
-  key: string | symbol
+  key: string
+  account?: string
+  displayId?: number
+  returning?: boolean
+  closing?: boolean
+  order: number
   qualityKey: string | null
   window: BrowserWindow
   target: ScreenHandover
@@ -67,7 +72,93 @@ interface Entry {
 }
 
 export class ScreenWindows {
-  private readonly byHost = new Map<string | symbol, Entry>()
+  private readonly byDisplay = new Map<string, Entry>()
+  private nextOrder = 0
+  private accountId?: string
+
+  private forHost(hostId: string) {
+    return [...this.byDisplay.values()]
+      .filter((e) => e.target.hostId === hostId)
+      .sort((a, b) => a.order - b.order)
+  }
+
+  private primary(hostId: string) {
+    return this.forHost(hostId).find((e) => !e.target.additional)
+  }
+
+  // A choice reserves the display immediately, before a new viewer or its first frame arrives.
+  select(sender: WebContents, hostId: string, index: number) {
+    const source = this.entryOf(sender)
+    if (source && source.target.hostId !== hostId) return false
+    const key = JSON.stringify([hostId, index])
+    const other = this.byDisplay.get(key)
+    if (other && other !== source) {
+      this.show(other)
+      return false
+    }
+    const showing = this.displays.find(hostId, index)
+    if (showing && showing !== sender) {
+      const peer = this.entryOf(showing)
+      if (peer) this.show(peer)
+      else showMainWindow()
+      return false
+    }
+    if (source && source.key !== key) {
+      this.assign(source, index)
+      source.displayId = undefined
+    }
+    return true
+  }
+
+  private assign(entry: Entry, index: number) {
+    if (entry.target.displayIndex === index) return
+    this.byDisplay.delete(entry.key)
+    entry.key = JSON.stringify([entry.target.hostId, index])
+    entry.target.displayIndex = index
+    this.byDisplay.set(entry.key, entry)
+  }
+
+  private updateDisplays(entry: Entry, index: number, displays?: { id: number; index: number }[]) {
+    const hostId = entry.target.hostId
+    const siblings = this.forHost(hostId)
+    if (
+      Array.isArray(displays) &&
+      displays.length &&
+      displays.every(
+        (d) => d && Number.isSafeInteger(d.id) && Number.isSafeInteger(d.index) && d.index >= 0,
+      )
+    ) {
+      // A removed display can reuse the survivor's index. Match physical ids before changing keys.
+      if (
+        siblings.length > 1 &&
+        (displays.length < siblings.length ||
+          siblings.some((e) => displays.some((d) => d.id === e.displayId)))
+      ) {
+        const missing = siblings.find(
+          (e) => e.displayId !== undefined && !displays.some((d) => d.id === e.displayId),
+        )
+        if (missing) {
+          const survivor = siblings.find((e) => e !== missing)!
+          const physical = displays.find((d) => d.id === survivor.displayId)
+          this.closeEntry(missing)
+          if (physical && survivor.target.displayIndex !== physical.index) {
+            const move = () => {
+              if (this.byDisplay.get(survivor.key) === survivor)
+                this.assign(survivor, physical.index)
+            }
+            if (this.byDisplay.has(missing.key)) void missing.closed.promise.then(move)
+            else move()
+          }
+          if (missing === entry) return false
+        }
+      }
+      entry.displayId = displays.find((d) => d.index === index)?.id
+    }
+    const other = this.byDisplay.get(JSON.stringify([hostId, index]))
+    if (!other || other === entry) this.assign(entry, index)
+    return true
+  }
+
   private readonly displays = new DisplayWindows<WebContents>((win, update) => {
     sendEvent(win, 'screen-window:displays', update)
   })
@@ -86,6 +177,8 @@ export class ScreenWindows {
         (origin && origin.hostId !== target.hostId)
       )
         return
+      const reserved = this.byDisplay.get(JSON.stringify([target.hostId, target.displayIndex]))
+      if (reserved) return this.show(reserved)
       const showing = this.displays.find(target.hostId, target.displayIndex)
       if (showing) {
         const entry = this.entryOf(showing)
@@ -93,24 +186,36 @@ export class ScreenWindows {
         else if (showing !== sender) showMainWindow()
         return
       }
+      const peers = this.forHost(target.hostId)
+      if (peers.length >= 2) return this.show(peers.find((e) => e !== source)!)
       this.open({
         ...target,
         requestId: randomUUID(),
         additional: true,
         mode: 'view',
-        watchOnly: target.watchOnly === 'owner' ? 'owner' : undefined,
+        watchOnly:
+          target.watchOnly === 'owner'
+            ? 'owner'
+            : (origin?.watchOnly ?? (!source ? target.watchOnly : undefined)),
         replaces: undefined,
         deferShow: false,
       })
       return
     }
     if (!screenHostId(message.hostId) || (origin && message.hostId !== origin.hostId)) return
+    if (message.type === 'disconnect') {
+      const entries = this.forHost(message.hostId)
+      if (source && entries.length === 1 && !source.target.additional) return
+      if (source) broadcast('screen-window:disconnect', message.hostId)
+      this.close(message.hostId)
+      return
+    }
     if (message.type === 'owner') {
       if (!Number.isFinite(message.choiceAt)) return
       // Publish to the main page even if the sender disconnects before its next render.
       if (source?.taken) this.setTaken(sender, 'owner', message.choiceAt)
       // A disconnected display has no viewer id. Its window still owns the retry.
-      for (const { window, target } of this.byHost.values()) {
+      for (const { window, target } of this.byDisplay.values()) {
         const peer = liveContents(window)
         if (target.hostId === message.hostId && peer !== sender)
           sendEvent(peer, 'screen-window:owner', message.choiceAt)
@@ -121,7 +226,12 @@ export class ScreenWindows {
     if (message.type === 'state') {
       if (message.index !== null && (!Number.isSafeInteger(message.index) || message.index < 0))
         return
-      if (origin?.additional) origin.displayIndex = message.index ?? undefined
+      if (
+        source &&
+        message.index !== null &&
+        !this.updateDisplays(source, message.index, message.displays)
+      )
+        return
       if (!this.watched.has(sender)) {
         this.watched.add(sender)
         sender.once('destroyed', () => this.displays.forget(sender))
@@ -146,7 +256,9 @@ export class ScreenWindows {
         update(patch: ViewerPreferences): void
       }
     },
-  ) {}
+  ) {
+    this.accountId = deps.account?.signedIn()?.id
+  }
 
   private qualityKey(hostId: string) {
     const { account, remoteHost } = this.deps
@@ -170,7 +282,7 @@ export class ScreenWindows {
       if (value && !entry.taken) return null
     } else {
       if (!appWindows().some((win) => liveContents(win) === sender)) return null
-      if (value && this.byHost.get(hostId)?.taken) return null
+      if (value && this.primary(hostId)?.taken) return null
     }
     const choices = state.get().desktopQuality
     // Bind a main-window click to the identity that opened this computer.
@@ -178,10 +290,13 @@ export class ScreenWindows {
       const readers = this.qualityReaders.get(sender) ?? new Map<string, string>()
       readers.set(hostId, key)
       this.qualityReaders.set(sender, readers)
-      return choices?.[key] ?? null
+      return entry?.target.additional
+        ? (entry.target.quality ?? choices?.[key] ?? null)
+        : (choices?.[key] ?? null)
     }
     if (this.qualityReaders.get(sender)?.get(hostId) !== key) return null
     if (entry) entry.target = { ...entry.target, quality: value }
+    if (entry?.target.additional) return value
     if (choices?.[key] !== value) state.update({ desktopQuality: { ...choices, [key]: value } })
     return value
   }
@@ -196,8 +311,17 @@ export class ScreenWindows {
   ): Promise<boolean | null> {
     const state = this.deps.appState
     if (!state) return null
-    const entry = this.byHost.get(hostId)
-    if (entry && liveContents(entry.window) === sender) {
+    const source = this.entryOf(sender)
+    const entry = this.forHost(hostId)[0]
+    if (source && source.target.hostId !== hostId) return null
+    if (source && source !== entry) {
+      if (value !== null || !entry) return null
+      // Keep the second player pending until the older window has actually closed.
+      await Promise.race([entry.closed.promise, source.closed.promise])
+      if (this.entryOf(sender) !== source) return null
+      return this.sound(sender, hostId, null, mute)
+    }
+    if (entry && source === entry) {
       if (value === null) await entry.released.promise
       if (!entry.taken || entry.waiting.size || this.entryOf(sender) !== entry) return null
     } else {
@@ -205,7 +329,8 @@ export class ScreenWindows {
       if (!main()) return null
       if (value === null && entry?.taken) {
         await entry.closed.promise
-        if (!main() || this.byHost.get(hostId)?.taken) return null
+        if (!main()) return null
+        if (this.forHost(hostId).length) return this.sound(sender, hostId, null, mute)
       } else if (entry?.taken && !entry.waiting.has(sender)) return null
       const hosts = this.readers.get(sender) ?? new Set<string>()
       hosts.add(hostId)
@@ -219,7 +344,7 @@ export class ScreenWindows {
   }
 
   releaseSound(sender: WebContents, hostId: string, requestId: unknown): void {
-    const entry = this.byHost.get(hostId)
+    const entry = this.forHost(hostId).find((e) => e.target.requestId === requestId)
     if (!entry?.taken || requestId !== entry.target.requestId || !entry.waiting.delete(sender))
       return
     this.readers.get(sender)?.delete(hostId)
@@ -227,7 +352,7 @@ export class ScreenWindows {
   }
 
   list(): ScreenWindowState[] {
-    return [...this.byHost.values()].map(({ target, taken, small }) => ({
+    return [...this.byDisplay.values()].map(({ target, taken, small }) => ({
       ...(small ? { small: true } : {}),
       ...(target.additional ? { additional: true } : {}),
       hostId: target.hostId,
@@ -242,8 +367,16 @@ export class ScreenWindows {
   /** A screen can hear its own computer return, but never receives the host list. */
   hostsChanged(hosts: readonly Pick<HostStatus, 'id' | 'connection' | 'removed'>[] | null): void {
     const account = this.deps.account?.signedIn()?.id
-    for (const entry of this.byHost.values()) {
-      if (entry.offline?.account !== account) entry.offline = undefined
+    const switched = this.accountId !== account
+    this.accountId = account
+    for (const entry of this.byDisplay.values()) {
+      if (
+        entry.account !== account ||
+        (hosts && !hosts.some((h) => h.id === entry.target.hostId && !h.removed))
+      ) {
+        this.closeEntry(entry)
+        continue
+      }
       // A list that cannot be read for now says nothing about the computer.
       if (!hosts) continue
       const state = hosts.find((host) => host.id === entry.target.hostId && !host.removed)
@@ -252,22 +385,22 @@ export class ScreenWindows {
       entry.offline = state === 'offline' || state === 'connecting' ? { account } : undefined
       if (returned) sendEvent(liveContents(entry.window), 'screen-window:host-online', null)
     }
+    if (switched) closeSmallWindows()
   }
 
   /** A handover uses its computer's slot. Other displays have independent lifetimes. */
   open(target: ScreenHandover, sender?: WebContents): void {
-    const open = target.additional
-      ? [...this.byHost.values()].find(
-          ({ target: t }) =>
-            t.additional && t.hostId === target.hostId && t.displayIndex === target.displayIndex,
-        )
-      : this.byHost.get(target.hostId)
+    const key = JSON.stringify([target.hostId, target.displayIndex])
+    const open =
+      this.byDisplay.get(key) ?? (!target.additional ? this.primary(target.hostId) : undefined)
     if (open) {
       if (!open.deferred) this.show(open)
       return
     }
     const entry: Entry = {
-      key: target.additional ? Symbol(target.hostId) : target.hostId,
+      key,
+      order: this.nextOrder++,
+      account: this.deps.account?.signedIn()?.id,
       qualityKey: this.qualityKey(target.hostId),
       window: null as unknown as BrowserWindow,
       target: sender
@@ -283,14 +416,18 @@ export class ScreenWindows {
     const window = this.create(target, entry)
     entry.window = window
     const contents = window.webContents
-    this.byHost.set(entry.key, entry)
+    this.byDisplay.set(entry.key, entry)
     window.once('closed', () => {
       entry.pendingMark?.done()
       entry.closed.resolve()
       entry.released.resolve()
       this.displays.forget(contents)
-      if (this.byHost.get(entry.key)?.window !== window) return
-      this.byHost.delete(entry.key)
+      if (this.byDisplay.get(entry.key)?.window !== window) return
+      this.byDisplay.delete(entry.key)
+      if (!entry.target.additional && !entry.returning) {
+        const remaining = this.forHost(target.hostId)[0]
+        if (remaining) remaining.target.additional = false
+      }
       this.changed()
     })
     void loadRenderer(window, 'screen').catch((error: unknown) =>
@@ -300,36 +437,42 @@ export class ScreenWindows {
   }
 
   focus(hostId: string): void {
-    const entry = this.byHost.get(hostId)
+    const entry = this.primary(hostId) ?? this.forHost(hostId)[0]
     if (entry) this.show(entry)
   }
 
   private show(entry: Entry): void {
     const window = entry.small ?? entry.window
     if (!window || window.isDestroyed()) return
+    if (entry.small) return window.showInactive()
     if (window.isMinimized()) window.restore()
     window.show()
     window.focus()
   }
 
   close(hostId: string, requestId?: string): void {
-    const entry = requestId
-      ? [...this.byHost.values()].find(
-          ({ target: t }) => t.hostId === hostId && t.requestId === requestId,
-        )
-      : this.byHost.get(hostId)
-    if (!entry) return
+    for (const entry of this.forHost(hostId)) {
+      if (requestId && entry.target.requestId !== requestId) continue
+      if (requestId && entry.taken) entry.returning = true
+      this.closeEntry(entry)
+    }
+  }
+
+  private closeEntry(entry: Entry) {
+    if (entry.closing) return
+    entry.closing = true
     entry.pendingMark?.done()
-    if (requestId && !entry.taken) {
+    if (!entry.taken) {
       // Retire the sender before its asynchronous close, allowing an immediate retry.
-      this.byHost.delete(entry.key)
+      this.byDisplay.delete(entry.key)
       this.changed()
     }
     if (!entry.window.isDestroyed()) entry.window.close()
   }
 
   closeAll(): void {
-    for (const { target } of [...this.byHost.values()]) this.close(target.hostId, target.requestId)
+    for (const entry of [...this.byDisplay.values()]) this.closeEntry(entry)
+    closeSmallWindows()
   }
 
   /** What the page of `contents` is to show. */
@@ -354,7 +497,7 @@ export class ScreenWindows {
     if (entry.taken) return this.changed()
     entry.taken = true
     const { hostId, requestId } = entry.target
-    for (const window of appWindows()) {
+    for (const window of entry.target.additional ? [] : appWindows()) {
       const reader = liveContents(window)
       if (!reader || !this.readers.get(reader)?.has(hostId)) continue
       entry.waiting.add(reader)
@@ -403,14 +546,14 @@ export class ScreenWindows {
 
   /** Has the window's page hand its screen back, since only it knows its mode and quality now. */
   askBack(hostId: string): void {
-    const window = this.byHost.get(hostId)?.window
+    const window = this.primary(hostId)?.window
     const contents = window ? liveContents(window) : null
     if (contents) sendEvent(contents, 'screen-window:asked-back', null)
   }
 
   /** Wait for the viewer to mark the release before the host can send a mode change. */
   async handBack(hostId: string, requestId: string, id: string, cancel: boolean): Promise<void> {
-    const entry = this.byHost.get(hostId)
+    const entry = this.primary(hostId)
     if (!entry?.taken || entry.target.requestId !== requestId) return
     const contents = liveContents(entry.window)
     if (!contents) return
@@ -439,7 +582,17 @@ export class ScreenWindows {
   /** Has the main window go on with it. This one stays until that one is connected. */
   giveBack(contents: WebContents, handover: ScreenHandover): void {
     const entry = this.entryOf(contents)
-    if (!entry || entry.target.additional || handover.hostId !== entry.target.hostId) return
+    if (!entry || handover.hostId !== entry.target.hostId) return
+    if (entry.target.additional) {
+      const first = this.primary(handover.hostId)
+      if (!first) {
+        showMainWindow()
+        return
+      }
+      first.target.additional = true
+      entry.target.additional = false
+      this.changed()
+    }
     sendCommand({
       kind: 'show-screen',
       handover: {
@@ -451,11 +604,11 @@ export class ScreenWindows {
 
   closeOf(contents: WebContents): void {
     const entry = this.entryOf(contents)
-    if (entry) this.close(entry.target.hostId, entry.target.requestId)
+    if (entry) this.closeEntry(entry)
   }
 
   private entryOf(contents: WebContents): Entry | null {
-    for (const entry of this.byHost.values()) {
+    for (const entry of this.byDisplay.values()) {
       if (liveContents(entry.window) === contents) return entry
     }
     return null
@@ -472,7 +625,7 @@ export class ScreenWindows {
       : screen.getPrimaryDisplay()
     const width = Math.min(DEFAULT_SIZE.width, workArea.width)
     const height = Math.min(DEFAULT_SIZE.height, workArea.height)
-    const step = (this.byHost.size % 6) * STEP
+    const step = (this.byDisplay.size % 6) * STEP
     const window = createScreenWindow({
       title: target.hostName,
       width,
@@ -496,7 +649,8 @@ export class ScreenWindows {
     contents.setWindowOpenHandler(
       (details) =>
         openSmallWindow(window, details, createScreenWindow, (child) => {
-          if (window.isDestroyed() || this.byHost.get(entry.key) !== entry) return
+          if (entry.closing || window.isDestroyed() || this.byDisplay.get(entry.key) !== entry)
+            return
           entry.small = child ?? undefined
           if (child) window.hide()
           else window.show()
@@ -510,7 +664,7 @@ export class ScreenWindows {
     contents.on('render-process-gone', () => window.destroy())
     window.once('ready-to-show', () => {
       entry.readyToShow = true
-      if (this.byHost.get(entry.key) === entry && !entry.deferred) window.show()
+      if (this.byDisplay.get(entry.key) === entry && !entry.deferred) window.show()
     })
     return window
   }
@@ -544,6 +698,16 @@ export function registerScreenWindowIpc(
   handle('screen-windows:list', 0, () => screenWindows.list())
   on('screen-window:show-main', () => {
     showMainWindow()
+  })
+  handle('screen-window:select', 2, ({ event }, id, index) => {
+    const hostId = screenHostId(id)
+    return (
+      !!hostId &&
+      typeof index === 'number' &&
+      Number.isSafeInteger(index) &&
+      index >= 0 &&
+      screenWindows.select(event.sender, hostId, index)
+    )
   })
   handle('screen-window:small', 1, ({ event }, ratio) => prepareSmallWindow(event.sender, ratio))
   handle('screen-window:hand-back', 4, (_, host, request, token, cancel) => {

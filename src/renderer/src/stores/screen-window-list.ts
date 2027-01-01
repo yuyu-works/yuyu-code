@@ -25,6 +25,7 @@ interface ScreenWindowsStore {
   pruneWindows?: (kept: ReadonlySet<string>) => void
   cancelMove?: (hostId: string) => void
   windows: readonly ScreenWindowState[]
+  additional?: readonly ScreenWindowState[]
   /** The screens coming back to the main window, by computer, and how it connects to them. */
   returning: Readonly<Record<string, ScreenReturn>>
   /** Computers currently opening into a window of their own from the hub card. */
@@ -49,7 +50,10 @@ export function useScreenWindowOpening(hostId: string | null): boolean {
 
 /** How many windows of their own are connected to a computer. */
 export function useScreenWindowCount(): number {
-  return useScreenWindowsStore((s) => s.windows.filter((w) => w.taken).length)
+  return useScreenWindowsStore(
+    (s) =>
+      s.windows.filter((w) => w.taken).length + (s.additional?.filter((w) => w.taken).length ?? 0),
+  )
 }
 
 /** How the main window connects to a screen that comes back to it, or null. */

@@ -46,6 +46,7 @@ interface PendingWindowOpen {
   requestId?: string
   hostName: string
   /** True when the main-window connection was started solely to open this window. */
+  second?: ScreenHandover
   ownedConnect: boolean
   stopSub: (() => void) | null
 }
@@ -165,7 +166,7 @@ export function receiveScreenWindows(list: readonly ScreenWindowState[]): void {
         pendingOpens.get(w.hostId)?.requestId === w.requestId ||
         before.some((prev) => prev.requestId === w.requestId),
     )
-  useScreenWindowsStore.setState({ windows })
+  useScreenWindowsStore.setState({ windows, additional })
   const taken = (list: readonly ScreenWindowState[], hostId: string): boolean =>
     list.some((w) => w.hostId === hostId && w.taken)
   for (const w of windows) {
@@ -184,9 +185,11 @@ export function receiveScreenWindows(list: readonly ScreenWindowState[]): void {
         startedAt: prevSession?.connectedAt ?? Date.now(),
         routeKind: prevSession?.routeKind ?? null,
       })
-      clearPendingOpen(w.hostId)
+      const pending = clearPendingOpen(w.hostId)
       disconnectRemoteDesktopSession(w.hostId, 'moved')
       window.kettu.screenWindows?.soundReleased?.(w.hostId, w.requestId)
+      if (pending?.second && pending.requestId === w.requestId)
+        window.kettu.displayWindows?.send({ type: 'open', target: pending.second })
     }
   }
   for (const prev of before) {
@@ -265,6 +268,9 @@ export function initScreenWindows(): void {
   })
   api.onOpenFailed(receiveScreenWindowOpenFailed)
   api.onLastFrame(receiveScreenWindowLastFrame)
+  api.onDisconnect?.((hostId) => {
+    if (sessionOf(hostId)?.attached) disconnectRemoteDesktopSession(hostId, 'user')
+  })
   api.list().then(
     (windows) => {
       if (!changed) receiveScreenWindows(windows)
@@ -274,10 +280,10 @@ export function initScreenWindows(): void {
 }
 
 /** Moves the screen the main window shows to a window of its own. */
-export function moveScreenOut(hostId: string): void {
+export function moveScreenOut(hostId: string, second?: number): void {
   const session = sessionOf(hostId)
   if (!session) return
-  openScreenInOwnWindow(hostId, session.hostName, session.routeKind, true)
+  openScreenInOwnWindow(hostId, session.hostName, session.routeKind, true, second)
 }
 
 /**
@@ -291,6 +297,7 @@ export function openScreenInOwnWindow(
   hostName: string,
   fallbackRouteKind: RemoteDesktopRouteKind | null = null,
   fromPage = false,
+  second?: number,
 ): void {
   const api = window.kettu.screenWindows
   if (!api) return
@@ -327,7 +334,7 @@ export function openScreenInOwnWindow(
           if (page?.viewerId === session.viewerId && page?.mode === 'control') cancelMove(hostId)
         })
       }
-      api.open({
+      const target: ScreenHandover = {
         requestId: pending.requestId,
         hostId,
         hostName: session.hostName || hostName,
@@ -337,7 +344,16 @@ export function openScreenInOwnWindow(
         ...(session.quality ? { quality: session.quality } : {}),
         routeKind: session.routeKind ?? fallbackRouteKind,
         deferShow: true,
-      })
+      }
+      if (second !== undefined)
+        pending.second = {
+          ...target,
+          displayIndex: second,
+          mode: 'view',
+          replaces: undefined,
+          deferShow: false,
+        }
+      api.open(target)
     })
   }
   if (connected) return open(current)
@@ -516,5 +532,5 @@ export function resetScreenWindowsForTest(): void {
   for (const screen of Object.values(useScreenWindowsStore.getState().returning)) screen.stop()
   keptHosts = undefined
   additional = []
-  useScreenWindowsStore.setState({ windows: [], returning: {}, opening: {} })
+  useScreenWindowsStore.setState({ windows: [], additional: [], returning: {}, opening: {} })
 }

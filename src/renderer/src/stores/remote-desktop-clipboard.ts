@@ -1,3 +1,4 @@
+import { inputCanvas } from './remote-desktop-canvas'
 import type { ManagedSession } from './remote-desktop-session-model'
 import type { RemoteDesktopSessionSnapshot } from './remote-desktop-sessions'
 import { randomId } from '@shared/random-id'
@@ -205,7 +206,9 @@ export function clipboardOf(
     hostId,
     fileAction: (m) => entry().binary?.send(m),
     active: () => {
-      const { mode, sharesClipboard, locked } = entry().snapshot
+      const session = entry()
+      if (session.sink?.small && !inputCanvas(session)?.interactive) return false
+      const { mode, sharesClipboard, locked } = session.snapshot
       return mode === 'control' && sharesClipboard && !locked
     },
     aim: (id) => entry().binary?.send({ type: 'clipboard.target', id }),

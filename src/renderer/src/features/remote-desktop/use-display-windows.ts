@@ -1,3 +1,4 @@
+import { REMOTE_DESKTOP_CONTROL_FROM } from '@shared/remote-desktop'
 import { displayController } from '@renderer/stores/remote-desktop-control'
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { ScreenHandover } from '@shared/screen-window'
@@ -42,6 +43,7 @@ export function useDisplayWindows(
       api &&
       hostId &&
       session?.ownLane &&
+      session.capabilities.includes(REMOTE_DESKTOP_CONTROL_FROM) &&
       session.phase === 'live' &&
       session.viewerId &&
       session.displays.length > 1
