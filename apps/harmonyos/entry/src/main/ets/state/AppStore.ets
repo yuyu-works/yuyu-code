@@ -252,6 +252,8 @@ import {
   ConversationRows,
   CloudflareConnectionResult,
   deriveHostRelayCapabilities,
+  isDirectOnlyUnreachableHost,
+  isPhoneDeviceType,
   DeviceAccessChoice,
   DeviceActivityEntry,
   DeviceReport,
@@ -17989,6 +17991,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (healed.changed) {
         this.savedHosts.set(matched.id, healed.host);
         healedAnyRelay = true;
+        if (summary !== undefined) {
+          this.showHost(healed.host, this.signal(summary), summary.connectionReason);
+        }
         if (!this.demoOnly && !this.demoHosts.has(matched.id)) {
           void LiveHost.updatePairedHost(healed.host).catch((): void => {});
         }
@@ -18061,6 +18066,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   /** Returns saved `HostRelay` metadata for a paired host (for Host Detail chain & RD path). */
   savedHostRelay(hostId: string): HostRelay | undefined {
     return this.savedHosts.get(hostId)?.relay;
+  }
+
+  isPhoneDevice(): boolean {
+    return isPhoneDeviceType(deviceInfo.deviceType);
+  }
+
+  isDirectOnlyUnreachableHost(hostId: string): boolean {
+    if (this.demoOnly || this.demoHosts.has(hostId)) return false;
+    if (!this.hostsRead || this.hostsUnread || this.unreadableHostIds.includes(hostId)) return false;
+    const saved = this.savedHosts.get(hostId);
+    const live = typeof relayRegions.hostRelayStatus === 'function'
+      ? relayRegions.hostRelayStatus(hostId)
+      : null;
+    return isDirectOnlyUnreachableHost({
+      host: this.hostById(hostId),
+      recordKnown: saved !== undefined,
+      relay: saved?.relay,
+      liveStatus: live,
+      hasDirectAddress: saved !== undefined && saved.addresses.length > 0,
+    });
   }
 
   /** Returns whether `hostId` advertises multi-relay combination management (`HostInfo.multiRelay`). */

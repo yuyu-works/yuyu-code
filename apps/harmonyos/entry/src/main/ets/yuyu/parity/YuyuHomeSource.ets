@@ -37,6 +37,7 @@ function reading(store: AppStore, host: HostSummary): HomeReading {
   return {
     hostId: id, phase: failed ? 'failed' : ready ? 'ready' : 'reading',
     offlineSince: store.hostOfflineSince[id], updateRequired: host.connectionReason === 'update_host',
+    directOnlyUnreachable: store.isDirectOnlyUnreachableHost(id),
     missing, personalBotId: store.personalBotIdForHost(id) ?? undefined,
     mutedSessions: store.mutedSessionsByHost[id]?.map(raw => id + '/' + raw),
     noForkAgents: (store.hostAgentsByHost[id] ?? []).filter(a => a.forkSession === false).map(a => a.id),
@@ -250,6 +251,7 @@ export class HomeSource {
     });
     this.value = {
       hosts, hostsUnread: store.hostsUnread || store.unreadableHostIds.length > 0,
+      isPhone: store.isPhoneDevice(),
       readings: hosts.map(h => reading(store, h)), sessions: store.sessions.map(grouped),
       subSessions: store.subSessions.map(grouped), archivedSessions: store.archivedSessions.map(grouped), tasks, taskSessions: store.taskSessions,
       workflowAsks,
