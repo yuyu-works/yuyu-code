@@ -338,6 +338,7 @@ export function OverviewInboxView({
     if (
       !inForeground ||
       !readingVisible ||
+      botChat?.latestHidden ||
       selectedItem?.readerKind !== 'inbox' ||
       !selectedItem.sender
     )
@@ -374,7 +375,7 @@ export function OverviewInboxView({
       }
     }, 600)
     return () => clearTimeout(timer)
-  }, [inForeground, readingVisible, selectedItem, heldUnreadSenderKey])
+  }, [inForeground, readingVisible, selectedItem, heldUnreadSenderKey, botChat?.latestHidden])
 
   // Keyboard navigation: ArrowUp / ArrowDown step across visual list order, R focuses reply.
   useEffect(() => {

@@ -51,6 +51,7 @@ import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useThreadsStore } from '@renderer/stores/threads'
+import * as sessions from '@renderer/stores/sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openOverview, shownBotId, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
@@ -356,6 +357,11 @@ describe('Inbox review fixes (items 2–13)', () => {
   )
 
   it.each(['Inbox', 'Overview'])('keeps the current chat while typing in %s', async (page) => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const markItem = vi
+      .spyOn(useAgentInboxStore.getState(), 'markRead')
+      .mockResolvedValue(undefined)
+    const markSession = vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
     const { bot, main, second } = seedTwoBotChats()
     const summary = useSessionsStore.getState().byId['bot-main']!
     useThreadsStore.setState({
@@ -407,16 +413,34 @@ describe('Inbox review fixes (items 2–13)', () => {
       createdAt: item.createdAt + 1,
       updatedAt: item.updatedAt + 1,
     })
-    act(() =>
-      useAgentInboxStore.setState({
-        byId: { [item.id]: item, [next.id]: next },
-        hosts: { [item.id]: null, [next.id]: null },
-      }),
-    )
-    await settle()
-    expect(shownBotChatSession(shownBotId(useViewStore.getState()))).toBe(main.sessionId)
-    expect(container.querySelector('.cm-content')).toBe(composer)
-    expect(document.activeElement).toBe(composer)
+    // Include the Overview reader's 600 ms mark-read delay on either side of the switch.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const advance = () =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(650)
+      })
+    try {
+      act(() =>
+        useAgentInboxStore.setState({
+          byId: { [item.id]: { ...item, unread: true }, [next.id]: next },
+          hosts: { [item.id]: null, [next.id]: null },
+        }),
+      )
+      await advance()
+      expect(shownBotChatSession(shownBotId(useViewStore.getState()))).toBe(main.sessionId)
+      expect(container.querySelector('.cm-content')).toBe(composer)
+      expect(document.activeElement).toBe(composer)
+      if (page === 'Inbox') expect(markItem).toHaveBeenCalledWith(item.id, false)
+      expect(markItem).not.toHaveBeenCalledWith(next.id, false)
+      expect(markSession).not.toHaveBeenCalledWith(second.sessionId, false)
+
+      act(() => useBotsStore.getState().showChat(bot.id, second.id))
+      await advance()
+      expect(markItem).toHaveBeenCalledWith(next.id, false)
+      expect(markSession).toHaveBeenCalledWith(second.sessionId, false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('notifies for dispatched work and remote namesakes while viewing a Bot', () => {

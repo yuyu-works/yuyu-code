@@ -186,10 +186,13 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
     if (heldUnreadSenderKey === selectedSender.key) return
 
     const unreadIds = [
-      ...(selectedSender.latest?.unread ? [selectedSender.latest.id] : []),
+      ...(!botChat?.latestHidden && selectedSender.latest?.unread
+        ? [selectedSender.latest.id]
+        : []),
       ...selectedSender.earlier.filter((m) => m.unread).map((m) => m.id),
     ]
     const sessionNeedsRead =
+      !botChat?.latestHidden &&
       Boolean(selectedSender.sessionId) &&
       (unreadIds.length > 0 ||
         (selectedSender.session?.attention === 'unread' && !selectedSender.session.manualUnread))
@@ -200,7 +203,14 @@ export default function InboxPage({ embedded = false }: { embedded?: boolean } =
     if (sessionNeedsRead && selectedSender.sessionId) {
       void markSessionUnread(selectedSender.sessionId, false).catch(() => {})
     }
-  }, [inForeground, selectedSender, narrow, narrowOpened, heldUnreadSenderKey])
+  }, [
+    inForeground,
+    selectedSender,
+    narrow,
+    narrowOpened,
+    heldUnreadSenderKey,
+    botChat?.latestHidden,
+  ])
 
   // Keyboard navigation: Up/Down change sender in visual group order, R focuses Reply.
   useEffect(() => {

@@ -35,7 +35,8 @@ export function useInboxBotChat(sender: InboxSenderRow | null | undefined) {
     return () => setInboxShownBot(null)
   }, [botId])
 
-  return visible && bot
-    ? { bot, shownSessionId: resolveShownBotChatSession(bot, shown) ?? bot.mainSessionId }
-    : null
+  if (!visible || !bot) return null
+  const shownSessionId = resolveShownBotChatSession(bot, shown) ?? bot.mainSessionId
+  const latestHidden = !!sender?.latest && sender.latest.sessionId !== shownSessionId
+  return { bot, shownSessionId, latestHidden }
 }
