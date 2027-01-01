@@ -311,7 +311,7 @@ export struct DesktopShortcutSheet {
           if (this.status === 'reading') {
             TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 20 });
           } else {
-            Text(this.words().failed).fontSize(16).fontColor(this.palette.control)
+            Text(this.words().failed).fontSize(16).fontColor(this.palette.danger)
               .constraintSize({ minHeight: 44, minWidth: 44 }).textAlign(TextAlign.Center)
               .onClick((): void => this.onRetry());
           }

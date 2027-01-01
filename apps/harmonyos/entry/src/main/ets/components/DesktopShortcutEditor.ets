@@ -489,7 +489,7 @@ export struct DesktopShortcutEditor {
       if (this.status === 'failed') {
         Text(this.words().failed)
           .width('100%').constraintSize({ minHeight: 44 }).padding({ left: 16, right: 16 })
-          .fontSize(15).fontColor(this.palette.control).textAlign(TextAlign.Center)
+          .fontSize(15).fontColor(this.palette.danger).textAlign(TextAlign.Center)
           .onClick((): void => this.onRetry());
       }
       Scroll() {
