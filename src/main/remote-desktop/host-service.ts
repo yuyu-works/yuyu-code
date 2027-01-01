@@ -3346,7 +3346,7 @@ export class RemoteDesktopHostService {
     if (!open) void this.stopBridgeIfIdle()
   }
 
-  private async stopBridgeIfIdle(): Promise<void> {
+  private async stopBridgeIfIdle(afterObservation = false): Promise<void> {
     if (
       this.disposed ||
       this.permissionPanelOpen ||
@@ -3359,6 +3359,8 @@ export class RemoteDesktopHostService {
       this.displayWakeInFlight ||
       this.privacy.cover.busy
     )
+      return
+    if (!afterObservation && this.bridge.deferAudioStop?.(() => void this.stopBridgeIfIdle(true)))
       return
     await this.permissions.stopIfIdle(this.bridge)
   }

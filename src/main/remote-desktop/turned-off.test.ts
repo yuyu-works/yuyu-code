@@ -32,7 +32,11 @@ afterEach(async () => {
 })
 
 /** Answers as the helper does, with both permissions missing until they are asked for. */
-function fakeProgram(received: string[], crashAfterReply = false): ManagedNativeProcess {
+function fakeProgram(
+  received: string[],
+  crashAfterReply = false,
+  capabilities?: string[],
+): ManagedNativeProcess {
   const permissions = { screenRecording: false, accessibility: false }
   let stdout: (chunk: Uint8Array) => void = () => {}
   let exit: (code: number | null, signal: string | null) => void = () => {}
@@ -46,7 +50,7 @@ function fakeProgram(received: string[], crashAfterReply = false): ManagedNative
       const message = JSON.parse(line) as { type: string; id?: number }
       received.push(message.type)
       if (message.type === 'kettu.handshake') {
-        reply({ type: 'rd.ready', version: '1.0.0', permissions, displays: [] })
+        reply({ type: 'rd.ready', version: '1.0.0', permissions, displays: [], capabilities })
       } else if (message.type === 'quit') {
         queueMicrotask(() => exit(0, null))
       } else if (message.id !== undefined) {
@@ -147,6 +151,77 @@ describe('permissions while Remote Desktop is off', () => {
     expect(h.received).toEqual(['quit'])
     expect(h.preparing).not.toHaveBeenCalled()
   })
+
+  it('keeps a pending mute alive after the startup probe, then rechecks idle state', async () => {
+    const h = await setUp()
+    await writeFile(join(h.socketDir, 'audio-mute.json'), '{"a":{"pending":{}}}')
+    h.spawnProcess.mockReturnValueOnce(
+      fakeProgram(h.received, false, ['audio.capture', 'audio.mute']),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await h.service.start()
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(h.received).toEqual(['kettu.handshake'])
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(h.received).toEqual(['kettu.handshake', 'quit'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not stop a helper that became busy during the mute observation', async () => {
+    const h = await setUp()
+    const path = join(h.socketDir, 'audio-mute.json')
+    await writeFile(path, '{"a":{"pending":{}}}')
+    h.spawnProcess.mockReturnValueOnce(
+      fakeProgram(h.received, false, ['audio.capture', 'audio.mute']),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await h.service.start()
+      h.service.setPermissionPanelOpen(true)
+      await rm(path)
+      await vi.advanceTimersByTimeAsync(35_000)
+      expect(h.received).toEqual(['kettu.handshake'])
+      h.service.setPermissionPanelOpen(false)
+      expect(h.received).toEqual(['kettu.handshake', 'quit'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['enable', 'exit'])(
+    'allows 30 seconds for recovery while disabled and hands off on %s',
+    async (action) => {
+      const h = await setUp(false)
+      await writeFile(join(h.socketDir, 'audio-mute.json'), '{"a":{"pending":{}}}')
+      const child = fakeProgram(h.received)
+      const ready = Promise.withResolvers<void>()
+      child.write = () => ready.resolve()
+      const kill = vi.spyOn(child, 'kill')
+      h.spawnProcess.mockReturnValueOnce(child)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const startup = h.service.start()
+        await ready.promise
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(kill).not.toHaveBeenCalled()
+        expect(h.preparing).not.toHaveBeenCalled()
+        if (action === 'enable') {
+          h.settings.enabled = true
+          await h.bridge.ensureStarted(BINARY)
+          expect(h.received).toEqual(['kettu.handshake'])
+        } else {
+          await h.service.dispose()
+        }
+        await startup
+        expect(kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
 
   it('checks without starting the program', async () => {
     const h = await setUp(false)

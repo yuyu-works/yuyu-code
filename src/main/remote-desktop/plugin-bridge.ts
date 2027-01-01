@@ -6,6 +6,7 @@
 
 import { desktopReason } from '@shared/message-templates'
 import { AUDIO_MUTE, isMuteState, type MuteState } from '@shared/remote-desktop-mute'
+import { existsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
@@ -53,6 +54,8 @@ import {
 import { MacInput } from './mac-input'
 
 const READY_TIMEOUT_MS = 10_000
+// CoreAudio can finish a pending mute after the previous process has exited.
+const MUTE_OBSERVATION_MS = 30_000
 const STDIO_RPC_TIMEOUT_MS = 10_000
 const SOCKET_CONNECT_TIMEOUT_MS = 5_000
 const QUIT_WAIT_MS = 1_000
@@ -136,6 +139,7 @@ export interface RemoteDesktopPluginBridge {
   probe(): Promise<RemoteDesktopPluginState>
   requestPermission(permission: RemoteDesktopPermissionKind): Promise<RemoteDesktopPluginState>
   recoverAudio?(binaryPath: string): Promise<void>
+  deferAudioStop?(retry: () => void): boolean
   setMute?(on: boolean): boolean
   onMuteState?(listener: (state: MuteState) => void): () => void
   openAudio?(
@@ -557,19 +561,51 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   }
 
   private recovery?: Promise<void> | undefined
+  private recoveryAbort?: AbortController | undefined
+  private audioIdleTimer?: ReturnType<typeof setTimeout> | undefined
+
+  deferAudioStop(retry: () => void): boolean {
+    const child = this.proc
+    const dir = this.options.dataDir
+    if (
+      this.platform !== 'darwin' ||
+      !child ||
+      !dir ||
+      !this.state.capabilities.includes(AUDIO_MUTE)
+    )
+      return false
+    if (this.audioIdleTimer) return true
+    if (!existsSync(join(dir, 'audio-mute.json'))) return false
+    // Leave room for the final read and per-channel restore, then recheck all
+    // idle guards. An explicit stop or exit always cancels this grace period.
+    this.audioIdleTimer = setTimeout(() => {
+      this.audioIdleTimer = undefined
+      if (this.proc === child) retry()
+    }, MUTE_OBSERVATION_MS + 2_000)
+    this.audioIdleTimer.unref?.()
+    return true
+  }
+
+  private clearAudioIdleTimer(): void {
+    clearTimeout(this.audioIdleTimer)
+    this.audioIdleTimer = undefined
+  }
 
   async recoverAudio(binaryPath: string): Promise<void> {
     const dir = this.options.dataDir
     if (!dir || this.proc || this.starting || this.recovery) return
-    this.recovery = this.restoreOutput(binaryPath, dir).finally(() => {
+    if (this.platform === 'darwin') this.recoveryAbort = new AbortController()
+    this.recovery = this.restoreOutput(binaryPath, dir, this.recoveryAbort?.signal).finally(() => {
       this.recovery = undefined
+      this.recoveryAbort = undefined
     })
     return this.recovery
   }
 
-  private async restoreOutput(binaryPath: string, dir: string) {
+  private async restoreOutput(binaryPath: string, dir: string, signal?: AbortSignal) {
     try {
       if (!(await stat(join(dir, 'audio-mute.json'))).isFile()) return
+      if (signal?.aborted) return
       const spawn = this.options.spawnProcess ?? spawnManagedNativeProcess
       const child = await spawn(binaryPath, {
         ...sanitizedNativeEnv({ platform: this.platform }),
@@ -577,14 +613,21 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         YUYU_RD_RESTORE_ONLY: '1',
       })
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          child.kill('SIGKILL')
-          resolve()
-        }, this.readyTimeoutMs)
+        const stop = () => child.kill('SIGTERM')
+        const timer = setTimeout(
+          () => {
+            child.kill('SIGKILL')
+            resolve()
+          },
+          this.readyTimeoutMs + (signal ? MUTE_OBSERVATION_MS : 0),
+        )
         child.onExit(() => {
           clearTimeout(timer)
+          signal?.removeEventListener('abort', stop)
           resolve()
         })
+        if (signal?.aborted) return stop()
+        signal?.addEventListener('abort', stop, { once: true })
         // Older binaries ignore the environment flag. Never give them a stream bus.
         child.write('{"type":"quit"}\n')
       })
@@ -614,6 +657,8 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     binaryPath: string,
     assertAllowed?: () => void,
   ): Promise<RemoteDesktopPluginState> {
+    // The normal helper resumes from the same journal. Never run two writers.
+    this.recoveryAbort?.abort()
     if (this.recovery) await this.recovery
     if (this.proc && this.startedBinary === binaryPath && this._runState.state === 'running') {
       return this.state
@@ -857,6 +902,11 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   }
 
   async stop(): Promise<void> {
+    this.clearAudioIdleTimer()
+    if (this.recoveryAbort) {
+      this.recoveryAbort.abort()
+      await this.recovery
+    }
     this.stopping = true
     const proc = this.proc
     this.proc = null
@@ -1012,6 +1062,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         this.stoppingResolve?.()
       }
       if (this.proc !== child) return
+      this.clearAudioIdleTimer()
       stderr.push(Buffer.from('\n'))
       this.proc = null
       this.startedBinary = null
