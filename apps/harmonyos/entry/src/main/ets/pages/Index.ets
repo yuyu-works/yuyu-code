@@ -269,7 +269,7 @@ import { NewRoutinePage } from './NewRoutinePage';
 import { SubSessionsPage } from '../components/SubagentViews';
 import { SubagentsListOverlay } from '../components/SubagentRows';
 import { NewSubSessionPage } from './NewSubSessionPage';
-import type { SubSessionForm } from './NewSubSessionPage';
+import type { SubSessionForm, SubSessionSubmission } from './NewSubSessionPage';
 import { NewSessionPage } from './NewSessionPage';
 import type { CarriedDocument, CarriedWork, SessionRoleDraft, SessionTrial } from '../state/SessionRoles';
 import type { ReadingPlace } from '../state/ThreadPlace';
@@ -401,6 +401,7 @@ interface SettingsPosition {
 interface PendingChild {
   owner: string;
   visit?: number;
+  submission?: SubSessionSubmission;
   id: string;
 }
 
@@ -2386,14 +2387,29 @@ struct Index {
     this.openBot(hostId, botId);
   }
 
-  private childCreated(route: NavRoute): (id: string, visit?: number) => void {
+  private ownsChild(route: NavRoute, receipt: PendingChild): boolean {
+    if (receipt.owner !== this.shellKey()) return false;
+    const form = this.childForms.get(route.id);
+    if (!receipt.submission) return !form && receipt.visit === route.childVisit;
+    return form !== undefined && !form.discarded && form.submission === receipt.submission &&
+      form.draft === receipt.submission.draft;
+  }
+
+  private openPendingChild(): void {
+    const route = this.topRoute();
+    if (!route?.pendingChild || this.security.locked || securityLock.isLocked) return;
+    const pending = route.pendingChild;
+    route.pendingChild = undefined;
+    if (this.ownsChild(route, pending)) this.sessionCreated(route, pending.id);
+  }
+
+  private childCreated(route: NavRoute): (id: string, visit?: number, submission?: SubSessionSubmission) => void {
     const owner = this.shellKey();
-    return (id: string, visit?: number): void => {
-      // Returning to a covered route may mount a new form with its own draft.
-      if (visit !== route.childVisit) return;
-      if (owner !== this.shellKey()) return;
-      if (this.security.locked || securityLock.isLocked) {
-        route.pendingChild = { owner, visit, id };
+    return (id: string, visit?: number, submission?: SubSessionSubmission): void => {
+      const receipt: PendingChild = { owner, visit, submission, id };
+      if (!this.ownsChild(route, receipt) || !this.navStack.some((r: NavRoute): boolean => r.id === route.id)) return;
+      if (this.security.locked || securityLock.isLocked || (submission && this.topRoute()?.id !== route.id)) {
+        route.pendingChild = receipt;
         return;
       }
       this.sessionCreated(route, id);
@@ -3000,6 +3016,8 @@ struct Index {
     }
     this.newSessionRoutesChanged();
     this.syncRequestPlace();
+    // Let popRoute finish closing the covering session before opening its replacement.
+    if (this.topRoute()?.pendingChild) void Promise.resolve().then((): void => this.openPendingChild());
   }
 
   cancelWaitingCard(): void {
@@ -3083,16 +3101,7 @@ struct Index {
     if (this.security.locked) this.shareInbox = [];
     this.syncActiveMainTab();
     this.teamFlows?.update();
-    if (!this.security.locked && !securityLock.isLocked) {
-      for (const route of this.navStack) {
-        const pending = route.pendingChild;
-        if (!pending) continue;
-        route.pendingChild = undefined;
-        if (pending.owner === this.shellKey() && pending.visit === route.childVisit) {
-          this.sessionCreated(route, pending.id);
-        }
-      }
-    }
+    this.openPendingChild();
     if (!this.security.locked) {
       this.consumePairingLink();
       this.consumeDeepLink();

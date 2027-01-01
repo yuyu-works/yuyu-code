@@ -314,6 +314,7 @@ private fun MetricTile(
 
 @Composable
 internal fun InteractiveTrendChartCard(
+    loadingHours: Boolean,
     bars: List<TrendBar>,
     unit: TrendUnit,
     seriesAgents: List<String>,
@@ -395,7 +396,7 @@ internal fun InteractiveTrendChartCard(
                 }
             }
 
-            val activeBar = selectedIndex?.let { bars.getOrNull(it) }
+            val activeBar = if (loadingHours) null else selectedIndex?.let { bars.getOrNull(it) }
             val activeSum = selectedIndex?.let { barTotals.getOrNull(it) }
             if (activeBar != null && activeSum != null) {
                 Column(
@@ -504,15 +505,19 @@ internal fun InteractiveTrendChartCard(
                 }
             }
 
-            if (bars.isEmpty() || barTotals.all { it <= 0.0 }) {
+            val empty = bars.isEmpty() || barTotals.all { it <= 0.0 }
+            val plotHeight = if (empty) 140.dp else 168.dp
+            if (loadingHours || empty) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp),
+                        .height(plotHeight),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (seriesAgents.isNotEmpty() && visibleAgents.isEmpty()) {
+                        text = if (loadingHours) {
+                            YuyuStrings.t("Loading…")
+                        } else if (seriesAgents.isNotEmpty() && visibleAgents.isEmpty()) {
                             trU(isZh, "Select an agent below to show its usage.", "点下方的智能体，就能重新看到用量。")
                         } else if (metric == UsageMetric.COST && figures != null && figures.tokens > 0) {
                             YuyuStrings.t("No cost in this range.")
@@ -523,11 +528,13 @@ internal fun InteractiveTrendChartCard(
                         color = colors.ink3,
                     )
                 }
+                // Reserve the axis line at the current font scale.
+                if (!empty) Text("", style = YuyuType.tag.copy(fontSize = 10.sp).tabular)
             } else {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(168.dp),
+                        .height(plotHeight),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Column(

@@ -66,7 +66,7 @@ class UsageBalanceAccountsTest {
         val other = copy("second", 5.0, null, reader = "auto", preset = null)
         data class Case(
             val name: String, val sources: List<BalanceSource>, val cards: Int, val sum: Double?,
-            val title: String, val tile: String, val shown: Double?, val ring: Int? = null,
+            val title: String, val tile: String?, val shown: Double?, val ring: Int? = null,
         )
         val cases = listOf(
             Case("a new first", listOf(key, legacy, wallet), 2, 30.0, "sum", "balance", 30.0),
@@ -80,7 +80,10 @@ class UsageBalanceAccountsTest {
             Case("c another service", listOf(current, stale, other), 3, 35.0, "sum", "balance", 35.0),
             Case("d capped", listOf(capped), 1, 7.0, "keys", "quota", 7.0, 65),
             Case("d legacy cap", listOf(auto), 1, 128.5, "keys", "quota", 128.5, 14),
-            Case("d remaining only", listOf(key), 1, null, "keys", "keyQuota", 7.0),
+            Case("d remaining only", listOf(key), 1, 7.0, "keys", "keyQuota", 7.0),
+            Case("d mixed keys", listOf(
+                copy("cap", 37.66, "key", limit = 50.0), copy("new", 18.50, "key", suffix = "5678"),
+            ), 2, 56.16, "keys", null, null),
             Case("e unlimited", listOf(free), 1, null, "unlimited", "unlimited", null),
             Case("f one custom", listOf(custom), 1, 4.0, "sum", "balance", 4.0),
             Case("f two custom", listOf(custom, other), 2, 9.0, "sum", "balance", 9.0),
@@ -140,7 +143,7 @@ class UsageBalanceAccountsTest {
         val capped = copy("cap", 10.0, "key", suffix = "7654", limit = 20.0)
         val keys = usageBalances(listOf(key, capped))
         assertNull(keys.keyTile)
-        assertEquals(10.0, keys.page.title.sums.single().amount)
+        assertEquals(17.0, keys.page.title.sums.single().amount)
         val wallet = copy("wallet", 0.0, "account")
         val zero = usageBalances(listOf(wallet, capped))
         assertEquals("balance", secondUsageTab(0, zero.walletCount))
@@ -166,6 +169,17 @@ class UsageBalanceAccountsTest {
         assertEquals(1, result.contributingAccounts)
         val online = latest.copy(online = true)
         assertEquals(online, usageBalances(listOf(online, old)).rows.values.single().target)
+    }
+
+    @Test
+    fun matchingNamesShowTheOnlineTargetOfTheSharedKey() {
+        val latest = copy("a", 20.0, "key", at = 2.0).copy(online = false)
+        val online = copy("b", 10.0, "key")
+        val other = copy("c", 5.0, "key", suffix = "5678")
+        val row = usageBalances(listOf(latest, online, other)).rows.getValue(latest.key)
+        assertEquals(latest, row.source)
+        assertEquals(online, row.target)
+        assertEquals(online.hostName, row.computer)
     }
 
     @Test

@@ -39,7 +39,7 @@ struct UsageBalances {
     var entries: [String: Entry] = [:]
     for card in result.cards {
       guard let host = byID[card.target.hostId] else { continue }
-      let label = card.showHost ? byID[card.source.hostId]?.displayName : nil
+      let label = card.labelHostId.flatMap { byID[$0]?.displayName }
       var previous: String?
       if card.reading.old != nil {
         if let at = card.reading.at, at.isFinite, at > 0 {

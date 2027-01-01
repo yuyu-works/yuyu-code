@@ -718,10 +718,13 @@ struct DesktopStage {
       !this.inactive && !this.security.locked && !this.switchPrompt;
   }
 
-  private input(event: RemoteDesktopInputEvent, canvas: boolean, releaseOnly = false): void {
+  private input(event: RemoteDesktopInputEvent, canvas: boolean, releaseOnly = false, repeated = false): void {
     if (this.voiceStep || !this.canSendInput()) return;
-    // Typing ends a glide and follows the last tap. The system keyboard does not tell of its touches.
-    if (!canvas) this.gestures?.finishClicks();
+    // Typing ends a glide and follows the last tap. A held repeat only stops glide so a double tap stays intact.
+    if (!canvas) {
+      if (repeated) this.gestures?.stopGlide();
+      else this.gestures?.finishClicks();
+    }
     if (canvas && this.sticky.attach(event)) this.stickyRevision++;
     this.viewer?.input(event, releaseOnly);
   }
@@ -1516,7 +1519,7 @@ struct DesktopStage {
         sticky: this.sticky, stickyRevision: $stickyRevision,
         onBeforeKey: (): void => this.gestures?.finishClicks(),
         onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
-        onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
+        onInput: (event: RemoteDesktopInputEvent, repeated?: boolean): void => this.input(event, false, false, repeated === true),
         onClose: (): void => { this.ime = false; },
       });
     }.position({ x: 0, y: '100%' }).markAnchor({ y: '100%' }).width('100%');

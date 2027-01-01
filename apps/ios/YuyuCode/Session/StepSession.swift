@@ -15,6 +15,7 @@ final class StepSessionModel {
   let session: SessionModel
   private(set) var ref: SessionTaskRef?
   private(set) var task: TaskPageModel?
+  let holdActions = StepHoldActions()
 
   init(session: SessionModel) {
     self.session = session
@@ -65,10 +66,46 @@ final class StepSessionModel {
     return nil
   }
 
+  var hold: StepHoldTarget? {
+    guard let ref, let task, !task.removed, let view, let summary,
+      summary.archivedAt == nil, summary.status == view.status, summary.createdAt == view.createdAt,
+      summary.workflowId == view.workflowId, summary.updatedAt <= view.updatedAt,
+      let live = session.session, session.cachedAt == nil, !host.isArchived(session.id),
+      host.archivedProject(for: session.summary) == nil
+    else { return nil }
+    let current = host.summary(session.id)?.task ?? ref
+    guard current.taskId == ref.taskId, current.stepId == ref.stepId,
+      view.status == .cancelled || heldByUser != nil
+    else { return nil }
+    return StepHoldTarget(
+      view: view, ref: current, taskHostId: task.host.id, sessionHostId: host.id, sessionId: session.id,
+      connected: host.state.isConnected, isActivelyRunning: live.isActivelyRunning, stepName: stepName ?? ref.stepId)
+  }
+
+  func act(on shown: StepHoldTarget, stop: Bool, generation: Int) async {
+    guard let task, let app = host.app else { return }
+    func connected() -> Bool {
+      host.welcomeGeneration == generation && host.state.isConnected && app.host(host.id) === host
+    }
+    do {
+      let next = try await holdActions.send(
+        shown, stop: stop, client: host.client,
+        canSend: {
+          connected() && !app.lock.locked && !app.lock.unlocking && self.task === task
+            && !task.busy && !self.host.stoppingWorkflows.contains(shown.taskId) && self.hold == shown
+        },
+        verify: { await AppLock.mayAllow() },
+        stopWorkflow: { try await self.host.stopWorkflowView($0) })
+      if let next, connected(), self.task === task { task.applyStepResponse(next) }
+    } catch {
+      if !Task.isCancelled, app.host(host.id) === host { task.actionError = host.words(for: error) }
+    }
+  }
+
   /// Finds the task, then reads and follows it while the page shows.
   func start() async {
     if ref == nil { ref = await find() }
-    guard let ref else { return }
+    guard !Task.isCancelled, let ref else { return }
     let task = TaskPageModel(host: host, taskId: ref.taskId)
     self.task = task
     await task.start()
@@ -77,18 +114,10 @@ final class StepSessionModel {
   private func find() async -> SessionTaskRef? {
     let id = session.id
     if let ref = host.summary(id)?.task { return ref }
-    // The latest round of each step names its session; an earlier one is in its task's sessions.
-    let tasks = host.tasks.values.sorted { $0.updatedAt > $1.updatedAt }
-    if let task = tasks.first(where: { $0.steps.contains { $0.sessionId == id } }) {
-      await host.loadTaskSessions(task.id)
-      if let ref = host.summary(id)?.task { return ref }
-    }
-    let path = session.session?.projectPath
-    for task in tasks where path == nil || task.projectPath == path {
-      await host.loadTaskSessions(task.id)
-      if let ref = host.summary(id)?.task { return ref }
-    }
-    return nil
+    return await StepSessionLookup.find(
+      session: id, project: session.session?.projectPath, tasks: { host.tasks },
+      generation: { host.state.isConnected ? host.welcomeGeneration : nil },
+      reference: { host.summary(id)?.task }, load: { await host.loadTaskSessions($0) })
   }
 }
 
