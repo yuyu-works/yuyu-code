@@ -462,6 +462,18 @@ describe('input following an image paste', () => {
     },
   )
 
+  it('releases a mouse button on clipboard disconnect during transfer', async () => {
+    const h = await ready()
+    const up = { ...click, action: 'up' } as const
+    h.send({ type: 'input', event: click })
+    await h.image()
+    for (const event of [text, up]) h.send({ type: 'input', event })
+    expect(h.inputs()).toEqual([click])
+    h.clip.disconnect()
+    await advance()
+    expect(h.inputs()).toEqual([click, up])
+  })
+
   it('remembers an offer declined before the new route is acknowledged', async () => {
     const h = await ready()
     h.send({ type: 'session.setMode', mode: 'view' })

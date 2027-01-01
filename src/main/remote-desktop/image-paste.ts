@@ -112,7 +112,8 @@ export class ImagePaste {
 
   allows(event?: RemoteDesktopInputEvent): boolean {
     // Losing just the clipboard lane does not release keys on the control lane.
-    if (event?.kind === 'key' && event.action === 'up') return true
+    if ((event?.kind === 'key' || event?.kind === 'mouseButton') && event.action === 'up')
+      return true
     if (this.discarded) return false
     if (event?.kind === 'mouseButton' && event.action !== 'up') this.failed = false
     if (!this.failed || !event || (event.kind !== 'key' && event.kind !== 'text')) return true

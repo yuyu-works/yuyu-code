@@ -58,7 +58,7 @@ class ImageRead {
   private cut = false
 
   allows(event: RemoteDesktopInputEvent): boolean {
-    if (event.kind === 'key' && event.action === 'up') return true
+    if ((event.kind === 'key' || event.kind === 'mouseButton') && event.action === 'up') return true
     if (this.discarded) return false
     if (this.marked) return true
     if (event.kind === 'mouseButton') {

@@ -27,6 +27,7 @@ import {
   type RemoteDesktopRouteKind,
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerInbound,
+  type RemoteDesktopInputEvent,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -3834,7 +3835,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     return { ...t, selection, files, sent, lock, paste, offer, accept, transfers }
   }
 
-  async function readingPicture(desktop: boolean, modifier?: 'MetaLeft' | 'ControlLeft') {
+  async function readingPicture(desktop: boolean, first?: RemoteDesktopInputEvent) {
     const frames: Uint8Array[] = []
     const device = desktop ? await fileSession() : undefined
     const t = device ?? (await paintedSession())
@@ -3850,7 +3851,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     const bytes = Uint8Array.from(Buffer.from('ffd8ffc0000b080001000201011100ffd9', 'hex'))
     const file = new File([bytes], 'shot.jpg', { type: 'image/jpeg' })
     vi.spyOn(file, 'arrayBuffer').mockReturnValue(read.promise)
-    if (modifier) sendRemoteDesktopInput('pointer', { kind: 'key', code: modifier, action: 'down' })
+    if (first) sendRemoteDesktopInput('pointer', first)
     pasteIntoRemoteDesktop('pointer', '', [file])
     const sent = () =>
       t.fake.sent.filter((m) => m.type === 'clipboard.target' || m.type === 'input')
@@ -3869,7 +3870,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       const down = { kind: 'key', code, action: 'down' } as const
       const up = { ...down, action: 'up' } as const
       const wheel = { kind: 'wheel', deltaX: 0, deltaY: 1 } as const
-      const t = await readingPicture(code === 'MetaLeft', code)
+      const t = await readingPicture(code === 'MetaLeft', down)
       for (const event of [up, wheel, enter]) sendRemoteDesktopInput('pointer', event)
       expect(t.inputs()).toEqual([down, up, wheel])
       t.finish()
@@ -3887,7 +3888,7 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       const down = { kind: 'key', code: 'MetaLeft', action: 'down' } as const
       const up = { ...down, action: 'up' } as const
       const a = { ...down, code: 'KeyA', action: 'press' } as const
-      const t = await readingPicture(false, down.code)
+      const t = await readingPicture(false, down)
       sendRemoteDesktopInput('pointer', a)
       sendRemoteDesktopInput('pointer', up)
       expect(t.inputs()).toEqual([down])
@@ -3929,6 +3930,18 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.inputs()).toEqual([...before, ...(queued ? [a, up] : [])])
     },
   )
+
+  it('releases a mouse button on clipboard disconnect during a read', async () => {
+    const t = await readingPicture(false, click)
+    const up = { ...click, action: 'up' } as const
+    sendRemoteDesktopInput('pointer', { kind: 'text', text: 'caption' })
+    sendRemoteDesktopInput('pointer', up)
+    expect(t.inputs()).toEqual([click])
+    t.fake.emit({ type: 'clip', viewerId: 'v', open: false })
+    t.finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.inputs()).toEqual([click, up])
+  })
 
   it('sends a fresh draft immediately after clicking away during an image read', async () => {
     const t = await readingPicture(false)
