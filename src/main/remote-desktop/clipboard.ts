@@ -378,6 +378,7 @@ export class ClipboardShare {
       aim: (id) => {
         file = { id, focus: this.focus, input: viewer.inputTarget }
         if (viewer.mode !== 'control' || viewer.paused || images.has(id)) return
+        if (viewer.inputTarget.late) this.newest?.abort()
         // One transfer and one subsequent offer can be in flight together.
         if (images.size >= 2) images.values().next().value?.finish(false)
         const image = new ImagePaste(viewer.inputTarget, () => images.delete(id))
