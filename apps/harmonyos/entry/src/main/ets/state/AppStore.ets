@@ -11,6 +11,7 @@ import {
 } from '@yuyu/kit';
 import type { ShareImportSnapshot, TaskExtendLimit } from '@yuyu/kit';
 import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
+import { targetComputerNotPairedText } from '../yuyu/YuyuWorkflowText';
 import {
   activeSshServers,
   activeProjectOwnerByPath,
@@ -5976,8 +5977,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     let note = this.workflowNotes.get(id);
     if (note === undefined) {
       const changed = (): void => { this.workflowNoteRevision++; };
-      note = new WorkflowNote(id, this.drafts, (scope: string, requestId: string): Promise<boolean> =>
-        this.checkSend(hostId, scope, requestId), (): string => util.generateRandomUUID(), changed);
+      note = new WorkflowNote(id, this.drafts, (scope: string, requestId: string): Promise<boolean> => {
+        const checkHost = scope === taskId ? hostId : stepSessionHost(hostId, scope);
+        const checkScope = scope === taskId ? taskId : rawSessionIdOf(scope);
+        return this.checkSend(checkHost, checkScope, requestId);
+      }, (): string => util.generateRandomUUID(), changed);
       this.workflowNotes.set(id, note);
       // Told too when one that could not be read is read after all.
       this.tileWatchers.set(id, changed);
@@ -6006,11 +6010,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** Reads what a workflow's step did without opening its session. */
   async readStepThread(hostId: string, sessionId: string): Promise<SessionThread | undefined> {
-    const client = this.clients.get(hostId);
-    if (!client || !this.hostOnline(hostId)) return undefined;
+    const targetHost = stepSessionHost(hostId, sessionId);
+    const client = this.clients.get(targetHost);
+    if (!client || !this.hostOnline(targetHost)) return undefined;
     try {
       const thread = (await client.call(client.wire.readAheadSnapshot(rawSessionIdOf(sessionId)))).readAheadThread;
-      return this.clients.get(hostId) === client ? thread : undefined;
+      return this.clients.get(targetHost) === client ? thread : undefined;
     } catch {
       return undefined;
     }
@@ -6042,17 +6047,42 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const client = this.requireHostClient(hostId);
     // Whoever uses the computer by the time it answers did not write this.
     const mine = this.hostWriteGuard(hostId);
+    const targetHost = stepId.length > 0 ? stepSessionHost(hostId, stepId) : hostId;
+    let targetClient = client;
+    let targetMine = mine;
+    if (targetHost !== hostId) {
+      if (!this.hosts.some((host: HostSummary): boolean => host.id === targetHost)) {
+        throw new HostRequestNotStarted(targetComputerNotPairedText(this.effectiveAppLanguage()));
+      }
+      if (!this.hostOnline(targetHost) || this.clients.get(targetHost) === undefined) {
+        throw new HostRequestNotStarted('offline');
+      }
+      targetClient = this.requireHostClient(targetHost);
+      targetMine = this.hostWriteGuard(targetHost);
+    }
     return await note.send(async (): Promise<string> => {
       if (stepId.length === 0) return taskId;
       const view = (await client.call(client.wire.getTask(taskId))).taskView;
       if (view === undefined) throw new Error('Missing task view');
       if (this.clients.get(hostId) === client) this.upsertTaskView(hostId, view);
       if (!activeWorkflow(view.summary) || workflowNoteSession(view.summary) !== stepId) throw new WorkflowStepOver();
+      if (targetHost !== hostId) {
+        if (!this.hosts.some((host: HostSummary): boolean => host.id === targetHost)) {
+          throw new HostRequestNotStarted(targetComputerNotPairedText(this.effectiveAppLanguage()));
+        }
+        if (!this.hostOnline(targetHost) || this.clients.get(targetHost) !== targetClient) {
+          throw new HostRequestNotStarted('offline');
+        }
+      }
       return stepId;
     }, async (words: string, requestId: string): Promise<void> => {
-      if (!mine() || (current && !current())) throw new HostRequestNotStarted('offline');
+      if (targetHost !== hostId && !this.hosts.some((host: HostSummary): boolean => host.id === targetHost)) {
+        throw new HostRequestNotStarted(targetComputerNotPairedText(this.effectiveAppLanguage()));
+      }
+      if (!mine() || !targetMine() || (current && !current())) throw new HostRequestNotStarted('offline');
       if (stepId.length === 0) await this.addTaskNote(hostId, taskId, words, requestId, current);
-      else await client.call(client.wire.queueText(stepId, words, [], [], requestId), undefined, current, current ? 'noReplay' : undefined);
+      else await targetClient.call(targetClient.wire.queueText(rawSessionIdOf(stepId), words, [], [], requestId),
+        undefined, current, current ? 'noReplay' : undefined);
     });
   }
 

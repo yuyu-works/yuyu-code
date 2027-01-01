@@ -28,6 +28,7 @@ import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { tabComputers } from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { yuyuSecurityText } from '../main/ets/yuyu/YuyuSecurityText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { targetComputerNotPairedText } from '../main/ets/yuyu/YuyuWorkflowText.ts';
 
 const SOURCE = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
   .replace(/^@Observed\r?\n/gm, ''))
@@ -94,7 +95,7 @@ export function openApp(disk = new Map(), system = {}) {
         app.background--;
       }
     },
-    fullAccessVerifyPrompt, rpcFailureWords, yuyuSecurityText, tabComputers,
+    fullAccessVerifyPrompt, rpcFailureWords, targetComputerNotPairedText, yuyuSecurityText, tabComputers,
     allowsNotificationKind,
     notificationController: { snapshot: () => ({ prefs: { requireAuthBeforeAllow: false } }) },
     securityLock: { mayChooseFullAccess: async () => true, confirmRoutineFullAccess: async () => true },

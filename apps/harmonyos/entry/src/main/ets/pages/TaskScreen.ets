@@ -630,7 +630,11 @@ export struct TaskScreen {
   /** Asks whether a line whose answer never came arrived, while its computer and this page are there. */
   private askAboutNote(): void {
     const note = this.note();
-    const id = this.online && !note.isSending() ? note.unanswered()?.requestId ?? '' : '';
+    const unanswered = note.unanswered();
+    const scopeHost = unanswered !== undefined && unanswered.scope !== this.taskId
+      ? stepSessionHost(this.hostId, unanswered.scope) : this.hostId;
+    const targetOnline = scopeHost === this.hostId ? this.online : this.store.isHostConnected(scopeHost);
+    const id = targetOnline && !note.isSending() ? unanswered?.requestId ?? '' : '';
     if (id === this.asking) return;
     this.asking = id;
     if (id.length > 0) void note.confirm((): boolean => this.asking === id);
@@ -662,8 +666,11 @@ export struct TaskScreen {
   private whyNotSent(error: Error): string {
     if (error instanceof WorkflowStepOver) return returnCopy(this.lang).stepMovedOn;
     // The link can be lost before it goes too, and then it is not kept as one that went.
-    const went = mayHaveArrived(error) && this.note().unanswered() !== undefined;
-    return went ? this.store.sendFailureWords(this.hostId, error, this.lang) : rpcFailureWords(error, this.lang);
+    const unanswered = this.note().unanswered();
+    const went = mayHaveArrived(error) && unanswered !== undefined;
+    const targetHost = unanswered !== undefined && unanswered.scope !== this.taskId
+      ? stepSessionHost(this.hostId, unanswered.scope) : this.hostId;
+    return went ? this.store.sendFailureWords(targetHost, error, this.lang) : rpcFailureWords(error, this.lang);
   }
 
   // MARK: Actions

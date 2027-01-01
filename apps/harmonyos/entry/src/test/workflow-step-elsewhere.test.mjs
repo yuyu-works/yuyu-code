@@ -318,3 +318,242 @@ test('HomeTreeRows endedPullRequest resolves PR from remote step session', () =>
   });
   assert.deepEqual(row.endedPullRequest(), pr);
 });
+
+import { HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
+import { WorkflowStepOver } from '../main/ets/state/WorkflowNote.ts';
+
+function twoHostsApp(disk = new Map()) {
+  const accountSession = { sessionGeneration: 1, state: { status: 'signedIn', reading: { account: { id: 'ann' } } } };
+  const { store } = openApp(disk, { accountSession });
+  store.signedInAccount = 'ann';
+  const h1Calls = [];
+  const h2Calls = [];
+  const h1Sent = new Set();
+  const h2Sent = new Set();
+  const state = {
+    stepSession: 'h2/s-remote',
+    h2Online: true,
+    h2Paired: true,
+    h2Lost: 0,
+    h1Lost: 0,
+    onH1GetTask: null,
+  };
+  const h1View = () => ({
+    rounds: [],
+    needs: [],
+    deliverables: [],
+    summary: {
+      id: 'run',
+      hostId: 'h1',
+      title: 'Cross-host build',
+      at: 1,
+      status: 'running',
+      from: { sessionId: 'origin' },
+      agents: [],
+      updatedAt: 1,
+      steps: [{
+        id: 'build',
+        name: 'Build',
+        state: 'running',
+        rounds: 1,
+        sessionId: state.stepSession,
+      }],
+    },
+  });
+  const syncHosts = () => {
+    store.hosts = [{ id: 'h1', name: 'Mac', connection: 'direct', signal: 'connected' }];
+    if (state.h2Paired) {
+      store.hosts.push({
+        id: 'h2',
+        name: 'Linux',
+        connection: state.h2Online ? 'direct' : 'offline',
+        signal: state.h2Online ? 'connected' : 'offline',
+      });
+    }
+  };
+  syncHosts();
+  store.connections.set('h1', { connectionGeneration: 1, carriesBytes: true });
+  store.connections.set('h2', { connectionGeneration: 1, carriesBytes: true });
+  store.clients.get('h1').call = async (req) => {
+    h1Calls.push([req.method, req.params]);
+    if (req.method === 'tasks.get') {
+      if (state.onH1GetTask) await state.onH1GetTask();
+      return { taskView: h1View() };
+    }
+    if (req.method === 'sessions.checkSend') {
+      return { result: { sent: h1Sent.has(`${req.params.scope}:${req.params.requestId}`) } };
+    }
+    if (req.method === 'tasks.note') {
+      h1Sent.add(`${req.params.taskId}:${req.params.requestId}`);
+      if (state.h1Lost > 0) { state.h1Lost--; throw new Error('host_restarted'); }
+      return { taskView: h1View() };
+    }
+    if (req.method === 'sessions.snapshot') {
+      return { readAheadThread: { sessionId: 'h1/' + req.params.sessionId, entries: [{ id: 'e1', kind: 'user', text: 'local' }] } };
+    }
+    return { taskView: h1View() };
+  };
+  store.clients.set('h2', {
+    wire: new LiveSessions('h2', 'Linux'),
+    async call(req) {
+      h2Calls.push([req.method, req.params]);
+      if (req.method === 'sessions.snapshot') {
+        return { readAheadThread: { sessionId: 'h2/' + req.params.sessionId, entries: [{ id: 'e2', kind: 'user', text: 'remote' }] } };
+      }
+      if (req.method === 'sessions.queue') {
+        h2Sent.add(`${req.params.sessionId}:${req.params.requestId}`);
+        if (state.h2Lost > 0) { state.h2Lost--; throw new Error('host_restarted'); }
+        return { ack: { requestId: req.id, method: req.method } };
+      }
+      if (req.method === 'sessions.checkSend') {
+        return { result: { sent: h2Sent.has(`${req.params.scope}:${req.params.requestId}`) } };
+      }
+      return {};
+    },
+  });
+  return { store, state, syncHosts, h1Calls, h2Calls, h1Sent, h2Sent, accountSession };
+}
+
+test('readStepThread routes remote step sessions to their execution host and returns undefined when offline or unpaired', async () => {
+  const { store, state, syncHosts, h1Calls, h2Calls } = twoHostsApp();
+
+  // Remote step reads from h2 with bare session id.
+  const remoteThread = await store.readStepThread('h1', 'h2/s-remote');
+  assert.equal(remoteThread?.sessionId, 'h2/s-remote');
+  assert.deepEqual(h1Calls, []);
+  assert.equal(h2Calls.length, 1);
+  assert.equal(h2Calls[0][0], 'sessions.snapshot');
+  assert.equal(h2Calls[0][1].sessionId, 's-remote');
+
+  // Local step still reads from h1.
+  const localThread = await store.readStepThread('h1', 's-local');
+  assert.equal(localThread?.sessionId, 'h1/s-local');
+  assert.equal(h1Calls.length, 1);
+
+  // Offline remote host returns undefined without hitting h1.
+  state.h2Online = false;
+  syncHosts();
+  assert.equal(await store.readStepThread('h1', 'h2/s-remote'), undefined);
+  assert.equal(h1Calls.length, 1);
+  assert.equal(h2Calls.length, 1);
+
+  // Unpaired remote host returns undefined without hitting h1.
+  state.h2Paired = false;
+  syncHosts();
+  store.clients.delete('h2');
+  assert.equal(await store.readStepThread('h1', 'h2/s-remote'), undefined);
+  assert.equal(h1Calls.length, 1);
+});
+
+test('sendWorkflowNote asks task host getTask, queues text on execution host, checks receipt on execution host, and guards offline/unpaired', async () => {
+  const { store, state, syncHosts, h1Calls, h2Calls } = twoHostsApp();
+  const note = store.workflowNote('h1', 'run');
+
+  // 1. Happy path for remote step: getTask -> h1, queueText(raw) -> h2.
+  note.write('Check the Linux logs');
+  const sentScope = await store.sendWorkflowNote('h1', 'run', 'h2/s-remote');
+  assert.equal(sentScope, 'h2/s-remote');
+  assert.deepEqual(h1Calls.map(c => c[0]), ['tasks.get']);
+  assert.equal(h2Calls.length, 1);
+  assert.equal(h2Calls[0][0], 'sessions.queue');
+  assert.equal(h2Calls[0][1].sessionId, 's-remote');
+  assert.equal(h2Calls[0][1].content[0].text, 'Check the Linux logs');
+  assert.equal(note.text(), '');
+  assert.equal(note.unanswered(), undefined);
+
+  // 2. Lost reply on h2 -> receipt check asks h2 with bare session id and clears draft without resending.
+  h1Calls.length = 0;
+  h2Calls.length = 0;
+  note.write('Second note');
+  state.h2Lost = 1;
+  await assert.rejects(store.sendWorkflowNote('h1', 'run', 'h2/s-remote'), /host_restarted/);
+  assert.equal(note.text(), 'Second note');
+  assert.equal(note.unanswered()?.scope, 'h2/s-remote');
+  assert.equal(await store.sendWorkflowNote('h1', 'run', 'h2/s-remote'), 'h2/s-remote');
+  assert.equal(note.text(), '');
+  assert.equal(note.unanswered(), undefined);
+  const h2Checks = h2Calls.filter(c => c[0] === 'sessions.checkSend');
+  assert.equal(h2Checks.length, 1);
+  assert.equal(h2Checks[0][1].scope, 's-remote');
+  assert.equal(h1Calls.some(c => c[0] === 'sessions.checkSend'), false);
+
+  // 3. Task note with no step session still calls addTaskNote on h1 and checks receipt on h1 with taskId.
+  h1Calls.length = 0;
+  h2Calls.length = 0;
+  note.write('Between steps');
+  state.h1Lost = 1;
+  await assert.rejects(store.sendWorkflowNote('h1', 'run', ''), /host_restarted/);
+  assert.equal(note.unanswered()?.scope, 'run');
+  assert.equal(await store.sendWorkflowNote('h1', 'run', ''), 'run');
+  assert.equal(h1Calls.filter(c => c[0] === 'tasks.note').length, 1);
+  assert.equal(h1Calls.filter(c => c[0] === 'sessions.checkSend').length, 1);
+  assert.equal(h1Calls.find(c => c[0] === 'sessions.checkSend')[1].scope, 'run');
+  assert.deepEqual(h2Calls, []);
+
+  // 4. Execution host offline -> HostRequestNotStarted('offline'), draft stays, NO unsure receipt, nothing sent.
+  h1Calls.length = 0;
+  h2Calls.length = 0;
+  note.write('Wait for Linux');
+  state.h2Online = false;
+  syncHosts();
+  await assert.rejects(store.sendWorkflowNote('h1', 'run', 'h2/s-remote'), err => {
+    assert.ok(err instanceof HostRequestNotStarted);
+    assert.equal(err.message, 'offline');
+    return true;
+  });
+  assert.equal(note.text(), 'Wait for Linux');
+  assert.equal(note.unanswered(), undefined);
+  assert.deepEqual(h2Calls, []);
+
+  // 5. Execution host unpaired -> HostRequestNotStarted with localized message, draft stays, NO unsure receipt.
+  state.h2Paired = false;
+  syncHosts();
+  store.clients.delete('h2');
+  store.effectiveAppLanguage = () => 'zh-CN';
+  await assert.rejects(store.sendWorkflowNote('h1', 'run', 'h2/s-remote'), err => {
+    assert.ok(err instanceof HostRequestNotStarted);
+    assert.equal(err.message, '目标电脑尚未与此设备配对。');
+    return true;
+  });
+  store.effectiveAppLanguage = () => 'en';
+  await assert.rejects(store.sendWorkflowNote('h1', 'run', 'h2/s-remote'), err => {
+    assert.ok(err instanceof HostRequestNotStarted);
+    assert.equal(err.message, 'Target computer is not paired on this device.');
+    return true;
+  });
+  assert.equal(note.text(), 'Wait for Linux');
+  assert.equal(note.unanswered(), undefined);
+  assert.deepEqual(h2Calls, []);
+});
+
+test('sendWorkflowNote rechecks both host write guards and step identity after getTask', async () => {
+  // 1. Execution host reconnects during getTask -> targetMine fails before queueText and leaves no unsure mark.
+  {
+    const { store, state, h2Calls } = twoHostsApp();
+    const note = store.workflowNote('h1', 'run');
+    note.write('Hold on');
+    state.onH1GetTask = () => {
+      store.connections.set('h2', { connectionGeneration: 2, carriesBytes: true });
+    };
+    await assert.rejects(store.sendWorkflowNote('h1', 'run', 'h2/s-remote'), err => {
+      assert.ok(err instanceof HostRequestNotStarted);
+      assert.equal(err.message, 'offline');
+      return true;
+    });
+    assert.equal(note.text(), 'Hold on');
+    assert.equal(note.unanswered(), undefined);
+    assert.deepEqual(h2Calls, []);
+  }
+
+  // 2. Step moved on before getTask returns -> throws WorkflowStepOver without touching h2.
+  {
+    const { store, state, h2Calls } = twoHostsApp();
+    const note = store.workflowNote('h1', 'run');
+    note.write('Too late');
+    state.stepSession = 'h2/s-next';
+    await assert.rejects(store.sendWorkflowNote('h1', 'run', 'h2/s-remote'), WorkflowStepOver);
+    assert.equal(note.text(), 'Too late');
+    assert.equal(note.unanswered(), undefined);
+    assert.deepEqual(h2Calls, []);
+  }
+});
