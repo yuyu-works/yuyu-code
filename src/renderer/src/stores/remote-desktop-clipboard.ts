@@ -1,3 +1,6 @@
+import { inputCanvas } from './remote-desktop-canvas'
+import type { ManagedSession } from './remote-desktop-session-model'
+import type { RemoteDesktopSessionSnapshot } from './remote-desktop-sessions'
 import { randomId } from '@shared/random-id'
 import {
   planRemoteDesktopKeyEvent,
@@ -187,4 +190,37 @@ export async function pasteOnDevice(
   if (shares && viewer.filesConnected) return viewer.paste(text, shares, files, image)
   if (text) return viewer.paste(text, shares)
   if (shares && image && viewer.supportsImages) await viewer.pasteImage(image)
+}
+
+export function clipboardOf(
+  entry: () => ManagedSession,
+  hostId: string | null,
+  sendInputNow: (
+    session: ManagedSession,
+    event: import('@shared/remote-desktop').RemoteDesktopInputEvent,
+  ) => void,
+  commitSnapshot: (session: ManagedSession, patch: Partial<RemoteDesktopSessionSnapshot>) => void,
+): DesktopClipboard {
+  return new DesktopClipboard({
+    own: deviceClipboard(),
+    hostId,
+    fileAction: (m) => entry().binary?.send(m),
+    active: () => {
+      const session = entry()
+      if (session.sink?.small && !inputCanvas(session)?.interactive) return false
+      const { mode, sharesClipboard, locked } = session.snapshot
+      return mode === 'control' && sharesClipboard && !locked
+    },
+    aim: (id) => entry().binary?.send({ type: 'clipboard.target', id }),
+    send: (part) => entry().binary?.send(part),
+    type: (event) => sendInputNow(entry(), event),
+    say: (clipboardNotice) => {
+      const session = entry()
+      if (session.snapshot.clipboardNotice === clipboardNotice) return
+      // A display reset already publishes the snapshot that cancels this progress.
+      if (!clipboardNotice && session.target.selecting)
+        session.snapshot = { ...session.snapshot, clipboardNotice }
+      else commitSnapshot(session, { clipboardNotice })
+    },
+  })
 }

@@ -269,6 +269,7 @@ class LargeTextAndNarrowLayoutTest {
         heightDp: Int,
         fontScale: Float,
         locale: String = "en",
+        windowFocused: Boolean = false,
         content: @Composable () -> Unit,
         verify: Scene.() -> Unit,
     ) {
@@ -287,6 +288,7 @@ class LargeTextAndNarrowLayoutTest {
                     content()
                 }
             }
+            if (windowFocused) controller.windowFocusChanged(true)
             val scene = Scene(activity.window.decorView as ViewGroup, widthDp, heightDp, frames)
             scene.settle()
             scene.verify()

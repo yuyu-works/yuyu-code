@@ -35,7 +35,11 @@ import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-s
 import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
 import { SETTINGS_EXTRA_TEXT } from './android-settings-strings.mjs'
 import { PLAN_ENGLISH, PLAN_TEXT } from './android-plan-strings.mjs'
-import { OLD_PICTURE_KEYS, REMOTE_DESKTOP_TEXT } from './android-remote-desktop-strings.mjs'
+import {
+  OLD_PICTURE_KEYS,
+  REMOTE_DESKTOP_ENGLISH,
+  REMOTE_DESKTOP_TEXT,
+} from './android-remote-desktop-strings.mjs'
 import { TEAM_EXTRA_TEXT, TEAM_OVERRIDES } from './android-team-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
@@ -1790,12 +1794,7 @@ function brandTable(source) {
       "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
     ],
     ['Try again (pairing)', 'Try again'],
-    ['Desktop (remote desktop)', 'Desktop'],
-    ['Controls (remote desktop)', 'Controls'],
-    ['Touch (remote desktop)', 'Touch'],
-    ['Pointer (remote desktop)', 'Pointer'],
-    ['Quality (remote desktop)', 'Quality'],
-    ['Hide keyboard (remote desktop)', 'Hide keyboard'],
+    ...REMOTE_DESKTOP_ENGLISH,
     ['Waiting for you (sync)', 'Waiting for you'],
     ['Allow (pairing)', 'Allow'],
     // A third of a phone's width has no room for the full name.

@@ -1077,7 +1077,15 @@ const api: YuyuApi = {
     clipboard: ownClipboard,
     systemKeys,
   } as YuyuApi['remoteDesktop'],
+  smallScreen: (ratio) => invoke('screen-window:small', ratio),
+  displayWindows: {
+    select: (id, index) => invoke('screen-window:select', id, index),
+    send: (action) => send('screen-window:display', action),
+    subscribe: subscribe('screen-window:displays'),
+  },
   screenWindows: {
+    onDisconnect: subscribe('screen-window:disconnect'),
+    showMain: () => send('screen-window:show-main'),
     soundReleased: (hostId, requestId) => send('screen-window:sound-released', hostId, requestId),
     list: () => invoke('screen-windows:list'),
     onChanged: subscribe('screen-windows:changed'),

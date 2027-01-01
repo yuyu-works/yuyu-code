@@ -54,6 +54,7 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import {
   useScreenWindow,
+  useSmallScreen,
   useScreenWindowOpening,
   useScreenWindowsStore,
 } from '@renderer/stores/screen-window-list'
@@ -416,6 +417,11 @@ export function RemoteDesktopHub() {
     void Promise.allSettled([...tasks, minSpin]).finally(() => setRefreshing(false))
   }
 
+  const disconnect = (hostId: string | null) => {
+    if (hostId) window.kettu.displayWindows?.send({ type: 'disconnect', hostId })
+    disconnectRemoteDesktopSession(hostId, 'user')
+  }
+
   const handleConnectCard = (item: HubComputer): void => {
     const inWindow =
       item.hostId !== null && screenWindows.some((w) => w.hostId === item.hostId && w.taken)
@@ -535,7 +541,7 @@ export function RemoteDesktopHub() {
                   onConnect={() => handleConnectCard(reachable[0]!)}
                   onCancel={() => handleCancelCard(reachable[0]!)}
                   onOpenWindow={() => handleOpenInWindow(reachable[0]!)}
-                  onDisconnect={() => disconnectRemoteDesktopSession(reachable[0]!.hostId, 'user')}
+                  onDisconnect={() => disconnect(reachable[0]!.hostId)}
                 />
               ) : reachable.length > 1 ? (
                 <div className="k-rd-grid">
@@ -549,7 +555,7 @@ export function RemoteDesktopHub() {
                       onConnect={() => handleConnectCard(item)}
                       onCancel={() => handleCancelCard(item)}
                       onOpenWindow={() => handleOpenInWindow(item)}
-                      onDisconnect={() => disconnectRemoteDesktopSession(item.hostId, 'user')}
+                      onDisconnect={() => disconnect(item.hostId)}
                     />
                   ))}
                 </div>
@@ -676,8 +682,9 @@ function ComputerCard({
   const { t } = useTranslation(['remoteDesktop', 'common'])
   const metaId = useId()
   const ownWin = useScreenWindow(item.hostId)
+  const small = useSmallScreen(item.hostId)
   const openingWindow = useScreenWindowOpening(item.hostId)
-  const inWindow = ownWin?.taken === true
+  const inWindow = !!small || ownWin?.taken === true
   const session = item.session
   const sessionPhase = session?.phase ?? null
 
@@ -856,7 +863,12 @@ function ComputerCard({
               </button>
             </>
           ) : inWindow ? (
-            <button type="button" className="k-rd-btn" data-v="primary" onClick={onConnect}>
+            <button
+              type="button"
+              className="k-rd-btn"
+              data-v="primary"
+              onClick={small?.focus ?? onConnect}
+            >
               {t('viewer.ownWindow.show')}
             </button>
           ) : isError ? (
