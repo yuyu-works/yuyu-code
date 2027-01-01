@@ -1963,6 +1963,73 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       },
     )
 
+    function takeovers() {
+      const t = desktop()
+      t.panel()
+      t.ready('view', true)
+      const replies: ReturnType<typeof createDeferred<void>>[] = []
+      const command = vi.spyOn(hostApi, 'host').mockImplementation(() => {
+        const reply = createDeferred<void>()
+        replies.push(reply)
+        return reply.promise
+      })
+      onTestFinished(() => command.mockRestore())
+      const session = {
+        turnStartedAt: 1,
+        computer: { remoteHost: { hostId: 'pc' } },
+      } as SessionView
+      const click = (source: 'pane' | 'dock') =>
+        takeOverComputer('task', 'pc', 1, source, () => session)
+      return { ...t, click, replies }
+    }
+
+    it.each([
+      { clicks: ['dock', 'pane'], asked: 2, replaces: true },
+      { clicks: ['dock', 'pane', 'pane', 'dock'], asked: 2, replaces: true },
+      { clicks: ['pane', 'pane'], asked: 1, replaces: true },
+      { clicks: ['pane', 'dock'], asked: 1, replaces: true },
+      { clicks: ['dock', 'dock'], asked: 1, replaces: false },
+      { clicks: ['dock'], asked: 1, replaces: false },
+    ] as const)(
+      'replaces another viewer once when the pane is clicked: $clicks',
+      async ({ clicks, asked, replaces }) => {
+        const t = takeovers()
+        const done = clicks.map(t.click)
+        expect(t.replies).toHaveLength(asked)
+        for (const reply of t.replies) reply.resolve()
+        await Promise.all(done)
+        await flushMicrotasks()
+        expect(t.requests()).toEqual(replaces ? [{ type: 'session.takeOver' }] : [])
+      },
+    )
+
+    it.each(['pane', 'dock'] as const)(
+      'asks again after the first takeover from the %s failed',
+      async (source) => {
+        const t = takeovers()
+        const first = t.click(source)
+        t.replies[0]!.reject(new Error('offline'))
+        await expect(first).rejects.toThrow('offline')
+        expect(t.requests()).toEqual([])
+        const again = t.click('pane')
+        expect(t.replies).toHaveLength(2)
+        t.replies[1]!.resolve()
+        await again
+        expect(t.requests()).toEqual([{ type: 'session.takeOver' }])
+      },
+    )
+
+    it('goes on with the takeover from the pane when the one from the dock fails', async () => {
+      const t = takeovers()
+      const dock = t.click('dock')
+      const pane = t.click('pane')
+      t.replies[0]!.reject(new Error('offline'))
+      await expect(dock).rejects.toThrow('offline')
+      t.replies[1]!.resolve()
+      await pane
+      expect(t.requests()).toEqual([{ type: 'session.takeOver' }])
+    })
+
     it.each(['page', 'card', 'retry'])(
       'asks for control on a fresh %s after the pane closes',
       (via) => {

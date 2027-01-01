@@ -20,7 +20,12 @@ type PaneAction = {
   task: string
   askId?: number
   sentAt?: number
-  pending?: { epoch: number; viewerId: Snapshot['viewerId']; reply: Promise<void> }
+  pending?: {
+    source: 'pane' | 'dock'
+    epoch: number
+    viewerId: Snapshot['viewerId']
+    reply: Promise<void>
+  }
   state: 'done' | 'awaiting-release' | 'pending' | 'ready' | 'checking' | 'sent' | 'granted'
 }
 
@@ -424,12 +429,19 @@ export function createViewerControl(
     const { activeController, watchOnly, choiceAt, viewerId } = entry.snapshot
     const task = taskKey(sessionId, turn)
     const pending = access.action?.task === task ? access.action.pending : undefined
-    if (pending?.epoch === connectEpoch && pending.viewerId === viewerId) return pending.reply
+    // The pane may replace another viewer. It cannot settle for a request from the dock.
+    if (
+      pending &&
+      (pending.source === source || pending.source === 'pane') &&
+      pending.epoch === connectEpoch &&
+      pending.viewerId === viewerId
+    )
+      return pending.reply
     const action: PaneAction = { task, state: 'pending' }
     access.action = action
     try {
       const reply = host('computer.takeOver', { sessionId })
-      action.pending = { epoch: connectEpoch, viewerId, reply }
+      action.pending = { source, epoch: connectEpoch, viewerId, reply }
       await reply
       action.pending = undefined
       if (access.action !== action) return
