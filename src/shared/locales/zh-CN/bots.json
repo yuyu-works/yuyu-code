@@ -1562,6 +1562,11 @@
     "memoryWaiting_other": "{{count}} 条等你点头"
   },
   "profile": {
+    "spendToday": "今天 {{amount}}",
+    "spendChat": "对话 {{amount}}",
+    "spendWork": "派出去的活 {{amount}}",
+    "spendMissing": "没算{{host}}",
+    "spendUnavailable": "暂时查不到今天的用量",
     "workingOn": "在做 {{count}} 件",
     "working": "在做",
     "replying": "回复中",

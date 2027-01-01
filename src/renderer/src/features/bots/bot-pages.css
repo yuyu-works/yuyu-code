@@ -3610,6 +3610,20 @@ button.kbs-crumb:hover {
   font-style: normal;
   color: var(--text-tertiary);
 }
+.kbp-id__spend:not(:empty) {
+  max-width: 100%;
+  margin-top: 6px;
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.kbp-id__spend span {
+  display: inline-block;
+  max-width: 100%;
+  white-space: pre-wrap;
+}
 .kbp-id__role {
   display: -webkit-box;
   max-width: calc(300px * var(--ui-scale));

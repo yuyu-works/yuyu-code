@@ -1619,6 +1619,11 @@
     "memoryWaiting_other": "{{count}} waiting for your OK"
   },
   "profile": {
+    "spendToday": "Today {{amount}}",
+    "spendChat": "Chats {{amount}}",
+    "spendWork": "Delegated work {{amount}}",
+    "spendMissing": "Excludes {{host}}",
+    "spendUnavailable": "Today’s usage is unavailable",
     "workingOn": "Working on {{count}}",
     "working": "Working",
     "replying": "Replying",
