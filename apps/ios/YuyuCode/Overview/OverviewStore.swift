@@ -611,7 +611,9 @@ final class OverviewStore {
           if bucket == .waiting { seenWaitingKeys.insert(sessionKey) }
           let isBot = summary.isBotWork
           let resolvedBot = summary.bot.flatMap { b in
-            app.host(b.homeHostId ?? host.id)?.bot(b.botId) ?? host.bot(b.botId)
+            app.resolveBot(for: b, fallbackHost: host)?.bot
+              ?? app.host(b.homeHostId ?? host.id)?.bot(b.botId)
+              ?? host.bot(b.botId)
           }
           let resolvedBotName = resolvedBot?.name ?? summary.bot?.botName
           let isNoProj = summary.scratch || summary.projectPath.isEmpty
@@ -654,7 +656,9 @@ final class OverviewStore {
         guard bucket != .idle else { continue }
         if bucket == .waiting { seenWaitingKeys.insert(sessionKey) }
         let resolvedBot = summary.bot.flatMap { b in
-          app.host(b.homeHostId ?? host.id)?.bot(b.botId) ?? host.bot(b.botId)
+          app.resolveBot(for: b, fallbackHost: host)?.bot
+            ?? app.host(b.homeHostId ?? host.id)?.bot(b.botId)
+            ?? host.bot(b.botId)
         }
         let resolvedBotName = resolvedBot?.name ?? summary.bot?.botName
         let isNoProj = summary.scratch || summary.projectPath.isEmpty

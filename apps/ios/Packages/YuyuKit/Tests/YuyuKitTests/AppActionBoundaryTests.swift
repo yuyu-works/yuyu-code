@@ -158,4 +158,19 @@ struct AppActionBoundaryTests {
     let discard = try source("App/HostModel", from: "private func discardDrafts(", to: "/// The file's unsaved edits")
     #expect(discard.contains(#"discardWorkflowNote("sub-session/\(sessionId)")"#))
   }
+
+  @Test func inboxResolvesRemoteBotAndDrawsAvatarFromBotHomeHost() throws {
+    let resolve = try source("Overview/InboxView", from: "struct InboxSenderInfo {", to: "struct InboxView:")
+    #expect(resolve.contains("let botHost: HostModel?"))
+    #expect(resolve.contains("app.resolveBot(for: ref, fallbackHost: host)"))
+    #expect(resolve.contains("summary?.bot?.botName"))
+    let mark = try source("Overview/InboxView", from: "private func senderMark(", to: "private func previewText(")
+    #expect(mark.contains("info.botHost"))
+    let detailHeader = try source(
+      "Overview/InboxDetailPage", from: "if let bot = info.bot", to: "TimelineView(.periodic(")
+    #expect(detailHeader.contains("info.botHost"))
+    #expect(detailHeader.contains("host: botHost"))
+    let store = try source("Overview/OverviewStore", from: "func allItems(in app: AppModel)", to: "// 3. Routines")
+    #expect(store.components(separatedBy: "app.resolveBot(for: b, fallbackHost: host)").count == 3)
+  }
 }

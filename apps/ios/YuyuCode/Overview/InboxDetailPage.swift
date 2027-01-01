@@ -194,12 +194,12 @@ struct InboxDetailPage: View {
     return ScrollViewReader { proxy in
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
-          if let bot = info.bot, let host {
+          if let bot = info.bot, let botHost = info.botHost {
             HStack(spacing: 8) {
               BotAvatarView(
                 avatar: bot.avatar,
                 size: 24,
-                host: host,
+                host: botHost,
                 botId: bot.id,
                 fallbackName: bot.name,
                 ground: Palette.app,
