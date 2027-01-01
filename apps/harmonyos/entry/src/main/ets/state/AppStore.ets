@@ -1034,6 +1034,8 @@ interface PlanNoticeState {
   enabled?: boolean;
   request?: number;
   retry?: number;
+  // Reads kept failing with no alert waiting. An alert or the foreground asks again.
+  paused: boolean;
   delay: number;
   events: Map<string, HostWireEvent>;
 }
@@ -1672,7 +1674,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const generation = this.hostWelcomeGeneration(hostId);
     const state: PlanNoticeState = {
       current: (): boolean => owner() && generation === this.hostWelcomeGeneration(hostId),
-      delay: 1000, events: new Map<string, HostWireEvent>(),
+      paused: false, delay: 1000, events: new Map<string, HostWireEvent>(),
     };
     this.waitingPlans.set(hostId, state);
     return state;
@@ -1681,12 +1683,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private retryPlanChoices(hostId: string, state: PlanNoticeState): void {
     if (state.enabled !== undefined || state.request !== undefined || state.retry !== undefined ||
       !state.current() || this.waitingPlans.get(hostId) !== state) return;
+    // The first retry doubles the delay. Later ones only serve an alert that waits for the answer.
+    state.paused = state.delay > 1000 && state.events.size === 0 && !this.subscriptionInbox?.holds(hostId);
+    if (state.paused) return;
     state.retry = setTimeout((): void => {
       state.retry = undefined;
       if (this.waitingPlans.get(hostId) === state && state.current() && state.enabled === undefined &&
         state.request === undefined) void this.refreshHostNotifications(hostId);
     }, state.delay);
     state.delay = Math.min(30000, state.delay * 2);
+  }
+
+  private resumePlanChoices(hostId: string): void {
+    const state = this.waitingPlans.get(hostId);
+    if (state?.paused && state.enabled === undefined && state.current()) void this.refreshHostNotifications(hostId);
   }
 
   private publishHostEvent(hostId: string, event: HostWireEvent): void {
@@ -1704,6 +1714,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
     }
     this.dispatchHostEvent(hostId, event);
+    // Other alerts follow the same settings, and a held expiry reminder waits for them.
+    if (event.type === 'host:attention') this.resumePlanChoices(hostId);
   }
 
   private dispatchHostEvent(hostId: string, event: HostWireEvent): void {
@@ -14331,6 +14343,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         if (this.hostOnline(id)) {
           this.measureHostClock(id, true);
           this.readChangingLists(id);
+          this.resumePlanChoices(id);
         }
       }
       if (this.activeSessionId !== null) void this.refreshBrowserTabs(this.activeSessionId);
@@ -15290,6 +15303,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.hostAttention !== undefined) {
       this.attentionEventHosts.add(hostId);
       this.emitHostAttentionTurn(hostId, update.hostAttention);
+      this.resumePlanChoices(hostId);
     }
     if (update.taskEnded !== undefined) void this.emitTaskEnded(hostId, update.taskEnded);
     if (update.hostEvent !== undefined) {
@@ -20033,7 +20047,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     current?: () => boolean,
   ): Promise<LiveSessionUpdate> {
     const plans = group === 'notifications' ? this.planNotices(hostId) : undefined;
-    if (plans) plans.request = request.id;
+    if (plans) {
+      plans.request = request.id;
+      plans.paused = false;
+    }
     let supported = true;
     try {
       return await this.readSwitchSnapshot(hostId, group, client, request, current);
