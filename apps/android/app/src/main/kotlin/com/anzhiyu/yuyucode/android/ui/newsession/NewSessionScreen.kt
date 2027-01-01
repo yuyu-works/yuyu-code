@@ -478,6 +478,10 @@ internal class NewSessionFormState(
         return true
     }
 
+    /** The permission picked by hand is gone from [mode], so nothing is sent until another is picked. */
+    fun modeNeedsChoice(mode: ConfigOption?): Boolean =
+        mode != null && manualMode?.let { (id, value) -> id != mode.id || !mode.takes(value) } == true
+
     fun errorSheet(pills: NewSessionComposerPillsState): NewSessionSheetKind? =
         (error as? NewSessionError.UnavailableMode)?.let { pills.permissionSheet(it.pick) }
 
@@ -1278,6 +1282,7 @@ fun NewSessionScreen(
                     noAgent = noAgent,
                     readyToSend = readyToSend,
                     pillsState = pillsState,
+                    modeNeedsChoice = isOnline && !preparedState.isRefreshingOptions && form.modeNeedsChoice(pillsState.mode),
                     attachmentsState = attachmentsState,
                     availableSlashCommands = availableSlashCommands,
                     activeSlashTrigger = activeSlashTrigger,
@@ -2048,6 +2053,7 @@ private fun NewSessionComposerBar(
     noAgent: Boolean,
     readyToSend: Boolean,
     pillsState: NewSessionComposerPillsState,
+    modeNeedsChoice: Boolean,
     attachmentsState: NewSessionAttachmentsState,
     availableSlashCommands: List<SlashCommand>,
     activeSlashTrigger: SlashTrigger?,
@@ -2408,7 +2414,18 @@ private fun NewSessionComposerBar(
                     ComposerModeAndModel(
                         modifier = Modifier.weight(1f),
                         mode = { showLabel ->
-                            pillsState.mode?.let { modePill ->
+                            if (modeNeedsChoice) {
+                                Text(
+                                    text = YuyuStrings.t("Choose permission"),
+                                    style = YuyuType.buttonSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                    color = colors.control,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !form.submitting) { form.activeSheet = NewSessionSheetKind.Mode }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            } else pillsState.mode?.let { modePill ->
                                 ComposerModeIconButton(
                                     agentId = effectiveAgentId,
                                     option = modePill,

@@ -236,6 +236,19 @@ class NewSessionDraftsTest {
     }
 
     @Test
+    fun `a picked permission the computer no longer offers has to be picked again`() {
+        val form = page(NewSessionDraft("d", app, "Look at this"))
+        val offered = modes("write", "read-only").single()
+        val left = modes("write").single()
+        assertFalse(form.modeNeedsChoice(left))
+        assertTrue(form.selectMode(mac, codex, "mode", readOnly))
+        assertFalse(form.modeNeedsChoice(offered))
+        assertTrue(form.modeNeedsChoice(left))
+        assertTrue(form.selectMode(mac, codex, "mode", ConfigValue.Text("write")))
+        assertFalse(form.modeNeedsChoice(left))
+    }
+
+    @Test
     fun `a draft stays with a computer that is out of sight`() = runTest {
         val drafts = drafts()
         val form = page(NewSessionDraft("d", app, "From a share"))
