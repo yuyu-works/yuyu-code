@@ -113,9 +113,10 @@ export class DesktopMuteThere {
   }
 
   receive(status: RemoteDesktopMuteStatus): DesktopMuteStep {
-    if (!this.capable) return this.step();
+    if (!this.capable || !this.listening) return this.step();
     const prevState = this.lastState;
     const wasPendingOn = this.pendingTarget === true;
+    const affected = this.requested || wasPendingOn || (this.visible && this.saved);
     this.lastState = status.state;
     this.requested = status.requested;
 
@@ -124,7 +125,7 @@ export class DesktopMuteThere {
       this.unsupported = true;
       this.pendingTarget = undefined;
       this.deniedShown = false;
-      return this.step(undefined, first ? 'unsupported' : undefined);
+      return this.step(undefined, first && affected ? 'unsupported' : undefined);
     }
 
     if (status.denied) {
@@ -138,6 +139,7 @@ export class DesktopMuteThere {
 
     if (status.state === 'local') {
       this.pendingTarget = undefined;
+      if (!affected) return this.step();
       let save: boolean | undefined;
       if (this.saved) {
         this.saved = false;
@@ -147,18 +149,13 @@ export class DesktopMuteThere {
     }
 
     let save: boolean | undefined;
-    if (this.pendingTarget !== undefined) {
-      if (status.requested === this.pendingTarget) {
-        const confirmed = this.pendingTarget;
-        this.pendingTarget = undefined;
-        if (confirmed && !this.saved) {
-          this.saved = true;
-          save = true;
-        }
+    if (this.pendingTarget !== undefined && status.requested === this.pendingTarget) {
+      const confirmed = this.pendingTarget;
+      this.pendingTarget = undefined;
+      if (confirmed && !this.saved) {
+        this.saved = true;
+        save = true;
       }
-    } else if (status.requested && !this.saved) {
-      this.saved = true;
-      save = true;
     }
     return this.step(undefined, undefined, save);
   }
