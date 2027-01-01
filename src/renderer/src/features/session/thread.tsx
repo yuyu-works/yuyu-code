@@ -100,7 +100,7 @@ import {
   type ScrollbarHold,
   type ViewportScrollFollowState,
 } from './reading-position'
-import { MORE_ITEMS, prefetchOlder, useShownFrom } from './thread-paging'
+import { MORE_ITEMS, prefetchOlder, readerScrolledUp, useShownFrom } from './thread-paging'
 import { playEntrance, type Entrance } from './thread-entrance'
 import { estimateStyleFor, onTextLayoutChange, placeholderStyleFor } from './thread-item-height'
 import { TurnStatus } from './turn-status'
@@ -1800,6 +1800,7 @@ export const Thread = memo(function Thread({
   const needsWindowSync =
     gapOpen || items.length - shownFrom > windowConfig.windowThreshold || windowState !== null
   const pendingCheckStart = useRef(false)
+  const prefetchFrom = useRef<number | null>(null)
   const restingAutoLoadsRef = useRef(0)
   const lastAutoLoadRef = useRef<{
     older: number | null
@@ -1849,6 +1850,8 @@ export const Thread = memo(function Thread({
       loadedEntries,
       stalledWithoutScroll: stalledWithoutScrollRef.current,
     }
+    const requested = prefetchFrom.current
+    prefetchFrom.current = null
     const action = nearStartAction(view, nearOptions)
     const nextPaused =
       action === 'none' && isLoadOlderAutoPaused(view, nearOptions) ? sessionId : null
@@ -1856,8 +1859,10 @@ export const Thread = memo(function Thread({
 
     if (action === 'show-more') {
       startTransition(() => showFrom(shownFrom - MORE_ITEMS))
-    } else if (action === 'load-older') {
-      if (replica?.loadingOlder) return
+    }
+    if (action === 'load-older') {
+      // A fast page can move the boundary before this frame runs.
+      if (replica?.loadingOlder || replica?.older !== older) return
       const started = loadOlder(sessionId)
       if (started) {
         if (restingAtBottom) restingAutoLoadsRef.current += 1
@@ -1869,6 +1874,8 @@ export const Thread = memo(function Thread({
           }
         }
       }
+    } else if (view && requested !== null && requested === replica?.older && !nextPaused) {
+      prefetchOlder(sessionId, view, shownFrom, heightAt)
     }
 
     const gap = replica?.gap
@@ -1930,6 +1937,8 @@ export const Thread = memo(function Thread({
     returnPending,
     hasOlder,
     hasHistoryGap,
+    older,
+    heightAt,
     shownFrom,
     showFrom,
     loadHistoryGap,
@@ -2217,28 +2226,20 @@ export const Thread = memo(function Thread({
     const previousTop = lastTopRef.current
     const state = syncFollow()
     recordKeptPageScroll(state.detached)
+    prefetchFrom.current =
+      readerScrolledUp(state, previousTop, readerUpUntilRef.current) &&
+      !working &&
+      !selected &&
+      !held &&
+      !revealing.current &&
+      !hasPendingReveal(sessionId)
+        ? older
+        : null
     // Auto-following scroll at the bottom only moves downward; skip near-start layout reads until
     // the user scrolls or detaches from the bottom.
     if (state.followBottom && !state.detached && !state.userScrolled) {
       if (needsWindowSync) scheduleScrollSync({ checkStart: false })
       return
-    }
-    if (
-      state.userScrolled &&
-      state.detached &&
-      state.lastTop < previousTop &&
-      (state.held || performance.now() < readerUpUntilRef.current) &&
-      hasOlder &&
-      !working &&
-      !selected &&
-      !held &&
-      !state.returnPending &&
-      !state.gapOpen &&
-      !revealing.current &&
-      !hasPendingReveal(sessionId) &&
-      viewport.current
-    ) {
-      prefetchOlder(sessionId, viewport.current, shownFromRef.current, heightAt)
     }
     scheduleScrollSync()
   }, [
@@ -2246,12 +2247,11 @@ export const Thread = memo(function Thread({
     scheduleScrollSync,
     syncFollow,
     recordKeptPageScroll,
-    hasOlder,
+    older,
     working,
     selected,
     held,
     sessionId,
-    heightAt,
   ])
 
   useEffect(() => {

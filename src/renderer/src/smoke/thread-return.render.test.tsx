@@ -312,6 +312,28 @@ describe('earlier page prefetch', () => {
     expect(pages()).toHaveLength(0)
   })
 
+  it('does not use a queued top check to fetch past a fast page', async () => {
+    const page = snapshot()
+    const existing = useThreadsStore.getState().replicas[SESSION]!
+    const state = threadFromSnapshot({ ...page, entries: page.entries.slice(-12) })
+    useThreadsStore.setState({ replicas: { [SESSION]: { ...existing, state } } })
+    const { view, scroll } = await mount()
+    await scroll(650)
+    expect(pages()).toHaveLength(1)
+    await act(async () => {
+      fireEvent.wheel(view, { deltaY: -650 })
+      view.scrollTop = 0
+      fireEvent.scroll(view)
+      const entries = page.entries.map((entry) => ({ ...entry, id: `prior-${entry.id}` }))
+      pages()[0]!.answer({ entries, older: 480 })
+      await new Promise(requestAnimationFrame)
+      view.scrollTop = 800
+    })
+    await settle()
+    expect(useThreadsStore.getState().replicas[SESSION]?.older).toBe(480)
+    expect(pages()).toHaveLength(1)
+  })
+
   it('shows a failed request only at the boundary and lets the reader retry once', async () => {
     const { view, scroll } = await mount()
     await scroll(650)

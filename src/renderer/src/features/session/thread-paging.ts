@@ -1,10 +1,26 @@
 import { useCallback, useMemo, useState } from 'react'
 import { loadOlder, useThreadsStore } from '@renderer/stores/threads'
 import { entryFrom, firstEntryOf } from './kept-page-scroll'
+import type { ViewportScrollFollowState } from './reading-position'
 import type { Item } from './thread-items'
 
 // Few, since they mount in one frame; more follow in the next ones while the top is still near.
 export const MORE_ITEMS = 4
+
+export function readerScrolledUp(
+  state: ViewportScrollFollowState,
+  previousTop: number,
+  upUntil: number,
+): boolean {
+  return (
+    state.userScrolled &&
+    state.detached &&
+    !state.returnPending &&
+    !state.gapOpen &&
+    state.lastTop < previousTop &&
+    (state.held !== null || performance.now() < upUntil)
+  )
+}
 
 /** Count the loaded rows above the rendered slice too, without measuring any new DOM. */
 export function prefetchOlder(
