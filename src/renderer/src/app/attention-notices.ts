@@ -157,11 +157,10 @@ function openNoticeTarget(notice: AttentionNotice): boolean {
   if (!command.sessionId) return false
   const sid = resolveNoticeSessionId(command.sessionId, command.hostId)
   const summary = useSessionsStore.getState().byId[sid]
-  if (!summary && command.sideSessionId) {
+  if (!summary) {
     emitAppEvent({ ...command, kind: 'open-notice-session' })
     return true
   }
-  if (!summary) return false
   if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {
     openBotChat(summary.bot.botId, summary.id)
   } else {

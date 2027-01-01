@@ -67,6 +67,21 @@ afterEach(() => {
   useAgentInboxStore.setState(useAgentInboxStore.getInitialState())
 })
 
+it('explains an unpaired target when opening a notice without a session summary', () => {
+  const warning = vi.spyOn(toast, 'toast').mockImplementation(() => {})
+  const { openLatest } = watchNotices()
+  noticeOf({
+    kind: 'permission',
+    sessionId: 'missing',
+    hostId: 'gone',
+    title: 'Review',
+    body: 'Check',
+  })
+  expect(warning).not.toHaveBeenCalled()
+  openLatest()
+  expect(warning.mock.calls.at(-1)?.[0]).toContain('not paired')
+})
+
 it('moves past a detached side chat in a merged notification', () => {
   const sessions = useSessionsStore.getState()
   const base = sessions.byId.pinned!
