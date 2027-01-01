@@ -28,6 +28,7 @@ import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraft
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
+import com.anzhiyu.yuyucode.kit.model.NewSessionMode
 import com.anzhiyu.yuyucode.kit.model.NewSessionPlace
 import java.io.File
 
