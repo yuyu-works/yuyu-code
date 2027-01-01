@@ -6354,7 +6354,11 @@ export class LiveSessions {
       let summaries: Map<string, WireObject>;
       let changed: unknown[];
       let deltaRev: number | undefined;
+      let isFull: boolean;
+      let sessionListRemovedIds: string[] | undefined;
+      let removedSet: Set<string> | undefined;
       if (Array.isArray(result)) {
+        isFull = true;
         summaries = new Map();
         // Preserve loaded step sessions (origin === 'task') across full reloads, matching iOS HostCache.
         for (const [existingId, existing] of this.summaries.entries()) {
@@ -6369,6 +6373,9 @@ export class LiveSessions {
         const delta = object(result);
         if (typeof delta.full !== 'boolean') throw new Error('Invalid session list result');
         const rev = sequence(delta.revision);
+        changed = array(delta.changed ?? []);
+        const rawRemoved = array(delta.removed ?? []);
+        isFull = delta.full;
         deltaRev = rev;
         if (delta.full || this.sessionListRev === undefined || rev > this.sessionListRev) {
           this.sessionListRev = rev;
@@ -6382,13 +6389,30 @@ export class LiveSessions {
             if (existing.origin === 'task') summaries.set(existingId, existing);
           }
         }
-        changed = array(delta.changed ?? []);
-        for (const id of array(delta.removed ?? [])) summaries.delete(identifier(id));
+        const removedIds: string[] = [];
+        for (const rawId of rawRemoved) {
+          const id = text(rawId);
+          if (id.length === 0) continue;
+          removedIds.push(id);
+          summaries.delete(id);
+        }
+        if (isFull) removedSet = new Set(removedIds);
+        else sessionListRemovedIds = removedIds;
       }
       for (const value of changed) {
-        const summary = object(value);
-        this.mapSummary(summary);
-        summaries.set(identifier(summary.id), summary);
+        const summary = optionalObject(value);
+        if (summary === undefined) continue;
+        const id = text(summary.id);
+        if (id.length === 0) continue;
+        try {
+          this.mapSummary(summary);
+          summaries.set(id, summary);
+        } catch {
+          if (isFull && !summaries.has(id) && !(removedSet?.has(id) ?? false)) {
+            const existing = this.summaries.get(id);
+            if (existing !== undefined) summaries.set(id, existing);
+          }
+        }
       }
       for (const event of pending.listEvents) {
         const evRev = optionalNumber(event.rev);
@@ -6400,8 +6424,6 @@ export class LiveSessions {
       this.removalParents.clear();
       this.latestListId = request.id;
       const lists = this.partitionedLists();
-      const sessionListRemovedIds = !Array.isArray(result) && !object(result).full
-        ? array(object(result).removed ?? []).map(identifier) : undefined;
       if (syncEpochUnchanged) this.completedListEpoch = pending.listSyncEpoch;
       return {
         sessions: lists.topLevel,
