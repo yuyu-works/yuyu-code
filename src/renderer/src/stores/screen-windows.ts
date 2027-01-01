@@ -2,7 +2,7 @@
 // main window. Whichever gets it connects and takes the control over first, and only then does the
 // other let go, so the computer never sees its last viewer leave, which may lock it.
 
-import { latestChoice } from './remote-desktop-control'
+import { GRANT_WAIT_MS, latestChoice } from './remote-desktop-control'
 import { randomId } from '@shared/random-id'
 import type { RemoteDesktopRouteKind } from '@shared/remote-desktop'
 import type {
@@ -444,6 +444,7 @@ function startReturn(handover: ScreenHandover, win: ScreenWindowState, changed: 
       if (!active()) return
       attach.stop()
       watch = update
+      let deadline: ReturnType<typeof setTimeout> | undefined
       const check = () => {
         if (!active()) return
         const session = sessionOf(hostId)
@@ -461,7 +462,21 @@ function startReturn(handover: ScreenHandover, win: ScreenWindowState, changed: 
             toast(session.viewerError.message, undefined, { tone: 'warning' })
           return
         }
-        if (session.phase !== 'live' || !session.viewerId) return
+        if (session.viewerId) {
+          // Only the first status is due by then, not a mode change or the window closing.
+          clearTimeout(deadline)
+          deadline = undefined
+        }
+        if (session.phase !== 'live') return
+        if (!session.viewerId) {
+          // The first picture ends the frame watchdog even if the grant never arrives.
+          if (session.hasFirstFrame)
+            deadline ??= setTimeout(() => {
+              if (active() && current() && !sessionOf(hostId)?.viewerId)
+                disconnectRemoteDesktopSession(hostId, 'moved')
+            }, GRANT_WAIT_MS)
+          return
+        }
         if (mode === 'view' && granted() === 'control') return
         if (granted() !== mode || session.mode !== mode) {
           endReturn(hostId)
@@ -470,7 +485,11 @@ function startReturn(handover: ScreenHandover, win: ScreenWindowState, changed: 
         attach.stop()
         window.kettu.screenWindows?.close(hostId, win.requestId)
       }
-      unsubscribe = useRemoteDesktopSessionsStore.subscribe(check)
+      const stop = useRemoteDesktopSessionsStore.subscribe(check)
+      unsubscribe = () => {
+        clearTimeout(deadline)
+        stop()
+      }
       check()
     },
   }

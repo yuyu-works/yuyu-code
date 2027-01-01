@@ -52,6 +52,7 @@ import type { DataLaneRouter, IncomingLaneRequest, OpenDataStreamOptions } from 
 import { askToReceive, type RequestInboxConfirmation } from './inbox'
 import {
   runTransfer,
+  transferFailureOf,
   TransferFailure,
   type TransferAttempt,
   type TransferRunOptions,
@@ -2129,6 +2130,10 @@ export class FileUpload {
         throw new TransferFailure('changed', 'The selected file changed')
       this.source = { size: info.size, mtimeMs: info.mtimeMs }
       this.resumable = false
+    } else {
+      // Reusing the checksum skips the read that normally checks access before connecting.
+      const file = await open(localPath, 'r')
+      await file.close()
     }
     // A host that keeps nothing may still be removing the last part under the old name.
     if (!this.resumable) this.transferId = randomUUID()
@@ -2147,7 +2152,12 @@ export class FileUpload {
   ): Promise<UploadReceipt> {
     const { params } = this
     throwIfAborted(options.signal)
-    const size = await this.prepare(options.signal)
+    const size = await this.prepare(options.signal).catch((error: unknown) => {
+      if (!this.source || options.signal?.aborted || error instanceof TransferFailure) throw error
+      throw new TransferFailure(transferFailureOf(error), 'Could not read the source file', {
+        cause: error,
+      })
+    })
     const stream = await openTransferStream(
       this.openDataStream,
       this.hostId,
