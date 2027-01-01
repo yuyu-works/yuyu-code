@@ -329,9 +329,13 @@ class RemoteDesktopClipboardShare(
         if (coming.size < comingParts) return
         val text = coming.joinToString("")
         clearComing()
-        if (phone.write(text)) {
+        val before = phone.stamp
+        val taken = phone.write(text)
+        val stamp = phone.stamp
+        // Some systems drop a write without a word. A stamp that cannot be read, as without focus, tells nothing.
+        if (taken && (stamp == null || stamp != before)) {
             both = null
-            sameText = phone.stamp
+            sameText = stamp
             // A text still on its way there would replace this one.
             forgetPendingText()
             sameText?.let { outdated = it }

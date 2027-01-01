@@ -93,12 +93,14 @@ class RemoteDesktopClipTransferTest {
     private var cacheFiles: RemoteDesktopImageFiles? = null
     private var cleanup: CompletableDeferred<Unit>? = null
     private var beforePublish: () -> Unit = {}
+    private var dropsWrites = false
     private val phone = object : RemoteDesktopPhoneClipboard {
         override var stamp = 1L
         override val revision get() = if (readable) RemoteDesktopPhoneClipboard.Revision(stamp.takeUnless { empty }) else null
         override fun read(images: Boolean, physical: Boolean) =
             RemoteDesktopPhoneClipboard.Held(stamp, text, sensitive) { reads++; load() }
         override fun write(text: String): Boolean {
+            if (dropsWrites) return true
             this@RemoteDesktopClipTransferTest.text = text
             stamp++
             return true
@@ -320,6 +322,16 @@ class RemoteDesktopClipTransferTest {
         assertTrue(share.paste())
         expectText("there")
         assertFalse(share.paste())
+    }
+
+    @Test
+    fun aCopyTheSystemDropsLeavesWhatIsHereToBeSent() = exercise {
+        text = "here"
+        dropsWrites = true
+        share.receive(RemoteDesktopClipboardPart(1, 0, 1, "there"))
+        assertEquals(listOf(RemoteDesktopClipboardShare.Notice.NOT_TAKEN), notices)
+        assertTrue(share.paste(physical = true))
+        expectText("here")
     }
 
     @Test
