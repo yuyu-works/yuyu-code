@@ -7,6 +7,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +20,11 @@ internal class RemoteDesktopClipboardAccess(
 ) : ViewTreeObserver.OnWindowFocusChangeListener {
     private var focused by mutableStateOf(true)
     val acceptsInput get() = focused && allowed
+
+    /** Explicit host OS from screen/input callers; falls back to [HostModel] platform metadata. */
+    var macHost: Boolean? = null
+
+    fun isMacHost(host: HostModel): Boolean = macHost ?: host.isMacHost()
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         focused = hasFocus
@@ -66,6 +72,12 @@ internal class RemoteDesktopClipboardAccess(
             releaseInputs(false)
         }
     }
+}
+
+internal fun HostModel.isMacHost(): Boolean {
+    val ui = state.value
+    val sys = (ui.hostDetails?.system ?: ui.platform).orEmpty().lowercase()
+    return sys.contains("mac") || sys.contains("darwin")
 }
 
 internal fun RemoteDesktopSessionController.onToggleViewOnly(denied: () -> Unit, toggled: (Boolean) -> Unit) {

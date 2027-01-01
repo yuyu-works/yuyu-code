@@ -121,6 +121,7 @@ class RemoteDesktopClipboardShare(
     scope: CoroutineScope? = null,
     private val active: () -> Boolean = { true },
     progress: (Int?) -> Unit = {},
+    private val macHost: () -> Boolean = { false },
 ) {
     /** [NOT_TAKEN] is a text the phone refused, [DROPPED] one it took and did not keep. */
     enum class Notice { TOO_LONG, NOT_TAKEN, DROPPED, IMAGE_LARGE, IMAGE_STORED, IMAGE_FAILED }
@@ -152,11 +153,17 @@ class RemoteDesktopClipboardShare(
     fun noteInput(event: RemoteDesktopInputEvent) {
         images?.noteInput(event)
         if (!canPasteImages || event !is RemoteDesktopInputEvent.Key || event.action == RemoteDesktopKeyAction.UP) return
-        if (RemoteDesktopModifier.CTRL !in event.modifiers && RemoteDesktopModifier.META !in event.modifiers) return
         when (event.code) {
             // Includes a synchronous fallback (no clipboard access) and a late unreadable URI.
-            "KeyV" -> if (event.action == RemoteDesktopKeyAction.PRESS) event.pasteDelivery = delivery()
-            "KeyC", "KeyX" -> outdated = phone.stamp
+            "KeyV" -> if (event.action == RemoteDesktopKeyAction.PRESS &&
+                (RemoteDesktopModifier.CTRL in event.modifiers || RemoteDesktopModifier.META in event.modifiers)
+            ) event.pasteDelivery = delivery()
+            "KeyC", "KeyX" -> {
+                val mac = macHost()
+                val primary = if (mac) RemoteDesktopModifier.META else RemoteDesktopModifier.CTRL
+                val other = if (mac) RemoteDesktopModifier.CTRL else RemoteDesktopModifier.META
+                if (primary in event.modifiers && other !in event.modifiers) outdated = phone.stamp
+            }
         }
     }
 

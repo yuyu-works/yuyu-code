@@ -171,6 +171,7 @@ internal class RemoteDesktopSessionController(
             scope = scope,
             active = ::canShareClipboard,
             progress = { percent -> _uiState.update { it.copy(imageProgress = percent) } },
+            macHost = { clipboardAccess.isMacHost(host) },
             say = { notice ->
                 onToast(
                     when (notice) {

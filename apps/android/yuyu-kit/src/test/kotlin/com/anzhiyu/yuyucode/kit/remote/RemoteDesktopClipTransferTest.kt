@@ -94,6 +94,7 @@ class RemoteDesktopClipTransferTest {
     private var cleanup: CompletableDeferred<Unit>? = null
     private var beforePublish: () -> Unit = {}
     private var dropsWrites = false
+    private var macHost = false
     private val phone = object : RemoteDesktopPhoneClipboard {
         override var stamp = 1L
         override val revision get() = if (readable) RemoteDesktopPhoneClipboard.Revision(stamp.takeUnless { empty }) else null
@@ -163,6 +164,7 @@ class RemoteDesktopClipTransferTest {
             share = RemoteDesktopClipboardShare(
                 phone, { session.send(RemoteDesktopViewerToHostControl.Clipboard(it)) },
                 { error("Unexpected typing") }, { notices.add(it) }, this, { active }, { progress = it },
+                macHost = { macHost },
             )
             try {
                 withTimeout(10000) {
@@ -827,6 +829,58 @@ class RemoteDesktopClipTransferTest {
         repeat(2) { share.reset() }
         session.close()
         connect()
+    }
+
+    @Test
+    fun copyShortcutsMatchTheRemoteHostOs() = exercise {
+        macHost = true
+        for (code in listOf("KeyC", "KeyX")) {
+            text = "mac ctrl $code"
+            phone.stamp++
+            share.noteInput(RemoteDesktopInputEvent.Key(code, modifiers = listOf(RemoteDesktopModifier.CTRL)))
+            assertTrue(share.paste(physical = true))
+            expectText(text)
+
+            text = "mac both $code"
+            phone.stamp++
+            share.noteInput(
+                RemoteDesktopInputEvent.Key(
+                    code,
+                    modifiers = listOf(RemoteDesktopModifier.CTRL, RemoteDesktopModifier.META),
+                ),
+            )
+            assertTrue(share.paste(physical = true))
+            expectText(text)
+
+            text = "mac cmd $code"
+            phone.stamp++
+            share.noteInput(RemoteDesktopInputEvent.Key(code, modifiers = listOf(RemoteDesktopModifier.META)))
+            assertFalse(share.paste(physical = true))
+        }
+
+        macHost = false
+        for (code in listOf("KeyC", "KeyX")) {
+            text = "win meta $code"
+            phone.stamp++
+            share.noteInput(RemoteDesktopInputEvent.Key(code, modifiers = listOf(RemoteDesktopModifier.META)))
+            assertTrue(share.paste(physical = true))
+            expectText(text)
+
+            text = "win ctrl $code"
+            phone.stamp++
+            share.noteInput(RemoteDesktopInputEvent.Key(code, modifiers = listOf(RemoteDesktopModifier.CTRL)))
+            assertFalse(share.paste(physical = true))
+        }
+
+        text = "linux terminal copy"
+        phone.stamp++
+        share.noteInput(
+            RemoteDesktopInputEvent.Key(
+                "KeyC",
+                modifiers = listOf(RemoteDesktopModifier.CTRL, RemoteDesktopModifier.SHIFT),
+            ),
+        )
+        assertFalse(share.paste(physical = true))
     }
 
     @Test

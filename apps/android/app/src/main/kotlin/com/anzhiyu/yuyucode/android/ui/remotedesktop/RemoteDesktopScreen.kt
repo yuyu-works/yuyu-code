@@ -270,6 +270,7 @@ fun RemoteDesktopScreen(
         controller.checkOwner(owner)
     }
     WatchDesktopSound(sound, app.lock, controller)
+    SideEffect { controller.clipboardAccess.macHost = isMacHost }
     controller.clipboardAccess.WatchFocus(view)
     val session by controller.uiState.collectAsState()
     val zoomed by remember(place) { derivedStateOf { viewport.zoom > ZOOMED } }
