@@ -104,6 +104,7 @@ export type SyncUnavailableReason = 'too_large' | 'read_failed' | 'invalid' | 'n
 
 /** An item that exists on this computer but was left out of an export. Never a deletion. */
 export interface SyncUnavailableItem {
+  omittedFiles?: number
   domain: Exclude<ConfigSyncDomain, 'settings'>
   itemId: string
   title?: string
@@ -120,6 +121,7 @@ export interface HostSyncCustomSkillFile {
 
 /** 从 agent-host 导出的单个自建纯文本 Skill 快照输入。 */
 export interface HostSyncCustomSkillInput {
+  omittedFiles?: number
   id: string
   name: string
   description: string

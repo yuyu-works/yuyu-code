@@ -18,6 +18,12 @@ function summary({ snapshotId, token, items }: PendingRetry) {
   const reasons = ['local_change', 'unknown'] as const
   const kept = reasons.flatMap((reason) => {
     const names = items.flatMap((item) => {
+      const { domain, itemId } = item
+      if (reason === 'unknown' && /^[\w.:-]+$/.test(itemId)) {
+        if (domain === 'workflows') return [itemId]
+        if (/^(custom|ref|server|model-provider|ssh-bookmark|ssh-credential):/.test(itemId))
+          return [itemId]
+      }
       if (item.domain !== 'commands-roles' || item.operation !== 'delete') return []
       if ((keptReason(item.reason) ?? 'unknown') !== reason) return []
       return /^command:([a-zA-Z0-9_-][a-zA-Z0-9._-]{0,119})$/.exec(item.itemId)?.slice(1) ?? []

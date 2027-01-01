@@ -1521,28 +1521,32 @@ export class ConfigSyncService {
       const retries = this.snapshotRetries
       if (!retries || manager !== this.manager) throw unavailable()
       const snapshots = await manager.listBackups()
-      let entries = await retries.read(snapshots)
-      this.requireCurrent(acct)
-      if (!entries || manager !== this.manager) throw unavailable()
-      if (entries === 'corrupt') {
-        // Only a confirmed full restore can retire an unreadable list of failed items.
-        if (retry || !snapshots.some(({ id }) => id === snapshotId)) throw unavailable()
+      const entries = await retries.read(snapshots)
+      const checkRestore = () => {
+        this.requireCurrent(acct)
         this.requireNoReset(acct)
-        if (!(await retries.quarantine())) throw unavailable()
-        entries = []
+        if (manager !== this.manager) throw unavailable()
       }
-      const pending = entries.find((entry) => entry.snapshotId === snapshotId)
+      checkRestore()
+      if (!entries) throw unavailable()
+      const corrupt = entries === 'corrupt'
+      if (corrupt && (retry || !snapshots.some(({ id }) => id === snapshotId))) throw unavailable()
+      const attempts = corrupt ? [] : entries
+      const pending = attempts.find((entry) => entry.snapshotId === snapshotId)
       if (retry && (!pending || retry.token !== pending.token)) throw unavailable()
-      // Retire the previous attempt before either action can change local data. A crash must
-      // never make the next click reapply a field that already succeeded.
-      const others = entries.filter((entry) => entry.snapshotId !== snapshotId)
-      if (pending && !(await retries.save(others))) throw unavailable()
-      this.requireCurrent(acct)
-      this.requireNoReset(acct)
-      if (manager !== this.manager) throw unavailable()
+      const others = attempts.filter((entry) => entry.snapshotId !== snapshotId)
+      // Keep the last attempt until the backup is safe, then retire it before changing local data.
+      const beforeRestore = async () => {
+        checkRestore()
+        if (corrupt && !(await retries.quarantine())) throw unavailable()
+        if (pending && !(await retries.save(others))) throw unavailable()
+        checkRestore()
+      }
       try {
-        if (retry) await manager.rollback(snapshotId, { retryItems: pending!.items })
-        else await manager.rollback(snapshotId)
+        await manager.rollback(snapshotId, {
+          beforeRestore,
+          retryItems: retry ? pending!.items : undefined,
+        })
       } catch (error) {
         if (!(error instanceof SyncRollbackError)) throw error
         let code: ConfigSyncServiceErrorCode = error.code

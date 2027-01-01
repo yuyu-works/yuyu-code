@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   rename,
+  symlink,
   rm,
   writeFile,
 } from 'node:fs/promises'
@@ -779,6 +780,124 @@ describe('custom skills sync read error isolation (#12438)', () => {
     expect(a.settings.get().marketplace.skills[0]!.origin).toBe(own.origin)
     expect((await a.skills.localSources()).sources[own.id]).toEqual({ state: 'same' })
   })
+
+  it('keeps skipped attachment counts local without changing ordinary sync', async () => {
+    const { a, b, vault, settle } = await makePair()
+    const skill = await seedCustomSkill(a)
+    await settle()
+    const before = exportPortableWorkspace(await a.adapter.readLocalInput())
+    const revision = vault.revision
+    const dir = a.skills.managedSkillDir(skill)
+    await writeFile(join(dir, 'private.png'), Buffer.from([1, 0, 2]))
+    await writeFile(join(dir, 'private.bin'), 'private bytes')
+    const snapshot = (await a.readHostSnapshot()).customSkills[0]
+    expect(snapshot).toMatchObject({ omittedFiles: 2 })
+    expect(JSON.stringify(snapshot)).not.toContain('private')
+    expect(exportPortableWorkspace(await a.adapter.readLocalInput())).toEqual(before)
+    await settle()
+    expect(vault.revision).toBe(revision)
+    await writeFile(join(dir, 'notes.md'), 'changed locally')
+    await settle()
+    const peer = b.skills.managedSkillDir(b.settings.get().marketplace.skills[0]!)
+    expect(await readFile(join(peer, 'notes.md'), 'utf8')).toBe('changed locally')
+    expect(await readdir(peer)).not.toContain('private.png')
+    expect(await a.manager.listConflicts()).toEqual([])
+    expect(await b.manager.listConflicts()).toEqual([])
+  })
+
+  it('syncs ordinary ._ text files with the rest of a custom skill', async () => {
+    const { a, b, vault, settle } = await makePair()
+    const dir = a.skills.managedSkillDir(await seedCustomSkill(a))
+    const text = 'Café notes'
+    await writeFile(join(dir, '._notes.md'), text)
+    await settle()
+    const peer = b.skills.managedSkillDir(b.settings.get().marketplace.skills[0]!)
+    expect(await readFile(join(peer, '._notes.md'), 'utf8')).toBe(text)
+    const revision = vault.revision
+    await settle()
+    expect(vault.revision).toBe(revision)
+    await writeFile(join(dir, 'notes.md'), 'edited')
+    await settle()
+    expect(await readFile(join(peer, 'notes.md'), 'utf8')).toBe('edited')
+    for (const folder of [dir, peer]) {
+      expect(await readFile(join(folder, '._notes.md'), 'utf8')).toBe(text)
+    }
+  })
+
+  it('restores a skill with only system metadata beside its text', async () => {
+    const { a } = await makePair()
+    const skill = await seedCustomSkill(a)
+    const dir = a.skills.managedSkillDir(skill)
+    const store = new SyncBackupStore<ExportedSyncItems>(join(a.dataDir, 'sync/backups'))
+    const { id } = await store.createBackup({
+      reason: 'pre-approval-apply',
+      domains: ['skills'],
+      itemCount: 1,
+      state: exportPortableWorkspace(await a.adapter.readLocalInput()),
+    })
+    for (const name of ['.DS_Store', 'Thumbs.db', 'desktop.ini', '._notes.md']) {
+      await writeFile(join(dir, name), Buffer.from([1, 0, 2]))
+    }
+    await writeFile(join(dir, 'notes.md'), 'edited')
+    expect((await a.readHostSnapshot()).customSkills[0]?.omittedFiles ?? 0).toBe(0)
+    await a.manager.rollback(id)
+    expect(await readFile(join(dir, 'notes.md'), 'utf8')).toBe('keep me')
+  })
+
+  it('leaves a modified skill and an attachment in place on replacement', async () => {
+    const { a } = await makePair()
+    const skill = await seedCustomSkill(a)
+    const dir = a.skills.managedSkillDir(skill)
+    const store = new SyncBackupStore<ExportedSyncItems>(join(a.dataDir, 'sync/backups'))
+    const { id } = await store.createBackup({
+      reason: 'pre-approval-apply',
+      domains: ['skills'],
+      itemCount: 1,
+      state: exportPortableWorkspace(await a.adapter.readLocalInput()),
+    })
+    const bytes = Buffer.from([255, 252, 128])
+    await writeFile(join(dir, 'notes.md'), 'edited')
+    await writeFile(join(dir, 'opaque'), bytes)
+    await expect(a.manager.rollback(id)).rejects.toMatchObject({
+      failed: [{ operation: 'upsert', itemId: `custom:${skill.id}` }],
+    })
+    expect(await readFile(join(dir, 'opaque'))).toEqual(bytes)
+    expect(await readFile(join(dir, 'notes.md'), 'utf8')).toBe('edited')
+  })
+
+  it.each(['image', 'binary', 'large', 'unreadable', 'link'])(
+    'does not remove a custom skill with a local-only file (%s)',
+    async (kind) => {
+      if (kind === 'link' && process.platform === 'win32') return
+      const { a } = await makePair()
+      const store = new SyncBackupStore<ExportedSyncItems>(join(a.dataDir, 'sync/backups'))
+      const { id } = await store.createBackup({
+        reason: 'pre-approval-apply',
+        domains: ['skills'],
+        itemCount: 0,
+        state: exportPortableWorkspace(await a.adapter.readLocalInput()),
+      })
+      const skill = await seedCustomSkill(a)
+      const dir = a.skills.managedSkillDir(skill)
+      const extra = join(dir, kind === 'image' ? 'only.png' : 'extra')
+      if (kind === 'link') await symlink('notes.md', extra)
+      else if (kind === 'large') await writeFile(extra, 'x'.repeat(MAX_SKILL_FILE_BYTES + 1))
+      else if (kind === 'unreadable') {
+        await writeFile(extra, 'private')
+        a.setSkillFsOps({
+          readFile: async (file) => {
+            if (file === extra) throw errnoError('EBUSY')
+            return readFile(file)
+          },
+        })
+      } else await writeFile(extra, Buffer.from([1, 0, 2]))
+      await expect(a.manager.rollback(id)).rejects.toMatchObject({
+        failed: [{ operation: 'delete', itemId: `custom:${skill.id}` }],
+      })
+      expect(await readdir(dir)).toContain(kind === 'image' ? 'only.png' : 'extra')
+      expect(a.settings.get().marketplace.skills[0]?.id).toBe(skill.id)
+    },
+  )
 
   it('keeps oversized local notes out of both a pull and a snapshot replacement', async () => {
     const { a, b, settle } = await makePair()

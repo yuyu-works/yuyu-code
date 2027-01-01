@@ -460,7 +460,38 @@ describe('Settings › Sync action error placement', () => {
     ).toBe('saveConfig failed: disk full')
   })
 
-  it('shows why each backup kept commands even after the restore warning closes', async () => {
+  it.each(['en', 'zh-CN'] as const)(
+    'shows what a full restore can change in %s',
+    async (language) => {
+      const state = makeSyncState()
+      installFakeConfigSync(state)
+      useConfigSyncStore.setState({ state, loaded: true })
+      await act(async () => applyLanguage(language))
+      render(<SyncPage />, guard.rootOptions)
+      act(() => useSyncDialogStore.getState().openConflict())
+      await settle()
+      const [dialog] = queryProtectedOverlayLayers('[role="dialog"]')
+      const zh = language === 'zh-CN'
+      const label = zh ? '还原到此快照' : 'Restore snapshot'
+      const button = Array.from(dialog!.querySelectorAll('button')).find(
+        (b) => b.textContent === label,
+      )
+      fireEvent.click(button!)
+      await settle()
+      const [confirmation] = queryProtectedOverlayLayers('[role="alertdialog"]')
+      const text = confirmation!.textContent
+      expect(text).toContain(zh ? '「还原前」' : 'Before restore')
+      expect(text).toContain(zh ? '替换或移除' : 'replace or remove')
+      expect(text).toContain(zh ? '带密钥的项目' : 'items with keys')
+      expect(text).toContain(zh ? '附件' : 'attachments')
+      expect(text).toContain(
+        zh ? '改动和删除也可能同步到其他电脑' : 'deletions may also sync to your other computers',
+      )
+      expect(text).not.toContain('{{kind}}')
+    },
+  )
+
+  it('shows why each backup kept commands and workflows after the restore warning closes', async () => {
     const state = makeSyncState({
       snapshotRetries: [
         {
@@ -469,7 +500,7 @@ describe('Settings › Sync action error placement', () => {
           count: 5,
           kept: [
             { reason: 'local_change', names: ['ship', 'one', 'two'], total: 4 },
-            { reason: 'unknown', names: ['publish'], total: 1 },
+            { reason: 'unknown', names: ['release-flow'], total: 1 },
           ],
         },
       ],
@@ -481,8 +512,8 @@ describe('Settings › Sync action error placement', () => {
     await settle()
     const text = () => queryProtectedOverlayLayers('[role="dialog"]')[0]?.textContent
     expect(text()).toContain(
-      'You made changes, so we kept ship, one, two (4 commands in all). ' +
-        'We couldn’t confirm safe removal, so we kept publish.',
+      'You made changes, so we kept ship, one, two (4 items in all). ' +
+        'We couldn’t safely restore these items, so we kept release-flow.',
     )
     act(() =>
       useConfigSyncStore.setState({
@@ -499,8 +530,8 @@ describe('Settings › Sync action error placement', () => {
     act(() => useSyncDialogStore.getState().openConflict())
     await settle()
     expect(text()).toContain(
-      '有 5 项没还原。你改过这些命令，已保留 ship、one、two 等 4 个命令。' +
-        '这次没法确认能否移除，已保留 publish。',
+      '有 5 项没还原。你改过这些命令，已保留 ship、one、two 等 4 项。' +
+        '无法确认能安全还原，已保留 release-flow。',
     )
   })
 

@@ -204,6 +204,7 @@ import {
   trackSettingConflicts,
   type PersistedSettingsGroupState,
 } from './settings-groups'
+import { saveForRollback, backupStateOf } from './rollback-backup'
 import { portableAtLimit, runningSendFields, takeLatestSend } from './split-settings'
 import { losesContent, mergesSetting, sameValue, settingOf } from './settings-merge'
 import {
@@ -359,6 +360,7 @@ export type SyncRollbackFailureStatus = 'failed' | 'partial' | 'deferred'
 
 /** Options for `ConfigSyncManager.rollback`. */
 export interface SyncRollbackOptions {
+  beforeRestore?: () => Promise<void>
   /** Retry only the specified failed or deferred items without reapplying successful items. */
   retryItems?: readonly SyncRollbackItemRef[]
 }
@@ -565,6 +567,7 @@ export function assertSyncRollbackSucceeded(
 
 /** 快照回滚上下文：显式限定参与回滚的同步域与可选扩展开关，防止误触未启用域。 */
 export interface SyncRestoreContext {
+  current?: ExportedSyncItems
   undoCommands?: CommandUndo
   domains?: readonly ConfigSyncDomain[]
   optionalDomains?: Partial<SyncOptionalDomains>
@@ -576,6 +579,7 @@ export interface SyncRestoreContext {
  * 本地工作区数据读写适配器：将主进程/host 的配置存储与配置同步引擎解耦。
  */
 export interface LocalSyncAdapter {
+  planRestore?(target: ExportedSyncItems, context: SyncRestoreContext): { batch: SyncApplyBatch }
   capturePluginVersions?(): PluginVersionCheck | null
   pluginClearState?: MarketKeys['pluginClearState']
   pluginConflictPreview?(id: string): ReturnType<MarketKeys['pluginConflictPreview']> | undefined
@@ -1484,14 +1488,6 @@ export class ConfigSyncManager {
     return copy
   }
 
-  private backupStateOf(state: ExportedSyncItems, originals: LocalOriginals): ExportedSyncItems {
-    return {
-      ...state,
-      originals,
-      secrets: {},
-    }
-  }
-
   private async serializeStateForDisk(masterKeyOverride?: Uint8Array): Promise<PersistedSyncState> {
     const needsEncryptionKey =
       Object.values(this.state.items).some(
@@ -2004,7 +2000,7 @@ export class ConfigSyncManager {
             optionalDomains: { ...this.optionalDomains },
             itemCount: batch.upserts.length,
             hasReplacements: batch.upserts.some((item) => replacesItem(before, item)),
-            state: this.backupStateOf(before, localOriginals(rawBefore)),
+            state: backupStateOf(before, localOriginals(rawBefore)),
             now: this.now(),
           })
           settled.push(...(await this.gate.approve(applied.map((item) => item.approvalId))))
@@ -2364,7 +2360,7 @@ export class ConfigSyncManager {
             itemCount: 1,
             hasDeletions: chosenValue === null || chosenValue === undefined,
             hasReplacements: true,
-            state: this.backupStateOf(local.exported, local.originals),
+            state: backupStateOf(local.exported, local.originals),
             now: this.now(),
           })
         }
@@ -2578,7 +2574,7 @@ export class ConfigSyncManager {
         optionalDomains: { ...this.optionalDomains },
         itemCount: 1,
         hasReplacements: true,
-        state: this.backupStateOf(local.exported, local.originals),
+        state: backupStateOf(local.exported, local.originals),
         now,
       })
       const batch = { settings: { [key]: value }, upserts: [], deletes: [] }
@@ -2636,8 +2632,10 @@ export class ConfigSyncManager {
       await this.ensureLoaded()
       return this.backupStore.rollback(snapshotId, async (snapshotState, snapshot) => {
         this.checkLive()
+        const optionalDomains = snapshot.optionalDomains ?? { ...this.optionalDomains }
+        const { adapter } = this.options
         try {
-          const result = await this.options.adapter.restoreBackupState(snapshotState, {
+          const context: SyncRestoreContext = {
             domains: snapshot.domains,
             ...(snapshot.reason === 'pre-sync-apply' && {
               undoCommands: {
@@ -2646,9 +2644,14 @@ export class ConfigSyncManager {
                 retry: options?.retryItems,
               },
             }),
-            optionalDomains: snapshot.optionalDomains ?? { ...this.optionalDomains },
+            optionalDomains,
             ...(options?.retryItems !== undefined ? { retryItems: options.retryItems } : {}),
-          })
+          }
+          const { state, now } = this
+          const data = { snapshot, snapshotState, context, options, state, now, replacesItem }
+          context.current = await saveForRollback(this.backupStore, adapter, data)
+          this.checkLive()
+          const result = await adapter.restoreBackupState(snapshotState, context)
           assertSyncRollbackSucceeded(result, { snapshot })
         } catch (error) {
           if (error instanceof SyncRollbackError && !error.snapshot) {
@@ -4337,6 +4340,7 @@ export class ConfigSyncManager {
       (snapshot) => Boolean(snapshot.automatic) === automatic,
     )
     if (!last || now - last.createdAt >= SAME_SNAPSHOT_MS) return null
+    if (last.reason === 'pre-rollback') return null
     if (hasDeletions && !last.hasDeletions) return null
     if (hasReplacements && !last.hasReplacements) return null
     if (!domains.every((domain) => last.domains.includes(domain))) return null
@@ -4389,7 +4393,7 @@ export class ConfigSyncManager {
               !local.unset.has(key) && losesContent(key, local.exported.settings[key], value),
           ),
         automatic: round.automatic,
-        state: this.backupStateOf(local.exported, local.originals),
+        state: backupStateOf(local.exported, local.originals),
         now: round.now,
       }
       const same = await this.sameSnapshot(params)
