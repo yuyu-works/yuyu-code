@@ -14,7 +14,6 @@ import { SegmentedControl } from '@renderer/components/segmented-control'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
-import { Switch } from '@renderer/components/ui/switch'
 import { needsLiteralControl } from '@renderer/stores/remote-desktop-shortcut-input'
 import { isMac } from '@renderer/lib/platform'
 
@@ -47,7 +46,6 @@ export type ShortcutFormValue = {
   name: string
   nameChanged: boolean
   key: ShortcutKey
-  hand: boolean
 }
 export function ShortcutForm({
   form,
@@ -72,7 +70,7 @@ export function ShortcutForm({
 }) {
   const { t } = useTranslation('remoteDesktop')
   const { t: common } = useTranslation('common')
-  const { name, key, hand } = form
+  const { name, key } = form
   const { code, modifiers: held } = key
   const [manual, setManual] = useState(false)
   const [page, setPage] = useState<Page>('letters')
@@ -281,17 +279,6 @@ export function ShortcutForm({
           }
         />
       </div>
-      {!form.id && (
-        <div className="flex items-center justify-between text-ui text-muted-foreground">
-          {t('shortcuts.keep')}
-          <Switch
-            aria-label={t('shortcuts.keep')}
-            checked={hand}
-            disabled={saving}
-            onCheckedChange={(value) => change({ ...form, hand: value })}
-          />
-        </div>
-      )}
       {blocked && !recording && (
         <p className="text-small text-muted-foreground">{t('shortcuts.oldControl')}</p>
       )}
