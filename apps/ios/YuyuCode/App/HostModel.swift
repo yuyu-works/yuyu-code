@@ -1409,10 +1409,13 @@ final class HostModel: Identifiable {
 
   /// Stops a workflow; false when it was asked to already and has not answered.
   func stopWorkflow(_ taskId: String) async throws -> Bool {
-    guard stoppingWorkflows.insert(taskId).inserted else { return false }
+    try await stopWorkflowView(taskId) != nil
+  }
+
+  func stopWorkflowView(_ taskId: String) async throws -> TaskView? {
+    guard stoppingWorkflows.insert(taskId).inserted else { return nil }
     defer { stoppingWorkflows.remove(taskId) }
-    _ = try await client.cancelTask(taskId)
-    return true
+    return try await client.cancelTask(taskId)
   }
 
   /// A screen showed the session or left it, which makes it the latest; the threads of sessions

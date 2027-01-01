@@ -92,7 +92,7 @@ fun usageBalances(sources: List<BalanceSource>): UsageBalances {
         val target = if (source.online) source else group.firstOrNull { it.online } ?: source
         group.first().key to ProviderRow(
             source, target, group.flatMap { it.users }.distinct(),
-            source.hostName.takeIf { names.getValue(source.provider.name) > 1 }, key.first.scope,
+            target.hostName.takeIf { names.getValue(source.provider.name) > 1 }, key.first.scope,
         )
     }
 
